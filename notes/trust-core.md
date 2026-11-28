@@ -5,6 +5,11 @@ you recommended; review the recommendation again to see if there are other thing
 This note is the reviewed recommendation and the order of work. Each wave has its own decision
 record and its own pull request; the plan and status are in `tasks/todo.md`.
 
+On 2026-11-28 the owner said the question had been meant from a pure engineering standpoint
+(load, failure, retries, upgrades, how the engine is tested and run). This note is about the
+method, which is another question: what follows stands as a record, and its order of work
+waits for the owner's word (`tasks/todo.md`, "What the owner meant").
+
 ## What the trust core is
 
 The machinery that decides when an agent may act on its own, and keeps proving that decision

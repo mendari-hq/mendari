@@ -1,5 +1,31 @@
 # Lessons
 
+## 2026-11-28 - communication
+
+### What happened
+The owner asked which part of the engine must be world class, took the answer (the trust core)
+and said to make it state of the art, starting with what was recommended. The recommendation
+was about method: which claims the trust core may make, and with what statistics. A wave was
+built and released on it. A day later the owner said the question was meant from a pure
+engineering standpoint: load, failure, retries, upgrades, how it is tested and run.
+
+### Root cause
+"State of the art" has two readings here, of the method and of the engineering, and they lead
+to different plans. The plan took one and never said which, so the owner agreed to words that
+meant something else to each side.
+
+### Rule
+When a request rests on a word that can be read more than one way and the readings lead to
+different plans (state of the art, world class, production ready, A+), the first reply says in
+one sentence which reading the plan takes and what the other would be, before any work longer
+than an hour. A claim about load or contention is measured before it is argued, on the real
+path and with the database at a distance: three reviews disagreed about the chain's lock until
+one benchmark counted its round trips.
+
+### Verification
+The plan's objective names the reading it takes and the one it does not. A recommendation about
+performance cites a figure and how it was measured.
+
 ## 2026-11-28 - process
 
 ### What happened

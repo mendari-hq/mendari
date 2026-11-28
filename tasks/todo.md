@@ -22,6 +22,19 @@ The loop, and where the platform stands:
 
 ## Plan: the trust core to the state of the art (2026-11-27, owner request), the current work
 
+**What the owner meant (2026-11-28).** Asked again, the owner said "state of the art" was meant
+from a pure engineering standpoint: how the engine behaves under load, failure, retries and
+upgrades, and how it is tested and operated. The waves below answer another question (which
+claims the trust core may make, and the gates that hold them), so their order waits for the
+owner's word, and the engineering plan is the owner's to choose from the three reviews given in
+the thread that day. What was measured for them, so that it is not lost: real decisions on the
+demo agent, recorded on Postgres under PHI mode `encrypt`, behind a proxy that delays every
+round trip. One decision makes about 20 round trips to the database, about 12 of them while it
+holds the chain's one lock, which every organization shares. With the database on the same
+machine eight callers record 185 decisions a second between them; about a millisecond away,
+36 a second, each waiting 220 ms; about five milliseconds away, 11 a second, each waiting
+724 ms. The time is round trips, not hashing or encryption.
+
 **Objective.** The owner asked which part of the engine must be world class, and the answer was
 the trust core: the machinery that decides when an agent may act on its own and keeps proving
 that decision still holds. The reviewed recommendation, the sources and the order of work are
