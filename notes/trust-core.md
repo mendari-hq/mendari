@@ -73,7 +73,107 @@ more (marked **new**); none was dropped.
 Deferred, with the reason: **recalibration from reviewed decisions.** A calibration can raise a
 confidence, so "only lowers automation" does not cover it; a refit is a new digest and resets
 approvals; and the distribution a service reported is not stored. It becomes a proposal a
-person promotes, after T2 keeps what it needs.
+person promotes, after T2 keeps what it needs. (Scheduled since, in wave T3: the next section,
+point 5.)
+
+## What the plan earns (added 2026-11-28, on the owner's question)
+
+The owner read the plan and asked why it is so heavy on non-automation. Measured first, on the
+bundled demo agent's 600 test cases, with the released 0.1.2 from PyPI and with 0.2.0:
+
+| | 0.1.2 | 0.2.0 |
+|---|---|---|
+| Decisions that automate | 326 | 326 |
+| Texts handed to a caller with an automated decision, read by nobody | 326 | 0 |
+| Verdicts a reviewer gives beside the label, on the 274 decisions that go to a person | 0 | 274 |
+| `write` and `contact` actions released with no person, of the 7 declared today, by each release's rule | 5 | 3 |
+
+The seven actions are the demo agent's two and the five of the `actions-mini` fixture, which
+holds one of each kind: the last row says which kinds automate, not how common they are.
+
+So the wave that shipped took away nothing an agent had earned: the routing automates as it
+did, and what stopped is text nobody read. A reviewer's work went up by one verdict on each
+reviewed decision, which is what "a hold is a reading" costs. The question holds for the plan:
+
+- **One item of eight lets an agent do more** (2, a judge clears a text), and it is the
+  dearest: between 59 and 183 texts the judge cleared, each graded by a clinician and none
+  failed, from three graders, for each organization, and again whenever the service, the judge
+  or the rubric changes. Two items take automation away (1 and 4), one adds standing work for
+  a person (3), three are measurement (5, 6 and 7), and the last is the owner's (8).
+- **The one item that learns from a site's own decisions was deferred**, and a reason given
+  was that it can raise automation.
+- **A hold is automatic and nothing widens.** Item 4 stops automation by itself on a confirmed
+  alert. No item says what happens when the evidence is good.
+- **Nothing weighed a rule against its cost.** Three reviews left 27 findings, and none of
+  them is about what a rule costs. One remark beside them lowered a price (149 graded texts
+  would do where the draft asked for 183). The menu rule and its range of a hundred values
+  came this way, uncounted. One measurement did rule out two stricter designs and kept the
+  demo agent's automation whole (ADR-0027, alternatives); the plan had not asked for it.
+- **The plan never asks a wave for its yield.** An evaluation reports how many decisions
+  automate. No wave had to say what it does to that figure, to the texts and the actions that
+  leave with no person, or to a reviewer's work.
+- **An action that names what a manifest cannot list is a person's**, and proposing it sends
+  the whole decision to a person (ADR-0027, point 3): which medication, which slot. The demo
+  agent's action takes a queue from a list of three, so no test shows what this costs an agent
+  whose actions cannot be listed.
+
+Why it came out this way. The engine grants automation in few places (the agent's threshold
+with its operating point, an organization's approval of an agent, a governance approval for
+risk levels 2 and 3) and every other rule is written to only lower it, so a plan for the trust
+core reads as a plan of gates. Every figure is on synthetic data, so nothing yet justifies
+more. And "state of the art" was read as "no claim is invalid and no path is open", which is
+half of what a trust core is for. The other half: how much an agent may do alone, for how much
+of clinicians' work, at a stated risk.
+
+What changes. Each item still has its decision record and its design review before any code.
+
+1. **Yield is stated beside risk, in every wave.** Three counts and one cost, before and
+   after, on the demo agent and on the fixture that declares actions: the decisions that
+   automate; the texts that leave with no person; the proposed actions released with no
+   person; and what a person must do for a thousand decisions (decisions to review, verdicts
+   to give, actions to name, spot checks to read). A change that lowers one says by how much,
+   and why no cheaper rule protects as well.
+2. **A review has two briefs.** Find the leak, as before. And, with the same weight: what does
+   this cost in what runs with no person and in a reviewer's minutes, and would a cheaper
+   control protect as well?
+3. **New, wave T1b: a menu the case supplies.** The identifier type ADR-0027 left open. An
+   argument that must repeat one of the values the caller's input lists carries no more of the
+   agent's words than an `enum` does, so an action can name a medication or a slot and still
+   automate. A spec revision. Its record says what an input may list: an identifier, not a
+   text, or a patient's own words would ride into a chart unread.
+4. **T2 is the wave that earns, and it is judged by what its evidence costs.** The gate and
+   its guarantee stand as recommended. The first design's price was a special round for each
+   organization, so the design review examines three cheaper ways before anything is built:
+   - *The reading 0.2.0 already asks for is the evidence.* A text check: the decision
+     automates as it does and only its text waits, for one verdict. A site that reads every
+     such text for a while has graded the population the gate will see, in its normal work.
+   - *A bound that holds whenever it is read* (the confidence sequences T3 needs anyway) in
+     place of a count fixed in advance. Nothing is gained by stopping at a good moment, which
+     was the first design's fourth fault, and no site has to plan a round.
+   - *The share a person reads falls as the evidence grows*, from every text to a floor that
+     is never zero, and goes back to every text on a failure. Spot checks are then the price
+     of the automation and its ramp, not one more hold.
+
+   What that review has to settle: one reviewer's verdict in normal work is not three blind
+   graders, so the claim it supports must be named (of the texts cleared, the share the
+   reviewer on duty would have withheld); and a reviewer who stops reading makes the evidence
+   look better than it is.
+5. **T3 closes the loop both ways.** A confirmed alert holds automation by itself, as
+   recommended. The same evidence also proposes more. Every decision that waits for a person
+   is reviewed, and a random share of those that automate is spot-checked: together they are a
+   sample, with known shares, of everything the agent could automate, which reviewed cases
+   alone never were (`evals/feedback.py`). Where they support more automation at the same
+   stated risk (a lower threshold, a refitted calibration), the console says so with its
+   bound, and a named person promotes it. This is the deferred item, scheduled. A hold is
+   automatic and a widening has a name on it: that asymmetry stays. To settle in its record: a
+   reviewer who sees the recommendation agrees with it more often than a blind one would, so
+   the reviewed share flatters the agent.
+6. **T5 asks one more question:** whether the inference that gives a valid figure from many
+   judge grades and a few clinician grades can also support an operating point, so that the
+   same labels automate more. Where failures are rare it may not; the wave says which.
+
+What does not change: wave T1. No free text an agent wrote leaves unread until a judge has
+earned it, and nothing in this section loosens a gate by itself.
 
 ## Sources consulted (2026-11-27)
 

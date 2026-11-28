@@ -30,6 +30,21 @@ test first in worktrees, combined, reviewed by an engineer who built none of it,
 full suite (SQLite and Postgres) and the browser suite, merged when CI is green, then checked
 in production.
 
+**Yield beside risk (added 2026-11-28).** The owner asked why this plan is so heavy on
+non-automation. Measured, wave T1 took away nothing an agent had earned (the demo agent
+automates 326 of its 600 test decisions on 0.1.2 and on 0.2.0; what stopped is 326 texts that
+were handed on unread). The plan is one-sided all the same: one item of eight lets an agent do
+more, the one that learns from a site's decisions was deferred, a hold is automatic and
+nothing widens, and no review weighed a rule against its cost
+(`notes/trust-core.md`, "What the plan earns"). So, from here on:
+
+- Every wave's decision record states its yield beside its risk, before and after, on the demo
+  agent and on the fixture that declares actions: the decisions that automate, the texts and
+  the proposed actions that leave with no person, and what a person must do for a thousand
+  decisions. A change that lowers one says by how much, and why no cheaper rule protects as
+  well.
+- Every review has two briefs of the same weight: find the leak, and find the cost.
+
 - [ ] **Wave T1. No free text is released unread** (ADR-0027). The judge gate's first design
   (`notes/trust-core-judge-gate-draft.md`) was reviewed before anything was built and found
   unsound while a held text still went out on a label confirmation, an agent could move its
@@ -81,23 +96,48 @@ in production.
     the set of unseen characters is Unicode's own list, a range of integers is a menu only up
     to a hundred values, the console's Card says what holds free text, ten surviving mutations
     have tests.
-  - [ ] The whole suite on SQLite and Postgres and the browser suite on the final code; the
-    pull request, which is also the release's: two event kinds join the FHIR audit code
-    system, which is pinned to the released version, so the wave ships as 0.2.0.
+  - [x] The whole suite on SQLite and Postgres and the browser suite on the final code; the
+    pull request, which is also the release's (#383, merged 2026-11-28 and tagged `v0.2.0`):
+    two event kinds join the FHIR audit code system, which is pinned to the released version,
+    so the wave ships as 0.2.0.
+  - [ ] Published. The release run has built and tested everything; PyPI and the image wait
+    for the owner's approval of its `pypi` and `ghcr` environments. Then: PyPI's files
+    against the run's, a clean install, the image pulled with no sign-in, the docs site
+    redeployed, and this line.
+- [ ] **Wave T1b. A menu the case supplies** (added 2026-11-28). The identifier type ADR-0027
+  left open: an argument that must repeat one of the values the caller's input lists carries
+  no more of the agent's words than an `enum` does. Today an action that names what a manifest
+  cannot list (which medication, which slot) is a person's, and proposing it sends the whole
+  decision to a person. A spec revision; its record says what an input may list (an
+  identifier, not a text).
 - [ ] **Wave T2. A judge clears a text, kept honest by spot checks.** A round the server runs
   on the organization's own connection, on cases like those that would automate; the writer,
   the judge and their settings bound; a design fixed before grades exist; three graders; an
   exact bound on the share of cleared texts a clinician would fail; a named approval; a random
   share of cleared texts sent to a person, blind to why.
-- [ ] **Wave T3. The loop closes.** Spot checks of automated decisions; monitoring that stays
-  valid when read every day (confidence sequences); a confirmed alert holds automation by
-  itself and a person lifts it (the owner's answer to the question ADR-0010 and ADR-0019 left
-  open); the daily job covers an organization's store versions; alerts are chained and not
-  repeated.
+  Added 2026-11-28: this is the wave that earns, and it is judged by what its evidence costs.
+  Its design review examines three cheaper ways than a special round for each organization: a
+  text check (the decision automates, only its text waits for one verdict), so that the
+  reading 0.2.0 already asks for is the evidence; a bound that holds whenever it is read, in
+  place of a count fixed in advance; and a share read by a person that falls as the evidence
+  grows, to a floor that is never zero, and goes back to every text on a failure. To settle
+  there: what one reviewer's verdict in normal work supports, against three blind graders.
+- [ ] **Wave T3. The loop closes, both ways.** Spot checks of automated decisions; monitoring
+  that stays valid when read every day (confidence sequences); a confirmed alert holds
+  automation by itself and a person lifts it (the owner's answer to the question ADR-0010 and
+  ADR-0019 left open); the daily job covers an organization's store versions; alerts are
+  chained and not repeated.
+  Added 2026-11-28: the same evidence proposes more. Reviewed decisions and spot checks
+  together are a sample, with known shares, of everything the agent could automate; where they
+  support more automation at the same stated risk (a lower threshold, a refitted calibration,
+  which was the deferred item), the console says so with its bound and a named person promotes
+  it. A hold stays automatic and a widening keeps a name on it.
 - [ ] **Wave T4. The steps inside an agent.** A trace in the agent contract, kept as inputs
   are; evaluations and policy rules read it.
 - [ ] **Wave T5. Sharper statistics.** Prediction-powered inference for judged figures; a
-  bias-corrected interval for kappa; adjudication where two clinicians differ.
+  bias-corrected interval for kappa; adjudication where two clinicians differ. Added
+  2026-11-28, as a question: whether the same inference can support an operating point, so
+  that the same labels automate more (where failures are rare it may not).
 - The owner's, which no engineering replaces: a design-partner site and clinician labels (real
   outcomes); the external security review.
 
