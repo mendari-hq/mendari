@@ -1,5 +1,61 @@
 # Lessons
 
+## 2026-11-28 - communication
+
+### What happened
+The owner asked which part of the engine must be world class, took the answer (the trust core)
+and said to make it state of the art, starting with what was recommended. The recommendation
+was about method: which claims the trust core may make, and with what statistics. A wave was
+built and released on it. A day later the owner said the question was meant from a pure
+engineering standpoint: load, failure, retries, upgrades, how it is tested and run.
+
+### Root cause
+"State of the art" has two readings here, of the method and of the engineering, and they lead
+to different plans. The plan took one and never said which, so the owner agreed to words that
+meant something else to each side.
+
+### Rule
+When a request rests on a word that can be read more than one way and the readings lead to
+different plans (state of the art, world class, production ready, A+), the first reply says in
+one sentence which reading the plan takes and what the other would be, before any work longer
+than an hour. A claim about load or contention is measured before it is argued, on the real
+path and with the database at a distance: three reviews disagreed about the chain's lock until
+one benchmark counted its round trips.
+
+### Verification
+The plan's objective names the reading it takes and the one it does not. A recommendation about
+performance cites a figure and how it was measured.
+
+## 2026-11-28 - process
+
+### What happened
+The owner read the trust-core plan and asked why it is so heavy on non-automation. Counted, it
+was: of its eight items one lets an agent do more, and it was the dearest; the one that learns
+from a site's own decisions was deferred, one reason being that it can raise automation; a
+hold was automatic and nothing widened; three reviews left 27 findings and none is about what
+a rule costs. The wave that shipped took away nothing earned (the demo agent automates 326 of
+600 on 0.1.2 and on 0.2.0), so the fault is in the plan's shape, not in that wave.
+
+### Root cause
+"State of the art" was read as "no claim is invalid and no path is open", which is half of
+what a trust core is for: the other half is how much an agent may do alone, for how much of
+clinicians' work, at a stated risk. Every review was asked to find a leak, and the plan stated
+each risk with its bound and never the yield beside it, so a finding that tightens had nothing
+to be weighed against.
+
+### Rule
+A plan or a decision record that changes what needs a person states the yield beside the risk,
+measured before and after on the demo agent and on the fixture that declares actions: the
+decisions that automate, the texts and the proposed actions that leave with no person, and
+what a person must do for a thousand decisions. A review of such a change gets two briefs of
+the same weight: find the leak, and find the cost (would a cheaper control protect as well?).
+A plan of several waves is read once for its balance: which items let an agent do more, which
+take automation away, and whether anything widens when the evidence is good.
+
+### Verification
+The decision record has a "Yield" paragraph with the four figures, and the review's brief, as
+the notes keep it, holds both questions.
+
 ## 2026-11-28 - process
 
 ### What happened
