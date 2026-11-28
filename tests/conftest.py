@@ -41,6 +41,9 @@ from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
 
+# The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
+# MENDARI_LOCK_RATCHET is set.
+pytest_plugins = ["tests.lock_ratchet"]
 ROOT = Path(__file__).resolve().parents[1]
 # The synthetic agents the tests decide with (`tests/support/fixture_agents.py` writes their data)
 # are fixtures, not part of the product: here they stand where a release's bundled agents do, so

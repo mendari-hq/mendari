@@ -52,6 +52,7 @@ class Added:
     """What the proxy really added to the turns it held back, in seconds."""
 
     n: int = 0
+    min: float = 0.0
     mean: float = 0.0
     p50: float = 0.0
     p95: float = 0.0
@@ -218,6 +219,7 @@ class DelayProxy:
         if added:
             counts.added = Added(
                 n=len(added),
+                min=added[0],
                 mean=sum(added) / len(added),
                 p50=added[len(added) // 2],
                 p95=added[min(len(added) - 1, int(len(added) * 0.95))],
