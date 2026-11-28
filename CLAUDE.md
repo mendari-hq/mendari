@@ -19,6 +19,7 @@ docker run -d --name mendari-pg-test -e POSTGRES_PASSWORD=mendari-test \
 MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test uv run pytest -n 6
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
+uv run lint-imports                       # the import contracts (pyproject.toml, [tool.importlinter])
 uv run python scripts/check_doc_snippets.py  # the API examples (dashboard/snippets) on a local server
 uv run mendari demo                       # the bundled demo agent end to end, offline
 uv run python scripts/demo_agent_data.py  # regenerate the demo agent's datasets and simulated grades (--check in CI)
