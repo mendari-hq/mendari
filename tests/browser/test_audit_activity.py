@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from playwright.sync_api import Browser, Page, Route, expect
 
 from mendari.core.checkpoint import KEY_ENV
-from mendari.server import app as app_module
+from mendari.server import audit_routes
 from tests.browser.access_site import Site, access, lead, memberships, person, row, running
 from tests.browser.conftest import TRIAGE
 from tests.browser.test_accessibility import violations
@@ -48,7 +48,7 @@ def signing(browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     read of it reads the store (no minute's reuse)."""
     memberships(monkeypatch)
     monkeypatch.setenv(KEY_ENV, base64.b64encode(SEED).decode())
-    monkeypatch.setattr(app_module, "CHECKPOINT_SECONDS", 0.0)
+    monkeypatch.setattr(audit_routes, "CHECKPOINT_SECONDS", 0.0)
     with running(browser, tmp_path / "a.db") as here:
         yield here
 

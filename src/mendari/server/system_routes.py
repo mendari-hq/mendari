@@ -35,18 +35,26 @@ owns.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
-from typing import Literal
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from mendari import __version__
 from mendari.alerts import AlertSettings, check_webhook, send_test
+from mendari.core import accounts
+from mendari.core.agent import Agent
+from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
 from mendari.server import security_log, smart_check, system
-from mendari.server.auth import Auth, Principal
+from mendari.server.auth import Auth, AuthSettings, Principal, org_of
+from mendari.server.readiness import Readiness
+from mendari.server.recalls import RecallWatch
+from mendari.server.shared import DEMO_AGENT
 from mendari.standards.smart import Registration, normalize_base
 
 SYSTEM_TEST_LINE = "a test alert from the System view: nothing to do"
@@ -117,7 +125,7 @@ def add_system_routes(
     chain_broken: Callable[[bool, str], None],
 ) -> None:
     """Mount the System routes. `deployment` gathers what the checks read for a request and
-    its principal (`create_app`, which holds it); `alerts` is the alert webhook's settings
+    its principal (`system_deployment_for`, below); `alerts` is the alert webhook's settings
     (None: no webhook); `ehrs` the EHRs registered to launch, by FHIR base; `chain_broken` what
     the scheduled checkpoint does when the chain does not verify (the security log's line and
     the alert), called with whether the chain itself held and the fixed reason."""
@@ -244,6 +252,98 @@ def add_system_routes(
         store.record_run("ehr.check", "ok" if ok else "failed")
         logged(request, "system.ehr.checked", ok=ok, reason=None if ok else "fail")
         return EhrCheck(base=registered.base, ok=ok, findings=findings)
+
+
+def system_deployment_for(
+    auth: Auth,
+    store: AuditStore,
+    *,
+    health_details: Callable[[Request, Principal, str], dict[str, Any]],
+    readiness: Readiness,
+    newest_signed: Callable[[], dict[str, Any] | None],
+    served_here: Callable[[], dict[str, Agent]],
+    recall_watch: RecallWatch,
+    kept_store: AgentStore | None,
+    sign_in: AuthSettings | None,
+    operator_org: str | None,
+    first_admin: str | None,
+    cron_secret: str,
+    alerts: AlertSettings | None,
+) -> Callable[[Request, Principal], system.Deployment]:
+    """`system_deployment`, the `deployment` the System routes read. `health_details` is
+    signed-in health's own answer (`server/health_routes.py`) and `readiness` readiness's;
+    `newest_signed` the newest signed checkpoint (`server/audit_routes.py`); `served_here`
+    and `recall_watch` what the caller's organization is served and what a registry recalled;
+    `kept_store` the agent store (None: none here); the rest is what `create_app` read of the
+    deployment's settings at start-up."""
+    registry_probe = system.RegistryProbe(os.environ.get("MENDARI_REGISTRY_URL"))
+    first_admin_used = [False]  # once the database is marked, it stays marked: read until then
+
+    def system_deployment(request: Request, principal: Principal) -> system.Deployment:
+        """What the checks read (`server/system.py`), for this request: signed-in health's own
+        answer and readiness's, then what only an operator is shown (each job's last run, the
+        last checkpoint, the last alerts, who administers the operator organization)."""
+        named, administrators = None, None
+        if auth.memberships and operator_org is not None:
+            record = store.organization(operator_org)
+            named = None if record is None else str(record["name"])
+            administrators = sum(
+                accounts.ADMIN in member["roles"] and member["user_id"] is not None
+                for member in store.memberships(org=operator_org)
+            )
+        if first_admin is not None and not first_admin_used[0]:
+            first_admin_used[0] = store.first_admin() is not None
+        signed = newest_signed()
+        signed_day = None if signed is None else str(signed["date"])
+        runs = store.runs()
+        sent = store.last_alerts()
+        public = {"status": "ok", "version": __version__, "sign_in": auth.enabled}
+        # What this organization is served: the deployment's agents and its own store's.
+        served = served_here()
+        return system.Deployment(
+            health={**public, **health_details(request, principal, org_of(principal))},
+            ready=readiness.answer().body,
+            now=datetime.now(UTC),
+            accounts="open"
+            if not auth.enabled
+            else "memberships"
+            if auth.memberships
+            else "claims",
+            operator_org=operator_org,
+            operator_org_name=named,
+            administrators=administrators,
+            first_admin=(
+                "unset" if first_admin is None else "used" if first_admin_used[0] else "waiting"
+            ),
+            public_url=(sign_in.public_url if sign_in is not None else None)
+            or os.environ.get("MENDARI_PUBLIC_URL", "").strip()
+            or None,
+            forwarded=bool(request.headers.get("x-forwarded-for")),
+            scheduled=bool(cron_secret),
+            runs=runs,
+            checkpoint=store.last_checkpoint(),
+            statement_day=signed_day,
+            alerts=system.Alerts(
+                webhook=alerts is not None,
+                signed=alerts is not None and alerts.secret is not None,
+                last=sent["last"],
+                delivered=sent["delivered"],
+            ),
+            registry=registry_probe.state(),
+            agent_store=kept_store is not None,
+            served=len(served),
+            served_from_registry=sum(agent.origin == "hub" for agent in served.values()),
+            any_decision=store.any_decision(),
+            demo_only=set(served) == {DEMO_AGENT},
+            recalls=[
+                {"agent": agent.id, "version": agent.version, "reason": why}
+                for agent in served.values()
+                if (why := recall_watch.recalled(agent)) is not None
+            ],
+            ehr_checked=runs.get("ehr.check"),
+        )
+
+    return system_deployment
 
 
 def scheduled_run(store: AuditStore, job: str, *, ok: bool, detail: str | None = None) -> None:
