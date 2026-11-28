@@ -28,7 +28,7 @@ approvals are appended to a hash chain. A clinician reviews what the policy does
 | The engine's HTTP surface: REST `/api`, FHIR `/fhir` (read, search, `$decide`), CDS Hooks, the sign-in routes `/auth`, the SMART launch `/smart` | `src/mendari/server/`, `src/mendari/standards/` |
 | Authentication and authorization: OIDC sign-in, sessions, API keys, scopes, SMART Backend Services, an EHR's own signed CDS Hooks token (LP-23b, [ADR-0014](../decisions/ADR-0014-a-cds-client-is-a-principal.md)) | `server/auth.py`, `server/sessions.py`, `server/scopes.py`, `server/backend_services.py`, `server/cds_clients.py`, `standards/oidc.py` |
 | Abuse controls: the body cap, rate limits, quotas, the Origin check, CORS on `/cds-services` for the CDS clients' registered origins (LP-23c) | `server/app.py` (`BodyCap`, `_guard`), `server/limits.py`, `server/origin.py`, `server/cors.py`, `core/decision.py` (`CallBudget`) |
-| What is stored: the audit chain, PHI modes, notes, the keyed input hash | `core/audit.py`, `core/phi.py`, `core/decision.py` |
+| What is stored: the audit chain, PHI modes, notes, the keyed input hash | `core/audit/`, `core/phi.py`, `core/decision.py` |
 | What is logged | `server/security_log.py` |
 | The dashboard and the API reference in the browser: CSP, cookies, the vendored Swagger UI | `src/mendari/dashboard/`, `server/app.py` (`_security_headers`, `versioned_page`) |
 | Outbound calls (SSRF): FHIR servers, the identity provider, webhooks, model providers | `standards/fhir_client.py`, `providers/` |
@@ -177,7 +177,7 @@ would like your view on.
   data. The database alone opens nothing, and there is no server key. A row that does not open
   ends the launch, and so does an EHR that answers `401`. The access token's syntax is checked
   (`%x21-7E`, at most 16 KiB) and no refresh token is kept.
-- **The chain names who asked** (`core/audit.py`, `standards/audit_fhir.py`, threat R1): with
+- **The chain names who asked** (`core/audit/`, `standards/audit_fhir.py`, threat R1): with
   sign-in on, every new `decision.created` carries `requested_by` (a person, a key, a client or
   an EHR user), rendered as the requestor in the FHIR AuditEvent and Provenance. Events chained
   before are never rewritten.

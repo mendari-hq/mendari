@@ -20,7 +20,7 @@ import pytest
 import yaml
 
 from mendari import Agent, AuditStore, Decision, DecisionResult, Outcome
-from mendari.core import audit, tenancy
+from mendari.core import tenancy
 from mendari.core.db import PostgresSession, SqliteSession
 from mendari.core.phi import PhiPolicy
 from mendari.core.query import OneOf, Query, Within
@@ -29,7 +29,7 @@ from mendari.standards import search as S
 from mendari.standards.audit_fhir import EVENT_SYSTEM
 from mendari.standards.fhir import AGENT_TAG_SYSTEM, DECISION_ID_SYSTEM, OUTCOME_SYSTEM
 from mendari.standards.terminology import Terminology
-from tests.conftest import TRIAGE_DIR, message
+from tests.conftest import TRIAGE_DIR, message, set_in_store
 
 BASE = "https://mendari.example/fhir"
 SECRET = "SECRET-NOTE-TEXT"
@@ -53,7 +53,7 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     fake = Clock()
-    monkeypatch.setattr(audit, "_now", fake)
+    set_in_store(monkeypatch, "_now", fake)
     return fake
 
 

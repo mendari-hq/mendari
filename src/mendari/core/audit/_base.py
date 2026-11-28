@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What every part of the audit store stands on: opening and closing the database, the marks
+a protected database carries (and what they refuse), and the small helpers the parts share
+(the clock, canonical JSON, a request's organization)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from mendari.core import tenancy
+from mendari.core.audit._schema import (
+    _CHAIN_LOCK,
+    _TABLES,
+    BREAK_GLASS_REASON,
+    ENGINE_SCHEMA,
+    KNOWN,
+    PROTECTED,
+    RETIRED,
+    _migrate,
+)
+from mendari.core.db import Backend as _Backend
+from mendari.core.db import Session as _Session
+from mendari.core.db import connect
+from mendari.core.phi import PhiPolicy, key_id
+from mendari.core.rate_buckets import RateBuckets
+from mendari.errors import MendariError
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def break_glass_reason(reason: str) -> str:
+    """Why an operator acted from the command line, on one line (`BREAK_GLASS_REASON` at most);
+    a `ValueError` for none or a longer one."""
+    reason = " ".join(reason.split())
+    if not reason or len(reason) > BREAK_GLASS_REASON:
+        raise ValueError(f"give a reason of at most {BREAK_GLASS_REASON} characters")
+    return reason
+
+
+def _mark(db: _Session, name: str, value: str) -> None:
+    """Set a `settings` row unless it is set: the first value stays."""
+    db.all(
+        "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING",
+        (name, value),
+    )
+
+
+def _later(delta: timedelta) -> str:
+    """A time `delta` from now, formatted as `_now()` is (so the two compare as text)."""
+    return (datetime.now(UTC) + delta).isoformat(timespec="milliseconds")
+
+
+def _just_after(stamp: str) -> str:
+    """The first time after `stamp` (a `_now()` text) that `_now()` can write: 1 ms later."""
+    later = datetime.fromisoformat(stamp) + timedelta(milliseconds=1)
+    return later.isoformat(timespec="milliseconds")
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+class _Base(RateBuckets):
+    def __init__(
+        self,
+        target: str | Path,
+        *,
+        migrate_url: str | None = None,
+        phi: PhiPolicy | None = None,
+        marks: bool = True,
+        read_only: bool = False,
+    ):
+        """`target` is a SQLite path (or ":memory:") or a postgres:// / postgresql:// URL.
+
+        `migrate_url` is an optional direct (unpooled) Postgres URL used only for schema setup.
+        `phi` is how inputs are kept (`core/phi.py`; default: as the agent says). `marks`
+        (default): opening marks the database with this store's PHI mode and keys (`_protected`);
+        a read-only tool passes False and only reads the marks. `read_only` opens an existing
+        Mendari database and writes nothing to it, not even a mark (`core/db.py`). Every open
+        checks the schema's baseline first (`ENGINE_SCHEMA`): a database a pre-release or a
+        newer Mendari made is refused before anything is read. Every event names its
+        organization, whoever opens the database (`_bound`).
+        """
+        self.phi = phi or PhiPolicy()
+        self.read_only = read_only
+        self._db: _Backend = connect(
+            str(target),
+            schema=_TABLES,
+            migrate=_migrate,
+            lock_key=_CHAIN_LOCK,
+            baseline=ENGINE_SCHEMA,
+            migrate_url=migrate_url,
+            read_only=read_only,
+        )
+        self.path = str(target) if self._db.kind == "sqlite" else None
+        if read_only:
+            marks = False
+        # environment -> (the CapabilityStatement version served, since when): capability_since
+        self._capability_since: dict[str, tuple[str, str]] = {}
+        self._hash_epoch: str | None = None  # the hash key id this process last recorded under
+        self.protected = self._protected(marks)
+
+    def _protected_on(self, db: _Session, marks: bool = True) -> str | None:
+        if marks and self.phi.mode != "off":
+            _mark(db, PROTECTED, self.phi.mode)
+        if marks and self.phi.mode == "encrypt":
+            for known in sorted(self.phi.ring_ids):
+                _mark(db, KNOWN + known, _now())
+        found = db.one("SELECT value FROM settings WHERE name = ?", (PROTECTED,))
+        return None if found is None else str(found["value"])
+
+    def _protected(self, marks: bool = True) -> str | None:
+        """The PHI mode that first protected this database (`hash` or `encrypt`), marking it now
+        (with `marks`) if this store's mode is one; None while only mode `off` has opened it. A
+        store under `encrypt` also marks each key it holds as known."""
+        with self._db.session(exclusive=False) as db:
+            return self._protected_on(db, marks=marks)
+
+    def ready_to_keep(self) -> None:
+        """Whether this store may keep what a decision brings: not under `off` in a protected
+        database (`refuse_plaintext`), nor under `encrypt` with a key a rotation retired
+        (`_refuse_retired`). The server checks at startup; a decision before any provider runs;
+        each write again, in its own transaction."""
+        self.refuse_plaintext()
+        if self.phi.mode == "encrypt":
+            with self._db.session(exclusive=False) as db:
+                self._refuse_retired(db)
+
+    def _refuse_retired(self, db: _Session) -> None:
+        """Under `encrypt`, nothing is sealed with a key a rotation moved values off: a deployment
+        still on the previous key, once the rotation began, refuses instead of sealing what the
+        rotation would leave behind."""
+        if self.phi.mode != "encrypt":
+            return
+        current = key_id(self.phi.key)
+        if db.one("SELECT name FROM settings WHERE name = ?", (RETIRED + current,)):
+            raise MendariError(
+                f"This deployment's PHI key {current} was retired by a key rotation: deploy the "
+                "current MENDARI_PHI_KEY (the retired one belongs in MENDARI_PHI_READ_KEYS)."
+            )
+
+    def _refuse_plaintext(self, db: _Session) -> None:
+        if self.phi.mode != "off":
+            return
+        if self.protected is None:
+            self.protected = self._protected_on(db)
+        if self.protected:
+            raise MendariError(
+                f"This database is protected (first kept under PHI mode {self.protected}): run "
+                "with the deployment's PHI mode, hash or encrypt, and its keys. A protected "
+                "database never takes plaintext again."
+            )
+
+    def refuse_plaintext(self) -> None:
+        """Mode `off` keeps no input text (an input in its record, a note) in a database a
+        protected mode kept: the server refuses to start so, and a decision or a write here
+        refuses before it begins. Until the mark is set, each check reads it again (another
+        process may set it)."""
+        if self.phi.mode != "off":
+            return
+        if self.protected is None:
+            self.protected = self._protected()
+        if self.protected:
+            raise MendariError(
+                f"This database is protected (first kept under PHI mode {self.protected}): run "
+                "with the deployment's PHI mode, hash or encrypt, and its keys. A protected "
+                "database never takes plaintext again."
+            )
+
+    @property
+    def backend(self) -> str:
+        return self._db.kind
+
+    def ping(self, timeout_s: float) -> None:
+        """One read of the chain's table, bounded by `timeout_s` (the readiness route, LP-21):
+        it proves this store's schema answers, where `SELECT 1` would pass on an empty file or
+        another database. Raises whatever the database raised; creates and writes nothing."""
+        self._db.ping("SELECT 1 FROM audit_events LIMIT 1", timeout_s)
+
+    def close(self) -> None:
+        self._db.close()
+
+
+def _scope() -> tuple[str, tuple[str, ...]]:
+    """The SQL condition (on the table aliased `d`) that keeps a query to the organization this
+    request acts for; nothing in open mode."""
+    org = tenancy.current()
+    if org is None:
+        return "1 = 1", ()
+    return "d.org = ?", (org,)
+
+
+def _key(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(_canonical(value).encode()).hexdigest()

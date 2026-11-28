@@ -119,4 +119,5 @@ nav:
       - "ADR-0028: An older writer is refused by the database": decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md
       - "ADR-0029: Every wait is bounded": decisions/ADR-0029-every-wait-is-bounded.md
   - Project:
+      - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md
