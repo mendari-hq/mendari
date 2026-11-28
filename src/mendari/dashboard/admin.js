@@ -648,7 +648,7 @@ function wholeNumber(form, selector, what) {
 
 // -- API keys -----------------------------------------------------------------------------------
 
-const KEY_DAYS = 90; // core/audit.py KEY_DAYS, for a key made by hand
+const KEY_DAYS = 90; // core/audit/ KEY_DAYS, for a key made by hand
 
 // A key's scope in words: its preset's title (the scope one hover away), the role's own, or the
 // scope itself.
@@ -1052,7 +1052,7 @@ async function jwkFromSpki(base64) {
 }
 
 // RFC 7638: SHA-256 of the required members, in order, without whitespace, base64url (as
-// core/audit.py `_thumbprint` computes it).
+// core/audit/ `_thumbprint` computes it).
 async function thumbprint(jwk) {
   const members = jwk.kty === "RSA" ? ["e", "kty", "n"] : ["crv", "kty", "x", "y"];
   const body = JSON.stringify(Object.fromEntries(members.map((m) => [m, jwk[m]])));
@@ -1251,7 +1251,7 @@ const ACTIVITY_TEXT = {
   "agent_connection.origin_allowed": "Agent connection's address allowed by an operator",
 };
 
-// What an event is about, by its chain id's prefix (core/audit.py SUBJECT_TABLES).
+// What an event is about, by its chain id's prefix (core/audit/ SUBJECT_TABLES).
 const SUBJECT_TEXT = {
   key: "API key", client: "Client", governance: "Automation approval", registry_approval: "Registry approval",
   hold: "Automation hold", eval: "Evaluation report", org: "Organization", membership: "Member",

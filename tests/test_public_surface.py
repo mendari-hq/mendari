@@ -20,7 +20,6 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from mendari.core import audit as audit_module
 from mendari.core import db as db_module
 from mendari.core.audit import _CHAIN_LOCK, SESSION_PURGE_BATCH, AuditStore
 from mendari.errors import FhirError, MendariError
@@ -29,7 +28,7 @@ from mendari.server.auth import Auth, Principal, person_id
 from mendari.server.scopes import DECIDE
 from mendari.standards import oidc
 from mendari.standards.fhir_client import GuardedHttp
-from tests.conftest import message, run_async, without_request_id
+from tests.conftest import message, run_async, set_in_store, without_request_id
 from tests.support.platform import BUNDLE, TRIAGE_API
 from tests.test_auth import IDP, FakeIdp, key_for, sign_in, signing_in_with
 
@@ -92,7 +91,7 @@ def test_a_new_version_is_later_even_when_the_clock_stands_still_or_goes_back(
     """Versions recorded within one millisecond, or by an instance whose clock is behind, still
     get times in order: the statement's `date` never repeats or goes back."""
     clock = ["2026-10-09T12:00:00.000+00:00"]
-    monkeypatch.setattr(audit_module, "_now", lambda: clock[0])
+    set_in_store(monkeypatch, "_now", lambda: clock[0])
     with AuditStore(db_target) as one, AuditStore(db_target) as other:
         times = [
             one.capability_since("local", "v1"),

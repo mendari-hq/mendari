@@ -30,7 +30,6 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari import cli as cli_module
 from mendari.cli import main
-from mendari.core import audit as audit_module
 from mendari.core.phi import PhiMode, PhiPolicy
 from mendari.errors import MendariError, NoteError
 from mendari.server.app import create_app, mounted_routes
@@ -45,6 +44,7 @@ from tests.conftest import (
     hosted,
     message,
     security_lines,
+    set_in_store,
     signed_in,
 )
 from tests.test_record_hygiene import (
@@ -695,7 +695,7 @@ def test_purging_everything_is_asked_for_on_the_command_line(
 def test_retention_purges_in_batches_and_chains_a_summary(
     db_target: str, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(audit_module, "PURGE_BATCH", 2)
+    set_in_store(monkeypatch, "PURGE_BATCH", 2)
     store = AuditStore(db_target, phi=policy("encrypt"))
     assert store.last_purge() is None
     decide = Decision(triage_agent, store=store)

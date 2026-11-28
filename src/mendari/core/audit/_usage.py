@@ -1,0 +1,189 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The usage ledger (remote calls by day, organization, provider type and purpose) and the
+daily counts a deployment's limits read: per provider, organization and principal."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+from mendari.core import clock
+from mendari.core.audit._base import _Base
+from mendari.core.audit._schema import USAGE_PURPOSES
+from mendari.core.db import Session as _Session
+from mendari.errors import ProviderError
+
+if TYPE_CHECKING:
+    from mendari.providers.base import Metered
+
+
+def usage_totals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The usage ledger's rows (`AuditStore.usage_ledger`) summed by provider type and purpose:
+    calls, priced calls, tokens, and the cost, None (unknown) unless every call was priced."""
+    totals: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        total = totals.setdefault(
+            (row["provider_type"], row["purpose"]),
+            {
+                "provider_type": row["provider_type"],
+                "purpose": row["purpose"],
+                "calls": 0,
+                "priced_calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+            },
+        )
+        for count in ("calls", "priced_calls", "input_tokens", "output_tokens"):
+            total[count] += row[count]
+        cost = row["cost_usd"]
+        total["cost_usd"] = (
+            None if cost is None or total["cost_usd"] is None else (total["cost_usd"] + cost)
+        )
+    return [totals[key] for key in sorted(totals)]
+
+
+def _add_usage(db: _Session, org: str, purpose: str, usage: Mapping[str, Metered]) -> None:
+    """Add remote calls (`providers.base.Metered` by provider type) to today's usage ledger
+    rows of `org` and `purpose`, in the caller's transaction: providers never write."""
+    if purpose not in USAGE_PURPOSES:
+        raise ValueError(f"a usage purpose is one of {USAGE_PURPOSES}")
+    day = clock.today().isoformat()
+    for provider_type, metered in sorted(usage.items()):
+        if not metered.calls:
+            continue
+        db.all(
+            "INSERT INTO usage_ledger (day, org, provider_type, purpose, calls, priced_calls, "
+            "input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (day, org, provider_type, purpose) DO UPDATE SET "
+            "calls = usage_ledger.calls + excluded.calls, "
+            "priced_calls = usage_ledger.priced_calls + excluded.priced_calls, "
+            "input_tokens = usage_ledger.input_tokens + excluded.input_tokens, "
+            "output_tokens = usage_ledger.output_tokens + excluded.output_tokens, "
+            "cost_usd = usage_ledger.cost_usd + excluded.cost_usd",
+            (
+                day,
+                org,
+                provider_type,
+                purpose,
+                metered.calls,
+                metered.priced,
+                metered.input_tokens,
+                metered.output_tokens,
+                metered.cost_usd,
+            ),
+        )
+
+
+class _Usage(_Base):
+    def usage_ledger(
+        self, org: str | None = None, *, since: str | None = None, until: str | None = None
+    ) -> list[dict[str, Any]]:
+        """The usage ledger (LP-21g): remote calls by day, organization, provider type and
+        purpose (`USAGE_PURPOSES`), of `org` if given (None: every organization), from `since`
+        to `until` (local calendar days, ISO dates, both included). Each row has its calls, the
+        calls that were priced, their tokens, and `cost_usd`: the cost, or None (unknown)
+        unless every call was priced, never a partial sum."""
+        where, params = ["1 = 1"], []
+        for clause, value in (("org = ?", org), ("day >= ?", since), ("day <= ?", until)):
+            if value is not None:
+                where.append(clause)
+                params.append(value)
+        with self._db.session(exclusive=False) as db:
+            rows = db.all(
+                "SELECT day, org, provider_type, purpose, calls, priced_calls, input_tokens, "
+                f"output_tokens, cost_usd FROM usage_ledger WHERE {' AND '.join(where)} "
+                "ORDER BY day, org, provider_type, purpose",
+                tuple(params),
+            )
+        return [
+            {
+                **{key: value for key, value in row.items() if key != "cost_usd"},
+                "cost_usd": row["cost_usd"] if row["priced_calls"] == row["calls"] else None,
+            }
+            for row in rows
+        ]
+
+    def consume(self, provider: str, *, daily_limit: int | None) -> None:
+        """Count one call to a metered provider; raise `budget_exhausted` past the daily limit
+        (None: count without a limit). Days are local calendar days (`core.clock`)."""
+        if daily_limit is not None and daily_limit < 1:  # admits nothing, and writes nothing
+            raise ProviderError("budget_exhausted", f"daily {provider} limit of {daily_limit}")
+        day = clock.today().isoformat()
+        cap = ""
+        params: list[Any] = [day, provider]
+        if daily_limit is not None:
+            cap = " WHERE provider_usage.calls < ?"
+            params.append(daily_limit)
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "INSERT INTO provider_usage (day, provider, calls) VALUES (?, ?, 1) "
+                "ON CONFLICT (day, provider) DO UPDATE SET calls = provider_usage.calls + 1"
+                f"{cap} RETURNING calls",
+                params,
+            )
+        if daily_limit is not None and (row is None or row["calls"] > daily_limit):
+            raise ProviderError("budget_exhausted", f"daily {provider} limit of {daily_limit}")
+
+    def consume_org(self, org: str, metric: str, *, daily_limit: int) -> int | None:
+        """Count one `metric` (decisions, or a provider type's calls) for `org` today; the count
+        it reached, or None when the organization's daily limit was already reached (nothing
+        counted). One statement, so instances never count past the limit together."""
+        if daily_limit < 1:  # admits nothing, and writes nothing (the INSERT would count one)
+            return None
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "INSERT INTO org_usage (day, org, metric, count) VALUES (?, ?, ?, 1) "
+                "ON CONFLICT (day, org, metric) DO UPDATE SET count = org_usage.count + 1 "
+                "WHERE org_usage.count < ? RETURNING count",
+                (clock.today().isoformat(), org, metric, daily_limit),
+            )
+        if row is None or int(row["count"]) > daily_limit:  # a limit of 0 admits nothing
+            return None
+        return int(row["count"])
+
+    def consume_principal(self, principal: str, *, daily_limit: int, cost: int = 1) -> int | None:
+        """Count `cost` decisions for `principal` (its opaque id, `Principal.id`) today, all or
+        none: the count it reached, or None when they would pass its daily cap (nothing is
+        counted, nor written). One statement, as `consume_org`: instances never count past the
+        cap together. Not part of the audit chain."""
+        if cost < 1:
+            raise ValueError("cost must be at least 1")
+        if cost > daily_limit:  # a cap of 0 admits nothing, and writes nothing
+            return None
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "INSERT INTO principal_usage (day, principal, count) VALUES (?, ?, ?) "
+                "ON CONFLICT (day, principal) DO UPDATE SET count = principal_usage.count + ? "
+                "WHERE principal_usage.count + ? <= ? RETURNING count",
+                (clock.today().isoformat(), principal, cost, cost, cost, daily_limit),
+            )
+        return None if row is None else int(row["count"])
+
+    def principal_usage(self, principal: str) -> int:
+        """The decisions `principal` asked for today."""
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT count FROM principal_usage WHERE day = ? AND principal = ?",
+                (clock.today().isoformat(), principal),
+            )
+        return int(row["count"]) if row else 0
+
+    def org_usage(self, org: str) -> dict[str, int]:
+        """What `org` has used today, by metric."""
+        with self._db.session(exclusive=False) as db:
+            rows = db.all(
+                "SELECT metric, count FROM org_usage WHERE day = ? AND org = ?",
+                (clock.today().isoformat(), org),
+            )
+        return {row["metric"]: int(row["count"]) for row in rows}
+
+    # -- rate limits: `RateBuckets` (`core/rate_buckets.py`) ---------------------------------
+
+    def usage(self, provider: str) -> int:
+        day = clock.today().isoformat()
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT calls FROM provider_usage WHERE day = ? AND provider = ?", (day, provider)
+            )
+        return int(row["calls"]) if row else 0
