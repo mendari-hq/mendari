@@ -27,6 +27,7 @@ from mendari.core.https_only import is_local_host
 from mendari.core.phi import PhiPolicy
 from mendari.errors import AuthError, MendariError
 from mendari.server import app as app_module
+from mendari.server import errors as errors_module
 from mendari.server import smart_routes
 from mendari.server.app import DASHBOARD_DIR, create_app, mounted_routes
 from mendari.server.auth import CDS_PATH, permission_for
@@ -290,7 +291,7 @@ def test_a_refused_request_never_reaches_the_store_a_body_or_a_handler(
             continue
         refused = client.request(method, concrete(path), headers=cross, content=b"{}")
         assert refused.status_code == 403, (method, path)
-        if app_module._FHIR_ROUTE.match(path):  # an OperationOutcome: the id in the header only
+        if errors_module._FHIR_ROUTE.match(path):  # an OperationOutcome: the id in the header only
             assert refused.json()["issue"][0]["diagnostics"] == REFUSED, path
             assert refused.headers["x-request-id"], path
         else:
