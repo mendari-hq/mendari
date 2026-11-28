@@ -20,7 +20,72 @@ The loop, and where the platform stands:
    the dashboard: discover, pull, shadow on real workflows, validate locally, approve.
 5. **Share back:** site evidence (signed counts, never cases): in place on the Hub.
 
-## Plan: the trust core to the state of the art (2026-11-27, owner request), the current work
+## Plan: the engine to the state of the art in engineering (2026-11-28, owner request), the current work
+
+**Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
+behaves under load, failure, retries and upgrades, and how it is tested and run. The program is
+`notes/engineering.md`: what three reviews found (each fact checked again), what was measured,
+the thirteen statements "state of the art" is taken to mean, and where each reviewer's point
+went. Every statement is to be held by a machine: a test or a job that fails when it stops
+being true. Each wave has a decision record first and is one pull request: a design review
+before any code (what could go wrong, and what the design costs), built test first in
+worktrees, combined, reviewed twice by engineers who built none of it, run on the full suite
+(SQLite and Postgres) and the browser suite, merged when CI is green, then checked in
+production. Each wave ends with its numbers: the benchmark before and after, and the demo
+agent's evaluation unchanged (326 of its 600 test decisions automate).
+
+- [ ] **Wave E0. Bounds and a fence** (ships as 0.2.1).
+  - [ ] A writer that does not know the rules cannot write: the store's mark is read with the
+    chain's head in every chained write, under the chain's lock; 0.2.1 raises it, so 0.1.2 and
+    0.2.0 refuse the database when they start.
+  - [ ] Every wait on the database is bounded (the lock, a statement, an idle transaction, a
+    connection); a wait that runs out is a 503 that says when to retry.
+  - [ ] Readers never wait behind writers: separate connections, and at most one writer for
+    each process waits in the database.
+  - [ ] Slow model calls cannot starve the rest: a bound on decisions in flight, for a process
+    and for an organization; liveness without a thread or the database; a breaker for each
+    upstream; jitter on a retry.
+  - [ ] `repeat` and `check` ask at once, with the answers they give in series.
+  - [ ] The monitoring job finishes and tells the truth: its work is kept for each
+    organization and day, a run that left some is not ok, and the job says how many.
+  - [ ] A stop lets decisions in flight finish.
+- [ ] **Wave E1. Instruments.** One clock; coverage by branch with a floor; mutation testing
+  on the gate code with a floor; fail points at every commit; the simulator (the real store
+  under a seeded scheduler, with crashes, against a reference model, on both databases); a
+  formal model of decide, hold, review, release and retry, checked in CI, which must show
+  today's two faults before E2 fixes them; the review and action states tested as a machine;
+  fuzzing of every parser of untrusted input and of the API from its contract; traces and
+  metrics with nothing a patient wrote; the benchmark in CI with the database at 0, 1 and
+  5 ms.
+- [ ] **Wave E2. The retry contract.** Idempotency keys on every route that changes
+  something; asking again never gets a more automated answer; a hold is a line in time (no
+  release commits after it, and no cache stands between); a release is a signed, short-lived
+  statement a target checks offline; an effect has a receipt. Held by the model and the
+  simulator, and by one permanent scenario: a queue assignment through two instances, answers
+  dropped around both commits, retries at once, a hold during the run.
+- [ ] **Wave E3. The log: in order, proven, fast.** No lock across a round trip (a chained
+  write is one statement, and a test counts a decision's round trips); a Merkle tree over the
+  events with a signed head at every batch and the old chain's head as its first leaf; a
+  receipt with each decision, checked offline; each head proven to extend the last; witnesses
+  outside the operator; a page that specifies the log, test vectors and a second verifier in
+  another language; verification in pieces; the registry the same, with its client checking.
+- [ ] **Wave E4. Replay, upgrades and recovery.** A decision replayed with no model; the last
+  release and this one writing to one database in CI; migrations that expand, then contract;
+  a restore that reconciles by itself from a journal kept apart, with what is lost and how
+  long it takes measured.
+- [ ] **Wave E5. Tenancy, keys and artifacts.** Row-level security on every table that has an
+  organization; a key for each organization, wrapped by a key manager; texts that cannot leak
+  by type; images signed, with provenance; builds that repeat; a release that checks what it
+  published.
+- [ ] **Wave E6. Structure and clients.** Import contracts in CI and the three large files
+  split along the boundaries the waves made; clients in Python and TypeScript with retries
+  and idempotency built in; MCP over HTTP with sign-in.
+
+## Plan: the trust core to the state of the art (2026-11-27, owner request), parked 2026-11-28
+
+Parked: wave T1 is released (0.2.0) and stays; waves T1b to T5 are about method, were never
+built, and wait for the owner's word. The engineering plan above is the current work.
+
 
 **What the owner meant (2026-11-28).** Asked again, the owner said "state of the art" was meant
 from a pure engineering standpoint: how the engine behaves under load, failure, retries and
@@ -58,7 +123,7 @@ nothing widens, and no review weighed a rule against its cost
   well.
 - Every review has two briefs of the same weight: find the leak, and find the cost.
 
-- [ ] **Wave T1. No free text is released unread** (ADR-0027). The judge gate's first design
+- [x] **Wave T1. No free text is released unread** (ADR-0027), released as 0.2.0. The judge gate's first design
   (`notes/trust-core-judge-gate-draft.md`) was reviewed before anything was built and found
   unsound while a held text still went out on a label confirmation, an agent could move its
   words into an action's arguments, and a `contact` action with a free-text message was
@@ -113,10 +178,12 @@ nothing widens, and no review weighed a rule against its cost
     pull request, which is also the release's (#383, merged 2026-11-28 and tagged `v0.2.0`):
     two event kinds join the FHIR audit code system, which is pinned to the released version,
     so the wave ships as 0.2.0.
-  - [ ] Published. The release run has built and tested everything; PyPI and the image wait
-    for the owner's approval of its `pypi` and `ghcr` environments. Then: PyPI's files
-    against the run's, a clean install, the image pulled with no sign-in, the docs site
-    redeployed, and this line.
+  - [x] Published 2026-11-28: the owner approved the run's `pypi` and `ghcr` environments.
+    Checked: the wheel and the sdist PyPI serves are the run's, byte for byte (sha256), each
+    with its provenance (GitHub, `release.yml`, environment `pypi`); a clean install from
+    PyPI runs `mendari test` on the demo agent (3 of 3); the image `v0.2.0` is read and pulled
+    with no sign-in, both architectures, and reports 0.2.0; the hosted engine reports 0.2.0
+    and its status checks pass; the docs site redeployed from `main`.
 - [ ] **Wave T1b. A menu the case supplies** (added 2026-11-28). The identifier type ADR-0027
   left open: an argument that must repeat one of the values the caller's input lists carries
   no more of the agent's words than an `enum` does. Today an action that names what a manifest
