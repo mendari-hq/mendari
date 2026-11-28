@@ -13,17 +13,25 @@ job, unprotected, if it does not exist, and runs the job with no approval; this 
 refuses whenever the API cannot show the evidence (fail closed). Reads GITHUB_REPOSITORY and
 GH_TOKEN.
 
+`digest ARCHIVE`: the digest of the image index an OCI archive holds, printed alone. It is what
+`skopeo copy --all` pushes for the tag, so the publishing job signs it and attests to it: the
+digest of the archive that was tested, never what a tag names at that moment. An archive that
+does not hold exactly one index, whole, is refused.
+
     python3 scripts/check_release.py version refs/tags/v0.1.0
     python3 scripts/check_release.py environment pypi
+    python3 scripts/check_release.py digest /tmp/image/mendari-engine.tar
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -34,6 +42,8 @@ TAG = re.compile(r"^v(?P<version>\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?)$")
 API = "https://api.github.com"
 # owner/name, as GitHub sets it; never `.` or `..`, which would leave the repository path.
 REPOSITORY = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?$)[\w.-]+")
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def versions(root: Path = ROOT) -> dict[str, set[str]]:
@@ -111,6 +121,33 @@ def reviewer_problems(repository: dict[str, Any], environment: dict[str, Any]) -
     return found
 
 
+def index_digest(archive: Path) -> str:
+    """The digest of the one image index an OCI archive holds (its `index.json` names it), once
+    the index itself is found in the archive under that sha256."""
+
+    def held(opened: tarfile.TarFile, name: str) -> bytes | None:
+        try:
+            member = opened.extractfile(name)
+        except KeyError:
+            return None
+        return None if member is None else member.read()
+
+    with tarfile.open(archive) as opened:
+        listed = held(opened, "index.json")
+        if listed is None:
+            raise ValueError("no index.json: not an OCI archive")
+        manifests = json.loads(listed).get("manifests") or []
+        if len(manifests) != 1 or manifests[0].get("mediaType") != OCI_INDEX:
+            raise ValueError("not one image index (built for several platforms)")
+        digest = str(manifests[0].get("digest"))
+        if not DIGEST.fullmatch(digest):
+            raise ValueError("an index named by something else than a sha256")
+        index = held(opened, "blobs/" + digest.replace(":", "/"))
+        if index is None or hashlib.sha256(index).hexdigest() != digest.split(":")[1]:
+            raise ValueError(f"the index it names, {digest}, is not in it")
+    return digest
+
+
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=root, capture_output=True, text=True, check=True
@@ -134,10 +171,17 @@ def _get(path: str, token: str) -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] not in {"version", "environment"}:
+    if len(argv) != 2 or argv[0] not in {"version", "environment", "digest"}:
         print(__doc__, file=sys.stderr)
         return 2
     command, value = argv
+    if command == "digest":
+        try:
+            print(index_digest(Path(value)))
+        except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+            print(f"refused: {value}: {error}", file=sys.stderr)
+            return 1
+        return 0
     if command == "version":
         tag = value.removeprefix("refs/tags/")
         if tag != value or not value.startswith("refs/"):

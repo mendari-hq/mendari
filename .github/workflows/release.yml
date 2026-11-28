@@ -8,7 +8,9 @@ name: release
 #      workflow from" and publish off: the run, its workflow file and every job are then the
 #      tagged commit (`github.sha`), which the `v*` rule on the environments allows. It checks the
 #      tag and the version, runs the tests, builds the sdist, the wheel and the image (amd64 and
-#      arm64), and tests each. Run from a branch, it refuses at the first step;
+#      arm64), and tests each; the sdist and the wheel must also be what the commit builds a
+#      second time, elsewhere (scripts/check_rebuild.py). Run from a branch, it refuses at the
+#      first step;
 #   3. rehearses on TestPyPI first: from a pre-release tag (`v0.1.0rc1`), publish on, target
 #      `testpypi` (the default); TestPyPI's copy is checked byte for byte against the tested
 #      wheel, installed on a clean runner and run (`mendari test`);
@@ -17,7 +19,12 @@ name: release
 #      environment's reviewer approves; its first step then checks, through the API, that the
 #      repository is public and the environment has required reviewers, refusing when it cannot
 #      tell (an environment a job names is created unprotected if it does not exist, and would
-#      need no approval).
+#      need no approval). Each image pushed, and the image of its source, is then signed and
+#      given a provenance attestation, by its digest (Sigstore, with no key to keep: the
+#      certificate is issued to this workflow at this tag). The run ends by checking what it
+#      published as anyone can, with no sign-in (job `verify-release`,
+#      scripts/verify_release.py): what PyPI serves is what was built and carries its
+#      provenance, a clean install runs, each image is read, pulled, signed and attested.
 # PyPI and TestPyPI use trusted publishing (environments `pypi` and `testpypi`): no API token is
 # stored anywhere. Images, for linux/amd64 and linux/arm64, go to GitHub Container Registry with
 # a release to PyPI (environment `ghcr`): each is built once, tested on both architectures, and
@@ -65,7 +72,10 @@ jobs:
       - name: No secret anywhere in the history this release is built from (the tag's run of the scan)
         run: sh scripts/secret_scan.sh
       - run: uv sync --locked && uv run pytest -q
-      - run: uv build
+      - name: Build the sdist and the wheel, every entry stamped with the tagged commit's time
+        run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build
+      - name: The commit, built again in another folder, time zone, locale and umask, gives these very files
+        run: python3 scripts/check_rebuild.py --against dist
       - name: The sdist holds only what a source build needs; no package holds notes, plans, agent or CI files, or SNOMED CT
         run: |
           uv run python scripts/check_sdist.py dist/mendari-*.tar.gz
@@ -214,7 +224,9 @@ jobs:
 
   publish-images:
     # Each image is a deployment the reviewer approves in the run; with a release to PyPI only,
-    # and only once every image passed its licence checks and its source was collected.
+    # and only once every image passed its licence checks and its source was collected. Pushed,
+    # the image and the image of its source are each signed and given a provenance attestation,
+    # by digest: the digest of the archive that was tested, which the push must report too.
     needs: [build, images, image-sources]
     if: inputs.publish && inputs.target == 'pypi' && !github.event.repository.private
     runs-on: ubuntu-latest
@@ -222,7 +234,9 @@ jobs:
     permissions:
       contents: read
       actions: read  # the environment's protection rules, for the guard
-      packages: write
+      packages: write  # the two images, and the signature and the attestation beside each
+      id-token: write  # the certificate Sigstore issues to this job, for a few minutes, to sign with
+      attestations: write  # GitHub's own copy of each provenance attestation
     strategy:
       fail-fast: false
       matrix:
@@ -245,21 +259,76 @@ jobs:
         with:
           name: image-sources
           path: /tmp/sources
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Push the image's corresponding source, then the tested archive, both architectures
+        id: push
         env:
           NAME: ${{ matrix.name }}
           OWNER: ${{ github.repository_owner }}
           TAG: ${{ github.ref_name }}
         run: |
+          # What is signed below is a digest, never a tag: the one each archive names for its
+          # index, as the archive was tested. The push must report that same digest.
+          sources_digest="$(python3 scripts/check_release.py digest /tmp/sources/image-sources.tar)"
+          digest="$(python3 scripts/check_release.py digest "/tmp/image/${NAME}.tar")"
           # skopeo reads the login above (docker's config) and pushes each archive as it is. The
           # source goes first, so the image is never published without it beside it.
-          skopeo copy --all "oci-archive:/tmp/sources/image-sources.tar" "docker://ghcr.io/${OWNER,,}/${NAME}:${TAG}-sources"
-          skopeo copy --all "oci-archive:/tmp/image/${NAME}.tar" "docker://ghcr.io/${OWNER,,}/${NAME}:${TAG}"
+          skopeo copy --all --digestfile /tmp/sources.digest "oci-archive:/tmp/sources/image-sources.tar" "docker://ghcr.io/${OWNER,,}/${NAME}:${TAG}-sources"
+          skopeo copy --all --digestfile /tmp/image.digest "oci-archive:/tmp/image/${NAME}.tar" "docker://ghcr.io/${OWNER,,}/${NAME}:${TAG}"
+          for pushed in "/tmp/sources.digest ${sources_digest}" "/tmp/image.digest ${digest}"; do
+            read -r reported tested <<< "$pushed"
+            if [ "$(cat "$reported")" != "$tested" ]; then
+              echo "refused: pushed $(cat "$reported"), and the tested archive is ${tested}" >&2
+              exit 1
+            fi
+          done
+          {
+            echo "name=ghcr.io/${OWNER,,}/${NAME}"
+            echo "digest=${digest}"
+            echo "sources-digest=${sources_digest}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Sign both, by digest, with the certificate Sigstore issues to this job (no key is kept)
+        env:
+          NAME: ${{ steps.push.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          SOURCES_DIGEST: ${{ steps.push.outputs.sources-digest }}
+        run: |
+          # The signature is kept in the registry beside what it signs, and in Sigstore's public
+          # log. cosign reads the login above too.
+          cosign sign --yes "${NAME}@${SOURCES_DIGEST}"
+          cosign sign --yes "${NAME}@${DIGEST}"
+      # What the provenance attests, and what it does not. GitHub's action writes a SLSA
+      # provenance statement from this job's own identity token, signs it as above and keeps it
+      # in the registry beside the image, in Sigstore's log and with the repository: the digest
+      # it names was published by a run of this workflow at this tag and commit, on a runner
+      # GitHub hosts, and it names the run. It is made here, by the job that pushes, about an
+      # image the `images` job built and tested and handed over as an artifact of this run; the
+      # push step checked that what was pushed is that archive. So the statement is this run's,
+      # not the building job's, and it describes no build step: what went into the image
+      # (BuildKit's own provenance, with the base images by digest, and the SBOM) is inside the
+      # index this digest covers, unsigned by itself. Any step of this job could have asked for
+      # the same certificate, so this is SLSA build level 2, not 3.
+      - name: Attest the image's provenance, by its digest, kept in the registry beside it
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false  # GitHub's inventory of artifacts: it would need one more write permission
+      - name: Attest the source image's
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.sources-digest }}
+          push-to-registry: true
+          create-storage-record: false
 
   publish-testpypi:
     # The rehearsal: the same tested files, to TestPyPI, through its own protected environment.
@@ -327,3 +396,36 @@ jobs:
           /tmp/clean/bin/pip install --quiet --no-deps "$served"
           /tmp/clean/bin/mendari --version
           /tmp/clean/bin/mendari test mendari/portal-message-agent
+
+  verify-release:
+    # What the release published, checked as anyone can check it, with no sign-in anywhere: this
+    # job is given no secret and no token, signs in to no registry and names no environment
+    # (scripts/verify_release.py, which a person runs the same way for any release:
+    # docs/operations/verifying-a-release.md). What PyPI serves is what the build made, byte for
+    # byte, and carries provenance signed for this workflow at this tag; a clean install from
+    # PyPI is that wheel and runs; each image's index is read and holds both architectures and
+    # its SBOMs; each image and the image of its source is signed and attested for this workflow
+    # at this tag; and the image is pulled and reports the version. PyPI and the registry take a
+    # moment to show a new release: what is not served yet is asked for again, every 30 seconds,
+    # for five minutes at most in all.
+    needs: [publish-pypi, publish-images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: The release is what was built, signed by this workflow at this tag, for anyone to check
+        env:
+          TAG: ${{ github.ref_name }}
+        run: >-
+          python3 scripts/verify_release.py --version "${TAG#v}" --repository "$GITHUB_REPOSITORY"
+          --dist dist --require-signatures --attempts 11 --wait 30

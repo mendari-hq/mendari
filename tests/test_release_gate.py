@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """The release workflow's gates (scripts/check_release.py): the version is the same wherever it is
-written and has its CHANGELOG.md section, a tag is a release tag naming the commit built, and a
+written and has its CHANGELOG.md section, a tag is a release tag naming the commit built, a
 publishing job runs only on a public repository from an environment with required reviewers,
-refusing whenever the API cannot show it."""
+refusing whenever the API cannot show it, and what is signed is the digest the tested archive
+names for itself."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
+import json
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -191,3 +196,66 @@ def test_the_environment_guard_fails_closed(
         monkeypatch.setenv("GITHUB_REPOSITORY", repository)
         assert check.main(["environment", name]) == 1
     assert check.main(["publish", "now"]) == 2
+
+
+# -- the digest a release signs --------------------------------------------------------------------
+
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+INDEX = json.dumps({"schemaVersion": 2, "mediaType": OCI_INDEX, "manifests": []}).encode()
+INDEX_DIGEST = "sha256:" + hashlib.sha256(INDEX).hexdigest()
+
+
+def _archive(path: Path, listed: list[dict[str, Any]], blobs: dict[str, bytes]) -> Path:
+    """An OCI archive as `docker buildx build --output type=oci` writes one: `index.json` names
+    what it holds, and each thing is a file named by its sha256."""
+    files = {"index.json": json.dumps({"schemaVersion": 2, "manifests": listed}).encode()}
+    files.update(
+        {"blobs/" + digest.replace(":", "/"): content for digest, content in blobs.items()}
+    )
+    with tarfile.open(path, "w") as archive:
+        for name, content in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    return path
+
+
+def test_the_digest_signed_is_the_one_index_the_tested_archive_holds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`skopeo copy --all` pushes that index as it is, so its digest is what the registry
+    answers with for the tag (for 0.2.0, the archive the run tested names sha256:8e6168d9…403d,
+    which is what the registry serves for v0.2.0)."""
+    listed = {"mediaType": OCI_INDEX, "digest": INDEX_DIGEST, "size": len(INDEX)}
+    archive = _archive(tmp_path / "image.tar", [listed], {INDEX_DIGEST: INDEX})
+    assert check.index_digest(archive) == INDEX_DIGEST
+    assert check.main(["digest", str(archive)]) == 0
+    said = capsys.readouterr()
+    assert (said.out, said.err) == (INDEX_DIGEST + "\n", "")  # alone: a step reads it whole
+
+
+def test_an_archive_that_does_not_hold_one_whole_index_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    listed = {"mediaType": OCI_INDEX, "digest": INDEX_DIGEST, "size": len(INDEX)}
+    image = {**listed, "mediaType": "application/vnd.oci.image.manifest.v1+json"}
+    other = "sha256:" + "0" * 64
+    refused = {
+        "two": ([listed, listed], {INDEX_DIGEST: INDEX}, "not one image index"),
+        "none": ([], {}, "not one image index"),
+        "one-image": ([image], {INDEX_DIGEST: INDEX}, "not one image index"),
+        "missing": ([listed], {}, f"the index it names, {INDEX_DIGEST}, is not in it"),
+        "other-bytes": ([{**listed, "digest": other}], {other: INDEX}, "is not in it"),
+        "no-sha256": ([{**listed, "digest": "sha512:" + "0" * 128}], {}, "something else than"),
+    }
+    for name, (entries, blobs, why) in refused.items():
+        archive = _archive(tmp_path / f"{name}.tar", entries, blobs)
+        assert check.main(["digest", str(archive)]) == 1, name
+        said = capsys.readouterr()
+        assert said.out == "" and said.err.startswith(f"refused: {archive}: ") and why in said.err
+    for path in (tmp_path / "absent.tar", tmp_path):
+        assert check.main(["digest", str(path)]) == 1
+        assert capsys.readouterr().out == ""
+    (tmp_path / "text.tar").write_text("not an archive")
+    assert check.main(["digest", str(tmp_path / "text.tar")]) == 1
+    assert capsys.readouterr().out == ""

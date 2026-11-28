@@ -193,6 +193,34 @@ def test_every_workflow_installs_the_same_pinned_uv() -> None:
     assert f"ghcr.io/astral-sh/uv:{version}@sha256:" in (ROOT / "Dockerfile").read_text()
 
 
+def test_every_job_that_uses_cosign_installs_the_same_pinned_cosign() -> None:
+    """The release signs with cosign and checks its signatures with it. The installer action is
+    pinned by commit like every action; the cosign it installs is named beside it, one version
+    in every job (Dependabot moves the action, not this: bump it by hand, CONTRIBUTING.md). The
+    action checks the binary it downloads: against a sha256 it carries, then by cosign's own
+    release signature."""
+    installs = [
+        step
+        for path in WORKFLOWS
+        for step in _steps(path)
+        if step.get("uses", "").startswith("sigstore/cosign-installer@")
+    ]
+    assert len(installs) == 2  # the job that signs, and the job that verifies
+    assert all(set(step["with"]) == {"cosign-release"} for step in installs)
+    (version,) = {step["with"]["cosign-release"] for step in installs}
+    assert re.fullmatch(r"v\d+\.\d+\.\d+", version), version
+    # 3.1.6 is the first whose `cosign verify` takes only a signature for a signature.
+    assert tuple(int(part) for part in version[1:].split(".")) >= (3, 1, 6)
+    # No workflow gets cosign another way, and none runs it without installing it.
+    for path in WORKFLOWS:
+        for job in _workflow(path)["jobs"].values():
+            steps = job.get("steps", [])
+            runs_cosign = any(re.search(r"\bcosign\b", step.get("run", "")) for step in steps)
+            checks_a_release = any("verify_release.py" in step.get("run", "") for step in steps)
+            installed = any(step in installs for step in steps)
+            assert installed == (runs_cosign or checks_a_release), path.name
+
+
 def _workflow_images(path: Path) -> Iterator[tuple[str, set[str]]]:
     built: set[str] = set()
     for script in _scripts(path):
