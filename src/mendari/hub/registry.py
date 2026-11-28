@@ -156,7 +156,7 @@ _LOCK = 0x0E4_4B0B  # the registry's Postgres advisory lock (the audit store has
 # each event follows a different one: no two rows share a `prev_hash`, the first row's GENESIS
 # included. The unique index `hub_events_prev_hash` makes the database itself refuse a second
 # event chained after the same head (a fork), whatever a future writer gets wrong. As
-# `audit_events` (core/audit.py).
+# `audit_events` (core/audit/).
 REGISTRY_SCHEMA = Baseline(
     name="mendari-registry",
     version=1,
@@ -451,7 +451,7 @@ def record_event(
     row: tuple[str, str, tuple[Any, ...]] | None = None,
 ) -> None:
     """Append one chained event, in the caller's exclusive session (so with the write it
-    records, or not at all). Hashed as the audit chain is (`core/audit.py`). `row` is the row the
+    records, or not at all). Hashed as the audit chain is (`core/audit/`). `row` is the row the
     write left (its kind, and the clause and parameters that select it): the event holds its
     hash, so `verify` finds any later change to it, its removal, or a row with no event."""
     payload = dict(payload)

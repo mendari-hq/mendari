@@ -12,7 +12,7 @@
   breaking the chain.
 
 Notes (a reviewer's or a rater's free text) follow inputs: sealed under the same key in
-`encrypt`, kept in the clear in `off`, refused in `hash` (`core/audit.py`, "notes"). So does an
+`encrypt`, kept in the clear in `off`, refused in `hash` (`core/audit/`, "notes"). So does an
 answer's evidence, which can quote the input (a lab value and its date): kept in the record only
 when the input is, sealed beside a kept input in `encrypt`, dropped otherwise. Each kind of
 sealed data has its own associated data (its kind, then its ids), so a ciphertext never opens as

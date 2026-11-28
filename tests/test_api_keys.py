@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""API keys in the store (core/audit.py, ADR-0004): machine roles, scopes, expiry and the chain,
+"""API keys in the store (core/audit/, ADR-0004): machine roles, scopes, expiry and the chain,
 on SQLite and Postgres."""
 
 from __future__ import annotations

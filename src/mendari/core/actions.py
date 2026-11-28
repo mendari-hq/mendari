@@ -12,7 +12,7 @@ none, and holds no credential to a chart or to a patient channel.
 Two things here are the agent's text and can hold patient data: an action's arguments, and a
 name the manifest does not declare. Neither is ever part of a reason, a decision's stored
 record, a log line or a chained event: the chain keeps a hash of the arguments and the declared
-name only, and the text is kept apart as a decision's input is (`core/audit.py`, the event's
+name only, and the text is kept apart as a decision's input is (`core/audit/`, the event's
 note). `ActionResult.chained` and `ActionResult.kept` are the two halves.
 """
 
