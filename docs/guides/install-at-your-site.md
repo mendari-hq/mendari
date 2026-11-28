@@ -54,6 +54,10 @@ published:
 ./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.2.0@sha256:<digest>
 ```
 
+[Verifying a release](../operations/verifying-a-release.md) shows how to find that digest and
+how to check, before you run the image, that it is the one the project published: its
+signature, the commit it was built from, and the list of what is in it.
+
 For a trial on a private network without a certificate, add `--self-signed`. Browsers will warn
 about that certificate, and `tls/SELF-SIGNED.txt` says what it is. Replace it with your own
 before anyone else uses the deployment.

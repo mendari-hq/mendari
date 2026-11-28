@@ -503,6 +503,40 @@ until someone runs `scripts/vendor_docs_ui.py` in its pull request and reviews w
 Security updates are not delayed; they need Dependabot alerts and security updates turned on in
 the repository settings.
 
+## What a release carries
+
+A release is made by hand from a tag, through environments a reviewer approves
+(`.github/workflows/release.yml`), and anyone can check what it published, with no account:
+[`docs/operations/verifying-a-release.md`](docs/operations/verifying-a-release.md) gives the
+commands, and `scripts/verify_release.py --version <version>` runs them all.
+
+- **The package** is published to PyPI through trusted publishing: no API token is stored. PyPI
+  keeps a signed attestation of each file, naming this repository, the workflow `release.yml`
+  and the environment `pypi`.
+- **The package rebuilds to the same bytes.** It is built from the tagged commit alone, stamped
+  with that commit's time. CI builds every commit twice, in different folders, time zones,
+  locales and umasks, and fails if a byte differs (`scripts/check_rebuild.py`); a release
+  compares the files it will publish with such a rebuild first. Every release so far rebuilds
+  from its tag to the files PyPI serves.
+- **Each image** is built once for linux/amd64 and linux/arm64, tested, and pushed as it was
+  tested, with an SBOM of each architecture inside its index and the image of its
+  corresponding source beside it.
+- **Each image pushed after 0.2.0 is signed and carries build provenance**, as is the image of
+  its source: a Sigstore signature and a SLSA provenance attestation, both made with a
+  certificate issued to that run of `release.yml` at the release's tag (no signing key is
+  kept), both about the digest of the archive that was tested, never about a tag. Releases up
+  to 0.2.0 were published before this and are not signed.
+- **The release checks itself.** Its last job has no secret, no token and no registry login. It
+  checks that PyPI serves the files the run built, with their provenance; that a clean install
+  runs; that each image is read and pulled by anyone, holds both architectures and its SBOMs,
+  and is signed and attested for the workflow at the tag. A release that fails there is
+  reported as failed.
+
+What this does not show: that the code is right. A signature says who published an image and
+from which commit, nothing more. The provenance is the publishing run's own statement (SLSA
+build level 2: no isolated builder), and the build backend's own dependencies are not pinned,
+so a rebuild long after a release may differ.
+
 ## Supported versions
 
 Until 1.0 ships, only the latest `main` gets fixes.

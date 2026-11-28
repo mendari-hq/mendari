@@ -101,6 +101,11 @@ hand:
   its one pin), so check those by hand.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
+- **cosign:** a release signs its images and checks their signatures with it. Dependabot moves
+  the `sigstore/cosign-installer` action; the cosign it installs is named beside it
+  (`cosign-release`, in both of `release.yml`'s steps), so change that by hand, to a release
+  of at least 3.1.6 (`tests/test_supply_chain.py` holds both steps to one version). The action
+  checks what it downloads against a sha256 it carries, then against cosign's own signature.
 - **A download:** pin its version and its sha256, and check it with `sha256sum -c` right after.
 - **Swagger UI (the API reference) and axe-core (the browser tests' accessibility checks):**
   Dependabot changes only `package.json` and its lockfile in
