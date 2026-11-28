@@ -933,6 +933,54 @@ def test_an_answer_of_another_shape_fails_the_check_and_not_the_run(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
+    ("written", "kind"), [(None, "FileNotFoundError"), ("not JSON", "JSONDecodeError")]
+)
+def test_a_tool_that_answers_in_another_shape_fails_the_check_and_not_the_run(
+    tmp_path: Path, written: str | None, kind: str
+) -> None:
+    """pip that says it installed, and left no report or one that is not JSON."""
+    world = World()
+
+    def pip(argv: Sequence[str], env: Any = None, cwd: Any = None) -> Any:
+        ran = world.run(argv, env, cwd)
+        if "pip" in argv:
+            report = Path(argv[argv.index("--report") + 1])
+            report.unlink()
+            if written is not None:
+                report.write_text(written)
+        return ran
+
+    assert world.verifier(tmp_path, run=pip).verify() == 1
+    assert world.lines("FAILED") == [f"an answer that is not shaped as expected ({kind})"]
+    assert len(world.lines("ok")) == 8  # everything else was still checked
+
+
+def test_something_attached_that_does_not_say_its_kind_is_no_signature(tmp_path: Path) -> None:
+    """A Sigstore bundle beside the image with no kind named, in the list or on itself, is
+    neither a signature nor provenance: the image is unsigned, and the check does not stop."""
+    world = World("0.3.0", signed=True)
+    for digest in (INDEX, SOURCES_INDEX):
+        tag = digest.replace(":", "-")
+        listed = json.loads(world.manifests[tag])
+        for entry in listed["manifests"]:
+            entry.pop("annotations", None)
+            unnamed = json.loads(world.manifests[entry["digest"]])
+            del unnamed["annotations"]
+            served = json.dumps(unnamed).encode()
+            world.manifests[_digest(served)] = served
+            entry["digest"] = _digest(served)
+        world.manifests[tag] = json.dumps(listed).encode()
+    assert world.checked(tmp_path) == 1
+    assert world.lines("FAILED") == [
+        f"no signature on {INDEX}",
+        f"no signed provenance on {INDEX}",
+        f"no signature on {SOURCES_INDEX}",
+        f"no signed provenance on {SOURCES_INDEX}",
+    ]
+    assert not [argv for argv, _ in world.commands if argv[:2] == ["cosign", "verify"]]
+
+
+@pytest.mark.parametrize(
     "arguments",
     [
         ["--version", "v0.2.0"],

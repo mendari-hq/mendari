@@ -235,7 +235,7 @@ jobs:
       contents: read
       actions: read  # the environment's protection rules, for the guard
       packages: write  # the two images, and the signature and the attestation beside each
-      id-token: write  # the certificate Sigstore issues to this job, for a few minutes, to sign with
+      id-token: write  # the certificate Sigstore issues to this job to sign with
       attestations: write  # GitHub's own copy of each provenance attestation
     strategy:
       fail-fast: false
@@ -314,14 +314,16 @@ jobs:
       # not the building job's, and it describes no build step: what went into the image
       # (BuildKit's own provenance, with the base images by digest, and the SBOM) is inside the
       # index this digest covers, unsigned by itself. Any step of this job could have asked for
-      # the same certificate, so this is SLSA build level 2, not 3.
+      # the same certificate, so this is SLSA build level 2, not 3. No storage record is made
+      # (GitHub's inventory of an organization's artifacts): it would take one more write
+      # permission, and nothing here reads it.
       - name: Attest the image's provenance, by its digest, kept in the registry beside it
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
         with:
           subject-name: ${{ steps.push.outputs.name }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
-          create-storage-record: false  # GitHub's inventory of artifacts: it would need one more write permission
+          create-storage-record: false
       - name: Attest the source image's
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
         with:

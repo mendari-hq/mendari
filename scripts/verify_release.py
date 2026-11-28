@@ -319,7 +319,8 @@ class Verifier:
             except Wrong as error:
                 problem = str(error)
                 break
-            except (KeyError, TypeError, IndexError, AttributeError) as error:
+            except (LookupError, TypeError, AttributeError, ValueError, OSError) as error:
+                # What a service or a tool gave is not what it gives: the check fails, not the run.
                 problem = f"an answer that is not shaped as expected ({type(error).__name__})"
                 break
             if self.waited >= self.attempts - 1:
@@ -637,7 +638,7 @@ class Verifier:
             if STATEMENT_KIND not in (entry.get("annotations") or {}):
                 entry = self.manifest(image, entry["digest"])[1]
             if entry.get("artifactType") == BUNDLE:
-                kinds.add(entry["annotations"].get(STATEMENT_KIND, ""))
+                kinds.add((entry.get("annotations") or {}).get(STATEMENT_KIND, ""))
         return kinds
 
     def cosign(self, command: str, image: str, digest: str, *options: str) -> Ran:
