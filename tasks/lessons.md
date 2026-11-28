@@ -1,5 +1,51 @@
 # Lessons
 
+## 2026-11-28 - testing
+
+### What happened
+A pull request said the strict docs build passed. It had been run as `mkdocs build --strict
+-q`, which exited 0; CI ran it without `-q` and failed on a link to a file the site does not
+hold. Quiet mode drops the warnings that strict mode counts.
+
+### Root cause
+A check was run with a flag CI does not use, to keep the output short, and its exit code was
+believed.
+
+### Rule
+A check is run with the command CI runs, character for character (read it from the workflow),
+and its output goes to a file that is then read. Nothing is added to make it quieter.
+
+### Verification
+The pull request's "Checked" names each command as the workflow has it.
+
+## 2026-11-28 - communication
+
+### What happened
+The engineering program's table of where the engine stands was reviewed before any code: 22
+of the 26 claims checked were right and 3 were wrong. "51 places take the lock" counted one
+file (77 in the engine). "An organization on every row" was never counted (27 of 45 tables).
+"Nothing drains on a stop" repeated a search that found no shutdown code, when the server
+library waits for requests in flight by itself. The design that rested on the first claim
+would have left 26 places out, and the one that rested on the second, 18 tables.
+
+### Root cause
+A count was taken where the pattern was first seen, not over the tree. A sentence that sounded
+like the design ("on every row") was written without a query behind it. And "absent" from a
+search of our code was read as "does not happen", without asking what the libraries under it
+do by default.
+
+### Rule
+In a plan's or a record's statement of what exists: a count is taken over the whole source
+tree, with the command kept beside it; "every" and "none" are written only after a query that
+could have shown an exception (the schema's tables, the routes of the API document, every
+caller); and "X is absent" is checked against the default behaviour of the framework that
+would provide X. A delegate's inventory is a lead: each claim taken from it is checked at its
+source before it is built on.
+
+### Verification
+A plan's facts are listed with file and line or the command that counted them, and its review
+before any code checks at least twelve of them (the program's review, `notes/engineering.md`).
+
 ## 2026-11-28 - communication
 
 ### What happened
