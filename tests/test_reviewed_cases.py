@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
-from mendari.core import audit, tenancy
+from mendari.core import tenancy
 from mendari.evals import load_dataset
 from mendari.evals.feedback import reviewed_dataset
 from mendari.evals.harness import evaluate, record_problems
@@ -25,6 +25,7 @@ from tests.conftest import (
     encrypt_mode,
     encrypted_store,
     message,
+    set_in_store,
     signed_in,
 )
 from tests.test_hosted_data import sign_in_env
@@ -192,7 +193,7 @@ def test_many_decisions_are_opened_a_part_at_a_time(
 ) -> None:
     """A database binds only so many values in one statement, so inputs are opened in parts:
     every one is exported, and each read is chained once."""
-    monkeypatch.setattr(audit, "_REVEALED_AT_ONCE", 2)
+    set_in_store(monkeypatch, "_REVEALED_AT_ONCE", 2)
     with encrypted_store(db_target) as store:
         decision = Decision(triage_agent, store=store)
         made = [decision(message(f"{CALL_BACK} It is my request number {n}.")) for n in range(5)]

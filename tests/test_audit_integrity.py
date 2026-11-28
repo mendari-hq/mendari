@@ -14,7 +14,7 @@ from urllib.parse import quote
 import pytest
 
 from mendari import Agent, AuditStore, Decision, DecisionResult
-from tests.conftest import message
+from tests.conftest import message, set_in_store
 
 Decide = Callable[[str], DecisionResult]
 
@@ -198,8 +198,6 @@ def test_verification_reads_the_chain_in_pages_with_the_same_results(
     """`verify` holds `_VERIFY_PAGE` events at once: whatever the page, every verification
     (full, from a checkpoint, against a signed head, with notes) says exactly the same, on a
     whole chain and on a broken one."""
-    from mendari.core import audit as audit_module
-
     for body in (EMERGENCY, ROUTINE, REVIEW):
         decide(body)
     store.record_checkpoint()
@@ -220,7 +218,7 @@ def test_verification_reads_the_chain_in_pages_with_the_same_results(
     assert whole[0]["ok"] is True and whole[0]["events"] == 7
     assert whole[1]["ok"] is True and whole[1]["events"] == 4
     for page in (1, 2, 3, 7):
-        monkeypatch.setattr(audit_module, "_VERIFY_PAGE", page)
+        set_in_store(monkeypatch, "_VERIFY_PAGE", page)
         assert every_verification() == whole, page
     monkeypatch.undo()
     tamper(store, "UPDATE audit_events SET payload = payload || ' ' WHERE seq = 5")
@@ -228,7 +226,7 @@ def test_verification_reads_the_chain_in_pages_with_the_same_results(
     assert broken[0] == {"ok": False, "events": 7, "broken_at": 5}
     assert broken[1] == {"ok": False, "events": 4, "broken_at": 5}
     for page in (1, 2, 3, 7):
-        monkeypatch.setattr(audit_module, "_VERIFY_PAGE", page)
+        set_in_store(monkeypatch, "_VERIFY_PAGE", page)
         assert every_verification() == broken, page
 
 
