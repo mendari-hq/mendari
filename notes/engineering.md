@@ -99,19 +99,19 @@ practice exists it is named, and followed rather than reinvented.
 | Point | From | Wave | As proposed, or changed |
 |---|---|---|---|
 | A chain for each organization; hash and seal before the lock | Neon | E3 | Changed by the measurement: no lock across a round trip, one order kept |
-| Configurable pool | Neon | E1 | And writers kept apart from readers |
+| Configurable pool | Neon | E1b | Two pools: four for reads, two for writes (one writer cost a quarter of the rate of writes) |
 | Asynchronous I/O | Neon | not planned | Bounds first (Astra); to be measured again after E3, with upstream calls |
-| Bulkheads, breakers, jitter | Neon, Astra | E1, E2 | The bound on decisions in E1. The breaker after the instruments, if they show the need |
-| `repeat` and `check` at once; skip later runs | Neon | E2 | At once with the same answers, after the instruments. Skipping runs changes the algorithm (Astra): not here |
+| Bulkheads, breakers, jitter | Neon, Astra | E1b, E2 | The bound on work that calls a model in E1b. The breaker after the instruments, with a record of its own: it changes decisions |
+| `repeat` and `check` at once; skip later runs | Neon | E2 | After the instruments, with a record of its own: asked at once, runs answer inside a deadline that runs in series overrun, so decisions change. Skipping runs changes the algorithm (Astra): not here |
 | Idempotency keys | Neon, Astra | E4 | As proposed, with what a repeated answer carries under each PHI mode |
 | Release tokens, receipts, signed webhooks | Neon, Astra | E4 | As proposed; the token's lifetime is the stated window |
 | An order between holds and releases | Astra | E4 | As proposed, checked on the chain |
 | Row-level security, a key manager | Neon | E7 | As proposed, on every table that holds an organization's data |
 | Traces and metrics | Neon | E2 | Early: they are how the other waves are seen |
-| Monitoring that finishes and says so | Astra | E1 | As proposed |
+| Monitoring that finishes and says so | Astra | E1a | As proposed, with a table for each day and organization |
 | A Merkle log, verification in pieces, partitions | Neon | E5 | The log, its specification first; partitions when a table's size asks for them (E7 measures) |
 | Decisions replayed offline, test vectors, a second verifier | Astra, Neon | E5, E6 | As proposed |
-| Two versions tested together, migrations that expand and contract | Neon, Astra | E1, E6 | The fence and the real older releases in CI now; the rest in E6 |
+| Two versions tested together, migrations that expand and contract | Neon, Astra | E1a, E6 | The fence and the real older releases in CI now; the rest in E6 |
 | A faster CI | Neon | not planned | It takes about 12 minutes, not 70 (Astra); its minutes are reported with every wave |
 | Crash and restore proven end to end | Astra | E2, E6 | Fail points and the simulator in E2; the restore in E6 |
 | The three large files split | Neon | E0 | First, as a move that changes nothing, so that the waves can be built side by side |
@@ -153,6 +153,34 @@ it advised: countersigning by outside witnesses until heads are exported and cli
 them; alerts on a budget's burn until someone is there to be paged; images that rebuild to the
 same bytes; a TypeScript client and MCP over HTTP, which are features.
 
+## What wave E1's design review found (2026-11-28)
+
+The first draft of wave E1 was one record, "bounds and a fence". An engineer who wrote none
+of it reviewed it before any code, with the released 0.1.2 and 0.2.0 from PyPI, a pooler in
+transaction mode and the suite run under a recorder of sessions (156,162 of them: no product
+path opens one inside another). The verdict: sound with changes. The mechanisms held (the
+three timeouts, behind a pooler too). What did not, and what was done:
+
+| # | Finding | Done |
+|---|---|---|
+| 1 | **The fence did not stop the engines it was written for.** Only a release that has the check makes it. With the mark raised under them, 0.2.0 went on deciding, and 0.1.2 resolved with a label alone a review 0.2.0 had recorded with a held text | The fence is a constraint on the chain's table: an insert that names no writer is refused. Measured: 0.06 s to migrate; the running 0.2.0 refused, with nothing written (ADR-0028) |
+| 2 | **Opening was enough to migrate,** for the server and for a dozen commands, and for a preview deployment: from the first migration on, any of them run from a newer release would fence everyone serving that database | Only a named step migrates (ADR-0028). A preview has a database of its own |
+| 3 | **The counters a decision writes had no bound,** and they are writes on hot rows, not reads: one stalled writer on a budget's row took all four connections, and readiness failed | Every transaction begins with its bounds, on its `BEGIN`, at no round trip (ADR-0029) |
+| 4 | **One writing connection was the wrong default:** it cost 21 to 28% of the rate of writes; and 5 s for a connection refused 23 of 96 decisions in a burst with no writer stalled | Two writers, 30 s for a connection, 5 s for the lock. A refused decision's usage is written anyway (ADR-0029) |
+| 5 | **"It changes no decision" was false for `repeat` at once:** runs asked together answer inside a deadline that runs in series overrun | Out of this wave: a record of its own, after the instruments (E2) |
+| 6 | **A breaker would reach evaluations and jobs,** and spend the rest of a dataset on a ten-second fault | Out of this wave, with what it must count (whole attempts that time out, by decision, by origin and model) kept for its record (E2) |
+
+And eleven that should change, each taken: the bound on work that calls a model is checked
+before admission, covers the store's jobs and the connection check, gives each organization
+a share and keeps slots for CDS Hooks; liveness gets a route of its own, since in open mode
+`/api/health` does database work; the monitoring job gets a table, since the log of runs
+holds no place and no day, and a run that left some is `partial`, not `failed`; a stop needs
+only the compose file's grace period and a clamp on deadlines in flight, since the server
+already waits; the pin of what a writer writes covers each kind's payload keys and cannot be
+edited for a released mark; the registry is fenced too; a hold is tried until it holds; the
+release that cannot be undone ships apart from the one that changes behaviour under load,
+and each bound has an off value; `Retry-After` varies.
+
 ## The waves
 
 Each wave ends with its numbers ("The numbers", below), and with the demo agent's evaluation
@@ -176,26 +204,42 @@ decision.
 - *The standard as a test.* Each statement names its checks; the test fails on one that
   names none.
 
-**E1. Bounds and a fence** (ships as 0.2.1; ADR-0028).
+**E1. A fence, then bounds.** Two releases, so that the step that cannot be undone is
+apart from the one that changes how the engine behaves under load.
 
-- *An older writer is refused by the database.* The migration makes the insert an older
-  engine sends one the database itself refuses, on SQLite and on Postgres, whether that
-  engine starts afterwards or was already running. CI installs 0.1.2 and 0.2.0 from PyPI,
-  starts each on a migrated database, migrates under a running one, and counts the chained
-  writes accepted: 0. The site's upgrade stops the old engine before it migrates, and its
-  rollback says that it cannot cross a mark, before it changes anything.
-- *Every wait on the database is bounded,* for a writing session and a reading one: the
-  lock, a statement, an idle transaction, a connection. A wait that runs out is a 503 that
-  says when to retry. A test freezes a lock holder with a signal.
-- *Readers never wait behind writers:* separate connections, and at most one writer for each
-  process waits in the database.
-- *Slow model calls cannot starve the rest:* a bound on decisions in flight, checked before
-  the model is asked; liveness answered without a thread or the database.
-- *A decision that was paid for is not thrown away:* a record that meets a busy store is
-  tried again while its result is in memory. Decisions decided and not recorded: 0.
-- *The monitoring job finishes and tells the truth.*
-- *A stop reports not ready and refuses new work,* and the site's compose file gives the
-  container the time the server waits.
+*E1a. An older writer is refused by the database* (0.2.1; ADR-0028).
+
+- *The chain's table refuses a writer that does not name the store's mark:* a column the
+  chained insert fills, and a constraint on new rows, on SQLite and on Postgres, for the
+  engine's store and the registry's. An older release's insert names none, so the database
+  refuses it whether that engine starts afterwards or was already running.
+- *Only a named step migrates:* `mendari migrate`, or a server told to. Opening a store
+  never raises its mark.
+- *The site's upgrade stops the old engine before it migrates,* and its rollback says that
+  it cannot cross a mark, before it changes anything.
+- *Two versions in CI:* 0.1.2 and 0.2.0 from PyPI against this release, started after the
+  migration and running through it. Chained writes accepted afterwards: 0.
+- *The mark moves with what a writer writes:* a pin of the schema, the event kinds and each
+  kind's payload keys, which a released mark's cannot change.
+- *The monitoring job finishes and tells the truth.* It needs a table, so it ships with the
+  mark.
+
+*E1b. Every wait is bounded* (0.2.2; ADR-0029). No change of table: it can be taken back to
+0.2.1.
+
+- *Every transaction begins with its bounds,* on its `BEGIN`: the lock, a statement, an idle
+  transaction, for a writing session and a reading one, at no round trip. Each has an off
+  value. A test freezes a lock holder with a signal.
+- *Readers never wait behind writers:* two pools, four for reads and two for writes.
+- *A wait that runs out is a 503* with a time to retry that varies.
+- *A decision that was paid for is not thrown away:* its record is tried again while its
+  result is in memory. Decisions decided and not recorded: 0.
+- *A hold is tried until it holds.*
+- *A bound on work that calls a model,* checked before admission, with a share for each
+  organization where there are several and slots kept for CDS Hooks.
+- *Liveness has a route of its own,* with no thread and no database.
+- *A stop:* the compose file gives the time, the server reports not ready, and deadlines in
+  flight are clamped to it.
 
 **E2. Instruments.** How the later waves are known to be right, and what production shows.
 
@@ -211,9 +255,12 @@ decision.
   service levels are defined and computed each day; alerts wait for someone to page.
 - *A formal model* gates CI only if the simulator's traces can be checked against it;
   otherwise it stays a note in E4's record.
-- Then, in `providers/` only: `repeat` and `check` ask at once with the answers they give in
-  series, and a breaker for each upstream if the telemetry or the simulator shows what it
-  would prevent.
+- Then, in `providers/` only, with a record of their own, since E1's design review showed
+  that both change decisions: `repeat` and `check` asking at once (runs asked together all
+  answer inside a deadline that runs asked in series overrun, so fewer decisions are capped),
+  and a breaker for each upstream (an open one fails calls that might have succeeded). Each
+  is measured on a live upstream, states what it does to what automates, and never reaches
+  an evaluation or a job, which would spend the rest of a dataset on a ten-second fault.
 
 **E3. The write path.**
 

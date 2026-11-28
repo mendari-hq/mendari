@@ -49,29 +49,42 @@ automated.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
   - [ ] The standard as a test: each statement names its checks.
-- [ ] **Wave E1. Bounds and a fence** (ships as 0.2.1; ADR-0028).
-  - [ ] An older writer is refused by the database, whether it starts afterwards or was
-    running: CI installs 0.1.2 and 0.2.0 from PyPI and counts the chained writes accepted
-    (0). The site's upgrade stops the old engine first; its rollback says what it cannot
-    cross.
-  - [ ] Every wait on the database is bounded, for a writing session and a reading one; a
-    wait that runs out is a 503 that says when to retry; a test freezes a lock holder.
-  - [ ] Readers never wait behind writers: separate connections, and at most one writer for
-    each process waits in the database.
-  - [ ] A bound on decisions in flight, checked before the model is asked; liveness without
-    a thread or the database.
+- [x] Wave E1's design reviewed before any code (2026-11-28), with the released 0.1.2 and
+  0.2.0: sound with changes. Six findings that had to change it and eleven that should, each
+  taken (`notes/engineering.md`, "What wave E1's design review found"): the fence became a
+  constraint on the chain's table, since a check in the write stops no engine already
+  released; only a named step migrates; every transaction is bounded, not the exclusive
+  ones alone; two writing connections, not one. The wave became two releases.
+- [ ] **Wave E1a. An older writer is refused by the database** (0.2.1; ADR-0028).
+  - [ ] The chain's table refuses a writer that does not name the store's mark, on SQLite
+    and Postgres, for the engine's store and the registry's; the marks become `/2`.
+  - [ ] Only a named step migrates (`mendari migrate`, or a server told to).
+  - [ ] The site's upgrade stops the old engine before it migrates; its rollback says what
+    it cannot cross.
+  - [ ] Two versions in CI: 0.1.2 and 0.2.0 from PyPI, started after the migration and
+    running through it. Chained writes accepted afterwards: 0.
+  - [ ] The pin of what a writer writes, for each mark.
+  - [ ] The monitoring job finishes and tells the truth (a table for each day and
+    organization; `partial` when some are left).
+- [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
+  - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
+    lock holder.
+  - [ ] Two pools: four for reads, two for writes.
+  - [ ] A wait that runs out is a 503 with a time to retry that varies.
   - [ ] A record that meets a busy store is tried again while its result is in memory:
-    decisions decided and not recorded, 0.
-  - [ ] The monitoring job finishes and tells the truth.
-  - [ ] A stop reports not ready and refuses new work; the compose file gives the time.
+    decisions decided and not recorded, 0. A hold is tried until it holds.
+  - [ ] A bound on work that calls a model, checked before admission, with a share for each
+    organization and slots for CDS Hooks.
+  - [ ] Liveness on a route of its own.
+  - [ ] A stop: the compose file's time, not ready, deadlines in flight clamped.
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
   model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives
   the decision and the server's look-ups and is done when it finds today's hold fault in the
   unmodified code from a seed. Traces and metrics with nothing a patient wrote; service
   levels computed each day. A formal model gates CI only if traces can be checked against
-  it. Then, in `providers/` only: `repeat` and `check` at once with the same answers, and a
-  breaker if the telemetry shows the need.
+  it. Then, in `providers/` only and with a record of their own, since both change decisions:
+  `repeat` and `check` at once, and a breaker, each measured on a live upstream.
 - [ ] **Wave E3. The write path.** One statement under the lock for every exclusive session
   (77 places), bytes written before it, a ceiling on a decision's round trips through the
   route, room for the conditions E4 adds, and how the write runs under row-level security.
