@@ -1,0 +1,713 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Decisions: keeping one with its chained digest (`record`), reading one or a page of them
+with their events, opening what was kept of their inputs (`reveal_inputs`), and the
+searches of `core/query.py`."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Hashable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
+
+from mendari.core import actions, tenancy
+from mendari.core.audit._base import _canonical, _scope, _sha
+from mendari.core.audit._notes import _Notes
+from mendari.core.audit._schema import (
+    _PRIORITY_ORDER,
+    _REVIEWABLE,
+    RESULT_EVENTS,
+    TEXT_HELD,
+    TEXT_RESOLVED,
+)
+from mendari.core.audit._usage import _add_usage
+from mendari.core.db import Session as _Session
+from mendari.core.query import Atom, Page, Query, Within
+
+if TYPE_CHECKING:
+    from mendari.core.decision import DecisionResult
+
+
+class _Decisions(_Notes):
+    def chain_input_reads(self, org: str, decision_ids: Sequence[str], *, reader: str) -> int:
+        """One `input.read` by `reader` for each of `org`'s decisions whose input a run of a
+        sealed copy opened: a version decided over the improvement dataset (LP-20i), whose cases
+        are those decisions' inputs. What the version decides of each is a function of its input
+        that the version's author chose, so the run is a read of every input, chained as one
+        (I2) with the payload a read of the decision's own input has. A decision of another
+        organization, or no longer kept, is skipped. Returns how many were chained."""
+        ids = list(dict.fromkeys(str(decision_id) for decision_id in decision_ids))
+        if not ids:
+            return 0
+        marks = ", ".join("?" for _ in ids)
+        with self._db.session(exclusive=True) as db:
+            kept = {
+                row["id"]
+                for row in db.all(
+                    f"SELECT id FROM decisions WHERE org = ? AND id IN ({marks})", [org, *ids]
+                )
+            }
+            entries = [
+                (decision_id, self._bound({"reader": reader}, org))
+                for decision_id in ids
+                if decision_id in kept
+            ]
+            self._append_many(db, "input.read", entries)
+        return len(entries)
+
+    # -- writes ---------------------------------------------------------------------------
+
+    def record(
+        self,
+        result: DecisionResult,
+        inputs: Mapping[str, Any],
+        *,
+        store_input: Literal["full", "hash"] = "full",
+    ) -> None:
+        """Keep a decision and chain its digest. The input, and each answer's evidence (which can
+        quote it: a lab value and its date), stay in the record only under PHI mode `off` with an
+        agent that keeps inputs; under `encrypt` with such an agent both are sealed apart
+        (`decision_inputs`), so retention can delete them; otherwise neither is kept. The
+        caller's own answer (`/decide`) is unchanged. With sign-in on (and, in open mode, for a
+        CDS client's verified token), the chained event also names who asked (`requested_by`,
+        the principal's chain name, `tenancy.requester`). The actions the agent proposed are
+        chained after it, one `action.proposed` each, their arguments kept as the input is: as
+        the event's note, sealed under `encrypt`, and not at all where the input is not kept.
+
+        The texts the agent wrote (`result.outputs`) are kept the same way, and only for a
+        decision that awaits review (ADR-0027): one `output.held` each, before the actions, by
+        the output's name in sorted order, the text its note. A decision that waits for nobody
+        (AUTO, BLOCK) chains and keeps nothing of its texts."""
+        from mendari.core.decision import kept_as_json  # here: decision's imports load this module
+
+        inputs = kept_as_json(inputs)  # as a decision keeps a refused NaN: null, so JSON
+        record = result.to_record()
+        keep = store_input == "full" and self.phi.mode != "hash"
+        in_record = keep and self.phi.mode == "off"
+        if in_record:
+            self.refuse_plaintext()
+        record["input"] = dict(inputs) if in_record else None
+        evidence = {} if in_record else _take_evidence(record)
+        status = "pending" if result.outcome.value in _REVIEWABLE else "not_required"
+        org = tenancy.current() or tenancy.DEFAULT_ORG  # the row's, and its events' when bound
+        with self._db.session(exclusive=True) as db:
+            if in_record:
+                self._refuse_plaintext(db)
+            if keep and self.phi.mode == "encrypt":
+                self._refuse_retired(db)
+            epoch = self._mark_hash_epoch(db) if self.phi.hash_key else None
+            db.all(
+                "INSERT INTO decisions (id, created_at, agent_id, agent_version, outcome, "
+                "recommendation, priority, confidence, latency_ms, cost_usd, record, "
+                "review_status, org, refused, provider_errors) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    result.id,
+                    result.created_at,
+                    result.agent_id,
+                    result.agent_version,
+                    result.outcome.value,
+                    result.recommendation,
+                    result.priority.value,
+                    result.confidence,
+                    result.latency_ms,
+                    result.cost_usd,
+                    _canonical(record),
+                    status,
+                    org,
+                    int(result.rejected),
+                    len(result.errors),
+                ),
+            )
+            created: dict[str, Any] = {"record_sha256": _sha(record)}
+            requester = tenancy.requester()
+            # Who asked: with sign-in on, and in open mode for a CDS client's verified token
+            # (`cds <id>`, LP-23b); never anyone else in open mode.
+            if requester is not None:
+                created["requested_by"] = requester
+            self._append(db, result.id, "decision.created", self._bound(created, org))
+            # Each text the agent wrote, for the person this decision waits for (ADR-0027), in
+            # the same transaction: its output's name, and the text apart, as a note, exactly
+            # when the decision's input is kept. Nobody reads a text of a decision that waits
+            # for nobody, so none is kept.
+            written = sorted(result.outputs.items()) if status == "pending" else []
+            held = [
+                (
+                    result.id,
+                    self._bound(
+                        {
+                            "output": name,
+                            "note_ref": self._keep_note(db, result.id, "output.held", text)
+                            if keep
+                            else None,
+                        },
+                        org,
+                    ),
+                )
+                for name, text in written
+            ]
+            self._append_many(db, "output.held", held)
+            # Each action proposed with the answer (spec §13.9), in the same transaction: what the
+            # chain keeps of it (`ActionResult.chained`), and its arguments apart, as a note,
+            # exactly when the decision's input is kept.
+            proposed = [
+                (
+                    result.id,
+                    self._bound(
+                        {
+                            **action.chained(),
+                            "note_ref": self._keep_note(
+                                db, result.id, "action.proposed", action.kept()
+                            )
+                            if keep
+                            else None,
+                        },
+                        org,
+                    ),
+                )
+                for action in result.actions or ()
+            ]
+            self._append_many(db, "action.proposed", proposed)
+            _add_usage(db, org, "decision", result.usage)
+            if keep and self.phi.mode == "encrypt":  # apart from the chained record
+                details = {"evidence": evidence}
+                db.all(
+                    "INSERT INTO decision_inputs (decision_id, created_at, ciphertext, details) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        result.id,
+                        result.created_at,
+                        self.phi.encrypt(result.id, dict(inputs)),
+                        self.phi.seal_details(result.id, details) if evidence else None,
+                    ),
+                )
+        if epoch is not None:  # committed: this process need not look again
+            self._hash_epoch = epoch
+
+    # -- reads ----------------------------------------------------------------------------
+
+    def get(self, decision_id: str, *, reader: str | None = None) -> dict[str, Any] | None:
+        """A decision with its events; under PHI mode `encrypt`, its input only for a `reader`,
+        and its events' notes as `reveal_inputs` shows them (the read it chains is the last
+        event). A decision with proposed actions (spec §13.7) has `actions`: each as it stands
+        (`actions.state`), its arguments as its event's note is shown. One with held texts
+        (ADR-0027) has `outputs`: each as it stands (`_texts`), its text shown the same way."""
+        with self._db.session(exclusive=False) as db:
+            item = _decision(db, decision_id)
+            if item is not None:
+                item["events"] = _events_of(db, [decision_id])[decision_id]
+        if item is None:
+            return None
+        self.reveal_inputs([item], reader)
+        _with_actions(item)
+        _with_outputs(item)
+        return item
+
+    def item(self, decision_id: str) -> dict[str, Any] | None:
+        """A decision with its events, shaped like `get()` without a reader, for renderings that
+        never show the input (the FHIR Task). Never writes: no `input.read` is chained, whatever
+        the PHI mode, and the input is neither decrypted nor marked restricted. Another
+        organization's decision is None, as an unknown one is."""
+        with self._db.session(exclusive=False) as db:
+            item = _decision(db, decision_id)
+            if item is not None:
+                item["events"] = _events_of(db, [decision_id])[decision_id]
+        return item
+
+    def decision_events(self, decision_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Each decision's events in chain order (as `get()` lists them), in one query for a page
+        of decisions, so a page of N costs one round trip instead of N. Decisions of another
+        organization, and unknown ones, get an empty list."""
+        if not decision_ids:
+            return {}
+        with self._db.session(exclusive=False) as db:
+            return _events_of(db, decision_ids)
+
+    def event(self, decision_id: str, seq: int) -> dict[str, Any] | None:
+        """One chained event of a decision, with its decision's agent and record (as `events()`
+        returns them), or None: unknown, another decision's, or another organization's."""
+        scope, scoped = _scope()
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                f"SELECT {_JOINED} WHERE e.decision_id = ? AND e.seq = ? AND {scope}",
+                (decision_id, seq, *scoped),
+            )
+        return None if row is None else _joined(row)
+
+    def reveal_inputs(
+        self,
+        items: list[dict[str, Any]],
+        reader: str | None,
+        *,
+        id_key: str = "id",
+        own_notes: bool = False,
+    ) -> list[dict[str, Any]]:
+        """PHI mode `encrypt` keeps inputs apart from the records. Each item (a record under
+        `record`) whose input was kept gets it back for a `reader`, someone who may see inputs,
+        with its answers' evidence (sealed beside it), and every such read is written to the hash
+        chain. Anyone else gets `input_restricted`.
+
+        Notes follow inputs (see "notes"): those of the item's `events` (`get`) and, with
+        `own_notes`, the item's own (a rating's note has the rating's id). Each such event or
+        item gets `note` (the text, or None) and `note_status` ("open", "sealed" or "erased").
+        A decision whose input or notes a `reader` opened gets one `input.read` (naming the
+        notes), all chained with one append and added to the item's `events`; each item of such
+        a decision gets `input_read: true`. Outside mode `off`, what a record holds itself
+        (`_held_input`) is shown as a kept input is."""
+        ids = list(dict.fromkeys(str(item[id_key]) for item in items))
+        if not ids:
+            return items
+        refs = [
+            ref["id"]
+            for item in items
+            for event in item.get("events") or ()
+            if isinstance(ref := event["payload"].get("note_ref"), Mapping)
+        ]
+        own = [str(item["id"]) for item in items] if own_notes else []
+        note_ids = list(dict.fromkeys([*refs, *own]))
+        marks = ", ".join("?" for _ in ids)
+        with self._db.session(exclusive=False) as db:
+            rows = db.all(
+                "SELECT decision_id, ciphertext, details FROM decision_inputs "
+                f"WHERE decision_id IN ({marks})",
+                tuple(ids),
+            )
+            notes = (
+                db.all(
+                    "SELECT id, decision_id, sealed FROM notes "
+                    f"WHERE id IN ({', '.join('?' for _ in note_ids)})",
+                    tuple(note_ids),
+                )
+                if note_ids
+                else []
+            )
+        sealed = {row["decision_id"]: row["ciphertext"] for row in rows}
+        readable = bool(reader) and self.phi.mode == "encrypt"
+        opened = {k: self.phi.decrypt(k, v) for k, v in sealed.items()} if readable else {}
+        details = {
+            row["decision_id"]: self.phi.open_details(row["decision_id"], row["details"])
+            for row in rows
+            if row["decision_id"] in opened and row["details"]
+        }
+        # Who read what: inputs, then notes; outside mode off a note opens for a reader only.
+        reads: dict[str, list[str]] = {decision_id: [] for decision_id in opened}
+        gated = self.phi.mode != "off"
+        views: dict[str, tuple[str, str | None]] = {}
+        kept = {row["id"]: row for row in notes}
+        for row in (kept[note_id] for note_id in note_ids if note_id in kept):  # chain order
+            views[row["id"]] = view = self._note_view(row, reader)
+            if gated and view[0] == "open":
+                reads.setdefault(row["decision_id"], []).append(row["id"])
+        # A record that holds its input itself (kept under mode `off`, with its answers'
+        # evidence): outside `off`, only a reader sees it (and the read is chained), as with a
+        # sealed input.
+        held = {
+            str(item[id_key])
+            for item in items
+            if gated and str(item[id_key]) not in opened and _held_input(item)
+        }
+        if reader:
+            for decision_id in held:
+                reads.setdefault(decision_id, [])
+        chained: list[dict[str, Any]] = []
+        if reads:
+            marks = ", ".join("?" for _ in reads)
+            with self._db.session(exclusive=True) as db:
+                orgs = {
+                    row["id"]: row["org"]
+                    for row in db.all(
+                        f"SELECT id, org FROM decisions WHERE id IN ({marks})", list(reads)
+                    )
+                }
+                entries = [
+                    (
+                        decision_id,
+                        self._bound(
+                            {"reader": reader, **({"notes": named} if named else {})},
+                            orgs.get(decision_id),
+                        ),
+                    )
+                    for decision_id, named in reads.items()
+                ]
+                chained = self._append_many(db, "input.read", entries)
+        for item in items:
+            decision_id = str(item[id_key])
+            if decision_id in reads:  # shown to a reader, and chained (`input.read`)
+                item["input_read"] = True
+            if decision_id in opened:
+                item["record"]["input"] = opened[decision_id]
+                item["input_restricted"] = False
+                _give_evidence(item["record"], details.get(decision_id, {}).get("evidence", {}))
+            elif decision_id in sealed or decision_id in held:
+                # A sealed input not opened stays sealed; what the record holds itself is shown
+                # to a reader (the read chained above) and to no one else.
+                item["input_restricted"] = decision_id in sealed or not reader
+                if decision_id in held and not reader:
+                    _withhold(item["record"])
+            for event in item.get("events") or ():
+                _show_note(event, views)
+            if own_notes:
+                _show_own_note(item, views)
+            if "events" in item:
+                item["events"] += [
+                    {k: v for k, v in event.items() if k != "decision_id"}
+                    for event in chained
+                    if event["decision_id"] == decision_id
+                ]
+        return items
+
+    def withhold_inputs(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Lists show no input. Outside mode `off`, a record that holds input values itself (its
+        input, or its answers' evidence) has them withheld: a reader opens one decision
+        (`get`), and that read is chained."""
+        if self.phi.mode == "off":
+            return items
+        for item in items:
+            if _held_input(item):
+                _withhold(item["record"])
+                item["input_restricted"] = True
+        return items
+
+    def query(
+        self,
+        *,
+        agent_id: str | None = None,
+        outcome: str | None = None,
+        review_status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        scope, scoped = _scope()
+        clauses, params = [scope], list(scoped)
+        for column, value in (
+            ("agent_id", agent_id),
+            ("outcome", outcome),
+            ("review_status", review_status),
+        ):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        where = f"WHERE {' AND '.join(clauses)}"
+        order = (
+            f"{_PRIORITY_ORDER}, created_at, id"
+            if review_status == "pending"
+            else "created_at DESC, id DESC"
+        )
+        with self._db.session(exclusive=False) as db:
+            rows = db.all(
+                # Each decision's current ratings (each person's latest), for a rating column.
+                "SELECT d.*, "
+                "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
+                "AND f.superseded_by IS NULL AND f.rating = 'up') AS feedback_up, "
+                "(SELECT COUNT(*) FROM feedback f WHERE f.decision_id = d.id "
+                "AND f.superseded_by IS NULL AND f.rating = 'down') AS feedback_down "
+                f"FROM decisions d {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            )
+        return [_row(row) for row in rows]
+
+    def events(
+        self,
+        *,
+        agent_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        after_seq: int = 0,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Chained events in order, each with its decision's agent and record, for exports. Pages
+        by `after_seq` (the last `seq` returned); `since` / `until` bound `created_at` (ISO)."""
+        scope, scoped = _scope()
+        clauses: list[str] = ["e.seq > ?", scope]
+        params: list[Any] = [after_seq, *scoped]
+        for clause, value in (
+            ("d.agent_id = ?", agent_id),
+            ("e.created_at >= ?", since),
+            ("e.created_at < ?", until),
+        ):
+            if value is not None:
+                clauses.append(clause)
+                params.append(value)
+        with self._db.session(exclusive=False) as db:
+            rows = db.all(
+                f"SELECT {_JOINED} WHERE {' AND '.join(clauses)} ORDER BY e.seq LIMIT ?",
+                (*params, limit),
+            )
+        return [_joined(row) for row in rows]
+
+    def search_decisions(self, query: Query) -> Page:
+        """Decisions matching a query (`core/query.py`), newest first (by `created_at`, then
+        `id`, both descending), each with all its events as `item()` gives them: one query for
+        the page and one for its events, however long the page. Keyset paging: `query.after` is
+        the `(created_at, id)` of the last decision already returned."""
+        conditions, params = _conditions(query.where, _DECISION_SQL)
+        scope, scoped = _scope()
+        where = " AND ".join([scope, *conditions])
+        keyset = "" if query.after is None else " AND (d.created_at, d.id) < (?, ?)"
+        with self._db.session(exclusive=False) as db:
+            rows = _page(
+                db,
+                f"SELECT d.* FROM decisions d WHERE {where}{keyset} "
+                "ORDER BY d.created_at DESC, d.id DESC LIMIT ?",
+                (*scoped, *params, *(query.after or ())),
+                query.limit,
+            )
+            items = [_row(row) for row in rows[: query.limit]]
+            trails = _events_of(db, [item["id"] for item in items]) if items else {}
+            counted = f"SELECT COUNT(*) AS n FROM decisions d WHERE {where}"
+            total = _total(db, counted, (*scoped, *params)) if query.count else None
+        for item in items:
+            item["events"] = trails[item["id"]]
+        more = len(rows) > query.limit
+        return Page(items, (items[-1]["created_at"], items[-1]["id"]) if more else None, total)
+
+    def search_events(self, query: Query) -> Page:
+        """Chained decision events matching a query (`core/query.py`), in chain order, each
+        joined with its decision as `events()` gives them. Keyset paging: `query.after` is the
+        `(seq,)` of the last event already returned. Appends are serialised by the chain lock,
+        so `seq` order is commit order: a walk neither repeats nor skips an event, even while
+        events are added."""
+        conditions, params = _conditions(query.where, _EVENT_SQL)
+        scope, scoped = _scope()
+        where = " AND ".join([scope, *conditions])
+        keyset = "" if query.after is None else " AND e.seq > ?"
+        with self._db.session(exclusive=False) as db:
+            rows = _page(
+                db,
+                f"SELECT {_JOINED} WHERE {where}{keyset} ORDER BY e.seq LIMIT ?",
+                (*scoped, *params, *(query.after or ())),
+                query.limit,
+            )
+            counted = (
+                "SELECT COUNT(*) AS n FROM audit_events e JOIN decisions d "
+                f"ON d.id = e.decision_id WHERE {where}"
+            )
+            total = _total(db, counted, (*scoped, *params)) if query.count else None
+        events = [_joined(row) for row in rows[: query.limit]]
+        more = len(rows) > query.limit
+        return Page(events, (events[-1]["seq"],) if more else None, total)
+
+    def iter_events(self, **filters: Any) -> Iterator[dict[str, Any]]:
+        """Every event `events()` matches, page by page, without loading the whole chain."""
+        after = 0
+        while page := self.events(**filters, after_seq=after):
+            yield from page
+            after = page[-1]["seq"]
+
+
+def _decision(db: _Session, decision_id: str) -> dict[str, Any] | None:
+    """One decision row (parsed), if this request's organization may see it."""
+    scope, scoped = _scope()
+    row = db.one(f"SELECT * FROM decisions d WHERE id = ? AND {scope}", (decision_id, *scoped))
+    return None if row is None else _row(row)
+
+
+def _events_of(
+    db: _Session, decision_ids: list[str], *, kinds: Sequence[str] | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """The events of these decisions, by decision, in chain order; scoped through the decision,
+    so another organization's decisions come back empty. With `kinds`, only events of those."""
+    scope, scoped = _scope()
+    marks = ", ".join("?" for _ in decision_ids)
+    only = f" AND e.event IN ({', '.join('?' for _ in kinds)})" if kinds else ""
+    rows = db.all(
+        "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.prev_hash, e.hash "
+        "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+        f"WHERE e.decision_id IN ({marks}){only} AND {scope} ORDER BY e.seq",
+        (*decision_ids, *(kinds or ()), *scoped),
+    )
+    found: dict[str, list[dict[str, Any]]] = {decision_id: [] for decision_id in decision_ids}
+    for row in rows:
+        event = {k: v for k, v in row.items() if k != "decision_id"}
+        found[row["decision_id"]].append({**event, "payload": json.loads(row["payload"])})
+    return found
+
+
+def _with_actions(item: dict[str, Any]) -> None:
+    """Give a decision its `actions` (`actions.state` of its events, after `reveal_inputs`
+    showed their notes), when it has any: a decision without is as it always was."""
+    found = actions.state(item.get("events") or ())
+    if found:
+        item["actions"] = found
+
+
+def _texts(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """A decision's held texts as they stand (ADR-0027), read from its events in chain order:
+    one item for each `output.held`, by the output's name. `state` is `held` until the review's
+    `output.resolved` says `released` or `withheld`. `text_status` is the event's note as
+    `reveal_inputs` showed it (`open`, `sealed`, `erased` or `missing`; `not_kept` where nothing
+    was kept); `text` only when it is open."""
+    found: dict[str, dict[str, Any]] = {}
+    for event in events:
+        payload = event.get("payload")
+        if not isinstance(payload, Mapping) or not isinstance(payload.get("output"), str):
+            continue
+        name = payload["output"]
+        if event.get("event") == TEXT_HELD:
+            item: dict[str, Any] = {"name": name, "state": "held", "text_status": "not_kept"}
+            if isinstance(payload.get("note_ref"), Mapping):
+                item["text_status"] = event.get("note_status") or "sealed"
+                if item["text_status"] == "open" and isinstance(event.get("note"), str):
+                    item["text"] = event["note"]
+            found[name] = item
+        elif event.get("event") == TEXT_RESOLVED and name in found:
+            found[name]["state"] = payload.get("verdict")
+    return list(found.values())
+
+
+def _with_outputs(item: dict[str, Any]) -> None:
+    """Give a decision its `outputs` (`_texts` of its events, after `reveal_inputs` showed
+    their notes), when it holds or held a text: a decision without is as it always was."""
+    found = _texts(item.get("events") or ())
+    if found:
+        item["outputs"] = found
+
+
+# A chained event joined with its decision's agent and record (`events()`, `event()`).
+_JOINED = (
+    "e.seq, e.decision_id, e.event, e.payload, e.created_at, e.prev_hash, e.hash, d.agent_id, "
+    "d.agent_version, d.record FROM audit_events e JOIN decisions d ON d.id = e.decision_id"
+)
+
+
+def _joined(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {**row, "payload": json.loads(row["payload"]), "record": json.loads(row["record"])}
+
+
+# -- searches (core/query.py) ----------------------------------------------------------------
+# A refused input: the stored `refused` flag. The same predicate on the same column as
+# `task_fhir.task_status`, so that what a FHIR Task renders and what a search on its status finds
+# cannot disagree (a test checks both on every kind).
+_REFUSED = "(d.refused = 1)"
+_STATES = {
+    "refused": _REFUSED,
+    "pending": f"(d.review_status = 'pending' AND NOT {_REFUSED})",
+    "final": f"(d.review_status <> 'pending' AND NOT {_REFUSED})",
+}
+# When the last event that changed a decision's result was chained: its Task's lastUpdated.
+_UPDATED = (
+    "(SELECT v.created_at FROM audit_events v WHERE v.decision_id = d.id AND v.event IN ("
+    + ", ".join(f"'{kind}'" for kind in RESULT_EVENTS)
+    + ") ORDER BY v.seq DESC LIMIT 1)"
+)
+# What each field a query may name is in SQL: a column (or expression), a pair of columns, or
+# one predicate per value (the states).
+_Field = str | tuple[str, str] | Mapping[str, str]
+_DECISION_SQL: dict[str, _Field] = {
+    "id": "d.id",
+    "outcome": "d.outcome",
+    "priority": "d.priority",
+    "agent": ("d.agent_id", "d.agent_version"),
+    "state": _STATES,
+    "created": "d.created_at",
+    "updated": _UPDATED,
+}
+_EVENT_SQL: dict[str, _Field] = {
+    "event": ("e.decision_id", "e.seq"),
+    "decision": "e.decision_id",
+    "kind": "e.event",
+    "recorded": "e.created_at",
+}
+
+
+def _conditions(
+    where: Sequence[Sequence[Atom]], fields: Mapping[str, _Field]
+) -> tuple[list[str], list[Any]]:
+    """A query's conditions as SQL (ANDed by the caller), with their parameters."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    for condition in where:
+        parts = []
+        for atom in condition:
+            sql, values = _atom(atom, fields[atom.field])
+            parts.append(sql)
+            params += values
+        clauses.append(f"({' OR '.join(parts)})" if parts else "1 = 0")
+    return clauses, params
+
+
+def _atom(atom: Atom, target: _Field) -> tuple[str, list[Any]]:
+    if isinstance(atom, Within):
+        assert isinstance(target, str), atom.field
+        sides = [(f"{target} >= ?", atom.low), (f"{target} < ?", atom.high)]
+        present = [(sql, value) for sql, value in sides if value is not None]
+        inside = " AND ".join(sql for sql, _ in present) or "1 = 1"
+        return (f"NOT ({inside})" if atom.outside else f"({inside})"), [v for _, v in present]
+    values = sorted(atom.values, key=repr)  # a stable statement for a given query
+    if not values:
+        return "1 = 0", []
+    if isinstance(target, str):
+        return f"{target} IN ({', '.join('?' for _ in values)})", values
+    if isinstance(target, tuple):
+        pairs = " OR ".join(f"({target[0]} = ? AND {target[1]} = ?)" for _ in values)
+        return f"({pairs})", [part for pair in values for part in _pair(pair)]
+    return f"({' OR '.join(target[str(value)] for value in values)})", []
+
+
+def _pair(value: Hashable) -> tuple[Any, Any]:
+    if not (isinstance(value, tuple) and len(value) == 2):
+        raise ValueError(f"expected a pair, got {value!r}")
+    return value[0], value[1]
+
+
+def _page(db: _Session, sql: str, params: Sequence[Any], limit: int) -> list[dict[str, Any]]:
+    """Up to `limit` rows and one more (whether there is a next page), or none for 0."""
+    return db.all(sql, (*params, limit + 1)) if limit > 0 else []
+
+
+def _total(db: _Session, sql: str, params: Sequence[Any]) -> int:
+    row = db.one(sql, params)
+    return int(row["n"]) if row else 0
+
+
+def _row(row: Mapping[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    item["record"] = json.loads(item["record"])
+    if item["human_override"] is not None:
+        item["human_override"] = bool(item["human_override"])
+    return item
+
+
+def _take_evidence(record: dict[str, Any]) -> dict[str, list[str]]:
+    """Empty each answer's evidence in a record about to be stored; what there was, by question
+    (only questions that had some)."""
+    taken: dict[str, list[str]] = {}
+    for question, answer in record["answers"].items():
+        if answer.get("evidence"):
+            taken[question] = answer["evidence"]
+        answer["evidence"] = []
+    return taken
+
+
+def _give_evidence(record: dict[str, Any], evidence: Mapping[str, list[str]]) -> None:
+    """Put sealed evidence back into the record it was taken from, for a reader."""
+    for question, given in evidence.items():
+        if question in record["answers"]:
+            record["answers"][question]["evidence"] = given
+
+
+def _held_input(item: Mapping[str, Any]) -> bool:
+    """Whether an item's record holds its input itself: kept under PHI mode `off`, with its
+    answers' evidence, which can quote it (`record`)."""
+    record = item.get("record")
+    return isinstance(record, dict) and record.get("input") is not None
+
+
+def _withhold(record: dict[str, Any]) -> None:
+    """A record without its input and its answers' evidence, which can quote it."""
+    record["input"] = None
+    for answer in (record.get("answers") or {}).values():
+        if isinstance(answer, dict) and answer.get("evidence"):
+            answer["evidence"] = []
+
+
+def _show_note(event: dict[str, Any], views: Mapping[str, tuple[str, str | None]]) -> None:
+    """An event's note as `reveal_inputs` shows it (`note`, `note_status`), if it has one."""
+    ref = event["payload"].get("note_ref")
+    if isinstance(ref, Mapping):
+        # A missing row (never deleted, only emptied) is for `verify --notes` to report.
+        event["note_status"], event["note"] = views.get(str(ref.get("id")), ("missing", None))
+
+
+def _show_own_note(item: dict[str, Any], views: Mapping[str, tuple[str, str | None]]) -> None:
+    """A rating's note (kept under the rating's id), as `reveal_inputs` shows it."""
+    item["note_status"], item["note"] = views.get(str(item["id"]), (None, None))

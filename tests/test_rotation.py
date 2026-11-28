@@ -28,7 +28,6 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
-from mendari.core import audit as audit_module
 from mendari.core.phi import PhiPolicy, key_id, phi_policy, token_key
 from mendari.errors import AuthError, MendariError
 from mendari.server.app import create_app, mounted_routes
@@ -39,6 +38,7 @@ from tests.conftest import (
     encrypt_mode,
     message,
     security_lines,
+    set_in_store,
     signed_in,
 )
 
@@ -432,7 +432,7 @@ def test_a_new_input_hash_key_starts_an_epoch(tmp_path: Path, triage_agent: Agen
 def _at(monkeypatch: pytest.MonkeyPatch, hours: float) -> None:
     """The store's clock, `hours` from now."""
     moment = (datetime.now(UTC) + timedelta(hours=hours)).isoformat(timespec="milliseconds")
-    monkeypatch.setattr(audit_module, "_now", lambda: moment)
+    set_in_store(monkeypatch, "_now", lambda: moment)
 
 
 def test_a_rotated_key_overlaps_then_expires(

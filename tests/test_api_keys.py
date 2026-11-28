@@ -10,8 +10,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from mendari.core import audit as audit_module
 from mendari.core.audit import KEY_MAX_DAYS, AuditStore
+from tests.conftest import set_in_store
 
 
 def chained(store: AuditStore, key_id: str) -> list[dict[str, object]]:
@@ -161,7 +161,7 @@ def test_a_listing_says_each_keys_status(
         made["revoked"]["id"]: "revoked",
     }
     later = (datetime.now(UTC) + timedelta(hours=3)).isoformat(timespec="milliseconds")
-    monkeypatch.setattr(audit_module, "_now", lambda: later)  # its overlap has passed
+    set_in_store(monkeypatch, "_now", lambda: later)  # its overlap has passed
     assert {k["id"]: k["status"] for k in store.api_keys()}[made["rotated"]["id"]] == "expired"
     set_column(store, made["active"]["id"], "expires_at", None)  # refused: no expiry
     assert {k["id"]: k["status"] for k in store.api_keys()}[made["active"]["id"]] == "expired"
@@ -226,10 +226,10 @@ def test_history_keeps_the_newest_events(
     made = store.create_api_key(name="k", role="viewer", org="clinic-a", created_by="Ada")
     store.rotate_api_key(made["id"], rotated_by="Ada", overlap_hours=2)
     store.revoke_api_key(made["id"], revoked_by="Ada")
-    monkeypatch.setattr(audit_module, "HISTORY_LIMIT", 2)
+    set_in_store(monkeypatch, "HISTORY_LIMIT", 2)
     history = store.subject_history("key", made["id"], "clinic-a")
     assert history is not None and history["truncated"] is True
     assert [e["event"] for e in history["events"]] == ["key.rotated", "key.revoked"]
-    monkeypatch.setattr(audit_module, "HISTORY_LIMIT", 3)
+    set_in_store(monkeypatch, "HISTORY_LIMIT", 3)
     whole = store.subject_history("key", made["id"], "clinic-a")
     assert whole is not None and whole["truncated"] is False and len(whole["events"]) == 3
