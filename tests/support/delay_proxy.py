@@ -12,11 +12,12 @@ connect through the proxy with `sslmode=disable`.
 **The delay** is added once a turn, before its first bytes go upstream, as a network that far
 away adds it to a request and its answer together. A turn is due at the time its first bytes
 arrived plus the delay. A timer alone is not accurate enough for that: `time.sleep(0.001)`
-returned after 1.26 ms on the machine this was written on (macOS, whose timers run late in
-proportion to the wait) and returns some 0.06 ms late on Linux. So the loop waits a part of the
-time left, looks again, and polls the last stretch (`SPIN_S`). What was really added is
-measured for every turn (`ProxyCounts.added`) and belongs beside the nominal figure in
-anything that reports one.
+returned after 1.26 ms, and `time.sleep(0.005)` after 6.26 ms, on the machine this was written
+on (macOS, whose timers run late in proportion to the wait); Linux's run late by their slack,
+0.05 ms unless set. So the loop waits a part of the time left, looks again, and polls the last
+stretch (`SPIN_S`). No loop keeps time on a machine with no processor to spare, so what was
+really added is measured for every turn (`ProxyCounts.added`) and belongs beside the nominal
+figure in anything that reports one.
 
 One thread runs every connection, so no connection waits for another's lock or timer. Run it
 in a process of its own where the delay must be accurate (`proxy(process=True)`): in a thread
