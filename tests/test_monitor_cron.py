@@ -30,7 +30,7 @@ from mendari.core import db as db_module
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
-from mendari.server import app as app_module
+from mendari.server import scheduled_routes
 from mendari.server.app import create_app
 from tests.conftest import ROOT, encrypt_mode, encrypted_store, message, signed_in
 from tests.test_hosted_data import sign_in_env
@@ -81,7 +81,7 @@ class Clock:
 @pytest.fixture
 def fake_clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     clock = Clock()
-    monkeypatch.setattr(app_module, "time", clock)
+    monkeypatch.setattr(scheduled_routes, "time", clock)
     monkeypatch.setattr(alerts_module, "time", clock)
 
     def wait(seconds: float) -> None:
@@ -242,7 +242,7 @@ def test_an_overrun_reports_the_organizations_left(
 ) -> None:
     hook = Webhook()
     monkeypatch.setattr(alerts_module.httpx, "post", hook)
-    monkeypatch.setattr(app_module, "MONITOR_SECONDS", -1.0)  # out of time from the start
+    monkeypatch.setattr(scheduled_routes, "MONITOR_SECONDS", -1.0)  # out of time from the start
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
@@ -328,7 +328,7 @@ def test_each_day_starts_at_another_organization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, fake_clock: Clock
 ) -> None:
     """With time for one organization a run, two days in a row reach both."""
-    monkeypatch.setattr(app_module, "MONITOR_SECONDS", 0.0)
+    monkeypatch.setattr(scheduled_routes, "MONITOR_SECONDS", 0.0)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
