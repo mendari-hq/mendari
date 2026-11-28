@@ -35,5 +35,5 @@ Where a published practice exists it is named, and followed rather than reinvent
   `.github/workflows/ci.yml` or `release.yml`.
 - "Held by" is what exists, not what is enough. A statement is held when "Still to hold" is
   empty.
-- The decision records say how each statement is to be met:
-  [the list of decisions](decisions/README.md).
+- The decision records say how each statement is to be met: they are under Decisions in
+  this site's navigation.

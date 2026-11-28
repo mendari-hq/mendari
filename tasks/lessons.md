@@ -1,5 +1,23 @@
 # Lessons
 
+## 2026-11-28 - testing
+
+### What happened
+A pull request said the strict docs build passed. It had been run as `mkdocs build --strict
+-q`, which exited 0; CI ran it without `-q` and failed on a link to a file the site does not
+hold. Quiet mode drops the warnings that strict mode counts.
+
+### Root cause
+A check was run with a flag CI does not use, to keep the output short, and its exit code was
+believed.
+
+### Rule
+A check is run with the command CI runs, character for character (read it from the workflow),
+and its output goes to a file that is then read. Nothing is added to make it quieter.
+
+### Verification
+The pull request's "Checked" names each command as the workflow has it.
+
 ## 2026-11-28 - communication
 
 ### What happened
