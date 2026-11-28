@@ -25,61 +25,77 @@ The loop, and where the platform stands:
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
 behaves under load, failure, retries and upgrades, and how it is tested and run. The program is
 `notes/engineering.md`: what three reviews found (each fact checked again), what was measured,
-the thirteen statements "state of the art" is taken to mean, and where each reviewer's point
-went. Every statement is to be held by a machine: a test or a job that fails when it stops
-being true. Each wave has a decision record first and is one pull request: a design review
-before any code (what could go wrong, and what the design costs), built test first in
+the fifteen statements "state of the art" is taken to mean with what a machine fails on for
+each, where each reviewer's point went, what the program's own review changed, and the numbers
+each wave reports. Each wave has a decision record first and is one pull request: a design
+review before any code (what could go wrong, and what the design costs), built test first in
 worktrees, combined, reviewed twice by engineers who built none of it, run on the full suite
 (SQLite and Postgres) and the browser suite, merged when CI is green, then checked in
-production. Each wave ends with its numbers: the benchmark before and after, and the demo
-agent's evaluation unchanged (326 of its 600 test decisions automate).
+production. No wave changes a decision: the demo agent's evaluation stays at 326 of 600
+automated.
 
-- [ ] **Wave E0. Bounds and a fence** (ships as 0.2.1).
-  - [ ] A writer that does not know the rules cannot write: the store's mark is read with the
-    chain's head in every chained write, under the chain's lock; 0.2.1 raises it, so 0.1.2 and
-    0.2.0 refuse the database when they start.
-  - [ ] Every wait on the database is bounded (the lock, a statement, an idle transaction, a
-    connection); a wait that runs out is a 503 that says when to retry.
+- [x] The program reviewed before any code (2026-11-28), by an engineer who wrote none of it:
+  execute with changes. 26 claims checked (22 right, 3 wrong and corrected, 1 nothing can
+  check); the measurement reproduced within about 10%. Nine findings that had to change the
+  program and nine that should, each taken (`notes/engineering.md`, "What the program's
+  review found"): the fence moved to the database, the write path put before the retry
+  contract, the large files moved first, the standard made a test.
+- [ ] **Wave E0. Groundwork**, side by side, none of it changing what the engine does.
+  - [ ] The move: `core/audit.py` and `server/app.py` split along their seams, every name
+    where callers find it, under import contracts in CI. Merged first.
+  - [ ] The benchmark and a counter of round trips in CI: through the route, signed in,
+    straight and through PgBouncer in transaction mode; today's figures recorded.
+  - [ ] Branch coverage, and a mutation score for the pure gate code, with floors.
+  - [ ] Images signed, with provenance; the release verifies what it published; the wheel
+    and the sdist rebuild to the same bytes.
+  - [ ] The standard as a test: each statement names its checks.
+- [ ] **Wave E1. Bounds and a fence** (ships as 0.2.1; ADR-0028).
+  - [ ] An older writer is refused by the database, whether it starts afterwards or was
+    running: CI installs 0.1.2 and 0.2.0 from PyPI and counts the chained writes accepted
+    (0). The site's upgrade stops the old engine first; its rollback says what it cannot
+    cross.
+  - [ ] Every wait on the database is bounded, for a writing session and a reading one; a
+    wait that runs out is a 503 that says when to retry; a test freezes a lock holder.
   - [ ] Readers never wait behind writers: separate connections, and at most one writer for
     each process waits in the database.
-  - [ ] Slow model calls cannot starve the rest: a bound on decisions in flight, for a process
-    and for an organization; liveness without a thread or the database; a breaker for each
-    upstream; jitter on a retry.
-  - [ ] `repeat` and `check` ask at once, with the answers they give in series.
-  - [ ] The monitoring job finishes and tells the truth: its work is kept for each
-    organization and day, a run that left some is not ok, and the job says how many.
-  - [ ] A stop lets decisions in flight finish.
-- [ ] **Wave E1. Instruments.** One clock; coverage by branch with a floor; mutation testing
-  on the gate code with a floor; fail points at every commit; the simulator (the real store
-  under a seeded scheduler, with crashes, against a reference model, on both databases); a
-  formal model of decide, hold, review, release and retry, checked in CI, which must show
-  today's two faults before E2 fixes them; the review and action states tested as a machine;
-  fuzzing of every parser of untrusted input and of the API from its contract; traces and
-  metrics with nothing a patient wrote; the benchmark in CI with the database at 0, 1 and
-  5 ms.
-- [ ] **Wave E2. The retry contract.** Idempotency keys on every route that changes
-  something; asking again never gets a more automated answer; a hold is a line in time (no
-  release commits after it, and no cache stands between); a release is a signed, short-lived
-  statement a target checks offline; an effect has a receipt. Held by the model and the
-  simulator, and by one permanent scenario: a queue assignment through two instances, answers
-  dropped around both commits, retries at once, a hold during the run.
-- [ ] **Wave E3. The log: in order, proven, fast.** No lock across a round trip (a chained
-  write is one statement, and a test counts a decision's round trips); a Merkle tree over the
-  events with a signed head at every batch and the old chain's head as its first leaf; a
-  receipt with each decision, checked offline; each head proven to extend the last; witnesses
-  outside the operator; a page that specifies the log, test vectors and a second verifier in
-  another language; verification in pieces; the registry the same, with its client checking.
-- [ ] **Wave E4. Replay, upgrades and recovery.** A decision replayed with no model; the last
-  release and this one writing to one database in CI; migrations that expand, then contract;
-  a restore that reconciles by itself from a journal kept apart, with what is lost and how
-  long it takes measured.
-- [ ] **Wave E5. Tenancy, keys and artifacts.** Row-level security on every table that has an
-  organization; a key for each organization, wrapped by a key manager; texts that cannot leak
-  by type; images signed, with provenance; builds that repeat; a release that checks what it
-  published.
-- [ ] **Wave E6. Structure and clients.** Import contracts in CI and the three large files
-  split along the boundaries the waves made; clients in Python and TypeScript with retries
-  and idempotency built in; MCP over HTTP with sign-in.
+  - [ ] A bound on decisions in flight, checked before the model is asked; liveness without
+    a thread or the database.
+  - [ ] A record that meets a busy store is tried again while its result is in memory:
+    decisions decided and not recorded, 0.
+  - [ ] The monitoring job finishes and tells the truth.
+  - [ ] A stop reports not ready and refuses new work; the compose file gives the time.
+- [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
+  input, the API from its contract, the review and action states as a machine, the reference
+  model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives
+  the decision and the server's look-ups and is done when it finds today's hold fault in the
+  unmodified code from a seed. Traces and metrics with nothing a patient wrote; service
+  levels computed each day. A formal model gates CI only if traces can be checked against
+  it. Then, in `providers/` only: `repeat` and `check` at once with the same answers, and a
+  breaker if the telemetry shows the need.
+- [ ] **Wave E3. The write path.** One statement under the lock for every exclusive session
+  (77 places), bytes written before it, a ceiling on a decision's round trips through the
+  route, room for the conditions E4 adds, and how the write runs under row-level security.
+  Throwaway versions through the hosted pooler first.
+- [ ] **Wave E4. The retry contract.** Idempotency keys on every route that changes
+  something (what a repeated answer carries under each PHI mode; the key sent upstream
+  derives from the caller's); a hold is a line on the chain, checked by one function in
+  `audit verify` and the simulator; a release is a signed statement with a stated lifetime,
+  and an effect that cannot be undone is checked online; an effect has a receipt; one Python
+  client. One permanent scenario, written first and failing.
+- [ ] **Wave E5. The log.** Its specification and vectors first (what an outsider can check,
+  no free text in a leaf, what a head reveals, what an erasure leaves provable); a Merkle
+  tree with a signed head at every batch; a receipt with each decision, under PHI mode
+  `hash` too; heads exported where the operator cannot rewrite them, and clients that keep
+  the last one; a second verifier in TypeScript; the registry the same. Witnesses after.
+- [ ] **Wave E6. Replay, upgrades and recovery.** A decision replayed from its record alone,
+  with a corpus for each release; the last release's suite on this one's schema, migrations
+  that expand then contract, a drill of going back; a restore that reconciles by itself,
+  continuous archiving at a site, and stated figures for what may be lost and how long it
+  may take.
+- [ ] **Wave E7. Tenancy, keys and data.** The organization on every table that holds an
+  organization's data, with a forced policy; rows the database refuses; an inventory of
+  where a patient's text can be; a key for each organization; texts that cannot leak by
+  type; 1 and 10 million events with ceilings of time and memory.
 
 ## Plan: the trust core to the state of the art (2026-11-27, owner request), parked 2026-11-28
 

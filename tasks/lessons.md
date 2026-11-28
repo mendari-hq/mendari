@@ -3,6 +3,34 @@
 ## 2026-11-28 - communication
 
 ### What happened
+The engineering program's table of where the engine stands was reviewed before any code: 22
+of the 26 claims checked were right and 3 were wrong. "51 places take the lock" counted one
+file (77 in the engine). "An organization on every row" was never counted (27 of 45 tables).
+"Nothing drains on a stop" repeated a search that found no shutdown code, when the server
+library waits for requests in flight by itself. The design that rested on the first claim
+would have left 26 places out, and the one that rested on the second, 18 tables.
+
+### Root cause
+A count was taken where the pattern was first seen, not over the tree. A sentence that sounded
+like the design ("on every row") was written without a query behind it. And "absent" from a
+search of our code was read as "does not happen", without asking what the libraries under it
+do by default.
+
+### Rule
+In a plan's or a record's statement of what exists: a count is taken over the whole source
+tree, with the command kept beside it; "every" and "none" are written only after a query that
+could have shown an exception (the schema's tables, the routes of the API document, every
+caller); and "X is absent" is checked against the default behaviour of the framework that
+would provide X. A delegate's inventory is a lead: each claim taken from it is checked at its
+source before it is built on.
+
+### Verification
+A plan's facts are listed with file and line or the command that counted them, and its review
+before any code checks at least twelve of them (the program's review, `notes/engineering.md`).
+
+## 2026-11-28 - communication
+
+### What happened
 The owner asked which part of the engine must be world class, took the answer (the trust core)
 and said to make it state of the art, starting with what was recommended. The recommendation
 was about method: which claims the trust core may make, and with what statistics. A wave was
