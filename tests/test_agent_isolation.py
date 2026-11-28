@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """An agent never stops the server: whatever one agent's content makes loading, checking or
 building raise, that agent is listed under /api/health `invalid` and every other agent is served
-(core/agent.py, core/registry.py, server/app.py, standards/terminology.py, hub/registry.py)."""
+(core/agent.py, core/registry.py, server/serving.py, standards/terminology.py, hub/registry.py)."""
 
 from __future__ import annotations
 

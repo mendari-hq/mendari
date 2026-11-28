@@ -2181,7 +2181,7 @@ _KEY_REQUEST_BODY = {
 
 
 # The registry answers JSON and archives, never a page: its CSP loads nothing and no one frames
-# it. With the engine's own (`server/app.py` `SECURITY_HEADERS`).
+# it. With the engine's own (`server/headers.py` `SECURITY_HEADERS`).
 REGISTRY_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 REGISTRY_HEADERS = {
     **SECURITY_HEADERS,
