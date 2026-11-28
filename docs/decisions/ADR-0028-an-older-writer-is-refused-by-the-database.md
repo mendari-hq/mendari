@@ -8,7 +8,7 @@ the owner's instruction to build it. Its first draft was reviewed before any cod
 engineer who wrote none of it, with the released 0.1.2 and 0.2.0 from PyPI: the draft's fence
 did not stop either, and this record is the design that does. It ships alone, as 0.2.1. The
 bounds on waiting that the draft also held are
-[ADR-0029](ADR-0029-every-wait-is-bounded.md), a release of their own: the step that cannot
+ADR-0029 (its own record, on its way), a release of their own: the step that cannot
 be undone is kept apart from the one that changes how the engine behaves under load.
 
 It changes no decision: an agent's outcome, its reasons and what becomes of each action are
