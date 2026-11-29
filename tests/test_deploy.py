@@ -1639,14 +1639,19 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
     lines = site.lines()
     order = [
         first(lines, "mendari.install migrate --check"),
+        first(lines, "audit verify --db"),
+        first(lines, r"jobs forks$"),
+        first(lines, "mendari.install check"),
         first(lines, r"^stop proxy jobs engine$"),
         first(lines, BACKUP),
         first(lines, r"^run --rm -T migrate$"),
         first(lines, "mendari.install image"),
         first(lines, STARTS),
     ]
-    assert order == sorted(order)
-    assert {site.called()[i]["image"] for i in (order[0], order[3])} == {NEW}
+    assert order == sorted(order)  # the upgrade's checks, read-only, before anything stops
+    assert {site.called()[i]["image"] for i in (order[0], order[1], order[3], order[6])} == {NEW}
+    steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
+    assert steps == [(str(n), "8") for n in range(1, 9)]
     (made,) = site.made()
     assert site.note() == {"from": OLD, "to": NEW, "backup": made}  # the backup going back needs
     now = site.settings()
