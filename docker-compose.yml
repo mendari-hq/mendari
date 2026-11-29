@@ -69,6 +69,9 @@ services:
       # sandbox's engine answers from anywhere. Synthetic data only; never with sign-in on.
       MENDARI_CDS_SANDBOX: "1"
       MENDARI_PUBLIC_URL: ${MENDARI_PUBLIC_URL:-http://engine:8000}
+      # Its database is its own (/data/mendari.db): one an older release left in the volume is
+      # migrated when it starts (ADR-0028), where it would otherwise be read only, not_migrated.
+      MENDARI_MIGRATE: "on"
     volumes:
       - mendari-data:/data
 
@@ -110,6 +113,8 @@ services:
       MENDARI_INPUT_HASH_KEY: ${MENDARI_INPUT_HASH_KEY:-}
       MENDARI_OIDC_ORG_CLAIM: org
       MENDARI_SMART_EHRS: http://launcher/v/r4/fhir=pilot:decide
+      # Its own database too, migrated when it starts.
+      MENDARI_MIGRATE: "on"
     volumes:
       - mendari-signin-data:/data
 
@@ -124,7 +129,14 @@ services:
     depends_on:
       engine:
         condition: service_healthy
-    command: mendari registry serve --host 0.0.0.0 --port 8100 --db /data/registry.db
+    # Its database, when an older release left one in the volume, is migrated before it serves
+    # (ADR-0028: a registry server never migrates by itself).
+    command:
+      - sh
+      - -c
+      - >-
+        if [ -f /data/registry.db ]; then mendari migrate --db /data/registry.db || exit 1; fi;
+        exec mendari registry serve --host 0.0.0.0 --port 8100 --db /data/registry.db
     ports:
       - "127.0.0.1:8100:8100"
     volumes:

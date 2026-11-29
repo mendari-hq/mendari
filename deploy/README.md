@@ -30,3 +30,26 @@ The image installs exactly the dependencies in `uv.lock`, on a base image pinned
 imagetools inspect <image>:<tag>` shows the digest), in `MENDARI_IMAGE` for docker
 compose, with `./mendari-site install --image` for `site/`, and in both `image:` fields for
 Kubernetes. A tag can be pushed again; a digest always names the same image you tested.
+
+## Upgrading
+
+A release that raises the database's mark migrates it, and its notes say so
+([`docs/operations/upgrades.md`](../docs/operations/upgrades.md)). Once it is migrated, the
+database refuses what an older release writes, and an older release cannot open it again; until
+it is migrated, the new release reads it and writes nothing. So such an upgrade is never a
+rolling one. On `site/`, `./mendari-site upgrade` does all of it. Elsewhere, in this order:
+
+1. **Stop every engine of the older release**, and the daily jobs.
+2. **Back the database up.** Going back across the migration is its restore.
+3. **Migrate it by name**, with the new release, and read what it did.
+4. **Start the new release.**
+
+| Template | 1. Stop | 2. Back up | 3. Migrate | 4. Start |
+|---|---|---|---|---|
+| [`kubernetes/`](kubernetes) | `kubectl scale deployment/mendari --replicas=0`, then `kubectl patch cronjob mendari-daily -p '{"spec":{"suspend":true}}'` | `pg_dump --format=custom --file mendari-before-upgrade.dump "$DATABASE_URL"` | the Job in [`kubernetes/migrate.yaml`](kubernetes/migrate.yaml), with the new image: `kubectl apply -f migrate.yaml`, then `kubectl wait --for=condition=complete job/mendari-migrate` | both `image:` fields of `mendari.yaml` set to the new release: `kubectl apply -f mendari.yaml`, and the CronJob resumed |
+| [`onprem/`](onprem) | `docker compose stop engine jobs` | `docker compose exec -T postgres pg_dump -U mendari --format=custom mendari > mendari-before-upgrade.dump` | `MENDARI_IMAGE` set to the new release in `.env`: `docker compose --env-file .env run --rm migrate` | `docker compose --env-file .env up -d` |
+
+Each template's header gives the same steps in full. A migration that fails leaves each store as
+it was: start the older release again. A release that does not migrate (its notes say so, and
+`mendari migrate --check` with it says each store is up to date) is started in place of the
+older one, as any other change of image.
