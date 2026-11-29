@@ -27,20 +27,25 @@ import json
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
-from mendari.core.audit import AuditStore, _canonical, _now
-from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import MendariError, Unavailable
+from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
+from mendari.core.db import retried
+from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
+from mendari.errors import MendariError, StoreBusy, Unavailable
 from mendari.evals import figures, paired
 from mendari.evals import ledger as ledgers
-from mendari.evals.harness import Dataset, record_problems
+from mendari.evals.harness import Dataset, record_problems, unrecorded, usage_of
 from mendari.evals.result import result_from_ledger, result_sha256
+from mendari.providers.base import Metered
+from mendari.providers.deadline import within_stop
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 SLICE_SECONDS = 20.0  # well under a function's limit (vercel.json: 300 s)
@@ -92,6 +97,20 @@ def _joined(
         "models": models,
     }
     return ledgers.Ledger(joined, cases)
+
+
+@dataclass(frozen=True)
+class _Slice:
+    """What a slice decided: its cases' ledger lines (models named), the ledger's header, each
+    decision's latency, the cases' own ids, what their remote calls used, and the deadline its
+    decisions ran under (how long its cases' save is tried, `JobStore._keep`)."""
+
+    lines: list[dict[str, Any]]
+    header: dict[str, Any]
+    latencies: list[int]
+    cases: list[str]
+    usage: dict[str, Metered]
+    deadline_s: float | None
 
 
 class JobStore:
@@ -212,7 +231,7 @@ class JobStore:
         twice at once, the second does nothing; each case is decided once. With a `reader` (a
         job on the improvement dataset, whose cases are decisions' inputs), each case decided is
         chained as their read of that decision's input (`chain_input_reads`)."""
-        claim, now = uuid.uuid4().hex, datetime.now(UTC)
+        claim, now, claimed = uuid.uuid4().hex, datetime.now(UTC), time.monotonic()
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
             if row["state"] not in (QUEUED, RUNNING):
@@ -226,34 +245,73 @@ class JobStore:
             )
             done, total = int(row["done"]), int(row["total"])
         try:
-            lines, header, latencies, cases = self._slice(org, row, done, total)
+            part = self._slice(org, row, done, total)
+            if reader is not None:
+                self.store.chain_input_reads(org, part.cases, reader=reader)
+            # Its cases are paid for: a save that meets a busy store is tried again while the
+            # claim holds, and the deadline its decisions ran under allows (ADR-0029).
+            until = claimed + CLAIM_SECONDS
+            if part.deadline_s is not None:
+                until = min(until, time.monotonic() + part.deadline_s)
+            instant = partial(within_stop, until)
+            try:
+                outlived = retried(
+                    lambda: self._keep(org, job_id, claim, done, part),
+                    until=instant,
+                    first_s=RECORD_FIRST_S,
+                )
+            except StoreBusy as busy:
+                with tenancy.acting_for(org):
+                    raise unrecorded(self.store, part.usage, busy, instant) from None
         except Unavailable:
+            # Nothing of the slice was kept: the next call takes it again at once, rather than
+            # when its claim expires (when the store can say so now).
+            self._release(org, job_id, claim)
             raise
         except (MendariError, StoreError) as error:
             return self._fail(org, job_id, claim, str(error))
-        if reader is not None:
-            self.store.chain_input_reads(org, cases, reader=reader)
+        if outlived is not None:  # this slice outlived its claim: the next call has it
+            return outlived
+        if done + len(part.lines) >= total:  # the last slice's header lists the manifest's order
+            return self._finish(org, job_id, list(part.header["questions"]))
+        return self.job(org, job_id)
+
+    def _keep(
+        self, org: str, job_id: str, claim: str, done: int, part: _Slice
+    ) -> dict[str, Any] | None:
+        """Keep a slice's cases with the job, and what their remote calls used in the usage
+        ledger, in one transaction: None once kept; the job as it is when the slice outlived
+        its claim, where its calls are counted all the same (they were made)."""
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
-            if row["claim"] != claim:  # this slice outlived its claim: the next call has it
+            _add_usage(db, org, "evaluation", part.usage)
+            if row["claim"] != claim:
                 return self._shown(row)
-            kept = json.loads(row["lines"]) + lines
-            timing = json.loads(row["latencies"] or "[]") + latencies
+            kept = json.loads(row["lines"]) + part.lines
+            timing = json.loads(row["latencies"] or "[]") + part.latencies
             db.all(
                 "UPDATE store_jobs SET done = ?, lines = ?, latencies = ?, header = ?, "
                 "claim = NULL, claimed_until = NULL WHERE id = ?",
-                (done + len(lines), _canonical(kept), _canonical(timing),
-                 row["header"] or _canonical(header), job_id),
+                (done + len(part.lines), _canonical(kept), _canonical(timing),
+                 row["header"] or _canonical(part.header), job_id),
             )  # fmt: skip
-        if done + len(lines) >= total:  # the last slice's header lists the manifest's order
-            return self._finish(org, job_id, list(header["questions"]))
-        return self.job(org, job_id)
+        return None
 
-    def _slice(
-        self, org: str, row: Mapping[str, Any], done: int, total: int
-    ) -> tuple[list[dict[str, Any]], dict[str, Any], list[int], list[str]]:
-        """Decide the next cases (one at least) within `SLICE_SECONDS`: their ledger lines (models
-        named), the ledger's header, each decision's latency, and the cases' own ids."""
+    def _release(self, org: str, job_id: str, claim: str) -> None:
+        """Give back the claim of a slice that kept nothing, so that the next call takes it at
+        once; a store too busy for that lets the claim expire instead."""
+        with suppress(Unavailable), self.store._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE store_jobs SET claim = NULL, claimed_until = NULL "
+                "WHERE id = ? AND org = ? AND claim = ?",
+                (job_id, org, claim),
+            )
+
+    def _slice(self, org: str, row: Mapping[str, Any], done: int, total: int) -> _Slice:
+        """Decide the next cases (one at least) within `SLICE_SECONDS`. A slice whose remote
+        call's budget could not be counted (a busy store) keeps none of its cases, since its
+        figures would count that call as an answer that failed: what its calls used is written
+        to the usage ledger, and `EvaluationUnrecorded` is raised (ADR-0029)."""
         named = json.loads(row["target"])
         target, _ = self._target(org, *_named(named))
         if target.digest != named["digest"]:
@@ -268,10 +326,16 @@ class JobStore:
             if results and self.clock() - started > SLICE_SECONDS:
                 break
             results.append(decision.decide(record["input"]))
+        usage = usage_of(results)
+        budget = decision.budget
+        if budget is not None and budget.uncounted is not None:
+            with tenancy.acting_for(org):
+                raise unrecorded(self.store, usage, budget.uncounted)
         part = replace(data, records=data.records[done : done + len(results)])
         built = ledgers.build(decision, part, results)
         ids = [str(record.get("id")) for record in part.records]
-        return _lines(built), built.header, [int(r.latency_ms) for r in results], ids
+        latencies = [int(r.latency_ms) for r in results]
+        return _Slice(_lines(built), built.header, latencies, ids, usage, decision.deadline_s)
 
     def _finish(self, org: str, job_id: str, order: Sequence[str]) -> dict[str, Any]:
         """Write the report of a job whose every case is decided, once, in one transaction with

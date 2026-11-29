@@ -285,11 +285,17 @@ class CallBudget:
         self.org_limits = dict(org_limits or {})
         self.on_quota_reached = on_quota_reached
         self.evaluation = evaluation  # its calls count against `eval_<type>`, never a decision's
+        # An evaluation's: why a call of it could not be counted (a busy store), once one could
+        # not. Its run is never kept (its figures would count that call as an answer that
+        # failed: `evals/harness.py`), so it makes no call from then on.
+        self.uncounted: StoreBusy | None = None
 
     def acquire(self, provider_type: str) -> None:
         refused = OVER_QUOTA.get()
         if refused is not None:
             raise refused
+        if self.uncounted is not None:
+            raise ProviderError("unavailable", BUDGET_BUSY)
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
         org = tenancy.current() or tenancy.DEFAULT_ORG
         limit = self.org_limits.get(metric)
@@ -302,10 +308,13 @@ class CallBudget:
                 daily_limit=self.limits.get(provider_type),
                 quota=None if limit is None else (org, metric, limit),
             )
-        except StoreBusy:
+        except StoreBusy as busy:
             # A call whose budget could not be counted is not made (ADR-0029): the provider
             # fails as one that cannot answer does, and the decision, recorded, goes to a
-            # person, where the calls already made for it would otherwise be thrown away.
+            # person, where the calls already made for it would otherwise be thrown away. An
+            # evaluation's run is not kept at all: it makes no more calls.
+            if self.evaluation:
+                self.uncounted = busy
             raise ProviderError("unavailable", BUDGET_BUSY) from None
         if reached is not None and reached == limit and self.on_quota_reached is not None:
             self.on_quota_reached(org, metric, limit)

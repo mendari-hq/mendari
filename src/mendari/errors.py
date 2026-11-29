@@ -273,6 +273,25 @@ class DecisionUnrecorded(StoreBusy):
         )
 
 
+class EvaluationUnrecorded(StoreBusy):
+    """An evaluation was run, its model calls paid for, and it could not be kept (ADR-0029): a
+    remote call's daily budget could not be counted while it ran (a busy store), so the call was
+    not made and the run's figures would count it as an answer that failed, which reads safer
+    than the agent is; or its report (a job's slice: its cases) met a busy store and was tried
+    again for as long as its deadline allowed. No report is saved and none of its cases kept;
+    what its remote calls used is in the usage ledger (`calls_unkept` counts the calls whose
+    usage the ledger could not keep either). A route answers `503`, and the security log says
+    `eval.unrecorded`."""
+
+    def __init__(self, wait: StoreWait, *, calls_unkept: int = 0):
+        self.calls_unkept = calls_unkept
+        super().__init__(
+            wait,
+            message="The evaluation ran but could not be kept, so no report was saved: the "
+            "database was busy. What its model calls used is counted. Try again in a moment.",
+        )
+
+
 class Overloaded(Unavailable):
     """This process runs as much work that calls a model as it may at once (ADR-0029,
     `server/capacity.py`), or the caller's organization holds its share of it: refused at once,

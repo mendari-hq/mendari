@@ -13,7 +13,8 @@ A wait on the database that ran out (`StoreBusy`, ADR-0029), and work that calls
 refused for want of a slot (`Overloaded`), are a `503` with a `Retry-After` drawn between 1 and
 3 s (`retry_after_busy`): a fixed time would bring back together the callers that failed
 together. The security log says `store.busy` with the wait that ran out,
-or `decide.unrecorded` for a decision made and not recorded (`DecisionUnrecorded`).
+or `decide.unrecorded` for a decision made and not recorded (`DecisionUnrecorded`), and
+`eval.unrecorded` for an evaluation run and not kept (`EvaluationUnrecorded`).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from mendari.errors import (
     CdsHooksError,
     ClientError,
     DecisionUnrecorded,
+    EvaluationUnrecorded,
     FhirError,
     FhirStructureError,
     InvitationRefused,
@@ -174,7 +176,8 @@ def retry_headers(error: MendariError) -> dict[str, str]:
 def log_busy(error: StoreBusy) -> None:
     """The security log's line for a busy store's 503: `store.busy` with the wait that ran out;
     for a decision made and not recorded, `decide.unrecorded` with its id, the wait, and the
-    remote calls whose usage the ledger could not keep either (`count`; 0: it kept them)."""
+    remote calls whose usage the ledger could not keep either (`count`; 0: it kept them); for
+    an evaluation run and not kept, `eval.unrecorded` with the wait and that count."""
     if isinstance(error, DecisionUnrecorded):
         security_log.event(
             "decide.unrecorded",
@@ -182,6 +185,11 @@ def log_busy(error: StoreBusy) -> None:
             reason=error.wait,
             ids=[error.decision_id],
             count=error.calls_unkept,
+        )
+        return
+    if isinstance(error, EvaluationUnrecorded):
+        security_log.event(
+            "eval.unrecorded", outcome="error", reason=error.wait, count=error.calls_unkept
         )
         return
     security_log.event("store.busy", outcome="error", reason=error.wait)

@@ -36,7 +36,7 @@ from mendari.core.policy import gate_of, gate_words
 from mendari.evals import compare, figures, leaderboard
 from mendari.evals.behaviour_tests import load_cases
 from mendari.evals.compare import FROM_REGISTRY, not_compared
-from mendari.evals.harness import Dataset, evaluation
+from mendari.evals.harness import Dataset, evaluation, keep
 from mendari.evals.monitoring import MAX_DAYS as MONITOR_MAX_DAYS
 from mendari.evals.monitoring import MIN_DAYS as MONITOR_MIN_DAYS
 from mendari.evals.monitoring import monitor
@@ -497,7 +497,10 @@ def add_eval_routes(
         """Evaluate the agent (or another provider configuration) on one of its datasets, and
         compare with the published benchmark (an agent from a registry: `comparison` says it is
         not compared with the benchmark it carries). Calls to remote providers are capped at 200
-        cases."""
+        cases. A run whose remote call's daily budget the database is too busy to count is not
+        kept, since its figures would count that call as an answer that failed, and neither is
+        one whose report the database stays too busy to save: `503`, nothing saved, what the
+        calls used counted (ADR-0029)."""
         agent_id = f"{namespace}/{name}"
         agent = agent_or_404(agent_id)
         # A store-less Decision: evaluation traffic must not pollute the operational audit log.
@@ -534,7 +537,9 @@ def add_eval_routes(
                 if agent.origin == "hub"
                 else compare(report, baseline, agent.manifest.evaluation.degradation_tolerance)
             )
-        store.save_report(report, ledger=run.ledger.dumps(), usage=run.usage)
+        # Its calls are paid for: a save that meets a busy store is tried again until the
+        # deadline, and what they used is counted either way (ADR-0029).
+        keep(store, run, deadline_s=deadline_s)
         return _with_figures(report)
 
     @app.get(

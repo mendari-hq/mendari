@@ -25,17 +25,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mendari import __version__
 from mendari.core.agent import Agent, not_json
-from mendari.core.decision import Decision, DecisionResult
+from mendari.core.db import retried, within
+from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.core.spec import AgentManifest
-from mendari.errors import MendariError
+from mendari.errors import EvaluationUnrecorded, MendariError, StoreBusy
 from mendari.evals import confidence, metrics, operating_point
 from mendari.evals import ledger as ledgers
 from mendari.evals.ledger import Ledger
@@ -43,6 +47,10 @@ from mendari.evals.operating_point import Targets
 from mendari.evals.result import result_from_ledger, result_sha256
 from mendari.parallel import parallel_map
 from mendari.providers.base import Metered
+from mendari.providers.deadline import due, within_stop
+
+if TYPE_CHECKING:
+    from mendari.core.audit import AuditStore
 
 
 @dataclass(frozen=True)
@@ -198,7 +206,63 @@ def evaluation(
     operating_point.check(decision.agent.manifest, targets)  # before a provider is asked
     inputs = [record["input"] for record in dataset.records]
     results = parallel_map(decision.decide, inputs, workers)
+    budget = decision.budget
+    if budget is not None and budget.uncounted is not None:
+        # A remote call's budget could not be counted (a busy store), so the call was not made,
+        # and this run's figures would count it as an answer that failed: an automated miss read
+        # as one that went to a person. No report is made of it (ADR-0029).
+        raise unrecorded(budget.store, usage_of(results), budget.uncounted)
     return build_evaluation(decision, dataset, results, targets=targets)
+
+
+def usage_of(results: Sequence[DecisionResult]) -> dict[str, Metered]:
+    """What the remote calls of `results` used, by provider type (for the usage ledger)."""
+    usage: dict[str, Metered] = {}
+    for res in results:
+        for provider_type, metered in res.usage.items():
+            usage.setdefault(provider_type, Metered()).add(metered)
+    return dict(sorted(usage.items()))
+
+
+def keep(store: AuditStore, run: Evaluation, *, deadline_s: float | None) -> None:
+    """Save an evaluation that was run, with its ledger and its usage (`save_report`), as a
+    decision's record is kept (ADR-0029): its remote calls are paid for, so a save that meets a
+    busy store is tried again, after a wait drawn at random, until `deadline_s` from now (the
+    process's stop, when that comes first, read again before each try), every wait of a try
+    ending by then too. Still refused: what its calls used is written to the usage ledger, and
+    `EvaluationUnrecorded` is raised (the route answers `503`). Its first try, and that write,
+    have `RECORD_FIRST_S` at least."""
+    ends = due(deadline_s)
+    instant = None if ends is None else partial(within_stop, ends)
+    try:
+        retried(
+            lambda: store.save_report(run.report, ledger=run.ledger.dumps(), usage=run.usage),
+            until=instant,
+            first_s=RECORD_FIRST_S,
+        )
+    except StoreBusy as busy:
+        raise unrecorded(store, run.usage, busy, instant) from None
+
+
+def unrecorded(
+    store: AuditStore,
+    usage: Mapping[str, Metered],
+    refused: StoreBusy,
+    until: Callable[[], float] | None = None,
+) -> EvaluationUnrecorded:
+    """The refusal of an evaluation that was run and is not kept (ADR-0029), once what its
+    remote calls used is written to the usage ledger, for the organization it runs for, its
+    waits ending by `until` and `RECORD_FIRST_S` from now at the soonest: the calls were made
+    and are paid for, whatever becomes of the run. `calls_unkept` counts the calls the ledger
+    could not keep either."""
+    unkept = 0
+    least = time.monotonic() + RECORD_FIRST_S
+    try:
+        with within(least if until is None else max(until(), least)):
+            store.add_usage("evaluation", usage)
+    except StoreBusy:
+        unkept = sum(metered.calls for metered in usage.values())
+    return EvaluationUnrecorded(refused.wait, calls_unkept=unkept)
 
 
 def build_evaluation(
@@ -232,8 +296,4 @@ def build_evaluation(
     if second_signal["signals"]:
         run["second_signal"] = second_signal
     report = {**found, "run": run, "result_sha256": result_sha256(found)}
-    usage: dict[str, Metered] = {}
-    for res in results:
-        for provider_type, metered in res.usage.items():
-            usage.setdefault(provider_type, Metered()).add(metered)
-    return Evaluation(report, ledger, dict(sorted(usage.items())))
+    return Evaluation(report, ledger, usage_of(results))

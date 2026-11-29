@@ -36,8 +36,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from mendari import cli
-from mendari.core.audit import AuditStore
-from mendari.core.audit._schema import ENGINE_SCHEMA
+from mendari.core.audit import ENGINE_SCHEMA, AuditStore
 from mendari.core.db import Bounds, PostgresBackend, client_options, found_version
 from mendari.errors import StoreBusy
 from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL

@@ -287,16 +287,19 @@ def test_a_session_begins_in_one_round_trip(
 
 
 @contextmanager
-def budget_row_held(store: AuditStore, db_target: str) -> Iterator[None]:
-    """Another writer holds today's row of the `llm` budget and stalls, its transaction open: a
-    serverless instance frozen mid-write, a connection half open."""
-    store.consume("llm", daily_limit=None)  # the row exists
+def budget_row_held(store: AuditStore, db_target: str, provider: str = "llm") -> Iterator[None]:
+    """Another writer holds today's row of a provider type's budget (`llm`) and stalls, its
+    transaction open: a serverless instance frozen mid-write, a connection half open. (On
+    SQLite it holds the database's write lock.)"""
+    store.consume(provider, daily_limit=None)  # the row exists
     if postgres(db_target):
         import psycopg
 
         with psycopg.connect(db_target, autocommit=True) as holder:
             holder.execute("BEGIN")
-            holder.execute("UPDATE provider_usage SET calls = calls WHERE provider = 'llm'")
+            holder.execute(
+                "UPDATE provider_usage SET calls = calls WHERE provider = %s", (provider,)
+            )
             try:
                 yield
             finally:
@@ -307,7 +310,7 @@ def budget_row_held(store: AuditStore, db_target: str) -> Iterator[None]:
     local = sqlite3.connect(db_target, isolation_level=None)
     try:
         local.execute("BEGIN IMMEDIATE")
-        local.execute("UPDATE provider_usage SET calls = calls WHERE provider = 'llm'")
+        local.execute("UPDATE provider_usage SET calls = calls WHERE provider = ?", (provider,))
         yield
         local.execute("ROLLBACK")
     finally:

@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0029, point 4, for evaluations: an evaluation that was paid for is not thrown away, and
+one whose remote calls could not be counted is never kept.
+
+- **A call whose budget cannot be counted is not made** (a busy store), as in a decision. A
+  decision then goes to a person, recorded. An evaluation counts a missing answer as wrong, and
+  a case that does not automate cannot be an automated miss, so a report of such a run would
+  read safer than the agent is (review B, finding 1: a calm agent that missed every urgent
+  case read 0 automated misses). So an evaluation that could not count a call makes no more
+  calls, and is never kept: the route answers `503` and saves nothing, a job's slice keeps
+  none of its cases and is tried again, and what the calls made used is in the usage ledger.
+  Once the store answers, the same evaluation's figures are the free store's.
+- **A report that meets a busy store is tried again,** as a decision's record is, until its
+  deadline (the deployment's decision deadline, from the end of the run), and a job's slice's
+  cases likewise: their calls are paid for. Still refused, what the calls used is written to
+  the usage ledger anyway, the answer is a `503` that says the evaluation was not kept, and
+  the security log says `eval.unrecorded`.
+- **A job's remote calls are in the usage ledger,** each slice's with its cases, as an
+  evaluation's: before, a job's were in its quota and the daily budget but never in the ledger.
+
+Each runs on SQLite and Postgres (`db_target`)."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from mendari.core import tenancy
+from mendari.core.audit import AuditStore
+from mendari.core.decision import CallBudget, Decision
+from mendari.errors import EvaluationUnrecorded, StoreBusy
+from mendari.evals import harness, store_jobs
+from mendari.evals.store_jobs import JobStore
+from tests.conftest import calm_agent, message, security_lines
+from tests.test_bounds import budget_row_held
+from tests.test_store_busy import DECIDE, chain_lock_held, refusing, server
+from tests.test_store_jobs import _copy
+from tests.test_store_uploads import ORG_A, Store, store_world
+
+EVALS = "/api/agents/mendari-test/triage/evals"
+DATASET = {"dataset": "examples"}
+
+
+def figures(report: dict[str, Any]) -> dict[str, Any]:
+    """What a report says of the agent: its result (from its ledger), and its errors."""
+    return {"result_sha256": report["result_sha256"], "errors": report["errors"]}
+
+
+def ledgered(store: AuditStore) -> list[tuple[str, str, int]]:
+    return [(row["provider_type"], row["purpose"], row["calls"]) for row in store.usage_ledger()]
+
+
+# -- the evaluation route ---------------------------------------------------------------------
+
+
+def test_an_evaluation_whose_calls_cannot_be_counted_saves_nothing_and_its_figures_hold(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer holds today's row of the `agent` budget, stalled (on SQLite, the whole
+    database): the evaluation's first call cannot be counted, so it is not made, nor is any
+    after it, and the route answers `503` with nothing saved. Let go, the same evaluation
+    reads as it did on a free store."""
+    providers = calm_agent(monkeypatch)
+    client = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    free = client.post(EVALS, json=DATASET)
+    assert free.status_code == 200, free.text
+    assert free.json()["errors"] == {}
+    with AuditStore(db_target) as store:
+        counted = store.usage("agent")
+        with budget_row_held(store, db_target, "agent"):
+            busy = client.post(EVALS, json=DATASET)
+        assert store.usage("agent") == counted + 1  # the helper's own count: no call's
+    assert busy.status_code == 503, busy.text
+    assert busy.json()["error"] == "EvaluationUnrecorded"
+    assert "no report was saved" in busy.json()["detail"]
+    assert 1 <= int(busy.headers["retry-after"]) <= 3
+    assert len(client.get("/api/evals").json()) == 1  # the free run's, and no other
+    again = client.post(EVALS, json=DATASET)
+    assert again.status_code == 200, again.text
+    assert figures(again.json()) == figures(free.json())
+
+
+def test_an_evaluation_s_report_that_meets_a_busy_store_is_tried_again_and_saved(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another instance holds the chain's lock four times the lock's bound while the report is
+    saved: the save is refused and tried again until the lock is let go, then kept once."""
+    providers = calm_agent(monkeypatch)
+    client = server(db_target, monkeypatch, providers=providers)  # no budget: no counts
+    # The agent's first use in the process records its deployment, a chained write of its own:
+    # made here, before the lock is taken.
+    assert client.post(DECIDE, json=message("hello")).status_code == 200
+    with chain_lock_held(db_target, 1.2):
+        started = time.monotonic()
+        saved = client.post(EVALS, json=DATASET)
+        took = time.monotonic() - started
+    assert saved.status_code == 200, saved.text
+    assert took >= 1.0, took  # it waited for the lock to be let go
+    assert [report["run"]["id"] for report in client.get("/api/evals").json()] == [
+        saved.json()["run"]["id"]
+    ]
+
+
+@pytest.mark.parametrize("ledger", ["kept", "busy too"])
+def test_an_evaluation_never_saved_is_a_503_its_usage_kept_and_said(
+    ledger: str,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    providers = calm_agent(monkeypatch)
+    client = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 1.0)  # its deadline
+    tried = refusing(monkeypatch, "save_report")
+    if ledger == "busy too":
+        refusing(monkeypatch, "add_usage")
+    started = time.monotonic()
+    refused = client.post(EVALS, json=DATASET)
+    took = time.monotonic() - started
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["error"] == "EvaluationUnrecorded"
+    assert len(tried) >= 3, tried  # tried again, with waits between
+    assert took < 1.0 + 1.5, took  # until its deadline, no longer
+    assert client.get("/api/evals").json() == []
+    with AuditStore(db_target) as store:
+        calls = store.usage("agent")  # the budget's count: each call made, once
+        assert calls > 0
+        assert ledgered(store) == ([("agent", "evaluation", calls)] if ledger == "kept" else [])
+    said = security_lines(capsys.readouterr().out)
+    (line,) = [line for line in said if line["event"] == "eval.unrecorded"]
+    assert (line["outcome"], line["reason"]) == ("error", "lock")
+    assert line["count"] == (0 if ledger == "kept" else calls)
+
+
+# -- a store's evaluation job -----------------------------------------------------------------
+
+
+@pytest.fixture
+def world(db_target: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+    yield from store_world(db_target, tmp_path, monkeypatch)
+
+
+def jobs_on_the_service(world: Store, monkeypatch: pytest.MonkeyPatch) -> JobStore:
+    """Jobs whose decisions ask the calm agent service, under a daily budget for its calls."""
+    calm_agent(monkeypatch)
+    deployment = CallBudget(world.db, {"agent": 1000})
+    return JobStore(
+        world.client.app.state.agent_store,  # type: ignore[attr-defined]
+        served=lambda: {},
+        decision_for=lambda agent, variants: Decision(
+            agent,
+            providers=dict(variants),
+            budget=deployment.for_evaluation(),
+            origin_cap=False,
+        ),
+    )
+
+
+def ran(jobs: JobStore, job_id: str) -> dict[str, Any]:
+    """The job advanced until it ends, and its report."""
+    with tenancy.acting_for(ORG_A):
+        for _ in range(100):
+            shown = jobs.advance(ORG_A, job_id)
+            if shown["state"] in ("done", "failed"):
+                break
+        assert shown["state"] == "done", shown
+        with jobs.store._db.session(exclusive=False) as db:
+            row = db.one("SELECT report FROM eval_reports WHERE id = ?", (shown["report_id"],))
+    return dict(json.loads(row["report"]))
+
+
+def a_job(jobs: JobStore, digest: str) -> str:
+    made = jobs.create(
+        ORG_A,
+        by="user-1",
+        digest=digest,
+        dataset={"name": "examples"},
+        variants={"screen": "agent", "router": "agent"},
+    )
+    return str(made["id"])
+
+
+def test_a_job_s_slice_whose_calls_cannot_be_counted_keeps_nothing_and_is_tried_again(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store refuses the budget's count of the slice's first call (the busy store a
+    decision meets): the slice keeps none of its cases and says so (`503`), and the next call
+    takes the slice again at once. The job's report then reads as a free store's run does."""
+    jobs = jobs_on_the_service(world, monkeypatch)
+    digest = _copy(world)
+    free = ran(jobs, a_job(jobs, digest))
+    job_id = a_job(jobs, digest)
+    real = AuditStore.consume_call
+    refusals = {"left": 1}
+
+    def busy_once(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        if refusals["left"]:
+            refusals["left"] -= 1
+            raise StoreBusy("lock")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AuditStore, "consume_call", busy_once)
+    with tenancy.acting_for(ORG_A), pytest.raises(EvaluationUnrecorded):
+        jobs.advance(ORG_A, job_id)
+    shown = jobs.job(ORG_A, job_id)
+    assert shown["done"] == 0  # none of its cases kept
+    assert figures(ran(jobs, job_id)) == figures(free)  # taken again at once, and the same
+
+
+def test_a_job_s_cases_that_meet_a_busy_store_are_tried_again_and_kept(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice's cases are paid for: their save, refused twice, is tried again and kept."""
+    jobs = jobs_on_the_service(world, monkeypatch)
+    job_id = a_job(jobs, _copy(world))
+    real = JobStore._keep
+    tried: list[float] = []
+
+    def busy_twice(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        tried.append(time.monotonic())
+        if len(tried) <= 2:
+            raise StoreBusy("lock")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(JobStore, "_keep", busy_twice)
+    report = ran(jobs, job_id)
+    assert len(tried) >= 3 and report["errors"] == {}
+
+
+def test_a_job_s_remote_calls_are_in_the_usage_ledger(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = jobs_on_the_service(world, monkeypatch)
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)  # a case a slice: every slice counts
+    ran(jobs, a_job(jobs, _copy(world)))
+    made = world.db.usage("agent")  # the budget's count: each call made, once
+    assert made > 0
+    with tenancy.acting_for(ORG_A):
+        assert ledgered(world.db) == [("agent", "evaluation", made)]
