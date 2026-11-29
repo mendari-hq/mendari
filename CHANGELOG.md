@@ -14,11 +14,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   workflow run from the release's tag, with a certificate issued to that one run (no signing
   key exists), and both are about the image's digest. `cosign verify` and
   `cosign verify-attestation` check them with no account. The SBOM stays inside each image's
-  index. Releases up to 0.2.0 are not signed.
+  index. Releases up to 0.2.1 are not signed.
 - **The package rebuilds to the same bytes.** A release stamps every file of the wheel and the
   source distribution with the time of the tagged commit, and compares what it is about to
   publish with a second build made elsewhere. To rebuild one yourself:
-  `SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build` at the tag (for 0.2.0 and earlier,
+  `SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build` at the tag (for 0.2.1 and earlier,
   plain `uv build`: they rebuild to the files PyPI serves too).
 - **A release checks what it published**, as anyone can, with no credential: the files PyPI
   serves and their provenance, a clean install, each image's index, SBOMs, signature and

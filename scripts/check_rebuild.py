@@ -12,7 +12,7 @@ there, never the working tree) twice and fails if any file differs:
 
 Nothing else is needed. The build backend (hatchling, pinned in pyproject.toml) sorts the
 entries, gives each the same owner and a mode that does not depend on the umask, and stamps every
-one with `SOURCE_DATE_EPOCH`; without that variable it stamps 2020-02-02, which is how 0.2.0 and
+one with `SOURCE_DATE_EPOCH`; without that variable it stamps 2020-02-02, which is how 0.2.1 and
 the releases before it were built (they rebuild to the same bytes with the variable unset).
 
     python3 scripts/check_rebuild.py                  # build HEAD twice and compare

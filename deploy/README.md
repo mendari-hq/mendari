@@ -31,7 +31,7 @@ compose, with `./mendari-site install --image` for `site/`, and in both `image:`
 Kubernetes. A tag can be pushed again; a digest always names the same image you tested.
 [`docs/operations/verifying-a-release.md`](../docs/operations/verifying-a-release.md) shows how
 to check a release before you run it: the image's signature and the commit it was built from
-(for releases after 0.2.0), the list of what is in it, and the Python package's provenance.
+(for releases after 0.2.1), the list of what is in it, and the Python package's provenance.
 
 ## Upgrading
 

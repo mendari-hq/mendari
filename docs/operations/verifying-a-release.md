@@ -20,10 +20,10 @@ on the release's tag:
 | Provenance for each file of the package: which repository, workflow and environment published it, signed | PyPI | every release |
 | A package that anyone rebuilds from the tag to the same bytes | the tag itself | every release |
 | An SBOM of each architecture's image, and BuildKit's record of what the image was built from | inside the image's index | every release |
-| A signature on the image, and on the image of its source | the registry, beside the image, and Sigstore's public log | after 0.2.0 |
-| Signed build provenance for each: which workflow, tag, commit and run published it | the registry, beside the image, Sigstore's log, and the repository's attestations on GitHub | after 0.2.0 |
+| A signature on the image, and on the image of its source | the registry, beside the image, and Sigstore's public log | after 0.2.1 |
+| Signed build provenance for each: which workflow, tag, commit and run published it | the registry, beside the image, Sigstore's log, and the repository's attestations on GitHub | after 0.2.1 |
 
-Releases up to 0.2.0 were published before images were signed. Their images are checked by
+Releases up to 0.2.1 were published before images were signed. Their images are checked by
 their digest and by what is inside them, and their package in full.
 
 ## One command
@@ -34,11 +34,12 @@ script checks any release, from a clone:
 ```bash
 git clone https://github.com/mendari-hq/mendari.git
 cd mendari
-uv run python scripts/verify_release.py --version 0.2.0
+python3 scripts/verify_release.py --version 0.2.0
 ```
 
-It needs [uv](https://docs.astral.sh/uv/), [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
-3.1.6 or later, and Docker. For 0.2.0 it prints:
+It needs Python 3.11 or later (it uses the standard library only),
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.1.6 or later, and
+Docker. For 0.2.0 it prints:
 
 ```text
 mendari 0.2.0, checked with no sign-in
@@ -58,7 +59,7 @@ ghcr.io/mendari-hq/mendari-engine:v0.2.0-sources
   ok        index sha256:259af7978fb8de18b5bddc1ef784538493356238bee0393f9ef578502a9717a8, read with no sign-in: linux/amd64 and linux/arm64
   unsigned  no signature on sha256:259af7978fb8de18b5bddc1ef784538493356238bee0393f9ef578502a9717a8
   unsigned  no signed provenance on sha256:259af7978fb8de18b5bddc1ef784538493356238bee0393f9ef578502a9717a8
-0.2.0 is what was released: 9 checks passed; 4 unsigned, as every release up to 0.2.0 (--require-signatures fails on them)
+0.2.0 is what was released: 9 checks passed; 4 unsigned, as every release up to 0.2.1 (--require-signatures fails on them)
 ```
 
 What it checks:
@@ -70,7 +71,7 @@ What it checks:
 | A clean install | In a new virtual environment, `pip install mendari==<version>` from PyPI installs that very wheel; it reports the version and passes the bundled agent's behaviour tests. |
 | The image's index | The registry gives it to anyone, and it holds both architectures. Its digest is the sha256 of what was served. |
 | The SBOM | Each architecture's image has an SPDX document beside it in the index. |
-| The signature and the provenance | For a release after 0.2.0: each is attached to the index's digest and verifies for `release.yml` at the release's tag; the provenance names that workflow, the tag and this digest. A release after 0.2.0 without them fails. A release up to 0.2.0 is reported `unsigned`. |
+| The signature and the provenance | For a release after 0.2.1: each is attached to the index's digest and verifies for `release.yml` at the release's tag; the provenance names that workflow, the tag and this digest. A release after 0.2.1 without them fails. A release up to 0.2.1 is reported `unsigned`. |
 | The pull | `docker pull` by digest works with a Docker configuration that holds no credential, and the image reports the version. |
 
 It exits 0 when every check passes and 1 when one fails. Its options:
@@ -78,9 +79,9 @@ It exits 0 when every check passes and 1 when one fails. Its options:
 | Option | For |
 |---|---|
 | `--dist <folder>` | The files a release run built (`gh run download <run> -n dist`): what PyPI serves must be them, byte for byte. The release workflow uses it. |
-| `--require-signatures` | Fail on an unsigned image, also for a release up to 0.2.0. |
+| `--require-signatures` | Fail on an unsigned image, also for a release up to 0.2.1. |
 | `--skip install`, `--skip pull` | Leave out the clean install (it downloads Mendari's dependencies) or the pull (it needs Docker). The output says what was left out. |
-| `--attempts <n> --wait <seconds>` | Right after a release, ask again for what is not served yet. The run waits at most `n` - 1 times in all. A wrong answer is never waited for. |
+| `--attempts <n> --wait <seconds>` | Right after a release, ask again for what is not served yet, or was not reached. The run waits at most `n` - 1 times in all. A wrong answer, or cosign's verdict, is never waited for. |
 
 ## By hand: the package
 
@@ -96,10 +97,12 @@ curl -sS https://pypi.org/pypi/mendari/0.2.0/json \
 3b3cf522cbc47f0855b2f1aec96e193cba06a914f03a480686e9a920771d103d mendari-0.2.0.tar.gz
 ```
 
+With Python 3.11 or later (pip finds no Mendari for an older Python):
+
 ```bash
-pip download mendari==0.2.0 --no-deps --dest downloaded                      # the wheel
-pip download mendari==0.2.0 --no-deps --no-binary mendari --dest downloaded  # the source
-shasum -a 256 downloaded/*                                                   # Linux: sha256sum
+python3 -m pip download mendari==0.2.0 --no-deps --dest downloaded                      # the wheel
+python3 -m pip download mendari==0.2.0 --no-deps --no-binary mendari --dest downloaded  # the source
+shasum -a 256 downloaded/*                                                              # Linux: sha256sum
 ```
 
 **The provenance.** The release workflow publishes through PyPI's trusted publishing: it holds
@@ -134,12 +137,12 @@ shasum -a 256 dist/mendari-0.2.0*
 3b3cf522cbc47f0855b2f1aec96e193cba06a914f03a480686e9a920771d103d  dist/mendari-0.2.0.tar.gz
 ```
 
-These are the digests PyPI lists. Every release so far (0.1.0, 0.1.1, 0.1.2 and 0.2.0) rebuilds
-this way to the files PyPI serves, on another machine and operating system than the one that
-built them. Use uv, which builds with the Python the repository names (3.12): another Python
+These are the digests PyPI lists. Every release so far (0.1.0, 0.1.1, 0.1.2, 0.2.0 and 0.2.1)
+rebuilds this way to the files PyPI serves, on another machine and operating system than the one
+that built them. Use uv, which builds with the Python the repository names (3.12): another Python
 may compress the same files differently.
 
-A release after 0.2.0 stamps every file in the package with the time of the tagged commit. Build
+A release after 0.2.1 stamps every file in the package with the time of the tagged commit. Build
 it with that time, as the release does:
 
 ```bash
@@ -171,7 +174,7 @@ ghcr.io/mendari-hq/mendari-engine@sha256:8e6168d9d982fc367f549dbf549fabd50a5356e
 Run the image by that name (`./mendari-site install --image`, `MENDARI_IMAGE`, a Kubernetes
 `image:` field): what you verified is then what runs.
 
-**The signature**, for a release after 0.2.0. The release workflow signs the digest with a
+**The signature**, for a release after 0.2.1. The release workflow signs the digest with a
 certificate that Sigstore issues to that one run, for a few minutes: no signing key exists to
 be stolen. The certificate names who it was issued to, and that is what you check: this
 repository's `release.yml`, run from the release's tag, on a token GitHub issued.
@@ -192,7 +195,7 @@ Error: no signatures found
 Use cosign 3.1.6 or later: an earlier one accepts any signed statement about the image in
 place of its signature.
 
-**The provenance**, for a release after 0.2.0. It is a signed statement, in the
+**The provenance**, for a release after 0.2.1. It is a signed statement, in the
 [SLSA](https://slsa.dev/spec/v1.0/provenance) format, that this digest was published by a run
 of `release.yml` at this tag: it names the workflow, the tag, the commit and the run. cosign
 verifies it and prints it:
@@ -248,10 +251,12 @@ The image of the source is checked the same way: use the tag `v$VERSION-sources`
   of the build. In SLSA's terms this is build level 2: the statement is made and signed on
   GitHub's runners from the run's own identity, by a job whose steps could each have asked for
   the same certificate.
-- **A release up to 0.2.0 has no signature.** Pin its digest from the registry over https, and
+- **A release up to 0.2.1 has no signature.** Pin its digest from the registry over https, and
   check the package, which has had provenance since 0.1.0.
 - **The signer is public.** Sigstore's log records each signature with the workflow and the
   repository it was issued to. Anyone can see that a release was signed, and when.
-- **A release that fails here.** If a check fails for a release you were about to run, do not
-  run it, and report it as [SECURITY.md](https://github.com/mendari-hq/mendari/blob/main/SECURITY.md)
-  describes.
+- **A release that fails here.** A check that could not reach PyPI, the registry or Sigstore
+  says so (`was not reached`, `did not answer in full`, `cosign did not finish`): that says
+  nothing about the release, so run the script again later. If a check fails for a release you
+  were about to run for any other reason, do not run it, and report it as
+  [SECURITY.md](https://github.com/mendari-hq/mendari/blob/main/SECURITY.md) describes.
