@@ -29,8 +29,10 @@ transaction mode, in front of the server `MENDARI_TEST_DATABASE_URL` names) ever
 there too. The suite gives each test a schema through a startup option (`tests/conftest.py`),
 which no pooler can be trusted with: one refuses it, and PgBouncer 1.26 takes it and, on
 Postgres 16, then runs a client's statements with whatever `search_path` another client left
-on the connection (24 clients at once: 19 statements in 20). So through the pooler each test
-has a database of its own.
+on the connection (24 clients at once: 19 statements in 20, with `search_path` in its
+`track_extra_parameters` or not). Postgres 18 reports `search_path` to its clients, and there
+PgBouncer 1.26 keeps each client's (none of 4,800). So through the pooler each test has a
+database of its own.
 
 Skipped without `MENDARI_TEST_DATABASE_URL`, but for the checks of the baseline file itself. To
 write the baseline from a run, in one process (with the database's URL set as well):
