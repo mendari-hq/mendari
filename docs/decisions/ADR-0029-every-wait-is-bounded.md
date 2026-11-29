@@ -236,8 +236,25 @@ Postgres 16.15 in a container, PgBouncer 1.26 in transaction mode in front of it
 | Round trips of a request, each of the 13 scenarios of `tests/test_round_trips.py`, straight and through PgBouncer | as its baseline | one fewer each (its one exclusive session); none more |
 | A signed-in decision automated: round trips, in all and under the chain's lock | 30 and 10 | 29 and 10 |
 | Statements under the chain's lock, over the whole suite (98 sites; the most at one, 67) | as its baseline | the same at 96 sites; a store's open (the engine's, the registry's) 9 to 8 |
+| Decisions a second, straight to Postgres, the database 0, 1 and 5 ms away (one caller, eight, eight over two processes) | 0 ms: 88.5, 163.4, 189.4; 1 ms: 15.9, 56.7, 59.4; 5 ms: 5.0, 14.2, 14.6 | 0 ms: 90.4, 168.9, 197.0; 1 ms: 16.5, 56.8, 57.6; 5 ms: 5.2, 14.2, 14.4 |
+| The same through PgBouncer | 0 ms: 76.9, 151.3, 172.9; 1 ms: 15.7, 55.2, 58.5; 5 ms: 5.0, 13.9, 14.1 | 0 ms: 79.3, 158.3, 176.4; 1 ms: 15.7, 56.6, 56.7; 5 ms: 5.1, 14.4, 14.3 |
 | The demo agent's evaluation (`mendari demo`) | 326 of 600 automated | 326 of 600, its output the same |
-| A writer behind a lock holder frozen with `SIGSTOP` (the test's bound: 1 s) | waits without end | refused at 1.0 s; a reader not held back |
+| A writer behind a lock holder frozen with `SIGSTOP` (bounds of 1 s for the lock, 3 s idle) | waits without end | refused at 1.01 s on Postgres, 1.13 s on SQLite; a reader answers in 6.5 ms and 1.2 ms; on Postgres the next writer has the lock 3.02 s after the freeze, when the database ends the holder |
+| Saturation: three processes, 32 callers on each, the database 5 ms away, 20 s (a script built from the benchmark's own parts) | 360 decisions answered, every one recorded; none refused; p99 8.3 s, the slowest 10.4 s | 387 answered (362 through PgBouncer), every one recorded; 120 (133) refused at once for want of a slot, each its `decide.shed`; p99 5.9 s (6.4 s), the slowest 6.2 s (6.7 s); `decide.unrecorded` and `store.busy`: none |
+
+Decisions a second are `scripts/bench_chain.py`'s, measured alternately, 0.2.1 then 0.2.2, twice
+at a quiet moment (the machine's load 4 to 5 on 10 cores), each figure the mean of the two; a
+third pair, taken while another program loaded the machine, is left out. 0.2.2 is ahead with
+one caller (0.4 to 3.7%: a round trip fewer) and with eight in one process (0.1 to 4.7%). With
+eight over two processes it is behind at 1 ms (3.1%, straight and through PgBouncer) and at
+5 ms straight (1.6%): the two writers a process keeps leave the chain's lock idle a little more
+often between holders, the order the design review measured for two writers (204 decisions a
+second against 209). The
+benchmark's own check holds 0.2.2 to 0.2.1's baseline. Its baseline was not written again:
+five quiet runs of 0.2.2 spread too widely where one caller decides with the database 1 ms
+away (15.3 to 20.6 a second, as the delay the proxy really added varied from 1.33 to 1.58 ms),
+and a baseline taken from them would loosen every row's check from 20% to 33%. The round trip
+0.2.2 gains is held exactly by the round trips' own baseline (`tests/test_round_trips.py`).
 
 ## Not decided here
 
