@@ -162,6 +162,21 @@ def registry_mounted() -> bool:
     raise MendariError("MENDARI_REGISTRY is on or off")
 
 
+def migrate_on_start(*, default: bool = False) -> bool:
+    """Whether the server brings its database's stores up to this release's schema when it
+    starts ($MENDARI_MIGRATE: `on` or `off`; unset: `default`, which is off for `mendari serve`
+    and on for the hosted entry point, whose environments each have a database of their own).
+    Only a named step migrates (ADR-0028): a server not told to opens an older store to read
+    only, says so on readiness and answers a write with a 503. Anything else fails at
+    startup."""
+    raw = os.environ.get("MENDARI_MIGRATE", "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("on", "off"):
+        return raw == "on"
+    raise MendariError("MENDARI_MIGRATE is on or off")
+
+
 def registry_review_org() -> str | None:
     """The one organization whose `registry_reviewer` members review the agent registry
     ($MENDARI_REGISTRY_REVIEW_ORG; unset: nobody reviews through the web, LP-19e). An id no

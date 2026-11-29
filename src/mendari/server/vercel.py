@@ -37,9 +37,13 @@ Configuration comes from the environment:
 - `MENDARI_PHI_KEY` and `MENDARI_INPUT_HASH_KEY`, for Production and Preview: the PHI mode
   here is `encrypt` unless `MENDARI_PHI_MODE=hash` (which needs only the hash key); `off` is
   refused.
+- `MENDARI_MIGRATE`: `on` unless set (`off` keeps this environment's database as it is):
+  whether a new release brings its database's stores up to its schema when it starts
+  (ADR-0028; docs/operations/upgrades.md).
 - `CRON_SECRET` (16 characters or more): turns on the daily jobs in `vercel.json` (`crons`):
-  the retention purge at 08:00 UTC (`/api/internal/retention`), the monitor at 09:00
-  (`/api/internal/monitor`) and the checkpoint at 10:00 (`/api/internal/checkpoint`);
+  the retention purge at 08:00 UTC (`/api/internal/retention`), the monitor at 09:00, 09:10
+  and 09:20, each run going on where the last stopped (`/api/internal/monitor`), and the
+  checkpoint at 10:00 (`/api/internal/checkpoint`);
   `MENDARI_RETENTION_DAYS` (default 30); `MENDARI_STATUS_ORG` is the organization the monitor
   leaves out (the status checks').
 - `MENDARI_REGISTRY`: `on` serves the agent registry under this app, on its database, at
@@ -74,13 +78,18 @@ import os
 
 from mendari.sandbox import example_datasets_dir
 from mendari.server.app import create_app
-from mendari.settings import daily_limits, database_target, parse_providers
+from mendari.settings import daily_limits, database_target, migrate_on_start, parse_providers
 
 # Built at import, as Vercel needs: anything that imports this module opens `database_target()`.
+# It migrates that database at start (ADR-0028): production and each preview have one of their
+# own (the Neon integration's branch for each), so a new release migrates its own environment's
+# only. An instance of the release before that is still warm then answers a write with a 503
+# until the platform retires it. `MENDARI_MIGRATE=off` keeps an environment from migrating.
 app = create_app(
     db_path=database_target(),
     migrate_url=os.environ.get("DATABASE_URL_UNPOOLED", "").strip() or None,
     providers=parse_providers(None),
     datasets_dir=example_datasets_dir(),
     budget_limits=daily_limits(),
+    migrate=migrate_on_start(default=True),
 )

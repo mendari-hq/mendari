@@ -13,6 +13,7 @@ from mendari.core.audit._base import _Base, _canonical, _now
 from mendari.core.audit._schema import (
     _APPEND_BATCH,
     DEPLOYMENT_KINDS,
+    ENGINE_SCHEMA,
     GENESIS,
     HASH_EPOCH,
     KEYS_CHAIN,
@@ -61,7 +62,11 @@ class _Chain(_Base):
         Every kind but the deployment's names its organization (`_bound`): a writer that
         forgets is refused here, before anything is chained, so a new kind cannot leave it out.
         So is a session that is not exclusive (`db.Session.exclusive`): only the chain's lock
-        keeps the head read here the head the insert follows."""
+        keeps the head read here the head the insert follows.
+
+        Each row names its writer, the version of the mark this engine writes (ADR-0028): the
+        database refuses a row that names another (`core/db.py`, the fence), so a release
+        migrated past while it runs chains nothing more (`WriterFenced`). Not hashed."""
         if not entries:
             return []
         # A separator in either would let two different events hash alike (`_chain_hash`).
@@ -84,13 +89,14 @@ class _Chain(_Base):
             rows.append((decision_id, event, body, created_at, prev, digest))
             prev = digest
         chained = []
+        writer = ENGINE_SCHEMA.version
         for start in range(0, len(rows), _APPEND_BATCH):
             batch = rows[start : start + _APPEND_BATCH]
-            marks = ", ".join("(?, ?, ?, ?, ?, ?)" for _ in batch)
+            marks = ", ".join("(?, ?, ?, ?, ?, ?, ?)" for _ in batch)
             written = db.all(
                 "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, "
-                f"hash) VALUES {marks} RETURNING seq",
-                [value for row in batch for value in row],
+                f"hash, writer) VALUES {marks} RETURNING seq",
+                [value for row in batch for value in (*row, writer)],
             )
             seqs = sorted(int(row["seq"]) for row in written)
             for (decision_id, kind, body, created_at, before, digest), seq in zip(

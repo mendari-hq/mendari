@@ -14,8 +14,10 @@ from __future__ import annotations
 import hmac
 import logging
 import math
+import secrets
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -33,12 +35,16 @@ from mendari.server.system_routes import scheduled_run
 
 # The scheduled monitor's time (the function's `maxDuration` is 300 s, vercel.json). It sends
 # pending alerts again for at most MONITOR_RETRY_SECONDS, then starts no organization after
-# MONITOR_SECONDS: the last one started keeps time for its monitoring, its alert (three tries
-# of 10 s, 10 s of waits between them) and the alert naming those left, which an alert says
-# were not reached. Each day starts at another organization, so none is left every day.
+# MONITOR_SECONDS: the last one started keeps time for its monitoring and its alert (three
+# tries of 10 s, 10 s of waits between them). Each day starts at another organization, and a
+# run leaves what it did not reach to the next (ADR-0028: `monitor_days`), so a day the runs
+# finish monitors every organization once.
 MONITOR_RETRY_SECONDS = 60.0
 MONITOR_SECONDS = 180.0
-MONITOR_NAMED = 20  # organizations the alert of those not reached names (ids), at most
+# A run's time, at most (the function's `maxDuration`): a claim older than this was left by a
+# run that is over (it crashed, or was stopped mid-organization), and is taken again.
+MONITOR_CLAIM_SECONDS = 300.0
+MONITOR_NAMED = 20  # organizations the alert of those a day left names (ids), at most
 
 monitor_logger = logging.getLogger("mendari.monitor")
 
@@ -180,22 +186,31 @@ def add_scheduled_routes(
 
     @app.get("/api/internal/monitor", include_in_schema=False)
     def scheduled_monitor(request: Request) -> dict[str, Any]:
-        """The scheduled monitor (LP-21f): first the alerts still pending sent again
+        """The scheduled monitor (LP-21f, ADR-0028): first the alerts still pending sent again
         (`retry_due`, for MONITOR_RETRY_SECONDS at most), then each organization with a
         decision in the last 30 days, on its own, but the status organization
         (`MENDARI_STATUS_ORG`): every served agent's report (`evals/monitoring.py`), and one
-        alert for the organization when any report alerts, recorded. The organizations are
-        taken in order from a different one each day, and none is started once
-        MONITOR_SECONDS have passed (the function's limit is 300 s): the ones left are counted,
-        and an alert names them. The answer holds counts only. `Authorization: Bearer
-        $CRON_SECRET` only, as the purge."""
+        alert for the organization when any report alerts, recorded. The day's organizations
+        are listed (`monitor_days`) and taken in order from a different one each day, each
+        claimed before it is started, so two runs never take the same one; none is started
+        once MONITOR_SECONDS have passed (the function's limit is 300 s), and the next run
+        goes on with the rest. A day once finished, a further run monitors nothing. The first
+        run of a day says which organizations the day before left, once. The answer holds
+        counts only: `left`, the day's organizations not monitored yet, and `monitored`, those
+        that were. The run is recorded `ok` when the day is done, `partial` (with `left:<n>`)
+        when some are left, `failed` on an error. `Authorization: Bearer $CRON_SECRET` only,
+        as the purge."""
         require_cron(request, "monitor")
         try:
             answered = monitor_each_organization()
         except Exception:
             scheduled_run(store, "monitor", ok=False, detail="error")
             raise
-        scheduled_run(store, "monitor", ok=True)
+        left = answered["left"]
+        if left:
+            scheduled_run(store, "monitor", ok=True, outcome="partial", detail=f"left:{left}")
+        else:
+            scheduled_run(store, "monitor", ok=True)
         return answered
 
     def monitor_each_organization() -> dict[str, Any]:
@@ -214,15 +229,26 @@ def add_scheduled_routes(
             if webhook is not None
             else {"delivered": 0, "pending": 0, "failed": 0, "deferred": 0}
         )
-        left: list[str] = []
+        day = clock.today().isoformat()
         orgs = monitored_organizations(store, skip=status_org)
         if orgs:  # today's first: tomorrow's run starts at the next one
             first = clock.today().toordinal() % len(orgs)
             orgs = orgs[first:] + orgs[:first]
-        for org in orgs:
+        store.list_monitoring(day, orgs)
+        run = secrets.token_hex(8)  # this run, as its claims name it
+        claims_end = datetime.now(UTC) - timedelta(seconds=MONITOR_CLAIM_SECONDS)
+        stale_before = claims_end.isoformat(timespec="milliseconds")
+        not_reached = 0
+        # The day's organizations not monitored yet, in today's order (one listed earlier in
+        # the day and no longer among them, last), each claimed before it is started.
+        pending = set(store.monitoring_left(day))
+        order = [org for org in orgs if org in pending] + sorted(pending.difference(orgs))
+        for org in order:
             if time.monotonic() - started > MONITOR_SECONDS:
-                left.append(org)
+                not_reached += 1
                 continue
+            if not store.claim_monitoring(day, org, run, stale_before=stale_before):
+                continue  # done meanwhile, or another run is at it
             counts["organizations"] += 1
             with tenancy.acting_for(org):
                 reports = [
@@ -234,30 +260,45 @@ def add_scheduled_routes(
                     )
                     for agent in agents.values()
                 ]
-            if not any(report["alerts"] for report in reports):
-                continue
-            counts["alerting"] += 1
-            if webhook is None:
-                continue
-            posted = post_alerts(webhook, org, reports, attempts=3, store=store)
-            counts["delivered" if posted else "not_delivered"] += 1
-        if left and webhook is not None:
-            named = ", ".join(left[:MONITOR_NAMED])
-            more = f" and {len(left) - MONITOR_NAMED} more" if len(left) > MONITOR_NAMED else ""
-            message = (
-                f"{len(left)} organization(s) not monitored: the schedule ran out of time "
-                f"after {counts['organizations']} ({named}{more})"
-            )
-            incomplete = {"severity": "warning", "kind": "monitor_incomplete", "message": message}
-            deliver(
-                webhook,
-                event="monitor.incomplete",
-                org=None,
-                alerts=[incomplete],
-                lines=[f"[warning] monitor_incomplete: {message}"],
-                attempts=1,
-                timeout=10,
-                store=store,
-            )
+            if any(report["alerts"] for report in reports):
+                counts["alerting"] += 1
+                if webhook is not None:
+                    posted = post_alerts(webhook, org, reports, attempts=3, store=store)
+                    counts["delivered" if posted else "not_delivered"] += 1
+            store.finish_monitoring(day, org, run)
+        # The organizations the last day listed and left: said once, by the first run that
+        # sees that day is over, after its own organizations.
+        missed = store.missed_monitoring(day)
+        if missed is not None and webhook is not None and store.report_missed_monitoring(missed[0]):
+            report_missed(webhook, *missed)
+        standing = store.monitoring_day(day)
+        left = standing["listed"] - standing["done"]
         security_log.event("monitor.ran", count=counts["organizations"])
-        return {**counts, "not_reached": len(left), "retried": retried}
+        return {
+            **counts,
+            "not_reached": not_reached,
+            "left": left,
+            "monitored": standing["done"],
+            "retried": retried,
+        }
+
+    def report_missed(webhook: AlertSettings, day: str, left: list[str], done: int) -> None:
+        """One alert, the operator's: the organizations `day` ended with not monitored (ids),
+        sent by the first run of a later day that sees it, once."""
+        named = ", ".join(left[:MONITOR_NAMED])
+        more = f" and {len(left) - MONITOR_NAMED} more" if len(left) > MONITOR_NAMED else ""
+        message = (
+            f"{len(left)} organization(s) were not monitored on {day}: the day's scheduled runs "
+            f"ran out of time after {done} ({named}{more})"
+        )
+        incomplete = {"severity": "warning", "kind": "monitor_incomplete", "message": message}
+        deliver(
+            webhook,
+            event="monitor.incomplete",
+            org=None,
+            alerts=[incomplete],
+            lines=[f"[warning] monitor_incomplete: {message}"],
+            attempts=1,
+            timeout=10,
+            store=store,
+        )

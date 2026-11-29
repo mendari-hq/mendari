@@ -116,7 +116,7 @@ from mendari.core.https_only import is_local_host
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, WriterFenced, WritesRefused
 from mendari.evals import figures
 from mendari.evals.share import JOINERS, SiteReportV1, composite_members, where
 from mendari.hub import (
@@ -149,17 +149,19 @@ VERSION_FORMAT = "mendari.registry-version/1"
 MAX_CARD_BYTES = 1_000_000
 _LOCK = 0x0E4_4B0B  # the registry's Postgres advisory lock (the audit store has its own)
 
-# The first release's schema, the registry's baseline (`core/db.py`): marked
-# `mendari-registry/1` in `hub_meta` when it is made, refused at open when made by a pre-release
-# Mendari. It may share its database with the engine's: each checks only its own anchor and
-# mark. One chain runs through `hub_events` (`record_event` reads its head over every row), so
-# each event follows a different one: no two rows share a `prev_hash`, the first row's GENESIS
-# included. The unique index `hub_events_prev_hash` makes the database itself refuse a second
-# event chained after the same head (a fork), whatever a future writer gets wrong. As
+# The registry's schema at its mark, `mendari-registry/2` in `hub_meta` (`core/db.py`): the
+# first release's, the baseline, with one migration (`_migrate`). Refused at open when made by
+# a pre-release Mendari. It may share its database with the engine's: each checks only its own
+# anchor and mark. One chain runs through `hub_events` (`record_event` reads its head over every
+# row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
+# GENESIS included. The unique index `hub_events_prev_hash` makes the database itself refuse a
+# second event chained after the same head (a fork), whatever a future writer gets wrong. Its
+# `writer` is the version of the mark the release that chained the row writes, which the
+# database's fence holds to this mark's (ADR-0028): NULL on older rows, never hashed. As
 # `audit_events` (core/audit/).
 REGISTRY_SCHEMA = Baseline(
     name="mendari-registry",
-    version=1,
+    version=2,
     anchor="hub_events",
     table="hub_meta",
     key="key",
@@ -199,7 +201,8 @@ CREATE TABLE IF NOT EXISTS hub_events (
     payload     TEXT NOT NULL,
     created_at  TEXT NOT NULL,
     prev_hash   TEXT NOT NULL,
-    hash        TEXT NOT NULL
+    hash        TEXT NOT NULL,
+    writer      INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS hub_events_prev_hash ON hub_events (prev_hash);
 CREATE TABLE IF NOT EXISTS hub_reviews (
@@ -453,7 +456,9 @@ def record_event(
     """Append one chained event, in the caller's exclusive session (so with the write it
     records, or not at all). Hashed as the audit chain is (`core/audit/`). `row` is the row the
     write left (its kind, and the clause and parameters that select it): the event holds its
-    hash, so `verify` finds any later change to it, its removal, or a row with no event."""
+    hash, so `verify` finds any later change to it, its removal, or a row with no event. The
+    row names its writer, the version of the mark this release writes, which the database's
+    fence holds to the store's (ADR-0028); it is not hashed."""
     payload = dict(payload)
     if row is not None:
         kind, where, params = row
@@ -464,10 +469,11 @@ def record_event(
     last = db.one("SELECT hash FROM hub_events ORDER BY seq DESC LIMIT 1")
     prev = last["hash"] if last else GENESIS
     body, created = _canonical(payload), _now_ms()
+    digest = _chain_hash(prev, subject, event, body, created)
     db.all(
-        "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (subject, event, body, created, prev, _chain_hash(prev, subject, event, body, created)),
+        "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, writer) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (subject, event, body, created, prev, digest, REGISTRY_SCHEMA.version),
     )
 
 
@@ -602,21 +608,49 @@ class RegistryStore(
     publisher_evaluations.EvaluationStore,
 ):
     def __init__(
-        self, target: str | Path, *, migrate_url: str | None = None, read_only: bool = False
+        self,
+        target: str | Path,
+        *,
+        migrate_url: str | None = None,
+        read_only: bool = False,
+        migrate: bool = False,
     ):
+        """`migrate` brings a store an older release made up to this one's schema (ADR-0028);
+        without it such a store is opened to read only, and every write raises `NotMigrated`
+        (`writes_refused`). As the engine's store (`core/audit/`)."""
         self._db: Backend = connect(
             str(target),
             schema=SCHEMA,
-            migrate=_migrate,
+            migration=_migrate,
             lock_key=_LOCK,
             baseline=REGISTRY_SCHEMA,
             migrate_url=migrate_url,
             read_only=read_only,
+            migrate=migrate,
         )
 
     @property
     def backend(self) -> str:
         return self._db.kind
+
+    @property
+    def store_name(self) -> str:
+        """The store's name as its mark gives it (`mendari-registry`)."""
+        return self._db.baseline.name
+
+    @property
+    def writes_refused(self) -> WritesRefused | None:
+        """Why this store writes nothing (ADR-0028), None while it may."""
+        return self._db.refusal
+
+    @property
+    def migrated(self) -> tuple[int, int] | None:
+        """The versions this open migrated the store from and to, None when it migrated none."""
+        return self._db.migrated
+
+    def on_fenced(self, callback: Callable[[WriterFenced], None]) -> None:
+        """Call `callback` once, when the database first fences this store."""
+        self._db.on_fenced = callback
 
     def close(self) -> None:
         self._db.close()
@@ -1779,10 +1813,15 @@ class RegistryStore(
         ]
 
 
-def _migrate(db: Session) -> None:
-    """Bring the schema of an earlier release up to this one's, under the schema lock and after
-    the baseline check (`core/db.py`), in the transaction that made or checked it. The first
-    release's schema is the baseline (`REGISTRY_SCHEMA`): there is nothing to migrate yet."""
+def _migrate(db: Session, found: int) -> None:
+    """Bring the schema of an earlier release (marked `found`) up to this one's, in the schema
+    lock, in the transaction that read the mark (`core/db.py`): the tables it alters, before
+    the schema's new tables and indexes are made and the fence and the mark are set. Only an
+    open told to migrate runs it (ADR-0028).
+
+    1 to 2: the chain's `writer` (the fence's column)."""
+    if found < 2:
+        db.all("ALTER TABLE hub_events ADD COLUMN writer INTEGER")
 
 
 def _broken(

@@ -40,9 +40,9 @@ def pings(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     seen: list[float] = []
     for backend in (db_module.SqliteBackend, db_module.PostgresBackend):
 
-        def spy(self: Any, sql: str, timeout_s: float, _original: Any = backend.ping) -> None:
+        def spy(self: Any, sql: str, timeout_s: float, _original: Any = backend.ping) -> Any:
             seen.append(timeout_s)
-            _original(self, sql, timeout_s)
+            return _original(self, sql, timeout_s)
 
         monkeypatch.setattr(backend, "ping", spy)
     return seen

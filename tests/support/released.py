@@ -1,0 +1,261 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The stores an earlier release made, and what a test compares of a database (ADR-0028).
+
+`make_released` makes a store as 0.1.2 and 0.2.0 made it: the released `/1` schema
+(`tests/fixtures/released/`, the DDL those releases ran, which was the same in both) and its
+mark, and nothing this release adds. `downgrade` turns a store this release made, with what it
+holds, into that shape, so that a test migrates a store with real events in it; a test holds
+that the two shapes are one. `catalog` is a database's schema (every table's columns, every
+index, constraint and trigger) and `contents` every row of every table: an open that changes
+nothing leaves both as they were. SQLite and Postgres (the test's own schema)."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+from mendari.core.audit import ENGINE_SCHEMA
+from mendari.core.db import _statements
+from mendari.hub.registry import REGISTRY_SCHEMA
+
+RELEASED = Path(__file__).resolve().parents[1] / "fixtures" / "released"
+# The released schema of each store, by the kind the tests name it with, and its first mark.
+RELEASED_SCHEMAS = {
+    "engine": (RELEASED / "mendari-engine-1.sql", "settings", "name", "mendari-engine/1"),
+    "registry": (RELEASED / "mendari-registry-1.sql", "hub_meta", "key", "mendari-registry/1"),
+}
+# What this release added to each store's `/1` schema, which `downgrade` takes away: the chain
+# table's `writer` column and its rule, and the engine's day of monitoring.
+CHAIN = {"engine": "audit_events", "registry": "hub_events"}
+ADDED_TABLES = {"engine": ("monitor_days",), "registry": ()}
+BASELINES = {"engine": ENGINE_SCHEMA, "registry": REGISTRY_SCHEMA}
+
+
+def postgres(target: str) -> bool:
+    return target.startswith(("postgres://", "postgresql://"))
+
+
+def execute(target: str, *statements: str) -> None:
+    """Statements run past the stores, each committed, as an earlier release or another program
+    would run them."""
+    if postgres(target):
+        import psycopg
+
+        with psycopg.connect(target, autocommit=True) as served:
+            for statement in statements:
+                served.execute(statement)
+        return
+    with closing(sqlite3.connect(target)) as local, local:
+        for statement in statements:
+            local.execute(statement)
+
+
+def ddl(template: str, target: str) -> str:
+    """A schema template (`{real}`, `{serial}`, `{blob}`) as the backend runs it."""
+    if postgres(target):
+        return template.format(
+            real="DOUBLE PRECISION",
+            serial="BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
+            blob="BYTEA",
+        )
+    return template.format(real="REAL", serial="INTEGER PRIMARY KEY AUTOINCREMENT", blob="BLOB")
+
+
+def make_released(target: str, kind: str) -> None:
+    """An empty `kind` store (`engine` or `registry`) as 0.1.2 and 0.2.0 made it, with its mark,
+    in one transaction: their DDL, in their journal mode."""
+    path, table, key, mark = RELEASED_SCHEMAS[kind]
+    statements = [*_statements(ddl(path.read_text(encoding="utf-8"), target))]
+    statements.append(f"INSERT INTO {table} ({key}, value) VALUES ('schema', '{mark}')")
+    if postgres(target):
+        import psycopg
+
+        with psycopg.connect(target) as connection, connection.transaction():
+            for statement in statements:
+                connection.execute(statement)
+        return
+    with closing(sqlite3.connect(target, isolation_level=None)) as local:
+        local.execute("PRAGMA journal_mode=WAL")
+        local.execute("BEGIN")
+        for statement in statements:
+            local.execute(statement)
+        local.execute("COMMIT")
+
+
+def downgrade(target: str, kind: str) -> None:
+    """A store this release made turned into the shape the released `/1` one had, with what it
+    holds: the rule and the `writer` column gone, the tables this release added dropped, and
+    the mark `/1`. Its chain verifies as it did (`writer` is no part of an event's hash)."""
+    _, table, key, mark = RELEASED_SCHEMAS[kind]
+    chain = CHAIN[kind]
+    rule = f"{chain}_writer"
+    if postgres(target):
+        first = [f"ALTER TABLE {chain} DROP CONSTRAINT {rule}"]
+    else:
+        first = [f"DROP TRIGGER {rule}"]
+    execute(
+        target,
+        *first,
+        f"ALTER TABLE {chain} DROP COLUMN writer",
+        *(f"DROP TABLE {added}" for added in ADDED_TABLES[kind]),
+        f"DELETE FROM {table} WHERE {key} LIKE 'monitor_%'",
+        f"UPDATE {table} SET value = '{mark}' WHERE {key} = 'schema'",
+    )
+
+
+def catalog(target: str) -> dict[str, Any]:
+    """The database's schema, in a form two databases compare by: each table's columns in
+    their order (name, type, whether NOT NULL, default, key), each index (its definition),
+    each constraint (its definition and, on Postgres, whether it was validated) and each
+    trigger (its definition). Not what a backend keeps of its own (SQLite's statistics)."""
+    if postgres(target):
+        return _postgres_catalog(target)
+    with closing(sqlite3.connect(target)) as connection:
+        tables = sorted(
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            )
+        )
+        found: dict[str, Any] = {
+            "columns": {
+                table: [
+                    (row[1], row[2], bool(row[3]), row[4], row[5])
+                    for row in connection.execute(f'PRAGMA table_info("{table}")')
+                ]
+                for table in tables
+            },
+            "indexes": {},
+            "triggers": {},
+        }
+        for table in tables:
+            for row in connection.execute(f'PRAGMA index_list("{table}")'):
+                name, unique, origin, partial = row[1], bool(row[2]), row[3], bool(row[4])
+                columns = [col[2] for col in connection.execute(f'PRAGMA index_info("{name}")')]
+                sql = connection.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)
+                ).fetchone()
+                shown = name if origin == "c" else f"{table}:{origin}:{','.join(columns)}"
+                found["indexes"][shown] = (
+                    table,
+                    unique,
+                    partial,
+                    columns,
+                    " ".join(str(sql[0]).split()) if sql and sql[0] else None,
+                )
+        for name, table, sql in connection.execute(
+            "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'"
+        ):
+            found["triggers"][name] = (table, " ".join(str(sql).split()))
+        return found
+
+
+def _postgres_catalog(target: str) -> dict[str, Any]:
+    import psycopg
+
+    with psycopg.connect(target) as connection:
+        schema = str(connection.execute("SELECT current_schema()").fetchone()[0])  # type: ignore[index]
+        columns: dict[str, list[tuple[Any, ...]]] = {}
+        for row in connection.execute(
+            "SELECT table_name, column_name, data_type, is_nullable, column_default, "
+            "is_identity FROM information_schema.columns WHERE table_schema = current_schema() "
+            "ORDER BY table_name, ordinal_position"
+        ):
+            columns.setdefault(str(row[0]), []).append(
+                (row[1], row[2], row[3] == "NO", row[4], row[5] == "YES")
+            )
+        indexes = {
+            str(row[0]): (str(row[1]), str(row[2]).replace(f"{schema}.", ""))
+            for row in connection.execute(
+                "SELECT indexname, tablename, indexdef FROM pg_indexes "
+                "WHERE schemaname = current_schema()"
+            )
+        }
+        constraints = {
+            f"{row[0]}.{row[1]}": (str(row[2]), str(row[3]), bool(row[4]))
+            for row in connection.execute(
+                "SELECT c.conrelid::regclass::text, c.conname, c.contype, "
+                "pg_get_constraintdef(c.oid), c.convalidated FROM pg_constraint c "
+                "WHERE c.connamespace = current_schema()::regnamespace"
+            )
+        }
+        triggers = {
+            str(row[0]): str(row[1])
+            for row in connection.execute(
+                "SELECT t.tgname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = "
+                "t.tgrelid WHERE c.relnamespace = current_schema()::regnamespace "
+                "AND NOT t.tgisinternal"
+            )
+        }
+    return {
+        "columns": columns,
+        "indexes": indexes,
+        "constraints": constraints,
+        "triggers": triggers,
+    }
+
+
+def contents(target: str) -> dict[str, list[str]]:
+    """Every row of every table (the test's schema, on Postgres), as text, in order: what an
+    open that writes nothing leaves as it was."""
+    if postgres(target):
+        import psycopg
+
+        with psycopg.connect(target) as connection:
+            names = [
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = current_schema()"
+                )
+            ]
+            return {
+                name: sorted(repr(row) for row in connection.execute(f'SELECT * FROM "{name}"'))
+                for name in sorted(names)
+            }
+    with closing(sqlite3.connect(target)) as connection:
+        names = [
+            str(row[0])
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ]
+        return {
+            name: sorted(repr(row) for row in connection.execute(f'SELECT * FROM "{name}"'))
+            for name in sorted(names)
+        }
+
+
+def mark_of(target: str, kind: str) -> str | None:
+    """The store's mark as the database holds it (None: no mark)."""
+    _, table, key, _ = RELEASED_SCHEMAS[kind]
+    if postgres(target):
+        import psycopg
+
+        with psycopg.connect(target) as connection:
+            row = connection.execute(f"SELECT value FROM {table} WHERE {key} = 'schema'").fetchone()
+    else:
+        with closing(sqlite3.connect(target)) as connection:
+            row = connection.execute(f"SELECT value FROM {table} WHERE {key} = 'schema'").fetchone()
+    return None if row is None else str(row[0])
+
+
+def raise_rule(target: str, kind: str, number: int) -> None:
+    """The chain table's rule replaced by hand with one that takes only writer `number`: what a
+    newer release's migration does under an engine that is running."""
+    chain = CHAIN[kind]
+    rule = f"{chain}_writer"
+    if postgres(target):
+        execute(
+            target,
+            f"ALTER TABLE {chain} DROP CONSTRAINT {rule}",
+            f"ALTER TABLE {chain} ADD CONSTRAINT {rule} "
+            f"CHECK (writer IS NOT NULL AND writer = {number}) NOT VALID",
+        )
+        return
+    execute(
+        target,
+        f"DROP TRIGGER {rule}",
+        f"CREATE TRIGGER {rule} BEFORE INSERT ON {chain} FOR EACH ROW "
+        f"WHEN NEW.writer IS NOT {number} BEGIN SELECT RAISE(ROLLBACK, 'fenced by hand'); END",
+    )

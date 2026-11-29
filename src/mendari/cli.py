@@ -1196,6 +1196,20 @@ def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
         raise
 
 
+def cmd_migrate(args: argparse.Namespace) -> int:
+    """`mendari migrate`: every store the database holds, up to this release's schema
+    (ADR-0028), each said on its line; `--check` says what it would do and writes nothing."""
+    from mendari.core.migration import migrate_database, refuse_empty
+
+    states = migrate_database(args.db, check=args.check)
+    refuse_empty(states)
+    for state in states:
+        print(state.said(check=args.check))
+    if args.check and any(state.due for state in states):
+        print("nothing was written: run it without --check to migrate")
+    return 0
+
+
 def cmd_audit_verify(args: argparse.Namespace) -> int:
     from mendari.core.phi import phi_policy
 
@@ -3576,7 +3590,7 @@ GROUPS = (
         ("validate", "test", "eval", "probe", "compare"),
         ("card", "schema"),
     ),
-    Group("Run", ("decide", "serve"), ("list", "mcp")),
+    Group("Run", ("decide", "serve"), ("list", "mcp", "migrate")),
     Group("Share", ("login", "search", "pull", "push"), ("keys", "archive", "yank", "site")),
     Group(
         "Evaluation",
@@ -4102,6 +4116,25 @@ def build_parser() -> argparse.ArgumentParser:
         "client address, so set it to your proxy's",
     )
     serve.set_defaults(handler=cmd_serve)
+
+    migrate = sub.add_parser(
+        "migrate",
+        help="bring a database's stores up to this release's schema (stop older engines first)",
+        description="Migrate every Mendari store the database holds (the engine's, and the "
+        "registry's where its tables are) to this release's schema, each in one transaction, "
+        "and say what was done. Only this step, the site's upgrade and a server started with "
+        "MENDARI_MIGRATE=on migrate: a server or command of this release that meets an older "
+        "store reads it and writes nothing. Stop every engine of an older release that serves "
+        "the database first: from the migration on, the database refuses what they write, and "
+        "they cannot open it again (docs/operations/upgrades.md).",
+    )
+    migrate.add_argument(
+        "--db", required=True, help="the database: a SQLite file or a postgresql:// URL"
+    )
+    migrate.add_argument(
+        "--check", action="store_true", help="say what it would do, and write nothing"
+    )
+    migrate.set_defaults(handler=cmd_migrate)
 
     audit = sub.add_parser("audit", help="audit trail tools").add_subparsers(
         dest="audit_command", required=True

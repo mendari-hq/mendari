@@ -88,9 +88,9 @@ def _fork(store: AuditStore) -> None:
     """A second event chained after the event the head follows, written past the store."""
     tamper(
         store,
-        "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, hash) "
-        "SELECT decision_id, event, payload, created_at, prev_hash, ? FROM audit_events "
-        "WHERE seq = (SELECT MAX(seq) FROM audit_events)",
+        "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, hash, "
+        "writer) SELECT decision_id, event, payload, created_at, prev_hash, ?, writer "
+        "FROM audit_events WHERE seq = (SELECT MAX(seq) FROM audit_events)",
         ("f" * 64,),
     )
 
@@ -115,8 +115,8 @@ def test_the_database_refuses_a_second_event_after_the_same_head(
     with pytest.raises(_refused_by_the_database()):
         tamper(
             store,
-            "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, hash) "
-            "VALUES ('x', 'deployment.recorded', '{}', '2026-01-01', ?, ?)",
+            "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, hash, "
+            "writer) VALUES ('x', 'deployment.recorded', '{}', '2026-01-01', ?, ?, 2)",
             ("0" * 64, "e" * 64),
         )
 

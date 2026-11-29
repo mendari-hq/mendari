@@ -47,7 +47,7 @@ from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
 from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.written import WrittenStore
-from mendari.errors import MendariError
+from mendari.errors import MendariError, NotMigrated, WriterFenced
 from mendari.providers import provider_allow_list
 from mendari.server import api_docs, security_log, sessions
 from mendari.server.agent_routes import (
@@ -217,10 +217,13 @@ def create_app(
     agents_paths: Sequence[Path | SearchPath] | None = None,
     budget_limits: Mapping[str, int | None] | None = None,
     fhir_validation: FhirValidation | None = None,
+    migrate: bool | None = None,
 ) -> FastAPI:
     """`providers` are the deployment's provider settings (`settings.parse_providers`);
     `default_providers` (agent id -> slot -> variant) fill each slot those settings choose
-    nothing for, before the agent's own default."""
+    nothing for, before the agent's own default. `migrate`: whether the stores of an older
+    release are brought up to this one's schema at start (ADR-0028; None: as
+    `MENDARI_MIGRATE` says, off unless set)."""
     settings.refuse_former_settings()  # a setting under the former name stops startup here
     timezone = clock.zone().key  # an invalid MENDARI_TIMEZONE fails here, at startup
     validation = fhir_validation or settings.fhir_validation()  # likewise
@@ -274,6 +277,8 @@ def create_app(
             "setting out."
         )
     registry_app: FastAPI | None = None  # mounted with the routes, below
+    # Whether this start migrates an older store (ADR-0028): only when told to.
+    migrating = settings.migrate_on_start() if migrate is None else migrate
     cron_secret = os.environ.get("CRON_SECRET", "")  # the scheduled jobs' credential
     if cron_secret and (
         len(cron_secret) < MIN_CRON_SECRET_LENGTH or cron_secret != cron_secret.strip()
@@ -303,7 +308,8 @@ def create_app(
     if org_limits and alerts is not None:
         check_webhook(alerts.webhook)  # likewise: a quota's alert must be able to leave
     memberships = sign_in is not None and sign_in.accounts == "memberships"
-    store = AuditStore(db_path, migrate_url=migrate_url, phi=phi)
+    store = AuditStore(db_path, migrate_url=migrate_url, phi=phi, migrate=migrating)
+    watch_store(store)  # what its open did, and the fence when it meets one
     store.ready_to_keep()  # never `off` on a protected database, nor a retired PHI key
     if store_on:
         # The store needs memberships mode, and what it rests on, checked by running it: a
@@ -779,7 +785,8 @@ def create_app(
         # One store, on the engine's database, for the mounted registry and the people's
         # routes. The mounted registry is public to the guard and checks its own publisher
         # tokens; it holds no shared secret (LP-19g).
-        registry_store = RegistryStore(db_path, migrate_url=migrate_url)
+        registry_store = RegistryStore(db_path, migrate_url=migrate_url, migrate=migrating)
+        watch_store(registry_store)
         registry_app = create_registry_app(store=registry_store)
         # The engine's body limit, innermost in the registry too (as above, and for the same
         # reason): the registry's own routes read through it directly. A declared length over
@@ -932,6 +939,28 @@ def create_app(
 quota_logger = logging.getLogger("mendari.limits")
 phi_logger = logging.getLogger("mendari.phi")
 providers_logger = logging.getLogger("mendari.providers")
+store_logger = logging.getLogger("mendari.store")
+
+
+def watch_store(store: AuditStore | Any) -> None:
+    """Say what opening a store did (ADR-0028): a migration (`store.migrated`), or an older
+    schema left as it was, which this server reads and does not write to (`store.not_migrated`,
+    and a warning that says the step), in the security log; and say the fence the first time
+    the database refuses this server's writes (`writer.fenced`)."""
+    name = store.store_name
+    if store.migrated is not None:
+        found, current = store.migrated
+        security_log.event("store.migrated", reason=f"{name}/{found} to /{current}")
+    refused = store.writes_refused
+    if isinstance(refused, NotMigrated):
+        security_log.event("store.not_migrated", outcome="error", reason=f"{name}/{refused.found}")
+        store_logger.warning("%s", refused)
+
+    def fenced(error: WriterFenced) -> None:
+        security_log.event("writer.fenced", outcome="error", reason=name)
+        store_logger.error("%s", error)
+
+    store.on_fenced(fenced)
 
 
 def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached:

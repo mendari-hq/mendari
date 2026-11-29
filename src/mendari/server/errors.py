@@ -42,6 +42,7 @@ from mendari.errors import (
     ScopeError,
     SmartError,
     UnknownCard,
+    WritesRefused,
 )
 from mendari.server import security_log
 from mendari.server.backend_services import TOKEN_PATH, oauth_error, throttled
@@ -64,6 +65,9 @@ _STATUS = {
     CdsHooksError: 400,
     UnknownCard: 404,  # card feedback: unknown, another's or another caller's, one answer
     RateLimited: 429,
+    # This instance writes nothing to its database (ADR-0028): an older schema nobody told it to
+    # migrate, or a newer release's fence. Not the caller's: another instance may take it.
+    WritesRefused: 503,
 }
 # A provider that cannot answer: not set up here, or the upstream service failed; never a client
 # error.
