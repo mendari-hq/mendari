@@ -50,15 +50,16 @@ How complete: the suite chains every kind each store lists and writes every list
 key only a path no test takes would write is not seen. Every selection compares (the browser's,
 the older releases', the slow one), and the pin is written from the default run: a shape only
 another selection writes needs a twin in the default run, as the evaluation report the browser's
-operating point test saves has (`tests/test_operating_point.py`). Not collected, with why: what is sealed,
-whose plaintext no statement holds (a decision's kept input and evidence, a note, a held text,
-a session); what is written whole and only sent or verified as it was (an alert's body, a signed
-checkpoint statement, a client's JWK Set, which RFC 7517 defines); an evaluation job's ledger and
-a grading round's (`mendari.ledger/1`, `mendari.written-ledger/1`: formats of their own, checked
-where they are read); a dataset's cases (the agent's own content); a body a client signed and the
-registry keeps as sent (a shared report); one value a row (`settings`, `hub_meta`); and the
-values of the tables' own columns (a row's state, a namespace's publisher type), which the schema
-pins by name only.
+operating point test saves has (`tests/test_operating_point.py`).
+
+Not collected, with why: what is sealed, whose plaintext no statement holds (a decision's kept
+input and evidence, a note, a held text, a session); what is written whole and only sent or
+verified as it was (an alert's body, a signed checkpoint statement, a client's JWK Set, which
+RFC 7517 defines); an evaluation job's ledger and a grading round's (`mendari.ledger/1`,
+`mendari.written-ledger/1`: formats of their own, checked where they are read); a dataset's
+cases (the agent's own content); a body a client signed and the registry keeps as sent (a shared
+report); one value a row (`settings`, `hub_meta`); and the values of the tables' own columns (a
+row's state, a namespace's publisher type), which the schema pins by name only.
 
 `MENDARI_WRITE_PIN=1` on a whole run writes the pins of the marks no release has shipped yet
 from what was seen (the declared vocabularies from their declarations), and fails a run that
