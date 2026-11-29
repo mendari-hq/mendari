@@ -224,7 +224,7 @@ class Session(ABC):
     # Whether this session is an exclusive one (`Backend.session`): the hash chain is appended
     # to in such a session only (`AuditStore._append_many` refuses any other).
     exclusive: bool = False
-    # The backend whose refusals this session's statements raise (`Backend.refused`); None for
+    # The backend whose refusals this session's statements raise (`Backend.refuse`); None for
     # a session of the open itself, which reads the mark and makes or migrates the schema.
     backend: Backend | None = None
 
