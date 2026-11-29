@@ -101,6 +101,15 @@ def test_the_parts_add_up_to_the_whole() -> None:
     assert total.combined == 100.0 * (9 + 3) / (12 + 4)
 
 
+def test_a_file_is_read_by_its_path_in_the_checkout_and_one_elsewhere_left_out() -> None:
+    files = {
+        str(ROOT / POLICY): FILES[POLICY],  # as coverage.py writes a file it measured elsewhere
+        "/opt/other/src/mendari/core/db.py": FILES[DB],  # another checkout's
+        CLI: FILES[CLI],
+    }
+    assert sorted(check.files_of(report(files))) == [CLI, POLICY]
+
+
 def test_a_report_measured_without_branches_is_refused() -> None:
     with pytest.raises(ValueError, match="branch"):
         check.files_of(report(FILES, branches=False))

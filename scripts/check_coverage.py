@@ -126,11 +126,14 @@ def files_of(report: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
         raise ValueError("the report was not measured with branches ([tool.coverage.run] branch)")
     found = {}
     for name, file in report["files"].items():
-        path = PurePosixPath(
-            Path(name).resolve().relative_to(ROOT).as_posix() if Path(name).is_absolute() else name
-        )
-        if part_of(str(path)) is not None:
-            found[str(path)] = file
+        path = Path(name)
+        if path.is_absolute():
+            try:
+                path = path.resolve().relative_to(ROOT)
+            except ValueError:
+                continue  # not this checkout's
+        if part_of(path.as_posix()) is not None:
+            found[path.as_posix()] = file
     return found
 
 
@@ -348,11 +351,11 @@ def touched(
         lines = changed[path]
         ran = set(file["executed_lines"]) & lines
         missing = sorted(set(file["missing_lines"]) & lines)
-        taken = [tuple(arc) for arc in file.get("executed_branches", []) if arc[0] in lines]
-        partial = sorted(tuple(arc) for arc in file.get("missing_branches", []) if arc[0] in lines)
+        taken = [(a, b) for a, b in file.get("executed_branches", []) if a in lines]
+        partial = sorted((a, b) for a, b in file.get("missing_branches", []) if a in lines)
         figure = Figure(len(ran) + len(missing), len(ran), len(taken) + len(partial), len(taken))
         if figure.statements or figure.branches:
-            found.append(Touched(path, figure, missing, partial))  # type: ignore[arg-type]
+            found.append(Touched(path, figure, missing, partial))
     return found
 
 
@@ -478,7 +481,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"wrote {args.baseline}")
         return 0
     verdict = judge(figures, baseline)
-    found = touched(files, changed_lines(git_diff(args.base))) if args.base else None
+    try:
+        found = touched(files, changed_lines(git_diff(args.base))) if args.base else None
+    except subprocess.CalledProcessError as error:
+        print(
+            f"check_coverage: no change can be read against {args.base}: {error.stderr}",
+            file=sys.stderr,
+        )
+        return 2
     failures = judge_touched(found or [], baseline)
     text = summary(figures, modules(files), baseline, verdict, found, failures)
     if args.summary:

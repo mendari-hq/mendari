@@ -238,21 +238,35 @@ def test_the_floor_is_not_lower_than_the_merge_base_with_main_held() -> None:
     assert check.Baseline.read(BASELINE).floor >= check.Baseline.parse(text).floor
 
 
+@pytest.mark.parametrize("ci", [True, False])
 @pytest.mark.parametrize("mutating", [True, False])
-def test_property_tests_draw_fixed_examples_under_mutation_testing_only(mutating: bool) -> None:
+def test_property_tests_draw_fixed_examples_under_mutation_testing(
+    mutating: bool, ci: bool
+) -> None:
     """Under mutmut (`MUTANT_UNDER_TEST` set) the suite's Hypothesis profile fixes the examples
     and replays no failure an earlier run saved, so a mutant's verdict never depends on chance
-    (`tests/conftest.py`); every other run keeps drawing new ones."""
-    environment = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"}
+    (`tests/conftest.py`), on a developer's machine as on CI. Any other run is left to
+    Hypothesis's own profiles: on CI (`CI` set) it fixes the examples by itself, elsewhere it
+    draws new ones."""
+    environment = {k: v for k, v in os.environ.items() if k not in ("MUTANT_UNDER_TEST", "CI")}
     if mutating:
         environment["MUTANT_UNDER_TEST"] = "stats"
+    if ci:
+        environment["CI"] = "true"
     code = (
         "import tests.conftest\n"
         "from hypothesis import settings\n"
+        "from hypothesis.errors import InvalidArgument\n"
+        "try:\n"
+        "    settings.get_profile('mutation')\n"
+        "    print('mutation')\n"
+        "except InvalidArgument:\n"
+        "    print('none')\n"
         "print(settings.default.derandomize, settings.default.database is None)\n"
     )
     ran = subprocess.run(
         [sys.executable, "-c", code], cwd=ROOT, env=environment, capture_output=True, text=True
     )
     assert ran.returncode == 0, ran.stderr
-    assert ran.stdout.split() == (["True", "True"] if mutating else ["False", "False"])
+    fixed = mutating or ci
+    assert ran.stdout.split() == ["mutation" if mutating else "none", str(fixed), str(fixed)]
