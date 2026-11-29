@@ -23,6 +23,12 @@ under the chain's lock, or in one snapshot when read-only. Each is counted in th
 - `closing`: `COMMIT` or `ROLLBACK`. The lock is held until it is answered, so an exclusive
   session holds the lock for `statements + 1` round trips.
 
+An open has no context manager of the backend's to mark its parts, so they are read from its
+shape: its statements start with `check_baseline`, the first thing an open runs once it has its
+transaction (and, writing, the lock), and its last round trip is its `COMMIT` (or `ROLLBACK`):
+nothing runs on its connection after the transaction, and the pool it then starts connects on
+threads of its own. That holds whatever else the open runs, or is told, in between.
+
 Each session names its **site**: the function that opened it, as `module:qualified name`, never
 a line. Nothing here reads the audit store (`core/audit/`) or depends on where a function lives
 in it: the database layer is wrapped (`core/db.py`: the backend's four entry points and
@@ -88,6 +94,7 @@ class SessionTrips:
     lock_answered: float = 0.0  # and answered: the lock is held from here
     released: float = 0.0  # the commit (or rollback) answered: the lock is free
     done: float = 0.0
+    _last_answered: float = field(default=0.0, repr=False)
     _phase: int = field(default=_OPENING, repr=False)
     _outer: SessionTrips | None = field(default=None, repr=False)
     _connection: tuple[int, int] | None = field(default=None, repr=False)
@@ -212,6 +219,12 @@ class RoundTrips:
 
     def _done(self, session: SessionTrips) -> None:
         session.done = time.perf_counter()
+        if session.kind == OPEN and session._phase == _STATEMENTS and session.statements:
+            # An open's last round trip is its COMMIT or ROLLBACK (the module's docstring).
+            session.statements -= 1
+            session.closing += 1
+            session.released = session._last_answered
+            session._phase = _CLOSING
         if session._connection is not None:
             self._by_connection.pop(session._connection, None)
         if getattr(self._local, "opening", None) is session:
@@ -236,6 +249,7 @@ class RoundTrips:
                 self.outside += 1
         if session is None:
             return
+        session._last_answered = answered
         if session._phase == _OPENING:
             session.opening += 1
             if session.opening == 1:
@@ -369,46 +383,29 @@ def _wrap_backend(counter: RoundTrips) -> None:
     def counted_snapshot(self: PostgresBackend) -> Iterator[Any]:
         yield from in_session(SNAPSHOT, False, lambda: snapshot(self))
 
-    def counted_ping(self: PostgresBackend, sql: str, timeout_s: float) -> None:
+    def counted_ping(self: PostgresBackend, *args: Any, **kwargs: Any) -> Any:
         counted = counter._ask(PING, exclusive=False)
         try:
-            ping(self, sql, timeout_s)
+            return ping(self, *args, **kwargs)
         finally:
             counter._done(counted)
 
     def counted_open(self: PostgresBackend, *args: Any, **kwargs: Any) -> None:
         """A store's open: its schema is made or checked under the chain's lock (read-only: in
-        one snapshot). Its statements run from `check_baseline`, the first thing the open does
-        there, to the end of the store's `migrate`, the last."""
+        one snapshot), its parts read from its shape (the module's docstring). What it is given
+        is passed on untouched."""
         counted = counter._ask(OPEN, exclusive=not kwargs.get("read_only", False))
-        migrate = kwargs.get("migrate")
-        if migrate is not None:
-
-            def migrated(db: Any) -> None:
-                try:
-                    migrate(db)
-                finally:
-                    counter._leave(counted)
-
-            kwargs["migrate"] = migrated
         try:
             open_backend(self, *args, **kwargs)
         finally:
             counter._done(counted)
 
     def counted_check(db: Any, baseline: Any) -> Any:
+        """The open's statements start here."""
         opening = getattr(counter._local, "opening", None)
-        if opening is None or opening.kind != OPEN or opening._phase != _OPENING:
-            return check_baseline(db, baseline)  # SQLite's open, or anyone else's call
-        counter._enter(opening)
-        try:
-            found = check_baseline(db, baseline)
-        except BaseException:
-            counter._leave(opening)
-            raise
-        if not opening.exclusive:
-            counter._leave(opening)  # a read-only open reads the mark and nothing else
-        return found
+        if opening is not None and opening.kind == OPEN and opening._phase == _OPENING:
+            counter._enter(opening)
+        return check_baseline(db, baseline)  # and anyone else's call, SQLite's open's too
 
     _replace(PostgresBackend, "session", counted_session)
     _replace(PostgresBackend, "snapshot", counted_snapshot)
