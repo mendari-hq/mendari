@@ -406,6 +406,12 @@ path=${url#http://engine.test}
 printf '%s %s %s\\n' "$post" "$path" "$auth" >>"$CALLS"
 name=$(printf '%s' "${path%%\\?*}" | tr '/' '_')
 [ -f "$ANSWERS/$name.fail" ] && exit 8
+if [ -s "$ANSWERS/$name.seq" ]; then  # answers in turn, one a line, then the file's own
+    head -n 1 "$ANSWERS/$name.seq"
+    tail -n +2 "$ANSWERS/$name.seq" >"$ANSWERS/$name.rest"
+    mv "$ANSWERS/$name.rest" "$ANSWERS/$name.seq"
+    exit 0
+fi
 [ -f "$ANSWERS/$name" ] && cat "$ANSWERS/$name"
 exit 0
 """
@@ -436,9 +442,21 @@ exit 0
 HELD = {
     "_api_internal_retention": '{"inputs":0,"notes":0}',
     "_api_internal_checkpoint": '{"ok":true,"recorded":true,"signed":true}',
-    "_api_internal_monitor": '{"organizations":1,"alerting":0,"delivered":0,"not_delivered":0}',
+    "_api_internal_monitor": (
+        '{"organizations":1,"alerting":0,"delivered":0,"not_delivered":0,"not_reached":0,'
+        '"left":0,"monitored":1}'
+    ),
     "_api_internal_backup": '{"recorded":true}',
 }
+
+
+def monitor_answer(left: int, monitored: int, not_delivered: int = 0) -> str:
+    """What the engine's monitor answers (`server/scheduled_routes.py`): the day's organizations
+    `left` and `monitored`, and the alerts it could not deliver."""
+    return (
+        f'{{"organizations":1,"alerting":0,"delivered":0,"not_delivered":{not_delivered},'
+        f'"not_reached":{left},"left":{left},"monitored":{monitored},"retried":{{"delivered":0}}}}'
+    )
 
 
 class Jobs:
@@ -545,7 +563,7 @@ def test_the_daily_jobs_ask_the_engine_with_their_secret_and_back_the_database_u
         ),
         ({"_api_internal_retention.fail": ""}, "retention: kept inputs past their retention", "ok"),
         (
-            {"_api_internal_monitor": '{"organizations":1,"alerting":1,"not_delivered":1}'},
+            {"_api_internal_monitor": monitor_answer(0, 1, not_delivered=1)},
             "monitor: an alert could not be delivered",
             "ok",
         ),
@@ -575,6 +593,37 @@ def test_a_daily_job_that_fails_is_said_and_never_stops_the_others(
     for name, body in HELD.items():
         (jobs.answers / name).write_text(body)
     assert jobs.run("once").returncode == 0 and jobs.status() == "ok"
+
+
+@posix
+def test_the_monitor_is_called_until_none_is_left_and_says_how_many(tmp_path: Path) -> None:
+    """The engine keeps the day (ADR-0028): each call goes on where the last stopped, so the
+    jobs call it until it says none is left, and say how many organizations were checked."""
+    jobs = Jobs(tmp_path)
+    turns = [monitor_answer(5, 3), monitor_answer(2, 6), monitor_answer(0, 8)]
+    (jobs.answers / "_api_internal_monitor.seq").write_text("\n".join(turns) + "\n")
+    ran = jobs.run("once")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.asked() == [*EVERY_JOB[:3], *["GET /api/internal/monitor ok"] * 3, EVERY_JOB[4]]
+    assert "monitor: the agents of 8 organization(s) were checked for drift today" in ran.stdout
+    assert "every agent was checked" not in ran.stdout + ran.stderr
+
+
+@posix
+def test_the_monitor_is_called_a_bounded_number_of_times_and_a_day_left_short_is_said(
+    tmp_path: Path,
+) -> None:
+    jobs = Jobs(tmp_path)
+    (jobs.answers / "_api_internal_monitor").write_text(monitor_answer(4, 9))
+    ran = jobs.run("once")
+    assert ran.returncode == 1  # a day the runs could not finish is the operator's to know
+    asked = [call for call in jobs.asked() if call.startswith("GET /api/internal/monitor")]
+    assert len(asked) == 6  # MONITOR_CALLS, then it stops
+    assert (
+        "FAILED: monitor: the agents of 9 organization(s) were checked for drift today, and 4 "
+        "were not, after 6 calls" in ran.stderr
+    )
+    assert jobs.status() == "failed"
 
 
 @posix
@@ -618,7 +667,7 @@ def test_the_fork_check_before_an_upgrade_is_read_only_and_fails_on_a_fork(
     upgrade = (SITE / "mendari-site").read_text().split("cmd_upgrade() {", 1)[1]
     verify = upgrade.index('in_engine "$VERIFY" ||')
     forks = upgrade.index("in_jobs forks ||")
-    migrate = upgrade.index("4 of 6. The database, brought up to date by the new version")
+    migrate = upgrade.index("5 of 7. The database, brought up to date by the new version")
     assert 0 < verify < forks < migrate
 
 

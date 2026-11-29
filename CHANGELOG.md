@@ -6,6 +6,66 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## 0.2.1
+
+An older writer is refused by the database
+([ADR-0028](docs/decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)). 0.2.0
+changed what a writer must do and kept the database's mark, so a 0.1.2 engine could open a 0.2.0
+database and resolve its reviews by the old rules; and raising a mark stopped no engine that was
+already running. This release raises the marks and makes the database itself refuse an older
+engine's writes. **It cannot be undone:** once this release has migrated a database, 0.2.0 and
+0.1.2 cannot open it, and going back is a restore of a backup made before. It changes no
+decision: the demo agent's evaluation is as it was (326 of its 600 test cases automate).
+
+- **What to do when you upgrade.** Stop every engine of the older release that serves the
+  database, back it up, and run `mendari migrate --db <the database>` with this release
+  (`--check` first says what it would do, and writes nothing); then start this release. A
+  server no longer migrates its database when it starts: started on an older one, it reads it,
+  writes nothing, says `not_migrated` on `/api/health/ready` and answers every write with a
+  `503` that names `mendari migrate`. `MENDARI_MIGRATE=on` makes a server migrate at its start.
+  **The one-machine install** does all of it in `./mendari-site upgrade`, which now stops the
+  front, the jobs and the engine before the new image migrates, and starts the version before
+  again if the migration fails. **The hosted entry point** migrates its own environment's
+  database when a new release starts (production and each preview have one; `MENDARI_MIGRATE=off`
+  keeps one as it is): an instance of the release before that is still warm then answers a
+  write with an error until the platform retires it.
+- **The marks** become `mendari-engine/2` and `mendari-registry/2`, by each store's first
+  migration: a column on the chain's table, and the engine's day of monitoring (below). The
+  migration took 0.09 s on Postgres and 0.01 s on SQLite for a store of 5,500 events.
+- **The fence.** Every chained event names the mark its writer writes (`writer`, which no
+  event's hash covers: the chain, its verification and every signed checkpoint are as they
+  were), and a trigger on the chain's table (`audit_events`, `hub_events`) refuses one that names
+  another or none, on SQLite and Postgres. An older release's insert is refused with nothing of
+  its transaction kept, and with a message that says what to do and holds nothing of the row.
+  An engine of this release that a newer one migrates under writes nothing more: every write is a
+  `503` (`WriterFenced`), readiness says `fenced`, and the security log has `writer.fenced`
+  (with `store.migrated` and `store.not_migrated`).
+- **`mendari migrate --db`** migrates every store the database holds (the engine's, and the
+  registry's where its tables are), each in one transaction, and says what it did; `--check`
+  writes nothing. A command that writes (`decide --db`, `eval --db`, `automation hold`, `phi
+  purge`, `mcp`, ...) refuses an older database with the same words, a decision before any
+  provider sees the case; a read-only one (`audit verify`) reads it.
+- **Going back on the one-machine install.** `./mendari-site rollback` first asks the version
+  before, read-only, whether it can open the database, and when it cannot (a migration it cannot
+  read) says that going back is a restore of the backup the upgrade made, names the file and
+  changes nothing; `./mendari-site rollback --restore <file>` does that restore with the version
+  before. `./mendari-site restore` migrates a backup an older release made, with the version that
+  will serve it, before it writes to it.
+- **The scheduled monitor finishes and tells the truth.** It kept no place: a run that ran out of
+  time was recorded `ok`, and the daily jobs said every agent was checked. Now the server keeps
+  the day (`monitor_days`): a run claims each organization before it starts it, so two runs never
+  take the same one, a claim a crashed run left is taken again after five minutes, and the next
+  run goes on where the last stopped; a run that left some is recorded `partial` with how many, a
+  finished day does nothing, and the first run of the next day sends one alert naming the
+  organizations a day left. The System view's daily jobs check turns to attention when a day
+  ended with organizations not checked (not at a partial run), and says how many were checked
+  and how many were not; so does the one-machine install's job, which calls the monitor until
+  none is left, six times at most. The hosted schedule calls it at 09:00, 09:10 and 09:20 UTC.
+- **Readiness** reads the schema's mark with the chain's table, so an instance under a newer
+  release's migration says `fenced` before its next write.
+- **The registry** lists every kind of event it chains (`REGISTRY_EVENTS`) and refuses another,
+  and its app answers a write with a `503` while its store writes nothing.
+
 ## 0.2.0
 
 No free text is released unread

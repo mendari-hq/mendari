@@ -41,31 +41,39 @@ automated.
   review found"): the fence moved to the database, the write path put before the retry
   contract, the large files moved first, the standard made a test.
 - [ ] **Wave E0. Groundwork**, side by side, none of it changing what the engine does.
-  - [ ] The move: `core/audit.py` and `server/app.py` split along their seams, every name
-    where callers find it, under import contracts in CI. Merged first.
+  - [x] The move: `core/audit.py` and `server/app.py` split along their seams, every name
+    where callers find it, under import contracts in CI. Merged first (#387, #388), each
+    shown to be a move: every definition the same, and the server's routes, middleware and
+    OpenAPI document byte for byte the same in three modes.
   - [ ] The benchmark and a counter of round trips in CI: through the route, signed in,
     straight and through PgBouncer in transaction mode; today's figures recorded.
   - [ ] Branch coverage, and a mutation score for the pure gate code, with floors.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
-  - [ ] The standard as a test: each statement names its checks.
+  - [x] The standard as a test: each statement names its checks (#386,
+    `docs/engineering-standard.md`, `tests/test_engineering_standard.py`).
 - [x] Wave E1's design reviewed before any code (2026-11-28), with the released 0.1.2 and
   0.2.0: sound with changes. Six findings that had to change it and eleven that should, each
   taken (`notes/engineering.md`, "What wave E1's design review found"): the fence became a
-  constraint on the chain's table, since a check in the write stops no engine already
-  released; only a named step migrates; every transaction is bounded, not the exclusive
+  rule on the chain's table, since a check in the write stops no engine already
+  released (a trigger on both databases, since a check constraint copies the refused row
+  into the error and the server's log); only a named step migrates; every transaction is bounded, not the exclusive
   ones alone; two writing connections, not one. The wave became two releases.
-- [ ] **Wave E1a. An older writer is refused by the database** (0.2.1; ADR-0028).
-  - [ ] The chain's table refuses a writer that does not name the store's mark, on SQLite
+- [ ] **Wave E1a. An older writer is refused by the database** (0.2.1; ADR-0028). Built and
+  checked; the release waits for its two reviews and the owner's approval.
+  - [x] The chain's table refuses a writer that does not name the store's mark, on SQLite
     and Postgres, for the engine's store and the registry's; the marks become `/2`.
-  - [ ] Only a named step migrates (`mendari migrate`, or a server told to).
-  - [ ] The site's upgrade stops the old engine before it migrates; its rollback says what
+  - [x] Only a named step migrates (`mendari migrate`, or a server told to).
+  - [x] The site's upgrade stops the old engine before it migrates; its rollback says what
     it cannot cross.
-  - [ ] Two versions in CI: 0.1.2 and 0.2.0 from PyPI, started after the migration and
-    running through it. Chained writes accepted afterwards: 0.
-  - [ ] The pin of what a writer writes, for each mark.
-  - [ ] The monitoring job finishes and tells the truth (a table for each day and
+  - [x] Two versions in CI: 0.1.2 and 0.2.0 from PyPI, started after the migration and
+    running through it. Chained writes accepted afterwards: 0 (18 scenarios, red on main,
+    green here).
+  - [x] The pin of what a writer writes, for each mark; CI now fetches the tags it is
+    compared with.
+  - [x] The monitoring job finishes and tells the truth (a table for each day and
     organization; `partial` when some are left).
+  - [ ] Two reviews by engineers who built none of it; the release.
 - [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
   - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder.

@@ -500,7 +500,11 @@ def start_serving(
     # Every agent that did not load, get its terminology or build: signed-in health lists them,
     # and readiness says `degraded` while there is one (`none` when no agent is built).
     health_invalid = {**found.problems, **terminology_problems, **health_unbuilt}
-    readiness = Readiness(store.ping, agents_state(built=len(built), problems=len(health_invalid)))
+    readiness = Readiness(
+        store.ping,
+        agents_state(built=len(built), problems=len(health_invalid)),
+        refused=lambda: store.writes_refused,
+    )
     # An owned served agent whose provider configs, prefetch or wording templates `mendari validate`
     # refuses (`Agent.warnings`): it loads and serves what builds, and says so once here and in
     # /api/health.

@@ -6,15 +6,18 @@ liveness probe never restarts a server over an outage it cannot fix; it stays gr
 one. Readiness is the deep check that status pages, uptime monitors and a Kubernetes
 readinessProbe call:
 
-- **the database**: one read of the chain's table (`AuditStore.ping`), `ok`, or `unreachable`
+- **the database**: one read of the schema's mark (`AuditStore.ping`), `ok`, or `unreachable`
   whatever failed (a refused connection, a file that is not the database, no answer within
-  READY_TIMEOUT_S);
+  READY_TIMEOUT_S); or why this instance writes nothing to it (ADR-0028): `not_migrated` (an
+  older schema nobody told it to migrate: run `mendari migrate`) or `fenced` (a newer release
+  migrated it under this instance). A store under such a refusal is said at once, whatever the
+  last answer was: it never lifts while the instance runs;
 - **the agents**: what start-up found, never rebuilt: `ok`; `degraded` when an agent did not load,
   build or get its terminology (signed-in `/api/health` lists it under `invalid`); `none` when
   no agent is served.
 
-`503` with `status: "unready"` when the database fails or no agent is served; otherwise `200`,
-`ready` or `degraded`. The answer holds fixed codes and the version only: no error text (a
+`503` with `status: "unready"` when the database is not `ok` or no agent is served; otherwise
+`200`, `ready` or `degraded`. The answer holds fixed codes and the version only: no error text (a
 driver's message can name a host or a user), no agent ids, no counts.
 
 **Bounded, whoever asks.** An instance checks at most once every READY_SECONDS and keeps the
@@ -39,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from mendari import __version__
+from mendari.errors import WritesRefused
 
 # How long an instance reuses an answer, and how long its database read is waited for.
 READY_SECONDS = 5.0
@@ -65,17 +69,28 @@ class Answer:
 
 
 class Readiness:
-    """The cached, bounded check; `ping(timeout_s)` raises when the database does not answer."""
+    """The cached, bounded check; `ping(timeout_s)` raises when the database does not answer,
+    or the refusal this instance writes nothing under (`WritesRefused`); `refused()` says that
+    refusal without a read, once it is known."""
 
-    def __init__(self, ping: Callable[[float], None], agents: Agents):
+    def __init__(
+        self,
+        ping: Callable[[float], None],
+        agents: Agents,
+        refused: Callable[[], WritesRefused | None] = lambda: None,
+    ):
         self._ping = ping
         self._agents = agents
+        self._refused = refused
         self._lock = threading.Lock()  # held by the one caller running a check
         self._last: tuple[float, Answer] | None = None
         self._reading: threading.Thread | None = None  # a read that outlived its wait
         self._failing = False
 
     def answer(self) -> Answer:
+        refusal = self._refused()
+        if refusal is not None:  # known without a read, and never lifted while this runs
+            return self._answer(refusal.code)
         last = self._last
         if last is not None and time.monotonic() - last[0] < READY_SECONDS:
             return last[1]
@@ -112,6 +127,8 @@ class Readiness:
         if thread.is_alive():
             self._reading = thread
             return self._failed("TimeoutError")
+        if failure and isinstance(failure[0], WritesRefused):
+            return failure[0].code  # the database answers: this instance may not write to it
         if failure:
             return self._failed(type(failure[0]).__name__)
         if self._failing:

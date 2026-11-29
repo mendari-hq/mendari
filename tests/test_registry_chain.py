@@ -265,9 +265,9 @@ def _fork(db_target: str) -> None:
     """A second event chained after the event the head follows, written past the store."""
     with RegistryStore(db_target) as store, store._db.session(exclusive=True) as db:
         db.all(
-            "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash) "
-            "SELECT subject, event, payload, created_at, prev_hash, ? FROM hub_events "
-            "WHERE seq = (SELECT MAX(seq) FROM hub_events)",
+            "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, "
+            "writer) SELECT subject, event, payload, created_at, prev_hash, ?, writer "
+            "FROM hub_events WHERE seq = (SELECT MAX(seq) FROM hub_events)",
             ("f" * 64,),
         )
 
@@ -291,8 +291,8 @@ def test_the_registry_refuses_a_second_event_after_the_same_head(
     with pytest.raises(_refused_by_the_database()):  # only the first event follows GENESIS
         _write(
             db_target,
-            "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash) "
-            "VALUES ('x', 'namespace.created', '{}', '2026-01-01', ?, ?)",
+            "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, "
+            "writer) VALUES ('x', 'namespace.created', '{}', '2026-01-01', ?, ?, 2)",
             ("0" * 64, "e" * 64),
         )
 
