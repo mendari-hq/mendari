@@ -158,9 +158,12 @@ Read from the code and measured on 2026-11-28:
   same. Under a stop, a decision in flight may end sooner, with a provider that failed, and
   so go to a person where it would have automated.
 - **Refusals that were waits:** a request beyond the bound, or one that meets a busy store,
-  gets a 503 where it used to wait. A caller has to retry. Until wave E4 gives requests an
-  idempotency key, a retry after a decision was recorded and its answer lost is a second
-  decision, as it is today.
+  gets a 503 where it used to wait. A caller has to retry: the 503 says when (`Retry-After`),
+  and nothing of the request was kept, so a retry is safe. Mendari's own callers retry after it,
+  three tries in all (`mendari/retrying.py`, the console, the site's daily jobs). Until wave E4
+  gives requests an idempotency key, a retry after a decision was recorded and its answer lost
+  is a second decision, as it is today: no caller of Mendari's sends again a request whose
+  answer never came.
 - **Round trips:** none added, and one fewer for each exclusive session and snapshot.
 - **Connections:** six for each store in a process, where there were four; twelve where the
   registry is served from the same process.
@@ -176,10 +179,10 @@ Read from the code and measured on 2026-11-28:
 - A deployment that was overloaded and slow becomes overloaded and explicit: 503s with a
   time to retry, and `store.busy`, `decide.shed` and `decide.unrecorded` in the security
   log.
-- The console meets a 503 on a review or a hold where it used to wait. It says so and
-  offers to try again: a review refused keeps every verdict and says it was not recorded,
-  with the server's words ("try again in a moment"); a hold refused says the same and keeps
-  its form. Nothing in the console had to change for it.
+- The console meets a 503 on a review or a hold where it used to wait. It asks again after
+  the `Retry-After`, three tries in all within 15 s, and only then says so and offers to try
+  again: a review refused keeps every verdict and says it was not recorded, with the server's
+  words ("try again in a moment"); a hold refused says the same and keeps its form.
 
 ## What building it found
 

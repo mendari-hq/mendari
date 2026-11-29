@@ -612,12 +612,13 @@ CRON = "zq-jobs-secret-0123456789abcdef"
 # `wget`, as the jobs call it: writes down what it was asked (never the secret itself, only
 # whether it was the right one) and answers from the files the test wrote.
 WGET = """#!/bin/sh
-url= ; auth=none ; post=GET
+url= ; auth=none ; post=GET ; shown=no
 while [ $# -gt 0 ]; do
     case $1 in
     --header) [ "$2" = "Authorization: Bearer $EXPECTED_SECRET" ] && auth=ok || auth=wrong; shift ;;
     --post-data) post=POST; shift ;;
     -T|-O) shift ;;
+    -S) shown=yes ;;
     http*) url=$1 ;;
     esac
     shift
@@ -626,6 +627,14 @@ path=${url#http://engine.test}
 printf '%s %s %s\\n' "$post" "$path" "$auth" >>"$CALLS"
 name=$(printf '%s' "${path%%\\?*}" | tr '/' '_')
 [ -f "$ANSWERS/$name.fail" ] && exit 8
+# Busy this many times more (ADR-0029): busybox's wget, refused, shows the status line alone.
+if [ -s "$ANSWERS/$name.busy" ] && [ "$(cat "$ANSWERS/$name.busy")" -gt 0 ]; then
+    echo $(($(cat "$ANSWERS/$name.busy") - 1)) >"$ANSWERS/$name.busy"
+    [ "$shown" = yes ] && printf '  HTTP/1.1 503 Service Unavailable\\n' >&2
+    printf 'wget: server returned error: HTTP/1.1 503 Service Unavailable\\n' >&2
+    exit 1
+fi
+[ "$shown" = yes ] && printf '  HTTP/1.1 200 OK\\n  content-type: application/json\\n' >&2
 if [ -s "$ANSWERS/$name.seq" ]; then  # answers in turn, one a line, then the file's own
     head -n 1 "$ANSWERS/$name.seq"
     tail -n +2 "$ANSWERS/$name.seq" >"$ANSWERS/$name.rest"
@@ -772,6 +781,37 @@ def test_the_daily_jobs_ask_the_engine_with_their_secret_and_back_the_database_u
     os.utime(old, (0, 0))
     jobs.run("backup")
     assert old.name not in jobs.dumps() and dump in jobs.dumps()
+
+
+@posix
+def test_the_daily_jobs_ask_a_busy_engine_again_then_say_it_failed(tmp_path: Path) -> None:
+    """An engine too busy now answers 503 (ADR-0029: nothing was done, ask again). busybox's
+    wget shows no header of a refusal, so the jobs wait the longest Retry-After Mendari gives,
+    3 s, and ask again, five times in all; then the job fails as before, and the rest run. A
+    refusal of any other kind is not asked again."""
+    for folder in ("once", "stays", "other"):
+        (tmp_path / folder).mkdir()
+    jobs = Jobs(tmp_path / "once")
+    (jobs.answers / "_api_internal_checkpoint.busy").write_text("2")
+    ran = jobs.run("once")
+    assert ran.returncode == 0, ran.stderr
+    checkpoint = "GET /api/internal/checkpoint ok"
+    assert jobs.asked() == [*EVERY_JOB[:2], checkpoint, checkpoint, *EVERY_JOB[2:]]
+    assert jobs.sleeps() == [3, 3] and jobs.status() == "ok"
+    assert "the engine was busy (HTTP 503)" in ran.stderr and "FAILED" not in ran.stderr
+    stays = Jobs(tmp_path / "stays")
+    (stays.answers / "_api_internal_retention.busy").write_text("99")
+    ran = stays.run("once")
+    assert ran.returncode == 1 and stays.status() == "failed"
+    assert stays.asked().count("GET /api/internal/retention ok") == 5
+    assert stays.sleeps() == [3, 3, 3, 3]
+    assert "retention: kept inputs past their retention were not deleted" in ran.stderr
+    assert stays.asked()[-3:] == EVERY_JOB[2:]  # the other jobs ran
+    other = Jobs(tmp_path / "other")
+    (other.answers / "_api_internal_monitor.fail").write_text("")  # not a 503
+    ran = other.run("once")
+    assert ran.returncode == 1 and other.asked().count("GET /api/internal/monitor ok") == 1
+    assert other.sleeps() == []
 
 
 @posix

@@ -18,6 +18,7 @@ import pytest
 from mendari.cli import main
 from mendari.core.agent import Agent, load_agent
 from mendari.errors import MendariError
+from mendari.retrying import Retrying
 from mendari.sandbox import DEMO_AGENT, smart_launch
 from mendari.sandbox.code_systems import SANDBOX_TAG
 from tests.conftest import CHART_DIR, CLINICAL_DIR, DEMO_AGENT_DIR, TRIAGE_DIR
@@ -182,8 +183,10 @@ def test_the_launch_reads_its_session_as_the_dashboard_does(
         return httpx.Response(204)  # the logout
 
     real = httpx.Client
-    monkeypatch.setattr(
-        smart_launch.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)
+    monkeypatch.setattr(  # the launch's own client, its transport answered here
+        smart_launch.httpx,
+        "Client",
+        lambda **kw: real(**{**kw, "transport": Retrying(httpx.MockTransport(answer))}),
     )
     done = smart_launch.run(
         engine=engine,
@@ -358,10 +361,10 @@ def test_a_launch_from_the_ehrs_launch_url_reads_the_patient_with_its_token_and_
     and logs out."""
     sent: list[tuple[str, str, dict[str, str]]] = []
     real = httpx.Client
-    monkeypatch.setattr(
+    monkeypatch.setattr(  # the launch's own client, its transport answered here
         smart_launch.httpx,
         "Client",
-        lambda **kw: real(transport=httpx.MockTransport(_ehr_launch(sent)), **kw),
+        lambda **kw: real(**{**kw, "transport": Retrying(httpx.MockTransport(_ehr_launch(sent)))}),
     )
     done = smart_launch.from_launch_url(LAUNCH_URL, engine="http://engine:8000/")
     assert done == {
