@@ -1203,13 +1203,14 @@ def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
 
 def cmd_migrate(args: argparse.Namespace) -> int:
     """`mendari migrate`: every store the database holds, up to this release's schema
-    (ADR-0028), each said on its line; `--check` says what it would do and writes nothing."""
+    (ADR-0028), each said on its line as soon as it is done (a later store's refusal leaves an
+    earlier one migrated); `--check` says what it would do and writes nothing."""
     from mendari.core.migration import migrate_database, refuse_empty
 
-    states = migrate_database(args.db, check=args.check)
+    states = migrate_database(
+        args.db, check=args.check, each=lambda state: print(state.said(check=args.check))
+    )
     refuse_empty(states)
-    for state in states:
-        print(state.said(check=args.check))
     if args.check and any(state.due for state in states):
         print("nothing was written: run it without --check to migrate")
     return 0
@@ -1365,16 +1366,17 @@ def _probe(
         lite.close()
 
 
-def _hold_store(target: str | None, *, serving: bool) -> tuple[AuditStore, str]:
+def _hold_store(target: str | None) -> tuple[AuditStore, str]:
     """The deployment's database for the break-glass (holds, revocations, ending sessions),
     refused when it cannot be the one a server runs on: not given, a SQLite file that does not
     exist (it would be created, and hold nothing), a database without Mendari's tables (nothing
-    is created in it), and, to set a hold (`serving`), one that holds no decision, deployment or
-    hold. Returns it and its name as shown (no password)."""
+    is created in it). A Mendari store nothing has used yet is held all the same: a backup made
+    before the first decision, restored, would otherwise start automating once served (the
+    one-machine install's restore holds it). Returns it and its name as shown (no password)."""
     target = target or os.environ.get("DATABASE_URL", "").strip() or None
     if target is None:
         raise MendariError("give --db (the server's database) or set DATABASE_URL")
-    shown = _servers_database(target, used=serving)
+    shown = _servers_database(target, used=False)
     return AuditStore(target), shown
 
 
@@ -1414,7 +1416,7 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
     Running servers see it within a few seconds."""
     if args.digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest):
         raise MendariError("--digest is an agent's digest (sha256:<64 hex>)")
-    store, shown = _hold_store(args.db, serving=True)
+    store, shown = _hold_store(args.db)
     if args.agent is not None:
         served = {d["agent_digest"] for d in store.deployments(args.agent, limit=1000)}
         if not served:
@@ -1435,7 +1437,7 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
 
 
 def cmd_automation_lift(args: argparse.Namespace) -> int:
-    store, shown = _hold_store(args.db, serving=False)
+    store, shown = _hold_store(args.db)
     if not store.lift_hold(args.hold_id, lifted_by=_command_line_actor(), org=None):
         raise MendariError(f"no hold {args.hold_id} in force in {shown}")
     print(f"lifted {args.hold_id} in {shown}", file=sys.stderr)
@@ -1443,7 +1445,7 @@ def cmd_automation_lift(args: argparse.Namespace) -> int:
 
 
 def cmd_automation_list(args: argparse.Namespace) -> int:
-    store, _ = _hold_store(args.db, serving=False)
+    store, _ = _hold_store(args.db)
     _print_json(store.holds(everyone=True))
     return 0
 
@@ -1600,7 +1602,7 @@ def cmd_access_revoke(args: argparse.Namespace) -> int:
     every instance (each request reads it), and a client's access tokens go with it. Each is
     chained with who and why (`key.revoked`, `client.revoked`)."""
     reason = _access_call(lambda: break_glass_reason(args.reason))
-    store, shown = _hold_store(args.db, serving=False)
+    store, shown = _hold_store(args.db)
     actor = _command_line_actor()
     revoked: dict[str, list[str]] = {"keys": [], "clients": []}
     if args.what == "key":
@@ -1635,7 +1637,7 @@ def cmd_access_end_sessions(args: argparse.Namespace) -> int:
     once. Chained (`sessions.ended`) with the kinds, how many, who and why."""
     reason = _access_call(lambda: break_glass_reason(args.reason))
     # A server signs people in before its first decision: any Mendari database, named below.
-    store, shown = _hold_store(args.db, serving=False)
+    store, shown = _hold_store(args.db)
     ended = store.end_sessions(args.kind, ended_by=_command_line_actor(), reason=reason)
     _print_json(ended)
     print(f"ended {ended['ended']} in {shown}", file=sys.stderr)

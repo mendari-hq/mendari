@@ -228,10 +228,37 @@ def test_the_next_day_says_once_which_organizations_the_day_before_left(
     assert report["event"] == "monitor.incomplete" and report["organization"] is None
     (said,) = report["alerts"]
     assert said["kind"] == "monitor_incomplete"
-    assert said["message"].startswith("2 organization(s) were not monitored on 2026-11-27")
-    assert "clinic-a" in said["message"] and "clinic-b" in said["message"]
+    assert said["message"] == (
+        "2 of 2 organization(s) were not monitored on 2026-11-27 (clinic-a, clinic-b)"
+    )
     run(client)  # the second run of the day: the day before was said already
     assert len(hook.sent) == 1
+
+
+def test_the_next_day_says_what_is_known_of_a_day_a_held_claim_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Any, no_waiting: None
+) -> None:
+    """A day ends with an organization not monitored for more than one reason: its runs ran out
+    of time, or a run that claimed it never finished it and no later run that day found the
+    claim old enough to take again (here), or no run came. The alert says what is known: how
+    many were not monitored that day, of how many, and which; never why."""
+    hook = Webhook()
+    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    client = server(tmp_path, monkeypatch)
+    store = encrypted_store(tmp_path / "a.db")
+    healthy(store, triage_agent, "clinic-a")
+    healthy(store, triage_agent, "clinic-b")
+    on_day(monkeypatch, date(2026, 11, 27))
+    store.list_monitoring("2026-11-27", ["clinic-a", "clinic-b"])
+    # A run that took clinic-b and stopped mid-organization: its claim is fresh all day here.
+    assert store.claim_monitoring("2026-11-27", "clinic-b", "crashed", stale_before=stale(300))
+    assert run(client)["left"] == 1  # clinic-a monitored, clinic-b held by the claim
+    on_day(monkeypatch, date(2026, 11, 28))
+    run(client)
+    (report,) = [sent["body"] for sent in hook.sent]
+    (said,) = report["alerts"]
+    assert said["message"] == "1 of 2 organization(s) were not monitored on 2026-11-27 (clinic-b)"
+    assert "time" not in said["message"]
 
 
 def test_a_route_that_fails_is_recorded_failed(

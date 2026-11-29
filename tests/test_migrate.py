@@ -25,9 +25,13 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -325,6 +329,108 @@ def test_mendari_migrate_check_says_what_it_would_do_and_writes_nothing(
     assert catalog(db_target) == schema and contents(db_target) == rows
 
 
+@contextmanager
+def reading_the_chain(target: str, kind: str) -> Iterator[None]:
+    """A reader of the store's chain in one snapshot, as a verification or an export reads it,
+    holding it until the block ends: on Postgres a REPEATABLE READ, READ ONLY transaction that
+    has read the chain's table, and so holds it (its ACCESS SHARE lock) until it ends."""
+    table = CHAIN[kind]
+    if postgres(target):
+        import psycopg
+
+        with psycopg.connect(target) as reader:
+            reader.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            reader.read_only = True
+            with reader.transaction():
+                reader.execute(f"SELECT count(*) FROM {table}").fetchone()
+                yield
+        return
+    with closing(sqlite3.connect(target, isolation_level=None)) as reader:
+        reader.execute("BEGIN")
+        reader.execute(f"SELECT count(*) FROM {table}").fetchone()
+        yield
+        reader.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
+    kind: str,
+    db_target: str,
+    triage_agent: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """On Postgres, the migration's change of the chain's table waits for every transaction
+    that holds it, as a verification or an export reading the chain does until it ends; and
+    while the migration waits, every other reader of that table, readiness's read of the mark
+    and every chained write of every engine (behind the schema's lock) wait behind it. So the
+    migration waits for a table at most `MIGRATION_LOCK_WAIT_S` (5 s), then gives up with the
+    store as it was and says why, and the same step run again once the reader has ended
+    migrates. On SQLite a reader never holds a writer back (WAL): the migration goes on.
+
+    `mendari migrate` migrates the engine's store, then the registry's, each in a transaction of
+    its own: when the registry's gives up, the engine's stays migrated, and its line is said
+    before the error."""
+    populated(db_target, triage_agent)
+    schema, rows = catalog(db_target), contents(db_target)
+    monkeypatch.setattr(db_module, "MIGRATION_LOCK_WAIT_S", 1.0)  # the test's, not 5 s
+    opener = AuditStore if kind == "engine" else RegistryStore
+    if not postgres(db_target):
+        with reading_the_chain(db_target, kind):
+            store = opener(db_target, migrate=True)
+            assert store.migrated == (1, 2)
+            store.close()
+        return
+    with reading_the_chain(db_target, kind):
+        started = time.monotonic()
+        with pytest.raises(MendariError) as waited:
+            opener(db_target, migrate=True)
+        took = time.monotonic() - started
+        assert 1.0 <= took < 4.0, took
+        said = str(waited.value)
+        assert f"another transaction holds {CHAIN[kind]}" in said
+        assert f"nothing of mendari-{kind} was changed" in said
+        assert "run the migration again" in said
+        assert catalog(db_target) == schema and contents(db_target) == rows  # as it was
+        # The named step gives up the same way, and says what it did before.
+        assert main(["migrate", "--db", db_target]) == 1
+        out, err = capsys.readouterr()
+        assert f"another transaction holds {CHAIN[kind]}" in err
+        if kind == "engine":
+            assert out == ""
+            assert catalog(db_target) == schema and contents(db_target) == rows
+        else:
+            assert out.splitlines() == ["mendari-engine: migrated from /1 to /2"]
+            assert mark_of(db_target, "registry") == "mendari-registry/1"
+    assert main(["migrate", "--db", db_target]) == 0  # the reader has ended
+    assert capsys.readouterr().out.splitlines() == [
+        "mendari-engine: migrated from /1 to /2"
+        if kind == "engine"
+        else "mendari-engine: /2, up to date",
+        "mendari-registry: migrated from /1 to /2",
+    ]
+    assert mark_of(db_target, "engine") == "mendari-engine/2"
+    assert mark_of(db_target, "registry") == "mendari-registry/2"
+
+
+def test_a_lock_timeout_of_the_server_s_own_is_not_said_to_be_the_migration_s(
+    db_target: str,
+) -> None:
+    """A role or a database can set a `lock_timeout` of its own. An open that migrates nothing
+    and meets it (here, the schema's index on a table another transaction writes) raises the
+    driver's error as it is: only a migration's own bound says that the migration waited."""
+    if not postgres(db_target):
+        pytest.skip("Postgres's lock_timeout")
+    import psycopg
+
+    AuditStore(db_target).close()  # a current store: its open migrates nothing
+    impatient = db_target + "%20-clock_timeout%3D200"  # the session's default, 200 ms
+    with psycopg.connect(db_target) as writer, writer.transaction():
+        writer.execute("LOCK TABLE decisions IN ROW EXCLUSIVE MODE")  # as an insert holds it
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            AuditStore(impatient)
+
+
 def test_mendari_migrate_says_when_the_registry_is_not_there(
     db_target: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -495,33 +601,40 @@ def test_a_migrate_setting_the_server_does_not_take_stops_it(
         create_app(db_path=tmp_path / "a.db")
 
 
-def test_the_hosted_entry_point_migrates_its_own_database(
-    tmp_path: Path, triage_agent: Any
+def test_the_hosted_entry_point_migrates_only_where_told_to(
+    db_target: str, triage_agent: Any
 ) -> None:
-    """Production and every preview have a database of their own: the hosted app migrates the
-    one it is given, unless told `MENDARI_MIGRATE=off`. Built in a process of its own, as Vercel
-    builds it, on a SQLite file standing for its database."""
-    target = str(tmp_path / "hosted.db")
-    populated(target, triage_agent)
+    """The hosted entry point migrates its database only where `MENDARI_MIGRATE=on` is set, as
+    every other start does: the operator sets it for Production and Preview, never for
+    Development. Given a `DATABASE_URL` alone (`vercel dev` with the project's settings pulled,
+    or a preview that shares production's database by a misconfiguration), it opens an older
+    database to read only and changes nothing, where it used to migrate it under every engine
+    serving it. Built in a process of its own, as Vercel builds it."""
+    populated(db_target, triage_agent)
+    schema, rows = catalog(db_target), contents(db_target)
     code = "import mendari.server.vercel"
     env = {
         **{k: v for k, v in os.environ.items() if k not in ("VERCEL", "MENDARI_MIGRATE")},
-        "DATABASE_URL": target,
+        "DATABASE_URL": db_target,
         "MENDARI_PHI_MODE": "off",
     }
-    ran = subprocess.run(
-        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True
-    )
-    assert ran.returncode == 0, ran.stderr[-2000:]
-    assert mark_of(target, "engine") == "mendari-engine/2"
-    other = str(tmp_path / "kept.db")
-    populated(other, triage_agent)
+    for told in (None, "off"):
+        ran = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=ROOT,
+            env=env if told is None else {**env, "MENDARI_MIGRATE": told},
+            capture_output=True,
+            text=True,
+        )
+        assert ran.returncode == 0, ran.stderr[-2000:]
+        assert mark_of(db_target, "engine") == "mendari-engine/1", told
+        assert catalog(db_target) == schema and contents(db_target) == rows
     ran = subprocess.run(
         [sys.executable, "-c", code],
         cwd=ROOT,
-        env={**env, "DATABASE_URL": other, "MENDARI_MIGRATE": "off"},
+        env={**env, "MENDARI_MIGRATE": "on"},
         capture_output=True,
         text=True,
     )
     assert ran.returncode == 0, ran.stderr[-2000:]
-    assert mark_of(other, "engine") == "mendari-engine/1"
+    assert mark_of(db_target, "engine") == "mendari-engine/2"

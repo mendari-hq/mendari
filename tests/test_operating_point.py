@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from scipy import stats as st
 
-from mendari import Agent, Decision, load_agent
+from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
 from mendari.core.card import render_card
 from mendari.core.policy import PolicyInputs
@@ -1866,3 +1866,29 @@ def test_a_case_with_a_stopped_action_is_never_automated_at_any_threshold() -> N
         "refill", (), "AUTO", "refill", PolicyInputs(order.policy_inputs.answers, {}, None, {})
     )
     assert outcomes_at(manifest, [without], 0.9) == ["AUTO"]
+
+
+def test_a_report_s_operating_point_is_kept_whole_in_the_history(db_target: str) -> None:
+    """The reports `mendari eval --db` leaves in a deployment's history, as the console reads
+    them back: one with no target, and one held to critical misses at most 1%, which no
+    threshold meets, so its block says what each step of the walk found, what more cases would
+    settle and what no threshold fixes; each with its equal-mass calibration. Every section is
+    read back as it was written. They are the fullest reports the suite writes (the pin of what
+    a writer writes, `tests/support/writer_pin.py`, reads their keys from here)."""
+    agent = load_agent(DEMO_AGENT_DIR)
+    dataset = load_dataset(agent.path("data/test.jsonl"), name="test")
+    decision = Decision(agent, origin_cap=False)
+    plain = evaluation(decision, dataset).report
+    held = evaluation(decision, dataset, targets=Targets(critical_miss=0.01)).report
+    block = held["run"]["operating_point"]
+    assert block["walk"]["tested"] and block["needs"] and block["cannot_fix"]
+    assert any(
+        question["calibration"]["equal_mass"].get("bins") for question in held["questions"].values()
+    )
+    with AuditStore(db_target) as store:
+        for report in (plain, held):
+            store.save_report(report)
+        kept = store.reports(agent.id)
+    assert sorted(kept, key=lambda report: report["run"]["id"]) == sorted(
+        json.loads(json.dumps([plain, held])), key=lambda report: report["run"]["id"]
+    )

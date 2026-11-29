@@ -322,3 +322,80 @@ def test_readiness_finds_a_newer_mark_before_any_write(
     assert ready.json()["checks"]["database"] == "fenced"
     refused = client.post(AGENT_ROUTE, json=message("refill please"))
     assert refused.status_code == 503 and refused.json()["error"] == "WriterFenced"
+
+
+# -- the scheduled jobs of a server that may not write ---------------------------------------------
+
+CRON = "a-cron-secret-of-some-length-0123456789"  # `server`'s
+HOOK = "https://hooks.example.org/services/T000/B000/WebhookSecretToken"
+
+
+def scheduled(client: TestClient, job: str) -> Any:
+    """One run of a scheduled job, as the schedule calls it."""
+    asked = {"authorization": f"Bearer {CRON}"}
+    if job == "backup":
+        return client.post("/api/internal/backup?outcome=ok", headers=asked)
+    return client.get(f"/api/internal/{job}", headers=asked)
+
+
+def moved_under_it(target: str, how: str) -> str:
+    """The database moved under a running server, as `how` says, and the refusal it means:
+    a newer release migrated it (the rule and the mark raised), or a backup of an older release
+    was put back under it (the mark older than this release's)."""
+    if how == "newer":
+        raise_rule(target, "engine", 3)
+        execute(target, "UPDATE settings SET value = 'mendari-engine/3' WHERE name = 'schema'")
+        return "WriterFenced"
+    execute(target, "UPDATE settings SET value = 'mendari-engine/1' WHERE name = 'schema'")
+    return "NotMigrated"
+
+
+@pytest.mark.parametrize("noticed", [True, False], ids=["noticed", "not-noticed"])
+def test_a_refused_server_s_monitor_posts_no_pending_alert_and_writes_nothing(
+    noticed: bool, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pending alert is sent again by the monitor before anything else (`retry_due`), then
+    recorded. A server a newer release migrated under posted it on every run and could record
+    none, once it knew (a write refused, or readiness asked); and before it knew, it posted it,
+    recorded it and recorded its run, writes the fence does not stop. Now each run reads the
+    mark first: refused, it answers 503 before any work, every time."""
+    from mendari import alerts as alerts_module
+    from tests.test_monitor_cron import Webhook, pending
+
+    monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", HOOK)
+    monkeypatch.setattr(alerts_module, "_sleep", lambda seconds: None)
+    client = server(db_target, monkeypatch)
+    with AuditStore(db_target) as store:
+        pending(store, 1, monkeypatch)
+    moved_under_it(db_target, "newer")
+    if noticed:
+        assert client.get("/api/health/ready").json()["checks"]["database"] == "fenced"
+    hook = Webhook()
+    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    before = contents(db_target)
+    for _ in range(2):
+        answered = scheduled(client, "monitor")
+        assert answered.status_code == 503, answered.text
+        assert answered.json()["error"] == "WriterFenced"
+    assert hook.sent == []  # nothing posted
+    assert contents(db_target) == before  # nothing recorded: no delivery, no run, no day
+
+
+@pytest.mark.parametrize("how", ["newer", "older"])
+@pytest.mark.parametrize("job", ["checkpoint", "retention", "monitor", "backup"])
+def test_every_scheduled_run_reads_the_mark_before_any_work(
+    job: str, how: str, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the server has met the refusal anywhere else, a scheduled run's first read is the
+    store's mark: a newer release's migration (fenced) or an older store put back under it (not
+    migrated) is answered 503, and nothing of the run is done or recorded (a checkpoint's row,
+    a run's, the backup's report: writes the chain's fence does not stop)."""
+    client = server(db_target, monkeypatch)
+    refusal = moved_under_it(db_target, how)
+    before = contents(db_target)
+    answered = scheduled(client, job)
+    assert answered.status_code == 503, answered.text
+    assert answered.json()["error"] == refusal
+    assert contents(db_target) == before
+    assert scheduled(client, job).status_code == 503  # and again, from what it knows
+    assert contents(db_target) == before

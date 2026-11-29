@@ -65,25 +65,37 @@ def _stores() -> list[tuple[Baseline, Callable[[str, str | None], Any]]]:
 
 
 def migrate_database(
-    target: str, *, check: bool = False, migrate_url: str | None = None
+    target: str,
+    *,
+    check: bool = False,
+    migrate_url: str | None = None,
+    each: Callable[[StoreState], None] = lambda state: None,
 ) -> list[StoreState]:
     """Each store the database at `target` holds, brought up to this release's schema (with
     `check`: none, only read), in the order engine, registry. A SQLite file that is not there
     is refused, never made; a store this release cannot read (a pre-release one, a newer one)
-    is refused before any store is migrated."""
+    is refused before any store is migrated. Each store migrates in a transaction of its own,
+    so a later store's refusal (a table another transaction held too long, `core/db.py`
+    `MIGRATION_LOCK_WAIT_S`) leaves an earlier one migrated: `each` hears of every store as
+    soon as it is done, so that the caller says what was done before the refusal. Nothing is
+    said of a database that holds no store."""
     stores = _stores()
     found = [(baseline, opener, found_version(target, baseline)) for baseline, opener in stores]
+    held = any(version is not None for _, _, version in found)
     states = []
     for baseline, opener, version in found:
         if version is None or version >= baseline.version or check:
-            states.append(StoreState(baseline.name, version, baseline.version, migrated=False))
-            continue
-        store = opener(target, migrate_url)
-        try:
-            did = store.migrated is not None
-        finally:
-            store.close()
-        states.append(StoreState(baseline.name, version, baseline.version, migrated=did))
+            state = StoreState(baseline.name, version, baseline.version, migrated=False)
+        else:
+            store = opener(target, migrate_url)
+            try:
+                did = store.migrated is not None
+            finally:
+                store.close()
+            state = StoreState(baseline.name, version, baseline.version, migrated=did)
+        states.append(state)
+        if held:
+            each(state)
     return states
 
 

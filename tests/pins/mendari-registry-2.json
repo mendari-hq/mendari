@@ -1,5 +1,100 @@
 {
  "compatible": [],
+ "documents": {
+  "hub_acceptances.record": [
+   "agent",
+   "archive_sha256",
+   "at",
+   "digest",
+   "format",
+   "key_id",
+   "publisher_key_id",
+   "signature",
+   "version"
+  ],
+  "hub_versions.metadata": [
+   "agent_name",
+   "card_markdown",
+   "claimed_publisher",
+   "claimed_publisher.name",
+   "claimed_publisher.type",
+   "digest",
+   "engine",
+   "engine_release",
+   "format",
+   "key_id",
+   "license",
+   "names",
+   "names.member_types",
+   "names.member_types.*",
+   "names.member_types.*.*",
+   "names.members",
+   "names.members.*",
+   "names.members.*.*",
+   "names.questions",
+   "names.questions.*",
+   "names.slots",
+   "names.slots.*",
+   "names.slots.*.*",
+   "primary",
+   "questions",
+   "regression",
+   "regression.compared_with",
+   "regression.compared_with_recalled",
+   "regression.format",
+   "regression.label",
+   "regression.regressions",
+   "regression.rows",
+   "regression.rows[].change",
+   "regression.rows[].change_n",
+   "regression.rows[].main",
+   "regression.rows[].main_n",
+   "regression.rows[].metric",
+   "regression.rows[].positives",
+   "regression.rows[].worse_by",
+   "regression.status",
+   "regression.summary",
+   "regression.summary.dataset",
+   "regression.summary.dataset.n",
+   "regression.summary.dataset.name",
+   "regression.summary.dataset.sha256",
+   "regression.summary.decisions",
+   "regression.summary.decisions.automation",
+   "regression.summary.decisions.automation.false_automation_rate",
+   "regression.summary.decisions.automation.n",
+   "regression.summary.decisions.critical",
+   "regression.summary.decisions.critical[].auto_missed",
+   "regression.summary.decisions.critical[].detection_rate",
+   "regression.summary.decisions.critical[].label",
+   "regression.summary.decisions.critical[].n",
+   "regression.summary.decisions.critical[].question",
+   "regression.summary.primary",
+   "regression.summary.questions",
+   "regression.summary.questions.*",
+   "regression.summary.questions.*.accuracy",
+   "regression.summary.questions.*.n",
+   "regression.tolerance",
+   "risk",
+   "risk.category",
+   "risk.level",
+   "standards",
+   "status_label",
+   "summary"
+  ],
+  "hub_yanks.record": [
+   "agent",
+   "archive_sha256",
+   "at",
+   "digest",
+   "format",
+   "key_id",
+   "reason",
+   "severity",
+   "signature",
+   "signer",
+   "version"
+  ]
+ },
  "kinds": {
   "agent.accepted": [
    "agent",
@@ -1618,6 +1713,24 @@
    "hub_events_writer": [
     "hub_events",
     "CREATE TRIGGER hub_events_writer BEFORE INSERT ON hub_events FOR EACH ROW WHEN NEW.writer IS NOT 2 BEGIN SELECT RAISE(ROLLBACK, 'this database was migrated to mendari-registry/2: stop this engine and run the release that writes that mark'); END"
+   ]
+  }
+ },
+ "values": {
+  "agent.yanked": {
+   "severity": [
+    "critical",
+    "high",
+    "low",
+    "medium"
+   ]
+  },
+  "hub_yanks.record": {
+   "severity": [
+    "critical",
+    "high",
+    "low",
+    "medium"
    ]
   }
  }
