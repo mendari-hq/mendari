@@ -26,9 +26,9 @@ docker run -d --name mendari-pgbouncer-test --network mendari-net -p 127.0.0.1:5
 export MENDARI_TEST_POOLER_URL=postgresql://postgres:mendari-test@127.0.0.1:56433/mendari_test
 uv run pytest tests/test_round_trips.py   # a request's round trips and statements under the chain's lock, direct and pooled
 MENDARI_ROUND_TRIPS=update uv run pytest tests/test_round_trips.py -n0   # write that baseline from a run
-MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the suite runs (update: write it)
+MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the whole suite runs (update: write it)
 uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
-uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline, on a quiet machine
+uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
 uv run lint-imports                       # the import contracts (pyproject.toml, [tool.importlinter])

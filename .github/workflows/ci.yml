@@ -102,7 +102,9 @@ jobs:
     # any machine. Decisions a second are not: their baseline was taken on a developer's
     # machine, so this job allows a runner far more room than the baseline's own tolerance
     # until a baseline taken here replaces it (the measurement is kept as an artifact for that).
+    # Not a required check.
     runs-on: ubuntu-latest
+    timeout-minutes: 60  # the whole suite on Postgres under the ratchet, then the benchmark
     env:
       MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
       MENDARI_TEST_POOLER_URL: postgresql://postgres:mendari-test@localhost:6432/mendari_test
@@ -141,11 +143,24 @@ jobs:
             -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
             edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
           for _ in $(seq 1 30); do
-            docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 && exit 0
+            if docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 \
+              && (: </dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+              exit 0
+            fi
             sleep 1
           done
           docker logs mendari-pg
+          docker logs mendari-pgbouncer
           exit 1
+      # The whole suite runs under the ratchet below, its restore tests with pg_dump: as `test`.
+      - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
+        run: |
+          if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - run: uv sync --locked
       - name: A request's round trips, straight and through the pooler, and the tools that count them
         run: >-
