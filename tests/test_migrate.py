@@ -25,9 +25,13 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -323,6 +327,90 @@ def test_mendari_migrate_check_says_what_it_would_do_and_writes_nothing(
         "nothing was written: run it without --check to migrate",
     ]
     assert catalog(db_target) == schema and contents(db_target) == rows
+
+
+@contextmanager
+def reading_the_chain(target: str, kind: str) -> Iterator[None]:
+    """A reader of the store's chain in one snapshot, as a verification or an export reads it,
+    holding it until the block ends: on Postgres a REPEATABLE READ, READ ONLY transaction that
+    has read the chain's table, and so holds it (its ACCESS SHARE lock) until it ends."""
+    table = CHAIN[kind]
+    if postgres(target):
+        import psycopg
+
+        with psycopg.connect(target) as reader:
+            reader.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            reader.read_only = True
+            with reader.transaction():
+                reader.execute(f"SELECT count(*) FROM {table}").fetchone()
+                yield
+        return
+    with closing(sqlite3.connect(target, isolation_level=None)) as reader:
+        reader.execute("BEGIN")
+        reader.execute(f"SELECT count(*) FROM {table}").fetchone()
+        yield
+        reader.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
+    kind: str,
+    db_target: str,
+    triage_agent: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """On Postgres, the migration's change of the chain's table waits for every transaction
+    that holds it, as a verification or an export reading the chain does until it ends; and
+    while the migration waits, every other reader of that table, readiness's read of the mark
+    and every chained write of every engine (behind the schema's lock) wait behind it. So the
+    migration waits for a table at most `MIGRATION_LOCK_WAIT_S` (5 s), then gives up with the
+    store as it was and says why, and the same step run again once the reader has ended
+    migrates. On SQLite a reader never holds a writer back (WAL): the migration goes on.
+
+    `mendari migrate` migrates the engine's store, then the registry's, each in a transaction of
+    its own: when the registry's gives up, the engine's stays migrated, and its line is said
+    before the error."""
+    populated(db_target, triage_agent)
+    schema, rows = catalog(db_target), contents(db_target)
+    monkeypatch.setattr(db_module, "MIGRATION_LOCK_WAIT_S", 1.0)  # the test's, not 5 s
+    opener = AuditStore if kind == "engine" else RegistryStore
+    if not postgres(db_target):
+        with reading_the_chain(db_target, kind):
+            store = opener(db_target, migrate=True)
+            assert store.migrated == (1, 2)
+            store.close()
+        return
+    with reading_the_chain(db_target, kind):
+        started = time.monotonic()
+        with pytest.raises(MendariError) as waited:
+            opener(db_target, migrate=True)
+        took = time.monotonic() - started
+        assert 1.0 <= took < 4.0, took
+        said = str(waited.value)
+        assert f"another transaction holds {CHAIN[kind]}" in said
+        assert f"nothing of mendari-{kind} was changed" in said
+        assert "run the migration again" in said
+        assert catalog(db_target) == schema and contents(db_target) == rows  # as it was
+        # The named step gives up the same way, and says what it did before.
+        assert main(["migrate", "--db", db_target]) == 1
+        out, err = capsys.readouterr()
+        assert f"another transaction holds {CHAIN[kind]}" in err
+        if kind == "engine":
+            assert out == ""
+            assert catalog(db_target) == schema and contents(db_target) == rows
+        else:
+            assert out.splitlines() == ["mendari-engine: migrated from /1 to /2"]
+            assert mark_of(db_target, "registry") == "mendari-registry/1"
+    assert main(["migrate", "--db", db_target]) == 0  # the reader has ended
+    assert capsys.readouterr().out.splitlines() == [
+        "mendari-engine: migrated from /1 to /2"
+        if kind == "engine"
+        else "mendari-engine: /2, up to date",
+        "mendari-registry: migrated from /1 to /2",
+    ]
+    assert mark_of(db_target, "engine") == "mendari-engine/2"
+    assert mark_of(db_target, "registry") == "mendari-registry/2"
 
 
 def test_mendari_migrate_says_when_the_registry_is_not_there(

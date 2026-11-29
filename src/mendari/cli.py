@@ -1203,13 +1203,14 @@ def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
 
 def cmd_migrate(args: argparse.Namespace) -> int:
     """`mendari migrate`: every store the database holds, up to this release's schema
-    (ADR-0028), each said on its line; `--check` says what it would do and writes nothing."""
+    (ADR-0028), each said on its line as soon as it is done (a later store's refusal leaves an
+    earlier one migrated); `--check` says what it would do and writes nothing."""
     from mendari.core.migration import migrate_database, refuse_empty
 
-    states = migrate_database(args.db, check=args.check)
+    states = migrate_database(
+        args.db, check=args.check, each=lambda state: print(state.said(check=args.check))
+    )
     refuse_empty(states)
-    for state in states:
-        print(state.said(check=args.check))
     if args.check and any(state.due for state in states):
         print("nothing was written: run it without --check to migrate")
     return 0

@@ -78,6 +78,14 @@ PRE_RELEASE = (
 # The row that names a store's schema, in its baseline's table.
 SCHEMA_ROW = "schema"
 _VERSION = re.compile(r"[1-9][0-9]{0,8}")
+# How long a migration waits for a table another transaction holds, at most. On Postgres its
+# change of the chain's table takes the table whole (`ALTER TABLE`: an ACCESS EXCLUSIVE lock),
+# so it waits for every transaction that holds it, as a verification or an export reading the
+# chain in one snapshot does until it ends; and while it waits, every other reader of the table
+# (readiness's read of the mark among them) queues behind it, and every chained write of every
+# engine waits for the schema's lock it holds. Past this it gives up and changes nothing
+# (`migration_waited`): the step is run again. SQLite's readers never hold a writer back (WAL).
+MIGRATION_LOCK_WAIT_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -182,6 +190,17 @@ def _fence(db: Session, kind: str, baseline: Baseline) -> None:
     db.all(f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()")
 
 
+def migration_waited(baseline: Baseline) -> str:
+    """What a migration that gave up waiting for a table says (`MIGRATION_LOCK_WAIT_S`)."""
+    return (
+        f"The migration of {baseline.name} waited {MIGRATION_LOCK_WAIT_S:g} s for a table and "
+        f"gave up, so nothing of {baseline.name} was changed: another transaction holds "
+        f"{baseline.anchor}, the chain's (a verification or an export reading the chain holds "
+        "it until it ends). Once it has ended, run the migration again "
+        "(docs/operations/upgrades.md)."
+    )
+
+
 def _open_schema(
     db: Session,
     kind: str,
@@ -190,14 +209,18 @@ def _open_schema(
     migration: Migration,
     *,
     migrate: bool,
+    bound_waits: Callable[[], None] = lambda: None,
 ) -> tuple[int | None, WritesRefused | None]:
     """What a writable open does in the schema lock: read the mark, then make the schema (an
     empty database), migrate it (an older one, told to), or leave it as it is (an older one,
-    not told to: the refusal every write will get). Returns the version found and the refusal."""
+    not told to: the refusal every write will get). Returns the version found and the refusal.
+    `bound_waits` runs before a migration's first statement: the backend's bound on its wait
+    for a table another transaction holds (`MIGRATION_LOCK_WAIT_S`)."""
     found = check_baseline(db, baseline)
     if found is not None and found < baseline.version:
         if not migrate:
             return found, NotMigrated(baseline.name, found, baseline.version)
+        bound_waits()
         migration(db, found)
     run_ddl()
     if found is None or found < baseline.version:
@@ -640,22 +663,37 @@ class PostgresBackend(Backend):
                 blob="BYTEA",
             )
             # An older store not told to migrate is left as it was: nothing is run but the read
-            # of its mark.
-            with psycopg.connect(
-                migrate_url or url, prepare_threshold=None, row_factory=dict_row
-            ) as connection:
-                _read_committed(connection)
-                with connection.transaction():
-                    connection.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
-                    db = PostgresSession(connection, exclusive=True)
+            # of its mark. A migration waits for a table another transaction holds for
+            # MIGRATION_LOCK_WAIT_S at most (`lock_timeout`, set once the schema's lock is held
+            # and the mark read), then the transaction is rolled back and the open refused.
+            try:
+                with psycopg.connect(
+                    migrate_url or url, prepare_threshold=None, row_factory=dict_row
+                ) as connection:
+                    _read_committed(connection)
+                    with connection.transaction():
+                        connection.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+                        db = PostgresSession(connection, exclusive=True)
 
-                    def run_ddl() -> None:
-                        if ddl.strip():
-                            connection.execute(ddl)
+                        def run_ddl() -> None:
+                            if ddl.strip():
+                                connection.execute(ddl)
 
-                    found, self.refusal = _open_schema(
-                        db, self.kind, baseline, run_ddl, migration, migrate=migrate
-                    )
+                        def bound_waits() -> None:
+                            waited = max(1, round(MIGRATION_LOCK_WAIT_S * 1000))
+                            connection.execute(f"SET LOCAL lock_timeout = {waited}")
+
+                        found, self.refusal = _open_schema(
+                            db,
+                            self.kind,
+                            baseline,
+                            run_ddl,
+                            migration,
+                            migrate=migrate,
+                            bound_waits=bound_waits,
+                        )
+            except psycopg.errors.LockNotAvailable:
+                raise MendariError(migration_waited(baseline)) from None
             if self.refusal is None and found is not None and found < baseline.version:
                 self.migrated = (found, baseline.version)
 
