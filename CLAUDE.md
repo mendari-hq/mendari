@@ -23,6 +23,18 @@ uv run mendari migrate --db var/mendari.db --check   # what migrating a database
 docker run -d --name mendari-pg-test -e POSTGRES_PASSWORD=mendari-test \
   -e POSTGRES_DB=mendari_test -p 127.0.0.1:56432:5432 postgres:16-alpine
 MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test uv run pytest -n 6
+# What a request costs the database, held to baselines (tests/baselines/; CI's round-trips job).
+# Each needs MENDARI_TEST_DATABASE_URL as above; the pooler is PgBouncer in front of that container.
+docker network create mendari-net && docker network connect mendari-net mendari-pg-test
+docker run -d --name mendari-pgbouncer-test --network mendari-net -p 127.0.0.1:56433:5432 \
+  -e DB_HOST=mendari-pg-test -e DB_USER=postgres -e DB_PASSWORD=mendari-test -e POOL_MODE=transaction \
+  -e AUTH_TYPE=scram-sha-256 -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 edoburu/pgbouncer:v1.26.1-p0
+export MENDARI_TEST_POOLER_URL=postgresql://postgres:mendari-test@127.0.0.1:56433/mendari_test
+uv run pytest tests/test_round_trips.py   # a request's round trips and statements under the chain's lock, direct and pooled
+MENDARI_ROUND_TRIPS=update uv run pytest tests/test_round_trips.py -n0   # write that baseline from a run
+MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the whole suite runs (update: write it)
+uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
+uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
 uv run lint-imports                       # the import contracts (pyproject.toml, [tool.importlinter])

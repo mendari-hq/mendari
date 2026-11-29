@@ -1,0 +1,836 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What the audit chain's lock costs a deployment: decisions a second through the HTTP route,
+with the database 0, 1 and 5 ms away, straight to Postgres and through a pooler.
+
+    uv run python scripts/bench_chain.py --database-url postgresql://... \\
+        [--pooler-url postgresql://...] [--runs 5] [--json out.json] [--check baseline.json]
+
+Every decision is recorded in one hash chain, appended to under one lock, so the time the lock
+is held bounds what a deployment records however many processes serve it. Each **setting** here
+is a target (`direct`: Postgres itself; `pooler`: PgBouncer in transaction mode in front of
+it), a delay and a number of server processes. For each one this starts real servers
+(`mendari serve`, each a process with its own pool of four connections), signed in with a
+service key, PHI mode `encrypt`, rate limits on, the bundled demo agent answered by a live
+agent service (`mendari.agent_kit`), so that every decision is automated, as a deployment's
+are, and measures:
+
+- **round trips** for one decision, and the statements it runs between taking the chain's lock
+  and its commit, on a warm server and one caller: counted in the server
+  (`tests/support/round_trips.py`) and, where a proxy is in the way, on the wire as well;
+- with **1 caller and with 8**: decisions a second, each caller's latency (p50, p95), how long
+  the chain's lock is held, how long a writer waits for it (the statement that takes it), and
+  how long a session waits for one of the pool's connections;
+- with 8 callers over **2 processes** as well.
+
+**The delay** is a proxy's (`tests/support/delay_proxy.py`), added once to every round trip, in
+a process of its own. It is measured, never assumed: `round trip` in the table is what one
+round trip really takes on that path, and the JSON holds what the proxy really added
+(`added_ms`). At 0 ms there is no proxy: the servers reach the target itself.
+
+**A database for each setting**, made on the server and dropped after: no pooler keeps the
+startup option the test suite isolates its tests with (tests/test_round_trips.py says what
+PgBouncer does with it), and any takes a database's name.
+
+`--runs N` measures everything N times and reports each figure's median, with the spread of
+decisions a second over the runs; `--merge A.json B.json ...` puts measurements taken apart
+together the same way (runs of a busy machine's quiet moments, or of a CI runner).
+
+`--check FILE` compares one measurement with a baseline (a `--json` file) and fails when a
+round-trip count rose, or when decisions a second with the database 1 ms or 5 ms away, where
+the delay dominates and the figure is steady, fell below the baseline's by more than the
+tolerance: the baseline's own, which `--runs 5` (or `--merge` of five runs) takes from the
+spread of its runs (`spread_tolerance`), or `--tolerance`. At 0 ms the figure follows the
+machine and its load, and is reported only. `round trip` tells a busy machine from a slow
+change: when one round trip takes much longer than the baseline's on the same path, the
+machine is the cause.
+
+Synthetic data only: the demo agent's own example message. Needs Postgres (never another
+project's: `docker ps` first) and, for the pooler rows, PgBouncer; CLAUDE.md has both commands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import http.client
+import json
+import math
+import multiprocessing
+import os
+import platform
+import secrets
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
+from multiprocessing.connection import Connection
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # tests.support: the counter and the proxy the tests use too
+
+import psycopg  # noqa: E402
+from tests.support import round_trips  # noqa: E402
+from tests.support.delay_proxy import Proxy, proxy  # noqa: E402
+from tests.support.round_trips import SessionTrips  # noqa: E402
+
+FORMAT = "mendari-bench-chain/1"
+AGENT = "mendari/portal-message-agent"
+DECIDE = f"/api/agents/{AGENT}/decide"
+EXAMPLES = ROOT / "agents" / "portal-message-agent" / "data" / "examples.jsonl"
+ROUTINE = "ex-01"  # a routine refill: automated when a live agent service answers
+DELAYS_MS = (0.0, 1.0, 5.0)
+CALLERS = (1, 8)
+PROCESSES = (1, 2)
+# Decisions made before any is measured, on each server: its pool's connections, what it reads
+# once. Then the decisions counted one by one for their round trips.
+WARM, COUNTED = 6, 5
+# Where the delay dominates, so that decisions a second are steady enough to hold to a baseline.
+CHECKED_DELAYS_MS = (1.0, 5.0)
+# How far below the baseline decisions a second may fall there is the baseline's own tolerance,
+# taken from the spread of its runs (`spread_tolerance`): a baseline is this many runs at least.
+BASELINE_RUNS = 5
+# However steady those runs were, a baseline allows this much.
+MIN_TOLERANCE = 0.05
+# A measurement of fewer runs is no baseline; held to as one all the same, it allows this much.
+TOLERANCE = 0.15
+# A round trip this many times the baseline's on the same path says the machine is busier.
+SLOWER_PATH = 1.25
+# A rate nobody reaches: the limiter still takes from its bucket for every decision.
+RATE_LIMITS = "on,decide=6000000/min:100000"
+SETTINGS_CLEARED = ("MENDARI_", "DATABASE_", "POSTGRES_", "VERCEL", "AI_GATEWAY", "LLM_", "AGENT_")
+
+
+# -- a server process, counted from inside ---------------------------------------------------
+
+
+class _Taken:
+    """What a server's sessions cost since it was last asked (`take`)."""
+
+    def __init__(self, counter: round_trips.RoundTrips) -> None:
+        self.counter = counter
+        self._guard = threading.Lock()
+        self._clear()
+        counter.listen(self._session)
+
+    def _clear(self) -> None:
+        self._round_trips = self.counter.round_trips
+        self._connections = self.counter.connections
+        self.sessions = 0
+        self.queued: list[float] = []
+        self.statements: list[int] = []
+        self.held: list[float] = []
+        self.lock_wait: list[float] = []
+
+    def _session(self, session: SessionTrips) -> None:
+        with self._guard:
+            self.sessions += 1
+            self.queued.append(session.queued_s)
+            if session.exclusive and session.entered:
+                self.statements.append(session.statements)
+                self.held.append(session.held_s)
+                self.lock_wait.append(session.lock_wait_s)
+
+    def take(self) -> dict[str, Any]:
+        with self._guard:
+            taken = {
+                "round_trips": self.counter.round_trips - self._round_trips,
+                "connections": self.counter.connections - self._connections,
+                "sessions": self.sessions,
+                "queued": self.queued,
+                "statements": self.statements,
+                "held": self.held,
+                "lock_wait": self.lock_wait,
+            }
+            self._clear()
+        return taken
+
+    def answer(self, control: Connection) -> None:
+        while True:
+            try:
+                control.recv()
+            except (EOFError, OSError):
+                return
+            control.send(self.take())
+
+
+def _own_settings(env: dict[str, str], log: str) -> None:
+    """This process's settings are `env` and nothing a shell left behind, and what it prints
+    goes to `log`."""
+    for name in list(os.environ):
+        if name.startswith(SETTINGS_CLEARED):
+            del os.environ[name]
+    os.environ.update(env)
+    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    os.dup2(out, 1)
+    os.dup2(out, 2)
+
+
+def _serve(port: int, database: str, env: dict[str, str], control: Connection, log: str) -> None:
+    """One server, as `mendari serve` runs it, with the counter in place around its database."""
+    _own_settings(env, log)
+    taken = _Taken(round_trips.install())
+    threading.Thread(target=taken.answer, args=(control,), daemon=True).start()
+    from mendari import cli
+
+    raise SystemExit(cli.main(["serve", "--db", database, "--port", str(port)]))
+
+
+def _agent(port: int, env: dict[str, str], log: str) -> None:
+    """A live agent service for the demo agent: a routine refill, confidently, for any case."""
+    _own_settings(env, log)
+    import uvicorn
+
+    from mendari.agent_kit import Case, create_app, respond
+
+    def handler(case: Case) -> dict[str, Any]:
+        return respond(
+            case,
+            {"request": ("refill", 0.96), "urgent_symptoms": ("no", 0.98)},
+            model="bench-agent",
+            service_version="0.1.0",
+            actions=[("assign_queue", {"queue": "refill"})],
+            outputs={"acknowledgement": "Thank you for your message. We have received it."},
+        )
+
+    app = create_app(handler, service_version="0.1.0")
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
+
+
+@dataclass
+class Server:
+    process: multiprocessing.process.BaseProcess
+    port: int
+    control: Connection
+
+    def take(self) -> dict[str, Any]:
+        self.control.send("take")
+        taken: dict[str, Any] = self.control.recv()
+        return taken
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_until_up(url: str, process: multiprocessing.process.BaseProcess, log: str) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if not process.is_alive():
+            break
+        try:
+            with urllib.request.urlopen(url, timeout=5) as answer:
+                if answer.status == 200:
+                    return
+        except (urllib.error.URLError, OSError):
+            time.sleep(0.1)
+    tail = Path(log).read_text(encoding="utf-8", errors="replace")[-2000:]
+    raise RuntimeError(f"a process did not come up at {url}:\n{tail}")
+
+
+def _stop(process: multiprocessing.process.BaseProcess) -> None:
+    process.terminate()
+    process.join(timeout=20)
+    if process.is_alive():
+        process.kill()
+        process.join(timeout=5)
+
+
+@contextmanager
+def _servers(count: int, database: str, env: dict[str, str], logs: Path) -> Iterator[list[Server]]:
+    context = multiprocessing.get_context("spawn")
+    servers: list[Server] = []
+    try:
+        for _ in range(count):
+            port, log = _free_port(), str(logs / f"server-{uuid.uuid4().hex[:8]}.log")
+            ours, theirs = context.Pipe()
+            process = context.Process(target=_serve, args=(port, database, env, theirs, log))
+            process.start()
+            theirs.close()
+            servers.append(Server(process, port, ours))
+            # One at a time: the first makes the schema, under the lock the others would wait for.
+            _wait_until_up(f"http://127.0.0.1:{port}/api/health", process, log)
+        yield servers
+    finally:
+        for server in servers:
+            _stop(server.process)
+            server.control.close()
+
+
+@contextmanager
+def _agent_service(logs: Path) -> Iterator[dict[str, str]]:
+    """The live agent service, and the settings that point a server at it."""
+    port, token, log = _free_port(), secrets.token_urlsafe(24), str(logs / "agent.log")
+    context = multiprocessing.get_context("spawn")
+    process = context.Process(target=_agent, args=(port, {"AGENT_TOKEN": token}, log))
+    process.start()
+    try:
+        _wait_until_up(f"http://127.0.0.1:{port}/health", process, log)
+        yield {
+            "MENDARI_AGENT_URL": f"http://127.0.0.1:{port}/decide",
+            "MENDARI_AGENT_TOKEN": token,
+        }
+    finally:
+        _stop(process)
+
+
+# -- the database: one for each setting, straight or through the delay ------------------------
+
+
+def _with_database(url: str, name: str, *, host: str | None = None, port: int | None = None) -> str:
+    """`url` for database `name`, at another host and port when given, never over TLS (the
+    proxy reads the first byte of each turn) and with no startup option (no pooler keeps one)."""
+    parts = urlsplit(url)
+    login = parts.netloc.rpartition("@")[0]
+    where = f"{host or parts.hostname}:{port or parts.port or 5432}"
+    return f"{parts.scheme}://{login + '@' if login else ''}{where}/{name}?sslmode=disable"
+
+
+@contextmanager
+def _database(admin_url: str) -> Iterator[str]:
+    name = f"bench_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(admin_url, autocommit=True) as connection:
+        connection.execute(f'CREATE DATABASE "{name}"')
+    try:
+        yield name
+    finally:
+        with psycopg.connect(admin_url, autocommit=True) as connection:
+            connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def _round_trip_ms(url: str, delay_ms: float) -> float:
+    """What one round trip really takes on this path: the median of many."""
+    count = 300 if delay_ms < 5 else 120
+    with psycopg.connect(url, autocommit=True) as connection:
+        for _ in range(20):
+            connection.execute("SELECT 1")
+        took = []
+        for _ in range(count):
+            started = time.perf_counter()
+            connection.execute("SELECT 1")
+            took.append(time.perf_counter() - started)
+    return statistics.median(took) * 1000
+
+
+# -- callers ----------------------------------------------------------------------------------
+
+
+def _routine_message() -> bytes:
+    lines = EXAMPLES.read_text(encoding="utf-8").splitlines()
+    found = next(case for case in map(json.loads, lines) if case["id"] == ROUTINE)
+    return json.dumps(found["input"]).encode()
+
+
+class Caller:
+    """One caller: a connection kept open to one server, deciding one case at a time."""
+
+    def __init__(self, port: int, key: str, body: bytes) -> None:
+        self.connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+        self.headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
+        self.body = body
+
+    def decide(self) -> float:
+        started = time.perf_counter()
+        try:
+            self.connection.request("POST", DECIDE, body=self.body, headers=self.headers)
+            answer = self.connection.getresponse()
+        except (ConnectionError, http.client.RemoteDisconnected):
+            # The server closed a connection it had kept open and idle: once more, on a new one.
+            self.connection.close()
+            self.connection.request("POST", DECIDE, body=self.body, headers=self.headers)
+            answer = self.connection.getresponse()
+        read = answer.read()
+        took = time.perf_counter() - started
+        if answer.status != 200:
+            raise RuntimeError(f"a decision was refused ({answer.status}): {read[:300]!r}")
+        decided = json.loads(read)
+        if decided["outcome"] != "AUTO":
+            raise RuntimeError(f"a decision was not automated: {decided.get('reasons')}")
+        return took
+
+    def close(self) -> None:
+        self.connection.close()
+
+
+def _load(
+    servers: Sequence[Server], key: str, body: bytes, callers: int, seconds: float
+) -> dict[str, Any]:
+    """`callers` callers deciding for `seconds`, spread over the servers: what they saw, and
+    what the servers' sessions cost meanwhile."""
+    made = [Caller(servers[n % len(servers)].port, key, body) for n in range(callers)]
+    try:
+        # The clock starts for every caller at once, when each has decided twice (its
+        # connection, its server's pool) and the servers have forgotten what that cost.
+        def forget() -> None:
+            for each in servers:
+                each.take()
+
+        barrier = threading.Barrier(callers + 1, action=forget)
+        latencies: list[list[float]] = [[] for _ in made]
+        failed: list[BaseException] = []
+        ends = [0.0] * callers
+
+        def run(index: int) -> None:
+            try:
+                made[index].decide()
+                made[index].decide()
+                barrier.wait()
+                deadline = time.perf_counter() + seconds
+                while time.perf_counter() < deadline:
+                    latencies[index].append(made[index].decide())
+                ends[index] = time.perf_counter()
+            except BaseException as error:
+                failed.append(error)
+                barrier.abort()
+
+        threads = [threading.Thread(target=run, args=(index,)) for index in range(callers)]
+        for thread in threads:
+            thread.start()
+        with suppress(threading.BrokenBarrierError):  # a caller failed first: it says why below
+            barrier.wait()
+        started = time.perf_counter()
+        for thread in threads:
+            thread.join()
+        if failed:
+            raise next(e for e in failed if not isinstance(e, threading.BrokenBarrierError))
+        elapsed = max(ends) - started
+    finally:
+        for caller in made:
+            caller.close()
+    took = sorted(latency for each in latencies for latency in each)
+    taken = [server.take() for server in servers]
+    held = sorted(value for each in taken for value in each["held"])
+    lock_wait = sorted(value for each in taken for value in each["lock_wait"])
+    queued = sorted(value for each in taken for value in each["queued"])
+    return {
+        "decisions": len(took),
+        "decisions_per_s": round(len(took) / elapsed, 2),
+        "p50_ms": _ms(_percentile(took, 0.50)),
+        "p95_ms": _ms(_percentile(took, 0.95)),
+        "lock_held_ms": _spread_ms(held),
+        "lock_wait_ms": _spread_ms(lock_wait),
+        "pool_wait_ms": _spread_ms(queued),
+        "round_trips_per_decision": round(
+            sum(each["round_trips"] for each in taken) / max(1, len(took)), 2
+        ),
+    }
+
+
+def _percentile(ordered: Sequence[float], part: float) -> float:
+    return ordered[min(len(ordered) - 1, int(part * len(ordered)))] if ordered else 0.0
+
+
+def _ms(seconds: float) -> float:
+    return round(seconds * 1000, 3)
+
+
+def _spread_ms(ordered: Sequence[float]) -> dict[str, float]:
+    return {"p50": _ms(_percentile(ordered, 0.50)), "p95": _ms(_percentile(ordered, 0.95))}
+
+
+def _one_decision(server: Server, caller: Caller, wire: Proxy | None) -> dict[str, int]:
+    """One decision alone, counted in the server and, through a proxy, on the wire."""
+    server.take()
+    if wire is not None:
+        wire.reset()
+    caller.decide()
+    taken = server.take()
+    counted = {
+        "decision": taken["round_trips"],
+        "sessions": taken["sessions"],
+        "under_lock": sum(taken["statements"]),
+    }
+    if wire is not None:
+        counted["wire"] = wire.counts().round_trips
+    return counted
+
+
+# -- one setting, and all of them ------------------------------------------------------------
+
+
+def _measure(
+    target: str,
+    upstream: str,
+    admin_url: str,
+    delay_ms: float,
+    env: dict[str, str],
+    seconds: float,
+    logs: Path,
+) -> list[dict[str, Any]]:
+    """The rows of one target at one delay: one process with 1 and 8 callers, then two."""
+    from mendari.core.audit import AuditStore
+    from mendari.core.phi import PhiPolicy
+
+    body = _routine_message()
+    parts = urlsplit(upstream)
+    rows = []
+    with ExitStack() as stack:
+        name = stack.enter_context(_database(admin_url))
+        wire: Proxy | None = None
+        database = _with_database(upstream, name)
+        if delay_ms:
+            address = (parts.hostname or "127.0.0.1", parts.port or 5432)
+            wire = stack.enter_context(proxy(address, delay_ms / 1000, process=True))
+            database = _with_database(upstream, name, host="127.0.0.1", port=wire.port)
+        policy = PhiPolicy(
+            mode="encrypt",
+            key=base64.b64decode(env["MENDARI_PHI_KEY"]),
+            hash_key=base64.b64decode(env["MENDARI_INPUT_HASH_KEY"]),
+        )
+        with AuditStore(_with_database(admin_url, name), phi=policy) as store:
+            key = store.create_api_key(
+                name="bench", role="service", org="default", created_by="bench_chain"
+            )["key"]
+        round_trip_ms = round(_round_trip_ms(database, delay_ms), 3)
+        for processes in PROCESSES:
+            with _servers(processes, database, env, logs) as servers:
+                row: dict[str, Any] = {
+                    "target": target,
+                    "delay_ms": delay_ms,
+                    "processes": processes,
+                    "round_trip_ms": round_trip_ms,
+                    "callers": {},
+                }
+                for server in servers:
+                    warm = Caller(server.port, key, body)
+                    for _ in range(WARM):
+                        warm.decide()
+                    warm.close()
+                if processes == 1:
+                    one = Caller(servers[0].port, key, body)
+                    counted = [_one_decision(servers[0], one, wire) for _ in range(COUNTED)]
+                    one.close()
+                    row["round_trips"] = min(counted, key=lambda each: each["decision"])
+                if wire is not None:
+                    wire.reset()  # what it adds, over this row's callers alone
+                for callers in CALLERS if processes == 1 else CALLERS[-1:]:
+                    row["callers"][str(callers)] = _load(servers, key, body, callers, seconds)
+                if wire is not None:
+                    added = wire.counts().added
+                    row["added_ms"] = {"mean": _ms(added.mean), "p95": _ms(added.p95)}
+                rows.append(row)
+                _show(row)
+    return rows
+
+
+def _machine() -> dict[str, Any]:
+    commit = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    return {
+        "system": f"{platform.system()} {platform.release()} {platform.machine()}",
+        "cpus": os.cpu_count(),
+        "python": platform.python_version(),
+        "psycopg": psycopg.__version__,
+        "commit": commit,
+    }
+
+
+def measure(args: argparse.Namespace) -> dict[str, Any]:
+    """Every setting, `args.runs` times: each figure the median over the runs."""
+    targets = {"direct": args.database_url}
+    if args.pooler_url:
+        targets["pooler"] = args.pooler_url
+    runs: list[list[dict[str, Any]]] = []
+    load: list[list[float]] = []  # the machine's one-minute load as each run began and ended
+    with tempfile.TemporaryDirectory(prefix="mendari-bench-") as folder, ExitStack() as stack:
+        logs = Path(folder)
+        env = {
+            "MENDARI_OIDC_ISSUER": "https://idp.example.org",
+            "MENDARI_OIDC_CLIENT_ID": "mendari",
+            "MENDARI_PHI_MODE": "encrypt",
+            "MENDARI_PHI_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "MENDARI_INPUT_HASH_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "MENDARI_RATE_LIMITS": RATE_LIMITS,
+            **stack.enter_context(_agent_service(logs)),
+        }
+        for run in range(args.runs):
+            if args.runs > 1:
+                print(f"-- run {run + 1} of {args.runs}")
+            _show(None)
+            rows = []
+            began = os.getloadavg()[0]
+            for target, upstream in targets.items():
+                for delay_ms in args.delays:
+                    rows += _measure(
+                        target, upstream, args.database_url, delay_ms, env, args.seconds, logs
+                    )
+            runs.append(rows)
+            load.append([round(began, 1), round(os.getloadavg()[0], 1)])
+    result = {
+        "format": FORMAT,
+        "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "machine": _machine(),
+        "load": load,
+        "runs": args.runs,
+        "seconds": args.seconds,
+        "tolerance": TOLERANCE,
+        "rows": [_median(list(same)) for same in zip(*runs, strict=True)],
+    }
+    # Its own tolerance, as a baseline: one given to hold it to another baseline is not it.
+    result["tolerance"] = own_tolerance(result, None if args.check else args.tolerance)
+    return result
+
+
+def spread_tolerance(result: dict[str, Any]) -> float | None:
+    """How far below a baseline decisions a second may fall where they are held: the widest
+    spread of those figures over the baseline's own runs, (max - min) / median, rounded up to
+    the next percent and never under MIN_TOLERANCE. A single run falls below the median by at
+    most about half that spread. None under BASELINE_RUNS runs: too few to take a spread from."""
+    if result["runs"] < BASELINE_RUNS:
+        return None
+    widest = 0.0
+    for row in result["rows"]:
+        if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
+            continue
+        for got in row["callers"].values():
+            each = got["decisions_per_s_runs"]
+            widest = max(widest, (max(each) - min(each)) / got["decisions_per_s"])
+    return max(MIN_TOLERANCE, math.ceil(widest * 100 - 1e-9) / 100)
+
+
+def own_tolerance(result: dict[str, Any], given: float | None) -> float:
+    """A measurement's own tolerance, the one it holds another to as a baseline: the one given,
+    else its runs' spread, else TOLERANCE."""
+    if given is not None:
+        return given
+    spread = spread_tolerance(result)
+    return TOLERANCE if spread is None else spread
+
+
+def _median(rows: list[Any]) -> Any:
+    """Each figure's median over the runs; under each number of callers, decisions a second
+    run by run as well (`decisions_per_s_runs`), for their spread."""
+    first = rows[0]
+    if isinstance(first, dict):
+        merged = {key: _median([row[key] for row in rows]) for key in first}
+        if "decisions_per_s" in first:
+            merged["decisions_per_s_runs"] = [row["decisions_per_s"] for row in rows]
+        return merged
+    if isinstance(first, bool) or not isinstance(first, int | float):
+        return first
+    middle = statistics.median(rows)
+    return int(middle) if all(isinstance(row, int) for row in rows) else round(middle, 3)
+
+
+def merge(taken: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Measurements taken apart, each of one run of the same settings, as one of that many
+    runs: each figure the median, as `--runs` gives them."""
+    for each in taken:
+        if each.get("format") != FORMAT or each["runs"] != 1:
+            raise SystemExit(f"--merge takes {FORMAT} files of one run each")
+        if [_key(row) for row in each["rows"]] != [_key(row) for row in taken[0]["rows"]]:
+            raise SystemExit("--merge takes measurements of the same settings")
+    return {
+        **taken[-1],
+        "load": [run for each in taken for run in each["load"]],
+        "runs": len(taken),
+        "rows": [_median(list(same)) for same in zip(*(t["rows"] for t in taken), strict=True)],
+    }
+
+
+# -- the table --------------------------------------------------------------------------------
+
+HEAD = (
+    "target  delay  added  round trip  proc  round trips   callers  decisions/s    p50 ms    "
+    "p95 ms  lock held p50/p95  lock wait p50/p95  pool wait p50/p95"
+)
+
+
+def _show(row: dict[str, Any] | None) -> None:
+    """A setting's lines in the table (None: the heading). Times are milliseconds: `delay` is
+    the nominal delay, `added` what the proxy really added to a round trip (its mean), `round
+    trip` what one round trip took on that path; `round trips` is a decision's in all, then the
+    statements it runs between the lock and the commit."""
+    if row is None:
+        print(HEAD)
+        return
+    counted = row.get("round_trips")
+    trips = f"{counted['decision']:3} / {counted['under_lock']:<3}" if counted else " " * 9
+    added = f"{row['added_ms']['mean']:5.3f}" if row.get("added_ms") else "    -"
+    lead = (
+        f"{row['target']:7} {row['delay_ms']:3.0f} ms  {added}  {row['round_trip_ms']:7.3f} ms  "
+        f"{row['processes']:4}  {trips:11}"
+    )
+    for callers, got in row["callers"].items():
+
+        def pair(name: str, got: dict[str, Any] = got) -> str:
+            return f"{got[name]['p50']:8.2f}/{got[name]['p95']:<8.2f}"
+
+        print(
+            f"{lead}   {callers:>7}  {got['decisions_per_s']:11.1f}  {got['p50_ms']:8.1f}  "
+            f"{got['p95_ms']:8.1f}  {pair('lock_held_ms')}  {pair('lock_wait_ms')}  "
+            f"{pair('pool_wait_ms')}",
+            flush=True,
+        )
+        lead = " " * len(lead)
+
+
+def show(result: dict[str, Any]) -> None:
+    print(f"\n{result['runs']} run(s) of {result['seconds']:g} s a line; {result['machine']}")
+    print(f"the machine's load as each run began and ended: {result['load']}")
+    if result["runs"] > 1:
+        print("each figure's median over the runs:")
+        _show(None)
+        for row in result["rows"]:
+            _show(row)
+    for row in result["rows"]:
+        for callers, got in row["callers"].items():
+            each = got.get("decisions_per_s_runs", [])
+            if len(each) > 1 and got["decisions_per_s"]:
+                wide = (max(each) - min(each)) / got["decisions_per_s"]
+                print(
+                    f"spread  {row['target']:7} {row['delay_ms']:3.0f} ms  {row['processes']} proc "
+                    f"{callers:>2} callers: {min(each):8.1f} to {max(each):8.1f} decisions/s "
+                    f"({wide:.1%} of the median)"
+                )
+
+
+# -- holding a measurement to a baseline --------------------------------------------------------
+
+
+def _key(row: dict[str, Any]) -> tuple[str, float, int]:
+    return row["target"], float(row["delay_ms"]), int(row["processes"])
+
+
+def check(
+    baseline: dict[str, Any], measured: dict[str, Any], tolerance: float | None = None
+) -> list[str]:
+    """What a measurement does worse than the baseline: nothing when it holds. A round-trip
+    count that rose; decisions a second that fell by more than the tolerance where the delay
+    dominates; a setting of the baseline that was not measured; and, whatever the baseline, a
+    count the server and the wire disagree on, which is no count."""
+    allowed = baseline.get("tolerance", TOLERANCE) if tolerance is None else tolerance
+    now = {_key(row): row for row in measured["rows"]}
+    said = []
+    for row in measured["rows"]:
+        counted = row.get("round_trips", {})
+        if counted.get("wire", counted.get("decision")) != counted.get("decision"):
+            said.append(
+                f"{row['target']}, {row['delay_ms']:g} ms: the server counted "
+                f"{counted['decision']} round trips for a decision and the wire carried "
+                f"{counted['wire']}"
+            )
+    for row in baseline["rows"]:
+        name = f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} process(es)"
+        got = now.get(_key(row))
+        if got is None:
+            said.append(f"{name}: in the baseline and not measured")
+            continue
+        for figure in ("decision", "under_lock"):
+            was = row.get("round_trips", {}).get(figure)
+            is_now = got.get("round_trips", {}).get(figure)
+            if was is not None and is_now is not None and is_now > was:
+                said.append(f"{name}: round trips, {figure}, rose from {was} to {is_now}")
+        if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
+            continue
+        for callers, held in row["callers"].items():
+            was, is_now = held["decisions_per_s"], got["callers"][callers]["decisions_per_s"]
+            if is_now < was * (1 - allowed):
+                said.append(
+                    f"{name}, {callers} caller(s): {is_now:.1f} decisions a second, more than "
+                    f"{allowed:.0%} below the baseline's {was:.1f}"
+                )
+    return said
+
+
+def lower(baseline: dict[str, Any], measured: dict[str, Any]) -> list[str]:
+    """The round-trip counts a measurement beats: the baseline should be lowered to keep them."""
+    now = {_key(row): row for row in measured["rows"]}
+    said = []
+    for row in baseline["rows"]:
+        got = now.get(_key(row), {})
+        for figure in ("decision", "under_lock"):
+            was = row.get("round_trips", {}).get(figure)
+            is_now = got.get("round_trips", {}).get(figure)
+            if was is not None and is_now is not None and is_now < was:
+                said.append(
+                    f"{row['target']}, {row['delay_ms']:g} ms: round trips, {figure}, fell from "
+                    f"{was} to {is_now}: write a new baseline (--json) to keep the gain"
+                )
+    return said
+
+
+def busier(baseline: dict[str, Any], measured: dict[str, Any]) -> list[str]:
+    """The settings whose own round trip took much longer than the baseline's: there the
+    machine or the path is slower than it was, and a shortfall may be its, not the code's."""
+    now = {_key(row): row for row in measured["rows"]}
+    said = []
+    for row in baseline["rows"]:
+        got = now.get(_key(row))
+        if got is not None and got["round_trip_ms"] > row["round_trip_ms"] * SLOWER_PATH:
+            said.append(
+                f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} process(es): a "
+                f"round trip took {got['round_trip_ms']:.2f} ms, the baseline's "
+                f"{row['round_trip_ms']:.2f} ms: the machine is busier or the path slower"
+            )
+    return said
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--database-url",
+        default=os.environ.get("MENDARI_TEST_DATABASE_URL", ""),
+        help="Postgres itself (Mendari's own test server); default MENDARI_TEST_DATABASE_URL",
+    )
+    parser.add_argument(
+        "--pooler-url",
+        default=os.environ.get("MENDARI_TEST_POOLER_URL", ""),
+        help="PgBouncer in transaction mode in front of it; default MENDARI_TEST_POOLER_URL",
+    )
+    parser.add_argument("--delays", default=",".join(f"{delay:g}" for delay in DELAYS_MS))
+    parser.add_argument("--seconds", type=float, default=8.0, help="each line's measured time")
+    parser.add_argument("--runs", type=int, default=1, help="measure this many times: medians")
+    parser.add_argument(
+        "--merge", type=Path, nargs="+", help="measure nothing: put these one-run files together"
+    )
+    parser.add_argument("--json", type=Path, help="write the measurement here")
+    parser.add_argument("--check", type=Path, help="a baseline (a --json file) to hold it to")
+    parser.add_argument("--tolerance", type=float, help="instead of the baseline's own")
+    args = parser.parse_args(argv)
+    if not args.database_url and not args.merge:
+        parser.error("give --database-url (or MENDARI_TEST_DATABASE_URL)")
+    args.delays = [float(delay) for delay in args.delays.split(",")]
+    baseline = json.loads(args.check.read_text(encoding="utf-8")) if args.check else None
+    if baseline is not None and baseline.get("format") != FORMAT:
+        parser.error(f"{args.check} is not a {FORMAT} file")
+    if args.merge:
+        result = merge([json.loads(path.read_text(encoding="utf-8")) for path in args.merge])
+        result["tolerance"] = own_tolerance(result, None if args.check else args.tolerance)
+    else:
+        # Stopped from outside, it still stops its servers and drops its databases.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        result = measure(args)
+    show(result)
+    if args.json:
+        args.json.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {args.json}")
+    if baseline is None:
+        return 0
+    for line in lower(baseline, result) + busier(baseline, result):
+        print(f"note: {line}")
+    said = check(baseline, result, args.tolerance)
+    for line in said:
+        print(f"FAIL: {line}")
+    if not said:
+        print(f"holds to {args.check}")
+    return 1 if said else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
