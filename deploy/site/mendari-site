@@ -682,6 +682,24 @@ cmd_rollback() {
     if [ "$across" = no ]; then
         [ -z "$restore_from" ] ||
             die "$previous opens the database as it is now: go back without --restore (./mendari-site rollback). Nothing was changed."
+        # The version before may be the newer one (going back again after a rollback that
+        # restored a backup): it opens an older database, and migrates it. Then it goes as an
+        # upgrade that migrates does: stopped first, a backup with nothing writing, noted.
+        if has_database; then
+            export MENDARI_IMAGE="$previous"
+            asked=$(in_engine 'python -m mendari.install migrate --check' 2>&1) || asked=
+            case $asked in
+            *"would be migrated"*)
+                say "$asked"
+                image=$previous
+                steps=5
+                done_steps=0
+                upgrade_across
+                return 0
+                ;;
+            esac
+            unset MENDARI_IMAGE
+        fi
         in_image "$current" image --dir /site --back </dev/null ||
             die "the version before could not be recorded in .env. Nothing was changed."
         step "Restarting on $previous"

@@ -1623,3 +1623,32 @@ def test_an_upgrade_that_stops_before_it_migrates_starts_the_version_before_agai
     assert site.running() == sorted(LONG_RUNNING)
     assert not (site.backups / ".upgrade").exists()
     assert f"{OLD} serves again" in ran.stderr.strip().splitlines()[-1]
+
+
+@posix
+def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_path: Path) -> None:
+    """After a rollback that restored a backup, .env names the older version and keeps the newer
+    one as the version before. Going back to it opens the database (it reads an older schema),
+    and migrates it: so it goes as an upgrade that migrates does, stopped first, backed up with
+    nothing writing, the backup noted, never migrated under the version running."""
+    site = Site(tmp_path, image=OLD, previous=NEW, check_says=DUE, migrate_says=MIGRATED)
+    (site.backups / KEPT).write_text("the first upgrade's backup")
+    (site.backups / ".upgrade").write_text(f"from={OLD}\nto={NEW}\nbackup={KEPT}\n")
+    ran = site.run("rollback")
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    lines = site.lines()
+    order = [
+        first(lines, "mendari.install migrate --check"),
+        first(lines, r"^stop proxy jobs engine$"),
+        first(lines, BACKUP),
+        first(lines, r"^run --rm -T migrate$"),
+        first(lines, "mendari.install image"),
+        first(lines, STARTS),
+    ]
+    assert order == sorted(order)
+    assert {site.called()[i]["image"] for i in (order[0], order[3])} == {NEW}
+    (made,) = site.made()
+    assert site.note() == {"from": OLD, "to": NEW, "backup": made}  # the backup going back needs
+    now = site.settings()
+    assert (now["MENDARI_IMAGE"], now["MENDARI_IMAGE_PREVIOUS"]) == (NEW, OLD)
+    assert f"backups/{made}" in ran.stdout and "copy it off this machine" in ran.stdout
