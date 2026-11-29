@@ -270,10 +270,11 @@ jobs:
     # The gate code's mutation score (scripts/check_mutants.py, tests/baselines/mutation.json):
     # mutmut changes core/policy.py and core/spec.py one mutant at a time and runs the tests
     # [tool.mutmut] selects that reach the function it changed, with Hypothesis's examples fixed
-    # (tests/conftest.py). A mutant that survives and is not recorded as equivalent fails, named
-    # by its function and its mutation; so does a record a test kills or that matches nothing,
-    # a verdict that is not killed or survived, and a score under the floor. It takes a few
-    # minutes, well inside the job `test`, so it runs on every change.
+    # and no test failed for its time (tests/conftest.py). A mutant that survives and is not
+    # recorded as equivalent fails, named by its function and its mutation; so does a record a
+    # test kills or that matches nothing, a verdict that is not killed or survived, and a score
+    # under the floor. It takes under 5 minutes, well inside the job `test` (12 to 14), so it
+    # runs on every change. Not a required check.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -287,7 +288,7 @@ jobs:
       - run: uv sync --locked
       - name: Each mutant of the gate code against the tests that reach it
         env:
-          PYTHONHASHSEED: "0"  # mutmut runs a mutant's tests in a set's order: one order, every run
+          PYTHONHASHSEED: "0"  # the order of tests that took the same time, and of sets they walk
         run: uv run mutmut run
       - name: Held to the floor, every survivor named
         run: uv run python scripts/check_mutants.py --summary "$GITHUB_STEP_SUMMARY"

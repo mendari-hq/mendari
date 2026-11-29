@@ -29,6 +29,7 @@ import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from hypothesis import HealthCheck
 from hypothesis import settings as hypothesis_settings
 
 from mendari import Agent, AuditStore, Decision, load_agent
@@ -112,11 +113,22 @@ LIVE_SETTINGS = (
 for _name in [*LIVE_SETTINGS, *(name for name in os.environ if name.startswith("OPENHEALTH_"))]:
     os.environ.pop(_name, None)
 # Under mutation testing (`mutmut run` names the mutant it runs in MUTANT_UNDER_TEST), every
-# property test draws the same examples each time and none replays a failure an earlier run saved:
-# a mutant is killed or survives by what the tests say, never by chance (scripts/check_mutants.py).
-# Loaded before any test module is, so every `@settings` of theirs inherits it.
+# property test draws the same examples each time, none replays a failure an earlier run saved,
+# and none fails for taking long (no deadline, and not the health check of slow generation): a
+# mutant is killed or survives by what the tests say, never by chance or by the machine's speed
+# (scripts/check_mutants.py). Hypothesis's own `ci` profile does the same, but only where `CI` is
+# set; this holds on every machine. From the default profile, so that nothing else depends on
+# where it runs either. Loaded before any test module is, so every `@settings` of theirs
+# inherits it.
 if "MUTANT_UNDER_TEST" in os.environ:
-    hypothesis_settings.register_profile("mutation", derandomize=True, database=None)
+    hypothesis_settings.register_profile(
+        "mutation",
+        hypothesis_settings.get_profile("default"),
+        derandomize=True,
+        database=None,
+        deadline=None,
+        suppress_health_check=[HealthCheck.too_slow],
+    )
     hypothesis_settings.load_profile("mutation")
 # An input hash key (MENDARI_INPUT_HASH_KEY), which PHI modes hash and encrypt require.
 INPUT_HASH_KEY = secrets.token_bytes(32)

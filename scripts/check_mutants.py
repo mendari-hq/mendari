@@ -21,17 +21,21 @@ one-line reason a reviewer checks. Then:
   with a test that pins the behaviour, or record it, with its reason;
 - a mutant recorded as equivalent that a test kills fails (it was not equivalent), and so does
   a record that matches no mutant (the code it named changed): remove the record;
-- a mutant that made the tests hang (they ran past mutmut's limit, 30 times their own CPU time)
-  is detected, and named; one whose run crashed, or gave a verdict this check does not know,
-  fails;
+- a mutant whose tests mutmut stopped for taking too long made them hang (its limits: 15 times
+  what they take on the code as it is, plus 15 seconds, of wall-clock time, and twice that of
+  CPU time): it is detected, as PIT and Stryker count it, and named; one whose run crashed, or
+  gave a verdict this check does not know, fails;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
   fails. The floor only rises (`tests/test_mutation_score.py` holds it against the merge base
   with main).
 
-The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, run with
-Hypothesis's examples fixed (`tests/conftest.py`) and in one order (`PYTHONHASHSEED=0`: mutmut
-runs them in the order of a set of their names), so a verdict never depends on chance: the
-same mutant is killed by the same test on every run.
+The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
+Hypothesis's examples fixed and no test failed for its time (`tests/conftest.py`). mutmut runs
+them fastest first, by what each took on the code as it is, and stops at the first that fails
+(`-x`): which test that is can change with the machine, the verdict cannot. A mutant is killed
+when any of its tests fails, whichever ran first, and a hang is detected as a kill is; the tests
+share no state (pytest-xdist runs them in any order). `PYTHONHASHSEED=0` fixes the rest: the
+order of tests that took the same time, and of every set a test walks.
 
 Exit status: 0 when the score holds, 1 when it does not, 2 when mutmut's results cannot be read.
 """
@@ -55,9 +59,9 @@ KILLED = {1, 3}  # the tests failed; 3 is pytest's internal error, which mutmut 
 SURVIVED = {0}
 NO_TESTS = {5, 33}  # no selected test reaches the function: a survivor too
 SKIPPED = {34}
-# Its tests did not finish inside mutmut's limit, 30 times what they take on the code as it is
-# (in CPU time, so a busy machine does not reach it): the mutant made them hang, which is a
-# change no caller misses either. Detected, as PIT and Stryker count it, and named.
+# Its tests did not finish inside mutmut's limits (15 times what they take on the code as it is,
+# plus 15 seconds, of wall-clock time; twice that of CPU time): the mutant made them hang, which
+# is a change no caller misses either. Detected, as PIT and Stryker count it, and named.
 TIMED_OUT = {36, 24, -24, 152, 255}
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.

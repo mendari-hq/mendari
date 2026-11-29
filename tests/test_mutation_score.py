@@ -155,8 +155,9 @@ def test_a_record_that_a_test_kills_or_that_matches_nothing_fails() -> None:
 
 
 def test_a_mutant_that_hangs_the_tests_is_detected_and_named() -> None:
-    """mutmut stops a run past 30 times its tests' own CPU time: the mutant made them hang (a
-    loop that never ends), so it is detected, and the summary names it."""
+    """mutmut stops a run that takes 15 times its tests' own time and 15 seconds more: the
+    mutant made them hang (a loop that never ends), so it is detected, and the summary names
+    it."""
     held = check.Baseline(floor=100.0, equivalent=[])
     for code in (36, 24, -24, 152, 255):
         hung = [mutant("m.x_f__mutmut_1", "position += 2", "position -= 2", code)]
@@ -238,29 +239,43 @@ def test_the_floor_is_not_lower_than_the_merge_base_with_main_held() -> None:
     assert check.Baseline.read(BASELINE).floor >= check.Baseline.parse(text).floor
 
 
-@pytest.mark.parametrize("mutating", [True, False])
-def test_property_tests_draw_fixed_examples_under_mutation_testing(mutating: bool) -> None:
-    """Under mutmut (`MUTANT_UNDER_TEST` set) the suite's Hypothesis profile fixes the examples
-    and replays no failure an earlier run saved, so a mutant's verdict never depends on chance
-    (`tests/conftest.py`), on a developer's machine as on CI. Any other run is left to
-    Hypothesis's own profiles (on CI it fixes the examples by itself): the profile is not even
-    registered."""
-    environment = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"}
+@pytest.mark.parametrize(
+    ("mutating", "ci"), [(True, True), (True, False), (False, True), (False, False)]
+)
+def test_property_tests_draw_fixed_examples_under_mutation_testing(
+    mutating: bool, ci: bool
+) -> None:
+    """Under mutmut (`MUTANT_UNDER_TEST` set) the suite's Hypothesis profile fixes the examples,
+    replays no failure an earlier run saved and fails no test for taking long (no deadline, no
+    health check of slow generation), so a mutant's verdict never depends on chance or on the
+    machine's speed (`tests/conftest.py`): the same profile with `CI` set (on GitHub Actions,
+    whose `GITHUB_ACTIONS` also makes Hypothesis load its own `ci` profile) and without it (a
+    developer's machine). Any other run is left to Hypothesis's own profiles: the profile is
+    not even registered."""
+    ci_names = ("CI", "GITHUB_ACTIONS")
+    environment = {
+        k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST" and k not in ci_names
+    }
     if mutating:
         environment["MUTANT_UNDER_TEST"] = "stats"
+    if ci:
+        environment.update(CI="true", GITHUB_ACTIONS="true")
     code = (
         "import tests.conftest\n"
-        "from hypothesis import settings\n"
+        "from hypothesis import HealthCheck, settings\n"
         "from hypothesis.errors import InvalidArgument\n"
         "try:\n"
         "    settings.get_profile('mutation')\n"
         "except InvalidArgument:\n"
         "    print('none')\n"
         "else:\n"
-        "    print('mutation', settings.default.derandomize, settings.default.database is None)\n"
+        "    held = settings.default\n"
+        "    print('mutation', held.derandomize, held.database is None, held.deadline is None,\n"
+        "          HealthCheck.too_slow in held.suppress_health_check, held.max_examples)\n"
     )
     ran = subprocess.run(
         [sys.executable, "-c", code], cwd=ROOT, env=environment, capture_output=True, text=True
     )
     assert ran.returncode == 0, ran.stderr
-    assert ran.stdout.split() == (["mutation", "True", "True"] if mutating else ["none"])
+    expected = ["mutation", "True", "True", "True", "True", "100"] if mutating else ["none"]
+    assert ran.stdout.split() == expected
