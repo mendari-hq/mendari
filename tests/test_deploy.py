@@ -1631,9 +1631,7 @@ BOTH_DUE = (
     "mendari-engine: /1, would be migrated to /2\nmendari-registry: /1, would be migrated to /2\n"
 )
 ENGINE_ONLY = "mendari-engine: migrated from /1 to /2\n"
-REGISTRY_DUE = (
-    "mendari-engine: /2, up to date\nmendari-registry: /1, would be migrated to /2\n"
-)
+REGISTRY_DUE = "mendari-engine: /2, up to date\nmendari-registry: /1, would be migrated to /2\n"
 REGISTRY_MIGRATED = (
     "mendari-engine: /2, up to date\nmendari-registry: migrated from /1 to /2\n"
     "the database is up to date for Mendari 9.9.9\n"
