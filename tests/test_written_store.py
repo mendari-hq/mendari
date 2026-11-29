@@ -51,7 +51,7 @@ from mendari.evals import resolve_dataset, written
 from mendari.evals.written import INSUFFICIENT, WrittenLedger, WrittenRun
 from mendari.providers.judge import Judge
 from mendari.standards import audit_fhir, fhir_structure
-from tests.conftest import HASH_KEY_B64, PHI_KEY_B64, ROOT, message
+from tests.conftest import HASH_KEY_B64, PHI_KEY_B64, ROOT, message, set_in_store
 
 MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini"
 ISSUER = "https://idp.example.org"
@@ -1128,7 +1128,7 @@ def test_a_grade_recorded_while_verify_runs_is_no_break(
             world.rounds.record_grades(assignment, a, PASS, org=CLINIC)
         return original(db)
 
-    monkeypatch.setattr(audit_module, "_subject_orgs", concurrent)
+    set_in_store(monkeypatch, "_subject_orgs", concurrent)
     assert world.store.verify() == before
     assert graded == [assignment]
     after = world.store.verify()

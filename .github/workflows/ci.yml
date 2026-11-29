@@ -73,6 +73,9 @@ jobs:
         run: uv run ruff format --check src tests scripts
       - if: matrix.python == '3.12'
         run: uv run mypy src tests
+      - name: The import contracts hold (pyproject.toml, [tool.importlinter])
+        if: matrix.python == '3.12'
+        run: uv run lint-imports
       - if: matrix.python == '3.12'
         run: uv run pytest -n auto --dist loadscope
       - name: Core compatibility suite (Python 3.11 / 3.13)

@@ -254,7 +254,7 @@ def test_the_published_checkpoint_is_read_once_a_minute_whoever_asks(
     import time as real_time
 
     from mendari.core.audit import AuditStore as Store
-    from mendari.server import app as app_module
+    from mendari.server import audit_routes
     from tests.conftest import encrypted_store
 
     class Clock:
@@ -267,7 +267,7 @@ def test_the_published_checkpoint_is_read_once_a_minute_whoever_asks(
             return getattr(real_time, name)
 
     clock = Clock()
-    monkeypatch.setattr(app_module, "time", clock)
+    monkeypatch.setattr(audit_routes, "time", clock)
     client = serving(tmp_path, monkeypatch)
     decide(encrypted_store(tmp_path / "a.db"), triage_agent, 1)
     client.get("/api/internal/checkpoint", headers={"authorization": f"Bearer {CRON}"})

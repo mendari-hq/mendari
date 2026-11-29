@@ -1,0 +1,340 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Deciding: an agent's `decide`, `fhir/decide` and `actions` routes, and CDS Hooks.
+
+- `add_decide_routes`: run an agent on one input, as JSON or from FHIR R4 resources, and
+  authorize an action for a decision already recorded.
+- `add_cds_routes`: CDS Hooks discovery, a service's call and its cards' feedback.
+
+The FHIR operation `$decide` is with the rest of `/fhir` (`server/fhir_routes.py`), and an
+EHR's launch with SMART's (`server/smart_routes.py`).
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Mapping
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from mendari.core import actions, tenancy
+from mendari.core.agent import Agent
+from mendari.core.audit import AuditStore
+from mendari.core.decision import Decision
+from mendari.errors import AgentNotFoundError, AuthError
+from mendari.server import security_log
+from mendari.server.auth import Principal
+from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
+from mendari.server.limits import DailyCap, Limiter
+from mendari.server.shared import NOTICE, JsonBody, principal_of
+from mendari.standards import cds_hooks
+from mendari.standards.ehr_declarations import EhrDeclarations
+from mendari.standards.smart import Registration, SmartSettings, registration
+
+
+class ActionRequest(BaseModel):
+    """One action to authorize for a decision already recorded: the decision's id, the action's
+    name as the agent's manifest declares it, and its arguments."""
+
+    decision_id: str = Field(min_length=1, max_length=100)
+    name: str = Field(
+        pattern=actions.NAME_PATTERN,
+        description="the action, as the agent's manifest declares it",
+        examples=["assign_queue"],
+    )
+    arguments: dict[str, Any] = Field(
+        default={},
+        description="the arguments the action would be run with: checked against the action's "
+        f"schema, at most {actions.MAX_ARGUMENT_CHARS:,} characters as JSON; kept as inputs "
+        "are, never in the audit chain, which keeps their hash",
+    )
+
+
+def add_decide_routes(
+    app: FastAPI,
+    *,
+    agent_or_404: Callable[[str], Agent],
+    decision_for: Callable[[str], Decision],
+) -> None:
+    """Mount an agent's decide routes. `agent_or_404` and `decision_for` are
+    `server/serving.py`'s: a served agent, and its Decision."""
+
+    def _is_shadow(request: Request, shadow: bool = False) -> bool:
+        if shadow:
+            return True
+        header = (request.headers.get("x-mendari-shadow") or "").strip().lower()
+        return header in {"1", "true", "yes", "on"}
+
+    @app.post(
+        "/api/agents/{namespace}/{name}/decide",
+        tags=["Decisions"],
+        summary="Make a decision",
+    )
+    def decide(
+        request: Request,
+        namespace: str,
+        name: str,
+        payload: JsonBody,
+        shadow: bool = False,
+    ) -> dict[str, Any]:
+        """Run the agent on one input (its `input_schema`; see `GET …/examples` for synthetic ones).
+
+        Every decision is recorded in the audit trail and ends as `AUTO`, `HUMAN_REVIEW`,
+        `ABSTAIN` or `BLOCK`. **An input that fails the agent's schema is not an HTTP error:** it
+        is a recorded decision with `outcome: BLOCK` and the reason in `reasons`, so check
+        `outcome`, not only the status code.
+
+        Pass `?shadow=true` or header `X-Mendari-Shadow: 1` to evaluate in shadow mode: automation
+        is held for clinician comparison while recording what the agent would have automated.
+
+        The answer is complete, with each answer's `evidence`; the audit record keeps it only as
+        the PHI mode allows (`GET /api/audit/{id}`). `input_hash` is `hmac-sha256:<key id>:<hex>`
+        where the deployment has an input hash key (always with PHI), else `sha256:<hex>`.
+
+        A text is handed only to a person (ADR-0027). Where an agent whose manifest declares
+        written outputs (spec §15) wrote one, `written` says where each stands, by name: `held`
+        when the decision waits for a person, and then `outputs` carries the text as that
+        person's draft (the review queue keeps it for them); `not_released` with an automated
+        or a blocked decision, which returns none of what the agent wrote and keeps none."""
+        decided = decision_for(f"{namespace}/{name}").decide(
+            payload, shadow=_is_shadow(request, shadow)
+        )
+        drafts = decided.drafts()
+        return {**decided.to_dict(), **({"outputs": drafts} if drafts else {}), **NOTICE}
+
+    @app.post(
+        "/api/agents/{namespace}/{name}/fhir/decide",
+        tags=["FHIR and CDS Hooks"],
+        summary="Make a decision from FHIR",
+    )
+    def decide_fhir(
+        request: Request,
+        namespace: str,
+        name: str,
+        payload: JsonBody,
+        shadow: bool = False,
+    ) -> dict[str, Any]:
+        """Decide from FHIR R4 resources: a Bundle, one resource, or a CDS Hooks prefetch object.
+        The agent's `fhir/mapping.yaml` maps them onto its input. Returns the decision and a FHIR
+        `Task` for the work queue.
+
+        Inputs first pass a structural R4 check in every mode: an unknown element or resource
+        type, an element of the wrong JSON type, or a primitive without its format is a `400`
+        OperationOutcome (issue code `structure` or `value`). A complex element R4 requires, a
+        code outside an R4 required value set, and US Core 6.1.0's rules are checked under
+        `fhir_validation` (`/api/health`): `warn` records them in `decision.input_issues`,
+        `enforce` blocks. An error on this route is an `OperationOutcome`. For FHIR out as well,
+        use `POST /fhir/$decide`.
+
+        A note whose data does not decode, or that is only a link (`url`), cannot be read: the
+        decision is ABSTAIN with the reason (`undecodable`, `not_fetched`). This route never reads
+        a link, so a reference the record does not hold is `not_fetched` too (spec §9.4).
+        `decision.data_coverage` says what the mapping looked for and found, as counts and the
+        agent's own codes."""
+        result, task = decision_for(f"{namespace}/{name}").decide_fhir(
+            payload, shadow=_is_shadow(request, shadow)
+        )
+        return {"decision": result.to_dict(), "task": task, **NOTICE}
+
+    @app.post(
+        "/api/agents/{namespace}/{name}/actions",
+        tags=["Decisions"],
+        summary="Authorize an action",
+    )
+    def authorize_action(namespace: str, name: str, body: ActionRequest) -> dict[str, Any]:
+        """Ask whether one action the agent declares may be run, with these arguments, for a
+        decision already recorded. Mendari authorizes and records; it runs nothing: run the
+        action yourself, and only when `disposition` is `released`.
+
+        `disposition` is `released`, `held` (it waits for the decision's reviewer: ask again
+        later), `blocked` or `denied` (a reviewer refused it), with a `reason` code. **A blocked
+        action is not an HTTP error**, as a `BLOCK` decision is not: check `disposition`, not
+        only the status code. The gate is the one that judged the actions the agent proposed
+        with its answer: an effect that reads or drafts is released with any decision that is
+        not `BLOCK`; one that writes or contacts a patient only with an `AUTO` decision, or
+        once the decision's reviewer confirms it; an order never without a person, nor an
+        action that writes or contacts a patient with arguments that can hold free text
+        (anything but a menu of listed values: a string that is not enumerated, a number that
+        is neither listed nor an integer in a short range, a list, or no schema). An action
+        the agent's manifest does not
+        declare, or whose arguments do not match its schema, is blocked.
+
+        **Asking again is safe.** The same action with the same arguments for the same
+        decision answers how it stands now, with `repeated: true`, and records nothing new: so
+        this is the check to make right before running a tool, and how a caller holding a held
+        action learns that a reviewer released it. A new action is recorded in the audit trail
+        (`action.proposed`) with who asked; the trail keeps the arguments' hash, never the
+        arguments, which are kept as the decision's input is. One asked for while the decision
+        waits for review is held, and its review releases it only by naming it
+        (`release_actions`): the reviewer may have read the decision before you asked.
+
+        A decision that is unknown, another organization's or another agent's is a `404`."""
+        agent_id = f"{namespace}/{name}"
+        agent_or_404(agent_id)
+        problem = actions.shape_problem(body.name, body.arguments)
+        if problem is not None:
+            raise HTTPException(422, problem)
+        found = decision_for(agent_id).authorize_action(body.decision_id, body.name, body.arguments)
+        return {**found, **NOTICE}
+
+
+def add_cds_routes(
+    app: FastAPI,
+    store: AuditStore,
+    *,
+    served_here: Callable[[], dict[str, Agent]],
+    decision_for: Callable[[str], Decision],
+    cds: CdsRegistry | None,
+    declarations: EhrDeclarations | None,
+    limiter: Limiter,
+    cap: DailyCap | None,
+    ehrs: Mapping[str, Registration],
+    smart_options: SmartSettings | None,
+) -> None:
+    """Mount the CDS Hooks routes. `cds` holds the registered CDS clients (None: none),
+    `declarations` what each registered EHR does not offer; `limiter` and `cap` count each
+    order a request decides; `ehrs` and `smart_options` say where a card may link to an EHR
+    launch."""
+    # A request with more orders than the decide limit's burst could never be admitted: with
+    # limits on, the burst is also the most one request may decide.
+    most_orders = cds_hooks.MAX_ORDERS
+    if limiter.mode == "on":
+        most_orders = min(most_orders, limiter.rates["decide"].burst)
+
+    @app.get(
+        "/cds-services",
+        tags=["FHIR and CDS Hooks"],
+        summary="CDS Hooks discovery",
+    )
+    def cds_discovery() -> dict[str, Any]:
+        """The CDS Hooks services this deployment offers (one per agent that declares a hook).
+        With sign-in on, a key or token scoped to deciding reads it, and so does a registered CDS
+        client's own signed token (`MENDARI_CDS_CLIENTS`), whose `aud` is this URL."""
+        return cds_hooks.discovery(served_here().values())
+
+    @app.post(
+        "/cds-services/{service_id}",
+        tags=["FHIR and CDS Hooks"],
+        summary="Call a CDS Hooks service",
+    )
+    def cds_invoke(service_id: str, request: JsonBody, http: Request) -> dict[str, Any]:
+        """A CDS Hooks request (context and prefetch) → cards with the decision and its reasons.
+        An order hook decides each draft order the agent is about, at most 50 a request: each
+        counts as one decision against the rate limit and the principal's daily cap. A
+        registered CDS client calls with its own signed token (RS384 or ES384, `aud` this
+        service's URL, a `jti` used once); the `fhirServer` it sends must be one it registered,
+        else `403` before anything is fetched or decided.
+
+        A prefetch key left out, or sent empty, is read from `fhirServer` (an allow-listed one
+        only); with no `fhirServer` the request is a `412`. A null value is "no data" and is not
+        read. A structure error in what was sent is a `400`. When a key cannot be read (a failed
+        read, an OperationOutcome, a value that is not a resource, a resource or search page
+        that is not R4), the hook still answers `200`: the decision is ABSTAIN with the key and a
+        fixed reason, it is recorded with its `data_coverage` record, and its card says so. An
+        agent also reads, from that `fhirServer` only and under its base, what a link the
+        record does not hold points to (a note's Binary, a followed reference): at most 50 notes
+        and 50 followed references a decision and 100 reads a request, inside the decision's
+        deadline, each read once a request; a link it does not read abstains the same way. A
+        prefetch key of a type the site declared that `fhirServer` does not offer
+        (`MENDARI_EHR_DECLARATIONS`) is not read for an agent that may read its list without it:
+        the decision records the declaration, and never automates."""
+        agent = next(
+            (
+                p
+                for p in served_here().values()
+                if p.manifest.cds_hooks is not None and cds_hooks.service_id(p) == service_id
+            ),
+            None,
+        )
+        if agent is None:
+            raise AgentNotFoundError(f"no CDS service {service_id!r}")
+        caller = principal_of(http)
+        if caller.kind == "cds":
+            # A CDS client's token (LP-23b): its `fhirServer` must be one it registered, before
+            # anything is charged, fetched or decided.
+            registered = None if cds is None else cds.client(caller.id.removeprefix("cds:"))
+            if registered is None or not fhir_server_allowed(registered, request.get("fhirServer")):
+                security_log.event(
+                    "auth.permission.refused",
+                    outcome="refused",
+                    reason="cds_fhir_server_not_registered",
+                    actor=caller.id,
+                    org=caller.org,
+                )
+                raise AuthError("the fhirServer is not one registered for this CDS client", 403)
+
+        def charge(decisions: int) -> None:
+            """The guard counted the request as one decision against the rate limit; the rest
+            are counted here, all or none, before any is made (a refusal decides nothing). Then,
+            once the rate limit admits them, all of them against the principal's daily cap."""
+            principal = principal_of(http)
+            if decisions > 1 and limiter.on:
+                over = limiter.hit("decide", principal.id, cost=decisions - 1)
+                if over is not None:
+                    raise over
+            if cap is not None and principal.kind != "open":
+                capped = cap.check(principal.id, principal.org, cost=decisions)
+                if capped is not None:
+                    raise capped
+
+        links = card_links(caller, request.get("fhirServer"))
+        # What the request's FHIR server does not offer, as the site declared it for the
+        # organization this call acts for (MENDARI_EHR_DECLARATIONS).
+        org = tenancy.current() or tenancy.DEFAULT_ORG
+        declared = (
+            None if declarations is None else declarations.for_base(request.get("fhirServer"), org)
+        )
+        return cds_hooks.invoke(
+            decision_for(agent.id),
+            request,
+            most=most_orders,
+            charge=charge,
+            links=links,
+            declared=declared,
+        )
+
+    def card_links(caller: Principal, fhir_server: object) -> cds_hooks.CardLinks:
+        """Where this request's cards may link (LP-23f): the audit view under
+        `MENDARI_PUBLIC_URL`, read on each request as the FHIR base is, and the agent's SMART
+        launch only when SMART is on and the request's `fhirServer` is registered for launches
+        (`MENDARI_SMART_EHRS`) to the caller's own organization."""
+        public = os.environ.get("MENDARI_PUBLIC_URL", "").strip().rstrip("/") or None
+        if public is None or urlsplit(public).scheme not in ("http", "https"):
+            return cds_hooks.CardLinks()
+        found = (
+            registration(ehrs, fhir_server)
+            if smart_options is not None and isinstance(fhir_server, str)
+            else None
+        )
+        org = caller.org if caller.org is not None else tenancy.DEFAULT_ORG
+        return cds_hooks.CardLinks(public_url=public, launch=found is not None and found.org == org)
+
+    @app.post(
+        "/cds-services/{service_id}/feedback",
+        tags=["FHIR and CDS Hooks"],
+        summary="Feedback on a CDS Hooks service's cards",
+    )
+    def cds_feedback(service_id: str, body: cds_hooks.CardFeedback) -> dict[str, Any]:
+        """CDS Hooks 2.0 feedback: what the clinician did with each card (1 to 50), accepted with
+        the suggestion taken or overridden, with one of the reasons the card offered or none,
+        and when. Each is chained on the card's decision as `card.feedback`, codes and ids only:
+        `userComment` is never kept. All or nothing: a suggestion or reason the card did not
+        offer is a `422`; a card that is not a decision of this service's agent in your
+        organization, or, with sign-in on (and for a CDS client's token), not one you asked
+        for, is one `404` for them all, and nothing is recorded. Not counted against the daily
+        cap: it decides nothing."""
+        agent = next(
+            (
+                p
+                for p in served_here().values()
+                if p.manifest.cds_hooks is not None and cds_hooks.service_id(p) == service_id
+            ),
+            None,
+        )
+        if agent is None:  # an agent with no hook makes no card
+            raise AgentNotFoundError(f"no CDS service {service_id!r}")
+        items = [item.chained() for item in body.feedback]
+        recorded = store.record_card_feedback(agent.id, service_id, items)
+        return {"recorded": len(recorded)}

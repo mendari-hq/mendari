@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A grader's routes over written output, and the rounds' reports (`server/app.py`
+"""A grader's routes over written output, and the rounds' reports (`server/written_routes.py`
 `add_written_routes`, ADR-0025): `GET /api/written/labelling` (their own counts, round by
 round), `GET /api/written/labelling/next` (their next text, or `204`),
 `POST /api/written/labelling/{assignment_id}` (their grades: `{remaining}`) and

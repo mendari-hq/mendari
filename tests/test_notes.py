@@ -24,14 +24,13 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
-from mendari.core import audit as audit_module
 from mendari.core import tenancy
 from mendari.core.db import Session
 from mendari.core.phi import PhiMode, PhiPolicy
 from mendari.errors import MendariError, NoteError
 from mendari.server.app import create_app
 from mendari.standards import audit_fhir
-from tests.conftest import HASH_KEY_B64, message, signed_in
+from tests.conftest import HASH_KEY_B64, message, set_in_store, signed_in
 
 KEY = os.urandom(32)
 SECRET = "SECRET-NOTE Rosalind Q. Example, MRN 4821937"
@@ -423,7 +422,7 @@ def ticking(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
     def restart() -> None:
         ticks[0] = count()
 
-    monkeypatch.setattr(audit_module, "_now", now)
+    set_in_store(monkeypatch, "_now", now)
     return restart
 
 

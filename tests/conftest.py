@@ -6,8 +6,10 @@ import base64
 import copy
 import functools
 import gc
+import importlib
 import json
 import os
+import pkgutil
 import re
 import secrets
 import shutil
@@ -27,6 +29,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision, load_agent
+from mendari.core import audit as _audit
 from mendari.core import reference as _reference
 from mendari.core import registry as _registry
 from mendari.core.agent import agent_digest
@@ -634,6 +637,22 @@ def encrypted_store(target: str | Path) -> AuditStore:
     """A store under `encrypt_mode`'s policy, as a signed-in server opens its database: what a
     test records beside such a server, it records through this (a store under `off` may not)."""
     return AuditStore(target, phi=PhiPolicy(mode="encrypt", key=PHI_KEY, hash_key=INPUT_HASH_KEY))
+
+
+def set_in_store(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
+    """Set a module-level name of the audit store for a test (its clock, `_now`; a limit; a
+    helper), wherever the store's code reads it. The store is a package (`mendari.core.audit`)
+    and a module reads its own global: a name set on the package alone, or in one module of the
+    two that read it, changes nothing the test runs. So it is set in every module of the
+    package that holds it, and a name none holds fails here."""
+    modules = [
+        importlib.import_module(f"{_audit.__name__}.{found.name}")
+        for found in pkgutil.iter_modules(_audit.__path__)
+    ]
+    holders = [module for module in (_audit, *modules) if name in vars(module)]
+    assert holders, f"no module of {_audit.__name__} holds {name}"
+    for module in holders:
+        monkeypatch.setattr(module, name, value)
 
 
 def hosted(monkeypatch: pytest.MonkeyPatch) -> None:

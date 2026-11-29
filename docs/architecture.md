@@ -44,7 +44,7 @@
   Within one decision, remote providers that share an endpoint and model are merged into a
   single call (`providers/batch.py`): two slots answered by the same LLM, for example, make
   one call and use one budget unit.
-- **Audit** (`core/audit.py`): write-once decision records. Reviews and outcomes are appended
+- **Audit** (`core/audit/`): write-once decision records. Reviews and outcomes are appended
   as events, the hash chain is verifiable, and the store also serves the review queue and
   live statistics.
 - **Evals** (`evals/`): pure metrics, the harness, the local-vs-benchmark comparison, the

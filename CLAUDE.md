@@ -31,6 +31,7 @@ uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   
 uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline, on a quiet machine
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
+uv run lint-imports                       # the import contracts (pyproject.toml, [tool.importlinter])
 uv run python scripts/check_doc_snippets.py  # the API examples (dashboard/snippets) on a local server
 uv run mendari demo                       # the bundled demo agent end to end, offline
 uv run python scripts/demo_agent_data.py  # regenerate the demo agent's datasets and simulated grades (--check in CI)
@@ -139,7 +140,9 @@ baseline, agents only; ADR-0027: no free text is released unread). The one-machi
 its settings made by `src/mendari/install.py`); the console's Agents, connection and System
 views are `dashboard/agents.js`, `connection.js` and `system.js`, over `server/hub_routes.py`,
 `connection_routes.py` and `system_routes.py`. Lessons: `tasks/lessons.md`. Plan and status:
-`tasks/todo.md` (the current plan at its top, "the engineering to A+"; the vision plan below
-it, whose Definition of shipped and build prompts are in `notes/vision-audit.md`, Phase 4).
+`tasks/todo.md` (the current plan at its top, the engine to the state of the art in
+engineering, whose program is `notes/engineering.md`; below it the parked trust-core plan,
+"the engineering to A+" and the vision plan, whose Definition of shipped and build prompts are
+in `notes/vision-audit.md`, Phase 4).
 Plans, reviews and the build log: `notes/` (outside the docs site and the sdist; `docs/` is
 only what readers of the site need).

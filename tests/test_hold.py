@@ -18,7 +18,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.decision import Outcome
 from mendari.core.policy import apply_policy
 from mendari.providers import Answer, ProviderInfo
-from mendari.server import app as app_module
+from mendari.server import serving
 from mendari.server.app import create_app
 from tests.conftest import message
 from tests.support.platform import COMMUNICATION, PATIENT
@@ -137,7 +137,7 @@ def test_the_command_line_holds_every_organization_with_the_server_running(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(app_module, "HOLD_SECONDS", 0.0)
+    monkeypatch.setattr(serving, "HOLD_SECONDS", 0.0)
     db = str(tmp_path / "cli.db")
     client = TestClient(create_app(db_path=db, providers=SCREENED))
     assert client.post(DECIDE, json=message(REFILL)).json()["outcome"] == "AUTO"

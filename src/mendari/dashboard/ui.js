@@ -386,7 +386,7 @@ export const offeredRoles = () => MEMBERSHIP_ROLES.filter((r) => !r.reviewOrg ||
 
 export const roleName = (key) => MEMBERSHIP_ROLES.find((r) => r.key === key)?.label ?? key;
 
-// A machine's roles, the only ones an administrator gives an API key or a Backend Services client (core/audit.py
+// A machine's roles, the only ones an administrator gives an API key or a Backend Services client (core/audit/
 // MACHINE_ROLES; a test keeps them equal), in the same words.
 export const MACHINE_ROLES = MEMBERSHIP_ROLES.filter((r) => ["viewer", "service"].includes(r.key));
 

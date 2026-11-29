@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """People, organizations and memberships (LP-12, ADR-0008): the rules the store and the server
-share. The records live in the audit store (`core/audit.py`); memberships mode reads them
+share. The records live in the audit store (`core/audit/`); memberships mode reads them
 (`MENDARI_ACCOUNTS=memberships`), claims mode never does.
 
 - A person is their identity provider's issuer and subject (`person_id`, hashed so it names
