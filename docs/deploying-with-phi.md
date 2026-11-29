@@ -822,8 +822,8 @@ slow model, without a limit. Past one, the answer is a `503` with a `Retry-After
 `temporarily_unavailable` at the token endpoint; a page where a person signs in or is launched
 from an EHR; a CDS client's page on its registered origin can read the `Retry-After`), and
 nothing was done: try again. Mendari's own callers do, after the `Retry-After`, three tries in
-all: the console, the command line against a registry, the sandbox's worker and scripts, and
-the one-machine install's daily jobs (five, 3 s apart: busybox's `wget` shows no header of a
+all: the console, the Hub's pages, the command line against a registry, the sandbox's worker
+and scripts, and the one-machine install's daily jobs (five, 3 s apart: busybox's `wget` shows no header of a
 refusal). An integration of yours should too ([Using the API](guides/api.md#when-to-try-again)
 says when not to).
 The security log says which: `store.busy` (with the wait that ran out: `lock`, `statement`,

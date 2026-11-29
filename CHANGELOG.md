@@ -57,12 +57,12 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   engine) no longer answers a `500`, and an agent's connection that could not be read is the
   provider's `unavailable`, not a token that does not open. A test holds every such place in the
   package to it.
-- **Mendari's own callers ask again** a `503` that says when (`Retry-After`), after those
-  seconds, three tries in all: the console, the command line against a registry (`mendari pull`,
-  `push`, `search`, ...) and the console's Hub view, and the sandbox's worker and scripts; the
-  one-machine install's daily jobs five times, 3 s apart, where one busy moment used to fail the
-  day. None sends again a `503` without a `Retry-After`, nor a request whose answer never came:
-  until requests carry an idempotency key, that could be a second decision. [Using the
+- **Mendari's own callers ask again** a `503` that says when (`Retry-After`), after those seconds,
+  three tries in all: the console, the Hub's pages, the command line against a registry (`mendari
+  pull`, `push`, `search`, ...) and the console's Hub view, and the sandbox's worker and scripts;
+  the one-machine install's daily jobs five times, 3 s apart, where one busy moment used to fail
+  the day. None sends again a `503` without a `Retry-After`, nor a request whose answer never
+  came: until requests carry an idempotency key, that could be a second decision. [Using the
   API](docs/guides/api.md#when-to-try-again) says the same to every caller.
 - **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
   no database: the one-machine install, the image's health check and the Kubernetes example ask

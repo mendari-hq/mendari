@@ -160,7 +160,7 @@ Read from the code and measured on 2026-11-28:
 - **Refusals that were waits:** a request beyond the bound, or one that meets a busy store,
   gets a 503 where it used to wait. A caller has to retry: the 503 says when (`Retry-After`),
   and nothing of the request was kept, so a retry is safe. Mendari's own callers retry after it,
-  three tries in all (`mendari/retrying.py`, the console, the site's daily jobs). Until wave E4
+  three tries in all (`mendari/retrying.py`, the console, the Hub, the site's daily jobs). Until wave E4
   gives requests an idempotency key, a retry after a decision was recorded and its answer lost
   is a second decision, as it is today: no caller of Mendari's sends again a request whose
   answer never came.

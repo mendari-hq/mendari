@@ -214,8 +214,8 @@ may at once, or it made a decision it could not record ([Every wait is
 bounded](../decisions/ADR-0029-every-wait-is-bounded.md)). It kept nothing of the request, a
 decision's included (one it made and could not record has no effect: act on none of it), so
 **send it again after those seconds**, a few times. Mendari's own callers do: the console, the
-command line's commands against a registry or an engine, the sandbox's worker and scripts, and
-the one-machine install's daily jobs, three tries in all (the jobs, five).
+Hub's pages, the command line's commands against a registry or an engine, the sandbox's worker
+and scripts, and the one-machine install's daily jobs, three tries in all (the jobs, five).
 
 Do not send again:
 
