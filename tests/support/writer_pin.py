@@ -14,7 +14,9 @@ collected from the events the suite really chains: every chained insert a test m
 store's session (`record`, wrapped around the sessions here), merged across pytest-xdist's
 workers (`pytest_testnodedown`) and compared at the end of the run (`pytest_sessionfinish`):
 
-- a key no event of the pinned mark held, nor its compatible entries, fails the run in any run;
+- a key no event of the pinned mark held, nor its compatible entries, fails the run in any run
+  (of a kind its store lists: one no list holds is a test's own, said and not compared, since
+  every kind the code chains is listed, `tests/test_audit_fhir.py`);
 - on a whole run (`uv run pytest` with no selection), a key the pin holds that no event of its
   kind carried fails too: a key a writer stopped writing is a change as well. A kind no test
   chained is said, not failed: nothing was seen of it.
@@ -273,6 +275,16 @@ def finish(config: pytest.Config, exitstatus: int, folder: Path) -> tuple[bool, 
             lines.append(f"{mark} has no pin ({path.relative_to(ROOT)}): write it, see its module")
             continue
         pin = json.loads(path.read_text())
+        # The kinds the code chains are those listed (the engine's are each a literal the source
+        # holds, `tests/test_audit_fhir.py`; the registry's writer refuses another): a kind no
+        # list holds was a test's own, made to see what a reader does with it.
+        listed = set(listed_kinds()[store]) | {
+            entry["kind"] for entry in pin.get("compatible", ()) if "kind" in entry
+        }
+        strays = sorted(set(seen) - listed)
+        if strays and whole and exitstatus == 0:
+            lines.append(f"{mark}: kinds only a test chained, not compared: {strays}")
+        seen = {kind: keys for kind, keys in seen.items() if kind in listed}
         problems = compare(pin, seen, whole=whole and exitstatus == 0)
         if problems:
             failed = True
