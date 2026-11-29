@@ -225,6 +225,14 @@ def test_commands_read_an_older_store_and_refuse_to_write_to_it(
     evaluated = ["eval", str(TRIAGE_DIR), "--dataset", "test", "--db", db_target, "--limit", "2"]
     assert main(evaluated) == 1  # before the run: it could not keep its report
     assert "mendari migrate" in capsys.readouterr().err
+    claim = ["registry", "claim", "--namespace", "acme-older", "--org", "default"]
+    for writes in (
+        ["audit", "checkpoint", "--db", db_target],
+        ["phi", "purge", "--db", db_target],
+        [*claim, "--reason", "a claim", "--db", db_target],
+    ):
+        assert main(writes) == 1, writes
+        assert "mendari migrate" in capsys.readouterr().err, writes
     assert contents(db_target) == rows
 
 
