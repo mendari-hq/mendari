@@ -858,8 +858,20 @@ How to choose them:
   threads and 32 decisions waiting on a slow model, 8 still serve the review queue, holds and
   readiness. Raise `MENDARI_THREADS` and `MENDARI_MAX_DECISIONS` together.
 - **The drain.** At least your providers' longest timeout (an agent's service 15 s, an LLM 30 s
-  unless a manifest says more): a call under way when the stop comes keeps the time it started
-  with; what is left of the decision waits the drain at most.
+  unless a manifest says more) and the lock's wait: a call under way when the stop comes keeps
+  the time it started with, and so does a wait on the database; what is left of the decision
+  waits the drain at most.
+
+**On the client too.** A database that stops answering with its connection open (a host frozen
+or paused, a pooler stuck) sends none of the errors its bounds would. So every connection
+Mendari makes is opened with `connect_timeout` from `MENDARI_DB_CONNECT_WAIT_S` and with TCP
+keepalives (30 s idle, then every 10 s, given up after 3) and a user timeout of 30 s (Linux),
+which find a database host that is gone in about a minute; and each statement, `BEGIN`,
+`COMMIT` and the pool's check of a connection is ended on the client 5 s past its bound, its
+connection closed under it: refused as busy (`store.busy`, `statement`, or `connection` for
+the check), or, for a `COMMIT`, an error whose outcome is unknown. A statement's bound off is
+off on the client too. These follow the settings above and add none: a database URL that sets
+its own (`?keepalives_idle=60&connect_timeout=10`, or `PGCONNECT_TIMEOUT`) keeps them.
 
 **A decision that was paid for is not thrown away.** A decision's record that meets a busy
 database is tried again, after a wait drawn at random, for as long as its own deadline allows. If
@@ -867,10 +879,19 @@ it still cannot be recorded, the answer is a `503` that says so (`DecisionUnreco
 it is kept and it has no effect, so act on none of it), what its model calls used is written to
 the usage ledger anyway, and the security log says `decide.unrecorded` with the decision's id.
 Their number is to be 0: one says the database cannot keep up with the load. A remote call whose
-daily budget cannot be counted is not made: the decision goes to a person, recorded, and so
-does one whose hold, or whose registry approval, the database is too busy to read once its
-models have answered. A hold (`POST /api/holds`, and `mendari automation hold`) is tried again
-for a minute: stopping automation is the one write that is never shed.
+daily budget cannot be counted is not made, and spends none of its organization's quota: the
+decision goes to a person, recorded, and so does one whose hold, or whose registry approval,
+the database is too busy to read once its models have answered. A hold (`POST /api/holds`, and
+`mendari automation hold`) is tried again for a minute: stopping automation is the one write
+that is never shed.
+
+**An evaluation whose calls could not be counted is never kept**: it would count a call not made
+as an answer that failed, and so read safer than the agent is. The evaluation route answers a
+`503` and saves nothing, and a store job's slice keeps none of its cases and is taken again at
+the next call. An evaluation that was paid for is kept as a decision's record is: its report,
+or a slice's cases, tried again until the decision deadline, else what its calls used is in
+the usage ledger, the answer is a `503` (`EvaluationUnrecorded`), and the security log says
+`eval.unrecorded`. Run it again once the database answers.
 
 **Liveness** is `GET /api/health/live`: answered with no thread, no credential and no database,
 so neither slow models nor a database outage make a liveness probe restart a server that is

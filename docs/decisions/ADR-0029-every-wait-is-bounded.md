@@ -60,8 +60,19 @@ Read from the code and measured on 2026-11-28:
      the open's waits for a table are the lock's bound, a migration's among them, so 0.2.1's
      own bound on a migration's wait is this one setting now, not a second. The schema's lock
      is the chain's (one advisory lock), so an open (a cold start, a command of the command
-     line) waits for a busy chain those 60 s, not the 5 s of a write.
+     line) waits for a busy chain those 60 s, not the 5 s of a write. An open whose schema is
+     current makes only what its catalog says it lacks, most often nothing, so it waits for no
+     table: `CREATE INDEX IF NOT EXISTS` takes its table before it finds the index there.
    - SQLite keeps its busy timeout, read from the lock's setting.
+   - On the client too. Every connection is made with a bound on making it (the connection's
+     bound) and with TCP keepalives and a user timeout, so a peer gone without a word (a host
+     down, a network cut) is given up in about a minute, idle in a pool or not. A server, or a
+     pooler, that stops answering with its connection open (frozen, stuck) still has its kernel
+     acknowledge, and sends none of the errors its bounds would: each statement, `BEGIN`,
+     `COMMIT` and the pool's check of a connection is ended on the client past its bound and
+     5 s more, its connection's socket shut down. The work is refused as `StoreBusy`, but a
+     `COMMIT` so cut, whose outcome is unknown, which fails as the driver says. Off, a
+     statement's bound is off on the client too.
    - Each bound has an off value, 0, so that one that proves wrong in production can be
      taken off without a release. Off sends no bound at all: the database's own setting (a
      role's, a database's) holds.
@@ -85,14 +96,27 @@ Read from the code and measured on 2026-11-28:
 4. **A decision that was paid for is not thrown away.**
    - A record that meets a busy store is tried again, with a wait drawn at random, for as
      long as the decision's own deadline allows: its result is in memory, and the model has
-     been paid.
+     been paid. Every wait of a try ends by that instant too, read again before each try and
+     each wait (a stop's drain, once it comes), and the first try has 2 s at least: a decision
+     whose remote call was cut at its deadline reaches its record then.
    - If it is still refused, what the decision used (calls, tokens, cost) is written to the
      ledgers anyway, the answer is a 503 that says the decision was not recorded, and the
      security log says so (`decide.unrecorded`). The number of those is reported with every
      wave: the target is 0.
    - A remote call whose daily budget the store is too busy to count is not made: its provider
      fails as one that cannot answer does (`unavailable`), and the decision, recorded, goes
-     to a person, where the calls already made for it would otherwise be thrown away.
+     to a person, where the calls already made for it would otherwise be thrown away. Its
+     organization's quota and the deployment's budget are counted in one transaction, so a call
+     that either refuses, or a busy store, spends neither.
+   - An evaluation, or an evaluation job's slice, that could not count one of its remote calls
+     is never kept, and makes no call after it: an evaluation counts a missing answer as wrong,
+     and a case that does not automate as no automated miss, so its report would read safer
+     than the agent is. The route answers `503` and saves nothing, a slice keeps none of its
+     cases and is taken again, and what the calls made used is in the usage ledger. A report
+     that was paid for is kept as a decision's record is: tried again until the deployment's
+     decision deadline (a slice's cases, while its claim holds), else its usage is written,
+     the answer is a `503` and the security log says `eval.unrecorded`. A job's calls are in
+     the usage ledger, each slice's with its cases.
    - What a decision reads once its models have answered, its hold and, for an agent from a
      registry, its organization's approval, is taken as the stricter answer when the store is
      too busy to say (a hold; not approved): the decision, recorded, goes to a person.
@@ -100,7 +124,9 @@ Read from the code and measured on 2026-11-28:
 5. **A hold is tried until it holds.** A hold is a chained write and meets the same bounds.
    The route that sets one, and the break-glass `mendari automation hold`, try again for up
    to 60 s before they answer that they could not: stopping automation is the one write that
-   must not be shed.
+   must not be shed. The break-glass opens its store in each try, and reads what the database
+   holds first with the deployment's bounds, asking whether a table holds a row, never how
+   many.
 
 6. **Slow model calls cannot starve the rest.**
    - The thread pool's size is set, not inherited (`MENDARI_THREADS`, 40).
@@ -136,8 +162,10 @@ Read from the code and measured on 2026-11-28:
      flight is clamped to what is left of the drain, so that a decision ends as a recorded
      one with a failed provider and not as a cut connection. What starts after the signal
      waits what is left of the drain at most: a remote call, a retry, each step of a
-     connection, each piece of an answer. A call already under way keeps the timeout it
-     started with (an agent's service 15 s, an LLM 30 s, unless a manifest says more), so the
+     connection, each piece of an answer, each wait of a decision's record (its first try,
+     and the write of what an unrecorded one used, 2 s at least). A call already under way
+     keeps the timeout it started with (an agent's service 15 s, an LLM 30 s, unless a
+     manifest says more), and a wait on the database its bound (the lock's, 5 s), so the
      drain is to be at least the longest of them.
    - `mendari serve` waits for the work in flight the drain and five seconds more, then
      cancels what is left; with no drain (0), as long as it takes, as before.
@@ -151,20 +179,23 @@ Read from the code and measured on 2026-11-28:
   gets a 503 where it used to wait. A caller has to retry. Until wave E4 gives requests an
   idempotency key, a retry after a decision was recorded and its answer lost is a second
   decision, as it is today.
-- **Round trips:** none added, and one fewer for each exclusive session and snapshot.
+- **Round trips:** none added, and one fewer for each exclusive session and snapshot; a
+  remote call counted against its organization's quota and a daily budget, one session where
+  there were two. Ending a wait on the client sends nothing.
 - **Connections:** six for each store in a process, where there were four; twelve where the
   registry is served from the same process.
 - **Settings:** ten, each with a default, in the operations guide with how to choose them.
   Each wait has an off value (0), and so do the work at once and its share; the pools and the
   threads are sizes.
 - **Complexity:** the Postgres backend manages its transactions itself instead of leaving
-  it to the driver.
+  it to the driver, and a thread of each process ends, on the client, a wait the database
+  cannot.
 
 ## Consequences
 
 - A deployment that was overloaded and slow becomes overloaded and explicit: 503s with a
-  time to retry, and `store.busy`, `decide.shed` and `decide.unrecorded` in the security
-  log.
+  time to retry, and `store.busy`, `decide.shed`, `decide.unrecorded` and `eval.unrecorded`
+  in the security log.
 - The console meets a 503 on a review or a hold where it used to wait. It says so and
   offers to try again: a review refused keeps every verdict and says it was not recorded,
   with the server's words ("try again in a moment"); a hold refused says the same and keeps

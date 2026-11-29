@@ -24,19 +24,36 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   database after the idle bound, which frees the chain's lock. An exclusive session and a
   snapshot make one round trip fewer than before (every request in the round-trip baseline: one
   fewer). SQLite's busy timeout is the lock's bound. A migration's wait for a table is the same
-  setting. Each bound is off at 0.
+  setting. Each bound is off at 0. A store's open (a cold start, the break-glass) whose schema
+  is current waits for no table.
+- **A wait the database cannot end ends on the client.** Every connection is made with a bound
+  on making it (the connection's) and with TCP keepalives, so a database host that is gone is
+  given up in about a minute. A statement, `BEGIN`, `COMMIT` or the pool's check whose server,
+  or pooler, stopped answering with its connection open (frozen, stuck) is ended past its bound
+  and 5 s more: refused as busy, or, a `COMMIT`, as a lost connection, its outcome unknown.
+  Connection settings your database URL sets itself (`keepalives_idle`, `connect_timeout`) are
+  kept.
 - **Readers never wait behind writers:** each store has four connections for reads
   (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a wait for one
   is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a process, where
   there were four: twelve where the registry is served by the engine.
 - **A decision that was paid for is not thrown away.** Its record is tried again, after a wait
-  drawn at random, until its deadline; if it still cannot be recorded, the answer is a `503`
+  drawn at random, until its deadline, each try's waits ending by then too (by the drain's end
+  once a stop comes); if it still cannot be recorded, the answer is a `503`
   (`DecisionUnrecorded`: it is kept nowhere and has no effect), what its model calls used is in
   the usage ledger, and the security log says `decide.unrecorded`. A remote call whose daily
-  budget the database is too busy to count is not made, and a hold or a registry's approval it
-  is too busy to read once the models have answered is taken as the stricter answer: either
-  way the decision, recorded, goes to a person. A hold is tried again for a minute, from the
-  console and the API and from `mendari automation hold`.
+  budget the database is too busy to count is not made, and spends none of its organization's
+  quota, and a hold or a registry's approval it is too busy to read once the models have
+  answered is taken as the stricter answer: either way the decision, recorded, goes to a
+  person. A hold is tried again for a minute, from the console and the API and from
+  `mendari automation hold`, which opens the database in each try.
+- **An evaluation whose calls could not be counted is never kept.** It would count a call not
+  made as an answer that failed, and so read safer than the agent is: the route answers `503`
+  and saves nothing, and a store job's slice keeps none of its cases and is taken again. An
+  evaluation that was paid for is kept as a decision's record is: its report, or a slice's
+  cases, tried again until the deadline, else what its calls used is in the usage ledger, the
+  answer is a `503` and the security log says `eval.unrecorded`. A job's calls are now in the
+  usage ledger too, each slice's with its cases.
 - **Slow models cannot starve the rest:** the thread pool is `MENDARI_THREADS` (40), and at most
   `MENDARI_MAX_DECISIONS` (32) pieces of work that call a model run at once, four of them kept
   for CDS Hooks and, where there is more than one organization, half of them at most for one

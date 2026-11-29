@@ -76,6 +76,10 @@ in the security log. Count the lines by event and `reason` for the window:
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
   the usage ledger).
+- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept: a remote call's
+  budget could not be counted while it ran, or its report could not be saved before its
+  deadline. Nothing of it was saved and its model calls are in the usage ledger; run it again
+  once the database answers. Like `decide.unrecorded`, it is to be 0.
 
 A hold is tried for a minute before it is refused, so holding automation (First moves, 1) works
 through an overload that refuses other writes. Liveness (`/api/health/live`) stays up throughout:
