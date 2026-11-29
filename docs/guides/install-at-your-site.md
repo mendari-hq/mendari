@@ -19,8 +19,8 @@ who runs that machine. It needs no Python and no knowledge of Mendari's internal
 | `proxy` | The only one the network reaches. It serves https with your certificate, sends plain http to https, and limits sign-in attempts per address. |
 | `engine` | Mendari: the console, the API, the audit trail. |
 | `postgres` | The database, never published on the machine's ports, its data in a Docker volume. |
-| `migrate` | Runs once at each start, before the engine: it brings the database up to date, and the engine does not start if it fails. |
-| `jobs` | Once a day: deletes kept inputs past their retention, verifies the audit trail and records its signed checkpoint, checks every agent for drift, and backs the database up. |
+| `migrate` | Runs once at each start, before the engine: it brings the database up to date (the engine never does), and the engine does not start if it fails. |
+| `jobs` | Once a day: deletes kept inputs past their retention, verifies the audit trail and records its signed checkpoint, checks each organization's agents for drift (asking the engine again until none is left), and backs the database up. |
 
 Every service restarts with the machine, has a memory limit, and writes bounded logs that never
 hold a request's body, a query string or a database statement.
@@ -273,16 +273,20 @@ git pull                  # the new version of this folder and of Mendari
 ./mendari-site upgrade    # or: ./mendari-site upgrade --image <image>@sha256:<digest>
 ```
 
-One command, six steps, each stopping the upgrade if it fails:
+One command, seven steps, each stopping the upgrade if it fails:
 
 1. The audit trail is verified with the new version and checked for forks, **read-only**,
    before anything changes (the checks the [incident runbook](../operations/incident-runbook.md)
    asks for before a deployment).
 2. The settings are read by the new version.
 3. A backup is made.
-4. The new version brings the database up to date, while the version running still serves.
-5. The new version is recorded in `.env`; the one before is kept.
-6. The services restart on the new version, and the script waits until they are healthy.
+4. The front, the jobs and the engine stop; the database stays up. Nothing serves from here
+   until the new version is up: once the database is migrated, it refuses what the version
+   before writes, and that version could not open it again.
+5. The new version brings the database up to date (`migrate`). If it cannot, the database is
+   as it was, and the version before starts again.
+6. The new version is recorded in `.env`; the one before is kept.
+7. The services start on the new version, and the script waits until they are healthy.
 
 To go back to the version before:
 
@@ -290,8 +294,19 @@ To go back to the version before:
 ./mendari-site rollback
 ```
 
-If the older version cannot read what the newer one wrote, restore the backup the upgrade made
-(step 3): it is the newest file in `backups/`.
+It first asks the version before, with a read-only command, whether it can open the database as
+it is now, and changes nothing until it knows. A version that changed what Mendari keeps in its
+database raised the database's mark when it migrated it, and an older version refuses that
+database rather than write to it under rules it does not know. Going back across such an
+upgrade is a restore of the backup the upgrade made, which drops what was decided since; the
+rollback says so, names the file, and does it when asked:
+
+```bash
+./mendari-site rollback --restore backups/<the backup the upgrade made>
+```
+
+[Upgrades and going back](../operations/upgrades.md) says what a mark is, and what an engine
+says when it meets one it cannot write to.
 
 ## In an emergency
 

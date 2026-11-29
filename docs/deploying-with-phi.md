@@ -28,12 +28,15 @@ The public sandbox and the project's own Vercel deployment are **synthetic only*
   signed in, or a key, that may read; in memberships mode today's calls are the operator's
   (`mendari usage`). In open mode (no sign-in) every caller gets the settings, which read the
   database, so there `/api/health` answers `500` while the database is down.
-- *Can it serve decisions now?* `GET` or `HEAD /api/health/ready` reads Mendari's table once
-  and reports the agents as start-up found them: `200` with `status` `ready`, or `degraded` while
-  an agent did not load or build (signed-in `/api/health` lists it under `invalid`); `503`
-  `unready` when the database does not answer within about 3.5 seconds or no agent is served. It
-  names fixed codes only (under `checks`, `database`: `ok` or `unreachable`; and `agents`: `ok`,
-  `degraded` or `none`), never an error's text. Use it
+- *Can it serve decisions now?* `GET` or `HEAD /api/health/ready` reads Mendari's tables and
+  their schema's mark once and reports the agents as start-up found them: `200` with `status`
+  `ready`, or `degraded` while an agent did not load or build (signed-in `/api/health` lists it
+  under `invalid`); `503` `unready` when the database does not answer within about 3.5 seconds,
+  when this instance writes nothing to it (an older schema nobody migrated, or a newer release
+  that migrated it under this instance: [Upgrades and going back](operations/upgrades.md)), or
+  when no agent is served. It names fixed codes only (under `checks`, `database`: `ok`,
+  `unreachable`, `not_migrated` or `fenced`; and `agents`: `ok`, `degraded` or `none`), never an
+  error's text. Use it
   for readiness (Kubernetes' `readinessProbe`, a load balancer's target health) and for status
   pages and uptime checks.
   Each instance reads the database at most once every 5 seconds whoever asks and keeps the
@@ -557,8 +560,8 @@ statements the current key signed are published, so keep the old public key publ
 the statements it signed.
 
 On Vercel the schedule is in `vercel.json` (`crons`, each daily in an hour of its own: the purge
-at 08:00 UTC, 4 am Eastern in summer and 3 am in winter, the monitor at 09:00 and the checkpoint
-at 10:00). Set `CRON_SECRET` (at least 16 random characters) for Production: Vercel Cron sends it
+at 08:00 UTC, 4 am Eastern in summer and 3 am in winter, the monitor at 09:00, 09:10 and 09:20,
+each run going on where the last stopped, and the checkpoint at 10:00). Set `CRON_SECRET` (at least 16 random characters) for Production: Vercel Cron sends it
 as a bearer token to each route, and `/api/internal/retention` purges as the command does; each
 answers `401` to anything else. Without `CRON_SECRET` (or with one too short, or with spaces
 around it, which the server ignores with a warning rather than refusing to start) the routes do
@@ -893,11 +896,18 @@ memberships mode, `mendari usage`) and in the decisions' errors.
     scheduled purge) monitors each organization with decisions in the last 30 days on its own,
     leaves out the status checks' organization (`MENDARI_STATUS_ORG`), and posts one alert per
     organization to `MENDARI_ALERT_WEBHOOK`, recorded; it first sends again the alerts still
-    pending, for 60 seconds at most (those left stay due). A Vercel function stops at 300
-    seconds, so it starts no organization after 180, which leaves the last one time for its
-    posts; the rest are counted and an alert names them, and each day's run starts at another
-    organization, so none is left every day. Its answer holds counts only. On Vercel
-    `vercel.json` runs it daily at 09:00 UTC;
+    pending, for 60 seconds at most (those left stay due). The server keeps the day: it lists
+    the day's organizations, claims each before a run starts it (two runs at once never take
+    the same one, and a claim a run that crashed left is taken again once it is five minutes
+    old), and marks it done. A Vercel function stops at 300 seconds, so a run starts no
+    organization after 180, which leaves the last one time for its posts, and the rest are the
+    next run's: a run that left some is recorded `partial`, with how many, `ok` once the day is
+    done, and a further run on a finished day monitors nothing and alerts nothing. The first run
+    of a day sends one alert naming the organizations the day before ended with unchecked, and
+    the System view's daily jobs check turns to attention for that day. Each day starts at
+    another organization. Its answer holds counts only: `left` (the day's organizations not
+    checked yet) and `monitored` among them. On Vercel `vercel.json` runs it at 09:00, 09:10 and
+    09:20 UTC; the one-machine install calls it until none is left, six times at most;
   - or `mendari monitor --db "$DATABASE_URL" --each-org` (the templates in `deploy/` run it
     daily), which reads which providers ran from the deployment records the server keeps and
     records nothing (it opens the database read-only), so it never sends a pending alert
@@ -1061,6 +1071,7 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_PHI_READ_KEYS` | none | Under `encrypt`, up to 4 keys (base64, comma-separated) the deployment opens with but never seals: the previous key during a rotation, or the next one before it becomes current | 3 |
 | `MENDARI_RETENTION_DAYS` | 30 (1 to 36500) | How long kept inputs and notes are kept, by `mendari phi purge` and the scheduled purge | 3 |
 | `CRON_SECRET` | unset: no scheduled purge, checkpoint or monitor | At least 16 random characters, no spaces around them: Vercel Cron's bearer token for `/api/internal/retention`, `/api/internal/checkpoint` and `/api/internal/monitor` (otherwise unused, with a warning: they stay off) | 3 |
+| `MENDARI_MIGRATE` | `off` for `mendari serve`; `on` for the hosted entry point (its environments each have a database of their own) | `on`: the server brings its database's stores up to this release's schema when it starts; `off`: only `mendari migrate` (or the one-machine install's `migrate`) does, and a server on an older database reads it, writes nothing and says `not_migrated` on readiness ([Upgrades and going back](operations/upgrades.md)). Anything else stops the server | 1 |
 | `MENDARI_CHECKPOINT_KEY` | unset: nothing signed or published | 32 random bytes in base64, the Ed25519 key that signs the daily checkpoint (`GET /api/audit/checkpoint`); a malformed one stops the server | 3 |
 | `MENDARI_MAX_BODY_BYTES` | 4 MiB (64 KiB at least) | The largest request body; a `413` above it | 1 |
 | `MENDARI_REGISTRY_URL` | unset: the console offers no registry | The agent registry the console's Agents view searches and adds from, and the one `mendari pull` reads: https (plain http to this machine only), with no user or password in it; anything else stops the server, naming the setting and never its value. Adding a version from it also needs `MENDARI_AGENT_STORE=on` ([Adopting an agent](guides/adopting-an-agent.md)) | 5 |

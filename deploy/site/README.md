@@ -28,9 +28,9 @@ with real patient data until its external security review is done.
 | File | What it is |
 |---|---|
 | `mendari-site` | The one command: `install`, `status`, `start`, `stop`, `upgrade`, `rollback`, `backup`, `restore`, `verify`, `hold`, `holds`, `lift`, `logs`, `forget`. `./mendari-site help` lists them. |
-| `docker-compose.yml` | The five services: `postgres`, `migrate` (runs once at each start), `engine`, `proxy` and `jobs`. Use `mendari-site`, not this file by hand. |
+| `docker-compose.yml` | The five services: `postgres`, `migrate` (runs once at each start: the one step that migrates the database), `engine`, `proxy` and `jobs`. Use `mendari-site`, not this file by hand. |
 | `proxy.conf` | The front: TLS with the certificate in `tls/`, http redirected to https, a limit per address on sign-in, and a log that never holds a query string. |
-| `jobs.sh` | The daily jobs, in order: retention, the audit trail's checkpoint, the drift check, a backup. A job that fails is said, never passed over. |
+| `jobs.sh` | The daily jobs, in order: retention, the audit trail's checkpoint, the drift check (called until every organization is checked, six times at most), a backup. A job that fails is said, never passed over. |
 
 ## What an install adds
 

@@ -92,7 +92,10 @@ somewhere of your own as well.
 After a restore, **before serving from it**:
 
 1. Stop automation and sign everyone out on the restored database: its holds and sessions are
-   the backup's, not the incident's.
+   the backup's, not the incident's. A backup an older release made holds that release's
+   schema: serve it with that release, or bring it up to the release you serve it with first
+   (`mendari migrate --db "$RESTORE_URL"`, with that release): until then this release writes
+   nothing to it ([Upgrades and going back](upgrades.md)).
 
    ```bash
    mendari automation hold --all-orgs --reason "restore, incident 7" --db "$RESTORE_URL"
@@ -159,11 +162,11 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 ## Starting over
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
-tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/1`), and
-so does the registry (`hub_meta` row `schema`: `mendari-registry/1`). Every start, and every
-command that opens the database, read-only ones included, reads the mark before anything else.
-The engine and the registry may share one database, as the hosted deployment's do: each checks
-only its own tables and mark.
+tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/2` since
+0.2.1), and so does the registry (`hub_meta` row `schema`: `mendari-registry/2`). Every start,
+and every command that opens the database, read-only ones included, reads the mark before
+anything else. The engine and the registry may share one database, as the hosted deployment's
+do: each checks only its own tables and mark.
 
 - **"This database was made by a pre-release version of Mendari and cannot be read or
   migrated."** The tables are there without the mark: a version from before the first release
@@ -172,6 +175,13 @@ only its own tables and mark.
 - **"This database was made by a newer Mendari."** The mark names a later schema than this
   release's. Run that release, or a later one, on it. Going back to this release is a restore
   of a backup this release made ([Backup and restore](#backup-and-restore)).
+- **"This database's mendari-engine schema is /1, older than this release's /2"** (readiness:
+  `not_migrated`). An older release made it, and nobody migrated it: this release reads it and
+  writes nothing. Stop every engine of the older release, back it up, and run `mendari migrate
+  --db "$DATABASE_URL"` ([Upgrades and going back](upgrades.md)). Nothing needs starting over.
+- **"this database was migrated to mendari-engine/2: stop this engine and run the release that
+  writes that mark"**, in an engine's error, or **`WriterFenced`** (readiness: `fenced`). A
+  newer release migrated the database under this engine: retire it and run that release.
 
 Keep the old database if anything in it may still be wanted: no release reads it again. Then
 give the server an empty one:

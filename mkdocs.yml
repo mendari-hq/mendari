@@ -80,6 +80,7 @@ nav:
       - Status checks: operations/status-checks.md
       - Running a registry: operations/registry.md
       - Agent store: operations/agent-store.md
+      - Upgrades and going back: operations/upgrades.md
       - Incident runbook: operations/incident-runbook.md
   - Reference:
       - Agent manifest: spec/agent-manifest.md

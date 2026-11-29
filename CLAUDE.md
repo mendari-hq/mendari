@@ -16,6 +16,8 @@ uv run pytest -m slow                     # the structural R4 gate over HL7's 5,
 # CI's older-releases job (ADR-0028): with MENDARI_TEST_DATABASE_URL, on Postgres too.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older
+MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
+uv run mendari migrate --db var/mendari.db --check   # what migrating a database would do
 # Postgres backend tests (Mendari's own container; never reuse another project's database).
 # "too many clients" there is the container's connection limit, not a bug: rerun that file alone.
 docker run -d --name mendari-pg-test -e POSTGRES_PASSWORD=mendari-test \
@@ -59,9 +61,19 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   and it lets through only the words that merely hold the letters (`package`, `packet`,
   `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
-  keeps no old name working (ADR-0026). Each store's schema is the first release's baseline
-  (`core/db.py`: `mendari-engine/1`, `mendari-registry/1`), and a database a pre-release made is
-  refused, never read or migrated. Every format the release writes is at `/1`.
+  keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
+  one migration since (`core/db.py`: `mendari-engine/2`, `mendari-registry/2`, ADR-0028), and a
+  database a pre-release made is refused, never read or migrated. Every other format the release
+  writes is at `/1`.
+- **An older writer is refused by the database** (ADR-0028). Every chained insert names the
+  mark its engine writes (`writer`, never hashed) and a trigger on the chain's table refuses
+  another or none: a newer release's migration fences a running older one (`WriterFenced`: 503,
+  readiness `fenced`). Only a named step migrates (`mendari migrate`, the site's `migrate`,
+  `MENDARI_MIGRATE=on`); an open that was not told to runs no DDL and writes nothing
+  (`NotMigrated`). Every change of a table, an event kind or a payload key raises the mark,
+  with a migration (`_migrate`, told the version it found): the pin (`tests/pins/`,
+  `tests/test_writer_pin.py`, the keys checked at the end of a run) fails one that does not,
+  unless it records it as compatible with a reason, and a released mark's pin never changes.
 - **The agent and its service.** The governed unit is the agent: `agent_id`, `agent_version`
   and `agent_digest` in decisions, records and the database (a decision's JSON names it under
   `agent`: `id`, `version`, `digest`). The process that answers for an `agent` variant is its
