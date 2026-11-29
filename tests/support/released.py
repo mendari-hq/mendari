@@ -92,7 +92,7 @@ def downgrade(target: str, kind: str) -> None:
     chain = CHAIN[kind]
     rule = f"{chain}_writer"
     if postgres(target):
-        first = [f"ALTER TABLE {chain} DROP CONSTRAINT {rule}"]
+        first = [f"DROP TRIGGER {rule} ON {chain}", f"DROP FUNCTION {rule}()"]
     else:
         first = [f"DROP TRIGGER {rule}"]
     execute(
@@ -182,11 +182,18 @@ def _postgres_catalog(target: str) -> dict[str, Any]:
             )
         }
         triggers = {
-            str(row[0]): str(row[1])
+            str(row[0]): (str(row[1]), str(row[2]).replace(f"{schema}.", ""))
             for row in connection.execute(
-                "SELECT t.tgname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = "
-                "t.tgrelid WHERE c.relnamespace = current_schema()::regnamespace "
-                "AND NOT t.tgisinternal"
+                "SELECT t.tgname, c.relname, pg_get_triggerdef(t.oid) FROM pg_trigger t "
+                "JOIN pg_class c ON c.oid = t.tgrelid "
+                "WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal"
+            )
+        }
+        functions = {
+            str(row[0]): str(row[1]).replace(f"{schema}.", "")
+            for row in connection.execute(
+                "SELECT p.proname, pg_get_functiondef(p.oid) FROM pg_proc p "
+                "WHERE p.pronamespace = current_schema()::regnamespace"
             )
         }
     return {
@@ -194,6 +201,7 @@ def _postgres_catalog(target: str) -> dict[str, Any]:
         "indexes": indexes,
         "constraints": constraints,
         "triggers": triggers,
+        "functions": functions,
     }
 
 
@@ -241,21 +249,19 @@ def mark_of(target: str, kind: str) -> str | None:
 
 
 def raise_rule(target: str, kind: str, number: int) -> None:
-    """The chain table's rule replaced by hand with one that takes only writer `number`: what a
-    newer release's migration does under an engine that is running."""
-    chain = CHAIN[kind]
-    rule = f"{chain}_writer"
+    """The chain table's rule replaced by hand with one that takes only writer `number`, as a
+    newer release's migration replaces it (`core/db.py` `_fence`) under an engine that is
+    running: the mark is left as it is."""
+    from mendari.core.db import Baseline, PostgresSession, SqliteSession, _fence
+
+    newer = Baseline(**{**BASELINES[kind].__dict__, "version": number})
     if postgres(target):
-        execute(
-            target,
-            f"ALTER TABLE {chain} DROP CONSTRAINT {rule}",
-            f"ALTER TABLE {chain} ADD CONSTRAINT {rule} "
-            f"CHECK (writer IS NOT NULL AND writer = {number}) NOT VALID",
-        )
+        import psycopg
+
+        with psycopg.connect(target) as served, served.transaction():
+            _fence(PostgresSession(served), "postgres", newer)
         return
-    execute(
-        target,
-        f"DROP TRIGGER {rule}",
-        f"CREATE TRIGGER {rule} BEFORE INSERT ON {chain} FOR EACH ROW "
-        f"WHEN NEW.writer IS NOT {number} BEGIN SELECT RAISE(ROLLBACK, 'fenced by hand'); END",
-    )
+    with closing(sqlite3.connect(target, isolation_level=None)) as local:
+        local.execute("BEGIN IMMEDIATE")
+        _fence(SqliteSession(local), "sqlite", newer)
+        local.execute("COMMIT")

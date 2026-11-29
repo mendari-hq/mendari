@@ -777,12 +777,16 @@ def test_vercel_schedules_the_purge_the_monitor_and_the_checkpoint_daily(
 ) -> None:
     """The hosted schedule (LP-21n): each job once a day in an hour of its own, the purge two
     hours before the checkpoint, so the day's signed head covers what the purge chained even
-    when a run starts late in its hour. Each is a route of the server's that runs with Vercel
-    Cron's secret and refuses a request without it."""
+    when a run starts late in its hour. The monitor is called three times, ten minutes apart
+    (ADR-0028): each run goes on where the last stopped, a finished day does nothing, and each
+    entry is once a day, as a plan that runs a job once a day takes it. Each is a route of the
+    server's that runs with Vercel Cron's secret and refuses a request without it."""
     crons = json.loads((ROOT / "vercel.json").read_text())["crons"]
     assert crons == [
         {"path": "/api/internal/retention", "schedule": "0 8 * * *"},
         {"path": "/api/internal/monitor", "schedule": "0 9 * * *"},
+        {"path": "/api/internal/monitor", "schedule": "10 9 * * *"},
+        {"path": "/api/internal/monitor", "schedule": "20 9 * * *"},
         {"path": "/api/internal/checkpoint", "schedule": "0 10 * * *"},
     ]
     paths = {getattr(route, "path", "") for route in create_app(db_path=tmp_path / "b.db").routes}

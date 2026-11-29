@@ -285,6 +285,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if args.registry and not (sharing or args.publish):  # where neither goes: ignored
         raise MendariError("--registry is for a shared or published run: add --share or --publish")
     targets = _targets(args)
+    # The report's store, opened before the run: one that writes nothing (ADR-0028: an older
+    # schema not migrated) is refused now, not after a run it could not keep.
+    kept = AuditStore(args.db) if args.db else None
+    if kept is not None:
+        kept.check_writable()
     if sharing:
         # A site's run (LP-22f): the ticket first, bound to the whole dataset file and the
         # configuration (the deterministic arm unless --provider names one), then the run.
@@ -339,8 +344,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
         else:  # a device such as /dev/stdout
             print("note: --out is not a file, so no ledger is written beside it", file=sys.stderr)
         out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    if args.db:
-        AuditStore(args.db).save_report(report, ledger=run.ledger.dumps(), usage=run.usage)
+    if kept is not None:
+        kept.save_report(report, ledger=run.ledger.dumps(), usage=run.usage)
     if publisher_key is not None:
         # Counts only (mendari.publisher-evaluation/1), signed with a namespace key, sent with
         # its publisher token: the registry re-runs a local configuration and refuses counts
@@ -1239,9 +1244,9 @@ def cmd_audit_verify(args: argparse.Namespace) -> int:
 
 def cmd_audit_checkpoint(args: argparse.Namespace) -> int:
     """Verify from the last checkpoint and, when the chain holds, record its head as the next
-    one (LP-21j), outside the chain; exit 1 when it is broken (nothing recorded). Opening the
-    database migrates it, as every command that writes does; the checkpoint is the one row
-    written: nothing is marked or chained."""
+    one (LP-21j), outside the chain; exit 1 when it is broken (nothing recorded). The checkpoint
+    is the one row written: nothing is marked or chained. A database an older release made is
+    not migrated here (ADR-0028): the checkpoint is refused, naming `mendari migrate`."""
     from mendari.core.checkpoint import checkpoint_key
 
     key = checkpoint_key()  # a malformed key fails before anything is opened
@@ -3180,7 +3185,8 @@ def cmd_phi_purge(args: argparse.Namespace) -> int:
 def cmd_phi_rotate(args: argparse.Namespace) -> int:
     """Re-seal under the current PHI key, or (`--check`) show, marking nothing, whether
     everything opens with it alone. JSON on stdout: key ids and counts, never a key or a value.
-    A database from an older release is still migrated on opening, as by every command."""
+    A database an older release made is not migrated here (ADR-0028): its check reads it, and a
+    rotation is refused, naming `mendari migrate`."""
     from mendari.core.phi import phi_policy
 
     policy = phi_policy()

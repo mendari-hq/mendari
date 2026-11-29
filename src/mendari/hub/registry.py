@@ -2337,6 +2337,12 @@ def create_registry_app(
     return _registry_app(RegistryStore(target, migrate_url=migrate_url), owned=True)
 
 
+def _refused_writes(error: WritesRefused) -> JSONResponse:
+    """A write this registry cannot make (ADR-0028), as a 503 that says why: not the caller's
+    fault, and another instance may take it."""
+    return JSONResponse({"error": type(error).__name__, "detail": str(error)}, 503)
+
+
 def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -2395,25 +2401,41 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
 
     @app.middleware("http")
     async def _limits_and_headers(request: Request, call_next: Any) -> Response:
-        """The rate first (no body read, nothing stored for a refused request), then every
-        answer's headers, refusals and errors included."""
+        """A write while the store writes nothing (ADR-0028: an older schema not migrated, or a
+        newer release's fence) is a 503 before anything else; then the rate (no body read,
+        nothing stored for a refused request), then every answer's headers, refusals and errors
+        included."""
         refused = None
-        if limiter.on:  # database work, off the event loop
-            refused = await run_in_threadpool(lambda: limiter.hit(*_rate_class(request, known)))
-        if refused is not None:
-            response: Response = JSONResponse(
-                {"error": "RateLimited", "detail": f"too many requests ({refused.limit})"},
-                429,
-                headers={"Retry-After": str(refused.retry_after)},
-            )
+        response: Response
+        writes_refused = store.writes_refused
+        if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+            response = _refused_writes(writes_refused)
         else:
-            response = await call_next(request)
+            try:
+                if limiter.on:  # database work, off the event loop
+                    refused = await run_in_threadpool(
+                        lambda: limiter.hit(*_rate_class(request, known))
+                    )
+                response = await call_next(request) if refused is None else _rate_limited(refused)
+            except WritesRefused as error:  # a limit's bucket is a write
+                response = _refused_writes(error)
         for name, value in _answer_headers(request).items():
             response.headers[name] = value
         if getattr(request.state, "badge", False):  # the badge's route answered: its headers
             for name, value in BADGE_HEADERS.items():
                 response.headers[name] = value
         return response
+
+    def _rate_limited(refused: Any) -> Response:
+        return JSONResponse(
+            {"error": "RateLimited", "detail": f"too many requests ({refused.limit})"},
+            429,
+            headers={"Retry-After": str(refused.retry_after)},
+        )
+
+    @app.exception_handler(WritesRefused)
+    async def _writes_refused(_: Request, error: WritesRefused) -> JSONResponse:
+        return _refused_writes(error)
 
     @app.exception_handler(HubError)
     async def _hub_error(_: Request, error: HubError) -> JSONResponse:

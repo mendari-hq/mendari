@@ -8,8 +8,9 @@
 #   ./mendari-site status      what is running, whether it is ready, the last backup
 #   ./mendari-site start       start (or restart after editing .env)
 #   ./mendari-site stop        stop everything; the data stays
-#   ./mendari-site upgrade     a new version: check the audit trail, back up, migrate, restart
-#   ./mendari-site rollback    back to the version before the last upgrade
+#   ./mendari-site upgrade     a new version: check, back up, stop, migrate, start the new one
+#   ./mendari-site rollback    back to the version before the last upgrade, if it can open the
+#                              database; --restore F: across a migration, with its backup F
 #   ./mendari-site backup      back the database up now
 #   ./mendari-site restore F   put a backup back, verified, with all automation held
 #   ./mendari-site verify      verify the whole audit trail, read-only
@@ -208,10 +209,39 @@ need_database() {
 }
 
 # Bring the database up to date with the engine image in use, in a container of its own,
-# before any service is replaced: when it fails, the database is left as it was and whatever
-# was serving still is. (The database server is started for it if it is not running.)
+# before any service is replaced: when it fails, the database is left as it was. It is the one
+# step that migrates (ADR-0028): no engine does it at its start. (The database server is
+# started for it if it is not running.)
 migrate_now() {
     quietly run --rm -T migrate
+}
+
+# Stop what writes to the database (the front first, then the jobs and the engine), leaving
+# the database up: before a migration, which the version that was running could not work
+# under (the database refuses what it writes from then on), and before a restore.
+stop_writers() {
+    compose stop proxy jobs engine
+}
+
+# opens_with IMAGE: whether IMAGE's engine can open the database as it is now, asked with a
+# read-only command of that image (nothing is written). A release older than the database's
+# schema refuses it at open, with these words; any other failure is not this question's.
+opens_with() {
+    said=$(COMPOSE_PROGRESS=quiet MENDARI_IMAGE=$1 docker compose --project-directory "$here" \
+        -f "$here/docker-compose.yml" run --rm --no-deps -T engine sh -c \
+        'mendari audit verify --since-checkpoint --db "$DATABASE_URL"' 2>&1) && return 0
+    case $said in
+    *"made by a newer Mendari"*) return 1 ;;
+    esac
+    return 0
+}
+
+# What an upgrade leaves for a rollback (backups/.upgrade): the version it left, the one it
+# went to, and the backup it made before it migrated.
+UPGRADE_NOTE=.upgrade
+
+upgrade_note() {
+    sed -n "s/^$1=//p" "$here/backups/$UPGRADE_NOTE" 2>/dev/null | tail -n 1
 }
 
 # The usual reasons Docker cannot start the services, said plainly. $1: what Compose wrote.
@@ -434,56 +464,130 @@ cmd_upgrade() {
 
     if has_database; then
         need_database
-        step "1 of 6. The audit trail, checked with the new version, read-only"
+        step "1 of 7. The audit trail, checked with the new version, read-only"
         in_engine "$VERIFY" ||
             die "the audit trail does not verify. Nothing was changed, and the version running is still $current. Do not upgrade: follow docs/operations/incident-runbook.md."
         in_jobs forks ||
             die "the audit trail did not pass the check for forks. Nothing was changed, and the version running is still $current. Do not upgrade: follow docs/operations/incident-runbook.md."
     else
-        step "1 of 6. No database yet (this deployment never started): nothing to verify"
+        step "1 of 7. No database yet (this deployment never started): nothing to verify"
     fi
 
-    step "2 of 6. The settings, read by the new version"
+    step "2 of 7. The settings, read by the new version"
     quietly run --rm --no-deps -T engine python -m mendari.install check ||
         die "the new version does not start on these settings (the line above says why). Nothing was changed, and the version running is still $current."
 
+    backup_made=
     if has_database; then
-        step "3 of 6. A backup, before anything changes"
+        step "3 of 7. A backup, before anything changes"
         cmd_backup
+        backup_made=$(find "$here/backups" -maxdepth 1 -name 'mendari-*.dump' | sort | tail -n 1)
+        backup_made=$(basename "${backup_made:-none}")
     else
-        step "3 of 6. No database yet: nothing to back up"
+        step "3 of 7. No database yet: nothing to back up"
     fi
 
-    step "4 of 6. The database, brought up to date by the new version (the one running still serves)"
-    migrate_now ||
-        die "the new version could not bring the database up to date (the lines above say why). The version running is still $current, and .env still names it. The backup made just now is the newest in backups/."
+    # The version running is stopped before the new one migrates: once the database is
+    # migrated, it refuses what an older version writes (ADR-0028), and that version could not
+    # open it again. Nothing serves from here until the new version is up.
+    step "4 of 7. Stopping the version running ($current); the database stays up"
+    stop_writers || die "the version running could not be stopped. Nothing was migrated."
+
+    step "5 of 7. The database, brought up to date by the new version"
+    if ! migrate_now; then
+        unset MENDARI_IMAGE
+        say "Starting $current again." >&2
+        up_and_wait ||
+            die "the new version could not bring the database up to date, and $current did not start again on it. The database is as it was if the step failed before it changed anything: restore the backup made just now if $current still does not start (./mendari-site restore backups/$backup_made)."
+        die "the new version could not bring the database up to date (the lines above say why). Each store's migration is all or nothing: $current serves again, and .env still names it. The backup made just now is backups/$backup_made."
+    fi
     unset MENDARI_IMAGE
+    printf 'from=%s\nto=%s\nbackup=%s\n' "$current" "$image" "$backup_made" \
+        >"$here/backups/$UPGRADE_NOTE"
 
-    step "5 of 6. Recording the new version (the one before is kept for a rollback)"
+    step "6 of 7. Recording the new version (the one before is kept for a rollback)"
     in_image "$image" image --dir /site --image "$image" </dev/null ||
-        die "the new version could not be recorded in .env. The version running is still $current."
+        die "the new version could not be recorded in .env, and the database is migrated: nothing serves. Run this upgrade again, or go back with a restore: ./mendari-site rollback --restore backups/$backup_made."
 
-    step "6 of 6. Restarting on the new version"
+    step "7 of 7. Starting the new version"
     up_and_wait ||
-        die "the new version did not come up. To go back to $current: ./mendari-site rollback. If the old version does not start on the database as it is now, restore the backup just made: ./mendari-site restore backups/<the newest file>."
+        die "the new version did not come up. './mendari-site logs engine' says why. An older version cannot open the database it migrated: going back is './mendari-site rollback --restore backups/$backup_made'."
     say ""
     say "Upgraded to $image."
-    say "To go back: ./mendari-site rollback (the version before is kept, and so is the backup"
-    say "made just now, in case the older version cannot read what the new one wrote)."
+    say "To go back: ./mendari-site rollback. If this version migrated the database, an older"
+    say "one cannot open it, and going back is a restore of the backup made just now"
+    say "(backups/$backup_made): ./mendari-site rollback says which, before it changes anything."
 }
 
 cmd_rollback() {
+    restore_from=
+    sure=
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --restore)
+            [ $# -ge 2 ] || die "rollback: --restore needs the backup the upgrade made (backups/mendari-<time>.dump)"
+            restore_from=$2
+            shift 2
+            ;;
+        --yes)
+            sure=--yes
+            shift
+            ;;
+        *) die "rollback: no option $1 (--restore FILE, across a migration)" ;;
+        esac
+    done
     need_settings
     need_docker
     current=$(setting MENDARI_IMAGE)
+    previous=$(setting MENDARI_IMAGE_PREVIOUS)
+    [ -n "$previous" ] || die "there is no earlier version to go back to. Nothing was changed."
+    backup_made=$(upgrade_note backup)
+    [ "$(upgrade_note to)" = "$current" ] || backup_made=
+
+    # First, before anything changes: can the version before open the database as it is now?
+    # An upgrade that migrated it raised its schema's mark, which an older version refuses.
+    step "Whether $previous can open the database as it is now (read-only)"
+    if has_database; then
+        need_database
+        if opens_with "$previous"; then
+            across=no
+        else
+            across=yes
+        fi
+    else
+        across=no
+    fi
+    if [ "$across" = yes ] && [ -z "$restore_from" ]; then
+        die "$previous cannot open the database as it is now: the upgrade to $current migrated it, and an older version refuses a newer schema rather than write under rules it does not know. Going back across a migration is a restore of the backup the upgrade made, which puts the database back as it was before the upgrade and drops what was decided since: ./mendari-site rollback --restore backups/${backup_made:-<the backup the upgrade made>}. Nothing was changed."
+    fi
+    if [ "$across" = no ] && [ -n "$restore_from" ]; then
+        die "$previous opens the database as it is now: go back without --restore (./mendari-site rollback). Nothing was changed."
+    fi
+
+    if [ "$across" = yes ]; then
+        # Across a migration: the version before, recorded, restores the backup the upgrade
+        # made and starts on it. Should the restore fail, the newer version is recorded again.
+        in_image "$current" image --dir /site --back </dev/null ||
+            die "the version before could not be recorded in .env. Nothing was changed."
+        # shellcheck disable=SC2086  # $sure is one option, or nothing
+        if ! (cmd_restore $sure "$restore_from"); then
+            in_image "$previous" image --dir /site --back </dev/null || true
+            up_and_wait || true
+            die "the restore did not go through (the lines above say why), so $current is recorded again in .env. Nothing of the database was replaced unless the restore said so."
+        fi
+        say ""
+        say "Back on $previous, on the database as it was before the upgrade ($restore_from)."
+        return 0
+    fi
+
     in_image "$current" image --dir /site --back </dev/null ||
-        die "there is no earlier version to go back to. Nothing was changed."
-    step "Restarting on $(setting MENDARI_IMAGE)"
+        die "the version before could not be recorded in .env. Nothing was changed."
+    step "Restarting on $previous"
     if ! migrate_now || ! up_and_wait; then
-        die "the earlier version did not come up on this database. Restore the backup made before the upgrade: ./mendari-site restore backups/<file>."
+        die "$previous did not come up on this database (the lines above say why). Go back to $current with ./mendari-site rollback, which records it again."
     fi
     say ""
-    say "Back on $(setting MENDARI_IMAGE). './mendari-site rollback' again returns to $current."
+    say "Back on $previous. './mendari-site rollback' again returns to $current."
 }
 
 cmd_restore() {
@@ -542,7 +646,11 @@ cmd_restore() {
     in_jobs swap "$restored" "$before" ||
         die "the restored database could not be put in place. The database as it was is still the one named mendari, or is kept as $before: './mendari-site logs postgres' says which."
 
-    step "5 of 6. Before serving from it: all automation held, everyone signed out, a checkpoint"
+    step "5 of 6. Before serving from it: brought up to date, all automation held, everyone signed out, a checkpoint"
+    # A backup an older version made is migrated by the version that will serve it (ADR-0028),
+    # before anything is written to it.
+    migrate_now ||
+        die "the restored database could not be brought up to date by $(setting MENDARI_IMAGE), so Mendari was not started. The database as it was is kept as $before."
     in_engine 'mendari automation hold --all-orgs --reason "restored from a backup" --db "$DATABASE_URL" &&
         mendari access end-sessions --kind all --reason "restored from a backup" --db "$DATABASE_URL"' ||
         die "automation could not be held on the restored database, so Mendari was not started. Run ./mendari-site hold \"restored from a backup\", then ./mendari-site start."
@@ -618,7 +726,7 @@ cmd_logs() {
 }
 
 usage() {
-    sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,26p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 command=${1:-help}
@@ -629,7 +737,7 @@ status) cmd_status ;;
 start) cmd_start ;;
 stop) cmd_stop ;;
 upgrade) cmd_upgrade "$@" ;;
-rollback) cmd_rollback ;;
+rollback) cmd_rollback "$@" ;;
 backup) cmd_backup ;;
 restore) cmd_restore "$@" ;;
 verify) cmd_verify ;;

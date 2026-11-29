@@ -8,6 +8,8 @@
   "crons": [
     { "path": "/api/internal/retention", "schedule": "0 8 * * *" },
     { "path": "/api/internal/monitor", "schedule": "0 9 * * *" },
+    { "path": "/api/internal/monitor", "schedule": "10 9 * * *" },
+    { "path": "/api/internal/monitor", "schedule": "20 9 * * *" },
     { "path": "/api/internal/checkpoint", "schedule": "0 10 * * *" }
   ],
   "functions": {

@@ -31,13 +31,14 @@ that was not told to runs no DDL at all and writes nothing: the backend refuses 
 
 **The fence** (ADR-0028). The anchor is each store's chain table, and every row a writer of
 this release chains names the version it writes (`writer`). The database refuses a row that
-names another, or none, as an older release's insert does: on SQLite a trigger before insert
-that rolls the transaction back, on Postgres a check constraint (`writer IS NOT NULL AND writer
-= N`, since a check passes when its expression is NULL) not validated against the rows already
-there. A migration that raises the mark replaces the rule in its transaction, so a release that
-is running when a newer one migrates is refused at its next chained write: that refusal is
-`WriterFenced`, and from then on the backend writes nothing (`refusal`). `writer` is no part of
-an event's hash.
+names another, or none (NULL), as an older release's insert does: a trigger before insert on
+both databases, which reads only the new row and refuses it with a message of its own that
+holds nothing of the row (a check constraint's refusal would carry the whole row, payload
+included, into the writer's error and the server's log). On SQLite it rolls the transaction
+back; on Postgres it raises `check_violation` naming the table. A migration that raises the
+mark replaces the rule in its transaction, so a release that is running when a newer one
+migrates is refused at its next chained write: that refusal is `WriterFenced`, and from then
+on the backend writes nothing (`refusal`). `writer` is no part of an event's hash.
 
 `read_only` opens an existing database to read it and nothing else (LP-15: `audit verify`,
 `audit export`, `feedback export`, `monitor`): no file or folder is created, no schema written,
@@ -148,27 +149,37 @@ def fence_name(baseline: Baseline) -> str:
     return f"{baseline.anchor}_writer"
 
 
-# What SQLite's rule says when it refuses a row (an older release sees it in its error).
-FENCED = "this database takes chained rows only from the release its schema mark names"
+def fenced_message(baseline: Baseline) -> str:
+    """What the rule says when it refuses a row: the operator reads it in the refused engine's
+    error. No `%`, `'` or `?` (it is written into the trigger's own text)."""
+    return (
+        f"this database was migrated to {baseline.mark}: stop this engine and run the release "
+        "that writes that mark"
+    )
 
 
 def _fence(db: Session, kind: str, baseline: Baseline) -> None:
     """The rule on the store's chain at the baseline's version, in place of any before it: a
-    new row names that writer, or the database refuses it and nothing of its transaction is
-    kept. Rows already there are never read (Postgres: NOT VALID; events are never updated)."""
+    new row names that writer, or the database refuses it, with `fenced_message` and nothing of
+    the row, and nothing of its transaction is kept. A trigger before insert on both databases:
+    it reads the new row only, never one already there."""
     table, name, version = baseline.anchor, fence_name(baseline), baseline.version
+    said = fenced_message(baseline)
     if kind == "sqlite":
         db.all(f"DROP TRIGGER IF EXISTS {name}")
         db.all(
             f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW "
-            f"WHEN NEW.writer IS NOT {version} BEGIN SELECT RAISE(ROLLBACK, '{FENCED}'); END"
+            f"WHEN NEW.writer IS NOT {version} BEGIN SELECT RAISE(ROLLBACK, '{said}'); END"
         )
         return
-    db.all(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}")
     db.all(
-        f"ALTER TABLE {table} ADD CONSTRAINT {name} "
-        f"CHECK (writer IS NOT NULL AND writer = {version}) NOT VALID"
+        f"CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $fence$ "
+        f"BEGIN IF NEW.writer IS DISTINCT FROM {version} THEN RAISE EXCEPTION '{said}' "
+        f"USING ERRCODE = 'check_violation', TABLE = '{table}', CONSTRAINT = '{name}'; "
+        "END IF; RETURN NEW; END $fence$"
     )
+    db.all(f"DROP TRIGGER IF EXISTS {name} ON {table}")
+    db.all(f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()")
 
 
 def _open_schema(
@@ -689,7 +700,8 @@ class PostgresBackend(Backend):
     def _fenced_by(self, error: BaseException) -> bool:
         import psycopg
 
-        # A check on the store's chain is its fence, whatever a later release names it.
+        # The fence's trigger refuses with `check_violation` naming the store's chain table,
+        # whatever a later release names its rule; nothing else on that table raises it.
         return isinstance(error, psycopg.errors.CheckViolation) and (
             error.diag.table_name == self.baseline.anchor
         )

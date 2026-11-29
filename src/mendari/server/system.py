@@ -713,7 +713,7 @@ def _monitored(d: Deployment) -> tuple[str, str | None]:
     summary = d.monitoring or {}
     ended, today = summary.get("ended"), summary.get("today")
     shown = today or ended
-    phrase = "every agent was checked for drift"
+    phrase = "the drift check ran"
     if shown is not None:
         done, listed = int(shown["done"]), int(shown["listed"])
         when = "today" if shown is today else f"on {ended['day']}" if ended else ""

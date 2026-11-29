@@ -2,14 +2,15 @@
 """ADR-0028, point 1: the chain's table refuses a writer that does not name the store's mark.
 
 Each chain's table (`audit_events`, `hub_events`) has a column, `writer`, that every chained
-insert fills with the number of the mark its engine writes, and a rule the database holds: on
-Postgres a check constraint, not validated against the rows already there, that refuses NULL
-too (a check passes when its expression is NULL, so `writer = 2` alone would take an older
-engine's insert, which names no writer); on SQLite a trigger before insert, `WHEN NEW.writer
-IS NOT 2`, that rolls the transaction back. An insert that names no writer, or another
-number, is refused, and nothing of its transaction is kept: an older release (0.1.2, 0.2.0)
-writes nothing to a store this release made or migrated, whether it started after the
-migration or was running through it.
+insert fills with the number of the mark its engine writes, and a rule the database holds: a
+trigger before insert on both databases, which refuses a row that names another writer or none
+(NULL) with a message of its own (on SQLite, `WHEN NEW.writer IS NOT 2`, rolling the
+transaction back; on Postgres, `IS DISTINCT FROM 2`, raising `check_violation`). Not a check
+constraint: its refusal carries the whole row, payload included, into the refused engine's
+error and the server's log. An insert that names no writer, or another number, is refused, and
+nothing of its transaction is kept: an older release (0.1.2, 0.2.0) writes nothing to a store
+this release made or migrated, whether it started after the migration or was running through
+it.
 
 `writer` is no part of an event's hash: the chain's format, its verification and every
 checkpoint signed are as they were. When this engine's own insert is refused (a newer release
@@ -145,16 +146,18 @@ def test_a_new_store_is_made_at_its_mark_with_the_column_and_the_rule(
     (writer,) = [column for column in found["columns"][table] if column[0] == "writer"]
     assert found["columns"][table][-1] == writer  # last, as a migration adds it
     assert not writer[2]  # nullable: the rows an older release chained have none
+    trigger_table, sql = found["triggers"][f"{table}_writer"]
+    assert trigger_table == table
+    said = f"this database was migrated to {baseline.mark}: stop this engine and run the release"
     if postgres(db_target):
-        kind_, definition, validated = found["constraints"][f"{table}.{table}_writer"]
-        assert kind_ == "c" and not validated  # NOT VALID: it never reads a row already there
-        assert definition == "CHECK (((writer IS NOT NULL) AND (writer = 2))) NOT VALID"
-        assert found["triggers"] == {}
+        assert f"BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {table}_writer()" in sql
+        function = found["functions"][f"{table}_writer"]
+        assert "IF NEW.writer IS DISTINCT FROM 2 THEN RAISE EXCEPTION" in function
+        assert "ERRCODE = 'check_violation'" in function and said in function
+        assert not [name for name in found["constraints"] if "writer" in name]
     else:
-        (trigger_table, sql) = found["triggers"][f"{table}_writer"]
-        assert trigger_table == table
         assert f"BEFORE INSERT ON {table}" in sql and "WHEN NEW.writer IS NOT 2" in sql
-        assert "RAISE(ROLLBACK" in sql
+        assert "RAISE(ROLLBACK" in sql and said in sql
 
 
 @pytest.mark.parametrize("writer", [OMITTED, None, 1, 3], ids=["none", "null", "older", "newer"])
@@ -185,26 +188,38 @@ def test_an_insert_that_names_the_mark_is_taken(kind: str, db_target: str) -> No
     assert len(_query(db_target, f"SELECT seq FROM {CHAIN[kind]}")) == chained + 1
 
 
-def test_on_postgres_a_check_that_reads_null_would_let_an_older_insert_through(
-    db_target: str,
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_refusal_says_what_to_do_and_holds_nothing_of_the_row(
+    kind: str, db_target: str
 ) -> None:
-    """Why the constraint says `writer IS NOT NULL`: a check passes when its expression is
-    NULL, so `CHECK (writer = 2)` takes an insert that names no writer."""
-    if not postgres(db_target):
-        pytest.skip("a Postgres check constraint")
-    execute(
-        db_target,
-        "CREATE TABLE naive (seq INTEGER, writer INTEGER)",
-        "ALTER TABLE naive ADD CONSTRAINT naive_writer CHECK (writer = 2) NOT VALID",
-        "INSERT INTO naive (seq) VALUES (1)",  # taken: NULL = 2 is NULL, and NULL passes
+    """What the refused engine reads, and the database's own log keeps: the rule's words, and
+    nothing of the event it refused. (A check constraint's refusal would carry the row, its
+    payload included, in `Failing row contains (...)`.)"""
+    with opened(kind, db_target) as store:
+        chain_something(kind, store)
+    canary = "zq-canary-payload-text"
+    prev = head(kind, db_target)
+    sql = OLDER_INSERT[kind].format(writer="", value="", prev=prev, hash="f" * 64)
+    sql = sql.replace("'{}'", f'\'{{"note":"{canary}"}}\'')
+    assert canary in sql
+    with pytest.raises(refusal_types(db_target)) as refused:
+        execute(db_target, sql)
+    error = refused.value
+    shown = " ".join(
+        str(part)
+        for part in (
+            error,
+            getattr(getattr(error, "diag", None), "message_detail", None),
+            getattr(getattr(error, "diag", None), "context", None),
+        )
     )
-    assert _query(db_target, "SELECT seq, writer FROM naive") == [(1, None)]
-    with AuditStore(db_target):
-        pass
-    import psycopg
-
-    with pytest.raises(psycopg.errors.CheckViolation):
-        older_insert("engine", db_target, OMITTED)
+    mark = "mendari-engine/2" if kind == "engine" else "mendari-registry/2"
+    assert f"this database was migrated to {mark}: stop this engine" in str(error)
+    assert canary not in shown and "Failing row" not in shown
+    if postgres(db_target):
+        diag = error.diag  # type: ignore[attr-defined]
+        assert (diag.sqlstate, diag.table_name) == ("23514", CHAIN[kind])
+        assert diag.message_detail is None
 
 
 # -- what the engine writes ----------------------------------------------------------------------

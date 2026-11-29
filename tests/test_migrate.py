@@ -40,7 +40,7 @@ from mendari.core import db as db_module
 from mendari.core.audit import _CHAIN_LOCK, _TABLES, ENGINE_SCHEMA, AuditStore, _migrate
 from mendari.core.db import Baseline
 from mendari.errors import MendariError, NotMigrated
-from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
+from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore, create_registry_app
 from mendari.install import main as install_main
 from mendari.mcp import McpServer
 from mendari.server.app import create_app
@@ -222,6 +222,9 @@ def test_commands_read_an_older_store_and_refuse_to_write_to_it(
     decided = ["decide", str(TRIAGE_DIR), "--db", db_target, "--text", "refill please"]
     assert main(decided) == 1
     assert "mendari migrate" in capsys.readouterr().err
+    evaluated = ["eval", str(TRIAGE_DIR), "--dataset", "test", "--db", db_target, "--limit", "2"]
+    assert main(evaluated) == 1  # before the run: it could not keep its report
+    assert "mendari migrate" in capsys.readouterr().err
     assert contents(db_target) == rows
 
 
@@ -249,6 +252,21 @@ def test_the_mcp_server_on_an_older_store_answers_a_decision_with_the_step(
              "params": {"name": "verify_audit", "arguments": {}}}
         )  # fmt: skip
         assert verified is not None and verified["result"]["isError"] is False
+    assert contents(db_target) == rows
+
+
+def test_the_registry_on_an_older_store_answers_a_write_with_503_and_reads(
+    db_target: str, triage_agent: Any
+) -> None:
+    populated(db_target, triage_agent)
+    rows = contents(db_target)
+    with TestClient(create_registry_app(db_target)) as client:
+        head = client.get("/v1/chain/head")
+        assert head.status_code == 200 and head.json()["events"] == 2  # it reads
+        refused = client.post("/v1/namespaces/acme/keys", json={})
+        assert refused.status_code == 503, refused.text
+        assert refused.json()["error"] == "NotMigrated"
+        assert "mendari migrate" in refused.json()["detail"]
     assert contents(db_target) == rows
 
 
