@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.2.1
 
 An older writer is refused by the database
 ([ADR-0028](docs/decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)). 0.2.0
