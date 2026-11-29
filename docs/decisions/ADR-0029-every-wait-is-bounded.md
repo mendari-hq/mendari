@@ -164,9 +164,10 @@ Read from the code and measured on 2026-11-28:
 - **Round trips:** none added, and one fewer for each exclusive session and snapshot.
 - **Connections:** six for each store in a process, where there were four; twelve where the
   registry is served from the same process.
-- **Settings:** ten, each with a default, in the operations guide with how to choose them.
-  Each wait has an off value (0), and so do the work at once and its share; the pools and the
-  threads are sizes.
+- **Settings:** ten, each with a default, in the operations guide with how to choose them, and
+  in each deployment's files with its default (a test holds them to the code). Each wait has an
+  off value (0), and so do the work at once and its share, each of which holds without the
+  other; the pools and the threads are sizes.
 - **Complexity:** the Postgres backend manages its transactions itself instead of leaving
   it to the driver.
 

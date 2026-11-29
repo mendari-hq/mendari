@@ -21,6 +21,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from mendari import install, settings
+from mendari.core.db import Bounds
 from mendari.errors import MendariError
 from mendari.server.app import create_app
 
@@ -120,6 +121,65 @@ def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more()
     assert sleep == "sleep" and pod["terminationGracePeriodSeconds"] == (
         int(seconds) + kube_drain + 10
     )
+
+
+def bounded_settings() -> dict[str, str]:
+    """ADR-0029's ten settings and the default of each, from the code that reads them: a wait in
+    seconds, a size, a count; the share of the work at once is half of it."""
+    bounds = Bounds()
+    return {
+        "MENDARI_DB_LOCK_WAIT_S": f"{bounds.lock_s:g}",
+        "MENDARI_DB_STATEMENT_S": f"{bounds.statement_s:g}",
+        "MENDARI_DB_IDLE_S": f"{bounds.idle_s:g}",
+        "MENDARI_DB_CONNECT_WAIT_S": f"{bounds.connect_s:g}",
+        "MENDARI_DB_POOL": str(bounds.readers),
+        "MENDARI_DB_WRITERS": str(bounds.writers),
+        "MENDARI_THREADS": str(settings.DEFAULT_THREADS),
+        "MENDARI_MAX_DECISIONS": str(settings.DEFAULT_MAX_DECISIONS),
+        "MENDARI_MAX_DECISIONS_PER_ORG": str(settings.DEFAULT_MAX_DECISIONS // 2),
+        "MENDARI_DRAIN_S": f"{settings.DEFAULT_DRAIN_S:g}",
+    }
+
+
+def shown_defaults(text: str) -> dict[str, str]:
+    """Each of the ten a deployment's file shows, and the value it shows: a line that sets it
+    (`NAME: "30"`, `NAME=30`) or, commented out, says what it is unless set."""
+    found = re.findall(r'(?m)^[ \t]*#?[ \t]*(MENDARI_[A-Z_]+)[:=][ \t]*"?([0-9.]+)"?', text)
+    return {name: value for name, value in found if name in bounded_settings()}
+
+
+def guide_rows() -> dict[str, str]:
+    """The operations guide's table of the ten ("Limits and quotas", "Every wait is bounded"):
+    each setting and its default as the table gives it."""
+    guide = (ROOT / "docs" / "deploying-with-phi.md").read_text()
+    table = guide.split("**Every wait is bounded**", 1)[1].split("How to choose them:", 1)[0]
+    return dict(re.findall(r"(?m)^\| `(MENDARI_[A-Z_]+)` \| ([^|]+) \|", table))
+
+
+def test_each_deployment_and_the_guide_show_every_bound_its_default_and_how_to_choose_it() -> None:
+    """ADR-0029's ten settings, each with its default and where to read how to choose it, in
+    every deployment's files (the one-machine install's compose file, the on-premises one's
+    settings, the Kubernetes example's) and in the operations guide, whose table names exactly
+    these ten and whose "How to choose them" names each. A setting added to the guide's table, or
+    a default changed in the code, fails here until every deployment says it too."""
+    ten = bounded_settings()
+    guide = guide_rows()
+    assert set(guide) == set(ten)
+    for name, default in ten.items():
+        said = guide[name].strip()
+        assert said.startswith("half" if name.endswith("_PER_ORG") else default), (name, said)
+    text = (ROOT / "docs" / "deploying-with-phi.md").read_text()
+    choose = text.split("How to choose them:", 1)[1].split("\n\n**", 1)[0]
+    assert [name for name in ten if f"`{name}`" not in choose] == []
+    files = {
+        "site": SITE / "docker-compose.yml",
+        "onprem": DEPLOY / "onprem" / ".env.example",
+        "kubernetes": DEPLOY / "kubernetes" / "mendari.yaml",
+    }
+    for where, path in files.items():
+        text = path.read_text()
+        assert shown_defaults(text) == ten, where
+        assert "deploying-with-phi.md" in text and "Limits and quotas" in text, where
 
 
 def test_compose_trusts_x_forwarded_for_from_the_gateway_a_proxy_on_the_host_comes_from() -> None:

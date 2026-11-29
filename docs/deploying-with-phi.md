@@ -845,25 +845,34 @@ own settings then hold, or the old wait without end. A value that is not a numbe
 
 How to choose them:
 
-- **The lock's wait.** A decision holds the chain's lock for a few milliseconds (5 with the
-  database on the same machine, 80 with it 5 ms away), so 5 s is a queue of hundreds of
-  decisions. `store.busy` with `lock` in normal running says the database is far, or slow:
-  measure before you raise it, and keep it below the idle bound.
-- **A statement and idle time.** No statement of a decision takes more than milliseconds, and no
-  transaction waits between two of its statements, so the bounds only ever end a holder that has
-  stopped (a frozen instance, a connection half open). Keep the idle bound well above the lock's.
+- **The lock's wait** (`MENDARI_DB_LOCK_WAIT_S`). A decision holds the chain's lock for a few
+  milliseconds (5 with the database on the same machine, 80 with it 5 ms away), so 5 s is a queue
+  of hundreds of decisions. `store.busy` with `lock` in normal running says the database is far,
+  or slow: measure before you raise it, and keep it below the idle bound.
+- **A statement and idle time** (`MENDARI_DB_STATEMENT_S`, `MENDARI_DB_IDLE_S`). No statement of a
+  decision takes more than milliseconds, and no transaction waits between two of its statements,
+  so the bounds only ever end a holder that has stopped (a frozen instance, a connection half
+  open). Keep the idle bound well above the lock's.
 - **The pools.** Each store a process opens keeps up to `MENDARI_DB_POOL` plus
   `MENDARI_DB_WRITERS` connections: 6, and 12 where the registry is served by the same engine.
   Times the instances, that is what the database (or its pooler) must accept. Two writers were
-  measured to cost nothing against one; one costs a quarter of the rate of writes.
+  measured to cost nothing against one; one costs a quarter of the rate of writes. A wait for a
+  connection (`MENDARI_DB_CONNECT_WAIT_S`) is a queue, not a stall: 32 decisions reaching their
+  record together in each of three processes, the database 5 ms away, were all recorded, the
+  slowest in 7.2 s, with two writers and 30 s; with one writer and 5 s, 23 of the 96 were refused
+  with no writer stalled. Keep it well above what your busiest burst queues, and below a
+  decision's deadline.
 - **The work at once.** Each decision holds a thread for as long as its model takes. With 40
   threads and 32 decisions waiting on a slow model, 8 still serve the review queue, holds and
-  readiness. Raise `MENDARI_THREADS` and `MENDARI_MAX_DECISIONS` together.
-- **The drain.** At least your providers' longest timeout (an agent's service 15 s, an LLM 30 s
-  unless a manifest says more; with the agent store on, 30 s, what an agent an organization
-  adds may take): a call under way when the stop comes keeps the time it started with, and
-  `mendari serve` refuses a shorter drain, naming the agent and the call. What is left of the
-  decision waits the drain at most. From the signal the server takes no new connection, its
+  readiness. Raise `MENDARI_THREADS` and `MENDARI_MAX_DECISIONS` together. Where more than one
+  organization uses an instance, `MENDARI_MAX_DECISIONS_PER_ORG` (half the work at once) keeps one
+  whose own service hangs from holding every slot for a deadline's length: lower it where many
+  organizations each send a little, and set it 0 only where one organization may take every slot.
+- **The drain** (`MENDARI_DRAIN_S`). At least your providers' longest timeout (an agent's service
+  15 s, an LLM 30 s unless a manifest says more; with the agent store on, 30 s, what an agent an
+  organization adds may take): a call under way when the stop comes keeps the time it started
+  with, and `mendari serve` refuses a shorter drain, naming the agent and the call. What is left
+  of the decision waits the drain at most. From the signal the server takes no new connection, its
   readiness's included, so take an instance out of its load balancer before you stop it:
   Kubernetes does so as it stops a pod, and the example's `preStop` wait (5 s) lets that reach
   every node first. Give the container the wait, the drain and ten seconds more. What is still
