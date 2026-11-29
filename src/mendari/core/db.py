@@ -654,6 +654,14 @@ class Backend(ABC):
         long read (a verification, an export): it takes the longer bound (`LONG_READ_S`)."""
 
     @abstractmethod
+    def atomic(self) -> Any:
+        """Context manager yielding a Session whose writes are kept together or not at all,
+        outside the chain's lock: counters in two tables, one call counted against two
+        limits. Postgres's plain session already is one transaction; SQLite's writes each
+        commit alone, so this one takes the database's write lock up front (as each of them
+        does in turn), waited for the busy timeout at most."""
+
+    @abstractmethod
     def snapshot(self, *, long: bool = False) -> Any:
         """Context manager yielding a Session to read in: all of it in one snapshot, so what
         other sessions commit while it is open is not seen (a check reading several tables
@@ -683,6 +691,21 @@ def _sqlite(connection: sqlite3.Connection, sql: str) -> None:
         if busy is None:
             raise
         raise busy from None
+
+
+@contextmanager
+def _immediate(connection: sqlite3.Connection) -> Iterator[None]:
+    """A SQLite transaction that takes the database's write lock up front (`BEGIN IMMEDIATE`,
+    waited for the busy timeout at most): committed when the block ends, rolled back when it
+    raises."""
+    _sqlite(connection, "BEGIN IMMEDIATE")
+    try:
+        yield
+        _sqlite(connection, "COMMIT")
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
 
 
 class SqliteSession(Session):
@@ -831,16 +854,18 @@ class SqliteBackend(Backend):
             if not exclusive:
                 yield SqliteSession(connection, backend=self)
                 return
-            # IMMEDIATE takes the write lock up front so hash-chain appends are serialised, and
-            # waits for it the busy timeout at most.
-            _sqlite(connection, "BEGIN IMMEDIATE")
-            try:
+            # IMMEDIATE takes the write lock up front so hash-chain appends are serialised.
+            with _immediate(connection):
                 yield SqliteSession(connection, exclusive=True, backend=self)
-                _sqlite(connection, "COMMIT")
-            except BaseException:
-                if connection.in_transaction:
-                    connection.execute("ROLLBACK")
-                raise
+
+    @contextmanager
+    def atomic(self) -> Iterator[Session]:
+        if self.read_only:
+            raise MendariError("this database was opened read-only: nothing is written to it")
+        if self.refusal is not None:
+            raise self.refusal
+        with self._connect() as connection, _immediate(connection):
+            yield SqliteSession(connection, backend=self)
 
     def _fenced_by(self, error: BaseException) -> bool:
         # The only trigger of a store is its fence, which refuses with RAISE(ROLLBACK).
@@ -1174,6 +1199,12 @@ class PostgresBackend(Backend):
             pool, lock_key = self._readers, None
         with self._transaction(pool, self._level(), long=long, lock_key=lock_key) as connection:
             yield PostgresSession(connection, exclusive=exclusive, backend=self)
+
+    @contextmanager
+    def atomic(self) -> Iterator[Session]:
+        # A plain session is one transaction already: its writes commit together or not at all.
+        with self.session(exclusive=False) as db:
+            yield db
 
     def _fenced_by(self, error: BaseException) -> bool:
         import psycopg

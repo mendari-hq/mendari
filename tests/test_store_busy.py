@@ -322,7 +322,7 @@ def test_a_call_whose_budget_meets_a_busy_store_is_not_made(
 
     gateway(monkeypatch, answer)
     client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100})
-    refusing(monkeypatch, "consume")
+    refusing(monkeypatch, "consume_call")
     decided = client.post(DECIDE, json=message("I need a refill of my lisinopril"))
     assert decided.status_code == 200, decided.text
     body = decided.json()

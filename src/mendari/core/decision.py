@@ -291,16 +291,24 @@ class CallBudget:
         if refused is not None:
             raise refused
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
+        org = tenancy.current() or tenancy.DEFAULT_ORG
+        limit = self.org_limits.get(metric)
         try:
-            if metric in self.org_limits:
-                self._charge_org(metric)
-            if provider_type in self.limits:
-                self.store.consume(provider_type, daily_limit=self.limits[provider_type])
+            # The organization's quota and the deployment's budget in one transaction: a call
+            # either refuses, or a busy store, is counted by neither, since it is never made.
+            reached = self.store.consume_call(
+                provider_type,
+                budget=provider_type in self.limits,
+                daily_limit=self.limits.get(provider_type),
+                quota=None if limit is None else (org, metric, limit),
+            )
         except StoreBusy:
             # A call whose budget could not be counted is not made (ADR-0029): the provider
             # fails as one that cannot answer does, and the decision, recorded, goes to a
             # person, where the calls already made for it would otherwise be thrown away.
             raise ProviderError("unavailable", BUDGET_BUSY) from None
+        if reached is not None and reached == limit and self.on_quota_reached is not None:
+            self.on_quota_reached(org, metric, limit)
 
     def admit_decision(self) -> None:
         """Count one decision against its organization's quota (`quota_exhausted` over it).

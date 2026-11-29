@@ -705,6 +705,40 @@ def test_each_organization_has_its_own_quota_and_evaluations_spend_their_own(
     ]  # once each, when reached
 
 
+def test_a_call_the_budget_refuses_spends_no_quota(store: AuditStore) -> None:
+    """A remote call is counted against its organization's quota and the deployment's daily
+    budget together, before it is made: refused by either, it is counted by neither. Before,
+    the organization's count was committed first, so a call the budget then refused was never
+    made and still spent the organization's quota."""
+    budget = CallBudget(store, {"llm": 1}, org_limits={"llm": 5, "eval_llm": 5})
+    with tenancy.acting_for("north"):
+        budget.acquire("llm")  # counted by both
+        for spending in (budget, budget.for_evaluation()):
+            with pytest.raises(ProviderError, match="budget_exhausted"):
+                spending.acquire("llm")
+    assert store.org_usage("north") == {"llm": 1}
+    assert store.usage("llm") == 1
+
+
+def test_a_call_a_busy_store_refuses_spends_no_quota(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer holds today's row of the deployment's budget, stalled: the call is not
+    made (`unavailable`), and its organization's quota is not spent either (Postgres: on
+    SQLite the writer holds the whole database, which the quota's count waits for too)."""
+    from tests.test_bounds import budget_row_held
+
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    with AuditStore(db_target) as store:
+        budget = CallBudget(store, {"llm": 100}, org_limits={"llm": 5})
+        with tenancy.acting_for("north"):
+            budget.acquire("llm")
+            with budget_row_held(store, db_target), pytest.raises(ProviderError) as refused:
+                budget.acquire("llm")
+        assert refused.value.code == "unavailable"
+        assert store.org_usage("north") == {"llm": 1}
+
+
 def test_every_quota_is_read_and_an_evaluation_s_large_quota_is_warned_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
