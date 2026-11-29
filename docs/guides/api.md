@@ -206,6 +206,32 @@ What each call needs (public, `read`, `decide`, an administrator, …) comes fro
 rules; a running server's `/docs` lists every call with it. Setting up sign-in, roles and keys is
 in [Deploying with real patient data](../deploying-with-phi.md).
 
+## When to try again
+
+A `503` with a `Retry-After` (seconds, between 1 and 3) is a deployment that could not take
+your request now: its database was too busy, it runs as much work that calls a model as it
+may at once, or it made a decision it could not record ([Every wait is
+bounded](../decisions/ADR-0029-every-wait-is-bounded.md)). It kept nothing of the request, a
+decision's included (one it made and could not record has no effect: act on none of it), so
+**send it again after those seconds**, a few times. Mendari's own callers do: the console, the
+Hub's pages, the command line's commands against a registry or an engine, the sandbox's worker
+and scripts, and the one-machine install's daily jobs, three tries in all (the jobs, five).
+
+Do not send again:
+
+- **a `503` without a `Retry-After`**: it is not about load (a provider this deployment has not
+  set up, an instance whose database it may not write to); its `detail` says what;
+- **another refusal**: a `429` says when its limit has room again (`Retry-After`, up to the
+  day's end for a daily cap), and a `4xx` will be refused the same way;
+- **a request whose answer never came** (the connection was cut, your client gave up waiting):
+  it may have been done. Until requests carry an idempotency key, a decision sent again then
+  can be a second decision.
+
+The answer is in the route's own shape: Mendari's JSON (`{"error": "StoreBusy", ...}`) on
+`/api` and CDS Hooks, an OperationOutcome (`transient`) on FHIR routes, OAuth's
+`temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
+may read the `Retry-After`.
+
 ## An organization's agent store
 
 Where the operator turns it on (`MENDARI_AGENT_STORE=on`, memberships mode), a person who holds

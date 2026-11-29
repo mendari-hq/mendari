@@ -170,12 +170,42 @@ export const orgPin = () => (state.accounts === "memberships" && state.me?.org ?
 // for it too (`download`): a plain link cannot send a header.
 export const OWN_REQUEST = { "x-mendari-request": "1" };
 
+// A server that cannot take a request now (ADR-0029: its database busy, as much work as it may
+// run at once, a decision it made and could not record) answers 503 with a Retry-After, having
+// kept nothing of it: asked again after those seconds, three tries in all, while less than
+// BUSY_PATIENCE_MS have passed since the first (a hold the server tried a minute is not tried
+// again here). A 503 without one is not about load, and a refusal of any other kind is the
+// view's to say, as is the last 503. Never asked again: a request whose answer never came.
+const BUSY_TRIES = 3;
+const BUSY_PATIENCE_MS = 15_000;
+
+// The seconds a 503 asks to be waited before the request is sent again (its Retry-After, whole
+// seconds, 30 at most), or null.
+function busySeconds(response) {
+  const raw = (response.headers.get("retry-after") ?? "").trim();
+  if (response.status !== 503 || !/^[0-9]+$/.test(raw)) return null;
+  const seconds = Number(raw);
+  return seconds <= 30 ? seconds : null;
+}
+
+// The answer to a request, asked again while the server says it is too busy now.
+async function answered(path, init) {
+  const started = Date.now();
+  for (let tried = 1; ; tried += 1) {
+    const response = await fetch(path, init);
+    const wait = busySeconds(response);
+    const late = wait !== null && Date.now() - started + wait * 1000 > BUSY_PATIENCE_MS;
+    if (wait === null || tried >= BUSY_TRIES || late) return response;
+    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+  }
+}
+
 export async function api(path, options = {}, asked = false) {
   const pin = orgPin();
   const headers = options.headers
     ? { ...OWN_REQUEST, ...pin, ...options.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await fetch(path, { ...options, headers });
+  const response = await answered(path, { ...options, headers });
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).

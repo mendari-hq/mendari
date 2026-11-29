@@ -20,10 +20,12 @@ readinessProbe call:
 `200`, `ready` or `degraded`. The answer holds fixed codes and the version only: no error text (a
 driver's message can name a host or a user), no agent ids, no counts.
 
-**A stop** (ADR-0029, `Stop`). Once the server is told to stop it answers `503`, `unready`, with
-`checks.server: "stopping"`, at once and without a read: a balancer moves new work elsewhere
-while the work in flight drains (`MENDARI_DRAIN_S`), each decision's deadline falling when the
-drain ends (`providers/deadline.py` `stop_by`).
+**A stop** (ADR-0029, `Stop`) is not readiness's to say: told to stop, the server takes no new
+connection at once (uvicorn closes its listener), so nothing could ask. A balancer is to stop
+sending to an instance before it is told to stop (Kubernetes takes a pod out of its Service as
+it signals it; the example's wait before the signal covers the time that takes). The work in
+flight drains (`MENDARI_DRAIN_S`), each decision's deadline falling when the drain ends
+(`providers/deadline.py` `stop_by`).
 
 **Bounded, whoever asks.** An instance checks at most once every READY_SECONDS and keeps the
 answer, a failure too. The read runs in a thread of its own, waited for at most
@@ -77,10 +79,10 @@ class Answer:
 
 
 class Stop:
-    """A server told to stop (ADR-0029, point 8): from `begin` (the stop signal) on, readiness
-    says it is stopping, and, with a drain (`drain_s`, `MENDARI_DRAIN_S`; 0: as long as the work
-    takes), every decision's deadline, those in flight included, falls when the drain ends, so
-    that a decision ends recorded, with a provider that failed, not as a cut connection."""
+    """A server told to stop (ADR-0029, point 8): from `begin` (the stop signal) on, with a
+    drain (`drain_s`, `MENDARI_DRAIN_S`; 0: as long as the work takes), every decision's
+    deadline, those in flight included, falls when the drain ends, so that a decision ends
+    recorded, with a provider that failed, not as a cut connection."""
 
     def __init__(self, drain_s: float):
         self.drain_s = drain_s
@@ -109,22 +111,16 @@ class Readiness:
         ping: Callable[[float], None],
         agents: Agents,
         refused: Callable[[], WritesRefused | None] = lambda: None,
-        stopping: Callable[[], bool] = lambda: False,
     ):
         self._ping = ping
         self._agents = agents
         self._refused = refused
-        self._stopping = stopping
         self._lock = threading.Lock()  # held by the one caller running a check
         self._last: tuple[float, Answer] | None = None
         self._reading: threading.Thread | None = None  # a read that outlived its wait
         self._failing = False
 
     def answer(self) -> Answer:
-        if self._stopping():  # at once, without a read: the work in flight drains
-            last = self._last
-            database = "ok" if last is None else str(last[1].body["checks"]["database"])
-            return self._answer(database, stopping=True)
         refusal = self._refused()
         if refusal is not None:  # known without a read, and never lifted while this runs
             return self._answer(refusal.code)
@@ -179,11 +175,9 @@ class Readiness:
         self._failing = True
         return "unreachable"
 
-    def _answer(self, database: str, *, stopping: bool = False) -> Answer:
-        unready = stopping or database != "ok" or self._agents == "none"
+    def _answer(self, database: str) -> Answer:
+        unready = database != "ok" or self._agents == "none"
         status = "unready" if unready else "degraded" if self._agents == "degraded" else "ready"
         checks = {"database": database, "agents": self._agents}
-        if stopping:
-            checks["server"] = "stopping"
         body = {"status": status, "version": __version__, "checks": checks}
         return Answer(503 if unready else 200, body)

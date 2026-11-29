@@ -20,7 +20,8 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from mendari import install
+from mendari import install, settings
+from mendari.core.db import Bounds
 from mendari.errors import MendariError
 from mendari.server.app import create_app
 
@@ -84,6 +85,101 @@ def test_the_templates_parse_and_hold_no_secrets() -> None:
     )
     for secret in ("POSTGRES_PASSWORD", *secret_names):
         assert example[secret] == "", secret
+
+
+def env_example() -> dict[str, str]:
+    """`deploy/onprem/.env.example`'s settings, as `.env` gives them to the engine."""
+    return dict(
+        line.split("=", 1)
+        for line in (DEPLOY / "onprem" / ".env.example").read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+
+
+def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more() -> None:
+    """A stop (ADR-0029): the engine gets the signal itself (`exec`: a shell before it would
+    keep it, and the container be killed with no drain), and its container the drain and ten
+    seconds more before it is killed; on Kubernetes, the wait before the signal too, while the
+    pod leaves its Service (the engine takes no new connection from the signal)."""
+    drain = settings.DEFAULT_DRAIN_S
+    site = yaml.safe_load((SITE / "docker-compose.yml").read_text())["services"]["engine"]
+    assert site["command"][-1].startswith("exec mendari serve")
+    site_drain = float(site["environment"].get("MENDARI_DRAIN_S", drain))
+    assert site["stop_grace_period"] == f"{site_drain + 10:g}s"
+    onprem = yaml.safe_load((DEPLOY / "onprem" / "docker-compose.yml").read_text())
+    engine = onprem["services"]["engine"]
+    assert engine["command"][-1].startswith("exec mendari serve")
+    onprem_drain = float(env_example().get("MENDARI_DRAIN_S") or drain)
+    assert engine["stop_grace_period"] == f"{onprem_drain + 10:g}s"
+    manifests = list(yaml.safe_load_all((DEPLOY / "kubernetes" / "mendari.yaml").read_text()))
+    config, deployment = manifests[0]["data"], manifests[1]
+    pod = deployment["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert container["command"][-1].startswith("exec mendari serve")
+    sleep, seconds = container["lifecycle"]["preStop"]["exec"]["command"]
+    kube_drain = float(config.get("MENDARI_DRAIN_S", drain))
+    assert sleep == "sleep" and pod["terminationGracePeriodSeconds"] == (
+        int(seconds) + kube_drain + 10
+    )
+
+
+def bounded_settings() -> dict[str, str]:
+    """ADR-0029's ten settings and the default of each, from the code that reads them: a wait in
+    seconds, a size, a count; the share of the work at once is half of it."""
+    bounds = Bounds()
+    return {
+        "MENDARI_DB_LOCK_WAIT_S": f"{bounds.lock_s:g}",
+        "MENDARI_DB_STATEMENT_S": f"{bounds.statement_s:g}",
+        "MENDARI_DB_IDLE_S": f"{bounds.idle_s:g}",
+        "MENDARI_DB_CONNECT_WAIT_S": f"{bounds.connect_s:g}",
+        "MENDARI_DB_POOL": str(bounds.readers),
+        "MENDARI_DB_WRITERS": str(bounds.writers),
+        "MENDARI_THREADS": str(settings.DEFAULT_THREADS),
+        "MENDARI_MAX_DECISIONS": str(settings.DEFAULT_MAX_DECISIONS),
+        "MENDARI_MAX_DECISIONS_PER_ORG": str(settings.DEFAULT_MAX_DECISIONS // 2),
+        "MENDARI_DRAIN_S": f"{settings.DEFAULT_DRAIN_S:g}",
+    }
+
+
+def shown_defaults(text: str) -> dict[str, str]:
+    """Each of the ten a deployment's file shows, and the value it shows: a line that sets it
+    (`NAME: "30"`, `NAME=30`) or, commented out, says what it is unless set."""
+    found = re.findall(r'(?m)^[ \t]*#?[ \t]*(MENDARI_[A-Z_]+)[:=][ \t]*"?([0-9.]+)"?', text)
+    return {name: value for name, value in found if name in bounded_settings()}
+
+
+def guide_rows() -> dict[str, str]:
+    """The operations guide's table of the ten ("Limits and quotas", "Every wait is bounded"):
+    each setting and its default as the table gives it."""
+    guide = (ROOT / "docs" / "deploying-with-phi.md").read_text()
+    table = guide.split("**Every wait is bounded**", 1)[1].split("How to choose them:", 1)[0]
+    return dict(re.findall(r"(?m)^\| `(MENDARI_[A-Z_]+)` \| ([^|]+) \|", table))
+
+
+def test_each_deployment_and_the_guide_show_every_bound_its_default_and_how_to_choose_it() -> None:
+    """ADR-0029's ten settings, each with its default and where to read how to choose it, in
+    every deployment's files (the one-machine install's compose file, the on-premises one's
+    settings, the Kubernetes example's) and in the operations guide, whose table names exactly
+    these ten and whose "How to choose them" names each. A setting added to the guide's table, or
+    a default changed in the code, fails here until every deployment says it too."""
+    ten = bounded_settings()
+    guide = guide_rows()
+    assert set(guide) == set(ten)
+    for name, default in ten.items():
+        said = guide[name].strip()
+        assert said.startswith("half" if name.endswith("_PER_ORG") else default), (name, said)
+    text = (ROOT / "docs" / "deploying-with-phi.md").read_text()
+    choose = text.split("How to choose them:", 1)[1].split("\n\n**", 1)[0]
+    assert [name for name in ten if f"`{name}`" not in choose] == []
+    files = {
+        "site": SITE / "docker-compose.yml",
+        "onprem": DEPLOY / "onprem" / ".env.example",
+        "kubernetes": DEPLOY / "kubernetes" / "mendari.yaml",
+    }
+    for where, path in files.items():
+        text = path.read_text()
+        assert shown_defaults(text) == ten, where
+        assert "deploying-with-phi.md" in text and "Limits and quotas" in text, where
 
 
 def test_compose_trusts_x_forwarded_for_from_the_gateway_a_proxy_on_the_host_comes_from() -> None:
@@ -516,12 +612,13 @@ CRON = "zq-jobs-secret-0123456789abcdef"
 # `wget`, as the jobs call it: writes down what it was asked (never the secret itself, only
 # whether it was the right one) and answers from the files the test wrote.
 WGET = """#!/bin/sh
-url= ; auth=none ; post=GET
+url= ; auth=none ; post=GET ; shown=no
 while [ $# -gt 0 ]; do
     case $1 in
     --header) [ "$2" = "Authorization: Bearer $EXPECTED_SECRET" ] && auth=ok || auth=wrong; shift ;;
     --post-data) post=POST; shift ;;
     -T|-O) shift ;;
+    -S) shown=yes ;;
     http*) url=$1 ;;
     esac
     shift
@@ -530,6 +627,14 @@ path=${url#http://engine.test}
 printf '%s %s %s\\n' "$post" "$path" "$auth" >>"$CALLS"
 name=$(printf '%s' "${path%%\\?*}" | tr '/' '_')
 [ -f "$ANSWERS/$name.fail" ] && exit 8
+# Busy this many times more (ADR-0029): busybox's wget, refused, shows the status line alone.
+if [ -s "$ANSWERS/$name.busy" ] && [ "$(cat "$ANSWERS/$name.busy")" -gt 0 ]; then
+    echo $(($(cat "$ANSWERS/$name.busy") - 1)) >"$ANSWERS/$name.busy"
+    [ "$shown" = yes ] && printf '  HTTP/1.1 503 Service Unavailable\\n' >&2
+    printf 'wget: server returned error: HTTP/1.1 503 Service Unavailable\\n' >&2
+    exit 1
+fi
+[ "$shown" = yes ] && printf '  HTTP/1.1 200 OK\\n  content-type: application/json\\n' >&2
 if [ -s "$ANSWERS/$name.seq" ]; then  # answers in turn, one a line, then the file's own
     head -n 1 "$ANSWERS/$name.seq"
     tail -n +2 "$ANSWERS/$name.seq" >"$ANSWERS/$name.rest"
@@ -676,6 +781,37 @@ def test_the_daily_jobs_ask_the_engine_with_their_secret_and_back_the_database_u
     os.utime(old, (0, 0))
     jobs.run("backup")
     assert old.name not in jobs.dumps() and dump in jobs.dumps()
+
+
+@posix
+def test_the_daily_jobs_ask_a_busy_engine_again_then_say_it_failed(tmp_path: Path) -> None:
+    """An engine too busy now answers 503 (ADR-0029: nothing was done, ask again). busybox's
+    wget shows no header of a refusal, so the jobs wait the longest Retry-After Mendari gives,
+    3 s, and ask again, five times in all; then the job fails as before, and the rest run. A
+    refusal of any other kind is not asked again."""
+    for folder in ("once", "stays", "other"):
+        (tmp_path / folder).mkdir()
+    jobs = Jobs(tmp_path / "once")
+    (jobs.answers / "_api_internal_checkpoint.busy").write_text("2")
+    ran = jobs.run("once")
+    assert ran.returncode == 0, ran.stderr
+    checkpoint = "GET /api/internal/checkpoint ok"
+    assert jobs.asked() == [*EVERY_JOB[:2], checkpoint, checkpoint, *EVERY_JOB[2:]]
+    assert jobs.sleeps() == [3, 3] and jobs.status() == "ok"
+    assert "the engine was busy (HTTP 503)" in ran.stderr and "FAILED" not in ran.stderr
+    stays = Jobs(tmp_path / "stays")
+    (stays.answers / "_api_internal_retention.busy").write_text("99")
+    ran = stays.run("once")
+    assert ran.returncode == 1 and stays.status() == "failed"
+    assert stays.asked().count("GET /api/internal/retention ok") == 5
+    assert stays.sleeps() == [3, 3, 3, 3]
+    assert "retention: kept inputs past their retention were not deleted" in ran.stderr
+    assert stays.asked()[-3:] == EVERY_JOB[2:]  # the other jobs ran
+    other = Jobs(tmp_path / "other")
+    (other.answers / "_api_internal_monitor.fail").write_text("")  # not a 503
+    ran = other.run("once")
+    assert ran.returncode == 1 and other.asked().count("GET /api/internal/monitor ok") == 1
+    assert other.sleeps() == []
 
 
 @posix

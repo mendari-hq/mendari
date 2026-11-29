@@ -230,7 +230,8 @@ apart from the one that changes how the engine behaves under load.
 - *Every transaction begins with its bounds,* on its `BEGIN`: the lock, a statement, an idle
   transaction, for a writing session and a reading one, at no round trip. Each has an off
   value. A test freezes a lock holder with a signal.
-- *Readers never wait behind writers:* two pools, four for reads and two for writes.
+- *Readers never wait behind the chain's writers:* two pools, four for reads and two for
+  writes. The counters a decision writes still share the readers' (bounded: wave E3's).
 - *A wait that runs out is a 503* with a time to retry that varies.
 - *A decision that was paid for is not thrown away:* its record is tried again while its
   result is in memory, and what it reads after its models answered (its hold, a pulled
@@ -241,8 +242,10 @@ apart from the one that changes how the engine behaves under load.
   rate limit and the daily cap, with a share for each organization where there are several
   and slots kept for CDS Hooks; every route is placed, as model work or not, by a test.
 - *Liveness has a route of its own,* with no thread and no database.
-- *A stop:* the compose file gives the time, the server reports not ready, and deadlines in
-  flight are clamped to it.
+- *A stop:* the compose file gives the time, the server takes no new connection (a balancer
+  stops sending first: the Kubernetes example waits before the signal), deadlines in flight are
+  clamped to it, a drain shorter than the longest call is refused, and what a stop cuts is
+  said (`stop.cut`).
 
 Built on 2026-11-29, by an engineer whose session ended before it was checked, then taken over
 and finished. Where the build departed from ADR-0029 or said more than it, the record's text

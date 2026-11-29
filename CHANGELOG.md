@@ -34,10 +34,14 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   a `COMMIT`, as a lost connection, its outcome unknown.
   Connection settings your database URL sets itself (`keepalives_idle`, `connect_timeout`) are
   kept.
-- **Readers never wait behind writers:** each store has four connections for reads
-  (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a wait for one
-  is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a process, where
-  there were four: twelve where the registry is served by the engine.
+- **Readers no longer wait behind the audit chain's writers:** each store has four connections
+  for reads (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a
+  wait for one is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a
+  process, where there were four: twelve where the registry is served by the engine. The
+  counters a decision writes (a daily budget, a rate limit's bucket) still use the readers'
+  connections: behind a row a frozen instance holds, each waits the lock's bound at most (5 s),
+  and under load reads waited up to 10 s until the database ended the holder at the idle bound
+  (15 s), as the decision record measured. Keeping them apart is for a later release.
 - **A decision that was paid for is not thrown away.** Its record is tried again, after a wait
   drawn at random, until its deadline, each try's waits ending by then too (by the drain's end
   once a stop comes); if it still cannot be recorded, the answer is a `503`
@@ -63,17 +67,31 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
 - **Work that cannot be done now is never taken for work that failed.** A busy store, a store
   that writes nothing and a full process share one base, `Unavailable` (a `MendariError` still),
   and wherever Mendari turns an error into an answer of its own it lets them through first, as
-  a `503` with a `Retry-After`: a promoted store agent is no longer a `404` for a few seconds, an
-  evaluation job is no longer failed for good, a draft's tests, a job and a comparison are no
-  longer a `422`, the registry no longer answers a `500`, and an agent's connection that could
-  not be read is the provider's `unavailable`, not a token that does not open. A test holds
-  every such place in the package to it.
+  a `503` with a `Retry-After` in the route's own shape (OAuth's `temporarily_unavailable` at the
+  token endpoint, a page where a person signs in or is launched from an EHR, an OperationOutcome
+  on FHIR routes, and a `Retry-After` a CDS client's page may read): a promoted store agent is
+  no longer a `404` for a few seconds, an evaluation job is no longer failed for good, a draft's
+  tests, a job and a comparison are no longer a `422`, the registry (on its own and under the
+  engine) no longer answers a `500`, and an agent's connection that could not be read is the
+  provider's `unavailable`, not a token that does not open. A test holds every such place in the
+  package to it.
+- **Mendari's own callers ask again** a `503` that says when (`Retry-After`), after those seconds,
+  three tries in all: the console, the Hub's pages, the command line against a registry (`mendari
+  pull`, `push`, `search`, ...) and the console's Hub view, and the sandbox's worker and scripts;
+  the one-machine install's daily jobs five times, 3 s apart, where one busy moment used to fail
+  the day. None sends again a `503` without a `Retry-After`, nor a request whose answer never
+  came: until requests carry an idempotency key, that could be a second decision. [Using the
+  API](docs/guides/api.md#when-to-try-again) says the same to every caller.
 - **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
   no database: the one-machine install, the image's health check and the Kubernetes example ask
   it.
-- **A stop drains:** told to stop, the server says it is not ready (`checks.server: stopping`),
-  and each decision in flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that
-  failed where its time ran out. The one-machine install gives its engine 40 s to stop.
+- **A stop drains:** told to stop, the server takes no new connection, and each decision in
+  flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that failed where its time
+  ran out. A call under way keeps its own timeout, so `mendari serve` refuses a drain shorter
+  than the longest call an agent served there may make; what is still running five seconds
+  after the drain is cut, and the security log says how many (`stop.cut`). The one-machine
+  install gives its engine 40 s to stop; the Kubernetes example waits 5 s before the signal
+  (`preStop`), while the pod leaves its Service, and gives it 45 s.
 - **What to do when you upgrade:** nothing, unless your database or pooler accepts few
   connections: count six for each store an instance opens (twelve with the registry under the
   engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many. Going back to

@@ -78,10 +78,12 @@ Read from the code and measured on 2026-11-28:
      taken off without a release. Off sends no bound at all: the database's own setting (a
      role's, a database's) holds.
 
-2. **Readers never wait behind writers.** A process has two pools for each store: four
-   connections for reads (`MENDARI_DB_POOL`) and two for exclusive sessions
+2. **Readers never wait behind the chain's writers.** A process has two pools for each store:
+   four connections for reads (`MENDARI_DB_POOL`) and two for exclusive sessions
    (`MENDARI_DB_WRITERS`). Taking a connection waits 30 s at most, as today
-   (`MENDARI_DB_CONNECT_WAIT_S`); the 5 s is for the lock.
+   (`MENDARI_DB_CONNECT_WAIT_S`); the 5 s is for the lock. The counters a decision writes are
+   plain sessions on the readers' pool, so readers may still wait behind them, bounded
+   ("What building it found": counters behind a stalled row).
    - Two, not one. Measured with eight callers: one writing connection costs 21 to 28% of a
      process's rate of writes and about 30% of its p50; two cost nothing (204 against 209
      decisions a second on the same machine, 13.2 against 13.2 with the database 5 ms away).
@@ -158,18 +160,27 @@ Read from the code and measured on 2026-11-28:
    the new one whether the process is alive; the status checks say that liveness probes do.
 
 8. **A stop.**
-   - The site's compose file gives the container `MENDARI_DRAIN_S` (30 s) plus ten.
-   - On the stop signal the server reports not ready, and the deadline of each decision in
-     flight is clamped to what is left of the drain, so that a decision ends as a recorded
-     one with a failed provider and not as a cut connection. What starts after the signal
-     waits what is left of the drain at most: a remote call, a retry, each step of a
-     connection, each piece of an answer, each wait of a decision's record (its first try,
-     and the write of what an unrecorded one used, 2 s at least). A call already under way
-     keeps the timeout it started with (an agent's service 15 s, an LLM 30 s, unless a
-     manifest says more), and a wait on the database its bound (the lock's, 5 s), so the
-     drain is to be at least the longest of them.
+   - The site's compose file gives the container `MENDARI_DRAIN_S` (30 s) plus ten. The
+     Kubernetes example waits five seconds before the signal (a `preStop` hook) and gives the
+     pod those, the drain and ten more.
+   - On the stop signal the server takes no new connection: the server library closes its
+     listener at once, so readiness cannot be asked either, and an instance is taken out of
+     its balancer before it is signalled. Kubernetes does so itself, as it signals the pod,
+     whatever readiness says; the wait before the signal covers the time that takes to reach
+     every node.
+   - The deadline of each decision in flight is clamped to what is left of the drain, so that
+     a decision ends as a recorded one with a failed provider and not as a cut connection.
+     What starts after the signal waits what is left of the drain at most: a remote call, a
+     retry, each step of a connection, each piece of an answer, each wait of a decision's
+     record (its first try, and the write of what an unrecorded one used, 2 s at least). A
+     call already under way keeps the timeout it started with (an agent's service 15 s, an
+     LLM 30 s, unless a manifest says more), and a wait on the database its bound (the
+     lock's, 5 s), so the drain is at least the longest call an agent served there may make,
+     and the lock's bound: `mendari serve` refuses to start with a drain shorter than the
+     call, naming the agent and the call.
    - `mendari serve` waits for the work in flight the drain and five seconds more, then
-     cancels what is left; with no drain (0), as long as it takes, as before.
+     cancels what is left, whose callers get no answer of Mendari's, and the security log says
+     how many requests it cut (`stop.cut`); with no drain (0), as long as it takes, as before.
 
 ## What it costs
 
@@ -177,17 +188,21 @@ Read from the code and measured on 2026-11-28:
   same. Under a stop, a decision in flight may end sooner, with a provider that failed, and
   so go to a person where it would have automated.
 - **Refusals that were waits:** a request beyond the bound, or one that meets a busy store,
-  gets a 503 where it used to wait. A caller has to retry. Until wave E4 gives requests an
-  idempotency key, a retry after a decision was recorded and its answer lost is a second
-  decision, as it is today.
+  gets a 503 where it used to wait. A caller has to retry: the 503 says when (`Retry-After`),
+  and nothing of the request was kept, so a retry is safe. Mendari's own callers retry after it,
+  three tries in all (`mendari/retrying.py`, the console, the Hub, the site's daily jobs). Until wave E4
+  gives requests an idempotency key, a retry after a decision was recorded and its answer lost
+  is a second decision, as it is today: no caller of Mendari's sends again a request whose
+  answer never came.
 - **Round trips:** none added, and one fewer for each exclusive session and snapshot; a
   remote call counted against its organization's quota and a daily budget, one session where
   there were two. Ending a wait on the client sends nothing.
 - **Connections:** six for each store in a process, where there were four; twelve where the
   registry is served from the same process.
-- **Settings:** ten, each with a default, in the operations guide with how to choose them.
-  Each wait has an off value (0), and so do the work at once and its share; the pools and the
-  threads are sizes.
+- **Settings:** ten, each with a default, in the operations guide with how to choose them, and
+  in each deployment's files with its default (a test holds them to the code). Each wait has an
+  off value (0), and so do the work at once and its share, each of which holds without the
+  other; the pools and the threads are sizes.
 - **Complexity:** the Postgres backend manages its transactions itself instead of leaving
   it to the driver, and a thread of each process ends, on the client, a wait the database
   cannot.
@@ -197,10 +212,10 @@ Read from the code and measured on 2026-11-28:
 - A deployment that was overloaded and slow becomes overloaded and explicit: 503s with a
   time to retry, and `store.busy`, `decide.shed`, `decide.unrecorded` and `eval.unrecorded`
   in the security log.
-- The console meets a 503 on a review or a hold where it used to wait. It says so and
-  offers to try again: a review refused keeps every verdict and says it was not recorded,
-  with the server's words ("try again in a moment"); a hold refused says the same and keeps
-  its form. Nothing in the console had to change for it.
+- The console meets a 503 on a review or a hold where it used to wait. It asks again after
+  the `Retry-After`, three tries in all within 15 s, and only then says so and offers to try
+  again: a review refused keeps every verdict and says it was not recorded, with the server's
+  words ("try again in a moment"); a hold refused says the same and keeps its form.
 
 ## What building it found
 
@@ -323,3 +338,11 @@ and a baseline taken from them would loosen every row's check from 20% to 33%. T
   true.
 - **Refuse new work with 503 during a stop.** The server already refuses new connections at
   the signal: there is nobody to answer.
+- **Keep answering through the drain and say not ready** (a lame duck), so that a balancer
+  that asks readiness moves work elsewhere before the listener closes. Kubernetes takes a
+  terminating pod out of its Service whatever its readiness says (a terminating endpoint is
+  never `ready`), at the moment it signals it, so what it needs is time before the signal,
+  which a `preStop` wait gives. And every stop would then last the drain, 30 s: the default
+  grace periods (Docker's 10 s, Kubernetes' 30 s) would kill the server while it held work it
+  took after the signal, which nothing could log. A connection refused at the signal is the
+  one failure every caller can retry safely.

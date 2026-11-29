@@ -77,6 +77,7 @@ from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
 from mendari.core.spec import is_agent_id, is_version
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import archive
+from mendari.retrying import Retrying
 
 TIMEOUT = 60.0
 # What a pull asks of the registry's counter-signature (LP-19i): `optional` (unless set) pulls
@@ -274,12 +275,13 @@ class RegistryClient:
                 "MENDARI_REGISTRY_URL"
             )
         headers = {"authorization": f"Bearer {token}"} if token else {}
+        # A registry too busy now (ADR-0029: a 503 with a Retry-After) is asked again.
         self._http = httpx.Client(
             base_url=self.url,
             headers=headers,
             timeout=timeout,
             follow_redirects=False,
-            transport=transport,
+            transport=Retrying(transport),
         )
 
     def __enter__(self) -> RegistryClient:

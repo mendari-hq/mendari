@@ -10,8 +10,8 @@
 #   - only `migrate` migrates the database, and a failed one stops the start: the engine waits
 #     for it to finish well, and an upgrade that migrates stops the engine before it runs;
 #   - every service restarts with the machine, has a memory limit and bounded logs;
-#   - a stop gives the engine its drain (MENDARI_DRAIN_S) and ten seconds more: it says it is
-#     not ready, and the decisions in flight end, recorded, before it is cut;
+#   - a stop gives the engine its drain (MENDARI_DRAIN_S) and ten seconds more: it takes no
+#     new connection, and the decisions in flight end, recorded, before it is cut;
 #   - the front serves https only (port 80 only redirects), limits sign-in per address, and
 #     has a fixed address, the only one the engine trusts for X-Forwarded-For;
 #   - the scheduled jobs call the engine's own routes, so a broken audit trail raises the
@@ -32,9 +32,21 @@ x-engine: &engine
     DATABASE_URL: postgresql://mendari:${POSTGRES_PASSWORD:?run ./mendari-site install first, which writes .env}@postgres:5432/mendari
     # X-Forwarded-For is trusted from the front alone, at its fixed address (below).
     FORWARDED_ALLOW_IPS: ${SITE_PROXY_ADDRESS:-172.31.87.10}
-    # At the stop signal the engine says it is not ready, and every decision in flight ends by
-    # this many seconds from then, recorded (ADR-0029): the engine's grace period (below) is
-    # this plus ten.
+    # Every wait is bounded (ADR-0029). Unset, each of these has the default shown; to change
+    # one, add its line to .env (docs/deploying-with-phi.md, "Limits and quotas", says how to
+    # choose each; 0 turns a wait's bound off):
+    #   MENDARI_DB_LOCK_WAIT_S=5          a lock another transaction holds
+    #   MENDARI_DB_STATEMENT_S=30         one statement (a verification or an export: 10 minutes)
+    #   MENDARI_DB_IDLE_S=15              a transaction idle between two statements
+    #   MENDARI_DB_CONNECT_WAIT_S=30      a free connection of the pools below
+    #   MENDARI_DB_POOL=4                 connections for reads, for each store
+    #   MENDARI_DB_WRITERS=2              connections for the audit chain's writes, for each store
+    #   MENDARI_THREADS=40                the engine's thread pool
+    #   MENDARI_MAX_DECISIONS=32          work that calls a model at once (at most threads less 8)
+    #   MENDARI_MAX_DECISIONS_PER_ORG=16  one organization's share of it (half, unless set)
+    # At the stop signal the engine takes no new connection, and every decision in flight ends
+    # by this many seconds from then, recorded: the engine's grace period (below) is this plus
+    # ten, so it is set here, with it.
     MENDARI_DRAIN_S: "30"
   volumes:
     # What the engine pulls from a registry and the registry keys it pins: kept across

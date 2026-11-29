@@ -819,7 +819,14 @@ the same deadline first, and the remote calls get what they leave: set it with b
 **Every wait is bounded**
 ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)). Nothing waits on the database, or on a
 slow model, without a limit. Past one, the answer is a `503` with a `Retry-After` drawn between
-1 and 3 s (an OperationOutcome, `transient`, on FHIR routes), and nothing was done: try again.
+1 and 3 s, in the route's own shape (an OperationOutcome, `transient`, on FHIR routes; OAuth's
+`temporarily_unavailable` at the token endpoint; a page where a person signs in or is launched
+from an EHR; a CDS client's page on its registered origin can read the `Retry-After`), and
+nothing was done: try again. Mendari's own callers do, after the `Retry-After`, three tries in
+all: the console, the Hub's pages, the command line against a registry, the sandbox's worker
+and scripts, and the one-machine install's daily jobs (five, 3 s apart: busybox's `wget` shows no header of a
+refusal). An integration of yours should too ([Using the API](guides/api.md#when-to-try-again)
+says when not to).
 The security log says which: `store.busy` (with the wait that ran out: `lock`, `statement`,
 `idle` or `connection`), `decide.shed` (no room for work that calls a model: `slots`, or
 `org_share`) or `decide.unrecorded` (below).
@@ -834,8 +841,8 @@ The security log says which: `store.busy` (with the wait that ran out: `lock`, `
 | `MENDARI_DB_CONNECT_WAIT_S` | 30 s | 0 | A wait for one of those connections |
 | `MENDARI_THREADS` | 40 | | The server's thread pool, which runs every route and the checks before it |
 | `MENDARI_MAX_DECISIONS` | 32, never more than the threads less 8 | 0 | The work that calls a model in a process at once: a decision at every entry point, an evaluation and a job's slice, a draft's tests, a connection's check. Four of them are kept for CDS Hooks. One more is refused at once, before it is counted against its rate limit or its daily cap |
-| `MENDARI_MAX_DECISIONS_PER_ORG` | half of them | 0 | Where more than one organization asks for work, the most one holds at once |
-| `MENDARI_DRAIN_S` | 30 s | 0 | A stop: from the signal the server says it is not ready, and each decision in flight ends by then, recorded. Give the container this plus ten seconds |
+| `MENDARI_MAX_DECISIONS_PER_ORG` | half of them; none where the work at once is off, unless set | 0 | Where more than one organization asks for work, the most one holds at once. Never more than the work at once (or, with that off, than it may be): such a share could never be reached, and stops the server at startup |
+| `MENDARI_DRAIN_S` | 30 s | 0 | A stop: from the signal the server takes no new connection, and each decision in flight ends by then, recorded. At least the longest call an agent served here may make: `mendari serve` refuses a shorter one. Give the container this plus ten seconds |
 
 Each is set in the environment of every instance. Off is no bound of Mendari's: the database's
 own settings then hold, or the old wait without end. A value that is not a number of seconds
@@ -843,24 +850,40 @@ own settings then hold, or the old wait without end. A value that is not a numbe
 
 How to choose them:
 
-- **The lock's wait.** A decision holds the chain's lock for a few milliseconds (5 with the
-  database on the same machine, 80 with it 5 ms away), so 5 s is a queue of hundreds of
-  decisions. `store.busy` with `lock` in normal running says the database is far, or slow:
-  measure before you raise it, and keep it below the idle bound.
-- **A statement and idle time.** No statement of a decision takes more than milliseconds, and no
-  transaction waits between two of its statements, so the bounds only ever end a holder that has
-  stopped (a frozen instance, a connection half open). Keep the idle bound well above the lock's.
+- **The lock's wait** (`MENDARI_DB_LOCK_WAIT_S`). A decision holds the chain's lock for a few
+  milliseconds (5 with the database on the same machine, 80 with it 5 ms away), so 5 s is a queue
+  of hundreds of decisions. `store.busy` with `lock` in normal running says the database is far,
+  or slow: measure before you raise it, and keep it below the idle bound.
+- **A statement and idle time** (`MENDARI_DB_STATEMENT_S`, `MENDARI_DB_IDLE_S`). No statement of a
+  decision takes more than milliseconds, and no transaction waits between two of its statements,
+  so the bounds only ever end a holder that has stopped (a frozen instance, a connection half
+  open). Keep the idle bound well above the lock's.
 - **The pools.** Each store a process opens keeps up to `MENDARI_DB_POOL` plus
   `MENDARI_DB_WRITERS` connections: 6, and 12 where the registry is served by the same engine.
   Times the instances, that is what the database (or its pooler) must accept. Two writers were
-  measured to cost nothing against one; one costs a quarter of the rate of writes.
+  measured to cost nothing against one; one costs a quarter of the rate of writes. A wait for a
+  connection (`MENDARI_DB_CONNECT_WAIT_S`) is a queue, not a stall: 32 decisions reaching their
+  record together in each of three processes, the database 5 ms away, were all recorded, the
+  slowest in 7.2 s, with two writers and 30 s; with one writer and 5 s, 23 of the 96 were refused
+  with no writer stalled. Keep it well above what your busiest burst queues, and below a
+  decision's deadline.
 - **The work at once.** Each decision holds a thread for as long as its model takes. With 40
   threads and 32 decisions waiting on a slow model, 8 still serve the review queue, holds and
-  readiness. Raise `MENDARI_THREADS` and `MENDARI_MAX_DECISIONS` together.
-- **The drain.** At least your providers' longest timeout (an agent's service 15 s, an LLM 30 s
-  unless a manifest says more) and the lock's wait: a call under way when the stop comes keeps
-  the time it started with, and so does a wait on the database; what is left of the decision
-  waits the drain at most.
+  readiness. Raise `MENDARI_THREADS` and `MENDARI_MAX_DECISIONS` together. Where more than one
+  organization uses an instance, `MENDARI_MAX_DECISIONS_PER_ORG` (half the work at once) keeps one
+  whose own service hangs from holding every slot for a deadline's length: lower it where many
+  organizations each send a little, and set it 0 only where one organization may take every slot.
+- **The drain** (`MENDARI_DRAIN_S`). At least your providers' longest timeout (an agent's service
+  15 s, an LLM 30 s unless a manifest says more; with the agent store on, 30 s, what an agent an
+  organization adds may take) and the lock's wait: a call under way when the stop comes keeps the
+  time it started with, and so does a wait on the database, and `mendari serve` refuses a shorter
+  drain, naming the agent and the call. What is left of the decision waits the drain at most.
+  From the signal the server takes no new connection, its readiness's included, so take an
+  instance out of its load balancer before you stop it: Kubernetes does so as it stops a pod, and
+  the example's `preStop` wait (5 s) lets that reach every node first. Give the container the
+  wait, the drain and ten seconds more. What is still running five seconds after the drain is
+  cut: its caller gets no answer of Mendari's, and the security log says how many requests were
+  cut (`stop.cut`), which is to be 0.
 
 **On the client too.** A database that stops answering with its connection open (a host frozen
 or paused, a pooler stuck) sends none of the errors its bounds would. So every connection
@@ -870,9 +893,9 @@ which find a database host that is gone in about a minute; and each statement, `
 `COMMIT` is ended on the client 5 s past its bound, and the pool's check of a connection when
 the wait for one ends, its connection closed under it: refused as busy (`store.busy`,
 `statement`, or `connection` for the check), or, for a `COMMIT`, an error whose outcome is
-unknown. A statement's bound off is
-off on the client too. These follow the settings above and add none: a database URL that sets
-its own (`?keepalives_idle=60&connect_timeout=10`, or `PGCONNECT_TIMEOUT`) keeps them.
+unknown. A statement's bound off is off on the client too. These follow the settings above and
+add none: a database URL that sets its own (`?keepalives_idle=60&connect_timeout=10`, or
+`PGCONNECT_TIMEOUT`) keeps them.
 
 **A decision that was paid for is not thrown away.** A decision's record that meets a busy
 database is tried again, after a wait drawn at random, for as long as its own deadline allows. If
@@ -1170,8 +1193,8 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_RATE_LIMITS` | `on` with sign-in, `off` without | `on`, `log` or `off`, then overrides (`decide=1200/min:200`) | 4 |
 | `MENDARI_DB_LOCK_WAIT_S`, `MENDARI_DB_STATEMENT_S`, `MENDARI_DB_IDLE_S` | 5, 30 and 15 s (0: off) | How long a transaction may wait for a lock, run one statement and sit idle; past one, a `503` with `Retry-After` ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)) | 4 |
 | `MENDARI_DB_POOL`, `MENDARI_DB_WRITERS`, `MENDARI_DB_CONNECT_WAIT_S` | 4, 2 and 30 s (0: off) | The connections a process keeps for each store, for reads and for writes to the chain, and how long it waits for one | 4 |
-| `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS`, `MENDARI_MAX_DECISIONS_PER_ORG` | 40, 32 (at most the threads less 8; 0: off) and half of it (0: off) | The thread pool, the work that calls a model at once (four slots kept for CDS Hooks), and one organization's share where there are several; one more is refused at once with a `503` | 4 |
-| `MENDARI_DRAIN_S` | 30 s (0: as long as it takes) | A stop: the server says it is not ready and each decision in flight ends by then; give the container ten seconds more | 4 |
+| `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS`, `MENDARI_MAX_DECISIONS_PER_ORG` | 40, 32 (at most the threads less 8; 0: off) and half of it (0: off; with the work at once off, none unless set) | The thread pool, the work that calls a model at once (four slots kept for CDS Hooks), and one organization's share where there are several; one more is refused at once with a `503` | 4 |
+| `MENDARI_DRAIN_S` | 30 s (0: as long as it takes) | A stop: the server takes no new connection and each decision in flight ends by then; at least the longest call an agent here may make; give the container ten seconds more | 4 |
 | `MENDARI_NOTICE_ACKNOWLEDGEMENT` | `required` | `required`: a signed-in person who may decide or review acknowledges the notice (research preview, synthetic data only) once per version when the dashboard opens, chained as `notice.acknowledged`; until then deciding, reviewing, feedback and minting an API key or client are refused (`403`, header `Mendari-Notice-Required`); `off`: a site whose own agreements replace it. Keys, clients, EHR launches and open mode are never asked | 4 |
 | `MENDARI_ORG_DAILY_LIMITS` | unset: none | Per-organization daily quotas: `decisions=…,llm=…`, and its evaluations' calls `eval_llm=…` | 4 |
 | `MENDARI_PRINCIPAL_DAILY_LIMIT` | unset: none | Decisions each principal may ask for a day (an order hook's draft orders each); past it `429` until midnight (sign-in only) | 4 |

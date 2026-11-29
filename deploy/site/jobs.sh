@@ -29,7 +29,9 @@
 # engine records each run (the System view shows them), and it is the engine that tells the
 # alert webhook when the audit trail does not verify. Nothing here is passed over: a job that
 # fails is said on stderr, the run ends "failed" (the container turns unhealthy until a run
-# passes), and `once` and `backup` exit 1.
+# passes), and `once` and `backup` exit 1. An engine too busy now (HTTP 503, ADR-0029: its
+# database busy, nothing done) is asked again, BUSY_TRIES times in all, each a while after the
+# last; every route here may be asked again (each goes on where the last call stopped).
 #
 # The secret is in this container's process list while a route is called. It is of use only on
 # this machine's own Docker network: the front refuses /api/internal/ from outside (proxy.conf).
@@ -55,6 +57,12 @@ MONITOR_CALLS=${MONITOR_CALLS:-6}
 # long, and the waits come to MONITOR_WAIT at most.
 MONITOR_PAUSE=${MONITOR_PAUSE:-60}
 MONITOR_WAIT=${MONITOR_WAIT:-300}
+# A route the engine answers 503 is asked again this many times in all, BUSY_WAIT seconds after
+# the last: the longest Retry-After Mendari gives (1 to 3 s), since busybox's wget shows no header
+# of a refusal. Five tries outlast a frozen holder of a row the route waits for, which the
+# database ends after its idle bound (MENDARI_DB_IDLE_S, 15 s).
+BUSY_TRIES=${BUSY_TRIES:-5}
+BUSY_WAIT=3
 
 failed=0
 
@@ -67,15 +75,37 @@ problem() {
     failed=1
 }
 
-# call METHOD PATH: the engine's answer to a scheduled route on stdout, asked with the jobs'
-# secret. It fails unless the engine answered that the request went well.
-call() {
+# ask METHOD PATH: one request for a scheduled route, with the jobs' secret: the engine's answer
+# on stdout, and its status line (and, when it went well, its headers) on stderr.
+ask() {
     if [ "$1" = POST ]; then
-        wget -q -T "$PATIENCE" -O - --post-data '' \
+        wget -q -S -T "$PATIENCE" -O - --post-data '' \
             --header "Authorization: Bearer $CRON_SECRET" "$ENGINE_URL$2"
     else
-        wget -q -T "$PATIENCE" -O - --header "Authorization: Bearer $CRON_SECRET" "$ENGINE_URL$2"
+        wget -q -S -T "$PATIENCE" -O - --header "Authorization: Bearer $CRON_SECRET" \
+            "$ENGINE_URL$2"
     fi
+}
+
+# call METHOD PATH: the engine's answer to a scheduled route on stdout. It fails unless the
+# engine answered that the request went well; one too busy now (503) is asked again first.
+call() {
+    status=$(mktemp) || return 1
+    tries=1
+    while :; do
+        if answer=$(ask "$1" "$2" 2>"$status"); then
+            rm -f "$status"
+            printf '%s\n' "$answer"
+            return 0
+        fi
+        if [ "$tries" -ge "$BUSY_TRIES" ] || ! grep -q '^ *HTTP/[0-9.]* 503 ' "$status"; then
+            rm -f "$status"
+            return 1
+        fi
+        say "the engine was busy (HTTP 503) at $2: asking again in $BUSY_WAIT s" >&2
+        sleep "$BUSY_WAIT"
+        tries=$((tries + 1))
+    done
 }
 
 wait_for_engine() {

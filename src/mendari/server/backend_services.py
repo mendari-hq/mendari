@@ -34,7 +34,10 @@ otherwise the server refuses to start. When on:
 - **Rate limits** (`server/limits.py`, with sign-in): 60 token requests a minute per address,
   counted before the body is read, and 10 failed assertions in 10 minutes per address and
   client, checked before the assertion is. Over either, `429 temporarily_unavailable` with
-  `Retry-After`.
+  `Retry-After`. A server that cannot take the request now (ADR-0029: its database is busy;
+  ADR-0028: it writes nothing) answers `503 temporarily_unavailable`, with a `Retry-After`
+  where trying again soon can work (`server/errors.py` `unavailable_response`), in the guard
+  and in the route alike: never Mendari's own JSON or a page meant for a person.
 """
 
 from __future__ import annotations
@@ -244,7 +247,7 @@ class ClientRequest(BaseModel):
 
 class OAuthError(Exception):
     """An OAuth error answer (RFC 6749 §5.2): one code, a fixed description, never the input.
-    `retry_after` (seconds) for a `429`."""
+    `retry_after` (seconds) for a `429`, and for a `503` when trying again soon can work."""
 
     def __init__(self, error: str, status: int = 400, *, retry_after: int | None = None):
         self.error = error
@@ -272,10 +275,14 @@ _DESCRIPTIONS = {
     # the authorization endpoint and says the same thing (a 429 with Retry-After says when).
     "temporarily_unavailable": "too many token requests: retry later",
 }
+# The same code for a server that cannot take the request now (RFC 6749 4.1.2.1: "temporary
+# overloading or maintenance"), a 503: the description says that instead.
+_UNAVAILABLE = "the server cannot take the request now: try again later"
 
 
 def oauth_error(error: OAuthError) -> JSONResponse:
-    body = {"error": error.error, "error_description": _DESCRIPTIONS[error.error]}
+    said = _UNAVAILABLE if error.status == 503 else _DESCRIPTIONS[error.error]
+    body = {"error": error.error, "error_description": said}
     headers = dict(_NO_STORE)
     if error.retry_after is not None:
         headers["retry-after"] = str(error.retry_after)
@@ -285,6 +292,12 @@ def oauth_error(error: OAuthError) -> JSONResponse:
 def throttled(retry_after: int) -> OAuthError:
     """A token request over a rate limit (server/limits.py): `429`, OAuth-shaped."""
     return OAuthError("temporarily_unavailable", 429, retry_after=retry_after)
+
+
+def unavailable(retry_after: int | None) -> OAuthError:
+    """A token request the server cannot take now (`server/errors.py` `unavailable_response`):
+    `503`, OAuth-shaped, with `retry_after` (seconds) where trying again soon can work."""
+    return OAuthError("temporarily_unavailable", 503, retry_after=retry_after)
 
 
 def claimed_client(form: Mapping[str, str]) -> str | None:
@@ -488,9 +501,10 @@ def add_backend_routes(
         client asks for; it gets what it asked for within what it registered, and the answer's
         `scope` says what that is. Errors are OAuth's: `invalid_request`,
         `unsupported_grant_type` and `invalid_scope` (400), `invalid_client` (401) for any
-        assertion that does not authenticate the client, and `temporarily_unavailable` (429,
-        with `Retry-After`) when this address sends too many requests or, for one client, too
-        many failed assertions."""
+        assertion that does not authenticate the client, and `temporarily_unavailable`: a `429`
+        when this address sends too many requests or, for one client, too many failed
+        assertions, and a `503` when the server cannot take it now (its database busy), each
+        with `Retry-After`."""
         try:
             body = await read_body(request, MAX_FORM_BYTES)
             if body is None:

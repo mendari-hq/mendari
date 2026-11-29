@@ -256,6 +256,13 @@ class Provider(ABC):
         if meter is not None:
             meter.answered(self.info.type, input_tokens, output_tokens, cost_usd)
 
+    @property
+    def call_timeout_s(self) -> float | None:
+        """How long one remote call of this provider may wait, its own timeout; None: it makes
+        none. A call under way when the server is told to stop keeps it (ADR-0029), so the
+        server's drain is to cover the longest (`server/serving.py` `longest_call`)."""
+        return None
+
     def preflight(self) -> None:  # noqa: B027 - optional hook
         """Raise ProviderError if the provider cannot be called at all (e.g. not configured).
 

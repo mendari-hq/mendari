@@ -237,6 +237,11 @@ does not verify, the engine also tells your alert destination.
 
 **To change a setting**, edit `.env` and run `./mendari-site start`. The script first checks
 the settings as the server will read them, and changes nothing if the server would refuse them.
+The bounds on every wait (on the database, the work that calls a model at once, the stop) are
+listed with their defaults in `docker-compose.yml`, and set in `.env` like any other: how to
+choose each is in [Deploying with real patient data](../deploying-with-phi.md#4-limits-and-quotas).
+The drain (`MENDARI_DRAIN_S`) is the one set in `docker-compose.yml` itself, beside the engine's
+grace period (`stop_grace_period`), which is ten seconds more: change the two together.
 
 **To renew the certificate**, replace `tls/fullchain.pem` and `tls/privkey.pem`, then run
 `./mendari-site stop` and `./mendari-site start`: the front reads them when it starts. The

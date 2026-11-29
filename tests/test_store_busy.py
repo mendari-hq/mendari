@@ -20,10 +20,12 @@ refusal.
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -35,10 +37,24 @@ from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.errors import StoreBusy
 from mendari.providers import deadline
+from mendari.server import auth as auth_module
 from mendari.server import governance_routes, serving
 from mendari.server.app import create_app
 from mendari.standards import fhir_search
+from mendari.standards.fhir_client import GuardedHttp
 from tests.conftest import TRIAGE_DIR, message, security_lines
+from tests.jwt_signers import PUBLIC_URL, assertion
+from tests.support.cds_messages import message_hook
+from tests.test_auth import FakeIdp
+from tests.test_backend_services import RSA_KEY, ask
+from tests.test_backend_services import Server as BackendServer
+from tests.test_backend_services import on as backend_on
+from tests.test_cds_clients import HOOK as CDS_HOOK
+from tests.test_cds_clients import entry, register
+from tests.test_cds_clients import token as client_token
+from tests.test_cds_cors import APP, page_on
+from tests.test_limits import service_key as limits_service_key
+from tests.test_limits import sign_in_on
 from tests.test_usage_ledger import LLM, completion, even, gateway
 
 DECIDE = "/api/agents/mendari-test/triage/decide"
@@ -120,6 +136,113 @@ def test_a_fhir_route_says_a_busy_store_is_transient(
     assert refused.headers["content-type"].startswith("application/fhir+json")
     assert refused.json()["issue"][0]["code"] == "transient"
     assert 1 <= int(refused.headers["retry-after"]) <= 3
+
+
+@contextmanager
+def write_lock_held(db: str) -> Iterator[None]:
+    """Another instance's writer holds SQLite's write lock: every write the app makes meanwhile
+    waits the lock's bound and is refused (`StoreBusy`), wherever it is made, in the guard or a
+    route. Reads still answer (WAL)."""
+    holder = sqlite3.connect(db, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def retry_after(answer: Any) -> int:  # a TestClient's response
+    """A busy store's `503`: when to try again, between 1 and 3 s, and never kept by a cache."""
+    assert answer.status_code == 503, answer.text
+    assert answer.headers["cache-control"] == "no-store"
+    seconds = int(answer.headers["retry-after"])
+    assert 1 <= seconds <= 3, seconds
+    return seconds
+
+
+@pytest.mark.parametrize("met", ["guard", "route"])
+def test_the_token_endpoint_says_a_busy_store_in_oauth_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, met: str
+) -> None:
+    """A machine asking for a token meets a busy store as OAuth says (RFC 6749 5.2):
+    `temporarily_unavailable`, JSON, with a `Retry-After`; never Mendari's own JSON or a page
+    meant for a person. Met in the guard (the token rate limit's bucket, limits on) or in the
+    route (the assertion's `jti`, claimed once; limits off)."""
+    backend_on(monkeypatch)
+    monkeypatch.setenv("MENDARI_RATE_LIMITS", "on" if met == "guard" else "off")
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    db = str(tmp_path / "token.db")
+    with TestClient(create_app(db_path=db), base_url=PUBLIC_URL) as http:
+        client_id = BackendServer(http, db).register()
+        with write_lock_held(db):
+            answer = ask(http, assertion(RSA_KEY, client_id), "system/*.rs")
+        assert retry_after(answer) and answer.headers["content-type"] == "application/json"
+        assert answer.json() == {
+            "error": "temporarily_unavailable",
+            "error_description": "the server cannot take the request now: try again later",
+        }
+        assert ask(http, assertion(RSA_KEY, client_id), "system/*.rs").status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/auth/login", "/smart/launch"])
+@pytest.mark.parametrize("met", ["guard", "route"])
+def test_a_browser_signing_in_or_launched_meets_a_busy_store_on_a_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, met: str
+) -> None:
+    """A person signing in, or launched from an EHR, meets a busy store on a page that says to
+    try again, as every refusal there is (`error_page`), with a `Retry-After`: never JSON in a
+    browser. Met in the guard (the sign-in rate limit's bucket, limits on) or in the route (the
+    sign-in it begins, kept until the identity provider sends the browser back; limits off)."""
+    if path == "/smart/launch" and met == "route":
+        pytest.skip("a launch reaches the EHR before it writes: its route is covered by the page")
+    sign_in_on(monkeypatch, "on" if met == "guard" else "off")
+    monkeypatch.setenv("MENDARI_SMART_CLIENT_ID", "mendari-app")
+    monkeypatch.setenv("MENDARI_FHIR_ALLOWED_SERVERS", "https://ehr.example.org")
+    monkeypatch.setenv("MENDARI_SMART_EHRS", "https://ehr.example.org/fhir=default:decide")
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    idp = FakeIdp()
+    transport = httpx.MockTransport(idp)
+    monkeypatch.setattr(
+        auth_module, "GuardedHttp", lambda **kw: GuardedHttp(transport=transport, **kw)
+    )
+    db = str(tmp_path / "pages.db")
+    asked = {"iss": "https://ehr.example.org/fhir", "launch": "x"} if "smart" in path else {}
+    with TestClient(create_app(db_path=db), base_url=PUBLIC_URL) as http, write_lock_held(db):
+        page = http.get(path, params=asked, follow_redirects=False)
+    assert retry_after(page) and page.headers["content-type"].startswith("text/html")
+    assert "busy" in page.text and "try again" in page.text
+
+
+def test_fhir_and_cds_hooks_meet_a_busy_store_in_their_own_shapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FHIR route says it with an OperationOutcome (`transient`); a CDS hook, whose
+    specification gives an error no body of its own, with Mendari's JSON. Each with a
+    `Retry-After`, which a CDS client's page on its registered origin may read (CORS exposes it).
+    Met in the guard: the decide rate limit's bucket, and a CDS client's token's `jti`."""
+    sign_in_on(monkeypatch, "on")
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    register(monkeypatch, entry(origins=[APP]))
+    db = str(tmp_path / "standards.db")
+    with TestClient(create_app(db_path=db), base_url=PUBLIC_URL) as http:
+        key = limits_service_key(db)
+        with write_lock_held(db):
+            fhir = http.post("/fhir/$decide", json={"resourceType": "Parameters"}, headers=key)
+            hook = http.post(
+                CDS_HOOK,
+                json=message_hook(),
+                headers={**page_on(APP), "authorization": f"Bearer {client_token(path=CDS_HOOK)}"},
+            )
+    assert retry_after(fhir) and fhir.headers["content-type"].startswith("application/fhir+json")
+    assert fhir.json()["resourceType"] == "OperationOutcome"
+    assert fhir.json()["issue"][0]["code"] == "transient"
+    assert retry_after(hook) and hook.json()["error"] == "StoreBusy"
+    assert hook.headers["access-control-allow-origin"] == APP
+    exposed = {
+        name.strip().lower() for name in hook.headers["access-control-expose-headers"].split(",")
+    }
+    assert "retry-after" in exposed
 
 
 def test_a_busy_store_in_admission_is_a_503_not_an_error(

@@ -134,17 +134,40 @@ export type Namespace = {
 
 export class RegistryUnavailable extends Error {}
 
-async function get<T>(path: string): Promise<T | null> {
-  const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
-  const headers: Record<string, string> = bypassSecret ? { "x-vercel-protection-bypass": bypassSecret } : {};
-  let response: Response;
-  try {
-    response = await fetch(`${BASE}${path}`, {
+// A registry that cannot take a request now (ADR-0029: its database busy) answers 503 with a
+// Retry-After, having kept nothing of it: asked again after those seconds, three tries in all,
+// each with its own 10 s. A 503 without one is not about load, and is the page's to say, as is
+// the last 503; a request whose answer never came is not asked again.
+const BUSY_TRIES = 3;
+
+function busySeconds(response: Response): number | null {
+  const raw = (response.headers.get("retry-after") ?? "").trim();
+  if (response.status !== 503 || !/^[0-9]+$/.test(raw)) return null;
+  const seconds = Number(raw);
+  return seconds <= 30 ? seconds : null;
+}
+
+async function answered(url: string, headers: Record<string, string>): Promise<Response> {
+  for (let tried = 1; ; tried += 1) {
+    const response = await fetch(url, {
       cache: "no-store",
       redirect: "error",
       headers,
       signal: AbortSignal.timeout(10_000),
     });
+    const wait = busySeconds(response);
+    if (wait === null || tried >= BUSY_TRIES) return response;
+    await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+  }
+}
+
+async function get<T>(path: string): Promise<T | null> {
+  const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+  const headers: Record<string, string> = bypassSecret ? { "x-vercel-protection-bypass": bypassSecret } : {};
+  let response: Response;
+  try {
+    response = await answered(`${BASE}${path}`, headers);
   } catch {
     throw new RegistryUnavailable("The registry cannot be reached right now.");
   }
@@ -396,12 +419,7 @@ export async function agentBadge(namespace: string, name: string): Promise<strin
   const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
   const headers: Record<string, string> = bypassSecret ? { "x-vercel-protection-bypass": bypassSecret } : {};
   try {
-    const response = await fetch(`${BASE}${agentPath(namespace, name)}/badge.svg`, {
-      cache: "no-store",
-      redirect: "error",
-      headers,
-      signal: AbortSignal.timeout(10_000),
-    });
+    const response = await answered(`${BASE}${agentPath(namespace, name)}/badge.svg`, headers);
     const type = response.headers.get("content-type") ?? "";
     if (!response.ok || !type.startsWith("image/svg+xml")) return null;
     const image = await response.text();

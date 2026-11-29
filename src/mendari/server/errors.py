@@ -2,19 +2,23 @@
 """How the server answers an error, and the handlers that give those answers.
 
 `{"error", "detail"}` on Mendari's own API; an OperationOutcome on FHIR routes (`fhir_route`,
-`operation_outcome`); a page where a browser is signing in or was launched from an EHR; OAuth's
-shape at the token endpoint (`error_response`, `limited_response`). A Mendari error's status is
-its type's (`_STATUS`), a provider's its code's (`_PROVIDER_STATUS`). `add_error_handlers`
-registers the handlers: a Mendari error, a request FastAPI refuses (answered without the
-`input` it would echo), an HTTP error, and a bug, which is a `500` that says nothing about the
-input.
+`operation_outcome`); a page where a browser is signing in or was launched from an EHR
+(`page_route`); OAuth's shape at the token endpoint (`error_response`, `limited_response`,
+`unavailable_response`). A Mendari error's status is its type's (`_STATUS`), a provider's its
+code's (`_PROVIDER_STATUS`). `add_error_handlers` registers the handlers: a Mendari error, a
+request FastAPI refuses (answered without the `input` it would echo), an HTTP error, and a bug,
+which is a `500` that says nothing about the input.
 
-A wait on the database that ran out (`StoreBusy`, ADR-0029), and work that calls a model
-refused for want of a slot (`Overloaded`), are a `503` with a `Retry-After` drawn between 1 and
-3 s (`retry_after_busy`): a fixed time would bring back together the callers that failed
-together. The security log says `store.busy` with the wait that ran out,
-or `decide.unrecorded` for a decision made and not recorded (`DecisionUnrecorded`), and
-`eval.unrecorded` for an evaluation run and not kept (`EvaluationUnrecorded`).
+Work that cannot be done now (`Unavailable`) is a `503` in the route's own shape
+(`unavailable_response`), whether the guard meets it or a route does: OAuth's
+`temporarily_unavailable` at the token endpoint, a page for a browser signing in or launched,
+an OperationOutcome (`transient`) on FHIR routes, else JSON (CDS Hooks give an error no body of
+their own). A wait on the database that ran out (`StoreBusy`, ADR-0029), and work that calls a
+model refused for want of a slot (`Overloaded`), carry a `Retry-After` drawn between 1 and 3 s
+(`retry_after_busy`): a fixed time would bring back together the callers that failed together.
+The security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a
+decision made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation
+run and not kept (`EvaluationUnrecorded`).
 """
 
 from __future__ import annotations
@@ -53,11 +57,12 @@ from mendari.errors import (
     ScopeError,
     SmartError,
     StoreBusy,
+    Unavailable,
     UnknownCard,
     WritesRefused,
 )
 from mendari.server import security_log
-from mendari.server.backend_services import TOKEN_PATH, oauth_error, throttled
+from mendari.server.backend_services import TOKEN_PATH, oauth_error, throttled, unavailable
 from mendari.server.headers import HSTS, SECURITY_HEADERS
 from mendari.server.limits import RateLimited
 from mendari.server.smart_routes import error_page
@@ -195,19 +200,42 @@ def log_busy(error: StoreBusy) -> None:
     security_log.event("store.busy", outcome="error", reason=error.wait)
 
 
+def page_route(path: str) -> bool:
+    """Whether `path` answers a browser: one signing in or launched from an EHR, under `/auth/`
+    or `/smart/`, but the token endpoint, which machines call (OAuth's shape)."""
+    return path.startswith(("/auth/", "/smart/")) and path != TOKEN_PATH
+
+
 def limited_response(path: str, error: RateLimited) -> Response:
     """A `429` in the shape the route speaks: OAuth's at the token endpoint, a page for a
     browser signing in or launched from an EHR, an OperationOutcome on FHIR routes, else JSON.
     Always with `Retry-After` and `no-store`."""
     if path == TOKEN_PATH:
         return oauth_error(throttled(error.retry_after))
-    if path in ("/auth/login", "/smart/launch"):
+    if page_route(path):
         page = error_page(
             f"Too many sign-ins from your network: try again in {error.retry_after} s.", 429
         )
         page.headers.update(retry_headers(error))
         return page
     return error_response(path, 429, error)
+
+
+def unavailable_response(path: str, error: Unavailable) -> Response:
+    """A `503` for work that cannot be done now (`Unavailable`: a busy store, a full process, a
+    store that writes nothing), in the shape the route speaks, wherever it was met: OAuth's
+    `temporarily_unavailable` at the token endpoint, a page for a browser signing in or launched
+    from an EHR, an OperationOutcome on FHIR routes, else JSON. With `Retry-After` and
+    `no-store` where trying again soon can work (`retry_headers`). A busy store's is logged
+    (`log_busy`) by whoever met it."""
+    if path == TOKEN_PATH:
+        seconds = retry_headers(error).get("Retry-After")
+        return oauth_error(unavailable(None if seconds is None else int(seconds)))
+    if page_route(path):
+        page = error_page(str(error), 503)
+        page.headers.update(retry_headers(error))
+        return page
+    return error_response(path, 503, error)
 
 
 def operation_outcome(
@@ -237,14 +265,16 @@ def add_error_handlers(app: FastAPI, *, csp: str) -> None:
 
     @app.exception_handler(MendariError)
     async def _error(request: Request, error: MendariError) -> Response:
+        if isinstance(error, Unavailable):  # work that cannot be done now: the route's 503
+            if isinstance(error, StoreBusy):
+                log_busy(error)
+            return unavailable_response(request.url.path, error)
         status = next((code for kind, code in _STATUS.items() if isinstance(error, kind)), 400)
-        if isinstance(error, StoreBusy):
-            log_busy(error)
         if isinstance(error, SmartError | AuthError):
             status = error.status
         if isinstance(error, ProviderError):
             status = _PROVIDER_STATUS.get(error.code, _PROVIDER_UPSTREAM)
-        if request.url.path.startswith(("/smart/", "/auth/")):
+        if page_route(request.url.path):
             page = error_page(str(error), status)
             page.headers.update(retry_headers(error))
             return page
