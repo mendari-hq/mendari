@@ -7,12 +7,18 @@ from __future__ import annotations
 import json
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
 from typing import Any
 
 from mendari.core.audit._base import _canonical, _just_after, _now
 from mendari.core.audit._chain import _Chain
-from mendari.core.audit._schema import RUN_JOBS, RUN_OUTCOMES
+from mendari.core.audit._schema import (
+    MONITOR_KEPT_DAYS,
+    MONITOR_REPORTED,
+    RUN_JOBS,
+    RUN_OUTCOMES,
+)
 
 
 class _Operations(_Chain):
@@ -110,6 +116,116 @@ class _Operations(_Chain):
         with self._db.session(exclusive=False) as db:
             rows = db.all("SELECT job, ran_at, outcome, detail FROM system_runs")
         return {str(row["job"]): dict(row) for row in rows}
+
+    # -- the scheduled monitor's day (ADR-0028): outside the chain, organizations' ids only ------
+
+    def list_monitoring(self, day: str, orgs: Sequence[str]) -> None:
+        """List `orgs` as the organizations to monitor on `day` (an ISO date), a row each; a row
+        already there is left as it is (claimed, done), so a run lists the day again and only
+        an organization new since is added. Days more than `MONITOR_KEPT_DAYS` before `day`,
+        and what was said of them, are dropped."""
+        kept_from = (date.fromisoformat(day) - timedelta(days=MONITOR_KEPT_DAYS)).isoformat()
+        with self._db.session(exclusive=False) as db:
+            db.all("DELETE FROM monitor_days WHERE day < ?", (kept_from,))
+            db.all(
+                "DELETE FROM settings WHERE name LIKE ? AND name < ?",
+                (f"{MONITOR_REPORTED}%", f"{MONITOR_REPORTED}{kept_from}"),
+            )
+            listed = list(orgs)
+            for start in range(0, len(listed), 500):
+                batch = listed[start : start + 500]
+                db.all(
+                    "INSERT INTO monitor_days (day, org) VALUES "
+                    + ", ".join("(?, ?)" for _ in batch)
+                    + " ON CONFLICT (day, org) DO NOTHING",
+                    [value for org in batch for value in (day, org)],
+                )
+
+    def claim_monitoring(self, day: str, org: str, run: str, *, stale_before: str) -> bool:
+        """Claim `org` on `day` for the run `run` before it monitors it: True when this run
+        holds it now. It is taken when nobody claimed it, or when its claim was never finished
+        and is older than `stale_before` (a run that crashed, or ran out of time), never while
+        another run may be at it, nor once it is done. One statement: two runs never both take
+        it."""
+        with self._db.session(exclusive=False) as db:
+            claimed = db.all(
+                "UPDATE monitor_days SET claimed_at = ?, claimed_by = ? "
+                "WHERE day = ? AND org = ? AND done_at IS NULL "
+                "AND (claimed_at IS NULL OR claimed_at < ?) RETURNING org",
+                (_now(), run, day, org, stale_before),
+            )
+        return bool(claimed)
+
+    def finish_monitoring(self, day: str, org: str, run: str) -> None:
+        """`org` was monitored on `day` by `run`, which still holds its claim (a claim taken
+        again from a run that overran is the later run's to finish)."""
+        with self._db.session(exclusive=False) as db:
+            db.all(
+                "UPDATE monitor_days SET done_at = ? "
+                "WHERE day = ? AND org = ? AND claimed_by = ? AND done_at IS NULL",
+                (_now(), day, org, run),
+            )
+
+    def monitoring_day(self, day: str) -> dict[str, int]:
+        """How `day` stands: the organizations `listed`, those `done`, and those `claimed` and
+        not done (a run at them now, or one that crashed)."""
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT COUNT(*) AS listed, COUNT(done_at) AS done, "
+                "COUNT(CASE WHEN done_at IS NULL AND claimed_at IS NOT NULL THEN 1 END) "
+                "AS claimed FROM monitor_days WHERE day = ?",
+                (day,),
+            )
+        assert row is not None
+        return {key: int(row[key] or 0) for key in ("listed", "done", "claimed")}
+
+    def monitoring_left(self, day: str) -> list[str]:
+        """The organizations listed on `day` and not monitored, by id."""
+        with self._db.session(exclusive=False) as db:
+            rows = db.all(
+                "SELECT org FROM monitor_days WHERE day = ? AND done_at IS NULL ORDER BY org",
+                (day,),
+            )
+        return [str(row["org"]) for row in rows]
+
+    def missed_monitoring(self, before: str) -> tuple[str, list[str], int] | None:
+        """The last day before `before` the monitor listed, when it ended with organizations
+        not monitored: that day, those organizations, and how many were. None when it ended
+        with none left, or there is no such day."""
+        with self._db.session(exclusive=False) as db:
+            last = db.one("SELECT MAX(day) AS day FROM monitor_days WHERE day < ?", (before,))
+            if last is None or last["day"] is None:
+                return None
+            day = str(last["day"])
+            rows = db.all("SELECT org, done_at FROM monitor_days WHERE day = ?", (day,))
+        left = sorted(str(row["org"]) for row in rows if row["done_at"] is None)
+        if not left:
+            return None
+        return day, left, len(rows) - len(left)
+
+    def report_missed_monitoring(self, day: str) -> bool:
+        """Whether this caller is the one to say what `day` left (the first to ask, once)."""
+        with self._db.session(exclusive=False) as db:
+            added = db.all(
+                "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING "
+                "RETURNING name",
+                (MONITOR_REPORTED + day, _now()),
+            )
+        return bool(added)
+
+    def monitoring_summary(self, today: str) -> dict[str, Any]:
+        """For the operator's checks: how `today` stands (None: not listed yet), and how the
+        last day before it the monitor listed ended (`ended`: its day, how many organizations
+        were listed and how many monitored; None: no such day)."""
+        now = self.monitoring_day(today)
+        with self._db.session(exclusive=False) as db:
+            last = db.one("SELECT MAX(day) AS day FROM monitor_days WHERE day < ?", (today,))
+        ended = None
+        if last is not None and last["day"] is not None:
+            day = str(last["day"])
+            standing = self.monitoring_day(day)
+            ended = {"day": day, "listed": standing["listed"], "done": standing["done"]}
+        return {"today": now if now["listed"] else None, "ended": ended}
 
     def any_decision(self) -> bool:
         """Whether this deployment has ever made a decision, for any organization: what tells a

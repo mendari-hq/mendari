@@ -162,6 +162,21 @@ def registry_mounted() -> bool:
     raise MendariError("MENDARI_REGISTRY is on or off")
 
 
+def migrate_on_start() -> bool:
+    """Whether the server brings its database's stores up to this release's schema when it
+    starts ($MENDARI_MIGRATE: `on` or `off`; unset: off, for `mendari serve` and the hosted
+    entry point alike: on Vercel the operator sets it for Production and Preview, which each
+    have a database of their own, and never for Development). Only a named step migrates
+    (ADR-0028): a server not told to opens an older store to read only, says so on readiness
+    and answers a write with a 503. Anything else fails at startup."""
+    raw = os.environ.get("MENDARI_MIGRATE", "").strip().lower()
+    if not raw:
+        return False
+    if raw in ("on", "off"):
+        return raw == "on"
+    raise MendariError("MENDARI_MIGRATE is on or off")
+
+
 def registry_review_org() -> str | None:
     """The one organization whose `registry_reviewer` members review the agent registry
     ($MENDARI_REGISTRY_REVIEW_ORG; unset: nobody reviews through the web, LP-19e). An id no
@@ -262,7 +277,9 @@ def database_target() -> str:
     if os.environ.get("VERCEL"):
         raise MendariError(
             "DATABASE_URL is not set. Connect a Postgres database (e.g. Neon) to this Vercel "
-            "project for Production and Preview, then redeploy."
+            "project with a database of its own for Production and for each Preview (Neon's "
+            "integration makes a branch for each), set MENDARI_MIGRATE=on for Production and "
+            "Preview only, never Development, then redeploy (deploy/vercel/README.md)."
         )
     return "var/mendari.db"
 

@@ -12,11 +12,29 @@ uv run pytest tests/test_<area>.py        # and the file for what you changed (n
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
+# The released 0.1.2 and 0.2.0, from PyPI (cached in var/older-releases), against this tree, as
+# CI's older-releases job (ADR-0028): with MENDARI_TEST_DATABASE_URL, on Postgres too.
+# MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
+uv run pytest -m older
+MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
+uv run mendari migrate --db var/mendari.db --check   # what migrating a database would do
 # Postgres backend tests (Mendari's own container; never reuse another project's database).
 # "too many clients" there is the container's connection limit, not a bug: rerun that file alone.
 docker run -d --name mendari-pg-test -e POSTGRES_PASSWORD=mendari-test \
   -e POSTGRES_DB=mendari_test -p 127.0.0.1:56432:5432 postgres:16-alpine
 MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test uv run pytest -n 6
+# What a request costs the database, held to baselines (tests/baselines/; CI's round-trips job).
+# Each needs MENDARI_TEST_DATABASE_URL as above; the pooler is PgBouncer in front of that container.
+docker network create mendari-net && docker network connect mendari-net mendari-pg-test
+docker run -d --name mendari-pgbouncer-test --network mendari-net -p 127.0.0.1:56433:5432 \
+  -e DB_HOST=mendari-pg-test -e DB_USER=postgres -e DB_PASSWORD=mendari-test -e POOL_MODE=transaction \
+  -e AUTH_TYPE=scram-sha-256 -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 edoburu/pgbouncer:v1.26.1-p0
+export MENDARI_TEST_POOLER_URL=postgresql://postgres:mendari-test@127.0.0.1:56433/mendari_test
+uv run pytest tests/test_round_trips.py   # a request's round trips and statements under the chain's lock, direct and pooled
+MENDARI_ROUND_TRIPS=update uv run pytest tests/test_round_trips.py -n0   # write that baseline from a run
+MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the whole suite runs (update: write it)
+uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
+uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
 uv run lint-imports                       # the import contracts (pyproject.toml, [tool.importlinter])
@@ -55,9 +73,19 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   and it lets through only the words that merely hold the letters (`package`, `packet`,
   `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
-  keeps no old name working (ADR-0026). Each store's schema is the first release's baseline
-  (`core/db.py`: `mendari-engine/1`, `mendari-registry/1`), and a database a pre-release made is
-  refused, never read or migrated. Every format the release writes is at `/1`.
+  keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
+  one migration since (`core/db.py`: `mendari-engine/2`, `mendari-registry/2`, ADR-0028), and a
+  database a pre-release made is refused, never read or migrated. Every other format the release
+  writes is at `/1`.
+- **An older writer is refused by the database** (ADR-0028). Every chained insert names the
+  mark its engine writes (`writer`, never hashed) and a trigger on the chain's table refuses
+  another or none: a newer release's migration fences a running older one (`WriterFenced`: 503,
+  readiness `fenced`). Only a named step migrates (`mendari migrate`, the site's `migrate`,
+  `MENDARI_MIGRATE=on`); an open that was not told to runs no DDL and writes nothing
+  (`NotMigrated`). Every change of a table, an event kind or a payload key raises the mark,
+  with a migration (`_migrate`, told the version it found): the pin (`tests/pins/`,
+  `tests/test_writer_pin.py`, the keys checked at the end of a run) fails one that does not,
+  unless it records it as compatible with a reason, and a released mark's pin never changes.
 - **The agent and its service.** The governed unit is the agent: `agent_id`, `agent_version`
   and `agent_digest` in decisions, records and the database (a decision's JSON names it under
   `agent`: `id`, `version`, `digest`). The process that answers for an `agent` variant is its

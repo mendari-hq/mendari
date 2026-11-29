@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The audit store's schema and vocabulary: its tables (`_TABLES`) and the baseline they are
-marked with (`ENGINE_SCHEMA`, `_migrate`), the kinds of event the chain holds and what each
-is about, the chain ids and `settings` rows the store writes, and its limits."""
+"""The audit store's schema and vocabulary: its tables (`_TABLES`) and the mark they carry
+(`ENGINE_SCHEMA`, `_migrate`), the kinds of event the chain holds and what each is about, the
+chain ids and `settings` rows the store writes, and its limits."""
 
 from __future__ import annotations
 
@@ -75,9 +75,15 @@ FIRST_ADMIN = "first_admin"
 FIRST_ADMIN_BY = "first-administrator setting"
 # What the operator's checks read of the work a schedule or an operator does (`system_runs`,
 # outside the chain, as `alert_deliveries` is): each job's last run, when, and how it ended.
-# `detail` is a fixed code, never a message or a count of anyone's data.
+# `detail` is a fixed code, never a message or a count of anyone's data; a run that left part of
+# its work (`partial`, the monitor's: ADR-0028) says how much of the deployment's own work is
+# left (`left:<n>`, organizations not monitored yet).
 RUN_JOBS = ("retention", "checkpoint", "monitor", "backup", "audit.verify", "ehr.check")
-RUN_OUTCOMES = ("ok", "failed")
+RUN_OUTCOMES = ("ok", "partial", "failed")
+# The scheduled monitor's day (`monitor_days`, ADR-0028): how many days it keeps, and the
+# `settings` row (+ the day) that says the organizations a day left were reported, once.
+MONITOR_KEPT_DAYS = 7
+MONITOR_REPORTED = "monitor_reported:"
 # What a CDS Hooks card's feedback chains (LP-23f, `record_card_feedback`).
 CARD_FEEDBACK = "card.feedback"
 # Each kind of event by what it is about. On a decision: the kinds the FHIR export reads
@@ -241,12 +247,15 @@ DEPLOYMENT_KINDS = frozenset(
     }
 )
 
-# The first release's schema, the engine's baseline (`core/db.py`): marked `mendari-engine/1`
-# when it is made, refused at open when made by a pre-release Mendari. One chain runs through
-# `audit_events` (`_append_many` reads its head over every row), so each event follows a
-# different one: no two rows share a `prev_hash`, the first row's GENESIS included. The unique
-# index `audit_events_prev_hash` makes the database itself refuse a second event chained after
-# the same head (a fork), whatever a future writer gets wrong.
+# The engine's schema at its mark, `mendari-engine/2` (`core/db.py`): the first release's, the
+# baseline, with one migration (`_migrate`). Refused at open when made by a pre-release
+# Mendari. One chain runs through `audit_events` (`_append_many` reads its head over every
+# row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
+# GENESIS included. The unique index `audit_events_prev_hash` makes the database itself refuse a
+# second event chained after the same head (a fork), whatever a future writer gets wrong. Its
+# `writer` (ADR-0028) is the version of the mark the engine that chained the row writes, which
+# the database's fence holds to this mark's (`core/db.py`): NULL on rows an older release
+# chained, and no part of an event's hash. Last, where a migration adds it.
 _TABLES = """
 CREATE TABLE IF NOT EXISTS decisions (
     id              TEXT PRIMARY KEY,
@@ -279,7 +288,8 @@ CREATE TABLE IF NOT EXISTS audit_events (
     payload     TEXT NOT NULL,
     created_at  TEXT NOT NULL,
     prev_hash   TEXT NOT NULL,
-    hash        TEXT NOT NULL
+    hash        TEXT NOT NULL,
+    writer      INTEGER
 );
 CREATE INDEX IF NOT EXISTS audit_events_decision ON audit_events (decision_id, seq);
 CREATE UNIQUE INDEX IF NOT EXISTS audit_events_prev_hash ON audit_events (prev_hash);
@@ -761,7 +771,15 @@ CREATE TABLE IF NOT EXISTS written_assignments (
 CREATE INDEX IF NOT EXISTS written_assignments_user
     ON written_assignments (user_id, org, created_at);
 CREATE INDEX IF NOT EXISTS written_assignments_round
-    ON written_assignments (round_id, item_id)
+    ON written_assignments (round_id, item_id);
+CREATE TABLE IF NOT EXISTS monitor_days (
+    day         TEXT NOT NULL,
+    org         TEXT NOT NULL,
+    claimed_at  TEXT,
+    claimed_by  TEXT,
+    done_at     TEXT,
+    PRIMARY KEY (day, org)
+)
 """
 # Some columns, by table. `decisions`: `org`, the organization it was made for; `refused`, 1
 # when the input was refused before any provider ran (a FHIR Task `failed`, `task_fhir`);
@@ -811,10 +829,18 @@ CREATE INDEX IF NOT EXISTS written_assignments_round
 # retention erased it; `written_assignments` who grades which item, and their grades (`grades`:
 # level names with a salt, whose commitment the chain holds).
 
+# `monitor_days` (ADR-0028, `server/scheduled_routes.py`): the scheduled monitor's day, an
+# organization a row, outside the chain. A run lists the day's organizations (a row each, none
+# claimed), then claims one before it monitors it (`claimed_at`, `claimed_by`: the run, a random
+# id), so two runs never take the same one, and marks it done once it is (`done_at`). A claim
+# never done (a run that crashed or ran out of time mid-organization) is taken again once it is
+# older than a run's time. A day with no row left undone is finished: a further run does
+# nothing. Days older than a week are deleted by the first run of a day.
+
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
     name="mendari-engine",
-    version=1,
+    version=2,
     anchor="audit_events",
     table="settings",
     key="name",
@@ -854,7 +880,13 @@ _PRIORITY_ORDER = (
 )
 
 
-def _migrate(db: _Session) -> None:
-    """Bring the schema of an earlier release up to this one's, under the schema lock and after
-    the baseline check (`core/db.py`), in the transaction that made or checked it. The first
-    release's schema is the baseline (`ENGINE_SCHEMA`): there is nothing to migrate yet."""
+def _migrate(db: _Session, found: int) -> None:
+    """Bring the schema of an earlier release (marked `found`) up to this one's, in the schema
+    lock, in the transaction that read the mark (`core/db.py`): the tables it alters, before
+    the schema's new tables and indexes are made and the fence and the mark are set. Only an
+    open told to migrate runs it (ADR-0028).
+
+    1 to 2: the chain's `writer` (the fence's column). `monitor_days` is new: the schema makes
+    it."""
+    if found < 2:
+        db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")

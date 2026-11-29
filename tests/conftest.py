@@ -13,6 +13,8 @@ import pkgutil
 import re
 import secrets
 import shutil
+import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Coroutine, Iterator, Mapping
@@ -43,7 +45,11 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
+from tests.support import writer_pin
 
+# The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
+# MENDARI_LOCK_RATCHET is set.
+pytest_plugins = ["tests.lock_ratchet"]
 ROOT = Path(__file__).resolve().parents[1]
 # The synthetic agents the tests decide with (`tests/support/fixture_agents.py` writes their data)
 # are fixtures, not part of the product: here they stand where a release's bundled agents do, so
@@ -122,6 +128,40 @@ CORE = {
     "test_actions.py", "test_caps_together.py", "test_triage_fixture.py",
     "test_fixture_agents.py",
 }  # fmt: skip
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Every chained insert the suite's stores make is seen, for the pin of what a writer
+    writes (`tests/support/writer_pin.py`), in each process of the run."""
+    writer_pin.install()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: Any) -> None:
+    """A pytest-xdist worker's chained events, merged into what the run saw."""
+    seen = getattr(node, "workeroutput", {}).get("writer_pin")
+    if seen:
+        writer_pin.merge(seen)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """A worker hands what it saw to the run; the run compares it with the pins and fails when
+    what a writer writes changed under its mark (`tests/support/writer_pin.py`)."""
+    config = session.config
+    if hasattr(config, "workerinput"):
+        config.workeroutput["writer_pin"] = writer_pin.seen_as_json()  # type: ignore[attr-defined]
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        failed, lines = writer_pin.finish(config, int(exitstatus), Path(folder))
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    for line in lines:
+        if reporter is not None:
+            reporter.write_line(line, red=failed, yellow=not failed)
+        else:
+            print(line, file=sys.stderr)
+    if failed and session.exitstatus == 0:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:

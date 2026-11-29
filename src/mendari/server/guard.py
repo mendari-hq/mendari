@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """What every request passes before its route: where it was started, sign-in, the notice, the
 rate limits and the daily cap (`add_guard`); and the limit on a request's body (`BodyCap`).
+While the store writes nothing (ADR-0028: an older schema not migrated, or a newer release's
+fence), a request that writes (POST, PUT, PATCH, DELETE) is answered with a 503 first, before
+its body is read or a provider is called, and so is any request whose checks would write.
 
 `create_app` mounts them in this order, innermost first: `BodyCap`, the FHIR media types
 (`server/fhir_routes.py`), the guard, CORS (`server/cors.py`), the security headers
@@ -22,7 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mendari import notices
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
-from mendari.errors import AuthError, NoticeNotAcknowledged
+from mendari.errors import AuthError, NoticeNotAcknowledged, WritesRefused
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
 from mendari.server.errors import (
     error_response,
@@ -160,11 +163,16 @@ def add_guard(
             origins.check(request)
             if names_a_credential(request.query_params):
                 raise credential_in_url_or_form()
+            writes_refused = store.writes_refused
+            if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+                return error_response(request.url.path, 503, writes_refused)
             # A credential lookup and a limit are database work: in the thread pool, as sync
             # routes are, so a slow database never stalls the event loop.
             refused = await run_in_threadpool(admit, request)
         except AuthError as error:
             return error_response(request.url.path, error.status, error)
+        except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
+            return error_response(request.url.path, 503, error)
         if refused is not None:
             return refused
         principal = getattr(request.state, "principal", None)

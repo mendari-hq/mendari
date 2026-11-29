@@ -41,31 +41,60 @@ automated.
   review found"): the fence moved to the database, the write path put before the retry
   contract, the large files moved first, the standard made a test.
 - [ ] **Wave E0. Groundwork**, side by side, none of it changing what the engine does.
-  - [ ] The move: `core/audit.py` and `server/app.py` split along their seams, every name
-    where callers find it, under import contracts in CI. Merged first.
-  - [ ] The benchmark and a counter of round trips in CI: through the route, signed in,
-    straight and through PgBouncer in transaction mode; today's figures recorded.
+  - [x] The move: `core/audit.py` and `server/app.py` split along their seams, every name
+    where callers find it, under import contracts in CI. Merged first (#387, #388), each
+    shown to be a move: every definition the same, and the server's routes, middleware and
+    OpenAPI document byte for byte the same in three modes.
+  - [x] The benchmark and a counter of round trips in CI: through the route, signed in,
+    straight and through PgBouncer in transaction mode; today's figures recorded (#390). A
+    signed-in decision costs 30 round trips, 10 under the chain's lock; a ratchet holds the
+    statements under the lock at all 98 places in the required test job.
   - [ ] Branch coverage, and a mutation score for the pure gate code, with floors.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
-  - [ ] The standard as a test: each statement names its checks.
+  - [x] The standard as a test: each statement names its checks (#386,
+    `docs/engineering-standard.md`, `tests/test_engineering_standard.py`).
 - [x] Wave E1's design reviewed before any code (2026-11-28), with the released 0.1.2 and
   0.2.0: sound with changes. Six findings that had to change it and eleven that should, each
   taken (`notes/engineering.md`, "What wave E1's design review found"): the fence became a
-  constraint on the chain's table, since a check in the write stops no engine already
-  released; only a named step migrates; every transaction is bounded, not the exclusive
+  rule on the chain's table, since a check in the write stops no engine already
+  released (a trigger on both databases, since a check constraint copies the refused row
+  into the error and the server's log); only a named step migrates; every transaction is bounded, not the exclusive
   ones alone; two writing connections, not one. The wave became two releases.
-- [ ] **Wave E1a. An older writer is refused by the database** (0.2.1; ADR-0028).
-  - [ ] The chain's table refuses a writer that does not name the store's mark, on SQLite
+- [x] **Wave E1a. An older writer is refused by the database** (0.2.1; ADR-0028), released.
+  - [x] The chain's table refuses a writer that does not name the store's mark, on SQLite
     and Postgres, for the engine's store and the registry's; the marks become `/2`.
-  - [ ] Only a named step migrates (`mendari migrate`, or a server told to).
-  - [ ] The site's upgrade stops the old engine before it migrates; its rollback says what
+  - [x] Only a named step migrates (`mendari migrate`, or a server told to).
+  - [x] The site's upgrade stops the old engine before it migrates; its rollback says what
     it cannot cross.
-  - [ ] Two versions in CI: 0.1.2 and 0.2.0 from PyPI, started after the migration and
-    running through it. Chained writes accepted afterwards: 0.
-  - [ ] The pin of what a writer writes, for each mark.
-  - [ ] The monitoring job finishes and tells the truth (a table for each day and
+  - [x] Two versions in CI: 0.1.2 and 0.2.0 from PyPI, started after the migration and
+    running through it. Chained writes accepted afterwards: 0 (18 scenarios, red on main,
+    green here).
+  - [x] The pin of what a writer writes, for each mark; CI now fetches the tags it is
+    compared with.
+  - [x] The monitoring job finishes and tells the truth (a table for each day and
     organization; `partial` when some are left).
+  - [x] Two reviews by engineers who built none of it (2026-11-29), each "ship with changes",
+    the fence itself sound against every older engine and every insert tried. Fixed before the
+    tag: the migration's wait for its table bounded (5 s); a refused server's scheduled jobs do
+    nothing; the pin covers the decision's record; the hosted entry point migrates only where
+    `MENDARI_MIGRATE=on`; going back on the site made safe (a restore that stops after the
+    swap starts nothing, the noted backup is never rewritten wrongly or pruned, a migration
+    that stops between stores starts nothing and keeps the first backup); Kubernetes and
+    on-premises migrate by name; the words say what the fence stops and what it does not.
+  - [x] Released 2026-11-29: `v0.2.1` on `64104bef`; the owner approved the run's `pypi` and
+    `ghcr` environments. Checked: the wheel and the sdist PyPI serves are the run's, byte for
+    byte, each with its provenance (GitHub, `release.yml`, environment `pypi`); a clean install
+    from PyPI reports 0.2.1, runs `mendari test` on the demo agent (3 of 3) and has `mendari
+    migrate`; a database it makes is at `mendari-engine/2`, records a decision and verifies; the
+    image `v0.2.1` is read and pulled with no sign-in, both architectures, and reports 0.2.1;
+    the hosted engine reports 0.2.1, ready, its database migrated since the merge; the docs site
+    redeployed from `main`.
+  - [x] `MENDARI_MIGRATE=on` in Vercel for Production and Preview, never Development (the
+    owner's go, 2026-11-29), so that the next release that raises a mark migrates where it
+    should. Checked first that a preview has a database of its own: a decision made on one
+    preview is absent from the next one's, and a preview whose Neon branch cannot be made
+    fails to deploy rather than falling back to production's database.
 - [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
   - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder.

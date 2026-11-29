@@ -721,6 +721,10 @@ class Decision:
         unread_reasons = tuple(f"could not read {key}: {reason}" for key, reason in unread)
         started = time.perf_counter()
         manifest = self.agent.manifest
+        if self.store is not None:
+            # A store that writes nothing (ADR-0028: an older schema not migrated, or a newer
+            # release's fence) could not record it: refused before a provider sees the case.
+            self.store.check_writable()
         if self.store is not None and manifest.audit.store_input == "full":
             self.store.ready_to_keep()  # before a provider (or a quota) sees the case
         answers: dict[str, Answer] = {}

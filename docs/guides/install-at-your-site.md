@@ -19,8 +19,8 @@ who runs that machine. It needs no Python and no knowledge of Mendari's internal
 | `proxy` | The only one the network reaches. It serves https with your certificate, sends plain http to https, and limits sign-in attempts per address. |
 | `engine` | Mendari: the console, the API, the audit trail. |
 | `postgres` | The database, never published on the machine's ports, its data in a Docker volume. |
-| `migrate` | Runs once at each start, before the engine: it brings the database up to date, and the engine does not start if it fails. |
-| `jobs` | Once a day: deletes kept inputs past their retention, verifies the audit trail and records its signed checkpoint, checks every agent for drift, and backs the database up. |
+| `migrate` | Runs once at each start, before the engine: it brings the database up to date (the engine never does), and the engine does not start if it fails. |
+| `jobs` | Once a day: deletes kept inputs past their retention, verifies the audit trail and records its signed checkpoint, checks each organization's agents for drift (asking the engine again until none is left), and backs the database up. |
 
 Every service restarts with the machine, has a memory limit, and writes bounded logs that never
 hold a request's body, a query string or a database statement.
@@ -51,7 +51,7 @@ first time). Name a release's image by digest instead, so that what runs is exac
 published:
 
 ```bash
-./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.2.0@sha256:<digest>
+./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.2.1@sha256:<digest>
 ```
 
 For a trial on a private network without a certificate, add `--self-signed`. Browsers will warn
@@ -120,7 +120,7 @@ The script ends with a summary of what it made and where. It never prints a secr
 |---|---|
 | `.env` | Every setting and every generated secret, readable by its owner only. **Keep a copy where your organization keeps its secrets.** Without `MENDARI_PHI_KEY`, what was sealed cannot be read again. |
 | `tls/` | Your certificate and key, as you put them there (or the self-signed one, with its note). |
-| `backups/` | A database backup every night, kept 14 days. **Copy them off the machine**: a backup on the same disk does not survive the disk. |
+| `backups/` | A database backup every night, kept 14 days, and the backup the last upgrade that migrated the database made, kept until the next such upgrade (going back across it is its restore). **Copy them off the machine**: a backup on the same disk does not survive the disk. |
 
 The six secrets it generated, each from the system's random source: the database's password
 (`POSTGRES_PASSWORD`), the key that seals kept inputs (`MENDARI_PHI_KEY`), the key of each
@@ -273,25 +273,77 @@ git pull                  # the new version of this folder and of Mendari
 ./mendari-site upgrade    # or: ./mendari-site upgrade --image <image>@sha256:<digest>
 ```
 
-One command, six steps, each stopping the upgrade if it fails:
+One command. Each step stops the upgrade if it fails, and says what is left as it was.
 
-1. The audit trail is verified with the new version and checked for forks, **read-only**,
+1. The new version is asked, **read-only**, whether the database needs migrating: whether it
+   changes what Mendari keeps in its database, which raises the database's mark (a release's
+   notes say so too). That decides step 4.
+2. The audit trail is verified with the new version and checked for forks, **read-only**,
    before anything changes (the checks the [incident runbook](../operations/incident-runbook.md)
    asks for before a deployment).
-2. The settings are read by the new version.
-3. A backup is made.
-4. The new version brings the database up to date, while the version running still serves.
-5. The new version is recorded in `.env`; the one before is kept.
-6. The services restart on the new version, and the script waits until they are healthy.
+3. The settings are read by the new version.
+4. When the database needs migrating:
+    - The front, the jobs and the engine stop; the database stays up. Nothing serves from here
+      until the new version is up: once the database is migrated, it refuses what the version
+      before writes, and that version could not open it again.
+    - A backup is made, with nothing writing to the database: it is the database as it was
+      before the upgrade, to the last decision.
+    - The new version brings the database up to date (`migrate`). If it cannot, the database is
+      as it was, and the version before starts again. Once it has, the backup is noted for going
+      back (`backups/.upgrade`).
 
-To go back to the version before:
+    When it does not, a backup is made, and the version running serves until step 6.
+
+5. The new version is recorded in `.env`; the one before is kept.
+6. The services start on the new version (in place of the one running, when nothing was
+   migrated), and the script waits until they are healthy.
+
+If the new version does not come up, put right what stopped it (`./mendari-site logs engine`
+says what) and run `./mendari-site start`, or `./mendari-site upgrade` again: it finds the new
+version recorded and starts it. Nothing is lost that way.
+
+**Keep the upgrade's backup.** When the upgrade migrated the database, it ends by naming the
+backup it made before the migration. The nightly jobs never delete that one, until the next
+upgrade that migrates; copy it off the machine with the others.
+
+### Going back
 
 ```bash
 ./mendari-site rollback
 ```
 
-If the older version cannot read what the newer one wrote, restore the backup the upgrade made
-(step 3): it is the newest file in `backups/`.
+It first asks the version before, with a read-only command, whether it can open the database as
+it is now, and changes nothing until it knows. When the upgrade did not migrate the database, it
+can, and the rollback records it and starts it. When the upgrade migrated it, it cannot: an
+older version refuses a database whose mark is newer rather than write to it under rules it does
+not know. Going back across such an upgrade is a restore of the backup the upgrade made, which
+drops what was decided since; the rollback says so, names the file (or says it is no longer in
+`backups/`, and that the copy you keep is to be put back there), and does it when asked:
+
+```bash
+./mendari-site rollback --restore backups/<the backup the upgrade made>
+```
+
+It asks before it changes anything, then restores that backup with the version before, as
+`./mendari-site restore` does: verified, put in place with the database as it was kept beside
+it, all automation held, everyone signed out, a checkpoint, then started. If it stops before the
+backup is in place, nothing of the database was replaced, and the newer version is recorded and
+started again. If it stops after, nothing more is started: it says which database is in use,
+whether automation is held on it, and the commands that finish it (`./mendari-site hold`, then
+`./mendari-site start`).
+
+What was done after the backup is to be done again (the
+[incident runbook](../operations/incident-runbook.md#backup-and-restore) lists it). It is in the
+database the restore kept (`mendari_before_<time>`), which only the newer version opens: the
+version before refuses it. The rollback ends with the commands that list it, to run in this
+folder with the newer image, such as (`--since` is the time in the backup's name):
+
+```bash
+MENDARI_IMAGE=<the newer image> docker compose run --rm --no-deps -T engine sh -c 'mendari audit export --administrative --since 20261124T020000Z --db "postgresql://mendari:$POSTGRES_PASSWORD@postgres:5432/mendari_before_20261124093000"'
+```
+
+[Upgrades and going back](../operations/upgrades.md) says what a mark is, and what an engine
+says when it meets one it cannot write to.
 
 ## In an emergency
 
@@ -326,7 +378,7 @@ own settings in full, and many more.
 | `POSTGRES_PASSWORD` | The database's password. |
 | `MENDARI_CHECKPOINT_KEY` | Signs the audit trail's daily checkpoint. |
 | `CRON_SECRET` | What the daily jobs show the engine. It is of no use from outside: the front refuses their routes. |
-| `BACKUP_KEEP_DAYS` | How many days a backup is kept in `backups/`. |
+| `BACKUP_KEEP_DAYS` | How many days a backup is kept in `backups/`: all but the one the last upgrade that migrated the database made, kept until the next such upgrade. |
 | `MENDARI_ALERT_WEBHOOK`, `MENDARI_ALERT_SECRET` | Where alerts go (empty until you set it; treat it as a secret), and the secret that signs them. |
 | `MENDARI_TIMEZONE` | Calendar days and displayed times. |
 | `MENDARI_RATE_LIMITS` | Limits on costly calls and on sign-in (`on`). |

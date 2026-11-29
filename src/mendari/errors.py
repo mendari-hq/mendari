@@ -219,3 +219,51 @@ class ScopeError(MendariError):
 class ClientError(MendariError):
     """A SMART Backend Services client that cannot be registered: a JWK Set holding a private or
     symmetric key, a weak or unsupported key, or one Mendari cannot verify with (a `422`)."""
+
+
+class WritesRefused(MendariError):
+    """This process writes nothing to the store's database (ADR-0028), and says why: its schema
+    is older than this release's and nobody told this process to migrate it (`NotMigrated`), or
+    a newer release migrated it under this process (`WriterFenced`). Every write raises it. A
+    read answers only where it writes nothing: with sign-in on, signing in, a session's refresh
+    and a rate-limit bucket are writes, and so is an agent's first use in a process (its
+    deployment's record), so most requests answer `503` then; in open mode with the rate
+    limits off, reads answer. The server answers a write with a `503`, a scheduled job with a
+    `503` before any work, and readiness with `code`: the state is read there and in the log."""
+
+    code = "refused"
+
+
+class NotMigrated(WritesRefused):
+    """The store's database holds an older schema, and this process was not told to migrate it
+    (`mendari migrate`, `MENDARI_MIGRATE=on`): it reads what that schema holds and writes
+    nothing, not even a table this release would add."""
+
+    code = "not_migrated"
+
+    def __init__(self, store: str, found: int, current: int):
+        self.store, self.found, self.current = store, found, current
+        super().__init__(
+            f"This database's {store} schema is /{found}, older than this release's "
+            f"/{current}: it is open to read only, and nothing is written to it. Stop every "
+            "engine of an older release that serves it, then run `mendari migrate --db "
+            "<the database>` with this release (docs/operations/upgrades.md)."
+        )
+
+
+class WriterFenced(WritesRefused):
+    """A newer release migrated the database under this process, and its chain's table now takes
+    only that release's writer: met when the database refused a chained write, or when a read
+    of the mark found the newer one (readiness, a scheduled job's first read). Nothing more is
+    written from here; the process keeps running, reading what writes nothing, and does not exit
+    (a restart would meet the newer schema at open)."""
+
+    code = "fenced"
+
+    def __init__(self, store: str):
+        self.store = store
+        super().__init__(
+            f"A newer Mendari migrated this database's {store} schema under this process, and "
+            "the database refuses what it writes: nothing more is written from here. Run the "
+            "release that migrated it (docs/operations/upgrades.md)."
+        )
