@@ -88,8 +88,12 @@ image, read-only, whether the database needs migrating (`python -m mendari.insta
 store is due it stops the front, the jobs and the engine, backs up with nothing writing,
 migrates with the new image (`python -m mendari.install migrate`), notes that backup for going
 back (`backups/.upgrade`, which the daily jobs never delete), records the new version and
-starts it; if the migration fails, the database is as it was and the version before starts
-again. When none is due it backs up and starts the new version in place of the one running,
+starts it. Each store migrates in its own transaction, the engine's first, then the
+registry's where the database holds one: if the engine's fails, the database is as it was and
+the version before starts again; if the registry's fails after the engine's committed, the
+version before can no longer open the engine's store, so nothing is started, and running the
+upgrade again finishes it (the engine's store is done), or going back is a restore of the
+backup it noted. When none is due it backs up and starts the new version in place of the one running,
 which serves until then
 ([Install at your site](../guides/install-at-your-site.md#upgrades)).
 

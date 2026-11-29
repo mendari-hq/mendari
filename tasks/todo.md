@@ -45,8 +45,10 @@ automated.
     where callers find it, under import contracts in CI. Merged first (#387, #388), each
     shown to be a move: every definition the same, and the server's routes, middleware and
     OpenAPI document byte for byte the same in three modes.
-  - [ ] The benchmark and a counter of round trips in CI: through the route, signed in,
-    straight and through PgBouncer in transaction mode; today's figures recorded.
+  - [x] The benchmark and a counter of round trips in CI: through the route, signed in,
+    straight and through PgBouncer in transaction mode; today's figures recorded (#390). A
+    signed-in decision costs 30 round trips, 10 under the chain's lock; a ratchet holds the
+    statements under the lock at all 98 places in the required test job.
   - [ ] Branch coverage, and a mutation score for the pure gate code, with floors.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
@@ -73,7 +75,15 @@ automated.
     compared with.
   - [x] The monitoring job finishes and tells the truth (a table for each day and
     organization; `partial` when some are left).
-  - [ ] Two reviews by engineers who built none of it; the release.
+  - [x] Two reviews by engineers who built none of it (2026-11-29), each "ship with changes",
+    the fence itself sound against every older engine and every insert tried. Fixed before the
+    tag: the migration's wait for its table bounded (5 s); a refused server's scheduled jobs do
+    nothing; the pin covers the decision's record; the hosted entry point migrates only where
+    `MENDARI_MIGRATE=on`; going back on the site made safe (a restore that stops after the
+    swap starts nothing, the noted backup is never rewritten wrongly or pruned, a migration
+    that stops between stores starts nothing and keeps the first backup); Kubernetes and
+    on-premises migrate by name; the words say what the fence stops and what it does not.
+  - [ ] The release: tag `v0.2.1`, the release run, the owner's approval, the checks after.
 - [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
   - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder.

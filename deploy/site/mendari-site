@@ -474,6 +474,17 @@ upgrade_step() {
     step "$done_steps of $steps. $*"
 }
 
+# Note the backup a rollback restores to go back from $2 to $1: $3, made before the migration.
+# When the database was already partly migrated (`partly`, an upgrade before this one stopped
+# between stores), the note that upgrade wrote is kept: its backup is the one $1 can open, and
+# this run's holds a store $1 cannot read.
+note_upgrade() {
+    if [ -n "$partly" ] && [ -f "$here/backups/$UPGRADE_NOTE" ]; then
+        return 0
+    fi
+    printf 'from=%s\nto=%s\nbackup=%s\n' "$1" "$2" "$3" >"$here/backups/$UPGRADE_NOTE"
+}
+
 cmd_upgrade() {
     image=
     build=
@@ -528,6 +539,7 @@ upgrade_to() {
     # version writes, and it could not open it again); one that does not leaves it serving until
     # the new version takes its place.
     due=
+    partly=
     if has_database; then
         need_database
         if ! asked=$(in_engine 'python -m mendari.install migrate --check' 2>&1); then
@@ -536,6 +548,12 @@ upgrade_to() {
         fi
         case $asked in
         *"would be migrated"*) due=yes ;;
+        esac
+        # One store already at the new mark and another still due: an upgrade before this one
+        # stopped between stores (each migrates in its own transaction). Its note names the
+        # backup made before anything migrated, the one the version before can open: kept.
+        case $asked in
+        *", up to date"*"would be migrated"* | *"would be migrated"*", up to date"*) partly=yes ;;
         esac
     else
         asked="No database yet (this deployment never started): nothing to migrate."
@@ -613,8 +631,16 @@ upgrade_across() {
     said=$(mktemp)
     { migrate_now 2>&1 || : >"$said.failed"; } | tee "$said"
     if [ -e "$said.failed" ]; then
-        rm -f "$said" "$said.failed"
+        rm -f "$said.failed"
         unset MENDARI_IMAGE
+        if grep -q 'migrated from /' "$said"; then
+            # One store migrated before another failed: $current cannot open the database any
+            # more, so it is not started on it.
+            rm -f "$said"
+            note_upgrade "$current" "$image" "$backup_made"
+            die "the new version migrated part of the database and then stopped (the lines above say why): $current cannot open it any more, so nothing was started. Run this upgrade again: it finishes what is left. Going back is a restore of the backup made before anything migrated, which is noted for a rollback: backups/$backup_made."
+        fi
+        rm -f "$said"
         say "Starting $current again." >&2
         up_and_wait ||
             die "the new version could not bring the database up to date, and $current did not start again on it. The database is as it was if the step failed before it changed anything: restore the backup made just now if $current still does not start (./mendari-site restore backups/$backup_made)."
@@ -623,8 +649,7 @@ upgrade_across() {
     migrated=
     if grep -q 'migrated from /' "$said"; then
         migrated=yes
-        printf 'from=%s\nto=%s\nbackup=%s\n' "$current" "$image" "$backup_made" \
-            >"$here/backups/$UPGRADE_NOTE"
+        note_upgrade "$current" "$image" "$backup_made"
     fi
     rm -f "$said"
     unset MENDARI_IMAGE

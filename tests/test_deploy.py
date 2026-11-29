@@ -1625,6 +1625,58 @@ def test_an_upgrade_that_stops_before_it_migrates_starts_the_version_before_agai
     assert f"{OLD} serves again" in ran.stderr.strip().splitlines()[-1]
 
 
+# Both stores are due; the engine's migrates and the registry's then stops (each store migrates
+# in its own transaction): what `migrate` printed before it failed.
+BOTH_DUE = (
+    "mendari-engine: /1, would be migrated to /2\nmendari-registry: /1, would be migrated to /2\n"
+)
+ENGINE_ONLY = "mendari-engine: migrated from /1 to /2\n"
+REGISTRY_DUE = (
+    "mendari-engine: /2, up to date\nmendari-registry: /1, would be migrated to /2\n"
+)
+REGISTRY_MIGRATED = (
+    "mendari-engine: /2, up to date\nmendari-registry: migrated from /1 to /2\n"
+    "the database is up to date for Mendari 9.9.9\n"
+)
+
+
+@posix
+def test_a_migration_that_stops_between_stores_starts_nothing_and_keeps_the_first_backup(
+    tmp_path: Path,
+) -> None:
+    """The engine's store migrated and the registry's did not: the version before cannot open
+    the engine's store any more, so it is not started on it, and the backup made before anything
+    migrated is noted for going back. Run again, the upgrade finishes the registry's store and
+    keeps that note: its own backup holds the engine's store migrated, which the version before
+    cannot open."""
+    site = upgrading(
+        tmp_path,
+        check_says=BOTH_DUE,
+        rules=[
+            {
+                "when": "-T migrate",
+                "status": 1,
+                "out": ENGINE_ONLY,
+                "err": "mendari-registry: the migration gave up waiting for hub_events\n",
+            }
+        ],
+    )
+    ran = site.run("upgrade", "--image", NEW)
+    assert ran.returncode == 1
+    [before] = site.made()
+    assert site.note() == {"from": OLD, "to": NEW, "backup": before}
+    assert not [call for call in site.called() if re.search(STARTS, call["line"])]
+    assert "upgrade again" in ran.stderr and before in ran.stderr
+    state = json.loads(site.state.read_text())
+    state.update(rules=[], check_says=REGISTRY_DUE, migrate_says=REGISTRY_MIGRATED)
+    site.state.write_text(json.dumps(state))
+    again = site.run("upgrade", "--image", NEW)
+    assert again.returncode == 0, again.stdout[-2000:] + again.stderr[-2000:]
+    assert len(site.made()) == 2
+    assert site.note() == {"from": OLD, "to": NEW, "backup": before}
+    assert site.settings()["MENDARI_IMAGE"] == NEW
+
+
 @posix
 def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_path: Path) -> None:
     """After a rollback that restored a backup, .env names the older version and keeps the newer

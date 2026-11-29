@@ -29,8 +29,17 @@ automate).
   it is restarted. `MENDARI_MIGRATE=on` makes a server migrate at its start.
 - **The one-machine install:** update this folder first (`git pull`): the 0.2.0 script, run with
   the new image, migrates while the old engine serves. Then `./mendari-site upgrade` does all
-  of it: it now stops the front, the jobs and the engine before the new image migrates, and
-  starts the version before again if the migration fails.
+  of it. It first asks the new image, read-only, whether the database needs migrating
+  (`python -m mendari.install migrate --check`). Only when it does are the front, the jobs and
+  the engine stopped, and the backup is then made with nothing writing; an upgrade that migrates
+  nothing leaves the version running serving until the new one replaces it. If the migration
+  fails before it changed anything, the version before starts again; if it stops after the
+  engine's store migrated and before the registry's, nothing is started (the version before can
+  no longer open the database) and running the upgrade again finishes it. The backup is noted
+  for going back (`backups/.upgrade`) only once the migration says it migrated, a later run
+  keeps the note of one that stopped between stores, the daily jobs never delete it, and the
+  upgrade says to copy it off the machine. An upgrade run again on the version it recorded
+  starts it when it does not serve.
 - **The hosted entry point** migrates its database when a new release starts only where
   `MENDARI_MIGRATE=on` is set, as every other start: set it for Production and Preview, which
   each have a database of their own (a Neon branch each), and never for Development, where
@@ -69,8 +78,18 @@ automate).
   before, read-only, whether it can open the database, and when it cannot (a migration it cannot
   read) says that going back is a restore of the backup the upgrade made, names the file and
   changes nothing; `./mendari-site rollback --restore <file>` does that restore with the version
-  before. `./mendari-site restore` migrates a backup an older release made, with the version that
-  will serve it, before it writes to it.
+  before. It asks before it changes anything. If its restore stops before the backup is in
+  place, nothing of the database was replaced and the newer version is started again; if it
+  stops after, nothing more is started, and it says which database is in use, whether automation
+  is held, and the commands that finish it. It ends with the commands that list what to
+  re-apply from the database it kept, run with the newer image. A rollback to a newer version
+  that would migrate runs as an upgrade. `./mendari-site restore` migrates a backup an older
+  release made, with the version that will serve it, before it writes to it, and says so when a
+  backup was made by a newer Mendari.
+- **Kubernetes and on-premises.** An upgrade that migrates is not a rolling one: stop the older
+  release, back up, migrate by name, start the new one (`deploy/kubernetes/migrate.yaml`, the
+  on-premises `migrate` step, `deploy/README.md`). The sandbox (`docker compose up`) migrates
+  what an older release left in its volumes.
 - **Going back on the hosted deployment** across a mark is a restore of the database (Neon's
   history: a branch from a point in time before the migration) and a deployment of the older
   release on it: never Instant Rollback, a Rolling Release or a staged promotion, each of which
