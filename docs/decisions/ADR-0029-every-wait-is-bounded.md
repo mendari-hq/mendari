@@ -212,6 +212,12 @@ above says what was built. Where it says more than the record's first text, this
   first build could keep one for good when a request was cancelled during its admission.
 - **Liveness is `GET` and `HEAD`** (point 7). Anything else sent to its path meets every check,
   as on every route: the first build let every method through ahead of the origin check.
+- **Going back on the site** (point 7). The site's rollback changes the engine's image and keeps
+  this release's compose file and daily jobs, and no release before 0.2.2 has the route: its
+  engine never turned healthy, and nothing depending on it started. Seen when the end-to-end
+  test installed the released 0.2.0 under this template. The site's healthcheck and its jobs ask
+  liveness, then `/api/health` when that fails; an engine that is down fails both. A Kubernetes
+  rollout taken back restores the probe with the image.
 - **The stop** (point 8). `mendari serve` runs uvicorn's server itself, to begin the stop at
   the signal, and waits for the work in flight the drain and five seconds more.
 - **Ten settings, not nine** (What it costs): each wait has an off value, the pools and the

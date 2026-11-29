@@ -50,7 +50,10 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   failed where its time ran out. The one-machine install gives its engine 40 s to stop.
 - **What to do when you upgrade:** nothing, unless your database or pooler accepts few
   connections: count six for each store an instance opens (twelve with the registry under the
-  engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many. The settings
+  engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many. Going back to
+  0.2.1 works as before: the one-machine install's checks fall back to `/api/health` for an
+  engine without liveness's route; on Kubernetes, take the manifest back with the image (as
+  `kubectl rollout undo` does), since 0.2.1 has no `/api/health/live` for the probe. The settings
   and how to choose them are in [Deploying with real patient data](docs/deploying-with-phi.md#4-limits-and-quotas).
 
 ## 0.2.1
