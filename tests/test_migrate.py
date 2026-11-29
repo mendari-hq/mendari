@@ -583,33 +583,40 @@ def test_a_migrate_setting_the_server_does_not_take_stops_it(
         create_app(db_path=tmp_path / "a.db")
 
 
-def test_the_hosted_entry_point_migrates_its_own_database(
-    tmp_path: Path, triage_agent: Any
+def test_the_hosted_entry_point_migrates_only_where_told_to(
+    db_target: str, triage_agent: Any
 ) -> None:
-    """Production and every preview have a database of their own: the hosted app migrates the
-    one it is given, unless told `MENDARI_MIGRATE=off`. Built in a process of its own, as Vercel
-    builds it, on a SQLite file standing for its database."""
-    target = str(tmp_path / "hosted.db")
-    populated(target, triage_agent)
+    """The hosted entry point migrates its database only where `MENDARI_MIGRATE=on` is set, as
+    every other start does: the operator sets it for Production and Preview, never for
+    Development. Given a `DATABASE_URL` alone (`vercel dev` with the project's settings pulled,
+    or a preview that shares production's database by a misconfiguration), it opens an older
+    database to read only and changes nothing, where it used to migrate it under every engine
+    serving it. Built in a process of its own, as Vercel builds it."""
+    populated(db_target, triage_agent)
+    schema, rows = catalog(db_target), contents(db_target)
     code = "import mendari.server.vercel"
     env = {
         **{k: v for k, v in os.environ.items() if k not in ("VERCEL", "MENDARI_MIGRATE")},
-        "DATABASE_URL": target,
+        "DATABASE_URL": db_target,
         "MENDARI_PHI_MODE": "off",
     }
-    ran = subprocess.run(
-        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True
-    )
-    assert ran.returncode == 0, ran.stderr[-2000:]
-    assert mark_of(target, "engine") == "mendari-engine/2"
-    other = str(tmp_path / "kept.db")
-    populated(other, triage_agent)
+    for told in (None, "off"):
+        ran = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=ROOT,
+            env=env if told is None else {**env, "MENDARI_MIGRATE": told},
+            capture_output=True,
+            text=True,
+        )
+        assert ran.returncode == 0, ran.stderr[-2000:]
+        assert mark_of(db_target, "engine") == "mendari-engine/1", told
+        assert catalog(db_target) == schema and contents(db_target) == rows
     ran = subprocess.run(
         [sys.executable, "-c", code],
         cwd=ROOT,
-        env={**env, "DATABASE_URL": other, "MENDARI_MIGRATE": "off"},
+        env={**env, "MENDARI_MIGRATE": "on"},
         capture_output=True,
         text=True,
     )
     assert ran.returncode == 0, ran.stderr[-2000:]
-    assert mark_of(other, "engine") == "mendari-engine/1"
+    assert mark_of(db_target, "engine") == "mendari-engine/2"
