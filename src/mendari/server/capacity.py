@@ -20,8 +20,10 @@ draft's tests and the proposed results, and the connection check.
 - **Where there is more than one organization, each holds a share at most**
   (`MENDARI_MAX_DECISIONS_PER_ORG`; half the slots unless set, 0 for no share): one
   organization whose own service hangs would otherwise hold them all for a deadline's length.
-  "More than one" is what this process knows: more than one organization's record when it
-  started (memberships mode), or work asked for by more than one since.
+  With no bound on the slots (`MENDARI_MAX_DECISIONS=0`) there is no share unless one is set,
+  and one that is set holds all the same. "More than one" is what this process knows: more
+  than one organization's record when it started (memberships mode), or work asked for by more
+  than one since.
 """
 
 from __future__ import annotations
@@ -74,9 +76,9 @@ class Slot:
 
 
 class ModelWork:
-    """The slots of one process. `total` 0 is no bound (nothing is refused); `per_org` None is
-    no share; `several` says there is more than one organization from the start (their records,
-    in memberships mode)."""
+    """The slots of one process. `total` 0 is no bound on all the work together; `per_org`
+    None is no share, and a share holds with a bound on the total or without one; `several` says
+    there is more than one organization from the start (their records, in memberships mode)."""
 
     def __init__(self, total: int, *, per_org: int | None, several: bool = False):
         self.total = total
@@ -98,10 +100,10 @@ class ModelWork:
                 elif self._first != org:
                     self._several = True
             held = self._by_org.get(org, 0)
+            if self.per_org is not None and self._several and held >= self.per_org:
+                return "org_share"  # with a bound on all the work at once or without one
             if self.total == 0:
                 kept = False
-            elif self.per_org is not None and self._several and held >= self.per_org:
-                return "org_share"
             elif kind == "cds" and self._hooks < self.kept:
                 kept = True
                 self._hooks += 1

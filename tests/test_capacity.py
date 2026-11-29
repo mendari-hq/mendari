@@ -115,6 +115,24 @@ def test_no_bound_refuses_nothing() -> None:
     assert all(isinstance(slot, Slot) for slot in slots) and work.held() == 200
 
 
+def test_a_share_holds_with_no_bound_on_the_work_at_once() -> None:
+    """The work at once off (`MENDARI_MAX_DECISIONS=0`) and a share set: no bound on all of it
+    together, and each organization holds its share at most once there is more than one, as
+    with a bound. A hook takes no kept slot then: there are none to keep."""
+    work = ModelWork(0, per_org=3)
+    alone = [work.take("a", kind="work") for _ in range(5)]  # one organization alone: no share
+    assert all(isinstance(slot, Slot) for slot in alone)
+    assert isinstance(work.take("b", kind="cds"), Slot)  # a second asks
+    assert work.take("a", kind="work") == "org_share"  # the first holds five, past its three
+    taken = [work.take("b", kind=kind) for kind in ("work", "cds")]
+    assert all(isinstance(slot, Slot) and not slot.kept for slot in taken)
+    assert work.take("b", kind="work") == "org_share"
+    for slot in [*alone, *taken]:
+        assert isinstance(slot, Slot)
+        work.release(slot)
+    assert work.held() == 1
+
+
 # -- the settings ------------------------------------------------------------------------------
 
 
@@ -123,31 +141,69 @@ def test_the_threads_and_the_slots_have_their_defaults(monkeypatch: pytest.Monke
         monkeypatch.delenv(f"MENDARI_{name}", raising=False)
     threads = settings.threads()
     assert (threads, settings.max_decisions(threads)) == (40, 32)
-    assert settings.max_decisions_per_org(32) == 16
+    assert settings.max_decisions_per_org(32, 40) == 16
     assert settings.drain_s() == 30.0
     monkeypatch.setenv("MENDARI_THREADS", "20")
     assert settings.max_decisions(settings.threads()) == 12  # never more than the threads less 8
     monkeypatch.setenv("MENDARI_MAX_DECISIONS", "0")
-    assert settings.max_decisions(20) == 0 and settings.max_decisions_per_org(0) is None
+    assert settings.max_decisions(20) == 0 and settings.max_decisions_per_org(0, 20) is None
     monkeypatch.setenv("MENDARI_MAX_DECISIONS_PER_ORG", "0")
-    assert settings.max_decisions_per_org(12) is None  # no share
+    assert settings.max_decisions_per_org(12, 20) is None  # no share
 
 
 @pytest.mark.parametrize(
-    ("name", "value", "said"),
+    ("given", "share"),
     [
-        ("MENDARI_THREADS", "8", "MENDARI_THREADS is a whole number, 9 to 1000"),
-        ("MENDARI_MAX_DECISIONS", "33", "MENDARI_MAX_DECISIONS is a whole number, 0 (no bound) "
+        ({}, 16),
+        ({"MENDARI_MAX_DECISIONS": "0"}, None),  # no bound on the work: none on a share of it
+        ({"MENDARI_MAX_DECISIONS_PER_ORG": "0"}, None),
+        ({"MENDARI_MAX_DECISIONS": "0", "MENDARI_MAX_DECISIONS_PER_ORG": "0"}, None),
+        # No bound on all the work at once, and each organization's share bounded all the same.
+        ({"MENDARI_MAX_DECISIONS": "0", "MENDARI_MAX_DECISIONS_PER_ORG": "8"}, 8),
+        ({"MENDARI_MAX_DECISIONS": "0", "MENDARI_MAX_DECISIONS_PER_ORG": "32"}, 32),
+        ({"MENDARI_THREADS": "20", "MENDARI_MAX_DECISIONS_PER_ORG": "12"}, 12),
+    ],
+)
+def test_every_combination_that_means_something_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: dict[str, str], share: int | None
+) -> None:
+    for name in ("THREADS", "MAX_DECISIONS", "MAX_DECISIONS_PER_ORG"):
+        monkeypatch.delenv(f"MENDARI_{name}", raising=False)
+    for name, value in given.items():
+        monkeypatch.setenv(name, value)
+    with TestClient(create_app(db_path=tmp_path / "starts.db")) as client:
+        assert client.get("/api/health/live").status_code == 200
+        assert client.app.state.model_work.per_org == share  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        ({"MENDARI_THREADS": "8"}, "MENDARI_THREADS is a whole number, 9 to 1000"),
+        ({"MENDARI_MAX_DECISIONS": "33"}, "MENDARI_MAX_DECISIONS is a whole number, 0 (no bound) "
          "to 32: MENDARI_THREADS (40) less the 8 kept for everything that calls no model"),
-        ("MENDARI_MAX_DECISIONS_PER_ORG", "40", "MENDARI_MAX_DECISIONS_PER_ORG is a whole number, "
-         "0 (no share) to 32: MENDARI_MAX_DECISIONS"),
-        ("MENDARI_DRAIN_S", "soon", "MENDARI_DRAIN_S is a number of seconds, 0 (no bound) to 3600"),
+        # A share larger than the work it is a share of could never be reached: it means nothing.
+        ({"MENDARI_MAX_DECISIONS_PER_ORG": "40"}, "MENDARI_MAX_DECISIONS_PER_ORG is a whole "
+         "number, 0 (no share) to 32: the work at once it is a share of (MENDARI_MAX_DECISIONS, "
+         "32 here)"),
+        ({"MENDARI_THREADS": "20", "MENDARI_MAX_DECISIONS_PER_ORG": "16"}, "MENDARI_MAX_DECISIONS"
+         "_PER_ORG is a whole number, 0 (no share) to 12: the work at once it is a share of "
+         "(MENDARI_MAX_DECISIONS, 12 here)"),
+        # With no bound on the work at once, a share is still never more than that work could be.
+        ({"MENDARI_MAX_DECISIONS": "0", "MENDARI_MAX_DECISIONS_PER_ORG": "33"}, "MENDARI_MAX_"
+         "DECISIONS_PER_ORG is a whole number, 0 (no share) to 32: what MENDARI_MAX_DECISIONS may "
+         "be, MENDARI_THREADS (40) less the 8 kept for everything that calls no model"),
+        ({"MENDARI_DRAIN_S": "soon"}, "MENDARI_DRAIN_S is a number of seconds, 0 (no bound) to "
+         "3600"),
     ],
 )  # fmt: skip
 def test_a_setting_out_of_range_stops_startup_naming_itself(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, said: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: dict[str, str], said: str
 ) -> None:
-    monkeypatch.setenv(name, value)
+    for name in ("THREADS", "MAX_DECISIONS", "MAX_DECISIONS_PER_ORG"):
+        monkeypatch.delenv(f"MENDARI_{name}", raising=False)
+    for name, value in given.items():
+        monkeypatch.setenv(name, value)
     with pytest.raises(MendariError) as refused:
         create_app(db_path=tmp_path / "bad.db")
     assert str(refused.value) == said

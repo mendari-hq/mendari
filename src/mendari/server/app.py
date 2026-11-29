@@ -303,7 +303,7 @@ def create_app(
     # the threads less those kept for the rest, or a share over the total, fails here.
     threads = settings.threads()
     most_work = settings.max_decisions(threads)
-    work_share = settings.max_decisions_per_org(most_work)
+    work_share = settings.max_decisions_per_org(most_work, threads)
     # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
     stop = Stop(settings.drain_s())  # likewise
     security_log.configure()
