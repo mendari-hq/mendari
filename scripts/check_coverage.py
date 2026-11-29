@@ -31,7 +31,8 @@ reads the JSON report of that data and holds it to `tests/baselines/coverage.jso
 never under the floor already there. A floor only rises: `tests/test_coverage_floors.py` fails
 one lower than the merge base with main held, unless the file names it under `lowered` with
 the reason a reviewer accepted (as a writer's pin records a compatible change); `--update`
-clears `lowered`, whose work is done once the change is merged. Run it on the JSON report the
+clears `lowered`, whose work is done once the change is merged, and until then a reason the
+merge base already held excuses no further lowering. Run it on the JSON report the
 job `coverage` keeps as its artifact, so that floors are CI's figures. `--summary` writes the
 report as Markdown (CI gives it the job's summary).
 
@@ -270,18 +271,27 @@ def updated(figures: Mapping[str, Figure], baseline: Baseline) -> Baseline:
 
 def fallen(before: Baseline, now: Baseline, parts_now: set[str]) -> list[str]:
     """What `now` lowered of what `before` held, with no reason given: a floor (unless `lowered`
-    names it, with a reason of a sentence), the threshold for the lines a change touches, a file
-    that must be complete (unless it is gone). A part no longer in the package takes its floors
-    with it."""
+    names it, with a reason of a sentence that `before` did not hold: a reason left there by an
+    earlier change excuses only that change), the threshold for the lines a change touches, a
+    file that must be complete (unless it is gone). A part no longer in the package takes its
+    floors with it."""
     said = []
     for part, floors in before.floors.items():
         if part not in parts_now:
             continue
         for kind, floor in floors.items():
             held = now.floors.get(part, {}).get(kind)
-            reason = now.lowered.get(f"{part} {kind}", "").strip()
-            if (held is None or held < floor) and len(reason) < 20:
-                said.append(f"{part} {kind}: {floor} -> {held}, and `lowered` gives no reason")
+            if held is not None and held >= floor:
+                continue
+            key = f"{part} {kind}"
+            reason = now.lowered.get(key, "").strip()
+            if len(reason) < 20:
+                said.append(f"{key}: {floor} -> {held}, and `lowered` gives no reason")
+            elif reason == before.lowered.get(key, "").strip():
+                said.append(
+                    f"{key}: {floor} -> {held}, and the reason `lowered` gives is an earlier "
+                    "change's, which the merge base held already"
+                )
     if now.threshold < before.threshold:
         said.append(f"changed.threshold: {before.threshold} -> {now.threshold}")
     for path in before.complete:

@@ -290,6 +290,25 @@ def test_a_floor_lowered_fails_unless_the_change_says_why() -> None:
     assert len(check.fallen(before, now, parts_now)) == 3
 
 
+def test_a_reason_an_earlier_change_left_excuses_no_new_lowering() -> None:
+    """`lowered` stays in the file after the change that wrote it merges (until `--update`
+    clears it): its reason excused that change, and lowers nothing more."""
+    reason = "the registry's old routes went, and their tests with them"
+    before = baseline({"hub": {"lines": 94.0}})
+    before.lowered = {"hub lines": reason}
+    lower = baseline({"hub": {"lines": 93.0}})
+    lower.lowered = {"hub lines": reason}
+    assert check.fallen(before, lower, {"hub"}) == [
+        "hub lines: 94.0 -> 93.0, and the reason `lowered` gives is an earlier change's, which "
+        "the merge base held already"
+    ]
+    lower.lowered = {"hub lines": "the old importer went too, with its tests, on purpose"}
+    assert check.fallen(before, lower, {"hub"}) == []
+    same = baseline({"hub": {"lines": 94.0}})
+    same.lowered = {"hub lines": reason}
+    assert check.fallen(before, same, {"hub"}) == []  # nothing lowered: nothing to excuse
+
+
 # -- the file the repository keeps -----------------------------------------------------------------
 
 
