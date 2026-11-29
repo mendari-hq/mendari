@@ -1215,9 +1215,9 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
     (it closes its listener at once), and the app's stop begins (`server/readiness.py` `Stop`,
     ADR-0029): every decision's deadline falls when the drain (`MENDARI_DRAIN_S`) ends. uvicorn
     waits for the work in flight the drain and `DRAIN_MARGIN_S` more at most, then cancels what
-    is left, and the security log says how many requests it cut (`stop.cut`): a thread cannot be
-    stopped, so their callers get no answer and what they were doing is lost. A drain of 0 waits
-    as long as the work takes, as before."""
+    is left, and the security log says how many requests it cut (`stop.cut`): their callers get
+    uvicorn's own 500, no answer of Mendari's, and a thread cannot be stopped, so what one was
+    doing ends with the process. A drain of 0 waits as long as the work takes, as before."""
     import uvicorn
 
     stop = getattr(app.state, "stop", None)  # the registry's own app has none
