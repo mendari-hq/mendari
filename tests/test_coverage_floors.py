@@ -249,6 +249,38 @@ def test_a_branch_out_of_a_function_is_named_as_its_exit() -> None:
     assert check.describe(item) == "branches 7->exit"
 
 
+def test_the_lines_each_change_left_are_read_from_git_blame() -> None:
+    """`--history`'s evidence: each line's entry in `git blame --line-porcelain` opens with
+    the commit that last changed it and the line's number now; the other lines of an entry
+    (`previous` among them, which names a commit too) say nothing of which."""
+    one, two = "a" * 40, "b" * 40
+    porcelain = "\n".join(
+        [
+            f"{one} 1 1 2", "author someone", "summary the first", "filename x.py", "\tone",
+            f"{one} 2 2", "\ttwo",
+            f"{two} 7 3 1", "previous " + "c" * 40 + " x.py", "summary the second", "\tthree",
+        ]
+    )  # fmt: skip
+    assert check.blamed(porcelain) == {one: {1, 2}, two: {3}}
+
+
+def test_the_evidence_ranks_the_changes_and_counts_those_under_the_threshold() -> None:
+    found = [
+        ("aaaaaaaa the first", check.Figure(10, 10, 0, 0)),
+        ("bbbbbbbb the second", check.Figure(8, 7, 2, 1)),
+        ("cccccccc the third", check.Figure(18, 17, 2, 2)),
+    ]
+    lines = check.history_summary(found, 90.0).splitlines()
+    assert lines[:3] == [
+        "  80.00%      8 of    10  bbbbbbbb the second",
+        "  95.00%     19 of    20  cccccccc the third",
+        " 100.00%     10 of    10  aaaaaaaa the first",
+    ]
+    assert lines[4].endswith("p05 80.00%, p10 80.00%, p20 80.00%, p25 80.00%, p50 95.00%.")
+    assert lines[5] == "Under the threshold, 90%: 1 of 3."
+    assert check.history_summary([], 90.0) == "No change left a statement or a branch that stands."
+
+
 def test_the_summary_names_what_failed_and_each_module() -> None:
     files = check.files_of(report(FILES))
     figures = check.parts(files)

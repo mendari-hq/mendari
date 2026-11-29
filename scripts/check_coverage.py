@@ -3,7 +3,7 @@
 
     uv run coverage combine && uv run coverage json      # the run's data, as one report
     uv run python scripts/check_coverage.py [--report var/coverage/coverage.json]
-        [--base origin/main] [--summary FILE] [--update]
+        [--base origin/main] [--summary FILE] [--update] [--history N]
 
 The suite runs under coverage.py with branch measurement (`[tool.coverage.run]` in
 pyproject.toml), its subprocesses too (the command line and the servers tests start), in CI's
@@ -25,7 +25,13 @@ reads the JSON report of that data and holds it to `tests/baselines/coverage.jso
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`: their share run must reach
   `changed.threshold`, and in the files `changed.complete` names (the gate code), every one of
-  them must run. Each line left out is named.
+  them must run. Each line left out is named. The threshold is set from evidence that
+  `--history N` reproduces: what the suite runs of the statements and branches each of main's
+  last N changes left standing (`git blame`). On 2026-11-29, of the last 60: the median ran
+  95.62%, a fifth under 89.51%, a tenth under 85.81%; 12 under 90% (one in five, most of them
+  feature work of October and early November), 2 under 85%, and each of the last 14 at 94.97%
+  or more. 90% holds a change to what the suite does now and fails one that leaves a tenth of
+  its code unrun, as those 12 did; 85% would have failed 2.
 
 `--update` writes the floors from this report: each figure less `margin`, rounded down, and
 never under the floor already there. A floor only rises: `tests/test_coverage_floors.py` fails
@@ -400,6 +406,74 @@ def describe(item: Touched) -> str:
     return " and ".join(said)
 
 
+# -- the evidence for the threshold ----------------------------------------------------------------
+
+_BLAME = re.compile(r"^(?P<commit>[0-9a-f]{40}) \d+ (?P<line>\d+)")
+
+
+def blamed(porcelain: str) -> dict[str, set[int]]:
+    """The lines of one file each commit last changed, from `git blame --line-porcelain`: each
+    line's entry opens with the commit, its line in that commit and its line now."""
+    found: dict[str, set[int]] = {}
+    for row in porcelain.splitlines():
+        head = _BLAME.match(row)
+        if head:
+            found.setdefault(head["commit"], set()).add(int(head["line"]))
+    return found
+
+
+def history(files: Mapping[str, Mapping[str, Any]], count: int) -> list[tuple[str, Figure]]:
+    """What `changed.threshold` is set from: the last `count` changes on HEAD's first-parent
+    line (on main, each pull request merged) that left statements or branches of the package
+    standing (`git blame`), each with what of those ran, by the report of HEAD's tree. Newest
+    first; a change none of whose lines stand (one to the tests or the notes) is passed over."""
+
+    def git(*arguments: str) -> str:
+        return subprocess.run(
+            ["git", *arguments], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout
+
+    lines_of: dict[str, dict[str, set[int]]] = {}
+    for path in files:
+        porcelain = git("blame", "--line-porcelain", "--first-parent", "HEAD", "--", path)
+        for commit, lines in blamed(porcelain).items():
+            lines_of.setdefault(commit, {})[path] = lines
+    found: list[tuple[str, Figure]] = []
+    for change in git("log", "--first-parent", "--format=%H%x09%s", "HEAD").splitlines():
+        commit, _, subject = change.partition("\t")
+        whole = Figure()
+        for item in touched(files, lines_of.get(commit, {})):
+            whole.add(item.figure)
+        if whole.statements or whole.branches:
+            found.append((f"{commit[:8]} {subject}", whole))
+            if len(found) == count:
+                break
+    return found
+
+
+def history_summary(found: Sequence[tuple[str, Figure]], threshold: float) -> str:
+    """Each change's share run, lowest first, then their percentiles and how many fall under
+    the threshold (nearest rank, rounded down: the share that many changes reached)."""
+    ranked = sorted(found, key=lambda item: item[1].combined or 0.0)
+    out = [
+        f"{_pc(figure.combined):>8}  {figure.run + figure.taken:>5,} of "
+        f"{figure.statements + figure.branches:>5,}  {name}"
+        for name, figure in ranked
+    ]
+    shares = [figure.combined or 0.0 for _, figure in ranked]
+    if not shares:
+        return "No change left a statement or a branch that stands."
+    at = {q: shares[int(q * (len(shares) - 1) / 100)] for q in (5, 10, 20, 25, 50)}
+    under = sum(1 for share in shares if share < threshold)
+    out += [
+        "",
+        f"{len(shares)} changes, by the share of their statements and branches still standing "
+        "that ran: " + ", ".join(f"p{q:02d} {value:.2f}%" for q, value in at.items()) + ".",
+        f"Under the threshold, {threshold:g}%: {under} of {len(shares)}.",
+    ]
+    return "\n".join(out)
+
+
 # -- the report ------------------------------------------------------------------------------------
 
 
@@ -478,6 +552,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--base", help="the ref a change is measured against (its merge base)")
     parser.add_argument("--summary", type=Path, help="also write the report here, as Markdown")
     parser.add_argument("--update", action="store_true", help="write the floors from the report")
+    parser.add_argument(
+        "--history",
+        type=int,
+        metavar="N",
+        help="the evidence for the threshold: what ran of each of the last N changes",
+    )
     args = parser.parse_args(argv)
     try:
         files = files_of(json.loads(args.report.read_text(encoding="utf-8")))
@@ -485,6 +565,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, ValueError, KeyError) as error:
         print(f"check_coverage: {error}", file=sys.stderr)
         return 2
+    if args.history:
+        print(history_summary(history(files, args.history), baseline.threshold))
+        return 0
     figures = parts(files)
     if args.update:
         updated(figures, baseline).write(args.baseline)
