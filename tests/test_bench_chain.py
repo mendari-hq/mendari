@@ -193,6 +193,22 @@ def one_run(per_s: float) -> dict[str, Any]:
     return taken
 
 
+def test_a_baselines_tolerance_is_the_widest_spread_of_its_runs() -> None:
+    runs = [one_run(per_s) for per_s in (60.0, 61.0, 59.0, 62.0, 58.0)]
+    merged = bench.merge(runs)
+    # 58 to 62 decisions a second about a median of 60: 6.7%, rounded up to the next percent.
+    assert bench.spread_tolerance(merged) == 0.07
+    assert bench.own_tolerance(merged, None) == 0.07 and bench.own_tolerance(merged, 0.2) == 0.2
+    # Steadier runs still allow the least tolerance; at 0 ms nothing is held, so nothing counts.
+    steady = bench.merge([one_run(60.0) for _ in range(5)])
+    steady["rows"][0]["callers"]["8"]["decisions_per_s_runs"] = [10.0, 200.0, 60.0, 60.0, 60.0]
+    assert bench.spread_tolerance(steady) == bench.MIN_TOLERANCE
+    # Fewer runs than a baseline takes: no spread, and the fallback.
+    four = bench.merge(runs[:4])
+    assert bench.spread_tolerance(four) is None
+    assert bench.own_tolerance(four, None) == bench.TOLERANCE
+
+
 def test_the_command_merges_runs_into_a_baseline_and_holds_a_run_to_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -201,6 +217,9 @@ def test_the_command_merges_runs_into_a_baseline_and_holds_a_run_to_it(
         runs.append(tmp_path / f"run-{number}.json")
         runs[-1].write_text(json.dumps(one_run(per_s)), encoding="utf-8")
     baseline = tmp_path / "baseline.json"
+    assert bench.main(["--merge", *map(str, runs), "--json", str(baseline)]) == 0
+    assert json.loads(baseline.read_text(encoding="utf-8"))["tolerance"] == 0.07  # its spread
+    capsys.readouterr()
     arguments = ["--merge", *map(str, runs), "--tolerance", "0.1", "--json", str(baseline)]
     assert bench.main(arguments) == 0
     held = json.loads(baseline.read_text(encoding="utf-8"))
@@ -233,8 +252,9 @@ def test_a_database_is_named_with_no_startup_option_and_no_tls() -> None:
 
 def test_the_repositorys_baseline_holds_every_setting_with_its_spread() -> None:
     held = json.loads(BASELINE.read_text(encoding="utf-8"))
-    assert held["format"] == bench.FORMAT and held["runs"] >= 5
-    assert 0 < held["tolerance"] < 1
+    assert held["format"] == bench.FORMAT and held["runs"] >= bench.BASELINE_RUNS
+    # Its tolerance is the spread of its own runs, as the script takes it.
+    assert held["tolerance"] == bench.spread_tolerance(held) and 0 < held["tolerance"] < 1
     settings = {(r["target"], r["delay_ms"], r["processes"]) for r in held["rows"]}
     assert settings == {
         (target, delay, processes)

@@ -38,9 +38,11 @@ together the same way (runs of a busy machine's quiet moments, or of a CI runner
 `--check FILE` compares one measurement with a baseline (a `--json` file) and fails when a
 round-trip count rose, or when decisions a second with the database 1 ms or 5 ms away, where
 the delay dominates and the figure is steady, fell below the baseline's by more than the
-tolerance (the baseline's own, or `--tolerance`). At 0 ms the figure follows the machine and
-its load, and is reported only. `round trip` tells a busy machine from a slow change: when one
-round trip takes much longer than the baseline's on the same path, the machine is the cause.
+tolerance: the baseline's own, which `--runs 5` (or `--merge` of five runs) takes from the
+spread of its runs (`spread_tolerance`), or `--tolerance`. At 0 ms the figure follows the
+machine and its load, and is reported only. `round trip` tells a busy machine from a slow
+change: when one round trip takes much longer than the baseline's on the same path, the
+machine is the cause.
 
 Synthetic data only: the demo agent's own example message. Needs Postgres (never another
 project's: `docker ps` first) and, for the pooler rows, PgBouncer; CLAUDE.md has both commands.
@@ -52,6 +54,7 @@ import argparse
 import base64
 import http.client
 import json
+import math
 import multiprocessing
 import os
 import platform
@@ -96,9 +99,12 @@ PROCESSES = (1, 2)
 WARM, COUNTED = 6, 5
 # Where the delay dominates, so that decisions a second are steady enough to hold to a baseline.
 CHECKED_DELAYS_MS = (1.0, 5.0)
-# How far below the baseline decisions a second may fall there, unless the baseline or
-# `--tolerance` says otherwise: about three times the widest spread of five runs on the
-# machine the first baseline was taken on (tests/baselines/README.md).
+# How far below the baseline decisions a second may fall there is the baseline's own tolerance,
+# taken from the spread of its runs (`spread_tolerance`): a baseline is this many runs at least.
+BASELINE_RUNS = 5
+# However steady those runs were, a baseline allows this much.
+MIN_TOLERANCE = 0.05
+# A measurement of fewer runs is no baseline; held to as one all the same, it allows this much.
 TOLERANCE = 0.15
 # A round trip this many times the baseline's on the same path says the machine is busier.
 SLOWER_PATH = 1.25
@@ -565,17 +571,45 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
                     )
             runs.append(rows)
             load.append([round(began, 1), round(os.getloadavg()[0], 1)])
-    return {
+    result = {
         "format": FORMAT,
         "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "machine": _machine(),
         "load": load,
         "runs": args.runs,
         "seconds": args.seconds,
-        # A baseline's own tolerance: one given to hold this measurement to another is not it.
-        "tolerance": TOLERANCE if args.tolerance is None or args.check else args.tolerance,
+        "tolerance": TOLERANCE,
         "rows": [_median(list(same)) for same in zip(*runs, strict=True)],
     }
+    # Its own tolerance, as a baseline: one given to hold it to another baseline is not it.
+    result["tolerance"] = own_tolerance(result, None if args.check else args.tolerance)
+    return result
+
+
+def spread_tolerance(result: dict[str, Any]) -> float | None:
+    """How far below a baseline decisions a second may fall where they are held: the widest
+    spread of those figures over the baseline's own runs, (max - min) / median, rounded up to
+    the next percent and never under MIN_TOLERANCE. A single run falls below the median by at
+    most about half that spread. None under BASELINE_RUNS runs: too few to take a spread from."""
+    if result["runs"] < BASELINE_RUNS:
+        return None
+    widest = 0.0
+    for row in result["rows"]:
+        if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
+            continue
+        for got in row["callers"].values():
+            each = got["decisions_per_s_runs"]
+            widest = max(widest, (max(each) - min(each)) / got["decisions_per_s"])
+    return max(MIN_TOLERANCE, math.ceil(widest * 100 - 1e-9) / 100)
+
+
+def own_tolerance(result: dict[str, Any], given: float | None) -> float:
+    """A measurement's own tolerance, the one it holds another to as a baseline: the one given,
+    else its runs' spread, else TOLERANCE."""
+    if given is not None:
+        return given
+    spread = spread_tolerance(result)
+    return TOLERANCE if spread is None else spread
 
 
 def _median(rows: list[Any]) -> Any:
@@ -777,8 +811,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"{args.check} is not a {FORMAT} file")
     if args.merge:
         result = merge([json.loads(path.read_text(encoding="utf-8")) for path in args.merge])
-        if args.tolerance is not None:
-            result["tolerance"] = args.tolerance
+        result["tolerance"] = own_tolerance(result, None if args.check else args.tolerance)
     else:
         # Stopped from outside, it still stops its servers and drops its databases.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
