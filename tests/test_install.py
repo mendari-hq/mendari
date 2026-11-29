@@ -241,4 +241,5 @@ def test_a_release_runs_both_checks_on_the_wheel_it_would_publish() -> None:
     (handed_on,) = [
         i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-")
     ]
-    assert runs.index("uv build") < check < handed_on
+    # The build, stamped with the commit's time (tests/test_rebuild.py).
+    assert runs.index('SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build') < check < handed_on

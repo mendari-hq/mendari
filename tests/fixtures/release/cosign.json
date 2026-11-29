@@ -1,0 +1,106 @@
+[
+  {
+    "command": "verify",
+    "against": "ghcr.io/mendari-hq/mendari-engine@sha256:1916dc0f3cf4a51ed7cb9c587a483173266845f499987b668889ce2375a0c98c",
+    "case": "an image with no signature (v0.2.1)",
+    "exit": 10,
+    "verdict": true,
+    "stderr": "Error: no signatures found\nerror during command execution: no signatures found\n"
+  },
+  {
+    "command": "verify",
+    "against": "ghcr.io/sigstore/cosign/cosign@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769",
+    "case": "an image signed by someone else (cosign's own, v3.1.6)",
+    "exit": 1,
+    "verdict": true,
+    "stderr": "Error: no matching attestations: failed to verify log inclusion: transparency log certificate does not match\nfailed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.2\", got \"keyless@projectsigstore.iam.gserviceaccount.com\"\nerror during command execution: no matching attestations: failed to verify log inclusion: transparency log certificate does not match\nfailed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.2\", got \"keyless@projectsigstore.iam.gserviceaccount.com\"\n"
+  },
+  {
+    "command": "verify",
+    "against": "ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300",
+    "case": "an image whose one signed statement is its provenance",
+    "exit": 1,
+    "verdict": true,
+    "stderr": "Error: no matching signatures exist\nerror during command execution: no matching signatures exist\n"
+  },
+  {
+    "command": "verify-attestation",
+    "against": "ghcr.io/mendari-hq/mendari-engine@sha256:1916dc0f3cf4a51ed7cb9c587a483173266845f499987b668889ce2375a0c98c",
+    "case": "an image with no provenance (v0.2.1)",
+    "exit": 1,
+    "verdict": true,
+    "stderr": "Error: no matching attestations: \nerror during command execution: no matching attestations: \n"
+  },
+  {
+    "command": "verify-attestation",
+    "against": "ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300",
+    "case": "provenance signed by another workflow",
+    "exit": 1,
+    "verdict": true,
+    "stderr": "Error: no matching attestations: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.2\", got \"https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main\"\nerror during command execution: no matching attestations: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.2\", got \"https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main\"\n"
+  },
+  {
+    "command": "verify-attestation",
+    "against": "ghcr.io/sigstore/cosign/cosign@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769",
+    "case": "a signature and no provenance",
+    "exit": 1,
+    "verdict": true,
+    "stderr": "Error: none of the attestations matched the predicate type: slsaprovenance1, found: https://sigstore.dev/cosign/sign/v1\nerror during command execution: none of the attestations matched the predicate type: slsaprovenance1, found: https://sigstore.dev/cosign/sign/v1\n"
+  },
+  {
+    "command": "verify-blob-attestation",
+    "against": "mendari-0.2.1-py3-none-any.whl, with the provenance PyPI serves for it",
+    "case": "provenance signed at another tag (v0.2.1, asked for v0.2.2)",
+    "exit": 1,
+    "verdict": true,
+    "stderr": "Error: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.2\", got \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.1\"\nerror during command execution: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected SAN value \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.2\", got \"https://github.com/mendari-hq/mendari/.github/workflows/release.yml@refs/tags/v0.2.1\"\n"
+  },
+  {
+    "command": "verify-blob-attestation",
+    "against": "mendari-0.2.1-py3-none-any.whl, with the provenance PyPI serves for it",
+    "case": "provenance of another file (the sdist given the wheel's)",
+    "exit": 1,
+    "verdict": true,
+    "stderr": "Error: failed to verify signature: provided artifact digests do not match digests in statement\nerror during command execution: failed to verify signature: provided artifact digests do not match digests in statement\n"
+  },
+  {
+    "command": "verify",
+    "against": "ghcr.io/mendari-hq/mendari-engine@sha256:1916dc0f3cf4a51ed7cb9c587a483173266845f499987b668889ce2375a0c98c",
+    "case": "the registry not reached (every connection refused)",
+    "exit": 1,
+    "verdict": false,
+    "stderr": "Error: Get \"https://ghcr.io/v2/\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\nerror during command execution: Get \"https://ghcr.io/v2/\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n"
+  },
+  {
+    "command": "verify",
+    "against": "ghcr.io/mendari-hq/mendari-engine@sha256:1916dc0f3cf4a51ed7cb9c587a483173266845f499987b668889ce2375a0c98c",
+    "case": "Sigstore's TUF repository not reached, with no root cached",
+    "exit": 1,
+    "verdict": false,
+    "stderr": "WARNING: Could not fetch trusted_root.json from the TUF repository. Continuing with individual targets. Error from TUF: error getting live trusted root: failed to create TUF client failed to load metadata: tuf refresh failed: Get \"https://tuf-repo-cdn.sigstore.dev/17.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\nError: setting up clients and keys: getting rekor public keys: updating local metadata and targets: error updating to TUF remote mirror: tuf: failed to download 13.root.json: Get \"https://tuf-repo-cdn.sigstore.dev/13.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\nerror during command execution: setting up clients and keys: getting rekor public keys: updating local metadata and targets: error updating to TUF remote mirror: tuf: failed to download 13.root.json: Get \"https://tuf-repo-cdn.sigstore.dev/13.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n"
+  },
+  {
+    "command": "verify-attestation",
+    "against": "ghcr.io/mendari-hq/mendari-engine@sha256:1916dc0f3cf4a51ed7cb9c587a483173266845f499987b668889ce2375a0c98c",
+    "case": "the registry not reached (every connection refused)",
+    "exit": 1,
+    "verdict": false,
+    "stderr": "Error: Get \"https://ghcr.io/v2/\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\nerror during command execution: Get \"https://ghcr.io/v2/\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n"
+  },
+  {
+    "command": "verify-attestation",
+    "against": "ghcr.io/mendari-hq/mendari-engine@sha256:1916dc0f3cf4a51ed7cb9c587a483173266845f499987b668889ce2375a0c98c",
+    "case": "Sigstore's TUF repository not reached, with no root cached",
+    "exit": 1,
+    "verdict": false,
+    "stderr": "WARNING: Could not fetch trusted_root.json from the TUF repository. Continuing with individual targets. Error from TUF: error getting live trusted root: failed to create TUF client failed to load metadata: tuf refresh failed: Get \"https://tuf-repo-cdn.sigstore.dev/17.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\nError: setting up clients and keys: getting rekor public keys: updating local metadata and targets: error updating to TUF remote mirror: tuf: failed to download 13.root.json: Get \"https://tuf-repo-cdn.sigstore.dev/13.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\nerror during command execution: setting up clients and keys: getting rekor public keys: updating local metadata and targets: error updating to TUF remote mirror: tuf: failed to download 13.root.json: Get \"https://tuf-repo-cdn.sigstore.dev/13.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n"
+  },
+  {
+    "command": "verify-blob-attestation",
+    "against": "mendari-0.2.1-py3-none-any.whl, with the provenance PyPI serves for it",
+    "case": "Sigstore's TUF repository not reached, with no root cached",
+    "exit": 1,
+    "verdict": false,
+    "stderr": "Error: setting trusted material: getting trusted root from TUF for new bundle verification: error getting live trusted root: failed to create TUF client failed to load metadata: tuf refresh failed: Get \"https://tuf-repo-cdn.sigstore.dev/17.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\nerror during command execution: setting trusted material: getting trusted root from TUF for new bundle verification: error getting live trusted root: failed to create TUF client failed to load metadata: tuf refresh failed: Get \"https://tuf-repo-cdn.sigstore.dev/17.root.json\": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused\n"
+  }
+]

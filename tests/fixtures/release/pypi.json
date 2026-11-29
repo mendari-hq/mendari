@@ -1,0 +1,57 @@
+{
+  "info": {
+    "name": "mendari",
+    "version": "0.2.0",
+    "yanked": false,
+    "yanked_reason": null,
+    "requires_python": ">=3.11"
+  },
+  "urls": [
+    {
+      "comment_text": null,
+      "core-metadata": {
+        "sha256": "1fa217d1bb7b3f28398df97bc4211feed4847b70dd1976a51a1abb5ea17769b9"
+      },
+      "digests": {
+        "blake2b_256": "fcc53ed96d3ea5fb026151e3103fa950c0839efe5dab3b1f5e7161783a5fbc4c",
+        "md5": "d1e6a8a6ff99296ed0fdc4a939acb4a9",
+        "sha256": "94fd097f251716df5f3369ef821e0e3d6835500735ef660afb76ae996d6ebd72"
+      },
+      "downloads": -1,
+      "filename": "mendari-0.2.0-py3-none-any.whl",
+      "has_sig": false,
+      "md5_digest": "d1e6a8a6ff99296ed0fdc4a939acb4a9",
+      "packagetype": "bdist_wheel",
+      "python_version": "py3",
+      "requires_python": ">=3.11",
+      "size": 2075133,
+      "upload_time": "2026-11-28T19:16:01",
+      "upload_time_iso_8601": "2026-11-28T19:16:01.172621Z",
+      "url": "https://files.pythonhosted.org/packages/fc/c5/3ed96d3ea5fb026151e3103fa950c0839efe5dab3b1f5e7161783a5fbc4c/mendari-0.2.0-py3-none-any.whl",
+      "yanked": false,
+      "yanked_reason": null
+    },
+    {
+      "comment_text": null,
+      "core-metadata": false,
+      "digests": {
+        "blake2b_256": "af4665a78d0d887c4f80da80c2486737b7762fc0fbfbe6243e2f81559448b48b",
+        "md5": "3065e5af91b4234972a3612744ef02a9",
+        "sha256": "3b3cf522cbc47f0855b2f1aec96e193cba06a914f03a480686e9a920771d103d"
+      },
+      "downloads": -1,
+      "filename": "mendari-0.2.0.tar.gz",
+      "has_sig": false,
+      "md5_digest": "3065e5af91b4234972a3612744ef02a9",
+      "packagetype": "sdist",
+      "python_version": "source",
+      "requires_python": ">=3.11",
+      "size": 1922586,
+      "upload_time": "2026-11-28T19:16:02",
+      "upload_time_iso_8601": "2026-11-28T19:16:02.789162Z",
+      "url": "https://files.pythonhosted.org/packages/af/46/65a78d0d887c4f80da80c2486737b7762fc0fbfbe6243e2f81559448b48b/mendari-0.2.0.tar.gz",
+      "yanked": false,
+      "yanked_reason": null
+    }
+  ]
+}
