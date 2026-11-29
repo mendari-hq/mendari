@@ -259,8 +259,8 @@ def test_a_purge_while_the_store_is_verified_is_no_crash(
     purged: list[int] = []
 
     @contextmanager
-    def session(*, exclusive: bool) -> Iterator[Any]:
-        with opened(exclusive=exclusive) as db:
+    def session(*, exclusive: bool, long: bool = False) -> Iterator[Any]:
+        with opened(exclusive=exclusive, long=long) as db:
             if exclusive:
                 yield db
                 return

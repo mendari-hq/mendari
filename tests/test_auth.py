@@ -400,6 +400,9 @@ BACKEND_PUBLIC = {("GET", "/fhir/.well-known/smart-configuration"), ("POST", "/a
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 PUBLIC = {
     ("GET", "/api/health"),
+    # Liveness (ADR-0029): answered with no thread, credential or database.
+    ("GET", "/api/health/live"),
+    ("HEAD", "/api/health/live"),
     # Readiness, for status pages, uptime checks and probes (HEAD as many send it): one cached,
     # bounded database read per instance whoever asks.
     ("GET", "/api/health/ready"),

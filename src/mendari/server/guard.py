@@ -189,7 +189,9 @@ def add_guard(
         credential in it, after this check. A path with an encoded `?` or `#` in it is refused
         before any of them, as a route that does not exist is (`path_is_whole`): every check
         decides on the path the router routes."""
-        if request.url.path == LIVE_PATH:  # liveness: no thread, no credential, no database
+        if request.url.path == LIVE_PATH and request.method in ("GET", "HEAD"):
+            # Liveness: no thread, no credential, no database. Any other method meets every
+            # check below, as on every route.
             liveness: Response = await call_next(request)
             return liveness
         pool = anyio.to_thread.current_default_thread_limiter()

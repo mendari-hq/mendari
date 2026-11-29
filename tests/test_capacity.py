@@ -165,9 +165,97 @@ MODEL_WORK = {
 }
 
 
-def test_every_route_that_calls_a_model_takes_a_slot_and_no_other(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+# The modules of routes, none of which runs an agent or calls an agent's service.
+CALLS_NO_MODEL_MODULES = {
+    "app",  # the review queue
+    "audit_routes",
+    "auth",
+    "feedback_routes",
+    "governance_routes",
+    "health_routes",
+    "hub_routes",
+    "pages",
+    "registry_routes",
+    "scheduled_routes",
+    "system_routes",
+    "written_routes",  # clinicians' grades: the judge runs in `mendari written eval`
+}
+# In the modules that serve work that calls a model, the routes that call none, by handler. A
+# new route is placed in one of these, or in MODEL_WORK: the test below fails until it is.
+CALLS_NO_MODEL = {
+    "agent_routes": {
+        "acknowledge_notice",
+        "agent_datasets",
+        "agent_detail",
+        "agent_examples",
+        "agent_validation_brief",
+        "committee_packet",
+        "deployments",
+        "list_agents",
+        "list_evals",
+        "monitoring",
+        "notice",
+    },
+    "connection_routes": {
+        "clear_connection",
+        "get_connection",
+        "list_connections",
+        "set_connection",
+    },
+    "decide_routes": {"authorize_action", "cds_discovery", "cds_feedback"},
+    "fhir_routes": {
+        "endpoint",  # the searches
+        "fhir_audit_event",
+        "fhir_code_system",
+        "fhir_metadata",
+        "fhir_naming_system",
+        "fhir_operation_definition",
+        "fhir_provenance",
+        "fhir_task",
+        "fhir_task_version",
+    },
+    "smart_routes": {
+        "smart_callback",
+        "smart_focus",
+        "smart_launch",
+        "smart_logout",
+        "smart_patient",
+        "smart_session",
+    },
+    "store_routes": {
+        "add_dataset",
+        "add_store_key",
+        "begin_upload",
+        "build_improvement",
+        "copy_agent",
+        "decide_proposed_test",  # a person's choice: what was decided is read, not asked again
+        "edit_version",
+        "finish_upload",
+        "make_job",  # a job runs in its slices (`advance_job`)
+        "promote_version",
+        "retire_promotion",
+        "revoke_store_key",
+        "store_agent",
+        "store_agents",
+        "store_comparison",
+        "store_dataset",
+        "store_datasets",
+        "store_job",
+        "store_jobs",
+        "store_keys",
+        "store_promotions",
+        "store_version",
+        "store_version_file",
+        "upload_archive",
+        "upload_part",
+        "withdraw_version",
+    },
+}
+
+
+def every_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    """A server with every route mounted: sign-in with organizations, the agent store, SMART and
+    the registry."""
     monkeypatch.setenv("MENDARI_AGENT_STORE", "on")  # the store's routes, mounted
     monkeypatch.setenv("MENDARI_ACCOUNTS", "memberships")
     monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
@@ -177,13 +265,43 @@ def test_every_route_that_calls_a_model_takes_a_slot_and_no_other(
     encrypt_mode(monkeypatch)
     monkeypatch.setenv("MENDARI_SMART_CLIENT_ID", "mendari-smart")
     monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.test")
-    app = create_app(db_path=tmp_path / "routes.db")
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    return create_app(db_path=tmp_path / "routes.db")
+
+
+def test_every_route_that_calls_a_model_takes_a_slot_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = every_route(tmp_path, monkeypatch)
     found = {
         (method, path): kind
         for method, path in mounted_routes(app)
         if (kind := model_work(method, sample(path))) is not None
     }
     assert found == MODEL_WORK
+
+
+def test_every_other_route_is_one_known_to_call_no_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each route that takes no slot is known to call no model: its module serves none, or its
+    handler is listed as calling none. A route added that is neither fails here until it is
+    placed, in MODEL_WORK (and `model_work`'s pattern) or in CALLS_NO_MODEL."""
+    from fastapi.routing import APIRoute
+
+    unplaced = []
+    for route in every_route(tmp_path, monkeypatch).routes:
+        if not isinstance(route, APIRoute):
+            continue
+        module = route.endpoint.__module__.rsplit(".", 1)[-1]
+        for method in route.methods or ():
+            if (method, route.path) in MODEL_WORK or method == "HEAD":
+                continue
+            if module in CALLS_NO_MODEL_MODULES:
+                continue
+            if route.endpoint.__name__ not in CALLS_NO_MODEL.get(module, set()):
+                unplaced.append((method, route.path, module, route.endpoint.__name__))
+    assert unplaced == []
 
 
 def sample(path: str) -> str:

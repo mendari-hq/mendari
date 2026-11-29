@@ -75,6 +75,7 @@ NAVIGABLE = {
     "/smart/launch",
     "/smart/callback",
     "/api/health",
+    "/api/health/live",  # liveness probes: the status and the version, nothing read
     "/api/health/ready",  # status pages and probes: two fixed codes, from a cached read
     "/status",  # the status page, static
     "/api/auth/me",

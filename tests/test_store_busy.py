@@ -34,7 +34,7 @@ from mendari import cli
 from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.errors import StoreBusy
-from mendari.server import governance_routes
+from mendari.server import governance_routes, serving
 from mendari.server.app import create_app
 from mendari.standards import fhir_search
 from tests.conftest import TRIAGE_DIR, message, security_lines
@@ -223,6 +223,26 @@ def test_a_decision_never_recorded_is_a_503_its_usage_kept_and_said(
     )
     assert line["count"] == (0 if ledger == "kept" else 1)
     assert len(line["ids"]) == 1
+
+
+def test_a_hold_unread_once_the_models_answered_is_assumed_and_the_decision_kept(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold is read once the models have answered, and been paid for: a store too busy to
+    say then is taken as a hold, so the decision, recorded, goes to a person. Before, the busy
+    store's `503` threw the decision away with nothing of its calls kept."""
+    from tests.test_hold import REFILL, SCREENED
+
+    client = server(db_target, monkeypatch, providers=SCREENED)
+    assert client.post(DECIDE, json=message(REFILL)).json()["outcome"] == "AUTO"
+    monkeypatch.setattr(serving, "HOLD_SECONDS", 0.0)  # read again for each decision
+    tried = refusing(monkeypatch, "hold_for")
+    decided = client.post(DECIDE, json=message(REFILL))
+    assert decided.status_code == 200, decided.text
+    body = decided.json()
+    assert tried and body["outcome"] == "HUMAN_REVIEW"
+    assert f"automation is on hold: {decision_module.HOLD_UNREAD}" in body["reasons"]
+    assert client.get(f"/api/audit/{body['id']}").status_code == 200  # recorded
 
 
 def test_a_call_whose_budget_meets_a_busy_store_is_not_made(

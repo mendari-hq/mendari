@@ -243,6 +243,13 @@ class DecisionResult:
 QuotaReached = Callable[[str, str, int], None]
 # Why a remote call was not made when the store was too busy to count its budget.
 BUDGET_BUSY = "its daily budget could not be counted: the database was busy"
+# Read once the models have answered, and been paid for (ADR-0029): a hold, or a registry's
+# approval of a pulled agent, that the store is too busy to read then is taken as the stricter
+# answer, so the decision, recorded, goes to a person rather than being thrown away.
+HOLD_UNREAD = "the holds could not be read (the database was busy), so one is assumed"
+APPROVAL_UNREAD = (
+    "an agent from a registry whose approval could not be read (the database was busy)"
+)
 
 
 class CallBudget:
@@ -858,8 +865,14 @@ class Decision:
                     cost = None
                 expected_scores(manifest, answers)
                 variants = {slot: info.variant for slot, info in self.provider_info.items()}
-                hold = self.hold_source(self.agent) if self.hold_source is not None else None
-                origin_holds = self._origin_holds()
+                try:
+                    hold = self.hold_source(self.agent) if self.hold_source is not None else None
+                except StoreBusy:
+                    hold = HOLD_UNREAD
+                try:
+                    origin_holds = self._origin_holds()
+                except StoreBusy:
+                    origin_holds = [APPROVAL_UNREAD]
                 shadow_note = "shadow mode: held for clinician comparison" if shadow else None
                 hold = "; ".join(filter(None, [*origin_holds, hold, shadow_note])) or None
                 if over_quota is not None:

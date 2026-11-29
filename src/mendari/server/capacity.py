@@ -5,10 +5,10 @@ Every route is a blocking function on the thread pool, and so is the admission c
 each, so slow model calls could take every thread: liveness, the review queue and a hold would
 then wait behind them. So the pool's size is set, not inherited (`MENDARI_THREADS`, 40), and at
 most `MENDARI_MAX_DECISIONS` pieces of work that call a model run at once (32 by default, never
-more than the threads less `THREADS_KEPT`): every route that runs an agent or calls an agent's
-service (`model_work`): the decide routes, the FHIR ones, CDS Hooks, a SMART launch's decide,
-`$decide`, an evaluation and an evaluation job's slice, a draft's tests and the proposed
-results, and the connection check.
+more than the threads less the 8 kept for the rest, `settings.THREADS_KEPT`): every route that
+runs an agent or calls an agent's service (`model_work`): the decide routes, the FHIR ones, CDS
+Hooks, a SMART launch's decide, `$decide`, an evaluation and an evaluation job's slice, a
+draft's tests and the proposed results, and the connection check.
 
 - **One more is refused at once** (`Overloaded`: a `503` with a `Retry-After`), before the
   rate limit and the daily cap, so that a refusal spends none of the caller's rate or of its
@@ -31,9 +31,6 @@ import threading
 from dataclasses import dataclass
 from typing import Literal
 
-# The threads that stay for everything that calls no model: the admission checks, the review
-# queue, a hold, readiness.
-THREADS_KEPT = 8
 # The slots CDS Hooks keep for themselves, at most.
 CDS_SLOTS = 4
 
