@@ -3,6 +3,21 @@
 # template that brings them too, with one command.
 #   cp .env.example .env   # then fill it in (see docs/deploying-with-phi.md)
 #   docker compose --env-file .env up -d
+#
+# `migrate` brings the database up to date at each start, before the engine and the jobs, which
+# wait for it to finish well: the one step that migrates (ADR-0028), so a migration that fails
+# starts neither. An upgrade to a release that migrates the database (its notes say so) is done
+# in this order, the database left up throughout:
+#   1. Stop every engine of the older release, and the jobs: from the migration on, the
+#      database refuses what they write, and they could not open it again.
+#        docker compose stop engine jobs
+#   2. Back the database up: going back across the migration is its restore
+#      (docs/operations/incident-runbook.md).
+#        docker compose exec -T postgres pg_dump -U mendari --format=custom mendari > mendari-before-upgrade.dump
+#   3. Migrate it by name, with the new release: MENDARI_IMAGE in .env set to it, then
+#        docker compose --env-file .env run --rm migrate
+#   4. Start the new release:
+#        docker compose --env-file .env up -d
 name: mendari-site
 
 services:
@@ -20,11 +35,28 @@ services:
       retries: 10
     restart: unless-stopped
 
+  migrate:
+    # Every store the database holds brought up to this release's schema, each in one
+    # transaction, a line a store of what it did (`docker compose logs migrate`); a new install's
+    # database is left for the engine to make. Then the server is built on it as at its start,
+    # so settings it would refuse stop here.
+    image: ${MENDARI_IMAGE:?set MENDARI_IMAGE in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/mendari
+    command: ["python", "-m", "mendari.install", "migrate"]
+    restart: "no"
+
   engine:
     image: ${MENDARI_IMAGE:?set MENDARI_IMAGE in .env}
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     env_file: .env
     environment:
       DATABASE_URL: postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/mendari
@@ -47,6 +79,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     env_file: .env
     environment:
       DATABASE_URL: postgresql://mendari:${POSTGRES_PASSWORD}@postgres:5432/mendari
