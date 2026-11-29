@@ -24,7 +24,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from mendari.core.agent import Agent
-from mendari.core.audit import AuditStore
+from mendari.core.audit import HOLD_TRIES_S, AuditStore
 from mendari.core.db import retried
 from mendari.errors import ReviewError
 from mendari.server.auth import Auth, org_of
@@ -54,10 +54,6 @@ class ApprovalRequest(BaseModel):
         description="open mode only, an identifier (no spaces, at most 100 characters); with "
         "sign-in on, the approval is recorded for whoever is signed in",
     )
-
-
-# How long the route that sets a hold tries it again while the store is busy (ADR-0029).
-HOLD_TRIES_S = 60.0
 
 
 class HoldRequest(BaseModel):

@@ -81,7 +81,7 @@ from mendari.core.audit._decisions import (
     _withhold,
 )
 from mendari.core.audit._feedback import _Feedback, _feedback_item, _right_answer
-from mendari.core.audit._governance import _Governance
+from mendari.core.audit._governance import HOLD_TRIES_S, _Governance
 from mendari.core.audit._machines import _jwks, _key_status, _key_summary, _Machines, _thumbprint
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._operations import _Operations

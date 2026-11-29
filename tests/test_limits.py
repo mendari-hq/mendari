@@ -871,7 +871,17 @@ def test_mendari_serve_trusts_forwarded_addresses_only_from_the_proxies_given(
     ran: dict[str, Any] = {}
     monkeypatch.setenv("FORWARDED_ALLOW_IPS", "restored after the test")  # serve sets it
     monkeypatch.delenv("FORWARDED_ALLOW_IPS")
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: ran.update(kwargs))
+
+    def serves(server: Any, *_: Any, **__: Any) -> None:
+        config = server.config  # what `mendari serve` gave uvicorn
+        ran.update(
+            proxy_headers=config.proxy_headers,
+            forwarded_allow_ips=config.forwarded_allow_ips,
+            access_log=config.access_log,
+        )
+        server.started = True
+
+    monkeypatch.setattr("uvicorn.Server.run", serves)
     db = str(tmp_path / "serve.db")
     assert cli.main(["serve", "--db", db]) == 0
     assert ran["proxy_headers"] is True and ran["forwarded_allow_ips"] == "127.0.0.1"

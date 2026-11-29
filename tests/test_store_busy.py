@@ -30,6 +30,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari import cli
 from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.errors import StoreBusy
@@ -274,3 +275,42 @@ def test_a_hold_that_never_holds_says_so_after_its_time(
     took = time.monotonic() - started
     assert refused.status_code == 503 and refused.json()["error"] == "StoreBusy"
     assert len(tried) >= 3 and took < 1.0 + 1.5, (len(tried), took)
+
+
+def test_the_break_glass_hold_is_tried_until_it_holds(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`mendari automation hold`, the incident runbook's first move, is the hold an overload
+    most needs: it is tried again as the route's is, and says so while it waits. (Its open
+    waits for the schema's lock, which is the chain's, 60 s at most: what is tried again is a
+    hold that met a busy chain after that, here its first two tries.)"""
+    server(db_target, monkeypatch)  # the server's database
+    real = AuditStore.hold_automation
+    tried: list[float] = []
+
+    def busy_twice(self: AuditStore, **kwargs: Any) -> Any:
+        tried.append(time.monotonic())
+        if len(tried) <= 2:
+            raise StoreBusy("lock")
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(AuditStore, "hold_automation", busy_twice)
+    assert cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target]) == 0
+    assert len(tried) == 3
+    assert "the database is busy: trying the hold again for up to 60 s" in capsys.readouterr().err
+    with AuditStore(db_target) as store:
+        assert [hold["reason"] for hold in store.holds(everyone=True)] == ["x"]
+
+
+def test_a_break_glass_hold_that_never_holds_says_so_after_its_time(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
+    server(db_target, monkeypatch)
+    tried = refusing(monkeypatch, "hold_automation")
+    started = time.monotonic()
+    assert cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target]) == 1
+    took = time.monotonic() - started
+    assert len(tried) >= 3 and took < 1.0 + 1.5, (len(tried), took)
+    said = capsys.readouterr().err
+    assert "trying the hold again for up to 1 s" in said and "the database is busy" in said

@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 import textwrap
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
@@ -20,10 +21,10 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from mendari import __version__
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
-from mendari.core.audit import SYSTEM_ID, AuditStore, break_glass_reason
+from mendari.core.audit import HOLD_TRIES_S, SYSTEM_ID, AuditStore, break_glass_reason
 from mendari.core.decision import Decision
 from mendari.core.registry import discover, newest, resolve_agent
-from mendari.errors import AgentValidationError, HubError, MendariError
+from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
@@ -1460,13 +1461,28 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
         if args.digest is not None and args.digest not in served:
             raise MendariError(f"{shown} has never served {args.agent} at {args.digest}")
     org = None if args.all_orgs else args.org
-    hold = store.hold_automation(
-        org=org,
-        agent_id=args.agent,
-        agent_digest=args.digest,
-        reason=args.reason,
-        set_by=_command_line_actor(),
-    )
+
+    def held() -> dict[str, Any]:
+        return store.hold_automation(
+            org=org,
+            agent_id=args.agent,
+            agent_digest=args.digest,
+            reason=args.reason,
+            set_by=_command_line_actor(),
+        )
+
+    # Stopping automation is the one write that is never shed (ADR-0029): a database too busy to
+    # take it now is asked again, as the route that sets a hold asks, for HOLD_TRIES_S.
+    from mendari.core.db import retried
+
+    try:
+        hold = held()
+    except StoreBusy:
+        print(
+            f"the database is busy: trying the hold again for up to {HOLD_TRIES_S:g} s",
+            file=sys.stderr,
+        )
+        hold = retried(held, until=time.monotonic() + HOLD_TRIES_S)
     _print_json(hold)
     print(f"held in {shown}", file=sys.stderr)
     return 0
