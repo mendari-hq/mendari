@@ -4,8 +4,10 @@ trigger runs a fork's code with secrets or a write token, every token is read-on
 publishes from its environment in a workflow only a person starts (the release jobs, whose
 environments must have reviewers, and the docs deploy), no
 expression is pasted into a shell script, and an agent directory a pull request names is data,
-never code. Nothing is published on a tag push. Also: every file has a code owner, the history
-is scanned for secrets, and every commit of a pull request is signed off."""
+never code. Nothing is published on a tag push. A release signs and attests each image it
+pushes by the digest of the archive it tested, and ends by checking what it published with no
+credential at all. Also: every file has a code owner, the history is scanned for secrets, and
+every commit of a pull request is signed off."""
 
 from __future__ import annotations
 
@@ -39,12 +41,16 @@ SCHEDULED = {"secrets.yml", "neon-preview-cleanup.yml", "conformance.yml", "term
 ALLOWED_WRITES = {
     ("release.yml", "publish-pypi"): ({"id-token"}, "pypi"),
     ("release.yml", "publish-testpypi"): ({"id-token"}, "testpypi"),
-    ("release.yml", "publish-images"): ({"packages"}, "ghcr"),
+    # The images, and beside each its signature and its provenance attestation (below).
+    ("release.yml", "publish-images"): ({"packages", "id-token", "attestations"}, "ghcr"),
     ("docs.yml", "deploy"): ({"pages", "id-token"}, "github-pages"),
 }
 # Publishing jobs that must first check, through the API, that their environment has reviewers.
 GUARDED = {"publish-pypi", "publish-testpypi", "publish-images"}
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
+# How a release builds its sdist and wheel: stamped with the tagged commit's time, as
+# scripts/check_rebuild.py rebuilds them (tests/test_rebuild.py).
+BUILD = 'SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build'
 SECRET = re.compile(r"\$\{\{[^}]*\bsecrets\.(\w+)")
 EXPRESSION = re.compile(r"\$\{\{[^}]*\}\}")
 SAME_REPOSITORY = "github.event.pull_request.head.repo.full_name == github.repository"
@@ -130,6 +136,9 @@ def test_a_release_publishes_only_by_hand_after_its_build_from_a_guarded_environ
         job = jobs[name]
         # Images also wait for their corresponding source (test_images_are_pushed_only_...).
         extra = {"image-sources"} if name == "publish-images" else set()
+        # PyPI goes last: a version there can never be replaced, so it waits for the images to
+        # be pushed, signed and attested, and a failure before leaves nothing on PyPI.
+        extra |= {"publish-images"} if name == "publish-pypi" else set()
         assert set(job["needs"]) == {"build", "images"} | extra, name
         assert job["if"] == (
             f"inputs.publish && inputs.target == '{targets[name]}' "
@@ -159,7 +168,9 @@ def test_a_release_publishes_only_by_hand_after_its_build_from_a_guarded_environ
     assert "for arch in amd64 arm64" in images and '--platform "linux/${arch}"' in images
     assert jobs["images"]["needs"] == "build"
     pushed = "\n".join(step.get("run", "") for step in jobs["publish-images"]["steps"])
-    assert 'skopeo copy --all "oci-archive:' in pushed  # the tested archive, as it is
+    # The tested archives, as they are, each push reporting the digest it made.
+    assert pushed.count("skopeo copy --all --digestfile /tmp/") == 2
+    assert pushed.count('.digest "oci-archive:/tmp/') == 2
     assert "build" not in pushed
     # The rehearsal: TestPyPI serves the tested wheel byte for byte, and only Mendari comes from
     # it (its dependencies from PyPI, hash-checked from uv.lock).
@@ -210,6 +221,135 @@ def test_images_are_pushed_only_when_they_comply_and_with_their_source_first() -
     image = pushed.index('"docker://ghcr.io/${OWNER,,}/${NAME}:${TAG}"')
     assert source < image  # never an image without its source beside it
     assert "oci-archive:/tmp/sources/image-sources.tar" in pushed
+
+
+def test_each_image_pushed_is_signed_and_attested_by_the_digest_of_the_tested_archive() -> None:
+    """A tag can be moved between a push and a signature; a digest cannot. So what is signed
+    and attested is the digest each tested archive names for itself (`check_release.py digest`),
+    which the push must report having made, and nothing after the push names a tag. The three
+    write permissions are on this one job, each for one thing it does, from the environment a
+    reviewer approves."""
+    jobs = _workflow(RELEASE)["jobs"]
+    job = jobs["publish-images"]
+    assert job["environment"] == "ghcr"
+    assert job["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "packages": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
+    others = {name: _writes(j.get("permissions")) for name, j in jobs.items() if j is not job}
+    assert {name for name, writes in others.items() if writes} == {
+        "publish-pypi",
+        "publish-testpypi",
+    }
+    assert all(writes <= {"id-token"} for writes in others.values())  # trusted publishing, only
+
+    steps = job["steps"]
+    assert not any({"if", "continue-on-error"} & set(step) for step in steps)
+    order = [step.get("id") or step.get("uses", "").split("@")[0] or step["name"] for step in steps]
+    login, push = order.index("docker/login-action"), order.index("push")
+    (sign,) = [i for i, step in enumerate(steps) if "cosign sign" in step.get("run", "")]
+    attest = [i for i, name in enumerate(order) if name == "actions/attest"]
+    assert order.index("sigstore/cosign-installer") < login < push < sign < attest[0] < attest[1]
+    assert attest[1] == len(steps) - 1
+
+    pushing = steps[push]["run"]
+    for line in (
+        'sources_digest="$(python3 scripts/check_release.py digest '
+        '/tmp/sources/image-sources.tar)"',
+        'digest="$(python3 scripts/check_release.py digest "/tmp/image/${NAME}.tar")"',
+        'for pushed in "/tmp/sources.digest ${sources_digest}" "/tmp/image.digest ${digest}"; do',
+        'if [ "$(cat "$reported")" != "$tested" ]; then',
+        'echo "name=ghcr.io/${OWNER,,}/${NAME}"',
+        'echo "digest=${digest}"',
+        'echo "sources-digest=${sources_digest}"',
+    ):
+        assert line in pushing, line
+    # Read from the archives first; compared once both are pushed; handed on only then.
+    assert pushing.index("check_release.py digest") < pushing.index("skopeo copy")
+    assert pushing.rindex("skopeo copy") < pushing.index('!= "$tested"') < pushing.index("exit 1")
+    assert pushing.index("exit 1") < pushing.index('>> "$GITHUB_OUTPUT"')
+
+    signing = steps[sign]
+    assert signing["env"] == {
+        "NAME": "${{ steps.push.outputs.name }}",
+        "DIGEST": "${{ steps.push.outputs.digest }}",
+        "SOURCES_DIGEST": "${{ steps.push.outputs.sources-digest }}",
+    }
+    signed = [line.strip() for line in signing["run"].splitlines() if "cosign" in line.split()[:1]]
+    assert signed == [
+        'cosign sign --yes "${NAME}@${SOURCES_DIGEST}"',
+        'cosign sign --yes "${NAME}@${DIGEST}"',
+    ]
+    for digest, step in zip(("digest", "sources-digest"), (steps[i] for i in attest), strict=True):
+        assert step["with"] == {
+            "subject-name": "${{ steps.push.outputs.name }}",
+            "subject-digest": f"${{{{ steps.push.outputs.{digest} }}}}",
+            "push-to-registry": True,
+            "create-storage-record": False,
+        }
+    # Nothing after the push names a tag.
+    after = json.dumps(steps[push + 1 :])
+    assert "TAG" not in after and "ref_name" not in after and "github.ref" not in after
+    # And the workflow says, where it attests, what the provenance does and does not attest.
+    text = RELEASE.read_text()
+    said = text.index("# What the provenance attests, and what it does not.")
+    assert text.index("cosign sign --yes") < said < text.index("uses: actions/attest@")
+    assert "SLSA build level 2, not 3" in text[said : text.index("uses: actions/attest@")]
+
+
+def test_the_release_ends_by_checking_what_it_published_with_no_credential() -> None:
+    """The last job does what anyone can do, so it names nothing: no secret, no token, no
+    environment, no write permission, no registry login (it holds only the workflow's read-only
+    token, which the checkout is given by default), and its check runs with no credential. It
+    runs the script a person runs (scripts/verify_release.py), on the build's own files,
+    requiring the signatures, and asks again within one bound for what is not served yet."""
+    jobs = _workflow(RELEASE)["jobs"]
+    assert list(jobs)[-1] == "verify-release"
+    job = jobs["verify-release"]
+    assert job["needs"] == ["publish-pypi", "publish-images"]
+    assert not {"permissions", "environment", "if", "continue-on-error", "env"} & set(job)
+    assert not any({"if", "continue-on-error"} & set(step) for step in job["steps"])
+    written = yaml.safe_dump(job, width=10_000)
+    for credential in (
+        "secrets.", "github.token", "GITHUB_TOKEN", "GH_TOKEN", "password", "login", "id-token",
+    ):  # fmt: skip
+        assert credential not in written, credential
+    used = [step["uses"].split("@")[0] for step in job["steps"] if "uses" in step]
+    assert used == ["actions/checkout", "sigstore/cosign-installer", "actions/download-artifact"]
+    download = job["steps"][2]["with"]
+    assert download == {"name": "dist", "path": "dist/"}  # what the build job handed on
+    (check,) = [step for step in job["steps"] if "run" in step]
+    assert check is job["steps"][-1] and check["env"] == {"TAG": "${{ github.ref_name }}"}
+    assert check["run"] == (
+        'python3 scripts/verify_release.py --version "${TAG#v}" --repository "$GITHUB_REPOSITORY" '
+        "--dist dist --require-signatures --attempts 11 --wait 30"
+    )
+    assert job["timeout-minutes"] == 30  # the waits are five minutes at most; the rest is work
+    # No other job waits for it, and a rehearsal on TestPyPI keeps its own check.
+    assert not [name for name, other in jobs.items() if "verify-release" in str(other.get("needs"))]
+    assert jobs["verify-testpypi"]["needs"] == "publish-testpypi"
+
+
+def test_a_publish_run_again_skips_what_it_uploaded_and_the_release_checks_the_bytes() -> None:
+    """A publishing job that failed part-way (the wheel up, the sdist not) is run again: its
+    upload skips a file the index already has rather than failing on it, so the release can be
+    finished, and a job that needs it compares every file the index serves with the build."""
+    jobs = _workflow(RELEASE)["jobs"]
+    for publish, checks in (
+        ("publish-pypi", "verify-release"),
+        ("publish-testpypi", "verify-testpypi"),
+    ):
+        [upload] = [
+            step
+            for step in jobs[publish]["steps"]
+            if "gh-action-pypi-publish" in step.get("uses", "")
+        ]
+        assert upload.get("with", {}).get("skip-existing") is True, publish
+        needs = jobs[checks]["needs"]
+        assert publish in ([needs] if isinstance(needs, str) else needs), checks
 
 
 def test_ci_checks_the_images_licences() -> None:
@@ -392,7 +532,7 @@ def test_every_ref_is_scanned_weekly_with_a_positive_control() -> None:
     build = _workflow(RELEASE)["jobs"]["build"]
     assert build["steps"][0]["with"]["fetch-depth"] == 0
     runs = [step.get("run", "") for step in build["steps"]]
-    assert runs.index(SCAN["run"]) < runs.index("uv build")
+    assert runs.index(SCAN["run"]) < runs.index(BUILD)
 
 
 # Each conformance job, the compose file it runs, and the command that runs its suite: the

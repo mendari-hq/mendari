@@ -744,6 +744,26 @@ jobs:
       - name: One install command, then the first five minutes, from the wheel in an empty folder
         run: python3 scripts/run_quickstart.py --wheel /tmp/dist/*.whl
 
+  rebuild:
+    # The package rebuilds to the same bytes (scripts/check_rebuild.py): the commit's sdist and
+    # wheel are built twice, once as a release builds them and once in another folder, under
+    # another time zone, locale and umask, with every source file's time moved. A file that
+    # differs fails, with the entries that differ. A release compares the files it will publish
+    # with such a rebuild (release.yml, job `build`), so what PyPI serves is what anyone builds
+    # from the tag.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+          enable-cache: false
+      - name: The same commit, built twice in different places, gives the same sdist and wheel
+        run: python3 scripts/check_rebuild.py
+
   pilot-check:
     # The v0.6 exit: a pilot organization runs a portal-message agent (the bundled demo agent)
     # with its own identity provider, PHI-safe settings, monitoring and governance approvals. The

@@ -59,6 +59,27 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   release write to one database in turn, an engine of each and 0.2.1's running server beside
   this release, each resolving a review the other left, and the chain verifies with both.
 
+It is also the first release whose images are signed, and the first that checks what it
+published.
+
+- **A release's images are signed, and say where they came from.** Each image a release pushes,
+  and the image of its corresponding source, carries a Sigstore signature and a SLSA build
+  provenance attestation, kept in the registry beside it. Both are made for the release
+  workflow run from the release's tag, with a certificate issued to that one run (no signing
+  key exists), and both are about the image's digest. `cosign verify` and
+  `cosign verify-attestation` check them with no account. The SBOM stays inside each image's
+  index. Releases up to 0.2.1 are not signed.
+- **The package rebuilds to the same bytes.** A release stamps every file of the wheel and the
+  source distribution with the time of the tagged commit, and compares what it is about to
+  publish with a second build made elsewhere. To rebuild one yourself:
+  `SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" uv build` at the tag (for 0.2.1 and earlier,
+  plain `uv build`: they rebuild to the files PyPI serves too).
+- **A release checks what it published**, as anyone can, with no credential: the files PyPI
+  serves and their provenance, a clean install, each image's index, SBOMs, signature and
+  provenance, and a pull. `scripts/verify_release.py --version <version>` runs the same checks
+  for any release, and the new page
+  [Verifying a release](docs/operations/verifying-a-release.md) gives the commands one by one.
+
 ## 0.2.1
 
 An older writer is refused by the database

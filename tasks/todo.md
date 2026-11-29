@@ -4644,9 +4644,15 @@ build session. A1–A8 come before A9 (making the repository public); A10 and A1
    → `v0.1.0`, publish **off**; it checks the tag and the version, runs the tests and builds
    and tests the packages and the image (`mendari-engine`, amd64 and arm64). When it is green,
    run it again from the same tag with publish **on** and target **`pypi`**, and in the run
-   approve the `pypi` deployment and the `ghcr` deployment (it pushes `<tag>-sources`, then the
-   image). Check after: pypi.org/project/mendari shows 0.1.0 with a wheel and an sdist; in a
-   fresh venv, `pip install mendari` then `mendari test mendari/portal-message-agent` passes;
+   approve the `ghcr` deployment first (it pushes `<tag>-sources`, then the image, and signs
+   and attests both). The `pypi` deployment is asked for only once the images are signed (a
+   version on PyPI can never be replaced, so it goes last): approve it then. If a job fails,
+   **Re-run failed jobs** (it runs that job and the ones after it again, on the same build,
+   within the seven days the build's files are kept); never **Re-run all jobs** once a
+   publishing job has passed: it would build the image again with another digest, move the
+   tag to it, and `publish-pypi` would then fail on a file PyPI already has. Check after:
+   pypi.org/project/mendari shows 0.1.0 with a wheel and an sdist; in a fresh venv,
+   `pip install mendari` then `mendari test mendari/portal-message-agent` passes;
    the release job's "The sdist holds only what a source build needs" step passed; GitHub →
    the `mendari-hq` organization → Packages lists `mendari-engine` (make it public in its
    package settings if it is private).
