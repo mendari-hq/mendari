@@ -45,7 +45,7 @@ import httpcore
 import httpx
 
 from mendari.core.text import well_formed
-from mendari.errors import MendariError, ProviderError, ProviderErrorCode
+from mendari.errors import MendariError, ProviderError, ProviderErrorCode, Unavailable
 from mendari.providers import deadline
 from mendari.standards.fhir_client import allowed_servers, origin_of
 
@@ -201,6 +201,10 @@ def require_allowed(url: str, service: str) -> None:
     stops a server at start-up, refuses every call (a command reads it only when it calls)."""
     try:
         allowed = allowed_origins()
+    except Unavailable:
+        raise ProviderError(
+            "unavailable", "the provider allow-list could not be read now"
+        ) from None
     except MendariError:
         raise ProviderError("invalid_endpoint", f"{ALLOWED_ORIGINS_ENV} is malformed") from None
     if allowed is not None and origin_of(url) not in allowed:

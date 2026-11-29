@@ -116,7 +116,14 @@ from mendari.core.https_only import is_local_host
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
-from mendari.errors import HubError, MendariError, WriterFenced, WritesRefused
+from mendari.errors import (
+    HubError,
+    MendariError,
+    StoreBusy,
+    Unavailable,
+    WriterFenced,
+    WritesRefused,
+)
 from mendari.evals import figures
 from mendari.evals.share import JOINERS, SiteReportV1, composite_members, where
 from mendari.hub import (
@@ -134,6 +141,7 @@ from mendari.hub import evaluations as publisher_evaluations
 from mendari.hub import site_reports as site_report_store
 from mendari.hub import sites as site_store
 from mendari.server.app import HSTS, SECURITY_HEADERS
+from mendari.server.errors import log_busy, retry_headers
 from mendari.server.limits import Limiter, LimitSettings, Rate, client_ip, parse_rate
 
 logger = logging.getLogger("mendari.registry")
@@ -529,6 +537,8 @@ def _signing_key(to: str = "counter-sign") -> Ed25519PrivateKey | None:
     must be, never the value."""
     try:
         return yank.registry_key()
+    except Unavailable:
+        raise
     except MendariError as error:
         raise HubError(f"the registry cannot {to}: {error}", 503) from None
 
@@ -1160,6 +1170,8 @@ class RegistryStore(
         own = _signing_key()  # a key that is set and is not one fails here, before any work
         try:  # so does a setting that is not one: the operator's to fix, never the agent's
             checks = regression.enabled()
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HubError(f"the registry cannot check versions: {error}", 503) from None
         self._refuse_existing(namespace, name, version)  # before any work on the archive
@@ -1185,6 +1197,8 @@ class RegistryStore(
                             Path(scratch) / "agent", self._previous_check(namespace, name, version)
                         )
             except HubError:
+                raise
+            except Unavailable:
                 raise
             except MendariError as error:
                 raise HubError(f"the agent does not load: {error}") from None
@@ -2297,6 +2311,8 @@ def registry_limit_settings() -> LimitSettings:
         elif sep and name.strip() in REGISTRY_RATES:
             try:
                 rates[name.strip()] = parse_rate(value.strip(), name.strip())
+            except Unavailable:
+                raise
             except MendariError as error:
                 raise MendariError(
                     str(error).replace("MENDARI_RATE_LIMITS", "MENDARI_REGISTRY_RATE_LIMITS")
@@ -2365,6 +2381,15 @@ def _refused_writes(error: WritesRefused) -> JSONResponse:
     return JSONResponse({"error": type(error).__name__, "detail": str(error)}, 503)
 
 
+def _busy(error: StoreBusy) -> JSONResponse:
+    """A wait on the registry's database that ran out (ADR-0029), as the engine answers one: a
+    503 with a `Retry-After` drawn between 1 and 3 s, and `store.busy` in the security log.
+    Nothing was changed, so trying again is safe."""
+    log_busy(error)
+    body = {"error": type(error).__name__, "detail": str(error)}
+    return JSONResponse(body, 503, headers=retry_headers(error))
+
+
 def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -2414,6 +2439,13 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
         namespace = publisher_namespace(token)
         return None if namespace is None else f"namespace:{namespace}"
 
+    @app.exception_handler(StoreBusy)
+    async def _store_busy(request: Request, error: StoreBusy) -> JSONResponse:
+        """A route's wait on the database that ran out: a 503 to try again, never a 500."""
+        response = _busy(error)
+        response.headers.update(_answer_headers(request))
+        return response
+
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, error: Exception) -> JSONResponse:
         """An error no handler names: a 500 with nothing of the error, and the headers every
@@ -2441,6 +2473,8 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
                 response = await call_next(request) if refused is None else _rate_limited(refused)
             except WritesRefused as error:  # a limit's bucket is a write
                 response = _refused_writes(error)
+            except StoreBusy as error:  # a limit's bucket waits on the database too
+                response = _busy(error)
         for name, value in _answer_headers(request).items():
             response.headers[name] = value
         if getattr(request.state, "badge", False):  # the badge's route answered: its headers

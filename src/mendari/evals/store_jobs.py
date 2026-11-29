@@ -36,7 +36,7 @@ from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
 from mendari.core.audit import AuditStore, _canonical, _now
 from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 from mendari.evals import figures, paired
 from mendari.evals import ledger as ledgers
 from mendari.evals.harness import Dataset, record_problems
@@ -227,6 +227,8 @@ class JobStore:
             done, total = int(row["done"]), int(row["total"])
         try:
             lines, header, latencies, cases = self._slice(org, row, done, total)
+        except Unavailable:
+            raise
         except (MendariError, StoreError) as error:
             return self._fail(org, job_id, claim, str(error))
         if reader is not None:

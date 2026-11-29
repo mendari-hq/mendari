@@ -50,7 +50,7 @@ from mendari.core.spec import (
     deployment_env_problem,
 )
 from mendari.core.text import well_formed
-from mendari.errors import AgentValidationError, MendariError, ProviderError
+from mendari.errors import AgentValidationError, MendariError, ProviderError, Unavailable
 from mendari.providers import agent_calibration, deadline, fixture, reach
 from mendari.providers.base import (
     MAX_CALL_COST_USD,
@@ -278,6 +278,13 @@ class AgentProvider(Provider):
                 connection = self._connection(self.agent.id)
             except ProviderError:
                 raise
+            except Unavailable:
+                # The store could not be read now (ADR-0029): the call is not made, as one whose
+                # budget could not be counted, and nothing says the token is broken.
+                raise ProviderError(
+                    "unavailable",
+                    "this agent's connection could not be read now: the database was busy",
+                ) from None
             except MendariError:
                 raise ProviderError(
                     "credential_unavailable", "this agent's connection cannot be read"
@@ -313,6 +320,10 @@ class AgentProvider(Provider):
         require_https(live.url, "Agent")
         try:
             listed = allowed_origins()
+        except Unavailable:
+            raise ProviderError(
+                "unavailable", "the provider allow-list could not be read now"
+            ) from None
         except MendariError:
             require_allowed(live.url, "Agent")  # a list that cannot be read refuses every call
             raise

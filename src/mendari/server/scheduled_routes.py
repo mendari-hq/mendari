@@ -29,7 +29,7 @@ from mendari.alerts import AlertSettings, check_webhook, deliver, retry_due
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 from mendari.evals.monitoring import monitor, post_alerts
 from mendari.evals.monitoring import organizations as monitored_organizations
 from mendari.server import security_log
@@ -73,6 +73,8 @@ def chain_broken_for(
         if webhook is not None:
             try:
                 check_webhook(webhook.webhook)
+            except Unavailable:
+                raise
             except MendariError:
                 monitor_logger.warning("the alert webhook is not usable: no alert is posted")
                 webhook = None
@@ -234,6 +236,8 @@ def add_scheduled_routes(
         if webhook is not None:
             try:
                 check_webhook(webhook.webhook)
+            except Unavailable:
+                raise
             except MendariError:
                 monitor_logger.warning("the alert webhook is not usable: no alert is posted")
                 webhook = None

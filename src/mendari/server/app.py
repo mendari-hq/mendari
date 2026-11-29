@@ -47,7 +47,7 @@ from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
 from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.written import WrittenStore
-from mendari.errors import MendariError, NotMigrated, WriterFenced
+from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
 from mendari.providers import provider_allow_list
 from mendari.server import api_docs, security_log, sessions
 from mendari.server.agent_routes import (
@@ -857,6 +857,8 @@ def create_app(
             for agent_id, (digest, promotion, automate) in agent_store.promoted(org).items():
                 try:
                     found[agent_id] = (agent_store.load(org, digest), promotion, automate)
+                except Unavailable:
+                    raise
                 except MendariError as error:
                     providers_logger.warning(
                         "promoted store version %s of %s is not served: %s",

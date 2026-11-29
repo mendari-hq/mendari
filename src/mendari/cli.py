@@ -24,7 +24,7 @@ from mendari.core.agent import Agent
 from mendari.core.audit import HOLD_TRIES_S, SYSTEM_ID, AuditStore, break_glass_reason
 from mendari.core.decision import Decision
 from mendari.core.registry import discover, newest, resolve_agent
-from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy
+from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
@@ -1945,6 +1945,8 @@ def cmd_sandbox_pilot_check(args: argparse.Namespace) -> int:
         result = pilot_check.run(
             engine=args.engine, messages=args.messages, agent=args.agent, approve=args.approve
         )
+    except Unavailable:
+        raise
     except MendariError as failure:
         print(f"pilot-check: {failure}", file=sys.stderr)
         return 1
@@ -2100,6 +2102,8 @@ def _registry_checkpoint(
         )
     try:
         stated_head(statement, None if public_key is None else load_public(public_key))
+    except Unavailable:
+        raise
     except MendariError as error:
         raise MendariError(f"{flag}: {error}") from None
     return statement
@@ -2787,6 +2791,8 @@ def _registry_client(args: argparse.Namespace) -> Any:
         try:
             saved_url, saved_token = default_registry()
             token = saved_token if saved_url == args.registry.rstrip("/") else None
+        except Unavailable:
+            raise
         except MendariError:
             pass
     else:

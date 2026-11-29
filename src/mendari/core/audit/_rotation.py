@@ -24,7 +24,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.db import Session as _Session
 from mendari.core.phi import key_id, token_key
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 
 
 class _Rotation(_Chain):
@@ -110,6 +110,8 @@ class _Rotation(_Chain):
                         evidence, by = self.phi.open("details", row["details"], decision_id)
                         details = self.phi.seal("details", evidence, decision_id)
                         froms.append(by)
+                except Unavailable:
+                    raise
                 except MendariError:
                     summary["unopenable"].append(
                         {"kind": "input", "id": decision_id, "key": token_key(row["ciphertext"])}
@@ -162,6 +164,8 @@ class _Rotation(_Chain):
                     body, opened = self.phi.open(
                         "note", row["sealed"], row["id"], row["decision_id"]
                     )
+                except Unavailable:
+                    raise
                 except MendariError:
                     summary["unopenable"].append(
                         {"kind": "note", "id": row["id"], "key": token_key(row["sealed"])}
@@ -205,6 +209,8 @@ class _Rotation(_Chain):
             for row in rows:
                 try:
                     text, opened = self.phi.open("dataset", row["data"], row["id"])
+                except Unavailable:
+                    raise
                 except MendariError:
                     summary["unopenable"].append(
                         {"kind": "dataset", "id": row["id"], "key": token_key(row["data"])}
@@ -248,6 +254,8 @@ class _Rotation(_Chain):
                 ids = (str(row["id"]), str(row["org"]), str(row["agent_id"]))
                 try:
                     token, opened = self.phi.open("connection", row["token"], *ids)
+                except Unavailable:
+                    raise
                 except MendariError:
                     summary["unopenable"].append(
                         {"kind": "connection", "id": row["id"], "key": token_key(row["token"])}
@@ -291,6 +299,8 @@ class _Rotation(_Chain):
             for row in rows:
                 try:
                     body, opened = self.phi.open("written", row["body"], row["id"])
+                except Unavailable:
+                    raise
                 except MendariError:
                     summary["unopenable"].append(
                         {"kind": "written", "id": row["id"], "key": token_key(row["body"])}
@@ -388,6 +398,8 @@ class _Rotation(_Chain):
                     if row["details"] is not None:
                         seen("inputs", row["details"], row["created_at"])
                         alone.open("details", row["details"], decision_id)
+                except Unavailable:
+                    raise
                 except MendariError:
                     failures.append({"kind": "input", "id": decision_id, "key": named})
                     continue
@@ -418,6 +430,8 @@ class _Rotation(_Chain):
                 named = seen("notes", row["sealed"], row["created_at"])
                 try:
                     body, _ = alone.open("note", row["sealed"], row["id"], row["decision_id"])
+                except Unavailable:
+                    raise
                 except MendariError:
                     failures.append({"kind": "note", "id": row["id"], "key": named})
                     continue
@@ -439,6 +453,8 @@ class _Rotation(_Chain):
             named = seen("datasets", row["data"], row["created_at"])
             try:
                 alone.open("dataset", row["data"], row["id"])
+            except Unavailable:
+                raise
             except MendariError:
                 failures.append({"kind": "dataset", "id": row["id"], "key": named})
         # Agents' connection tokens (ADR-0021), counted only where there are any.
@@ -458,6 +474,8 @@ class _Rotation(_Chain):
                     str(row["org"]),
                     str(row["agent_id"]),
                 )
+            except Unavailable:
+                raise
             except MendariError:
                 failures.append({"kind": "connection", "id": row["id"], "key": named})
         # Written outputs a grading round keeps (ADR-0025), counted only where there are any.
@@ -471,6 +489,8 @@ class _Rotation(_Chain):
             named = seen("written", row["body"], row["created_at"])
             try:
                 alone.open("written", row["body"], row["id"])
+            except Unavailable:
+                raise
             except MendariError:
                 failures.append({"kind": "written", "id": row["id"], "key": named})
         with self._db.session(exclusive=False) as db:

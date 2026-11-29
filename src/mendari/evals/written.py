@@ -81,7 +81,7 @@ from mendari.core.spec import (
     MUST_PASS_RECALL_FLOOR,
     AgentManifest,
 )
-from mendari.errors import MendariError, ProviderError
+from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.evals import stats
 from mendari.evals.ledger import CASE_HASH, canonical, case_hash
 from mendari.evals.rater_agreement import kappa as plain_kappa
@@ -692,6 +692,8 @@ def grades_problems(agent: Agent) -> list[str]:
         except AgentValidationError as error:
             problems += [f"{where}: {problem}" for problem in error.problems]
             continue
+        except Unavailable:
+            raise
         except MendariError as error:
             problems.append(str(error))
             continue

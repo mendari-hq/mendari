@@ -75,7 +75,7 @@ from mendari.core.agent import Agent, load_agent
 from mendari.core.https_only import is_https_or_local
 from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
 from mendari.core.spec import is_agent_id, is_version
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import archive
 
 TIMEOUT = 60.0
@@ -771,6 +771,8 @@ def _published_key(
         return None, None, None
     try:
         key = load_public(str(published.get("public_key", "")))
+    except Unavailable:
+        raise
     except MendariError:
         return published, None, None
     if raw_key_id(key) != published.get("key_id"):

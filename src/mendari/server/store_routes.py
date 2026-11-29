@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.decision import Decision
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, Unavailable
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
 
@@ -436,6 +436,8 @@ def add_store_routes(
             outcomes = run_behaviour_tests(Decision(agent, origin_cap=False, deadline_s=deadline_s))
         except (StoreError, HubError) as error:
             raise _refused(error) from None
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HTTPException(422, f"the tests cannot run: {error}") from None
         accepted = (
@@ -562,6 +564,8 @@ def add_store_routes(
             )
         except StoreError as error:
             raise _refused(error) from None
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HTTPException(422, str(error)) from None
         security_log.event("store.job.created", actor=by, org=org, ids=[made["id"]])
@@ -610,6 +614,8 @@ def add_store_routes(
             return compare_jobs(with_jobs(), org, draft, current)
         except StoreError as error:
             raise _refused(error) from None
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HTTPException(422, str(error)) from None
 

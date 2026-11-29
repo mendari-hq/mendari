@@ -59,7 +59,7 @@ from mendari.core.connections import (
     ConnectionStore,
 )
 from mendari.core.spec import is_agent_id
-from mendari.errors import MendariError, ProviderError
+from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.evals.behaviour_tests import load_cases
 from mendari.providers.agent import ENDPOINT_ENV, AgentProvider
 from mendari.providers.deadline import decision_deadline
@@ -225,6 +225,8 @@ def add_connection_routes(
         internet only), and whether it has an endpoint of its own for every agent."""
         try:
             listed = allowed_origins()
+        except Unavailable:
+            raise
         except MendariError:
             listed = frozenset()
         return {
@@ -425,6 +427,8 @@ def _example(agent: Agent) -> tuple[str, dict[str, Any]] | None:
     agent's tests are part of the agent, published with it)."""
     try:
         cases = load_cases(agent)
+    except Unavailable:
+        raise
     except MendariError:
         return None
     for case in cases:

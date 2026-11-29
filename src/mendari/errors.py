@@ -231,7 +231,17 @@ _WAITED = {
 }
 
 
-class StoreBusy(MendariError):
+class Unavailable(MendariError):
+    """The work cannot be done here now, and nothing of it was done: the store's database is
+    busy (`StoreBusy`) or writes nothing (`WritesRefused`), or this process runs as much as it
+    may (`Overloaded`). A route answers `503`. It is never a failure of the work itself: code
+    that catches `MendariError` to make an answer of its own (a 404, a 422, a job failed, a
+    provider's error, an agent listed as broken) lets it through first, with `except
+    Unavailable: raise` ahead of its own clause, or answers it on purpose
+    (`tests/test_unavailable.py` holds every such `try` in the package to that)."""
+
+
+class StoreBusy(Unavailable):
     """A wait on the store's database ran out (ADR-0029): for a lock another transaction held
     (`lock`, the chain's lock included), for a statement past its bound (`statement`), for this
     transaction itself, left idle past its bound and ended by the database (`idle`), or for a
@@ -263,7 +273,7 @@ class DecisionUnrecorded(StoreBusy):
         )
 
 
-class Overloaded(MendariError):
+class Overloaded(Unavailable):
     """This process runs as much work that calls a model as it may at once (ADR-0029,
     `server/capacity.py`), or the caller's organization holds its share of it: refused at once,
     before the rate limit and the daily cap, so that it spends neither. Not queued: the caller
@@ -276,7 +286,7 @@ class Overloaded(MendariError):
         )
 
 
-class WritesRefused(MendariError):
+class WritesRefused(Unavailable):
     """This process writes nothing to the store's database (ADR-0028), and says why: its schema
     is older than this release's and nobody told this process to migrate it (`NotMigrated`), or
     a newer release migrated it under this process (`WriterFenced`). Every write raises it. A

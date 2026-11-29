@@ -33,7 +33,13 @@ from mendari.core.phi import PhiPolicy
 from mendari.core.policy import GovernanceOverride
 from mendari.core.registry import SearchPath, discover, newest
 from mendari.core.site_codes import SiteCodeMaps, site_codes
-from mendari.errors import AgentNotFoundError, AgentValidationError, MendariError, NoOrganization
+from mendari.errors import (
+    AgentNotFoundError,
+    AgentValidationError,
+    MendariError,
+    NoOrganization,
+    Unavailable,
+)
 from mendari.evals import declared_dataset, load_dataset
 from mendari.evals.harness import Dataset
 from mendari.providers import slots_without_model
@@ -481,6 +487,8 @@ def start_serving(
     for agent_id in sorted(agents):
         try:
             built[agent_id] = build(agents[agent_id])
+        except Unavailable:
+            raise
         except MendariError as error:
             unbuildable[agent_id] = error
     health_providers = {
@@ -614,6 +622,8 @@ def agent_providers_for(
                     if row["state"] in ("draft", "retired"):
                         agent = kept_store.load(org, row["digest"])
                         return agent, draft_decision(agent).agent_providers()
+        except Unavailable:
+            raise
         except MendariError:
             return None  # a version that no longer loads or builds: not one to connect
         return None

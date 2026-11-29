@@ -27,7 +27,7 @@ from mendari.core.agent import MANIFEST, Agent, manifest_template_problems
 from mendari.core.decision import Decision, _schema_rule, _where
 from mendari.core.origin import bounded_reader, shape_problem
 from mendari.core.patterns import OutOfTime, time_budget
-from mendari.errors import AgentValidationError, MendariError
+from mendari.errors import AgentValidationError, MendariError, Unavailable
 
 Kind = Literal["manifest", "provider", "fhir", "tests", "dataset"]
 
@@ -193,6 +193,8 @@ def dataset_problems(agent: Agent) -> list[Problem]:
         file = str(path)
         try:
             dataset = declared_dataset(agent, name)
+        except Unavailable:
+            raise
         except MendariError as error:
             found.append(Problem("dataset", file, "", str(error)))
             continue

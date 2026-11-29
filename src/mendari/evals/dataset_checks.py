@@ -31,7 +31,7 @@ from typing import Any
 from mendari.core.agent import Agent
 from mendari.core.decision import Decision
 from mendari.core.spec import AgentManifest
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 from mendari.evals import figures
 from mendari.evals.canonical import NORM_VERSION, canonical_input, normalised_input
 from mendari.evals.harness import Dataset, record_problems
@@ -194,6 +194,8 @@ def training_records(agent: Agent, *, skip: str | None = None) -> dict[str, Reco
             continue
         try:
             found[name] = declared_dataset(agent, name).records
+        except Unavailable:
+            raise
         except MendariError:
             continue
     return found

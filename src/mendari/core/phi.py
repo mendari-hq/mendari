@@ -49,7 +49,7 @@ from typing import Any, Literal
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 
 PhiMode = Literal["off", "hash", "encrypt"]
 
@@ -216,6 +216,8 @@ def token_key(token: str) -> str:
     Reads the token's prefix only: nothing is opened."""
     try:
         named, _ = parse_token(token, "a token")
+    except Unavailable:
+        raise
     except MendariError:
         return "invalid"
     return "invalid" if named is None else named

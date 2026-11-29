@@ -57,7 +57,7 @@ from mendari.core import accounts, clock
 from mendari.core.agent import MANIFEST, Agent, agent_digest, load_agent
 from mendari.core.audit import _canonical, _now, store_version_sha256
 from mendari.core.origin import Origin
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -154,6 +154,8 @@ def _load(root: Path, origin: Origin = "store") -> Agent:
     registry: `origin` `hub`), on the bounded engine; a `StoreError` naming why not."""
     try:
         return load_agent(root, origin=origin)
+    except Unavailable:
+        raise
     except MendariError as error:
         raise StoreError(f"the agent does not load: {error}") from None
     except Exception as error:  # someone else's files: named, never a 500
@@ -255,6 +257,8 @@ def _dataset_reports(agent: Agent) -> list[dict[str, Any]]:
     for name in agent.manifest.evaluation.datasets:
         try:
             dataset = declared_dataset(agent, name)
+        except Unavailable:
+            raise
         except MendariError:
             continue
         reports.append(dataset_checks.check(agent, dataset).data)
@@ -1048,6 +1052,8 @@ class AgentStore:
         agent = self.load(org, digest)
         try:
             data = load_dataset(f"{name}.jsonl", name=name, raw=raw, label=f"{name}.jsonl")
+        except Unavailable:
+            raise
         except MendariError as error:
             raise StoreError(str(error)) from None
         report = dataset_checks.check(agent, data, training={})

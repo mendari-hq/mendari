@@ -81,7 +81,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 from mendari import __version__
 from mendari.core.origin import is_local
 from mendari.core.spec import Provenance
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, Unavailable
 from mendari.evals import figures as served_figures
 from mendari.evals.result import ERROR, MIN_POSITIVES
 from mendari.evals.share import (
@@ -672,6 +672,8 @@ class EvaluationStore:
         try:
             archive.extract(verified, dest, origin="hub")
         except HubError:
+            raise
+        except Unavailable:
             raise
         except MendariError as error:
             raise HubError(f"version: its archive does not load ({error})") from None

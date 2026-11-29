@@ -28,7 +28,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.db import Session as _Session
 from mendari.core.phi import token_key
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -369,6 +369,8 @@ class _Verification(_Notes):
                 continue
             try:
                 body = self._note_body(row)
+            except Unavailable:
+                raise
             except MendariError:
                 # Unopenable only for want of a key this database held; anything else, a forged
                 # key id included, was altered.

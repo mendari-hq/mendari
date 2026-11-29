@@ -24,7 +24,7 @@ from mendari.core.agent import Agent, has_manifest, load_agent, manifests_under
 from mendari.core.origin import Origin
 from mendari.core.reference import BUNDLED_DIRS, bundled_dir
 from mendari.core.spec import version_key  # also imported from here (the tests)
-from mendari.errors import AgentNotFoundError, MendariError
+from mendari.errors import AgentNotFoundError, MendariError, Unavailable
 
 _BUNDLED_DIRS = BUNDLED_DIRS  # `core/reference.py`
 MAX_DEPTH = 4  # a manifest at most this many path parts below a search directory
@@ -122,6 +122,8 @@ def discover(paths: Sequence[Path | SearchPath] | None = None) -> Discovery:
             seen.add(root)
             try:
                 found.append(load_agent(root, origin=origin))
+            except Unavailable:
+                raise
             except MendariError as error:
                 problems[str(root)] = str(error)
             # Any other failure is the agent's content too (an outside agent's): it is listed by
