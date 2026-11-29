@@ -8,10 +8,16 @@ its type's (`_STATUS`), a provider's its code's (`_PROVIDER_STATUS`). `add_error
 registers the handlers: a Mendari error, a request FastAPI refuses (answered without the
 `input` it would echo), an HTTP error, and a bug, which is a `500` that says nothing about the
 input.
+
+A wait on the database that ran out (`StoreBusy`, ADR-0029) is a `503` with a `Retry-After`
+drawn between 1 and 3 s (`retry_after_busy`): a fixed time would bring back together the
+callers that failed together. The security log says `store.busy` with the wait that ran out,
+or `decide.unrecorded` for a decision made and not recorded (`DecisionUnrecorded`).
 """
 
 from __future__ import annotations
 
+import random
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -29,6 +35,7 @@ from mendari.errors import (
     AuthError,
     CdsHooksError,
     ClientError,
+    DecisionUnrecorded,
     FhirError,
     FhirStructureError,
     InvitationRefused,
@@ -41,6 +48,7 @@ from mendari.errors import (
     ReviewError,
     ScopeError,
     SmartError,
+    StoreBusy,
     UnknownCard,
     WritesRefused,
 )
@@ -68,7 +76,11 @@ _STATUS = {
     # This instance writes nothing to its database (ADR-0028): an older schema nobody told it to
     # migrate, or a newer release's fence. Not the caller's: another instance may take it.
     WritesRefused: 503,
+    # A wait on the database ran out (ADR-0029): nothing was changed, and trying again is safe.
+    StoreBusy: 503,
 }
+# The least and the most `Retry-After` a busy store's 503 gives, in whole seconds.
+BUSY_RETRY_S = (1, 3)
 # A provider that cannot answer: not set up here, or the upstream service failed; never a client
 # error.
 _PROVIDER_STATUS = {
@@ -128,19 +140,47 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     code = _ISSUE_TYPE.get(status, "processing")
     if isinstance(error, AgentNotFoundError):
         code = "not-found"
+    if isinstance(error, StoreBusy):
+        code = "transient"
     return operation_outcome(status, [{"code": code, "diagnostics": str(error)}], headers)
 
 
+def retry_after_busy() -> int:
+    """A busy store's `Retry-After`: drawn at random between 1 and 3 s, so that callers refused
+    together do not come back together."""
+    least, most = BUSY_RETRY_S
+    return random.randint(least, most)
+
+
 def retry_headers(error: MendariError) -> dict[str, str]:
-    """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, and for a
-    daily budget or quota, which start over at local midnight."""
+    """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, for a
+    daily budget or quota, which start over at local midnight, and for a busy store (drawn
+    between 1 and 3 s)."""
     if isinstance(error, RateLimited):
         seconds = error.retry_after
     elif isinstance(error, ProviderError) and error.code in ("budget_exhausted", "quota_exhausted"):
         seconds = clock.seconds_until_tomorrow()
+    elif isinstance(error, StoreBusy):
+        seconds = retry_after_busy()
     else:
         return {}
     return {"Retry-After": str(seconds), "Cache-Control": "no-store"}
+
+
+def log_busy(error: StoreBusy) -> None:
+    """The security log's line for a busy store's 503: `store.busy` with the wait that ran out;
+    for a decision made and not recorded, `decide.unrecorded` with its id, the wait, and the
+    remote calls whose usage the ledger could not keep either (`count`; 0: it kept them)."""
+    if isinstance(error, DecisionUnrecorded):
+        security_log.event(
+            "decide.unrecorded",
+            outcome="error",
+            reason=error.wait,
+            ids=[error.decision_id],
+            count=error.calls_unkept,
+        )
+        return
+    security_log.event("store.busy", outcome="error", reason=error.wait)
 
 
 def limited_response(path: str, error: RateLimited) -> Response:
@@ -186,6 +226,8 @@ def add_error_handlers(app: FastAPI, *, csp: str) -> None:
     @app.exception_handler(MendariError)
     async def _error(request: Request, error: MendariError) -> Response:
         status = next((code for kind, code in _STATUS.items() if isinstance(error, kind)), 400)
+        if isinstance(error, StoreBusy):
+            log_busy(error)
         if isinstance(error, SmartError | AuthError):
             status = error.status
         if isinstance(error, ProviderError):

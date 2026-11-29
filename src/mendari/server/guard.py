@@ -25,13 +25,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mendari import notices
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
-from mendari.errors import AuthError, NoticeNotAcknowledged, WritesRefused
+from mendari.errors import AuthError, NoticeNotAcknowledged, StoreBusy, WritesRefused
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
 from mendari.server.errors import (
     error_response,
     fhir_route,
     identified,
     limited_response,
+    log_busy,
     operation_outcome,
 )
 from mendari.server.limits import DailyCap, Limiter
@@ -172,6 +173,9 @@ def add_guard(
         except AuthError as error:
             return error_response(request.url.path, error.status, error)
         except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
+            return error_response(request.url.path, 503, error)
+        except StoreBusy as error:  # a credential's look-up, a limit's bucket: bounded waits
+            log_busy(error)
             return error_response(request.url.path, 503, error)
         if refused is not None:
             return refused

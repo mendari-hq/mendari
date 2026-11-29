@@ -221,6 +221,48 @@ class ClientError(MendariError):
     symmetric key, a weak or unsupported key, or one Mendari cannot verify with (a `422`)."""
 
 
+# Which wait on the store's database ran out (`StoreBusy`, ADR-0029).
+StoreWait = Literal["lock", "statement", "idle", "connection"]
+_WAITED = {
+    "lock": "a lock another transaction held",
+    "statement": "a statement that ran past its bound",
+    "idle": "a transaction left idle past its bound, which the database ended",
+    "connection": "a free connection to it",
+}
+
+
+class StoreBusy(MendariError):
+    """A wait on the store's database ran out (ADR-0029): for a lock another transaction held
+    (`lock`, the chain's lock included), for a statement past its bound (`statement`), for this
+    transaction itself, left idle past its bound and ended by the database (`idle`), or for a
+    free connection of the process's pool (`connection`). Nothing of the work was committed,
+    so trying again is safe. A route answers `503` with a `Retry-After`. `wait` is the fixed
+    code the security log gives it (`store.busy`); the message names no table, row or value."""
+
+    def __init__(self, wait: StoreWait, detail: str | None = None, *, message: str | None = None):
+        self.wait: StoreWait = wait
+        said = detail or f"the database is busy: waited too long for {_WAITED[wait]}"
+        super().__init__(message or f"{said}. Nothing was changed: try again in a moment.")
+
+
+class DecisionUnrecorded(StoreBusy):
+    """A decision was made, its model calls paid for, and could not be recorded: its record met a
+    busy store and was tried again for as long as the decision's deadline allowed (ADR-0029).
+    It is kept nowhere and has no effect; what its remote calls used is in the usage ledger
+    (`calls_unkept` counts the calls whose usage the ledger could not keep either). A route
+    answers `503`, and the security log says `decide.unrecorded`."""
+
+    def __init__(self, decision_id: str, wait: StoreWait, *, calls_unkept: int = 0):
+        self.decision_id = decision_id
+        self.calls_unkept = calls_unkept
+        super().__init__(
+            wait,
+            message="The decision was made but could not be recorded, so it is kept nowhere "
+            "and has no effect: the database stayed busy. What its model calls used is counted. "
+            "Try again in a moment.",
+        )
+
+
 class WritesRefused(MendariError):
     """This process writes nothing to the store's database (ADR-0028), and says why: its schema
     is older than this release's and nobody told this process to migrate it (`NotMigrated`), or

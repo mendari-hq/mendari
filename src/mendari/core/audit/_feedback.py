@@ -163,10 +163,12 @@ class _Feedback(_Decisions):
         rating: Rating | None = None,
         limit: int = 100,
         reader: str | None = None,
+        long: bool = False,
     ) -> list[dict[str, Any]]:
         """Current feedback (each person's latest rating of a decision), newest first, each with
         the decision it rates and the right answer if the rating gave one; under PHI mode
-        `encrypt`, with inputs for a `reader`. Notes as `reveal_inputs` shows them."""
+        `encrypt`, with inputs for a `reader`. Notes as `reveal_inputs` shows them. `long`: an
+        export, a named long read (ADR-0029)."""
         scope, scoped = _scope()
         clauses, params = ["f.superseded_by IS NULL", scope], list(scoped)
         for column, value in (("f.agent_id", agent_id), ("f.rating", rating)):
@@ -174,7 +176,7 @@ class _Feedback(_Decisions):
                 clauses.append(f"{column} = ?")
                 params.append(value)
         where = f"WHERE {' AND '.join(clauses)}"
-        with self._db.session(exclusive=False) as db:
+        with self._db.session(exclusive=False, long=long) as db:
             rows = db.all(
                 "SELECT f.id, f.decision_id, f.created_at, f.agent_id, f.rating, f.reporter, "
                 "f.expected_question, f.expected_label, d.record FROM feedback f "

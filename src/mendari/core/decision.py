@@ -14,13 +14,14 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from jsonschema import ValidationError
 
 from mendari.core import actions, input_schema, tenancy
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
+from mendari.core.db import retried
 from mendari.core.origin import (
     MAX_BOUNDED_TEXT_CHARS,
     UNAPPROVED,
@@ -47,16 +48,18 @@ from mendari.core.text import well_formed
 from mendari.errors import (
     AgentNotFoundError,
     AgentValidationError,
+    DecisionUnrecorded,
     FhirStructureError,
     HubError,
     MendariError,
     ProviderError,
+    StoreBusy,
 )
 from mendari.providers import Answer, Provider, ProviderInfo, build_provider
 from mendari.providers.agent import AgentProvider, ConnectionSource
 from mendari.providers.base import METER, OVER_QUOTA, Meter, Metered
 from mendari.providers.batch import batching
-from mendari.providers.deadline import deadline_until, decision_deadline, due
+from mendari.providers.deadline import deadline_until, due, within_stop
 from mendari.providers.signals import Signals
 from mendari.settings import FhirValidation, decision_deadline_s
 
@@ -238,6 +241,8 @@ class DecisionResult:
 
 # Called the first time an organization reaches one of its daily quotas (org, metric, limit).
 QuotaReached = Callable[[str, str, int], None]
+# Why a remote call was not made when the store was too busy to count its budget.
+BUDGET_BUSY = "its daily budget could not be counted: the database was busy"
 
 
 class CallBudget:
@@ -273,10 +278,16 @@ class CallBudget:
         if refused is not None:
             raise refused
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
-        if metric in self.org_limits:
-            self._charge_org(metric)
-        if provider_type in self.limits:
-            self.store.consume(provider_type, daily_limit=self.limits[provider_type])
+        try:
+            if metric in self.org_limits:
+                self._charge_org(metric)
+            if provider_type in self.limits:
+                self.store.consume(provider_type, daily_limit=self.limits[provider_type])
+        except StoreBusy:
+            # A call whose budget could not be counted is not made (ADR-0029): the provider
+            # fails as one that cannot answer does, and the decision, recorded, goes to a
+            # person, where the calls already made for it would otherwise be thrown away.
+            raise ProviderError("unavailable", BUDGET_BUSY) from None
 
     def admit_decision(self) -> None:
         """Count one decision against its organization's quota (`quota_exhausted` over it).
@@ -720,6 +731,9 @@ class Decision:
         unread = tuple(sorted(set(unreadable)))
         unread_reasons = tuple(f"could not read {key}: {reason}" for key, reason in unread)
         started = time.perf_counter()
+        # Until when its record is tried (`_record`): the decision's deadline, an instant of
+        # `time.monotonic`, which starts at the provider loop when nothing started it before.
+        record_until = due_at if due_at is not None else due(self.deadline_s)
         manifest = self.agent.manifest
         if self.store is not None:
             # A store that writes nothing (ADR-0028: an older schema not migrated, or a newer
@@ -812,12 +826,9 @@ class Decision:
                     # The deadline's clock starts here, for this decision's remote calls, or
                     # before its linked reads (`decide_fhir`), which then share it: past it they
                     # fail with `timeout`, and local providers still answer.
-                    started_clock = (
-                        decision_deadline(self.deadline_s)
-                        if due_at is None
-                        else deadline_until(due_at)
-                    )
-                    with started_clock, batching(self.providers.values()):
+                    if due_at is None:
+                        due_at = record_until = due(self.deadline_s)
+                    with deadline_until(due_at), batching(self.providers.values()):
                         for slot, provider in self.providers.items():
                             try:
                                 if stopped is not None:
@@ -925,8 +936,36 @@ class Decision:
             outputs=written,
         )
         if self.store is not None:
-            self.store.record(result, inputs, store_input=manifest.audit.store_input)
+            self._record(result, inputs, store_input=manifest.audit.store_input, until=record_until)
         return result
+
+    def _record(
+        self,
+        result: DecisionResult,
+        inputs: Mapping[str, Any],
+        *,
+        store_input: Literal["full", "hash"],
+        until: float | None,
+    ) -> None:
+        """Record a decision that was made (ADR-0029): its result is in memory and its model
+        calls are paid for, so a record that meets a busy store is tried again, after a wait
+        drawn at random, until the decision's deadline (`until`; the process's stop, when that
+        comes first). Still refused: what it used is written to the usage ledger in a session
+        of its own, and `DecisionUnrecorded` is raised (the route answers `503`)."""
+        store = self.store
+        assert store is not None
+        until = None if until is None else within_stop(until)
+        try:
+            retried(lambda: store.record(result, inputs, store_input=store_input), until=until)
+        except DecisionUnrecorded:
+            raise
+        except StoreBusy as busy:
+            unkept = 0
+            try:
+                store.add_usage("decision", result.usage)
+            except StoreBusy:
+                unkept = sum(metered.calls for metered in result.usage.values())
+            raise DecisionUnrecorded(result.id, busy.wait, calls_unkept=unkept) from None
 
     def decide_fhir(
         self,

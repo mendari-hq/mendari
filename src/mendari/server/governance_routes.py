@@ -6,10 +6,15 @@ a registry, and its automation holds (`/api/governance`, `/api/registry-approval
 An approval or a hold only ever changes what `core/policy.py` allows: policy only lowers
 automation, and nothing here loosens a gate. Whoever wrote a version of an organization's
 store does not approve it (`refuse_own_version`).
+
+A hold is tried until it holds (ADR-0029): it is a chained write, and meets the bounds every
+write meets, but stopping automation is the one write that must not be shed, so a hold that
+meets a busy store is tried again for `HOLD_TRIES_S` before the route answers that it could not.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
+from mendari.core.db import retried
 from mendari.errors import ReviewError
 from mendari.server.auth import Auth, org_of
 from mendari.server.shared import AgentFilter, acting_as, log_event, operators_hold, principal_of
@@ -48,6 +54,10 @@ class ApprovalRequest(BaseModel):
         description="open mode only, an identifier (no spaces, at most 100 characters); with "
         "sign-in on, the approval is recorded for whoever is signed in",
     )
+
+
+# How long the route that sets a hold tries it again while the store is busy (ADR-0029).
+HOLD_TRIES_S = 60.0
 
 
 class HoldRequest(BaseModel):
@@ -233,7 +243,10 @@ def add_governance_routes(
         """Stop automation for your organization: every agent, one agent (`agent_id`), or one
         version of it (`agent_digest`). Decisions still run and are recorded; any that would be
         `AUTO` goes to a person instead, with the same recommendation and priority. Chained as
-        `automation.held`; it lasts until lifted (`DELETE /api/holds/{id}`)."""
+        `automation.held`; it lasts until lifted (`DELETE /api/holds/{id}`).
+
+        A hold that meets a busy database is tried again for up to a minute before this answers
+        `503`: stopping automation is the one write that is never shed."""
         if body.agent_id is not None:
             served = agent_or_404(body.agent_id)
             if body.agent_digest is not None and body.agent_digest != served.digest:
@@ -242,12 +255,15 @@ def add_governance_routes(
             raise HTTPException(422, "a hold on a digest names its agent")
         principal = auth.acting(request)
         try:
-            hold = store.hold_automation(
-                org=org_of(principal),
-                agent_id=body.agent_id,
-                agent_digest=body.agent_digest,
-                reason=body.reason,
-                set_by=principal.actor,
+            hold = retried(
+                lambda: store.hold_automation(
+                    org=org_of(principal),
+                    agent_id=body.agent_id,
+                    agent_digest=body.agent_digest,
+                    reason=body.reason,
+                    set_by=principal.actor,
+                ),
+                until=time.monotonic() + HOLD_TRIES_S,
             )
         except ReviewError as error:
             raise HTTPException(422, str(error)) from None

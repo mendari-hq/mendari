@@ -1711,7 +1711,8 @@ class RegistryStore(
         with that hash: a chain rewritten or cut short from before the checkpoint does not.
         `after_checkpoint` then counts the events appended since, which the checkpoint says
         nothing about."""
-        with self._db.session(exclusive=False) as db:
+        # A named long read (ADR-0029): the whole chain, every row and every archive.
+        with self._db.session(exclusive=False, long=True) as db:
             events = db.all("SELECT * FROM hub_events ORDER BY seq")
             rows = {kind: db.all(f"SELECT * FROM {table}") for kind, (table, _) in ROWS.items()}
             archives = {

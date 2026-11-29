@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Collection, Mapping, Sequence
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mendari.errors import MendariError
+
+if TYPE_CHECKING:
+    from mendari.core.db import Bounds
 
 DEFAULT_LLM_DAILY_LIMIT = 500
 DEFAULT_TIMEZONE = "America/New_York"
@@ -116,6 +120,54 @@ def decision_deadline_s() -> float:
             f"{MIN_DECISION_DEADLINE_S} to {MAX_DECISION_DEADLINE_S}"
         )
     return float(raw)
+
+
+# A wait in seconds: a whole number or a decimal one (`0.5`), never an exponent or a unit.
+_SECONDS = re.compile(r"[0-9]{1,6}(\.[0-9]{1,3})?")
+# The longest wait a setting takes: anything longer is a value meant in milliseconds.
+MAX_WAIT_S = 3600
+# The most connections one pool of a store may hold.
+MAX_POOL = 100
+
+
+def _wait_s(name: str, default: float) -> float:
+    """A wait in seconds from `$name`, 0 for no bound (its off value); `default` unset."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if not _SECONDS.fullmatch(raw) or float(raw) > MAX_WAIT_S:
+        raise MendariError(f"{name} is a number of seconds, 0 (no bound) to {MAX_WAIT_S}")
+    return float(raw)
+
+
+def _count(name: str, default: int, *, least: int, most: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if not _is_whole(raw) or not least <= int(raw) <= most:
+        raise MendariError(f"{name} is a whole number, {least} to {most}")
+    return int(raw)
+
+
+def database_bounds() -> Bounds:
+    """How long work may wait on a store's database (ADR-0029, `core/db.py` `Bounds`), from
+    `MENDARI_DB_LOCK_WAIT_S` (a lock: 5 s), `MENDARI_DB_STATEMENT_S` (a statement: 30 s),
+    `MENDARI_DB_IDLE_S` (a transaction idle between statements: 15 s) and
+    `MENDARI_DB_CONNECT_WAIT_S` (a free connection: 30 s), each 0 for no bound of Mendari's;
+    and the size of a store's two pools, `MENDARI_DB_POOL` (reads: 4) and `MENDARI_DB_WRITERS`
+    (exclusive sessions: 2). Read by every open of a store; a value that is none of these stops
+    it, naming the setting and never its value."""
+    from mendari.core.db import Bounds
+
+    default = Bounds()
+    return Bounds(
+        lock_s=_wait_s("MENDARI_DB_LOCK_WAIT_S", default.lock_s),
+        statement_s=_wait_s("MENDARI_DB_STATEMENT_S", default.statement_s),
+        idle_s=_wait_s("MENDARI_DB_IDLE_S", default.idle_s),
+        connect_s=_wait_s("MENDARI_DB_CONNECT_WAIT_S", default.connect_s),
+        readers=_count("MENDARI_DB_POOL", default.readers, least=1, most=MAX_POOL),
+        writers=_count("MENDARI_DB_WRITERS", default.writers, least=1, most=MAX_POOL),
+    )
 
 
 def retention_days() -> int:

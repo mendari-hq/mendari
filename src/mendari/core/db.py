@@ -49,21 +49,42 @@ is one without the store's schema (`Baseline.missing`).
 `ping` runs one statement to tell whether the database answers now (the readiness route,
 LP-21), waiting a bounded time and creating nothing: a SQLite file deleted under a running
 server stays missing.
+
+**Every wait is bounded** (ADR-0029, `Bounds`). On Postgres every transaction begins with one
+statement, sent on an autocommit connection: `BEGIN` at its isolation level and, for that
+transaction only (`SET LOCAL`), how long it may wait for a lock, how long one statement may run
+and how long it may sit idle between statements; an exclusive session takes the chain's lock in
+that same statement, and a snapshot is `REPEATABLE READ, READ ONLY` in it. So a plain session
+makes the round trips it made before (the pool's check of its connection, `BEGIN`, its
+statements, `COMMIT`), and an exclusive one and a snapshot one fewer. The settings end with the
+transaction, so a pooler in transaction mode (PgBouncer) keeps none of them for another client.
+A named long read (a verification, an export: `long=True`) takes the longer bound
+(`LONG_READ_S`). An idle transaction past its bound is ended by the server, which frees what it
+held: a holder that stalls (a frozen process, a connection half open) holds the chain's lock
+for the idle bound at most, and its own next statement fails. SQLite has no statement or idle
+bound: its busy timeout is the lock's.
+
+A store has **two pools** on Postgres: `readers` connections for everything but exclusive
+sessions, which take one of `writers`, so a writer waiting for the chain's lock never holds a
+connection a read needs. Taking a connection waits `connect_s` at most. A wait that runs out,
+anywhere, is one error, `StoreBusy`, naming the wait; nothing of the transaction is kept.
 """
 
 from __future__ import annotations
 
+import random
 import re
 import sqlite3
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from mendari.errors import MendariError, NotMigrated, WriterFenced, WritesRefused
+from mendari.errors import MendariError, NotMigrated, StoreBusy, WriterFenced, WritesRefused
 
 # A store's migration: brings the schema of the version it found (the argument) up to the
 # current one's, in the schema lock, before the schema's new tables are made (`connect`).
@@ -78,14 +99,159 @@ PRE_RELEASE = (
 # The row that names a store's schema, in its baseline's table.
 SCHEMA_ROW = "schema"
 _VERSION = re.compile(r"[1-9][0-9]{0,8}")
-# How long a migration waits for a table another transaction holds, at most. On Postgres its
-# change of the chain's table takes the table whole (`ALTER TABLE`: an ACCESS EXCLUSIVE lock),
-# so it waits for every transaction that holds it, as a verification or an export reading the
-# chain in one snapshot does until it ends; and while it waits, every other reader of the table
-# (readiness's read of the mark among them) queues behind it, and every chained write of every
-# engine waits for the schema's lock it holds. Past this it gives up and changes nothing
-# (`migration_waited`): the step is run again. SQLite's readers never hold a writer back (WAL).
-MIGRATION_LOCK_WAIT_S = 5.0
+# How long an open waits for the schema's lock, at most (with the lock's bound on): cold starts
+# take it in turn, each making or checking the schema in one transaction, and a migration holds
+# it while it runs. Then the open's own waits are the lock's bound: a migration's wait for a
+# table another transaction holds among them. On Postgres its change of the chain's table takes
+# the table whole (`ALTER TABLE`: an ACCESS EXCLUSIVE lock), so it waits for every transaction
+# that holds it, as a verification or an export reading the chain in one snapshot does until it
+# ends; and while it waits, every other reader of the table (readiness's read of the mark among
+# them) queues behind it, and every chained write of every engine waits for the schema's lock it
+# holds. Past the bound it gives up and changes nothing (`migration_waited`): the step is run
+# again. SQLite's readers never hold a writer back (WAL).
+SCHEMA_LOCK_WAIT_S = 60.0
+# The statement and idle bounds of a named long read (`long=True`: a verification, an export)
+# and of an open (making or migrating a schema), unless the deployment's own are longer or off.
+LONG_READ_S = 600.0
+# SQLite's longest busy timeout (its milliseconds are a signed 32-bit number): the lock's bound
+# turned off.
+SQLITE_LONGEST_WAIT_S = 2_147_483.0
+
+
+def _ms(seconds: float) -> int:
+    """A bound in milliseconds, as Postgres takes it: at least 1 (0 would turn it off)."""
+    return max(1, round(seconds * 1000))
+
+
+@dataclass(frozen=True)
+class Bounds:
+    """How long work may wait on the database (ADR-0029), each in seconds, 0 for no bound of
+    Mendari's (the database's own setting then holds). The deployment's are
+    `settings.database_bounds`, read by every open that is given none.
+
+    - `lock_s`: a wait for a lock another transaction holds (Postgres's `lock_timeout`, the
+      chain's advisory lock included; SQLite's busy timeout);
+    - `statement_s`: one statement (`statement_timeout`; a named long read's is longer:
+      `LONG_READ_S`);
+    - `idle_s`: a transaction idle between two statements
+      (`idle_in_transaction_session_timeout`): past it the server ends the session and frees
+      what it held;
+    - `connect_s`: taking a connection from one of the store's pools;
+    - `readers` and `writers`: the size of the two pools (Postgres): exclusive sessions take a
+      writer, everything else a reader."""
+
+    lock_s: float = 5.0
+    statement_s: float = 30.0
+    idle_s: float = 15.0
+    connect_s: float = 30.0
+    readers: int = 4
+    writers: int = 2
+
+    def limits(self, *, long: bool = False) -> list[str]:
+        """Each bound that is on, for the transaction it is sent in only (`SET LOCAL`)."""
+        statement_s, idle_s = self.statement_s, self.idle_s
+        if long:
+            statement_s = max(statement_s, LONG_READ_S) if statement_s else 0.0
+            idle_s = max(idle_s, LONG_READ_S) if idle_s else 0.0
+        named = (
+            ("lock_timeout", self.lock_s),
+            ("statement_timeout", statement_s),
+            ("idle_in_transaction_session_timeout", idle_s),
+        )
+        return [f"SET LOCAL {name} = {_ms(seconds)}" for name, seconds in named if seconds > 0]
+
+    def begin(self, level: str, *, long: bool = False, lock_key: int | None = None) -> str:
+        """The one statement that begins a transaction at `level` with its bounds, and, given a
+        `lock_key`, takes that advisory lock (waited for the lock's bound at most)."""
+        parts = [f"BEGIN ISOLATION LEVEL {level}", *self.limits(long=long)]
+        if lock_key is not None:
+            parts.append(f"SELECT pg_advisory_xact_lock({int(lock_key)})")
+        return "; ".join(parts)
+
+    def opening(self, lock_key: int) -> str:
+        """An open's first statement: `BEGIN`, the schema's lock (waited for
+        `SCHEMA_LOCK_WAIT_S` at most), then the bounds of what the open runs, a long piece of
+        work: its waits for a table are the lock's bound."""
+        parts = ["BEGIN ISOLATION LEVEL READ COMMITTED"]
+        if self.lock_s:
+            parts.append(f"SET LOCAL lock_timeout = {_ms(max(SCHEMA_LOCK_WAIT_S, self.lock_s))}")
+        parts.append(f"SELECT pg_advisory_xact_lock({int(lock_key)})")
+        parts += self.limits(long=True)
+        return "; ".join(parts)
+
+    @property
+    def sqlite_busy_s(self) -> float:
+        """SQLite's busy timeout: the lock's bound, or SQLite's longest when it is off."""
+        return self.lock_s or SQLITE_LONGEST_WAIT_S
+
+    @property
+    def connect_wait_s(self) -> float:
+        """The wait for a pooled connection: its bound, or the longest a thread can wait."""
+        return self.connect_s or threading.TIMEOUT_MAX
+
+
+def _bounds() -> Bounds:
+    """The deployment's bounds (`MENDARI_DB_...`), read when an open is given none."""
+    from mendari.settings import database_bounds
+
+    return database_bounds()
+
+
+def _busy(error: BaseException) -> StoreBusy | None:
+    """The `StoreBusy` a driver's error stands for: a wait of Mendari's bounds (or of the
+    database's own settings, where one is off) that ran out. None for any other error."""
+    if isinstance(error, sqlite3.Error):
+        busy = getattr(error, "sqlite_errorname", "").startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
+        return StoreBusy("lock") if busy else None
+    import psycopg
+    from psycopg_pool import PoolTimeout
+
+    if isinstance(error, PoolTimeout):
+        return StoreBusy("connection")
+    if isinstance(error, psycopg.errors.LockNotAvailable):
+        return StoreBusy("lock")
+    if isinstance(error, psycopg.errors.QueryCanceled):
+        return StoreBusy("statement")
+    if isinstance(error, psycopg.errors.IdleInTransactionSessionTimeout):
+        return StoreBusy("idle")
+    return None
+
+
+# A piece of work tried again after the store refused it as busy (`retried`) first waits up to
+# RETRY_FIRST_S, then up to twice as long after each refusal, RETRY_LONGEST_S at most.
+RETRY_FIRST_S = 0.05
+RETRY_LONGEST_S = 1.0
+_T = TypeVar("_T")
+
+
+def retried(work: Callable[[], _T], *, until: float | None) -> _T:
+    """`work`, tried again while the store refuses it as busy (`StoreBusy`) and there is time
+    before `until` (an instant of `time.monotonic`; None: once). Each wait between two tries is
+    drawn at random up to a ceiling that doubles after each refusal (`RETRY_FIRST_S` to
+    `RETRY_LONGEST_S`), so that work refused together does not come back together. Each try is
+    a transaction of its own, rolled back when refused, so a try after a refusal starts again
+    from nothing. The last refusal is raised as it came."""
+    tries = 0
+    while True:
+        try:
+            return work()
+        except StoreBusy:
+            tries += 1
+            wait = random.uniform(0.0, min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
+            if until is None or time.monotonic() + wait >= until:
+                raise
+            time.sleep(wait)
+
+
+def _roll_back(connection: Any) -> None:
+    """Roll a Postgres connection's transaction back, if it is still there: a connection the
+    server ended (an idle transaction past its bound) is discarded by its pool."""
+    import psycopg
+
+    if connection.closed:
+        return
+    with suppress(psycopg.Error):  # gone meanwhile: the pool sees it is broken and replaces it
+        connection.rollback()
 
 
 @dataclass(frozen=True)
@@ -190,10 +356,10 @@ def _fence(db: Session, kind: str, baseline: Baseline) -> None:
     db.all(f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()")
 
 
-def migration_waited(baseline: Baseline) -> str:
-    """What a migration that gave up waiting for a table says (`MIGRATION_LOCK_WAIT_S`)."""
+def migration_waited(baseline: Baseline, waited_s: float) -> str:
+    """What a migration that gave up waiting `waited_s` for a table says (the lock's bound)."""
     return (
-        f"The migration of {baseline.name} waited {MIGRATION_LOCK_WAIT_S:g} s for a table and "
+        f"The migration of {baseline.name} waited {waited_s:g} s for a table and "
         f"gave up, so nothing of {baseline.name} was changed: another transaction holds "
         f"{baseline.anchor}, the chain's (a verification or an export reading the chain holds "
         "it until it ends). Once it has ended, run the migration again "
@@ -214,8 +380,8 @@ def _open_schema(
     """What a writable open does in the schema lock: read the mark, then make the schema (an
     empty database), migrate it (an older one, told to), or leave it as it is (an older one,
     not told to: the refusal every write will get). Returns the version found and the refusal.
-    `bound_waits` runs before a migration's first statement: the backend's bound on its wait
-    for a table another transaction holds (`MIGRATION_LOCK_WAIT_S`)."""
+    `bound_waits` runs before a migration's first statement: from there on, a wait for a table
+    another transaction holds that runs out is the migration's (`migration_waited`)."""
     found = check_baseline(db, baseline)
     if found is not None and found < baseline.version:
         if not migrate:
@@ -337,16 +503,17 @@ class Backend(ABC):
         raise MendariError(f"the {self.baseline.name} schema mark is not one this release reads")
 
     @abstractmethod
-    def session(self, *, exclusive: bool) -> Any:
+    def session(self, *, exclusive: bool, long: bool = False) -> Any:
         """Context manager yielding a Session. Exclusive sessions are transactions serialised
-        with every other exclusive session (required for hash-chain appends)."""
+        with every other exclusive session (required for hash-chain appends). `long` names a
+        long read (a verification, an export): it takes the longer bound (`LONG_READ_S`)."""
 
     @abstractmethod
-    def snapshot(self) -> Any:
+    def snapshot(self, *, long: bool = False) -> Any:
         """Context manager yielding a Session to read in: all of it in one snapshot, so what
         other sessions commit while it is open is not seen (a check reading several tables
         reads them as they were together). It only reads: Postgres refuses a write in it, and
-        SQLite rolls one back."""
+        SQLite rolls one back. `long` as for `session`."""
 
     @abstractmethod
     def ping(self, sql: str, timeout_s: float) -> list[dict[str, Any]]:
@@ -358,7 +525,19 @@ class Backend(ABC):
 
     @abstractmethod
     def close(self) -> None:
-        """Release what the backend holds open: the in-memory database, the Postgres pool."""
+        """Release what the backend holds open: the in-memory database, the Postgres pools."""
+
+
+def _sqlite(connection: sqlite3.Connection, sql: str) -> None:
+    """Run one statement of a session's own (`BEGIN`, `COMMIT`): a wait past the busy timeout
+    is `StoreBusy`."""
+    try:
+        connection.execute(sql)
+    except sqlite3.Error as error:
+        busy = _busy(error)
+        if busy is None:
+            raise
+        raise busy from None
 
 
 class SqliteSession(Session):
@@ -377,10 +556,10 @@ class SqliteSession(Session):
         try:
             return [dict(row) for row in self.connection.execute(sql, tuple(params)).fetchall()]
         except sqlite3.DatabaseError as error:
-            refusal = None if self.backend is None else self.backend.refuse(error)
-            if refusal is None:
+            refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
+            if refused is None:
                 raise
-            raise refusal from None
+            raise refused from None
 
     def columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA table_info({table})")}
@@ -401,14 +580,16 @@ class SqliteBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
+        bounds: Bounds | None = None,
     ):
         self.path = path
         self.read_only = read_only
         self.baseline = baseline
+        self.bounds = bounds or _bounds()
         self._lock = threading.RLock()  # serialises access to the shared in-memory connection
         if read_only:
             self._memory = None
-            if found_version(path, baseline) is None:
+            if found_version(path, baseline, self.bounds) is None:
                 raise MendariError(baseline.missing)
             return
         if path != ":memory:":
@@ -421,9 +602,11 @@ class SqliteBackend(Backend):
         ddl = schema.format(real="REAL", serial="INTEGER PRIMARY KEY AUTOINCREMENT", blob="BLOB")
         # IMMEDIATE, the schema lock: one process makes, marks or migrates the schema at a time,
         # and a schema is made and marked (or migrated and marked again) in one transaction or
-        # not at all. An older store not told to migrate is left as it was: nothing is run.
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        # not at all, waited for SCHEMA_LOCK_WAIT_S at most (with the lock's bound on). An older
+        # store not told to migrate is left as it was: nothing is run.
+        lock_s = self.bounds.lock_s
+        with self._connect(max(SCHEMA_LOCK_WAIT_S, lock_s) if lock_s else None) as connection:
+            _sqlite(connection, "BEGIN IMMEDIATE")
             try:
                 db = SqliteSession(connection, exclusive=True)
 
@@ -443,11 +626,19 @@ class SqliteBackend(Backend):
             self.migrated = (found, baseline.version)
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, busy_s: float | None = None) -> Iterator[sqlite3.Connection]:
+        """A connection whose waits for a lock are bounded: `busy_s`, else the lock's bound. The
+        in-memory database is one connection, which a session holds whole: another waits for
+        it as long, at most."""
+        waited = busy_s or self.bounds.sqlite_busy_s
         if self._memory is not None:
-            with self._lock:
+            if not self._lock.acquire(timeout=waited):
+                raise StoreBusy("lock")
+            try:
                 self._memory.row_factory = sqlite3.Row
                 yield self._memory
+            finally:
+                self._lock.release()
             return
         if self.read_only:
             # With no -wal or -shm beside it, no server has the database open and its WAL is
@@ -456,9 +647,9 @@ class SqliteBackend(Backend):
             path = Path(self.path).resolve()
             live = any(Path(f"{path}{suffix}").exists() for suffix in ("-wal", "-shm"))
             uri = path.as_uri() + ("?mode=ro" if live else "?immutable=1")
-            connection = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+            connection = sqlite3.connect(uri, uri=True, timeout=waited, isolation_level=None)
         else:
-            connection = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+            connection = sqlite3.connect(self.path, timeout=waited, isolation_level=None)
         connection.row_factory = sqlite3.Row
         try:
             if self.read_only or self.refusal is not None:
@@ -466,13 +657,14 @@ class SqliteBackend(Backend):
                 # the journal mode is left as it is (every Mendari database is WAL already).
                 connection.execute("PRAGMA query_only=1")
             else:
-                connection.execute("PRAGMA journal_mode=WAL")
+                _sqlite(connection, "PRAGMA journal_mode=WAL")
             yield connection
         finally:
             connection.close()
 
     @contextmanager
-    def session(self, *, exclusive: bool) -> Iterator[Session]:
+    def session(self, *, exclusive: bool, long: bool = False) -> Iterator[Session]:
+        # `long` changes nothing here: SQLite has no statement or idle bound.
         if exclusive and self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
@@ -483,11 +675,12 @@ class SqliteBackend(Backend):
             if not exclusive:
                 yield SqliteSession(connection, backend=self)
                 return
-            # IMMEDIATE takes the write lock up front so hash-chain appends are serialised.
-            connection.execute("BEGIN IMMEDIATE")
+            # IMMEDIATE takes the write lock up front so hash-chain appends are serialised, and
+            # waits for it the busy timeout at most.
+            _sqlite(connection, "BEGIN IMMEDIATE")
             try:
                 yield SqliteSession(connection, exclusive=True, backend=self)
-                connection.execute("COMMIT")
+                _sqlite(connection, "COMMIT")
             except BaseException:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
@@ -504,7 +697,7 @@ class SqliteBackend(Backend):
         return getattr(error, "sqlite_errorname", "").startswith("SQLITE_READONLY")
 
     @contextmanager
-    def snapshot(self) -> Iterator[Session]:
+    def snapshot(self, *, long: bool = False) -> Iterator[Session]:
         with self._connect() as connection:
             # Deferred: the first read starts the read transaction, and every read after it is
             # of that snapshot (WAL), while writers commit beside it. The in-memory database's
@@ -598,10 +791,10 @@ class PostgresSession(Session):
         try:
             cursor = self.connection.execute(_pg_sql(sql, bool(bound)), bound)
         except psycopg.Error as error:
-            refusal = None if self.backend is None else self.backend.refuse(error)
-            if refusal is None:
+            refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
+            if refused is None:
                 raise
-            raise refusal from None
+            raise refused from None
         return list(cursor.fetchall()) if cursor.description else []
 
     def columns(self, table: str) -> set[str]:
@@ -639,10 +832,12 @@ class PostgresBackend(Backend):
         baseline: Baseline,
         read_only: bool = False,
         migrate: bool = False,
+        bounds: Bounds | None = None,
     ):
         self.lock_key = lock_key
         self.read_only = read_only
         self.baseline = baseline
+        self.bounds = bounds = bounds or _bounds()
         import psycopg
         from psycopg.rows import dict_row
         from psycopg_pool import ConnectionPool
@@ -652,7 +847,7 @@ class PostgresBackend(Backend):
             # the pool's timeout. The mark is read there, in one snapshot (REPEATABLE READ): a
             # schema and its mark commit together, so the snapshot holds both or neither. No
             # lock is taken: a reader never waits for a writer, even one in its own process.
-            if found_version(url, baseline) is None:
+            if found_version(url, baseline, bounds) is None:
                 raise MendariError(baseline.missing)
         else:
             # Schema setup goes over the direct (unpooled) connection when one is given, as Neon
@@ -663,20 +858,22 @@ class PostgresBackend(Backend):
                 serial="BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
                 blob="BYTEA",
             )
-            # An older store not told to migrate is left as it was: nothing is run but the read
-            # of its mark. A migration waits for a table another transaction holds for
-            # MIGRATION_LOCK_WAIT_S at most (`lock_timeout`, set once the schema's lock is held
-            # and the mark read), then the transaction is rolled back and the open refused. A
-            # lock timeout of the server's own (a role's or a database's default) is not this
-            # bound, and is raised as it is.
-            bounded: list[bool] = []
+            # The open's first statement takes the schema's lock, waited for SCHEMA_LOCK_WAIT_S
+            # at most, and from then on the open's waits for a table are the lock's bound: an
+            # older store not told to migrate is left as it was (nothing is run but the read of
+            # its mark), and a migration that waits longer for a table another transaction holds
+            # is rolled back and the open refused (`migration_waited`).
+            stage = ["schema lock"]
             try:
                 with psycopg.connect(
-                    migrate_url or url, prepare_threshold=None, row_factory=dict_row
+                    migrate_url or url,
+                    prepare_threshold=None,
+                    row_factory=dict_row,
+                    autocommit=True,
                 ) as connection:
-                    _read_committed(connection)
-                    with connection.transaction():
-                        connection.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+                    connection.execute(bounds.opening(lock_key))
+                    stage[0] = "schema"
+                    try:
                         db = PostgresSession(connection, exclusive=True)
 
                         def run_ddl() -> None:
@@ -684,9 +881,7 @@ class PostgresBackend(Backend):
                                 connection.execute(ddl)
 
                         def bound_waits() -> None:
-                            waited = max(1, round(MIGRATION_LOCK_WAIT_S * 1000))
-                            connection.execute(f"SET LOCAL lock_timeout = {waited}")
-                            bounded.append(True)
+                            stage[0] = "migration"
 
                         found, self.refusal = _open_schema(
                             db,
@@ -697,49 +892,111 @@ class PostgresBackend(Backend):
                             migrate=migrate,
                             bound_waits=bound_waits,
                         )
-            except psycopg.errors.LockNotAvailable:
-                if not bounded:
+                        connection.commit()
+                    except BaseException:
+                        _roll_back(connection)
+                        raise
+            except (psycopg.Error, StoreBusy) as error:
+                busy = error if isinstance(error, StoreBusy) else _busy(error)
+                if busy is None:
                     raise
-                raise MendariError(migration_waited(baseline)) from None
+                if busy.wait == "lock" and stage[0] == "migration":
+                    raise MendariError(migration_waited(baseline, bounds.lock_s)) from None
+                if busy.wait == "lock" and stage[0] == "schema lock":
+                    raise StoreBusy(
+                        "lock",
+                        f"the database is busy: another process held the schema's lock of "
+                        f"{baseline.name} too long (a cold start, a migration)",
+                    ) from None
+                raise busy from None
             if self.refusal is None and found is not None and found < baseline.version:
                 self.migrated = (found, baseline.version)
 
-        # prepare_threshold=None: prepared statements break behind transaction-mode poolers
-        # (Neon's pooled endpoint, PgBouncer).
-        # check_connection: Neon suspends idle compute and the server closes pooled connections,
-        # so every connection is verified (one round trip) before use and replaced if dead.
-        self._pool = ConnectionPool(
-            url,
-            min_size=1,
-            max_size=4,
-            max_idle=60,
-            check=ConnectionPool.check_connection,
-            kwargs={
-                "row_factory": dict_row,
-                "prepare_threshold": None,
-                "application_name": "mendari",
-            },
-            # READ COMMITTED whatever the server's default (`_read_committed`); read-only, or an
-            # older store not told to migrate: every transaction is READ ONLY too, so the server
-            # itself refuses a write.
-            configure=(
-                _read_only_connection if read_only or self.refusal is not None else _read_committed
-            ),
-            open=True,
+        def pool(size: int, name: str) -> Any:
+            # Autocommit: each transaction begins with its own statement (`Bounds.begin`).
+            # prepare_threshold=None: prepared statements break behind transaction-mode poolers
+            # (Neon's pooled endpoint, PgBouncer).
+            # check_connection: Neon suspends idle compute and the server closes pooled
+            # connections, so every connection is verified (one round trip) before use and
+            # replaced if dead.
+            return ConnectionPool(
+                url,
+                min_size=1,
+                max_size=size,
+                max_idle=60,
+                timeout=bounds.connect_wait_s,
+                check=ConnectionPool.check_connection,
+                kwargs={
+                    "row_factory": dict_row,
+                    "prepare_threshold": None,
+                    "application_name": "mendari",
+                    "autocommit": True,
+                },
+                name=name,
+                open=True,
+            )
+
+        # Readers and writers apart: a writer waiting for the chain's lock holds a connection of
+        # the writers' pool, never one a read needs. A store this process writes nothing to
+        # has no writers.
+        self._readers = pool(bounds.readers, f"{baseline.name}-readers")
+        self._writers = (
+            None
+            if read_only or self.refusal is not None
+            else pool(bounds.writers, f"{baseline.name}-writers")
         )
 
+    def _level(self, snapshot: bool = False) -> str:
+        """The isolation level a transaction begins at: READ COMMITTED whatever the server's or
+        the role's default (`default_transaction_isolation`), since an exclusive session's
+        first statement waits for the advisory lock, and under REPEATABLE READ or SERIALIZABLE
+        its snapshot would be taken as that statement starts, before the lock is held, so it
+        would read the chain's head as it was before the writer it waited for committed, and
+        chain a second event after the same one (a fork that `verify` breaks at); under READ
+        COMMITTED each statement after the lock sees that commit. A snapshot is REPEATABLE
+        READ. Read-only, or an older store not told to migrate, or fenced since: READ ONLY
+        too, so the server itself refuses a write."""
+        if snapshot:
+            return "REPEATABLE READ, READ ONLY"
+        if self.read_only or self.refusal is not None:
+            return "READ COMMITTED, READ ONLY"
+        return "READ COMMITTED"
+
     @contextmanager
-    def session(self, *, exclusive: bool) -> Iterator[Session]:
+    def _transaction(self, pool: Any, begin: str, timeout_s: float | None = None) -> Iterator[Any]:
+        """A connection of `pool` (waited for the connection's bound, or `timeout_s`, at most),
+        in the transaction `begin` opens with its bounds: committed when the block ends, rolled
+        back when it raises. A wait that runs out anywhere in it raises `StoreBusy`."""
+        import psycopg
+
+        try:
+            with pool.connection(timeout=timeout_s) as connection:
+                try:
+                    connection.execute(begin)
+                    yield connection
+                except BaseException:
+                    _roll_back(connection)
+                    raise
+                connection.commit()
+        except psycopg.Error as error:
+            busy = _busy(error)
+            if busy is None:
+                raise
+            raise busy from None
+
+    @contextmanager
+    def session(self, *, exclusive: bool, long: bool = False) -> Iterator[Session]:
         if exclusive and self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
             raise self.refusal
-        refused = self.refusal is not None
-        with self._pool.connection() as connection, connection.transaction():
-            if refused and not connection.read_only:
-                connection.execute("SET TRANSACTION READ ONLY")  # fenced since it was opened
-            if exclusive:
-                connection.execute("SELECT pg_advisory_xact_lock(%s)", (self.lock_key,))
+        if exclusive:
+            assert self._writers is not None  # a store that writes has them
+            pool, lock_key = self._writers, self.lock_key
+        else:
+            pool, lock_key = self._readers, None
+        begin = self.bounds.begin(self._level(), long=long, lock_key=lock_key)
+        with self._transaction(pool, begin) as connection:
             yield PostgresSession(connection, exclusive=exclusive, backend=self)
 
     def _fenced_by(self, error: BaseException) -> bool:
@@ -757,24 +1014,32 @@ class PostgresBackend(Backend):
         return isinstance(error, psycopg.errors.ReadOnlySqlTransaction)
 
     @contextmanager
-    def snapshot(self) -> Iterator[Session]:
-        # This transaction alone, not the pooled connection (READ COMMITTED, `_read_committed`):
-        # its first read takes the snapshot every later one reads.
-        with self._pool.connection() as connection, connection.transaction():
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    def snapshot(self, *, long: bool = False) -> Iterator[Session]:
+        # This transaction alone: its first read takes the snapshot every later one reads.
+        begin = self.bounds.begin(self._level(snapshot=True), long=long)
+        with self._transaction(self._readers, begin) as connection:
             yield PostgresSession(connection, backend=self)
 
     def ping(self, sql: str, timeout_s: float) -> list[dict[str, Any]]:
         # The pool verifies the connection it hands out (`check_connection`); the statement then
         # has the same bound on the server, so a database that answers but stalls still fails.
-        milliseconds = max(1, round(timeout_s * 1000))
-        with self._pool.connection(timeout=timeout_s) as connection, connection.transaction():
-            connection.execute(f"SET LOCAL statement_timeout = {milliseconds}")
-            cursor = connection.execute(_pg_sql(sql, False))
-            return list(cursor.fetchall()) if cursor.description else []
+        # A wait that runs out is raised as the driver raised it (readiness says `unreachable`).
+        begin = Bounds(lock_s=0, statement_s=timeout_s, idle_s=0).begin(self._level())
+        with self._readers.connection(timeout=timeout_s) as connection:
+            try:
+                connection.execute(begin)
+                cursor = connection.execute(_pg_sql(sql, False))
+                rows = list(cursor.fetchall()) if cursor.description else []
+            except BaseException:
+                _roll_back(connection)
+                raise
+            connection.commit()
+        return rows
 
     def close(self) -> None:
-        self._pool.close()
+        self._readers.close()
+        if self._writers is not None:
+            self._writers.close()
 
 
 def connect(
@@ -787,6 +1052,7 @@ def connect(
     migrate_url: str | None = None,
     read_only: bool = False,
     migrate: bool = False,
+    bounds: Bounds | None = None,
 ) -> Backend:
     """A SQLite path (or ":memory:") or a postgres:// / postgresql:// URL, with `schema` created
     (a DDL template with `{real}`, `{serial}` and `{blob}`) in an empty database. `lock_key` is
@@ -795,8 +1061,10 @@ def connect(
     existing database without writing anything (above). `migrate` brings an older store up to
     this release's version (`migration`, then the schema's new tables and indexes, the fence and
     the mark, in one transaction); without it an older store is opened to read only (`refusal`).
+    `bounds` are how long its work may wait (default: the deployment's, `MENDARI_DB_...`).
     A URL of another scheme is refused, never taken for a file name (or printed: it can hold a
     password)."""
+    bounds = bounds or _bounds()
     if target.startswith(("postgres://", "postgresql://")):
         return PostgresBackend(
             target,
@@ -807,6 +1075,7 @@ def connect(
             baseline=baseline,
             read_only=read_only,
             migrate=migrate,
+            bounds=bounds,
         )
     if "://" in target:
         raise MendariError(
@@ -820,28 +1089,42 @@ def connect(
         baseline=baseline,
         read_only=read_only,
         migrate=migrate,
+        bounds=bounds,
     )
 
 
-def found_version(target: str, baseline: Baseline) -> int | None:
+def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None) -> int | None:
     """The version of the store's schema the database at `target` holds, None when it holds no
     such store: read as a read-only open reads it, in one snapshot that holds a schema and its
     mark together or neither (they commit together), with nothing created, written or waited
     for, and refused as it refuses (a pre-release store, a mark no Mendari writes, a newer
     schema). A SQLite file that is not there is an error, never made: with no -wal or -shm
     beside it, it is read as a file (`immutable`), so no lock or sidecar file is created;
-    otherwise a live server owns those files and it is read through them (`mode=ro`)."""
+    otherwise a live server owns those files and it is read through them (`mode=ro`). Its
+    waits are `bounds` (default: the deployment's)."""
+    bounds = bounds or _bounds()
     if target.startswith(("postgres://", "postgresql://")):
         import psycopg
         from psycopg.rows import dict_row
 
-        with psycopg.connect(
-            target, prepare_threshold=None, connect_timeout=15, row_factory=dict_row
-        ) as connection:
-            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-            connection.read_only = True
-            with connection.transaction():
-                return check_baseline(PostgresSession(connection), baseline)
+        try:
+            with psycopg.connect(
+                target,
+                prepare_threshold=None,
+                connect_timeout=15,
+                row_factory=dict_row,
+                autocommit=True,
+            ) as connection:
+                connection.execute(bounds.begin("REPEATABLE READ, READ ONLY"))
+                try:
+                    return check_baseline(PostgresSession(connection), baseline)
+                finally:
+                    _roll_back(connection)
+        except psycopg.Error as error:
+            busy = _busy(error)
+            if busy is None:
+                raise
+            raise busy from None
     if "://" in target:
         raise MendariError(
             "the database is neither a SQLite path nor a postgres:// or postgresql:// URL "
@@ -855,7 +1138,7 @@ def found_version(target: str, baseline: Baseline) -> int | None:
     path = Path(target).resolve()
     live = any(Path(f"{path}{suffix}").exists() for suffix in ("-wal", "-shm"))
     uri = path.as_uri() + ("?mode=ro" if live else "?immutable=1")
-    local = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+    local = sqlite3.connect(uri, uri=True, timeout=bounds.sqlite_busy_s, isolation_level=None)
     local.row_factory = sqlite3.Row
     try:
         local.execute("BEGIN")  # one snapshot: the mark and the anchor together
@@ -865,20 +1148,3 @@ def found_version(target: str, baseline: Baseline) -> int | None:
             local.execute("ROLLBACK")
     finally:
         local.close()
-
-
-def _read_committed(connection: Any) -> None:
-    """Every transaction READ COMMITTED, whatever the server's or the role's default
-    (`default_transaction_isolation`). An exclusive session's first statement waits for the
-    advisory lock; under REPEATABLE READ or SERIALIZABLE its snapshot is taken as that statement
-    starts, before the lock is held, so it would read the chain's head as it was before the
-    writer it waited for committed, and chain a second event after the same one (a fork that
-    `verify` breaks at). Under READ COMMITTED each statement after the lock sees that commit."""
-    from psycopg import IsolationLevel
-
-    connection.isolation_level = IsolationLevel.READ_COMMITTED
-
-
-def _read_only_connection(connection: Any) -> None:
-    _read_committed(connection)
-    connection.read_only = True

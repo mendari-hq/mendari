@@ -1,0 +1,272 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0029, points 3 to 5, through the server.
+
+- **A wait that runs out is one error, `StoreBusy`,** which a route answers with `503` and a
+  `Retry-After` drawn between 1 and 3 s (a fixed time would bring back together the callers
+  that failed together), and the security log says `store.busy` with the wait that ran out.
+- **A decision that was paid for is not thrown away.** A record that meets a busy store is
+  tried again, after a wait drawn at random, for as long as the decision's deadline allows. If
+  it is still refused, what the decision used is written to the usage ledger anyway, the answer
+  is a `503` that says the decision was not recorded, and the security log says
+  `decide.unrecorded`. A remote call whose budget cannot be counted is not made: the decision
+  goes to a person, recorded.
+- **A hold is tried until it holds:** the route that sets one tries again for up to a minute.
+
+Each runs on SQLite and Postgres (`db_target`). A busy store is made two ways: a real one,
+another instance holding the chain's lock past the lock's bound (the test's: a fraction of a
+second), and a store method that refuses, where what is tested is what the server does with the
+refusal.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from mendari.core import decision as decision_module
+from mendari.core.audit import AuditStore
+from mendari.errors import StoreBusy
+from mendari.server import governance_routes
+from mendari.server.app import create_app
+from mendari.standards import fhir_search
+from tests.conftest import TRIAGE_DIR, message, security_lines
+from tests.test_usage_ledger import LLM, completion, even, gateway
+
+DECIDE = "/api/agents/mendari-test/triage/decide"
+
+
+def server(target: str, monkeypatch: pytest.MonkeyPatch, **options: Any) -> TestClient:
+    """An open-mode server on the triage fixture, its database's lock bound the test's."""
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    return TestClient(create_app(db_path=target, agents_paths=[TRIAGE_DIR], **options))
+
+
+@contextmanager
+def chain_lock_held(target: str, seconds: float) -> Iterator[None]:
+    """Another instance takes the chain's lock and holds it `seconds`, then lets it go."""
+    other = AuditStore(target)
+    holding = threading.Event()
+
+    def hold() -> None:
+        with other._db.session(exclusive=True):
+            holding.set()
+            time.sleep(seconds)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    try:
+        assert holding.wait(5)
+        yield
+    finally:
+        thread.join(seconds + 5)
+        other.close()
+
+
+def refusing(monkeypatch: pytest.MonkeyPatch, method: str, wait: str = "lock") -> list[float]:
+    """Every call of the store's `method` meets a busy store; the list gets each call's time."""
+    tried: list[float] = []
+
+    def busy(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        tried.append(time.monotonic())
+        raise StoreBusy(wait)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AuditStore, method, busy)
+    return tried
+
+
+# -- point 3: a 503 with a time to retry that varies -------------------------------------------
+
+
+def test_a_busy_store_is_a_503_with_a_time_to_retry_that_varies(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = server(db_target, monkeypatch)
+    refusing(monkeypatch, "pending_reviews", "connection")
+    after = set()
+    for _ in range(30):
+        refused = client.get("/api/review")
+        assert refused.status_code == 503, refused.text
+        assert refused.json()["error"] == "StoreBusy"
+        assert "try again" in refused.json()["detail"]
+        assert refused.headers["cache-control"] == "no-store"
+        after.add(int(refused.headers["retry-after"]))
+    assert after <= {1, 2, 3} and len(after) > 1, after
+    lines = [line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"]
+    assert [(line["event"], line["reason"], line["outcome"]) for line in lines] == [
+        ("store.busy", "connection", "error")
+    ] * 30
+
+
+def test_a_fhir_route_says_a_busy_store_is_transient(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = server(db_target, monkeypatch)
+
+    def busy(*args: Any, **kwargs: Any) -> Any:
+        raise StoreBusy("statement")
+
+    monkeypatch.setattr(fhir_search, "task", busy)
+    refused = client.get("/fhir/Task/no-such-task")
+    assert refused.status_code == 503
+    assert refused.headers["content-type"].startswith("application/fhir+json")
+    assert refused.json()["issue"][0]["code"] == "transient"
+    assert 1 <= int(refused.headers["retry-after"]) <= 3
+
+
+def test_a_busy_store_in_admission_is_a_503_not_an_error(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The guard's own work before a route (a credential's look-up, a rate limit's bucket) meets
+    a busy store as a route does: a `503` with a time to retry, never a `500`."""
+    monkeypatch.setenv("MENDARI_RATE_LIMITS", "on")
+    client = server(db_target, monkeypatch)
+    refusing(monkeypatch, "rate_take")
+    refused = client.post(DECIDE, json=message("I need a refill of my lisinopril"))
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["error"] == "StoreBusy"
+    assert 1 <= int(refused.headers["retry-after"]) <= 3
+    events = [line["event"] for line in security_lines(capsys.readouterr().out)]
+    assert "store.busy" in events and "error.unhandled" not in events
+
+
+# -- point 4: a decision that was paid for is not thrown away ----------------------------------
+
+
+def test_a_record_that_meets_a_busy_store_is_tried_again_and_recorded(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another instance holds the chain's lock four times the lock's bound: the record waits the
+    bound, is refused, and is tried again until the lock is free. The decision is answered and
+    recorded once."""
+    client = server(db_target, monkeypatch)
+    # The agent's first decision in the process records its deployment, a chained write of its
+    # own before any model is asked: made here, before the lock is taken.
+    assert client.post(DECIDE, json=message("hello")).status_code == 200
+    with chain_lock_held(db_target, 1.2):
+        started = time.monotonic()
+        decided = client.post(DECIDE, json=message("I need a refill of my lisinopril"))
+        took = time.monotonic() - started
+    assert decided.status_code == 200, decided.text
+    assert took >= 1.0, took  # it waited for the lock to be let go
+    found = client.get(f"/api/audit/{decided.json()['id']}")
+    assert found.status_code == 200
+    assert [event["event"] for event in found.json()["events"]][0] == "decision.created"
+    assert len(client.get("/api/audit").json()) == 2
+
+
+def paid_server(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, calls: list[httpx.Request]
+) -> TestClient:
+    """The triage fixture on its `llm` variants, answered by a fake AI Gateway that counts its
+    calls: each decision makes one remote call, priced."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=completion(even(request)))
+
+    gateway(monkeypatch, answer)
+    return server(db_target, monkeypatch, providers=LLM)
+
+
+def short_deadline(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Each decision's deadline `seconds` from its start (the setting's least is 10 s)."""
+    monkeypatch.setattr(decision_module, "due", lambda _: time.monotonic() + seconds)
+
+
+@pytest.mark.parametrize("ledger", ["kept", "busy too"])
+def test_a_decision_never_recorded_is_a_503_its_usage_kept_and_said(
+    ledger: str,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[httpx.Request] = []
+    client = paid_server(db_target, monkeypatch, calls)
+    short_deadline(monkeypatch, 1.0)
+    tried = refusing(monkeypatch, "record")
+    if ledger == "busy too":
+        refusing(monkeypatch, "add_usage")
+    started = time.monotonic()
+    refused = client.post(DECIDE, json=message("I need a refill of my lisinopril"))
+    took = time.monotonic() - started
+    assert refused.status_code == 503, refused.text
+    body = refused.json()
+    assert body["error"] == "DecisionUnrecorded"
+    assert "could not be recorded" in body["detail"] and "has no effect" in body["detail"]
+    assert set(body) == {"error", "detail", "request_id"}  # nothing of the decision
+    assert 1 <= int(refused.headers["retry-after"]) <= 3
+    assert len(calls) == 1  # paid for once
+    assert len(tried) >= 3, tried  # tried again, with waits between
+    assert took < 1.0 + 1.5, took  # until its deadline, no longer
+    assert client.get("/api/audit").json() == []  # no decision was kept
+    store = AuditStore(db_target)
+    try:
+        ledgered = [(row["org"], row["purpose"], row["calls"]) for row in store.usage_ledger()]
+    finally:
+        store.close()
+    assert ledgered == ([("default", "decision", 1)] if ledger == "kept" else [])
+    (line,) = [
+        line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"
+    ]
+    assert (line["event"], line["outcome"], line["reason"]) == ("decide.unrecorded", "error", "lock")
+    assert line["count"] == (0 if ledger == "kept" else 1)
+    assert len(line["ids"]) == 1
+
+
+def test_a_call_whose_budget_meets_a_busy_store_is_not_made(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A remote call is counted against its daily budget before it is made. When the store is
+    too busy to count it, the call is not made: the provider fails as one that cannot answer
+    does, and the decision goes to a person, recorded, where the calls already made for it
+    would otherwise be thrown away."""
+    calls: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=completion(even(request)))
+
+    gateway(monkeypatch, answer)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100})
+    refusing(monkeypatch, "consume")
+    decided = client.post(DECIDE, json=message("I need a refill of my lisinopril"))
+    assert decided.status_code == 200, decided.text
+    body = decided.json()
+    assert calls == []
+    assert body["outcome"] != "AUTO"
+    assert set(body["errors"].values()) == {"unavailable"}
+    assert client.get(f"/api/audit/{body['id']}").status_code == 200
+
+
+# -- point 5: a hold is tried until it holds ---------------------------------------------------
+
+
+def test_a_hold_is_tried_until_it_holds(db_target: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = server(db_target, monkeypatch)
+    with chain_lock_held(db_target, 1.5):
+        started = time.monotonic()
+        held = client.post("/api/holds", json={"reason": "a recall in the news"})
+        took = time.monotonic() - started
+    assert held.status_code == 201, held.text
+    assert took >= 1.2, took
+    assert [hold["reason"] for hold in client.get("/api/holds").json()] == ["a recall in the news"]
+
+
+def test_a_hold_that_never_holds_says_so_after_its_time(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(governance_routes, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
+    client = server(db_target, monkeypatch)
+    tried = refusing(monkeypatch, "hold_automation")
+    started = time.monotonic()
+    refused = client.post("/api/holds", json={"reason": "a recall in the news"})
+    took = time.monotonic() - started
+    assert refused.status_code == 503 and refused.json()["error"] == "StoreBusy"
+    assert len(tried) >= 3 and took < 1.0 + 1.5, (len(tried), took)

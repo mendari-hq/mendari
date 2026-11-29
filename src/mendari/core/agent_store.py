@@ -1385,7 +1385,8 @@ class AgentStore:
         problems: list[str] = []
         kept: dict[str, bytes] = {}
         sizes: dict[str, int] = {}
-        with self.store._db.session(exclusive=False) as db:
+        # A named long read (ADR-0029): every file's bytes.
+        with self.store._db.session(exclusive=False, long=True) as db:
             # Each file's content and size in one read: a purge meanwhile removes both or neither.
             for row in db.all("SELECT sha256, size, data FROM store_files"):
                 kept[str(row["sha256"])] = bytes(row["data"])

@@ -29,6 +29,12 @@ The deadline lives in a context variable per decision, measured on `time.monoton
 the shared `Decision` object (one serves every request's thread). It is not the CPU time budget
 of a bounded agent's patterns (`core/patterns.py`), which counts the decision thread's own
 work and nothing it waits for.
+
+**A stop** (ADR-0029). When the server is told to stop it drains for `MENDARI_DRAIN_S` before
+its container is cut (`stop_by`): from then on every deadline, those of the decisions in flight
+included, falls at the end of the drain at the latest, so a decision ends as a recorded one
+with a provider that failed (`timeout`), not as a cut connection; and the tries of its record
+end then too (`within_stop`).
 """
 
 from __future__ import annotations
@@ -42,6 +48,25 @@ from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)
 PASSED = "the decision's deadline passed"
+# When this process stops (`stop_by`), an instant of `time.monotonic`; None while it serves.
+_STOP: float | None = None
+
+
+def stop_by(instant: float) -> None:
+    """The process stops at `instant`: every deadline falls then at the latest, from now on,
+    those already running included (each reads it as it goes)."""
+    global _STOP
+    _STOP = instant if _STOP is None else min(_STOP, instant)
+
+
+def stopping() -> bool:
+    """Whether the process was told to stop (`stop_by`)."""
+    return _STOP is not None
+
+
+def within_stop(instant: float) -> float:
+    """`instant`, or the process's stop when that comes first."""
+    return instant if _STOP is None else min(instant, _STOP)
 
 
 def due(seconds: float | None) -> float | None:
@@ -74,9 +99,10 @@ def decision_deadline(seconds: float | None) -> Iterator[None]:
 
 
 def remaining() -> float | None:
-    """Seconds left before the deadline (0 or less once it has passed), or None outside one."""
+    """Seconds left before the deadline (0 or less once it has passed), or None outside one: the
+    process's stop when that comes first."""
     deadline = _DEADLINE.get()
-    return None if deadline is None else deadline - time.monotonic()
+    return None if deadline is None else within_stop(deadline) - time.monotonic()
 
 
 def past() -> bool:

@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from mendari.core import clock
+from mendari.core import clock, tenancy
 from mendari.core.audit._base import _Base
 from mendari.core.audit._schema import USAGE_PURPOSES
 from mendari.core.db import Session as _Session
@@ -76,6 +76,17 @@ def _add_usage(db: _Session, org: str, purpose: str, usage: Mapping[str, Metered
 
 
 class _Usage(_Base):
+    def add_usage(self, purpose: str, usage: Mapping[str, Metered]) -> None:
+        """Add remote calls to today's usage ledger, for the organization this request acts for,
+        in a session of their own, outside the chain: what a decision used that could not be
+        recorded (ADR-0029, `Decision.decide`). A decision recorded writes its own in its record's
+        transaction (`record`)."""
+        if not any(metered.calls for metered in usage.values()):
+            return
+        org = tenancy.current() or tenancy.DEFAULT_ORG
+        with self._db.session(exclusive=False) as db:
+            _add_usage(db, org, purpose, usage)
+
     def usage_ledger(
         self, org: str | None = None, *, since: str | None = None, until: str | None = None
     ) -> list[dict[str, Any]]:
