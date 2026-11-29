@@ -75,6 +75,10 @@ automate).
   history: a branch from a point in time before the migration) and a deployment of the older
   release on it: never Instant Rollback, a Rolling Release or a staged promotion, each of which
   leaves production on a deployment that cannot open the database.
+- **`mendari automation hold`** holds a Mendari store nothing has used yet, as a backup made
+  before the first decision is once restored: it refused one as never used, and such a
+  database, left unheld, could start automating once served. A database that holds no Mendari
+  store is still refused, and nothing is made in it.
 - **The scheduled monitor finishes and tells the truth.** It kept no place: a run that ran out of
   time was recorded `ok`, and the daily jobs said every agent was checked. Now the server keeps
   the day (`monitor_days`): a run claims each organization before it starts it, so two runs never
@@ -84,8 +88,9 @@ automate).
   the day's organizations were not monitored, and which. The System view's daily jobs check
   turns to attention when a day ended with organizations not checked (not at a partial run), and
   says how many were checked and how many were not; so does the one-machine install's job, which
-  calls the monitor until none is left, six times at most. The hosted schedule calls it at
-  09:00, 09:10 and 09:20 UTC.
+  calls the monitor until none is left: six calls that start organizations at most, and while
+  another run holds the rest, a call a minute, five minutes in all at most. The hosted schedule
+  calls it at 09:00, 09:10 and 09:20 UTC.
 - **The scheduled jobs of a server that may not write** (a newer release migrated its database,
   or it is on an older schema) answer `503` before any work, and each run's first read is the
   mark: such a server posts no pending alert again and records no run, delivery or checkpoint.

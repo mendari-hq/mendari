@@ -226,9 +226,8 @@ def test_the_break_glass_refuses_a_database_that_is_not_the_servers(
     assert "cannot read" in capsys.readouterr().err
     empty = tmp_path / "empty.db"
     AuditStore(empty).close()
-    assert main([*args, "--db", str(empty)]) == 1  # Mendari's, but never used
-    assert "never been used" in capsys.readouterr().err
-    assert main(["automation", "list", "--db", str(empty)]) == 0  # reading it is fine
+    assert main([*args, "--db", str(empty)]) == 0  # Mendari's, never used: held all the same
+    assert f"held in {empty}" in capsys.readouterr().err
 
     db = str(tmp_path / "server.db")
     TestClient(create_app(db_path=db, providers=SCREENED)).post(DECIDE, json=message(REFILL))
@@ -278,6 +277,33 @@ def test_no_command_prints_its_database_argument_as_given() -> None:
 
     source = Path(mendari.cli.__file__).read_text(encoding="utf-8")
     assert "{args.db}" not in source
+
+
+def test_a_store_no_decision_has_used_yet_can_be_held(
+    db_target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A backup made before the first decision, restored, is a Mendari store nothing has used:
+    its mark and its chain are there, no decision, deployment or hold. Left unheld, it could
+    start automating once served, so the break-glass holds it, as the one-machine install's
+    restore asks. A database that holds no Mendari store is still refused, and nothing is made
+    in it."""
+    from tests.support.released import catalog, execute, postgres
+
+    args = ["automation", "hold", "--all-orgs", "--reason", "restored from a backup"]
+    if postgres(db_target):  # another application's tables in the database: no store of ours
+        execute(db_target, "CREATE TABLE things (id INTEGER)")
+        before = catalog(db_target)
+        assert main([*args, "--db", db_target]) == 1
+        assert "is not a Mendari database" in capsys.readouterr().err
+        assert catalog(db_target) == before  # nothing made in it
+        execute(db_target, "DROP TABLE things")
+    AuditStore(db_target).close()  # the store, made and marked, and used by nothing
+    assert main([*args, "--db", db_target]) == 0
+    assert "held in" in capsys.readouterr().err
+    with AuditStore(db_target) as store:
+        (hold,) = store.holds(everyone=True)
+        assert hold["org"] is None and hold["reason"] == "restored from a backup"
+        assert store.verify()["ok"]
 
 
 def test_a_database_used_only_by_the_command_line_can_be_held(tmp_path: Path) -> None:

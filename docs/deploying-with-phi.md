@@ -910,7 +910,9 @@ memberships mode, `mendari usage`) and in the decisions' errors.
     the System view's daily jobs check turns to attention for that day. Each day starts at
     another organization. Its answer holds counts only: `left` (the day's organizations not
     checked yet) and `monitored` among them. On Vercel `vercel.json` runs it at 09:00, 09:10 and
-    09:20 UTC; the one-machine install calls it until none is left, six times at most;
+    09:20 UTC; the one-machine install calls it until none is left: six calls that start
+    organizations at most, and while another run holds the rest, a call a minute, five minutes
+    in all at most;
   - or `mendari monitor --db "$DATABASE_URL" --each-org` (the templates in `deploy/` run it
     daily), which reads which providers ran from the deployment records the server keeps and
     records nothing (it opens the database read-only), so it never sends a pending alert

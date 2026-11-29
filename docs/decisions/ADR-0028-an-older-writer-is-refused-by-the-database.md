@@ -238,8 +238,10 @@ as they were.
      claim old enough to take again, or no run came. (It first said the runs ran out of time,
      which the review of the release found untrue for a held claim; the System view said the
      same, and now says only the count.)
-   - `jobs.sh` calls it until none is left, six times at most; the hosted schedule calls it
-     three times, at 09:00, 09:10 and 09:20 UTC (three entries, each once a day). Both
+   - `jobs.sh` calls it until none is left: six calls that start organizations at most,
+     and while another run holds the rest, a call a minute, five minutes in all at most. The
+     hosted schedule calls it three times, at 09:00, 09:10 and 09:20 UTC (three entries, each
+     once a day). Both
      messages that said every agent was checked say how many were, and how many were not.
 
 ## What it costs
