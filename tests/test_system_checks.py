@@ -342,7 +342,8 @@ CASES: list[Case] = [
         "the agents of 4 organization(s) were checked for drift on 2026-11-23",
     ),
     (
-        # A day that ended with organizations not checked.
+        # A day that ended with organizations not checked: what is known, never why (its runs
+        # ran out of time, or a run's claim was never finished nor taken again that day).
         "scheduled_jobs",
         {
             "monitoring": {
@@ -351,7 +352,7 @@ CASES: list[Case] = [
             }
         },
         "attention",
-        "On 2026-11-23, 2 of 5 organizations were not checked for drift",
+        "On 2026-11-23, 2 of 5 organizations were not checked for drift. The alert webhook",
     ),
     (
         "scheduled_jobs",

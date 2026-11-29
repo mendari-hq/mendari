@@ -722,10 +722,11 @@ def _monitored(d: Deployment) -> tuple[str, str | None]:
             phrase += f" ({listed - done} not yet)" if shown is today else f" ({listed - done} not)"
     missed = None
     if ended is not None and int(ended["done"]) < int(ended["listed"]):
+        # What is known, never why: the day's runs ran out of time, or a run that claimed an
+        # organization never finished it and no later run that day took it again (ADR-0028).
         missed = (
             f"On {ended['day']}, {int(ended['listed']) - int(ended['done'])} of "
-            f"{int(ended['listed'])} organizations were not checked for drift: the day's "
-            "scheduled runs ran out of time before they reached them."
+            f"{int(ended['listed'])} organizations were not checked for drift."
         )
     return phrase, missed
 
@@ -803,9 +804,11 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
             label,
             "attention",
             missed,
-            "Call the monitor's route more often (the one-machine install calls it until none "
-            "is left; the hosted schedule calls it three times), or serve fewer organizations "
-            "from one deployment. The alert webhook was told which ones.",
+            "The alert webhook was told which ones. Read the monitor's log for that day: when "
+            "its runs ran out of time, call the monitor's route more often (the one-machine "
+            "install calls it until none is left; the hosted schedule calls it three times), or "
+            "serve fewer organizations from one deployment; when a run stopped in the middle "
+            "of an organization, the next day's runs check it again.",
             at=oldest,
         )
     drift = (

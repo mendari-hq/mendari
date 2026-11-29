@@ -3,10 +3,12 @@
 inputs and notes, a backup's report and the monitor.
 
 Each answers only `Authorization: Bearer $CRON_SECRET` (`require_cron`), before any database
-work: without `CRON_SECRET` it is not found. None is in the API reference. Each run is recorded
-for the System checks (`server/system_routes.py` `scheduled_run`). `chain_broken_for` makes
-what a chain that does not verify sets off, for the checkpoint here and for an operator's own
-verification there.
+work: without `CRON_SECRET` it is not found. Its first read is then the store's mark: an
+instance that may not write to its store (ADR-0028: fenced by a newer release, or on an older
+schema) answers `503` before anything is posted or recorded. None is in the API reference. Each
+run is recorded for the System checks (`server/system_routes.py` `scheduled_run`).
+`chain_broken_for` makes what a chain that does not verify sets off, for the checkpoint here and
+for an operator's own verification there.
 """
 
 from __future__ import annotations
@@ -45,6 +47,9 @@ MONITOR_SECONDS = 180.0
 # run that is over (it crashed, or was stopped mid-organization), and is taken again.
 MONITOR_CLAIM_SECONDS = 300.0
 MONITOR_NAMED = 20  # organizations the alert of those a day left names (ids), at most
+# How long a scheduled run's first read, the store's mark (`require_cron`), may take: a run
+# whose database does not answer in this time fails before it starts.
+MARK_READ_S = 10.0
 
 monitor_logger = logging.getLogger("mendari.monitor")
 
@@ -119,13 +124,22 @@ def add_scheduled_routes(
     def require_cron(request: Request, job: str) -> None:
         """A scheduled job's route answers only `Authorization: Bearer $CRON_SECRET`, before any
         database work: without CRON_SECRET set it is not found; a wrong secret (a session or a
-        key included) is `401`, logged as `<job>.refused`."""
+        key included) is `401`, logged as `<job>.refused`. Then, before any work, whether this
+        instance may write to its store (ADR-0028): a store under a refusal is answered `503`
+        with it (`WritesRefused`), and otherwise the run's first read is the store's mark
+        (`check_mark`), so a newer release's migration (fenced) or an older store put back
+        under it (not migrated) is found before anything is posted or recorded: a job writes
+        what the chain's fence does not stop (an alert's delivery, a run, a checkpoint)."""
         if not cron_secret:
             raise HTTPException(404, "Not Found")
         given = request.headers.get("authorization", "")
         if not hmac.compare_digest(given.encode(), f"Bearer {cron_secret}".encode()):
             security_log.event(f"{job}.refused", outcome="refused", reason="secret")
             raise HTTPException(401, "this route is for a scheduled job")
+        refused = store.writes_refused
+        if refused is not None:
+            raise refused
+        store.ping(MARK_READ_S)  # raises the refusal it finds: answered 503 (server/errors.py)
 
     @app.get("/api/internal/checkpoint", include_in_schema=False)
     def scheduled_checkpoint(request: Request) -> dict[str, Any]:
@@ -284,12 +298,15 @@ def add_scheduled_routes(
 
     def report_missed(webhook: AlertSettings, day: str, left: list[str], done: int) -> None:
         """One alert, the operator's: the organizations `day` ended with not monitored (ids),
-        sent by the first run of a later day that sees it, once."""
+        sent by the first run of a later day that sees it, once. It says what is known, how
+        many of the day's organizations were not monitored and which, never why: the runs ran
+        out of time, a run that claimed one never finished it while no later run found the
+        claim old enough to take again, or no run came."""
         named = ", ".join(left[:MONITOR_NAMED])
         more = f" and {len(left) - MONITOR_NAMED} more" if len(left) > MONITOR_NAMED else ""
         message = (
-            f"{len(left)} organization(s) were not monitored on {day}: the day's scheduled runs "
-            f"ran out of time after {done} ({named}{more})"
+            f"{len(left)} of {len(left) + done} organization(s) were not monitored on {day} "
+            f"({named}{more})"
         )
         incomplete = {"severity": "warning", "kind": "monitor_incomplete", "message": message}
         deliver(
