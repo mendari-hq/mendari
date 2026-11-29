@@ -81,6 +81,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -124,6 +125,43 @@ def _ms(seconds: float) -> int:
     return max(1, round(seconds * 1000))
 
 
+def _at_most(seconds: float, left: float | None) -> float:
+    """A bound (0: off) held to `left` seconds, if given: at most that, even where it is off."""
+    if left is None:
+        return seconds
+    return min(seconds, left) if seconds else left
+
+
+# The instant (`time.monotonic`) by which the sessions opened in a block must end their waits
+# (`within`), read as each wait begins: a function, so that an instant that moves (a stop's
+# drain, `providers/deadline.py` `within_stop`) is read as it is then.
+_UNTIL: ContextVar[Callable[[], float] | None] = ContextVar("mendari_db_until", default=None)
+# The least a wait is given once its instant has passed: Postgres's least bound, 1 ms.
+_LEAST_S = 0.001
+
+
+@contextmanager
+def within(until: float | Callable[[], float] | None) -> Iterator[None]:
+    """Every wait of the sessions opened in the block ends by `until` (an instant of
+    `time.monotonic`, or a function that says it when asked; None: no instant), as well as by
+    its own bound: a pooled connection, a lock (the chain's included), a statement, on Postgres
+    and on SQLite. What is left is read as each wait begins, so an instant that moves meanwhile
+    holds from the next wait on; a wait already under way keeps the bound it began with."""
+    instant = until if until is None or callable(until) else (lambda: until)
+    token = _UNTIL.set(instant)
+    try:
+        yield
+    finally:
+        _UNTIL.reset(token)
+
+
+def _left() -> float | None:
+    """The seconds left before the instant this context's waits must end by (`within`), a
+    millisecond at least; None outside one."""
+    instant = _UNTIL.get()
+    return None if instant is None else max(instant() - time.monotonic(), _LEAST_S)
+
+
 @dataclass(frozen=True)
 class Bounds:
     """How long work may wait on the database (ADR-0029), each in seconds, 0 for no bound of
@@ -148,23 +186,40 @@ class Bounds:
     readers: int = 4
     writers: int = 2
 
-    def limits(self, *, long: bool = False) -> list[str]:
-        """Each bound that is on, for the transaction it is sent in only (`SET LOCAL`)."""
-        statement_s, idle_s = self.statement_s, self.idle_s
-        if long:
-            statement_s = max(statement_s, LONG_READ_S) if statement_s else 0.0
-            idle_s = max(idle_s, LONG_READ_S) if idle_s else 0.0
+    def statement(self, *, long: bool = False, left: float | None = None) -> float:
+        """The bound of one statement (0: off): a named long read's is the longer one; with
+        `left`, the seconds before the work must end (`within`), at most that, even off."""
+        seconds = self.statement_s
+        if long and seconds:
+            seconds = max(seconds, LONG_READ_S)
+        return _at_most(seconds, left)
+
+    def limits(self, *, long: bool = False, left: float | None = None) -> list[str]:
+        """Each bound that is on, for the transaction it is sent in only (`SET LOCAL`). With
+        `left` (`within`), the lock's and a statement's are at most that, even off: the idle
+        bound is the client's own pace, and is left as it is."""
+        idle_s = self.idle_s
+        if long and idle_s:
+            idle_s = max(idle_s, LONG_READ_S)
         named = (
-            ("lock_timeout", self.lock_s),
-            ("statement_timeout", statement_s),
+            ("lock_timeout", _at_most(self.lock_s, left)),
+            ("statement_timeout", self.statement(long=long, left=left)),
             ("idle_in_transaction_session_timeout", idle_s),
         )
         return [f"SET LOCAL {name} = {_ms(seconds)}" for name, seconds in named if seconds > 0]
 
-    def begin(self, level: str, *, long: bool = False, lock_key: int | None = None) -> str:
-        """The one statement that begins a transaction at `level` with its bounds, and, given a
-        `lock_key`, takes that advisory lock (waited for the lock's bound at most)."""
-        parts = [f"BEGIN ISOLATION LEVEL {level}", *self.limits(long=long)]
+    def begin(
+        self,
+        level: str,
+        *,
+        long: bool = False,
+        lock_key: int | None = None,
+        left: float | None = None,
+    ) -> str:
+        """The one statement that begins a transaction at `level` with its bounds (each at most
+        `left`, as `limits`), and, given a `lock_key`, takes that advisory lock (waited for the
+        lock's bound at most)."""
+        parts = [f"BEGIN ISOLATION LEVEL {level}", *self.limits(long=long, left=left)]
         if lock_key is not None:
             parts.append(f"SELECT pg_advisory_xact_lock({int(lock_key)})")
         return "; ".join(parts)
@@ -261,21 +316,41 @@ RETRY_LONGEST_S = 1.0
 _T = TypeVar("_T")
 
 
-def retried(work: Callable[[], _T], *, until: float | None) -> _T:
+def _no_sooner(instant: Callable[[], float] | None, seconds: float) -> Callable[[], float] | None:
+    """`instant`, but `seconds` from now at the soonest (None stays None: no instant)."""
+    if instant is None:
+        return None
+    least = time.monotonic() + seconds
+    return lambda: max(instant(), least)
+
+
+def retried(
+    work: Callable[[], _T],
+    *,
+    until: float | Callable[[], float] | None,
+    first_s: float = 0.0,
+) -> _T:
     """`work`, tried again while the store refuses it as busy (`StoreBusy`) and there is time
-    before `until` (an instant of `time.monotonic`; None: once). Each wait between two tries is
-    drawn at random up to a ceiling that doubles after each refusal (`RETRY_FIRST_S` to
-    `RETRY_LONGEST_S`), so that work refused together does not come back together. Each try is
-    a transaction of its own, rolled back when refused, so a try after a refusal starts again
-    from nothing. The last refusal is raised as it came."""
+    before `until` (an instant of `time.monotonic`, or a function that says it, read again before
+    each try: a stop that comes meanwhile moves it; None: once). Every wait of a try ends by the
+    instant too (`within`), each its own bound at most, so the last try ends with it; the first
+    is given `first_s` at least, so that work that reaches its first try at or past the instant
+    is still tried once. Each wait between two tries is drawn at random up to a ceiling that
+    doubles after each refusal (`RETRY_FIRST_S` to `RETRY_LONGEST_S`), so that work refused
+    together does not come back together. Each try is a transaction of its own, rolled back
+    when refused, so a try after a refusal starts again from nothing. The last refusal is
+    raised as it came."""
+    instant = until if until is None or callable(until) else (lambda: until)
     tries = 0
     while True:
+        ends = instant if tries or not first_s else _no_sooner(instant, first_s)
         try:
-            return work()
+            with within(ends):
+                return work()
         except StoreBusy:
             tries += 1
             wait = random.uniform(0.0, min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
-            if until is None or time.monotonic() + wait >= until:
+            if instant is None or time.monotonic() + wait >= instant():
                 raise
             time.sleep(wait)
 
@@ -711,7 +786,7 @@ class SqliteBackend(Backend):
         """A connection whose waits for a lock are bounded: `busy_s`, else the lock's bound. The
         in-memory database is one connection, which a session holds whole: another waits for
         it as long, at most."""
-        waited = busy_s or self.bounds.sqlite_busy_s
+        waited = _at_most(busy_s or self.bounds.sqlite_busy_s, _left())  # `within`'s instant
         if self._memory is not None:
             if not self._lock.acquire(timeout=waited):
                 raise StoreBusy("lock")
@@ -1057,16 +1132,24 @@ class PostgresBackend(Backend):
         return "READ COMMITTED"
 
     @contextmanager
-    def _transaction(self, pool: Any, begin: str, timeout_s: float | None = None) -> Iterator[Any]:
-        """A connection of `pool` (waited for the connection's bound, or `timeout_s`, at most),
-        in the transaction `begin` opens with its bounds: committed when the block ends, rolled
-        back when it raises. A wait that runs out anywhere in it raises `StoreBusy`."""
+    def _transaction(
+        self, pool: Any, level: str, *, long: bool = False, lock_key: int | None = None
+    ) -> Iterator[Any]:
+        """A connection of `pool` (waited for the connection's bound at most), in a transaction
+        at `level` begun with its bounds (`Bounds.begin`), each wait also ending by the
+        instant this work must end by, if any (`within`, read as each wait begins): committed
+        when the block ends, rolled back when it raises. A wait that runs out anywhere in it
+        raises `StoreBusy`."""
         import psycopg
 
         try:
-            with pool.connection(timeout=timeout_s) as connection:
+            with pool.connection(
+                timeout=_at_most(self.bounds.connect_wait_s, _left())
+            ) as connection:
                 try:
-                    connection.execute(begin)
+                    connection.execute(
+                        self.bounds.begin(level, long=long, lock_key=lock_key, left=_left())
+                    )
                     yield connection
                 except BaseException:
                     _roll_back(connection)
@@ -1089,8 +1172,7 @@ class PostgresBackend(Backend):
             pool, lock_key = self._writers, self.lock_key
         else:
             pool, lock_key = self._readers, None
-        begin = self.bounds.begin(self._level(), long=long, lock_key=lock_key)
-        with self._transaction(pool, begin) as connection:
+        with self._transaction(pool, self._level(), long=long, lock_key=lock_key) as connection:
             yield PostgresSession(connection, exclusive=exclusive, backend=self)
 
     def _fenced_by(self, error: BaseException) -> bool:
@@ -1110,8 +1192,7 @@ class PostgresBackend(Backend):
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
         # This transaction alone: its first read takes the snapshot every later one reads.
-        begin = self.bounds.begin(self._level(snapshot=True), long=long)
-        with self._transaction(self._readers, begin) as connection:
+        with self._transaction(self._readers, self._level(snapshot=True), long=long) as connection:
             yield PostgresSession(connection, backend=self)
 
     def ping(self, sql: str, timeout_s: float) -> list[dict[str, Any]]:

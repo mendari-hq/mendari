@@ -23,7 +23,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 import httpx
@@ -34,6 +34,7 @@ from mendari import cli
 from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.errors import StoreBusy
+from mendari.providers import deadline
 from mendari.server import governance_routes, serving
 from mendari.server.app import create_app
 from mendari.standards import fhir_search
@@ -223,6 +224,67 @@ def test_a_decision_never_recorded_is_a_503_its_usage_kept_and_said(
     )
     assert line["count"] == (0 if ledger == "kept" else 1)
     assert len(line["ids"]) == 1
+
+
+@contextmanager
+def chain_lock_held_until(target: str, release: threading.Event) -> Iterator[None]:
+    """Another instance takes the chain's lock and holds it until `release` is set (or its idle
+    bound, Postgres's, ends it first)."""
+    other = AuditStore(target)
+    holding = threading.Event()
+
+    def hold() -> None:
+        with suppress(StoreBusy), other._db.session(exclusive=True):
+            holding.set()
+            release.wait(60)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    try:
+        assert holding.wait(5)
+        yield
+    finally:
+        release.set()
+        thread.join(10)
+        other.close()
+
+
+@pytest.mark.parametrize("ends", ["deadline", "drain"])
+def test_a_record_s_tries_end_when_the_decision_s_time_does(
+    ends: str, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another instance holds the chain's lock throughout. The record's every wait ends by the
+    decision's deadline, read again before each try: a stop that comes while it is tried brings
+    it to the end of the drain (`MENDARI_DRAIN_S`, 2 s here, begun 0.2 s in). Before, the
+    instant was read once, before the first try, and each try waited its own bounds: a try
+    begun before the deadline waited the lock's bound past it (8 s here, past a deadline of
+    3 s), and the drain was never seen (the tries went on to the deadline, 30 s)."""
+    monkeypatch.setattr(deadline, "_STOP", None)
+    lock_s, until_s = ("8", 3.0) if ends == "deadline" else ("0.5", 30.0)
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", lock_s)
+    monkeypatch.setenv("MENDARI_DRAIN_S", "2")
+    app = create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])
+    client = TestClient(app)
+    assert client.post(DECIDE, json=message("hello")).status_code == 200  # its deployment
+    short_deadline(monkeypatch, until_s)
+    answered: list[Any] = []
+    with chain_lock_held_until(db_target, threading.Event()):
+        started = time.monotonic()
+        asking = threading.Thread(
+            target=lambda: answered.append(client.post(DECIDE, json=message("a refill please")))
+        )
+        asking.start()
+        if ends == "drain":
+            time.sleep(0.2)
+            app.state.stop.begin()
+        asking.join(40)
+        took = time.monotonic() - started
+    (refused,) = answered
+    assert refused.status_code == 503 and refused.json()["error"] == "DecisionUnrecorded"
+    if ends == "deadline":
+        assert 3.0 - 0.2 <= took < 3.0 + 1.0, took
+    else:  # the drain's end, and the try under way then, which keeps its bound (0.5 s)
+        assert took < 2.2 + 0.5 + 1.0, took
 
 
 def test_a_hold_unread_once_the_models_answered_is_assumed_and_the_decision_kept(

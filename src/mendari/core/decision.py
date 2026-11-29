@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequenc
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -21,7 +22,7 @@ from jsonschema import ValidationError
 from mendari.core import actions, input_schema, tenancy
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
-from mendari.core.db import retried
+from mendari.core.db import retried, within
 from mendari.core.origin import (
     MAX_BOUNDED_TEXT_CHARS,
     UNAPPROVED,
@@ -241,6 +242,11 @@ class DecisionResult:
 
 # Called the first time an organization reaches one of its daily quotas (org, metric, limit).
 QuotaReached = Callable[[str, str, int], None]
+# What a decision's record is given at the least for its first try, and what it used for its
+# write when it stays unrecorded (ADR-0029): a decision whose remote call was cut at its
+# deadline, or at a stop's drain, reaches its record then, and is still tried. The two are
+# under the five seconds `mendari serve` waits beyond the drain.
+RECORD_FIRST_S = 2.0
 # Why a remote call was not made when the store was too busy to count its budget.
 BUDGET_BUSY = "its daily budget could not be counted: the database was busy"
 # Read once the models have answered, and been paid for (ADR-0029): a hold, or a registry's
@@ -963,19 +969,28 @@ class Decision:
         """Record a decision that was made (ADR-0029): its result is in memory and its model
         calls are paid for, so a record that meets a busy store is tried again, after a wait
         drawn at random, until the decision's deadline (`until`; the process's stop, when that
-        comes first). Still refused: what it used is written to the usage ledger in a session
-        of its own, and `DecisionUnrecorded` is raised (the route answers `503`)."""
+        comes first, read again before each try and each wait), and every wait of a try ends by
+        then too (`db.retried`). Still refused: what it used is written to the usage ledger in a
+        session of its own, and `DecisionUnrecorded` is raised (the route answers `503`). The
+        first try, and that write, have `RECORD_FIRST_S` at least: a decision whose remote call
+        was cut at its deadline reaches its record then."""
         store = self.store
         assert store is not None
-        until = None if until is None else within_stop(until)
+        instant = None if until is None else partial(within_stop, until)
         try:
-            retried(lambda: store.record(result, inputs, store_input=store_input), until=until)
+            retried(
+                lambda: store.record(result, inputs, store_input=store_input),
+                until=instant,
+                first_s=RECORD_FIRST_S,
+            )
         except DecisionUnrecorded:
             raise
         except StoreBusy as busy:
             unkept = 0
             try:
-                store.add_usage("decision", result.usage)
+                least = time.monotonic() + RECORD_FIRST_S
+                with within(None if instant is None else max(instant(), least)):
+                    store.add_usage("decision", result.usage)
             except StoreBusy:
                 unkept = sum(metered.calls for metered in result.usage.values())
             raise DecisionUnrecorded(result.id, busy.wait, calls_unkept=unkept) from None
