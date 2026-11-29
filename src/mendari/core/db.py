@@ -311,7 +311,8 @@ class Backend(ABC):
         refusal this process is under: one it was already under, or the mark of another
         version than this release's (a newer release migrated it: fenced; an older one put
         back under it, as a restore would: not migrated). Raises whatever the database raised
-        when it does not answer. Readiness calls it, at most every few seconds."""
+        when it does not answer. Readiness calls it when asked (at most every few seconds), and
+        each scheduled job first (`server/scheduled_routes.py` `require_cron`)."""
         # The mark, in a statement that also names the chain's table: one round trip that fails
         # when either is gone (another database, or one emptied under the server).
         rows = self.ping(

@@ -224,8 +224,12 @@ class ClientError(MendariError):
 class WritesRefused(MendariError):
     """This process writes nothing to the store's database (ADR-0028), and says why: its schema
     is older than this release's and nobody told this process to migrate it (`NotMigrated`), or
-    a newer release migrated it under this process (`WriterFenced`). Every write raises it,
-    reads go on, and the server answers a write with a `503`, readiness with `code`."""
+    a newer release migrated it under this process (`WriterFenced`). Every write raises it. A
+    read answers only where it writes nothing: with sign-in on, signing in, a session's refresh
+    and a rate-limit bucket are writes, and so is an agent's first use in a process (its
+    deployment's record), so most requests answer `503` then; in open mode with the rate
+    limits off, reads answer. The server answers a write with a `503`, a scheduled job with a
+    `503` before any work, and readiness with `code`: the state is read there and in the log."""
 
     code = "refused"
 
@@ -248,10 +252,11 @@ class NotMigrated(WritesRefused):
 
 
 class WriterFenced(WritesRefused):
-    """The database refused this process's chained write: a newer release migrated it under this
-    process, and its chain's table now takes only that release's writer. Nothing more is
-    written from here; the process keeps reading and does not exit (a restart would meet the
-    newer schema at open)."""
+    """A newer release migrated the database under this process, and its chain's table now takes
+    only that release's writer: met when the database refused a chained write, or when a read
+    of the mark found the newer one (readiness, a scheduled job's first read). Nothing more is
+    written from here; the process keeps running, reading what writes nothing, and does not exit
+    (a restart would meet the newer schema at open)."""
 
     code = "fenced"
 

@@ -610,7 +610,10 @@ never a key); decisions and the chain itself are never touched. In this order:
    `/api/health` (signed in) shows the new key's id as `phi_keys.current`. Delete or protect the
    deployments built before the swap (on Vercel, never Instant Rollback to one): once the
    rotation begins they refuse to seal with the old key, so their decisions fail rather than
-   leave values behind.
+   leave values behind. Never roll back across a release that migrated the database either
+   ([Upgrades and going back](operations/upgrades.md)): a deployment of the release before
+   cannot open it. Going back across a migration is a restore of the database (Neon's history:
+   a branch made from a point in time before it) and a deployment of the older release on it.
 4. **Re-seal.** From a machine that reaches the database, outside the daily purge (08:00 UTC),
    with a `0600` file holding `MENDARI_PHI_MODE=encrypt`, `MENDARI_PHI_KEY`,
    `MENDARI_PHI_READ_KEYS` and `MENDARI_INPUT_HASH_KEY` as deployed:
@@ -1071,7 +1074,7 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_PHI_READ_KEYS` | none | Under `encrypt`, up to 4 keys (base64, comma-separated) the deployment opens with but never seals: the previous key during a rotation, or the next one before it becomes current | 3 |
 | `MENDARI_RETENTION_DAYS` | 30 (1 to 36500) | How long kept inputs and notes are kept, by `mendari phi purge` and the scheduled purge | 3 |
 | `CRON_SECRET` | unset: no scheduled purge, checkpoint or monitor | At least 16 random characters, no spaces around them: Vercel Cron's bearer token for `/api/internal/retention`, `/api/internal/checkpoint` and `/api/internal/monitor` (otherwise unused, with a warning: they stay off) | 3 |
-| `MENDARI_MIGRATE` | `off` for `mendari serve`; `on` for the hosted entry point (its environments each have a database of their own) | `on`: the server brings its database's stores up to this release's schema when it starts; `off`: only `mendari migrate` (or the one-machine install's `migrate`) does, and a server on an older database reads it, writes nothing and says `not_migrated` on readiness ([Upgrades and going back](operations/upgrades.md)). Anything else stops the server | 1 |
+| `MENDARI_MIGRATE` | `off`, for `mendari serve` and the hosted entry point alike | `on`: the server brings its database's stores up to this release's schema when it starts (on Vercel, set it for Production and Preview, which each have a database of their own, never for Development); `off`: only `mendari migrate` (or the one-machine install's `migrate`) does, and a server on an older database reads it, writes nothing and says `not_migrated` on readiness until it is restarted ([Upgrades and going back](operations/upgrades.md)). A migration waits 5 s at most for a table another transaction holds, then changes nothing and refuses. Anything else stops the server | 1 |
 | `MENDARI_CHECKPOINT_KEY` | unset: nothing signed or published | 32 random bytes in base64, the Ed25519 key that signs the daily checkpoint (`GET /api/audit/checkpoint`); a malformed one stops the server | 3 |
 | `MENDARI_MAX_BODY_BYTES` | 4 MiB (64 KiB at least) | The largest request body; a `413` above it | 1 |
 | `MENDARI_REGISTRY_URL` | unset: the console offers no registry | The agent registry the console's Agents view searches and adds from, and the one `mendari pull` reads: https (plain http to this machine only), with no user or password in it; anything else stops the server, naming the setting and never its value. Adding a version from it also needs `MENDARI_AGENT_STORE=on` ([Adopting an agent](guides/adopting-an-agent.md)) | 5 |

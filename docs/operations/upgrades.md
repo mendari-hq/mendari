@@ -1,8 +1,9 @@
 # Upgrades and going back
 
 A release that changes what Mendari keeps in its database raises the database's **mark**, and
-the database then refuses what an older release writes. An upgrade across a mark is forward
-only: going back is a restore of a backup made before it
+the database then refuses what an older release chains (its decisions, reviews, actions and
+the rest of its audit trail). An upgrade across a mark is forward only: going back is a restore
+of a backup made before it
 ([ADR-0028](../decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)).
 
 ## The mark
@@ -23,15 +24,23 @@ another, or none, as an older release's does: a trigger before insert on the cha
 (`audit_events`, and the registry's `hub_events`), on SQLite and Postgres. Nothing of the
 refused transaction is kept, and the error the older release meets says what to do: `this
 database was migrated to mendari-engine/2: stop this engine and run the release that writes
-that mark`. So an engine of the release before that is still running when the database is
-migrated writes nothing more to it.
+that mark`.
+
+So an engine of the release before that is still running when the database is migrated makes
+no decision, review, action, held text, note, hold or approval there any more: each is
+chained, and its whole transaction is refused. It is not stopped, though, and what it writes
+outside the chain goes on until it is: sign-in sessions, a user's profile, OAuth tokens,
+rate-limit buckets, usage counters, alert deliveries and the alerts they post, the scheduled
+jobs' records, checkpoints, capability versions and the agent store's upload parts. Stopping it
+remains your step (below).
 
 ## Upgrading
 
 The order, wherever Mendari runs:
 
 1. **Stop every engine of the older release** that serves the database: from the migration on,
-   the database refuses what they write, and they cannot open it again.
+   the database refuses what they chain, they go on writing what is not chained (above), and
+   they cannot open it again.
 2. **Back the database up** (the [incident runbook](incident-runbook.md#backup-and-restore)
    says how). This backup is how you go back.
 3. **Migrate it by name**, with the new release:
@@ -43,17 +52,35 @@ The order, wherever Mendari runs:
 
    It migrates every store the database holds (the engine's, and the registry's where its
    tables are), each in one transaction under its own lock, and says what it did, a line a
-   store (`mendari-engine: migrated from /1 to /2`). A second run finds nothing to do.
+   store as soon as each is done (`mendari-engine: migrated from /1 to /2`): a store migrated
+   before another one's migration refused stays migrated. A second run finds nothing to do.
+
+   **A reader holds it back, 5 seconds at most.** On Postgres the migration changes the chain's
+   table, which takes the table whole: it waits for every transaction that is reading it (a
+   verification or an export reads the chain in one transaction until it ends), and while it
+   waits, every other reader of the table queues behind it (readiness's read of the mark among
+   them, so readiness may say `unreachable` on every instance) and every chained write of every
+   engine waits for the schema's lock it holds. So it waits 5 seconds at most for a table, then
+   changes nothing and says so: `The migration of mendari-engine waited 5 s for a table and
+   gave up, so nothing of mendari-engine was changed: another transaction holds audit_events
+   ...`. Run it again once that reader has ended (on a busy deployment, run it outside the
+   scheduled checkpoint and any verification or export). SQLite's readers never hold it back.
 4. **Start the new release.**
 
 Only a named step migrates. A server started on an older database does not migrate it: it opens
 it to read only, says why on readiness (`checks.database: not_migrated`, `503`) and in its log
 (`store.not_migrated`), answers every write with a `503` whose `detail` names `mendari
-migrate`, and records nothing; restart it once the database is migrated. A command that writes
-(`decide --db`, `automation hold`, `audit checkpoint`, `phi purge`, `mcp`, ...) refuses with the
-same words, before a provider sees anything; a read-only one (`audit verify`, `audit export`)
-reads what the older schema holds. To have a server migrate when it starts, as a deployment with
-one database per environment may, set `MENDARI_MIGRATE=on`.
+migrate`, and records nothing. It stays so until it is restarted, even once the database is
+migrated: restart it then. Reads answer only where reading writes nothing, so in practice
+little does: with sign-in on, signing in, a session's refresh and a rate-limit bucket are
+writes, and an agent's first use in a process records its deployment, so most routes answer
+`503` and nobody can sign in; in open mode with the rate limits off, reads answer. Read the
+state from readiness and the log, not the console. A command that writes (`decide --db`, `automation hold`, `audit
+checkpoint`, `phi purge`, `mcp`, ...) refuses with the same words, before a provider sees
+anything; a read-only one (`audit verify`, `audit export`) reads what the older schema holds.
+To have a server migrate when it starts, as a deployment with one database per environment
+may, set `MENDARI_MIGRATE=on`; a start whose migration gave up waiting (above) fails, and the
+next start tries again.
 
 **The one-machine install** does it in one command: `./mendari-site upgrade` verifies the audit
 trail with the new version (read-only), reads the settings with it, backs up, stops the front,
@@ -62,19 +89,31 @@ records the new version and starts it. If the migration fails, the database is a
 the version before starts again
 ([Install at your site](../guides/install-at-your-site.md#upgrades)).
 
-**The hosted deployment** (Vercel) migrates its own environment's database when a new release
-starts there: production and each preview have a database of their own (a Neon branch each).
-An instance of the release before that is still warm answers a write with an error until the
-platform retires it. `MENDARI_MIGRATE=off` keeps an environment's database as it is.
+**The hosted deployment** (Vercel) migrates its environment's database when a new release
+starts there only where `MENDARI_MIGRATE=on` is set, as every other start: set it for
+Production and for Preview, which each have a database of their own (a Neon branch each), and
+never for Development, so that `vercel dev` with the project's settings pulled, or a preview
+that shares production's database by a misconfiguration, migrates nothing. An instance of the
+release before that is still warm answers a chained write with an error until the platform
+retires it, and writes what is not chained meanwhile (above). A cold start whose migration
+gave up waiting for the chain's table (above) fails that request, and the next start tries
+again. Across a mark, promote the new release whole: a Rolling Release or a staged promotion
+keeps the older deployment serving part of production on a database it cannot open once the
+new one has migrated it.
 
 ## An engine fenced while it runs
 
 When a newer release migrates the database under a running engine of this release, the engine
-meets the fence at its next chained write, or at readiness, which reads the mark with the
-chain's table every few seconds. From then on it writes nothing: every write is a `503`
-(`WriterFenced`), readiness says `fenced` (`503`), and the security log has `writer.fenced`.
-It keeps running, and reads what it can; a restart would meet the newer mark at open. Retire
-it, and run the newer release.
+learns it at the first of: its next chained write, which the database refuses; readiness, when
+something asks it (the Kubernetes template's readiness probe does every 10 seconds, and
+`./mendari-site status` when you run it; the one-machine install's own healthcheck asks
+liveness, which reads nothing, and on Vercel nothing asks unless a status page or a probe of
+yours calls `/api/health/ready`); or a scheduled job, whose first read is the mark. Until then, what it writes outside the chain goes
+on, as an older release's does (above). From then on it writes nothing: every write is a `503`
+(`WriterFenced`), a scheduled job answers `503` before it posts or records anything, readiness
+says `fenced` (`503`), and the security log has `writer.fenced`. It keeps running, and reads
+only what reading writes nothing for (above); a restart would meet the newer mark at open.
+Retire it, and run the newer release.
 
 ## Going back
 
@@ -89,6 +128,13 @@ it, and run the newer release.
   starts it (the upgrade names the file, and keeps it in `backups/.upgrade`). Elsewhere: restore
   the backup into a new database ([the runbook](incident-runbook.md#backup-and-restore)) and
   run the older release on it.
+- **On the hosted deployment** (Vercel), never go back across a mark by the platform's means:
+  Instant Rollback, a Rolling Release or a staged promotion would leave production on a
+  deployment that cannot open the database (`This database was made by a newer Mendari`), and
+  every request there fails. Going back is a restore of the database to a point before the
+  migration (Neon's history: a branch made from a point in time before it, given to Production
+  as its database), then a deployment of the older release on it; what was decided since is not
+  on that branch. Within one mark, Instant Rollback works as it always has.
 
 A backup an older release made can also be restored under the newer release: `./mendari-site
 restore` migrates it with the version that will serve it before it writes to it, and elsewhere
@@ -99,6 +145,7 @@ restore` migrates it with the version that will serve it before it writes to it,
 | Where | What it says |
 |---|---|
 | `GET /api/health/ready` | `checks.database`: `not_migrated` (an older schema: run `mendari migrate`), `fenced` (a newer release migrated it under this instance), `ok` or `unreachable` |
-| An answer to a write | `503`, `error` `NotMigrated` or `WriterFenced`, `detail` saying what to do |
+| An answer to a write, or to a scheduled job | `503`, `error` `NotMigrated` or `WriterFenced`, `detail` saying what to do |
+| `mendari migrate`, a start told to migrate | `The migration of … waited 5 s for a table and gave up`: a verification or an export held the chain's table; nothing of that store changed, run it again |
 | The security log | `store.migrated` (a server that migrated at its start), `store.not_migrated`, `writer.fenced` |
 | The System view | Database: attention, with the step to take |
