@@ -9,14 +9,21 @@
 #   jobs.sh backup                 a backup now; exit 1 when it failed
 #   jobs.sh forks                  exit 1 when the audit trail holds a fork; read-only
 #   jobs.sh restore-into DB FILE   a new database DB holding the backup FILE (in /backups)
-#   jobs.sh swap DB KEPT           DB takes the live database's place, which is kept as KEPT
+#   jobs.sh swap DB KEPT           DB takes the live database's place, which is kept as KEPT:
+#                                  both names change, or neither
 #   jobs.sh drop DB                drop a database a restore made
 #
 # The jobs, in order:
 #   1. retention: delete kept inputs and notes past their retention.
 #   2. checkpoint: verify the audit trail from its last checkpoint and record the next one.
-#   3. monitor: check every agent for drift, and send the alerts still waiting.
-#   4. backup: pg_dump the database, read the file back, drop the backups past their days.
+#   3. monitor: check each organization's agents for drift, and send the alerts still waiting.
+#      The engine keeps the day: each call goes on where the last stopped, and a finished day
+#      does nothing, so the route is called until none is left: MONITOR_CALLS calls that start
+#      organizations at most, and while another run holds the ones left, a call a minute, five
+#      minutes in all at most (a claim a crashed run left is taken again once five minutes old).
+#   4. backup: pg_dump the database, read the file back, drop the backups past their days, but
+#      the one the last upgrade that migrated the database made (named in .upgrade): going back
+#      across that migration is its restore.
 #
 # The first three are the engine's own scheduled routes, called with the jobs' secret: the
 # engine records each run (the System view shows them), and it is the engine that tells the
@@ -40,6 +47,14 @@ DAY=86400
 SETTLED=72000
 # How long one route may take: the monitor is given three minutes by the engine itself.
 PATIENCE=900
+# How many times the monitor's route is called in a run when each call starts organizations, at
+# most (each call starts no organization after three minutes, and leaves the rest to the next).
+MONITOR_CALLS=${MONITOR_CALLS:-6}
+# A call that starts none while some are left: another run holds them, and its claims are taken
+# again once five minutes old (the engine's MONITOR_CLAIM_SECONDS), so the next call waits this
+# long, and the waits come to MONITOR_WAIT at most.
+MONITOR_PAUSE=${MONITOR_PAUSE:-60}
+MONITOR_WAIT=${MONITOR_WAIT:-300}
 
 failed=0
 
@@ -100,25 +115,68 @@ checkpoint() {
     esac
 }
 
+# number KEY JSON: the whole number the engine's answer gives KEY (nothing when it gives none).
+number() {
+    printf '%s' "$2" | sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p"
+}
+
 monitor() {
-    if ! body=$(call GET /api/internal/monitor); then
-        problem "monitor: the agents were not checked for drift"
-        return
-    fi
-    case $body in
-    *'"not_delivered":0'*)
-        say "monitor: every agent was checked for drift"
-        ;;
-    *)
+    calls=0
+    started=0
+    waited=0
+    lost=0
+    while :; do
+        calls=$((calls + 1))
+        if ! body=$(call GET /api/internal/monitor); then
+            problem "monitor: the agents were not checked for drift"
+            return
+        fi
+        case $body in
+        *'"not_delivered":0'*) ;;
+        *) lost=1 ;;
+        esac
+        left=$(number left "$body")
+        checked=$(number monitored "$body")
+        if [ "${left:-0}" -eq 0 ]; then
+            break
+        fi
+        if [ "$(number organizations "$body")" != 0 ]; then
+            # It ran out of time with some left: the next call goes on at once.
+            started=$((started + 1))
+            [ "$started" -lt "$MONITOR_CALLS" ] || break
+        else
+            # It started none: another run holds the ones left, until it finishes them or its
+            # claims are old enough to be taken again.
+            [ "$waited" -lt "$MONITOR_WAIT" ] || break
+            sleep "$MONITOR_PAUSE"
+            waited=$((waited + MONITOR_PAUSE))
+        fi
+    done
+    if [ "$lost" -ne 0 ]; then
         problem "monitor: an alert could not be delivered to the alert webhook"
-        ;;
-    esac
+    fi
+    if [ "${left:-0}" -eq 0 ]; then
+        say "monitor: the agents of ${checked:-0} organization(s) were checked for drift today, and none is left"
+    else
+        problem "monitor: the agents of ${checked:-0} organization(s) were checked for drift today, and $left were not, after $calls calls: they are left for tomorrow's run, and the System view says so"
+    fi
 }
 
 # report OUTCOME: tell the engine how the backup ended, for the System view.
 report() {
     call POST "/api/internal/backup?outcome=$1" >/dev/null ||
         say "the backup's outcome ($1) could not be reported to the engine" >&2
+}
+
+# Drop the backups past their days, but the one the last upgrade that migrated the database
+# made, which its note names (.upgrade, written by mendari-site): going back across that
+# migration is its restore, so it stays until the next upgrade that migrates.
+prune() {
+    noted=$(sed -n 's/^backup=//p' "$BACKUPS/.upgrade" 2>/dev/null | tail -n 1)
+    find "$BACKUPS" -maxdepth 1 -name 'mendari-*.dump' -mtime "+$KEEP_DAYS" |
+        while IFS= read -r old; do
+            [ "${old##*/}" = "$noted" ] || rm -f "$old"
+        done
 }
 
 backup() {
@@ -130,7 +188,7 @@ backup() {
     if pg_dump --format=custom --file "$partial" && pg_restore --list "$partial" >/dev/null; then
         mv "$partial" "$kept"
         say "backup: $(basename "$kept")"
-        find "$BACKUPS" -maxdepth 1 -name 'mendari-*.dump' -mtime "+$KEEP_DAYS" -exec rm -f {} \;
+        prune
         report ok
     else
         rm -f "$partial"
@@ -229,7 +287,8 @@ restore-into)
 swap)
     database_name "${2:-}"
     database_name "${3:-}"
-    psql -q -v ON_ERROR_STOP=1 -d postgres \
+    # One transaction: both names change, or neither, and the database in use is as it was.
+    psql -q -v ON_ERROR_STOP=1 --single-transaction -d postgres \
         -c "ALTER DATABASE \"$PGDATABASE\" RENAME TO \"$3\"" \
         -c "ALTER DATABASE \"$2\" RENAME TO \"$PGDATABASE\""
     ;;

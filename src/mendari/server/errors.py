@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: Apache-2.0
+"""How the server answers an error, and the handlers that give those answers.
+
+`{"error", "detail"}` on Mendari's own API; an OperationOutcome on FHIR routes (`fhir_route`,
+`operation_outcome`); a page where a browser is signing in or was launched from an EHR; OAuth's
+shape at the token endpoint (`error_response`, `limited_response`). A Mendari error's status is
+its type's (`_STATUS`), a provider's its code's (`_PROVIDER_STATUS`). `add_error_handlers`
+registers the handlers: a Mendari error, a request FastAPI refuses (answered without the
+`input` it would echo), an HTTP error, and a bug, which is a `500` that says nothing about the
+input.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from mendari.core import clock
+from mendari.core.https_only import is_local_host
+from mendari.errors import (
+    AgentNotFoundError,
+    AgentValidationError,
+    AuthError,
+    CdsHooksError,
+    ClientError,
+    FhirError,
+    FhirStructureError,
+    InvitationRefused,
+    LabelError,
+    MendariError,
+    NoAssignment,
+    NoteError,
+    PrefetchRequired,
+    ProviderError,
+    ReviewError,
+    ScopeError,
+    SmartError,
+    UnknownCard,
+    WritesRefused,
+)
+from mendari.server import security_log
+from mendari.server.backend_services import TOKEN_PATH, oauth_error, throttled
+from mendari.server.headers import HSTS, SECURITY_HEADERS
+from mendari.server.limits import RateLimited
+from mendari.server.smart_routes import error_page
+
+_STATUS = {
+    AgentNotFoundError: 404,
+    ReviewError: 409,
+    NoteError: 422,
+    FhirStructureError: 400,  # before FhirError: the first match wins
+    PrefetchRequired: 412,  # CDS Hooks 2.0: neither the prefetch nor a fhirServer to read it from
+    FhirError: 422,
+    AgentValidationError: 422,
+    ScopeError: 422,
+    ClientError: 422,
+    NoAssignment: 404,  # unknown, another's or closed: one answer (a grader's route)
+    LabelError: 422,  # names the criterion, never the value
+    CdsHooksError: 400,
+    UnknownCard: 404,  # card feedback: unknown, another's or another caller's, one answer
+    RateLimited: 429,
+    # This instance writes nothing to its database (ADR-0028): an older schema nobody told it to
+    # migrate, or a newer release's fence. Not the caller's: another instance may take it.
+    WritesRefused: 503,
+}
+# A provider that cannot answer: not set up here, or the upstream service failed; never a client
+# error.
+_PROVIDER_STATUS = {
+    "not_configured": 503,
+    "credential_unavailable": 503,
+    "insufficient_credit": 503,
+    "budget_exhausted": 429,
+    "quota_exhausted": 429,
+    "invalid_input": 400,
+}
+_PROVIDER_UPSTREAM = 502
+# FHIR routes answer errors with an OperationOutcome: its issue type, by HTTP status.
+_FHIR_ROUTE = re.compile(r"^/(fhir/|api/agents/[^/]+/[^/]+/fhir/)")
+
+
+def fhir_route(path: str) -> bool:
+    """Whether `path` is a FHIR route: under `/fhir/`, or an agent's `fhir/decide`. FHIR routes
+    take and answer FHIR R4 JSON only, and answer an error with an OperationOutcome."""
+    return _FHIR_ROUTE.match(path) is not None
+
+
+_ISSUE_TYPE = {
+    400: "invalid",
+    401: "login",
+    403: "forbidden",
+    404: "not-found",
+    405: "not-supported",
+    409: "conflict",
+    413: "too-costly",
+    422: "processing",
+    429: "throttled",
+    502: "transient",
+    503: "not-supported",
+}
+
+
+def identified(body: dict[str, Any]) -> dict[str, Any]:
+    """A JSON error body with the request's id (`X-Request-Id`), for a person to quote."""
+    rid = security_log.request_id()
+    return body if rid is None else {**body, "request_id": rid}
+
+
+def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
+    """`{"error", "detail"}` on Mendari's own API (and an invitation refusal's `reason`); an
+    OperationOutcome on FHIR routes. A
+    sign-in refusal carries its `WWW-Authenticate` challenge, a `429` its `Retry-After`."""
+    asked = error.challenge if isinstance(error, AuthError) else None
+    headers = {"WWW-Authenticate": asked} if asked else {}
+    headers.update(retry_headers(error))
+    if not fhir_route(path):
+        said: dict[str, Any] = {"error": type(error).__name__, "detail": str(error)}
+        if isinstance(error, InvitationRefused):  # which refusal: a fixed code
+            said["reason"] = error.reason
+        return JSONResponse(identified(said), status, headers=headers)
+    if isinstance(error, FhirStructureError):
+        return operation_outcome(status, [{"code": "structure", **i} for i in error.issues])
+    code = _ISSUE_TYPE.get(status, "processing")
+    if isinstance(error, AgentNotFoundError):
+        code = "not-found"
+    return operation_outcome(status, [{"code": code, "diagnostics": str(error)}], headers)
+
+
+def retry_headers(error: MendariError) -> dict[str, str]:
+    """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, and for a
+    daily budget or quota, which start over at local midnight."""
+    if isinstance(error, RateLimited):
+        seconds = error.retry_after
+    elif isinstance(error, ProviderError) and error.code in ("budget_exhausted", "quota_exhausted"):
+        seconds = clock.seconds_until_tomorrow()
+    else:
+        return {}
+    return {"Retry-After": str(seconds), "Cache-Control": "no-store"}
+
+
+def limited_response(path: str, error: RateLimited) -> Response:
+    """A `429` in the shape the route speaks: OAuth's at the token endpoint, a page for a
+    browser signing in or launched from an EHR, an OperationOutcome on FHIR routes, else JSON.
+    Always with `Retry-After` and `no-store`."""
+    if path == TOKEN_PATH:
+        return oauth_error(throttled(error.retry_after))
+    if path in ("/auth/login", "/smart/launch"):
+        page = error_page(
+            f"Too many sign-ins from your network: try again in {error.retry_after} s.", 429
+        )
+        page.headers.update(retry_headers(error))
+        return page
+    return error_response(path, 429, error)
+
+
+def operation_outcome(
+    status: int, issues: list[dict[str, str]], headers: Mapping[str, str] | None = None
+) -> JSONResponse:
+    """A FHIR R4 OperationOutcome of `error` issues ({code, diagnostics, expression?})."""
+    body = {
+        "resourceType": "OperationOutcome",
+        "issue": [
+            {
+                "severity": "error",
+                "code": issue["code"],
+                "diagnostics": issue["diagnostics"],
+                **({"expression": [issue["expression"]]} if issue.get("expression") else {}),
+            }
+            for issue in issues
+        ],
+    }
+    return JSONResponse(
+        body, status, headers=dict(headers or {}), media_type="application/fhir+json"
+    )
+
+
+def add_error_handlers(app: FastAPI, *, csp: str) -> None:
+    """Register the handlers. `csp` is the dashboard's Content-Security-Policy: the answer to
+    an unexpected error sets it itself."""
+
+    @app.exception_handler(MendariError)
+    async def _error(request: Request, error: MendariError) -> Response:
+        status = next((code for kind, code in _STATUS.items() if isinstance(error, kind)), 400)
+        if isinstance(error, SmartError | AuthError):
+            status = error.status
+        if isinstance(error, ProviderError):
+            status = _PROVIDER_STATUS.get(error.code, _PROVIDER_UPSTREAM)
+        if request.url.path.startswith(("/smart/", "/auth/")):
+            page = error_page(str(error), status)
+            page.headers.update(retry_headers(error))
+            return page
+        return error_response(request.url.path, status, error)
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(request: Request, error: RequestValidationError) -> Response:
+        """FastAPI's 422, without the `input` and `ctx` it would echo: a request body can carry
+        case text, and errors end up in logs and browser consoles."""
+        problems = [
+            {"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": e.get("msg")}
+            for e in error.errors()
+        ]
+        if fhir_route(request.url.path):
+            issues = [
+                {
+                    "code": "structure",
+                    "expression": ".".join(map(str, p["loc"][1:])) or "body",
+                    "diagnostics": str(p["msg"]),
+                }
+                for p in problems
+            ]
+            return operation_outcome(400, issues)
+        return JSONResponse(identified({"detail": problems}), 422)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, error: StarletteHTTPException) -> Response:
+        if fhir_route(request.url.path):
+            code = _ISSUE_TYPE.get(error.status_code, "processing")
+            issue = {"code": code, "diagnostics": str(error.detail)}
+            return operation_outcome(error.status_code, [issue], error.headers)
+        body = identified({"detail": error.detail})
+        return JSONResponse(body, error.status_code, error.headers)
+
+    @app.exception_handler(Exception)
+    async def _unexpected(request: Request, error: Exception) -> Response:
+        """A bug: a JSON 500 that says nothing about the input (the security log has its type
+        and frames). It is answered outside the middleware, so it sets the security headers and
+        the request id itself."""
+        rid = getattr(request.state, "request_id", None)
+        headers = {
+            **SECURITY_HEADERS,
+            "Content-Security-Policy": csp,
+            "Cross-Origin-Embedder-Policy": "require-corp",
+            "Cache-Control": "no-store",
+            **(
+                {"Strict-Transport-Security": HSTS}
+                if not is_local_host(request.url.hostname)
+                else {}
+            ),
+            **({"X-Request-Id": rid} if rid else {}),
+        }
+        if fhir_route(request.url.path):
+            issue = {"code": "exception", "diagnostics": "internal error"}
+            return operation_outcome(500, [issue], headers)
+        body = {"error": "InternalError", "detail": "internal error"}
+        return JSONResponse({**body, **({"request_id": rid} if rid else {})}, 500, headers=headers)

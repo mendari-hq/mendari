@@ -30,7 +30,6 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari import cli as cli_module
 from mendari.cli import main
-from mendari.core import audit as audit_module
 from mendari.core.phi import PhiMode, PhiPolicy
 from mendari.errors import MendariError, NoteError
 from mendari.server.app import create_app, mounted_routes
@@ -45,6 +44,7 @@ from tests.conftest import (
     hosted,
     message,
     security_lines,
+    set_in_store,
     signed_in,
 )
 from tests.test_record_hygiene import (
@@ -695,7 +695,7 @@ def test_purging_everything_is_asked_for_on_the_command_line(
 def test_retention_purges_in_batches_and_chains_a_summary(
     db_target: str, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(audit_module, "PURGE_BATCH", 2)
+    set_in_store(monkeypatch, "PURGE_BATCH", 2)
     store = AuditStore(db_target, phi=policy("encrypt"))
     assert store.last_purge() is None
     decide = Decision(triage_agent, store=store)
@@ -777,12 +777,16 @@ def test_vercel_schedules_the_purge_the_monitor_and_the_checkpoint_daily(
 ) -> None:
     """The hosted schedule (LP-21n): each job once a day in an hour of its own, the purge two
     hours before the checkpoint, so the day's signed head covers what the purge chained even
-    when a run starts late in its hour. Each is a route of the server's that runs with Vercel
-    Cron's secret and refuses a request without it."""
+    when a run starts late in its hour. The monitor is called three times, ten minutes apart
+    (ADR-0028): each run goes on where the last stopped, a finished day does nothing, and each
+    entry is once a day, as a plan that runs a job once a day takes it. Each is a route of the
+    server's that runs with Vercel Cron's secret and refuses a request without it."""
     crons = json.loads((ROOT / "vercel.json").read_text())["crons"]
     assert crons == [
         {"path": "/api/internal/retention", "schedule": "0 8 * * *"},
         {"path": "/api/internal/monitor", "schedule": "0 9 * * *"},
+        {"path": "/api/internal/monitor", "schedule": "10 9 * * *"},
+        {"path": "/api/internal/monitor", "schedule": "20 9 * * *"},
         {"path": "/api/internal/checkpoint", "schedule": "0 10 * * *"},
     ]
     paths = {getattr(route, "path", "") for route in create_app(db_path=tmp_path / "b.db").routes}

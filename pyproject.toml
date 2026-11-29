@@ -1,6 +1,6 @@
 [project]
 name = "mendari"
-version = "0.2.0"
+version = "0.2.1"
 description = "Open-source governance and evaluation for healthcare AI agents: policy, human review, audit and published evaluations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -62,6 +62,8 @@ dev = [
     "statsmodels>=0.14",
     # Generated agents in tests/test_provider_configs.py (LP-16), derandomized so CI is repeatable.
     "hypothesis>=6.100",
+    # The import contracts ([tool.importlinter], below): CI's lint step runs `lint-imports`.
+    "import-linter>=2.17",
 ]
 docs = [
     "mkdocs==1.6.1",
@@ -97,11 +99,13 @@ packages = ["src/mendari"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Browser tests (tests/browser) need Chromium and a live server: run them with `-m browser`.
-addopts = "-q -m 'not browser and not slow'"
+# The older releases' tests install 0.1.2 and 0.2.0 from PyPI: run them with `-m older`.
+addopts = "-q -m 'not browser and not slow and not older'"
 markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
     "core: the edit loop, about a minute: manifest loading, decisions, policy (uv run pytest -m core)",
+    "older: the released 0.1.2 and 0.2.0, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
     "error",
@@ -132,3 +136,114 @@ check_untyped_defs = true
 module = ["numpy", "numpy.*", "scipy", "scipy.*", "statsmodels", "statsmodels.*"]
 follow_imports = "skip"
 follow_imports_for_stubs = true
+
+# Which module may import which, held by `uv run lint-imports` (CI's lint step). Each contract
+# states what the code does today: one the code breaks is left out until the code changes, never
+# written with its exceptions listed.
+[tool.importlinter]
+root_package = "mendari"
+
+# The audit store (`mendari.core.audit`) is one class assembled from one part for each module.
+# A module imports those below it and none beside it (`|`): the schema is below the base, the
+# base below the chain, the chain below every part, and a part reads another only where that
+# one is a layer below it (a review reads decisions; decisions keep notes and write the usage
+# ledger). Every module of the package is in a layer (`exhaustive`): a new one is placed here.
+[[tool.importlinter.contracts]]
+name = "The audit store's modules stand in layers"
+type = "layers"
+containers = ["mendari.core.audit"]
+exhaustive = true
+layers = [
+    """_review | _feedback | _reports | _retention | _rotation | _verify | _sessions | \
+    _governance | _operations | _machines | _accounts | _administrative_events | _statistics""",
+    "_decisions",
+    "_notes | _usage",
+    "_chain",
+    "_base",
+    "_schema",
+]
+# The package's own module assembles the class from every part, so it stands above them all:
+# without this, any module would reach any other through a caller that imports the package.
+ignore_imports = ["mendari.core.audit -> mendari.core.audit.*"]
+
+# Nothing in the package reads the package itself (`from mendari.core.audit import ...`): its
+# own module is the last to load, so such an import works or fails by the order of loading.
+[[tool.importlinter.contracts]]
+name = "No module of the audit store imports the package that assembles it"
+type = "forbidden"
+source_modules = ["mendari.core.audit.*"]
+forbidden_modules = ["mendari.core.audit"]
+as_packages = false
+allow_indirect_imports = true
+
+# `mendari.core.audit` is the one place a caller imports the store and its names from.
+[[tool.importlinter.contracts]]
+name = "Callers import the audit store from mendari.core.audit, never from a module of it"
+type = "forbidden"
+source_modules = ["mendari.**"]
+forbidden_modules = ["mendari.core.audit.*"]
+as_packages = false
+allow_indirect_imports = true
+ignore_imports = [
+    "mendari.core.audit -> mendari.core.audit.*",
+    "mendari.core.audit.* -> mendari.core.audit.*",
+]
+
+# The direction between Mendari's parts. `errors`, `parallel` and the agent kit stand alone, and
+# no module imports an entry point (but the command line, which runs the MCP server).
+[[tool.importlinter.contracts]]
+name = "Errors, the thread pools and the agent kit import nothing else of Mendari"
+type = "forbidden"
+source_modules = ["mendari.errors", "mendari.parallel", "mendari.agent_kit"]
+forbidden_modules = [
+    "mendari.alerts",
+    "mendari.cli",
+    "mendari.core",
+    "mendari.evals",
+    "mendari.hub",
+    "mendari.install",
+    "mendari.mcp",
+    "mendari.notices",
+    "mendari.providers",
+    "mendari.sandbox",
+    "mendari.server",
+    "mendari.settings",
+    "mendari.standards",
+]
+
+[[tool.importlinter.contracts]]
+name = "Nothing imports the command line or the installer, and only the command line the MCP server"
+type = "forbidden"
+source_modules = [
+    "mendari.agent_kit",
+    "mendari.alerts",
+    "mendari.core",
+    "mendari.errors",
+    "mendari.evals",
+    "mendari.hub",
+    "mendari.notices",
+    "mendari.parallel",
+    "mendari.providers",
+    "mendari.sandbox",
+    "mendari.server",
+    "mendari.settings",
+    "mendari.standards",
+]
+forbidden_modules = ["mendari.cli", "mendari.install", "mendari.mcp"]
+
+# What decides and measures stands below what serves it. These two read direct imports only
+# (`allow_indirect_imports`): the core still reaches the server through the hub, which it reads
+# inside functions and which reads the server.
+[[tool.importlinter.contracts]]
+name = "The core, the providers and the evaluations import no server and no sandbox"
+type = "forbidden"
+source_modules = ["mendari.core", "mendari.providers", "mendari.evals"]
+forbidden_modules = ["mendari.server", "mendari.sandbox"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The providers, the evaluations and the standards import no hub"
+type = "forbidden"
+source_modules = ["mendari.providers", "mendari.evals", "mendari.standards"]
+forbidden_modules = ["mendari.hub"]
+allow_indirect_imports = true

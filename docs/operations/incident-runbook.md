@@ -15,7 +15,7 @@ Keep a copy of this page where the people on call can read it when Mendari canno
 |---|---|---|
 | **SEV1** | Possible harm to a patient, or a breach. Any of: an emergency message automated or routed away from a nurse; one organization's data shown to another; a key, client or session misused to read cases; the audit chain fails verification (`mendari audit verify`, or an `audit_broken` alert); every decision failing for 15 minutes or more. | At once, day or night: hold automation for what is affected (everything, if unsure), revoke what was misused, page the owner. |
 | **SEV2** | Safety margin lost, no known harm. Any of: a monitor alert `automated_wrong` or `accuracy`; `provider_errors`; readiness failing (`503` from `/api/health/ready`) for less than 15 minutes; a leaked key that may only decide; alerts that could not be posted: `mendari monitor` exit 3, a scheduled monitor answering `not_delivered` or `retried.failed` above 0, or deliveries left `pending` or `failed` (`failed` after one try usually means the webhook's address or token is wrong). | Within the working day: hold the agent if its decisions are automated, then find the cause. |
-| **SEV3** | Service worse, not less safe. Any of: `drift`, `overrides`, `latency` or `abstention` alerts; a quota reached (`quota_reached`); a run that could not reach every organization (`monitor_incomplete`). | Next working day. |
+| **SEV3** | Service worse, not less safe. Any of: `drift`, `overrides`, `latency` or `abstention` alerts; a quota reached (`quota_reached`); a day that ended with organizations not monitored (`monitor_incomplete`, sent once, by the next day's first run). | Next working day. |
 
 Automation only ever falls back to people. A hold, a quota, a failed provider or a passed
 deadline sends decisions to the review queue: a degraded Mendari is slower, never more automatic.
@@ -92,7 +92,10 @@ somewhere of your own as well.
 After a restore, **before serving from it**:
 
 1. Stop automation and sign everyone out on the restored database: its holds and sessions are
-   the backup's, not the incident's.
+   the backup's, not the incident's. A backup an older release made holds that release's
+   schema: serve it with that release, or bring it up to the release you serve it with first
+   (`mendari migrate --db "$RESTORE_URL"`, with that release): until then this release writes
+   nothing to it ([Upgrades and going back](upgrades.md)).
 
    ```bash
    mendari automation hold --all-orgs --reason "restore, incident 7" --db "$RESTORE_URL"
@@ -121,6 +124,18 @@ After a restore, **before serving from it**:
    made carries it in its name (`mendari-20261124T020000Z.dump` is
    `--since 20261124T020000Z`). A time the command cannot read is refused, never taken as an
    empty list.
+
+   Read the incident's database with a release that opens it. After going back across a mark
+   (a restore of the backup made before an upgrade that migrated the database), that is the
+   newer release, the one that migrated it: the release you went back to refuses it (`This
+   database was made by a newer Mendari`). On the one-machine install the incident's database
+   is the one the restore kept beside the restored one, `mendari_before_<time>` on the same
+   database server, and the restore ends with both commands written out for it, to run in the
+   install's folder, with the newer image after `./mendari-site rollback --restore`:
+
+   ```bash
+   MENDARI_IMAGE=<the newer image> docker compose run --rm --no-deps -T engine sh -c 'mendari audit export --since 20261124T020000Z --db "postgresql://mendari:$POSTGRES_PASSWORD@postgres:5432/mendari_before_20261124093000"'
+   ```
 
    Then, on the restored database:
    - keys and clients revoked (`key.revoked`, `client.revoked`): revoke them again
@@ -159,11 +174,11 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 ## Starting over
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
-tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/1`), and
-so does the registry (`hub_meta` row `schema`: `mendari-registry/1`). Every start, and every
-command that opens the database, read-only ones included, reads the mark before anything else.
-The engine and the registry may share one database, as the hosted deployment's do: each checks
-only its own tables and mark.
+tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/2` since
+0.2.1), and so does the registry (`hub_meta` row `schema`: `mendari-registry/2`). Every start,
+and every command that opens the database, read-only ones included, reads the mark before
+anything else. The engine and the registry may share one database, as the hosted deployment's
+do: each checks only its own tables and mark.
 
 - **"This database was made by a pre-release version of Mendari and cannot be read or
   migrated."** The tables are there without the mark: a version from before the first release
@@ -172,6 +187,13 @@ only its own tables and mark.
 - **"This database was made by a newer Mendari."** The mark names a later schema than this
   release's. Run that release, or a later one, on it. Going back to this release is a restore
   of a backup this release made ([Backup and restore](#backup-and-restore)).
+- **"This database's mendari-engine schema is /1, older than this release's /2"** (readiness:
+  `not_migrated`). An older release made it, and nobody migrated it: this release reads it and
+  writes nothing. Stop every engine of the older release, back it up, and run `mendari migrate
+  --db "$DATABASE_URL"` ([Upgrades and going back](upgrades.md)). Nothing needs starting over.
+- **"this database was migrated to mendari-engine/2: stop this engine and run the release that
+  writes that mark"**, in an engine's error, or **`WriterFenced`** (readiness: `fenced`). A
+  newer release migrated the database under this engine: retire it and run that release.
 
 Keep the old database if anything in it may still be wanted: no release reads it again. Then
 give the server an empty one:

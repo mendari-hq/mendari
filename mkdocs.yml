@@ -82,6 +82,7 @@ nav:
       - Status checks: operations/status-checks.md
       - Running a registry: operations/registry.md
       - Agent store: operations/agent-store.md
+      - Upgrades and going back: operations/upgrades.md
       - Incident runbook: operations/incident-runbook.md
   - Reference:
       - Agent manifest: spec/agent-manifest.md
@@ -118,6 +119,7 @@ nav:
       - "ADR-0025: A judge of written output is trusted by its measured agreement": decisions/ADR-0025-a-judge-is-trusted-by-measured-agreement.md
       - "ADR-0026: The first release is the one baseline, and it governs agents only": decisions/ADR-0026-one-release-baseline-agents-only.md
       - "ADR-0027: No free text is released unread": decisions/ADR-0027-no-free-text-is-released-unread.md
+      - "ADR-0028: An older writer is refused by the database": decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md
   - Project:
       - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md

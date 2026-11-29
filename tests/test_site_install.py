@@ -864,7 +864,7 @@ def test_an_error_that_is_not_mendaris_own_is_one_line_without_the_librarys_text
     """A library's error can hold a connection string: what was being done and the kind of
     error are said, and nothing of its text. MENDARI_DEBUG=1 lets it through whole."""
 
-    def unreachable() -> None:
+    def unreachable(**_: Any) -> None:
         raise ConnectionError("postgresql://mendari:zq-database-password@postgres:5432/mendari")
 
     monkeypatch.setattr(install, "migrate", unreachable)
@@ -878,7 +878,7 @@ def test_an_error_that_is_not_mendaris_own_is_one_line_without_the_librarys_text
     with pytest.raises(ConnectionError):
         install.main(["migrate"])
 
-    def interrupted() -> None:
+    def interrupted(**_: Any) -> None:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(install, "migrate", interrupted)

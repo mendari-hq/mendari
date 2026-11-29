@@ -1,0 +1,19 @@
+{
+  "format": "mendari-round-trips/1",
+  "about": "What one request costs the database on Postgres, on the bundled demo agent: held exactly by tests/test_round_trips.py, which says what each scenario and figure is. A figure may only be lowered by hand; raising one says a request costs more, and wants a reason in the commit.",
+  "scenarios": {
+    "decide/open/off/AUTO": {"round_trips": 24, "sessions": 4, "exclusive_sessions": 1, "statements_under_lock": 8},
+    "decide/open/off/HUMAN_REVIEW": {"round_trips": 30, "sessions": 4, "exclusive_sessions": 1, "statements_under_lock": 14},
+    "decide/open/encrypt/AUTO": {"round_trips": 21, "sessions": 3, "exclusive_sessions": 1, "statements_under_lock": 9},
+    "decide/open/encrypt/HUMAN_REVIEW": {"round_trips": 27, "sessions": 3, "exclusive_sessions": 1, "statements_under_lock": 15},
+    "decide/signed-in/encrypt/AUTO": {"round_trips": 30, "sessions": 5, "exclusive_sessions": 1, "statements_under_lock": 10},
+    "decide/signed-in/encrypt/HUMAN_REVIEW": {"round_trips": 35, "sessions": 5, "exclusive_sessions": 1, "statements_under_lock": 15},
+    "decide/signed-in/encrypt/BLOCK": {"round_trips": 25, "sessions": 5, "exclusive_sessions": 1, "statements_under_lock": 5},
+    "review/open/off": {"round_trips": 13, "sessions": 1, "exclusive_sessions": 1, "statements_under_lock": 9},
+    "review/signed-in/encrypt": {"round_trips": 17, "sessions": 2, "exclusive_sessions": 1, "statements_under_lock": 9},
+    "action/open/off": {"round_trips": 14, "sessions": 2, "exclusive_sessions": 1, "statements_under_lock": 6},
+    "action/signed-in/encrypt": {"round_trips": 22, "sessions": 4, "exclusive_sessions": 1, "statements_under_lock": 6},
+    "hold/open/off": {"round_trips": 7, "sessions": 1, "exclusive_sessions": 1, "statements_under_lock": 3},
+    "hold/signed-in/encrypt": {"round_trips": 11, "sessions": 2, "exclusive_sessions": 1, "statements_under_lock": 3}
+  }
+}

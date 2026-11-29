@@ -44,6 +44,20 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # ADR-0028: an older writer is refused by the database. No code system changes: every
+    # definition is 0.2.0's, each carrying the version.
+    "0.2.1": {
+        "CodeSystem/decision-outcome": "7198a6a0e32bd938",
+        "CodeSystem/audit-event": "08a7959b0c00f6a0",
+        "CodeSystem/audit-administrative-event": "6142e90c12fa1be6",
+        "CodeSystem/card-override-reasons": "b6a638a1d31c5434",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "ae97370c1ddb72d9",
+        "CodeSystem/message-channel": "998d83e7560b2f34",
+    },
     # ADR-0027: the audit events gain `output.held` and `output.resolved`, a text held for a
     # decision's reviewer and that reviewer's verdict on it. Every other definition is 0.1.2's,
     # each carrying the version.

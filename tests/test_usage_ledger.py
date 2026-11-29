@@ -22,12 +22,11 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, CallBudget, Decision, load_agent
 from mendari.cli import main
-from mendari.core import audit as audit_module
 from mendari.core import clock, tenancy
 from mendari.evals.harness import evaluation, resolve_dataset
 from mendari.providers.llm import LlmProvider
 from mendari.server.app import create_app
-from tests.conftest import message
+from tests.conftest import message, set_in_store
 from tests.support.platform import TRIAGE
 
 # The day the tests run on, pinned (`pinned_day`): a run that crosses local midnight still
@@ -292,7 +291,7 @@ def test_usage_is_written_in_the_decision_s_and_the_report_s_own_transaction(
                 store.save_report(run.report, ledger=run.ledger.dumps(), usage=run.usage)
         assert rows(store) == []
         with monkeypatch.context() as patched:  # the usage write fails: no decision, no report
-            patched.setattr(audit_module, "_add_usage", broken)
+            set_in_store(patched, "_add_usage", broken)
             with pytest.raises(RuntimeError):
                 asked(message("Refill please."))
             with pytest.raises(RuntimeError):

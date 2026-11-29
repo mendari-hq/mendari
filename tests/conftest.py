@@ -6,11 +6,15 @@ import base64
 import copy
 import functools
 import gc
+import importlib
 import json
 import os
+import pkgutil
 import re
 import secrets
 import shutil
+import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Coroutine, Iterator, Mapping
@@ -27,6 +31,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision, load_agent
+from mendari.core import audit as _audit
 from mendari.core import reference as _reference
 from mendari.core import registry as _registry
 from mendari.core.agent import agent_digest
@@ -40,7 +45,11 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
+from tests.support import writer_pin
 
+# The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
+# MENDARI_LOCK_RATCHET is set.
+pytest_plugins = ["tests.lock_ratchet"]
 ROOT = Path(__file__).resolve().parents[1]
 # The synthetic agents the tests decide with (`tests/support/fixture_agents.py` writes their data)
 # are fixtures, not part of the product: here they stand where a release's bundled agents do, so
@@ -119,6 +128,40 @@ CORE = {
     "test_actions.py", "test_caps_together.py", "test_triage_fixture.py",
     "test_fixture_agents.py",
 }  # fmt: skip
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Every chained insert the suite's stores make is seen, for the pin of what a writer
+    writes (`tests/support/writer_pin.py`), in each process of the run."""
+    writer_pin.install()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: Any) -> None:
+    """A pytest-xdist worker's chained events, merged into what the run saw."""
+    seen = getattr(node, "workeroutput", {}).get("writer_pin")
+    if seen:
+        writer_pin.merge(seen)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """A worker hands what it saw to the run; the run compares it with the pins and fails when
+    what a writer writes changed under its mark (`tests/support/writer_pin.py`)."""
+    config = session.config
+    if hasattr(config, "workerinput"):
+        config.workeroutput["writer_pin"] = writer_pin.seen_as_json()  # type: ignore[attr-defined]
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        failed, lines = writer_pin.finish(config, int(exitstatus), Path(folder))
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    for line in lines:
+        if reporter is not None:
+            reporter.write_line(line, red=failed, yellow=not failed)
+        else:
+            print(line, file=sys.stderr)
+    if failed and session.exitstatus == 0:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -631,6 +674,22 @@ def encrypted_store(target: str | Path) -> AuditStore:
     """A store under `encrypt_mode`'s policy, as a signed-in server opens its database: what a
     test records beside such a server, it records through this (a store under `off` may not)."""
     return AuditStore(target, phi=PhiPolicy(mode="encrypt", key=PHI_KEY, hash_key=INPUT_HASH_KEY))
+
+
+def set_in_store(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
+    """Set a module-level name of the audit store for a test (its clock, `_now`; a limit; a
+    helper), wherever the store's code reads it. The store is a package (`mendari.core.audit`)
+    and a module reads its own global: a name set on the package alone, or in one module of the
+    two that read it, changes nothing the test runs. So it is set in every module of the
+    package that holds it, and a name none holds fails here."""
+    modules = [
+        importlib.import_module(f"{_audit.__name__}.{found.name}")
+        for found in pkgutil.iter_modules(_audit.__path__)
+    ]
+    holders = [module for module in (_audit, *modules) if name in vars(module)]
+    assert holders, f"no module of {_audit.__name__} holds {name}"
+    for module in holders:
+        monkeypatch.setattr(module, name, value)
 
 
 def hosted(monkeypatch: pytest.MonkeyPatch) -> None:

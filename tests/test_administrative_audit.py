@@ -27,7 +27,7 @@ from mendari.core.audit import ADMINISTRATIVE_KINDS, OFF_DECISION_KINDS
 from mendari.server.app import create_app
 from mendari.standards import audit_fhir, fhir_structure
 from mendari.standards.terminology import Terminology
-from tests.conftest import encrypt_mode, member, message, signed_in
+from tests.conftest import encrypt_mode, member, message, set_in_store, signed_in
 from tests.test_chain_orgs import jwks
 
 IDP = "https://idp.example.org"
@@ -224,12 +224,10 @@ def test_newest_first_pages_through_events_of_one_instant(
 ) -> None:
     """Events written in the same millisecond keep their chain order, newest first too: no
     page repeats or skips one, whatever the page size and wherever a page ends."""
-    import mendari.core.audit as audit_module
-
     org = ORGS[0]
     with AuditStore(db_target) as store:
         for stamp in ("2026-10-01T00:00:00.000+00:00", "2026-10-02T00:00:00.000+00:00"):
-            monkeypatch.setattr(audit_module, "_now", lambda stamp=stamp: stamp)
+            set_in_store(monkeypatch, "_now", lambda stamp=stamp: stamp)
             if store.organization(org) is None:
                 store.create_organization(org=org, name="Clinic", created_by="ops")
             for n in range(4):

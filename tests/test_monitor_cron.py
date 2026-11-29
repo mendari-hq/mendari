@@ -30,7 +30,7 @@ from mendari.core import db as db_module
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
-from mendari.server import app as app_module
+from mendari.server import scheduled_routes
 from mendari.server.app import create_app
 from tests.conftest import ROOT, encrypt_mode, encrypted_store, message, signed_in
 from tests.test_hosted_data import sign_in_env
@@ -81,7 +81,7 @@ class Clock:
 @pytest.fixture
 def fake_clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     clock = Clock()
-    monkeypatch.setattr(app_module, "time", clock)
+    monkeypatch.setattr(scheduled_routes, "time", clock)
     monkeypatch.setattr(alerts_module, "time", clock)
 
     def wait(seconds: float) -> None:
@@ -164,6 +164,8 @@ def test_the_cron_route_alerts_on_a_seeded_degradation(
         "delivered": 1,
         "not_delivered": 0,
         "not_reached": 0,
+        "left": 0,
+        "monitored": 2,
         "retried": {"delivered": 0, "pending": 0, "failed": 0, "deferred": 0},
     }
     (sent,) = hook.sent
@@ -237,24 +239,22 @@ def test_the_status_organization_is_not_monitored(
     assert run(client)["organizations"] == 1 and hook.sent == []
 
 
-def test_an_overrun_reports_the_organizations_left(
+def test_an_overrun_leaves_the_organizations_to_the_next_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, no_waiting: None
 ) -> None:
+    """A run out of time starts no organization more and alerts nothing about it: the next run
+    goes on with them (ADR-0028), and the day after says what a day left
+    (`tests/test_monitor_days.py`)."""
     hook = Webhook()
     monkeypatch.setattr(alerts_module.httpx, "post", hook)
-    monkeypatch.setattr(app_module, "MONITOR_SECONDS", -1.0)  # out of time from the start
+    monkeypatch.setattr(scheduled_routes, "MONITOR_SECONDS", -1.0)  # out of time from the start
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")
     healthy(store, triage_agent, "clinic-b")
     result = run(client)
-    assert (result["organizations"], result["not_reached"]) == (0, 2)
-    (sent,) = hook.sent
-    assert sent["body"]["event"] == "monitor.incomplete" and sent["body"]["organization"] is None
-    (incomplete,) = sent["body"]["alerts"]
-    assert incomplete["kind"] == "monitor_incomplete"
-    named = incomplete["message"].removesuffix(")").split("after 0 (")[1]
-    assert sorted(named.split(", ")) == ["clinic-a", "clinic-b"]  # ids: the operator's alert
+    assert (result["organizations"], result["not_reached"], result["left"]) == (0, 2, 2)
+    assert hook.sent == []
 
 
 def test_alerts_still_pending_are_sent_again_first(
@@ -301,8 +301,8 @@ def test_a_hung_webhook_and_a_backlog_keep_the_run_inside_the_function_s_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, fake_clock: Clock
 ) -> None:
     """20 pending alerts and five organizations alerting, to a receiver that never answers:
-    the retries stop at 60 s (the rest stay due), no organization starts after 180 s, and the
-    alert naming those left is still sent, all well inside the 300 s a function has."""
+    the retries stop at 60 s (the rest stay due) and no organization starts after 180 s, well
+    inside the 300 s a function has; the one left is the next run's."""
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     pending(store, 20, monkeypatch)
@@ -315,11 +315,10 @@ def test_a_hung_webhook_and_a_backlog_keep_the_run_inside_the_function_s_time(
     result = run(client)
     assert result["retried"] == {"delivered": 0, "pending": 6, "failed": 0, "deferred": 14}
     # 60 s of retries; four organizations of 40 s each (three tries of 10 s, 2 + 8 s of waits),
-    # the fourth started at 180 s; the fifth left; then the incomplete alert's one try.
-    assert (result["organizations"], result["not_reached"]) == (4, 1)
-    assert fake_clock.now == 60 + 4 * 40 + 10 <= 300 - 60
-    assert hung.sent[-1]["event"] == "monitor.incomplete"
-    assert hung.sent[-1]["alerts"][0]["message"].endswith("(clinic-e)")
+    # the fourth started at 180 s; the fifth left to the next run.
+    assert (result["organizations"], result["not_reached"], result["left"]) == (4, 1, 1)
+    assert fake_clock.now == 60 + 4 * 40 <= 300 - 60
+    assert hung.sent[-1]["event"] == "monitor.alerts"
     due = [row for row in store.alert_deliveries() if row["event"] == "quota.reached"]
     assert sum(row["attempts"] == 2 for row in due) == 6 and len(due) == 20  # 14 still due
 
@@ -328,7 +327,7 @@ def test_each_day_starts_at_another_organization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triage_agent: Agent, fake_clock: Clock
 ) -> None:
     """With time for one organization a run, two days in a row reach both."""
-    monkeypatch.setattr(app_module, "MONITOR_SECONDS", 0.0)
+    monkeypatch.setattr(scheduled_routes, "MONITOR_SECONDS", 0.0)
     client = server(tmp_path, monkeypatch)
     store = encrypted_store(tmp_path / "a.db")
     degraded(store, triage_agent, "clinic-a")

@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Erasure and retention: what a decision keeps apart from the chain (its sealed input, its
+notes, a grading round's texts), erased on request or once older than the retention
+period, each erasure chained."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from mendari.core.audit._base import _now, _scope
+from mendari.core.audit._chain import _Chain
+from mendari.core.audit._decisions import _decision, _held_input
+from mendari.core.audit._schema import ERASE_REASONS, PURGE_BATCH, RETENTION_CHAIN, SYSTEM_ID
+from mendari.errors import NoteError
+
+
+class _Retention(_Chain):
+    def erase_note(self, note_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
+        """Erase a note (`mendari notes erase`): its row keeps its id, decision and when, and
+        loses its text and salt, so the commitment chained on its event is noise from now on;
+        `note.erased` is chained on its decision. Backups, the database's history and earlier
+        exports still hold it (docs/deploying-with-phi.md). Another organization's note is
+        refused as an unknown one is (through its decision, as `erase_input`)."""
+        if reason not in ERASE_REASONS:
+            raise NoteError(f"the reason is one of {ERASE_REASONS}")
+        if not SYSTEM_ID.fullmatch(erased_by):
+            raise NoteError("who erases is an identifier, such as an email address")
+        scope, scoped = _scope()
+        with self._db.session(exclusive=True) as db:
+            row = db.one(
+                "SELECT n.decision_id, n.sealed, d.org FROM notes n "
+                f"LEFT JOIN decisions d ON d.id = n.decision_id WHERE n.id = ? AND {scope}",
+                (note_id, *scoped),
+            )
+            if row is None or row["sealed"] is None:
+                raise NoteError(f"no note {note_id} to erase")
+            erased_at = _now()
+            db.all(
+                "UPDATE notes SET sealed = NULL, erased_at = ?, erased_by = ? WHERE id = ?",
+                (erased_at, erased_by, note_id),
+            )
+            payload = {"note_id": note_id, "reason": reason, "erased_by": erased_by}
+            chained = self._bound(payload, row["org"])
+            self._append(db, row["decision_id"], "note.erased", chained)
+        return {**payload, "decision_id": row["decision_id"], "erased_at": erased_at}
+
+    def purge_notes(self, older_than_days: int) -> int:
+        """Retention, with inputs (`purge`): erase notes older than N days, in batches of
+        `PURGE_BATCH`, each chained with its `note.erased` events."""
+        cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat()
+        retention = {"reason": "retention", "retention_days": older_than_days}
+        total = 0
+        while True:
+            with self._db.session(exclusive=True) as db:
+                doomed = db.all(
+                    "SELECT n.id, n.decision_id, d.org FROM notes n "
+                    "LEFT JOIN decisions d ON d.id = n.decision_id "
+                    "WHERE n.created_at < ? AND n.sealed IS NOT NULL "
+                    "ORDER BY n.created_at, n.id LIMIT ?",
+                    (cutoff, PURGE_BATCH),
+                )
+                if not doomed:
+                    return total
+                marks = ", ".join("?" for _ in doomed)
+                db.all(
+                    "UPDATE notes SET sealed = NULL, erased_at = ?, erased_by = 'retention' "
+                    f"WHERE id IN ({marks})",
+                    (_now(), *(row["id"] for row in doomed)),
+                )
+                erased = [
+                    (
+                        row["decision_id"],
+                        self._bound({"note_id": row["id"], **retention}, row["org"]),
+                    )
+                    for row in doomed
+                ]
+                self._append_many(db, "note.erased", erased)
+            total += len(doomed)
+
+    def erase_input(self, decision_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
+        """Erase what one decision keeps apart from the chain, on request (`mendari phi erase`):
+        its sealed input and evidence are deleted (`input.erased`) and its notes erased (one
+        `note.erased` each), all chained with who and why. Its record and the chain are
+        untouched, so `audit verify` still passes. What the chained record holds itself (an
+        input kept under PHI mode `off`, with its answers' evidence) nothing erases without
+        breaking the chain: `still_in_chain` says so, and retiring that database removes it
+        (docs/deploying-with-phi.md). Backups, the database's history and earlier exports still
+        hold what was erased."""
+        if reason not in ERASE_REASONS:
+            raise NoteError(f"the reason is one of {ERASE_REASONS}")
+        if not erased_by.strip() or len(erased_by) > 200 or not erased_by.isprintable():
+            raise NoteError("who erases is a name or identifier of at most 200 characters")
+        with self._db.session(exclusive=True) as db:
+            item = _decision(db, decision_id)
+            if item is None:
+                raise NoteError(f"no decision {decision_id}")
+            in_chain = _held_input(item)
+            kept = db.one(
+                "SELECT decision_id FROM decision_inputs WHERE decision_id = ?", (decision_id,)
+            )
+            notes = [
+                row["id"]
+                for row in db.all(
+                    "SELECT id FROM notes WHERE decision_id = ? AND sealed IS NOT NULL "
+                    "ORDER BY created_at, id",
+                    (decision_id,),
+                )
+            ]
+            if kept is None and not notes:
+                if in_chain:
+                    raise NoteError(
+                        f"decision {decision_id} keeps nothing apart from the chain: its chained "
+                        "record holds its input and evidence, which only retiring the database "
+                        "removes (docs/deploying-with-phi.md)"
+                    )
+                raise NoteError(f"decision {decision_id} keeps no input or note to erase")
+            erased_at = _now()
+            db.all("DELETE FROM decision_inputs WHERE decision_id = ?", (decision_id,))
+            db.all(
+                "UPDATE notes SET sealed = NULL, erased_at = ?, erased_by = ? "
+                "WHERE decision_id = ? AND sealed IS NOT NULL",
+                (erased_at, erased_by, decision_id),
+            )
+            who = {"reason": reason, "erased_by": erased_by}
+            org = item["org"]
+            self._append_many(
+                db,
+                "note.erased",
+                [(decision_id, self._bound({"note_id": note, **who}, org)) for note in notes],
+            )
+            if kept is not None:
+                self._append(db, decision_id, "input.erased", self._bound(who, org))
+        return {
+            "decision_id": decision_id,
+            "input": kept is not None,
+            "notes": notes,
+            **who,
+            "erased_at": erased_at,
+            "still_in_chain": in_chain,
+        }
+
+    def purge(
+        self, older_than_days: int, *, source: Literal["schedule", "command"]
+    ) -> dict[str, Any]:
+        """Retention (`mendari phi purge`, the scheduled purge): delete kept inputs and erase
+        notes older than N days (0: all of them), each deletion chained, then chain a summary
+        (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back."""
+        inputs, notes = self.purge_inputs(older_than_days), self.purge_notes(older_than_days)
+        written = self.purge_written(older_than_days)
+        summary = {
+            "retention_days": older_than_days,
+            "inputs": inputs,
+            "notes": notes,
+            # Written outputs kept to grade (`purge_written`), counted only where there were any.
+            **({"written": written} if written else {}),
+            "source": source,
+        }
+        with self._db.session(exclusive=True) as db:
+            self._append(db, RETENTION_CHAIN, "retention.purged", summary)
+        return summary
+
+    def last_purge(self) -> dict[str, Any] | None:
+        """The last purge's summary (`purge`), with when it ran; None if none ever did."""
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT created_at, payload FROM audit_events WHERE decision_id = ? "
+                "ORDER BY seq DESC LIMIT 1",
+                (RETENTION_CHAIN,),
+            )
+        return None if row is None else {"at": row["created_at"], **json.loads(row["payload"])}
+
+    def purge_written(self, older_than_days: int) -> int:
+        """Retention, with inputs and notes (`purge`): erase the written outputs a grading round
+        still keeps (`written_items.body`: a text and its context) that are older than N days
+        (0: all of them), a round at a time, each round's erasure chained (`written.erased`: the
+        round, how many, never an item's text). Closing a round erases its texts at once
+        (`core/written.py`); this is the backstop for a round left open. An item whose text is
+        gone is no longer shown to its grader."""
+        cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat()
+        total = 0
+        while True:
+            with self._db.session(exclusive=True) as db:
+                doomed = db.all(
+                    "SELECT id, round_id, org FROM written_items WHERE created_at < ? "
+                    "AND body IS NOT NULL ORDER BY round_id, id LIMIT ?",
+                    (cutoff, PURGE_BATCH),
+                )
+                if not doomed:
+                    return total
+                marks = ", ".join("?" for _ in doomed)
+                db.all(
+                    f"UPDATE written_items SET body = NULL, erased_at = ? WHERE id IN ({marks})",
+                    (_now(), *(row["id"] for row in doomed)),
+                )
+                by_round: dict[str, tuple[str, int]] = {}
+                for row in doomed:
+                    org, count = by_round.get(str(row["round_id"]), (str(row["org"]), 0))
+                    by_round[str(row["round_id"])] = (org, count + 1)
+                erased = [
+                    (
+                        f"written:{round_id}",
+                        self._bound(
+                            {
+                                "round": round_id,
+                                "erased": count,
+                                "reason": "retention",
+                                "retention_days": older_than_days,
+                            },
+                            org,
+                        ),
+                    )
+                    for round_id, (org, count) in sorted(by_round.items())
+                ]
+                self._append_many(db, "written.erased", erased)
+            total += len(doomed)
+
+    def purge_inputs(self, older_than_days: int) -> int:
+        """Retention: delete kept (encrypted) inputs older than N days (0: all of them), in
+        batches of `PURGE_BATCH`, each chained with its `input.purged` events; the chain is
+        untouched. Notes have their own purge (`purge_notes`); `purge` runs both."""
+        cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat()
+        purged = {"retention_days": older_than_days}
+        total = 0
+        while True:
+            with self._db.session(exclusive=True) as db:
+                rows = db.all(
+                    "SELECT i.decision_id, d.org FROM decision_inputs i "
+                    "LEFT JOIN decisions d ON d.id = i.decision_id WHERE i.created_at < ? "
+                    "ORDER BY i.created_at, i.decision_id LIMIT ?",
+                    (cutoff, PURGE_BATCH),
+                )
+                doomed = [row["decision_id"] for row in rows]
+                if not doomed:
+                    return total
+                marks = ", ".join("?" for _ in doomed)
+                db.all(f"DELETE FROM decision_inputs WHERE decision_id IN ({marks})", doomed)
+                self._append_many(
+                    db,
+                    "input.purged",
+                    [
+                        (
+                            row["decision_id"],
+                            self._bound(purged, row["org"]),
+                        )
+                        for row in rows
+                    ],
+                )
+            total += len(doomed)

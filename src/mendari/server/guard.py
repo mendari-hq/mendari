@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What every request passes before its route: where it was started, sign-in, the notice, the
+rate limits and the daily cap (`add_guard`); and the limit on a request's body (`BodyCap`).
+While the store writes nothing (ADR-0028: an older schema not migrated, or a newer release's
+fence), a request that writes (POST, PUT, PATCH, DELETE) is answered with a 503 first, before
+its body is read or a provider is called, and so is any request whose checks would write.
+
+`create_app` mounts them in this order, innermost first: `BodyCap`, the FHIR media types
+(`server/fhir_routes.py`), the guard, CORS (`server/cors.py`), the security headers
+(`server/headers.py`) and the request log (`server/security_log.py`). A request the guard
+refuses reads no body, calls no provider and writes nothing to the chain.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from mendari import notices
+from mendari.core import tenancy
+from mendari.core.audit import AuditStore
+from mendari.errors import AuthError, NoticeNotAcknowledged, WritesRefused
+from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
+from mendari.server.errors import (
+    error_response,
+    fhir_route,
+    identified,
+    limited_response,
+    operation_outcome,
+)
+from mendari.server.limits import DailyCap, Limiter
+from mendari.server.origin import OriginCheck
+from mendari.server.shared import NOTICE_HEADER, log_event, principal_of
+
+
+class BodyCap:
+    """No request body over `limit` bytes (MENDARI_MAX_BODY_BYTES), whatever the route. It reads
+    nothing itself: a declared length over the limit is refused before anything is read, and
+    the bytes a route reads, chunked or not, are counted as they arrive and stop with a `413`
+    once they pass it. It runs inside the guard, so sign-in answers first and no body is read
+    before the sign-in check."""
+
+    def __init__(self, app: ASGIApp, limit: int, counted_within: tuple[str, ...] = ()) -> None:
+        self.app = app
+        self.limit = limit
+        # Paths an app mounted there counts itself, with a `BodyCap` of its own inside its
+        # middleware (the registry, LP-19d): raised from here mid-body, the 413 would pass
+        # through that app's middleware as an exception group, and be answered as a 500.
+        self.counted_within = counted_within
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = Headers(scope=scope).get("content-length", "")
+        if declared.isascii() and declared.isdigit() and int(declared) > self.limit:
+            await self.too_large(scope["path"])(scope, receive, send)
+            return
+        if self.counted_within and scope["path"].startswith(self.counted_within):
+            await self.app(scope, receive, send)
+            return
+        received = 0
+
+        async def counted() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.limit:  # a route's handler answers it (`_http_error`)
+                    raise StarletteHTTPException(413, self.detail)
+            return message
+
+        await self.app(scope, counted, send)
+
+    @property
+    def detail(self) -> str:
+        size = f"{self.limit // 2**20} MiB" if self.limit % 2**20 == 0 else f"{self.limit} bytes"
+        return f"a request body is {size} at most"
+
+    def too_large(self, path: str) -> JSONResponse:
+        """The `413` a route gives (`_http_error`): an OperationOutcome on FHIR routes."""
+        if fhir_route(path):
+            return operation_outcome(413, [{"code": "too-costly", "diagnostics": self.detail}])
+        return JSONResponse(identified({"detail": self.detail}), 413)
+
+
+def add_guard(
+    app: FastAPI,
+    auth: Auth,
+    store: AuditStore,
+    *,
+    origins: OriginCheck,
+    limiter: Limiter,
+    cap: DailyCap | None,
+    acknowledgement: notices.Mode,
+    acknowledged: set[str],
+) -> None:
+    """Mount the guard. `origins` checks where a request was started; `limiter` and `cap` are
+    the rate limits and the principal's daily cap (None: no cap); `acknowledgement` says whether
+    the notice is asked for, and `acknowledged` holds the chain ids found to have acknowledged
+    it (`create_app`'s set, which the notice's own routes add to)."""
+
+    def notice_refusal(request: Request) -> Response | None:
+        """A signed-in person who may decide or review takes data in only once they have
+        acknowledged the current notice (`mendari.notices`; the dashboard asks when it opens).
+        Keys, clients, EHR launches and open mode are never asked."""
+        principal = principal_of(request)
+        if acknowledgement == "off" or principal.kind != "user":
+            return None
+        route = (request.method, request.url.path)
+        permission = auth.permission(*route)
+        minting = request.method == "POST" and permission == notices.MINTING_PERMISSION
+        if permission not in notices.GATED and not minting:
+            return None
+        if request.url.path == "/api/notice/acknowledge":  # what the refusal asks for
+            return None
+        key = notices.chain_id(principal.id)
+        if key in acknowledged or store.notice_acknowledged(key):
+            acknowledged.add(key)
+            return None
+        log_event(request, "notice.refused", outcome="refused", reason=f"version {notices.VERSION}")
+        error = NoticeNotAcknowledged(
+            "acknowledge the notice first (POST /api/notice/acknowledge): "
+            + notices.ACKNOWLEDGEMENT
+        )
+        refused = error_response(request.url.path, 403, error)
+        refused.headers[NOTICE_HEADER] = notices.VERSION  # not a sign-in challenge
+        return refused
+
+    def admit(request: Request) -> Response | None:
+        """The sign-in check, then the rate limit and the principal's daily cap
+        (server/limits.py), all before the route: a refused request reads no body, calls no
+        provider and writes nothing to the chain."""
+        refused = auth.check(request) or notice_refusal(request)
+        if refused is not None or not (limiter.on or cap):
+            return refused
+        permission = auth.permission(request.method, request.url.path)
+        principal = principal_of(request)
+        over = limiter.check(request, permission, principal.id) if limiter.on else None
+        decides = DailyCap.counts(request.method, request.url.path)
+        if over is None and cap is not None and principal.kind != "open" and decides:
+            over = cap.check(principal.id, principal.org)
+        return None if over is None else limited_response(request.url.path, over)
+
+    @app.middleware("http")
+    async def _guard(request: Request, call_next: Any) -> Response:
+        """Every request passes the sign-in guard (a no-op in open mode) and the rate limits.
+        First, a request another site started reaches only a public route or a page, to read
+        (`server/origin.py`). Then a credential in a URL is refused, in every mode: it would end
+        up in logs and histories. No body is read here: the routes that read a form refuse a
+        credential in it, after this check. A path with an encoded `?` or `#` in it is refused
+        before any of them, as a route that does not exist is (`path_is_whole`): every check
+        decides on the path the router routes."""
+        if not path_is_whole(request):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        try:
+            origins.check(request)
+            if names_a_credential(request.query_params):
+                raise credential_in_url_or_form()
+            writes_refused = store.writes_refused
+            if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+                return error_response(request.url.path, 503, writes_refused)
+            # A credential lookup and a limit are database work: in the thread pool, as sync
+            # routes are, so a slow database never stalls the event loop.
+            refused = await run_in_threadpool(admit, request)
+        except AuthError as error:
+            return error_response(request.url.path, error.status, error)
+        except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
+            return error_response(request.url.path, 503, error)
+        if refused is not None:
+            return refused
+        principal = getattr(request.state, "principal", None)
+        # Who asked, as the chain names them, rides along with the organization (open mode: none,
+        # but for a CDS client's verified token, which is `default`'s).
+        # A person of no organization (memberships mode) acts for nobody: any organization data
+        # a route reaches through tenancy is refused, never read for all of them or `default`.
+        who = principal if principal is not None and principal.kind != "open" else None
+        acting = (
+            tenancy.acting_for_nobody(who.actor)
+            if who is not None and (who.org is None or tenancy.is_blank(who.org))
+            else tenancy.acting_for(who.org if who else None, who.actor if who else None)
+        )
+        with acting:
+            response: Response = await call_next(request)
+        return response
