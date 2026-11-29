@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,7 @@ from mendari.core.db import Session as _Session
 from mendari.core.db import connect
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.rate_buckets import RateBuckets
-from mendari.errors import MendariError
+from mendari.errors import MendariError, WriterFenced, WritesRefused
 
 
 def _now() -> str:
@@ -75,6 +76,7 @@ class _Base(RateBuckets):
         phi: PhiPolicy | None = None,
         marks: bool = True,
         read_only: bool = False,
+        migrate: bool = False,
     ):
         """`target` is a SQLite path (or ":memory:") or a postgres:// / postgresql:// URL.
 
@@ -86,20 +88,26 @@ class _Base(RateBuckets):
         checks the schema's baseline first (`ENGINE_SCHEMA`): a database a pre-release or a
         newer Mendari made is refused before anything is read. Every event names its
         organization, whoever opens the database (`_bound`).
+
+        `migrate` brings a store an older release made up to this one's schema (ADR-0028: only
+        a named step does, `mendari migrate`, the site's, or a server told to). Without it such
+        a store is opened to read only: nothing is written to it, not even a mark, and every
+        write raises `NotMigrated` (`writes_refused`).
         """
         self.phi = phi or PhiPolicy()
         self.read_only = read_only
         self._db: _Backend = connect(
             str(target),
             schema=_TABLES,
-            migrate=_migrate,
+            migration=_migrate,
             lock_key=_CHAIN_LOCK,
             baseline=ENGINE_SCHEMA,
             migrate_url=migrate_url,
             read_only=read_only,
+            migrate=migrate,
         )
         self.path = str(target) if self._db.kind == "sqlite" else None
-        if read_only:
+        if read_only or self._db.refusal is not None:
             marks = False
         # environment -> (the CapabilityStatement version served, since when): capability_since
         self._capability_since: dict[str, tuple[str, str]] = {}
@@ -177,11 +185,41 @@ class _Base(RateBuckets):
     def backend(self) -> str:
         return self._db.kind
 
+    @property
+    def store_name(self) -> str:
+        """The store's name as its mark gives it (`mendari-engine`)."""
+        return self._db.baseline.name
+
+    @property
+    def writes_refused(self) -> WritesRefused | None:
+        """Why this store writes nothing (ADR-0028), None while it may: an older schema this
+        process was not told to migrate (`NotMigrated`), or a newer release's fence met since
+        (`WriterFenced`)."""
+        return self._db.refusal
+
+    @property
+    def migrated(self) -> tuple[int, int] | None:
+        """The versions this open migrated the store from and to, None when it migrated none."""
+        return self._db.migrated
+
+    def on_fenced(self, callback: Callable[[WriterFenced], None]) -> None:
+        """Call `callback` once, when the database first fences this store (the server's
+        security log line, `writer.fenced`)."""
+        self._db.on_fenced = callback
+
+    def check_writable(self) -> None:
+        """Raise the refusal this store writes nothing under, if any: for work that would be
+        spent before a write it could not make (a decision, before any provider sees the case)."""
+        if self._db.refusal is not None:
+            raise self._db.refusal
+
     def ping(self, timeout_s: float) -> None:
-        """One read of the chain's table, bounded by `timeout_s` (the readiness route, LP-21):
+        """One read of the schema's mark, bounded by `timeout_s` (the readiness route, LP-21):
         it proves this store's schema answers, where `SELECT 1` would pass on an empty file or
-        another database. Raises whatever the database raised; creates and writes nothing."""
-        self._db.ping("SELECT 1 FROM audit_events LIMIT 1", timeout_s)
+        another database, and that it is still this release's (ADR-0028): a store under a
+        refusal, or marked by another version since it opened, raises the refusal (readiness
+        says which). Raises whatever the database raised; creates and writes nothing."""
+        self._db.check_mark(timeout_s)
 
     def close(self) -> None:
         self._db.close()

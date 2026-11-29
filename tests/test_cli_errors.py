@@ -203,6 +203,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "new": (["{file}"], {}),
     "demo": (["--no-such-option"], {}),
     "mcp": (["--db", "{not_db}"], {}),
+    "migrate": (["--db", "{missing_db}"], {}),
     "help": (["no-such-command"], {}),
 }
 

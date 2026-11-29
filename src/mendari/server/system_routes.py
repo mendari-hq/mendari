@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 
 from mendari import __version__
 from mendari.alerts import AlertSettings, check_webhook, send_test
-from mendari.core import accounts
+from mendari.core import accounts, clock
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
@@ -279,6 +279,13 @@ def system_deployment_for(
     registry_probe = system.RegistryProbe(os.environ.get("MENDARI_REGISTRY_URL"))
     first_admin_used = [False]  # once the database is marked, it stays marked: read until then
 
+    def monitoring_summary() -> Mapping[str, Any] | None:
+        """The scheduled monitor's days, for its check; None from a store that is not this
+        release's (an older schema not migrated has no such table)."""
+        if store.writes_refused is not None:
+            return None
+        return store.monitoring_summary(clock.today().isoformat())
+
     def system_deployment(request: Request, principal: Principal) -> system.Deployment:
         """What the checks read (`server/system.py`), for this request: signed-in health's own
         answer and readiness's, then what only an operator is shown (each job's last run, the
@@ -341,16 +348,25 @@ def system_deployment_for(
                 if (why := recall_watch.recalled(agent)) is not None
             ],
             ehr_checked=runs.get("ehr.check"),
+            monitoring=monitoring_summary(),
         )
 
     return system_deployment
 
 
-def scheduled_run(store: AuditStore, job: str, *, ok: bool, detail: str | None = None) -> None:
-    """Record a scheduled job's run for the checks (`AuditStore.record_run`). A job never fails
-    because its run could not be recorded: the checks then show it as not run, which is what a
-    person should look into."""
+def scheduled_run(
+    store: AuditStore,
+    job: str,
+    *,
+    ok: bool,
+    detail: str | None = None,
+    outcome: str | None = None,
+) -> None:
+    """Record a scheduled job's run for the checks (`AuditStore.record_run`): `ok` or `failed`,
+    or the `outcome` given (`partial`: a run that left part of its work to the next). A job
+    never fails because its run could not be recorded: the checks then show it as not run,
+    which is what a person should look into."""
     try:
-        store.record_run(job, "ok" if ok else "failed", detail)
+        store.record_run(job, outcome or ("ok" if ok else "failed"), detail)
     except Exception as error:
         security_log.event("system.run.unrecorded", outcome="error", reason=type(error).__name__)

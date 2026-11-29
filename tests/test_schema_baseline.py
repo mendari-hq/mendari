@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The storage baseline (`core/db.py`): each store's schema is the first release's, marked in
-the transaction that makes it (`mendari-engine/1` in `settings`, `mendari-registry/1` in
-`hub_meta`), and every open reads the mark before anything else. A database a pre-release
-Mendari made (the store's anchor table without a mark) is refused, read-only opens included,
-with nothing in it read or changed; so is a mark naming a newer schema, or one no Mendari writes.
-The engine and the registry share one database deployed: each checks only its own anchor and
-mark. The pre-release databases are made here, in the shape an earlier release left, never
-committed. SQLite and Postgres."""
+"""The storage baseline (`core/db.py`): each store's schema is the first release's with its
+migrations, marked in the transaction that makes it (`mendari-engine/2` in `settings`,
+`mendari-registry/2` in `hub_meta`), and every open reads the mark before anything else. A
+database a pre-release Mendari made (the store's anchor table without a mark) is refused,
+read-only opens included, with nothing in it read or changed; so is a mark naming a newer
+schema, or one no Mendari writes. An older release's store is migrated only by a named step
+(`tests/test_migrate.py`). The engine and the registry share one database deployed: each
+checks only its own anchor and mark. The pre-release databases are made here, in the shape an
+earlier release left, never committed. SQLite and Postgres."""
 
 from __future__ import annotations
 
@@ -159,29 +160,30 @@ def test_a_store_marks_the_schema_it_makes_and_opens_it_again(kind: str, db_targ
 
 
 def test_the_mark_names_each_store_and_this_release() -> None:
-    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/1", "mendari-registry/1")
+    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/2", "mendari-registry/2")
     assert (ENGINE_SCHEMA.anchor, ENGINE_SCHEMA.table) == ("audit_events", "settings")
     assert (REGISTRY_SCHEMA.anchor, REGISTRY_SCHEMA.table) == ("hub_events", "hub_meta")
 
 
 def test_a_schema_and_its_mark_are_made_in_one_transaction(db_target: str) -> None:
     """A start that fails after making the schema leaves nothing: no table without its mark,
-    which every later open would refuse as a pre-release database."""
+    which every later open would refuse as a pre-release database. (Here the schema's last
+    statement fails, after every table was made.)"""
 
-    def failing(_: Session) -> None:
-        raise RuntimeError("the start stops after the schema is made")
+    def unused(_: Session, found: int) -> None:
+        raise AssertionError("a new store has nothing to migrate")
 
-    with pytest.raises(RuntimeError, match="the start stops"):
+    with pytest.raises(Exception, match=r"syntax error|broken"):
         db_module.connect(
             db_target,
-            schema=_TABLES,
-            migrate=failing,
+            schema=_TABLES + ";\nCREATE TABLE broken (",
+            migration=unused,
             lock_key=_CHAIN_LOCK,
             baseline=ENGINE_SCHEMA,
         )
     assert snapshot(db_target) == {}
     opened("engine", db_target)
-    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/1"))]
+    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/2"))]
 
 
 def test_a_read_only_open_never_waits_for_a_writer(db_target: str) -> None:
@@ -254,7 +256,7 @@ def test_a_schema_a_newer_mendari_made_is_refused(
     assert snapshot(db_target) == before
 
 
-@pytest.mark.parametrize("value", ["", "mendari-engine", "mendari-registry/1", "x/0", "x/1.0"])
+@pytest.mark.parametrize("value", ["", "mendari-engine", "mendari-registry/2", "x/0", "x/1.0"])
 @pytest.mark.parametrize("kind", sorted(STORES))
 def test_a_mark_no_mendari_writes_is_refused(kind: str, value: str, db_target: str) -> None:
     _, baseline = STORES[kind]
@@ -293,8 +295,8 @@ def test_the_engine_and_the_registry_share_one_database(db_target: str) -> None:
     for _ in range(2):  # each start finds the other's schema and its own
         opened("engine", db_target)
         opened("registry", db_target)
-    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/1"))]
-    assert marks(db_target, REGISTRY_SCHEMA) == [repr(("schema", "mendari-registry/1"))]
+    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/2"))]
+    assert marks(db_target, REGISTRY_SCHEMA) == [repr(("schema", "mendari-registry/2"))]
     with RegistryStore(db_target) as registry:
         registry.create_namespace("acme", "community", "Acme")
         assert registry.verify()["ok"]

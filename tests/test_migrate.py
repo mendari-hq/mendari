@@ -1,0 +1,527 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0028, points 2 and 3: the marks become `mendari-engine/2` and `mendari-registry/2`, by
+the first migration either store has had, and only a named step migrates.
+
+The stores an earlier release made (0.1.2 and 0.2.0 wrote the same `/1` schema) are made here
+in their released shape (`tests/support/released.py`): empty, from their DDL, or with events
+in them, from a store this release made and then took back to that shape.
+
+- **A plain open never migrates.** An engine that meets an older store and was not told to
+  migrate runs no DDL at all (not even `CREATE TABLE IF NOT EXISTS`), reads what that schema
+  lets it read, and refuses every write with the error that names `mendari migrate`
+  (`NotMigrated`): its schema and every row stay as they were. A server in that state starts,
+  says `not_migrated` on readiness and answers a write with a 503 that names the step.
+- **The named steps migrate:** `mendari migrate --db` (every store the database holds: the
+  engine's, and the registry's where its tables are; `--check` writes nothing), `python -m
+  mendari.install migrate` (the site's, on `DATABASE_URL`), a server started with
+  `MENDARI_MIGRATE=on`, and the hosted entry point, on its own environment's database.
+- **What a migration makes is what a new store is:** the same schema, the rows as they were
+  (an older event names no writer), the chain verifying, and the mark an older release refuses
+  at open, its read-only commands included.
+- **An empty database** is still made at the current mark by whoever opens it first.
+SQLite and Postgres."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mendari import Decision
+from mendari.cli import main
+from mendari.core import db as db_module
+from mendari.core.audit import _CHAIN_LOCK, _TABLES, ENGINE_SCHEMA, AuditStore, _migrate
+from mendari.core.db import Baseline
+from mendari.errors import MendariError, NotMigrated
+from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore, create_registry_app
+from mendari.install import main as install_main
+from mendari.mcp import McpServer
+from mendari.server.app import create_app
+from tests.conftest import ROOT, TRIAGE_DIR, message, security_lines
+from tests.support.released import (
+    CHAIN,
+    catalog,
+    contents,
+    downgrade,
+    make_released,
+    mark_of,
+    postgres,
+)
+
+KINDS = ("engine", "registry")
+AGENT_ROUTE = "/api/agents/mendari-test/triage/decide"
+
+
+def populated(target: str, triage_agent: Any) -> None:
+    """A database with both stores as 0.2.0 left them, and events in each: decisions, a review,
+    a hold; a namespace and a key's worth of registry events."""
+    with AuditStore(target) as store:
+        for body in ("refill please", "chest pain since last night", "billing question"):
+            Decision(triage_agent, store=store)(message(body))
+        store.hold_automation(
+            org="default", agent_id=None, agent_digest=None, reason="a hold", set_by="u:1"
+        )
+        store.record_run("checkpoint", "ok")
+    with RegistryStore(target) as registry:
+        registry.create_namespace("acme", "community", "Acme")
+        registry.create_namespace("north", "verified", "North")
+    downgrade(target, "engine")
+    downgrade(target, "registry")
+
+
+def refused_write(kind: str, store: Any, *, chained: bool) -> None:
+    if kind == "engine":
+        if chained:
+            store.hold_automation(
+                org="default", agent_id=None, agent_digest=None, reason="x", set_by="u:2"
+            )
+        else:
+            store.record_run("monitor", "ok")
+    elif chained:
+        store.create_namespace("later", "community", "Later")
+    else:
+        store.rate_take("bucket", 1000, 1000, 1)
+
+
+def without_writer(rows: dict[str, list[str]]) -> dict[str, list[str]]:
+    """`contents` with the chain tables' rows as an older release kept them: each migrated
+    row's `writer` (NULL, last) left out, the tables this release adds left out, and the marks
+    (which the migration raises: they are compared on their own)."""
+    kept: dict[str, list[str]] = {}
+    for table, listed in rows.items():
+        if table == "monitor_days":
+            continue
+        listed = [row for row in listed if not row.startswith("('schema', ")]
+        if table in CHAIN.values():
+            listed = sorted(
+                row.removesuffix(", None)") + ")" if row.endswith(", None)") else row
+                for row in listed
+            )
+        kept[table] = listed
+    return kept
+
+
+# -- the marks -----------------------------------------------------------------------------------
+
+
+def test_the_marks_are_each_store_s_second() -> None:
+    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/2", "mendari-registry/2")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_store_taken_back_to_its_released_shape_is_the_one_0_2_0_made(
+    kind: str, db_target: str, tmp_path: Path
+) -> None:
+    """What the tests migrate is what 0.1.2 and 0.2.0 left: a store this release made, taken back
+    (`downgrade`), has the released schema (`make_released`, their DDL)."""
+    if kind == "engine":
+        AuditStore(db_target).close()
+    else:
+        RegistryStore(db_target).close()
+    downgrade(db_target, kind)
+    other = released_target(db_target, tmp_path)
+    make_released(other, kind)
+    assert catalog(db_target) == catalog(other)
+    assert mark_of(db_target, kind) == mark_of(other, kind)
+
+
+def released_target(db_target: str, tmp_path: Path) -> str:
+    """A second empty database beside `db_target`, on the same backend."""
+    if not postgres(db_target):
+        return str(tmp_path / "other.db")
+    import uuid
+
+    import psycopg
+
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    base = db_target.split("?")[0]
+    with psycopg.connect(base, autocommit=True) as connection:
+        connection.execute(f'CREATE SCHEMA "{schema}"')
+    OTHER_SCHEMAS.append((base, schema))
+    return f"{base}?options=-csearch_path%3D{schema}"
+
+
+OTHER_SCHEMAS: list[tuple[str, str]] = []
+
+
+@pytest.fixture(autouse=True)
+def _drop_other_schemas() -> Any:
+    yield
+    import contextlib
+
+    while OTHER_SCHEMAS:
+        base, schema = OTHER_SCHEMAS.pop()
+        import psycopg
+
+        with contextlib.suppress(Exception), psycopg.connect(base, autocommit=True) as connection:
+            connection.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+# -- a plain open ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_plain_open_leaves_an_older_store_as_it_was_and_refuses_every_write(
+    kind: str, db_target: str, triage_agent: Any
+) -> None:
+    populated(db_target, triage_agent)
+    schema, rows = catalog(db_target), contents(db_target)
+    opener = AuditStore if kind == "engine" else RegistryStore
+    with opener(db_target) as store:
+        assert store.verify()["ok"]  # it reads what the older schema holds
+        assert isinstance(store.writes_refused, NotMigrated)
+        for chained in (True, False):
+            with pytest.raises(NotMigrated) as refused:
+                refused_write(kind, store, chained=chained)
+            said = str(refused.value)
+            assert "mendari migrate" in said and "/1" in said and "/2" in said
+    assert catalog(db_target) == schema
+    assert contents(db_target) == rows
+    assert mark_of(db_target, kind) == f"mendari-{kind}/1"
+
+
+def test_a_decision_on_an_older_store_is_refused_before_any_provider(
+    db_target: str, triage_agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision that could not be recorded is refused before a provider (a model, paid for)
+    sees the case."""
+    populated(db_target, triage_agent)
+    rows = contents(db_target)
+    with AuditStore(db_target) as store:
+        decision = Decision(triage_agent, store=store)
+        asked: list[str] = []
+        for provider in decision.providers.values():
+
+            def answer(*args: Any, _real: Any = provider.answer, **kwargs: Any) -> Any:
+                asked.append("x")
+                return _real(*args, **kwargs)
+
+            monkeypatch.setattr(provider, "answer", answer)
+        with pytest.raises(NotMigrated, match="mendari migrate"):
+            decision(message("refill please"))
+    assert asked == [] and contents(db_target) == rows
+
+
+def test_commands_read_an_older_store_and_refuse_to_write_to_it(
+    db_target: str, triage_agent: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    populated(db_target, triage_agent)
+    rows = contents(db_target)
+    assert main(["audit", "verify", "--db", db_target]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    held = ["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target]
+    assert main(held) == 1
+    assert "mendari migrate" in capsys.readouterr().err
+    decided = ["decide", str(TRIAGE_DIR), "--db", db_target, "--text", "refill please"]
+    assert main(decided) == 1
+    assert "mendari migrate" in capsys.readouterr().err
+    evaluated = ["eval", str(TRIAGE_DIR), "--dataset", "test", "--db", db_target, "--limit", "2"]
+    assert main(evaluated) == 1  # before the run: it could not keep its report
+    assert "mendari migrate" in capsys.readouterr().err
+    claim = ["registry", "claim", "--namespace", "acme-older", "--org", "default"]
+    for writes in (
+        ["audit", "checkpoint", "--db", db_target],
+        ["phi", "purge", "--db", db_target],
+        [*claim, "--reason", "a claim", "--db", db_target],
+    ):
+        assert main(writes) == 1, writes
+        assert "mendari migrate" in capsys.readouterr().err, writes
+    assert contents(db_target) == rows
+
+
+def test_the_mcp_server_on_an_older_store_answers_a_decision_with_the_step(
+    db_target: str, triage_agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    populated(db_target, triage_agent)
+    rows = contents(db_target)
+    monkeypatch.setenv("MENDARI_AGENTS_PATH", str(ROOT / "agents"))
+    with AuditStore(db_target) as store:
+        server = McpServer(store)
+        params = {
+            "name": "decide",
+            "arguments": {
+                "agent": "mendari/portal-message-agent",
+                "input": {"message": {"body": "Can you send a refill of my metformin?"}},
+            },
+        }
+        called = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        answer = server.handle(called)
+        assert answer is not None and answer["result"]["isError"] is True
+        assert "mendari migrate" in answer["result"]["content"][0]["text"]
+        verified = server.handle(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "verify_audit", "arguments": {}}}
+        )  # fmt: skip
+        assert verified is not None and verified["result"]["isError"] is False
+    assert contents(db_target) == rows
+
+
+def test_the_registry_on_an_older_store_answers_a_write_with_503_and_reads(
+    db_target: str, triage_agent: Any
+) -> None:
+    populated(db_target, triage_agent)
+    rows = contents(db_target)
+    with TestClient(create_registry_app(db_target)) as client:
+        head = client.get("/v1/chain/head")
+        assert head.status_code == 200 and head.json()["events"] == 2  # it reads
+        refused = client.post("/v1/namespaces/acme/keys", json={})
+        assert refused.status_code == 503, refused.text
+        assert refused.json()["error"] == "NotMigrated"
+        assert "mendari migrate" in refused.json()["detail"]
+    assert contents(db_target) == rows
+
+
+# -- the named step --------------------------------------------------------------------------------
+
+
+def test_mendari_migrate_migrates_every_store_and_says_what_it_did(
+    db_target: str, triage_agent: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    populated(db_target, triage_agent)
+    before = without_writer(contents(db_target))
+    assert main(["migrate", "--db", db_target]) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert said == [
+        "mendari-engine: migrated from /1 to /2",
+        "mendari-registry: migrated from /1 to /2",
+    ]
+    assert mark_of(db_target, "engine") == "mendari-engine/2"
+    assert mark_of(db_target, "registry") == "mendari-registry/2"
+    after = contents(db_target)
+    assert without_writer(after) == before  # every row as it was
+    assert all(row.endswith(", None)") for row in after["audit_events"])  # they name no writer
+    with AuditStore(db_target) as store:
+        assert store.writes_refused is None and store.verify()["ok"]
+        Decision(triage_agent, store=store)(message("refill please"))  # writes again
+        assert store.verify()["ok"]
+    with RegistryStore(db_target) as registry:
+        registry.create_namespace("later", "community", "Later")
+        assert registry.verify()["ok"]
+    assert main(["migrate", "--db", db_target]) == 0  # a second time: nothing to do
+    assert capsys.readouterr().out.splitlines() == [
+        "mendari-engine: /2, up to date",
+        "mendari-registry: /2, up to date",
+    ]
+
+
+def test_mendari_migrate_check_says_what_it_would_do_and_writes_nothing(
+    db_target: str, triage_agent: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    populated(db_target, triage_agent)
+    schema, rows = catalog(db_target), contents(db_target)
+    assert main(["migrate", "--db", db_target, "--check"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "mendari-engine: /1, would be migrated to /2",
+        "mendari-registry: /1, would be migrated to /2",
+        "nothing was written: run it without --check to migrate",
+    ]
+    assert catalog(db_target) == schema and contents(db_target) == rows
+
+
+def test_mendari_migrate_says_when_the_registry_is_not_there(
+    db_target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    make_released(db_target, "engine")
+    assert main(["migrate", "--db", db_target]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "mendari-engine: migrated from /1 to /2",
+        "mendari-registry: not in this database",
+    ]
+
+
+def test_mendari_migrate_refuses_a_database_that_holds_no_store(
+    db_target: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = str(tmp_path / "nothing-here.db")
+    assert main(["migrate", "--db", missing]) == 1
+    assert not Path(missing).exists()  # no file made
+    assert "no database at" in capsys.readouterr().err
+    if postgres(db_target):
+        assert main(["migrate", "--db", db_target]) == 1
+        assert "no Mendari store" in capsys.readouterr().err
+        assert contents(db_target) == {}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_migrated_store_has_the_schema_a_new_one_has(
+    kind: str, db_target: str, tmp_path: Path
+) -> None:
+    make_released(db_target, kind)
+    opener = AuditStore if kind == "engine" else RegistryStore
+    opener(db_target, migrate=True).close()
+    fresh = released_target(db_target, tmp_path)
+    opener(fresh).close()
+    assert catalog(db_target) == catalog(fresh)
+    assert contents(db_target).keys() == contents(fresh).keys()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_older_release_refuses_a_migrated_store_at_open(kind: str, db_target: str) -> None:
+    """0.1.2 and 0.2.0 read `/1` only: opened as they open it (their baseline, version 1), a
+    migrated store is refused, read-only included, with the message they already have."""
+    baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
+    make_released(db_target, kind)
+    (AuditStore if kind == "engine" else RegistryStore)(db_target, migrate=True).close()
+    older = Baseline(**{**baseline.__dict__, "version": 1})
+    for read_only in (True, False):
+        with pytest.raises(MendariError, match="made by a newer Mendari"):
+            db_module.connect(
+                db_target,
+                schema=_TABLES,
+                migration=_migrate,
+                lock_key=_CHAIN_LOCK,
+                baseline=older,
+                read_only=read_only,
+            )
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_empty_database_is_made_at_the_current_mark_by_whoever_opens_it(
+    kind: str, db_target: str
+) -> None:
+    (AuditStore if kind == "engine" else RegistryStore)(db_target).close()
+    assert mark_of(db_target, kind) == f"mendari-{kind}/2"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_two_starts_told_to_migrate_at_once_migrate_once(kind: str, db_target: str) -> None:
+    make_released(db_target, kind)
+    opener = AuditStore if kind == "engine" else RegistryStore
+    migrated: list[Any] = []
+    failed: list[BaseException] = []
+
+    def start() -> None:
+        try:
+            store = opener(db_target, migrate=True)
+            migrated.append(store.migrated)
+            store.close()
+        except BaseException as error:  # the test reports it
+            failed.append(error)
+
+    threads = [threading.Thread(target=start) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert failed == []
+    assert migrated.count((1, 2)) == 1 and migrated.count(None) == 3
+    assert mark_of(db_target, kind) == f"mendari-{kind}/2"
+
+
+def test_the_site_s_migrate_migrates_database_url(
+    db_target: str,
+    triage_agent: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    populated(db_target, triage_agent)
+    monkeypatch.setenv("DATABASE_URL", db_target)
+    assert install_main(["migrate"]) == 0
+    out = capsys.readouterr().out
+    assert "mendari-engine: migrated from /1 to /2" in out
+    assert "mendari-registry: migrated from /1 to /2" in out
+    assert mark_of(db_target, "engine") == "mendari-engine/2"
+    monkeypatch.setenv("DATABASE_URL", db_target)
+    assert install_main(["migrate", "--check"]) == 0
+    assert "mendari-engine: /2, up to date" in capsys.readouterr().out
+
+
+# -- the server ----------------------------------------------------------------------------------
+
+
+def test_a_server_on_an_older_store_is_not_ready_and_answers_503_with_the_step(
+    db_target: str,
+    triage_agent: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    populated(db_target, triage_agent)
+    schema, rows = catalog(db_target), contents(db_target)
+    monkeypatch.delenv("MENDARI_MIGRATE", raising=False)
+    client = TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR]))
+    ready = client.get("/api/health/ready")
+    assert ready.status_code == 503
+    assert ready.json()["status"] == "unready"
+    assert ready.json()["checks"]["database"] == "not_migrated"
+    refused = client.post(AGENT_ROUTE, json=message("refill please"))
+    assert refused.status_code == 503, refused.text
+    body = refused.json()
+    assert body["error"] == "NotMigrated" and "mendari migrate" in body["detail"]
+    assert client.get("/api/review").status_code == 200  # it reads
+    assert catalog(db_target) == schema and contents(db_target) == rows
+    lines = security_lines(capsys.readouterr().out)
+    assert any(line["event"] == "store.not_migrated" for line in lines)
+
+
+def test_a_server_told_to_migrate_migrates_at_start(
+    db_target: str,
+    triage_agent: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    populated(db_target, triage_agent)
+    monkeypatch.setenv("MENDARI_MIGRATE", "on")
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    client = TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR]))
+    assert client.get("/api/health/ready").json()["checks"]["database"] == "ok"
+    assert client.post(AGENT_ROUTE, json=message("refill please")).status_code == 200
+    assert mark_of(db_target, "engine") == "mendari-engine/2"
+    assert mark_of(db_target, "registry") == "mendari-registry/2"
+    migrated = [
+        line
+        for line in security_lines(capsys.readouterr().out)
+        if line["event"] == "store.migrated"
+    ]
+    assert sorted(line["reason"] for line in migrated) == [
+        "mendari-engine/1 to /2",
+        "mendari-registry/1 to /2",
+    ]
+    client.app.state.registry_store.close()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("value", ["yes", "true", "1", "auto"])
+def test_a_migrate_setting_the_server_does_not_take_stops_it(
+    value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_MIGRATE", value)
+    with pytest.raises(MendariError, match="MENDARI_MIGRATE"):
+        create_app(db_path=tmp_path / "a.db")
+
+
+def test_the_hosted_entry_point_migrates_its_own_database(
+    tmp_path: Path, triage_agent: Any
+) -> None:
+    """Production and every preview have a database of their own: the hosted app migrates the
+    one it is given, unless told `MENDARI_MIGRATE=off`. Built in a process of its own, as Vercel
+    builds it, on a SQLite file standing for its database."""
+    target = str(tmp_path / "hosted.db")
+    populated(target, triage_agent)
+    code = "import mendari.server.vercel"
+    env = {
+        **{k: v for k, v in os.environ.items() if k not in ("VERCEL", "MENDARI_MIGRATE")},
+        "DATABASE_URL": target,
+        "MENDARI_PHI_MODE": "off",
+    }
+    ran = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True
+    )
+    assert ran.returncode == 0, ran.stderr[-2000:]
+    assert mark_of(target, "engine") == "mendari-engine/2"
+    other = str(tmp_path / "kept.db")
+    populated(other, triage_agent)
+    ran = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env={**env, "DATABASE_URL": other, "MENDARI_MIGRATE": "off"},
+        capture_output=True,
+        text=True,
+    )
+    assert ran.returncode == 0, ran.stderr[-2000:]
+    assert mark_of(other, "engine") == "mendari-engine/1"

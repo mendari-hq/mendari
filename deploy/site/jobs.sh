@@ -15,7 +15,9 @@
 # The jobs, in order:
 #   1. retention: delete kept inputs and notes past their retention.
 #   2. checkpoint: verify the audit trail from its last checkpoint and record the next one.
-#   3. monitor: check every agent for drift, and send the alerts still waiting.
+#   3. monitor: check each organization's agents for drift, and send the alerts still waiting.
+#      The engine keeps the day: each call goes on where the last stopped, and a finished day
+#      does nothing, so the route is called until none is left, MONITOR_CALLS times at most.
 #   4. backup: pg_dump the database, read the file back, drop the backups past their days.
 #
 # The first three are the engine's own scheduled routes, called with the jobs' secret: the
@@ -40,6 +42,9 @@ DAY=86400
 SETTLED=72000
 # How long one route may take: the monitor is given three minutes by the engine itself.
 PATIENCE=900
+# How many times the monitor's route is called in a run, at most (each call starts no
+# organization after three minutes, and leaves the rest to the next call).
+MONITOR_CALLS=${MONITOR_CALLS:-6}
 
 failed=0
 
@@ -100,19 +105,38 @@ checkpoint() {
     esac
 }
 
+# number KEY JSON: the whole number the engine's answer gives KEY (nothing when it gives none).
+number() {
+    printf '%s' "$2" | sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p"
+}
+
 monitor() {
-    if ! body=$(call GET /api/internal/monitor); then
-        problem "monitor: the agents were not checked for drift"
-        return
-    fi
-    case $body in
-    *'"not_delivered":0'*)
-        say "monitor: every agent was checked for drift"
-        ;;
-    *)
+    calls=0
+    lost=0
+    while :; do
+        calls=$((calls + 1))
+        if ! body=$(call GET /api/internal/monitor); then
+            problem "monitor: the agents were not checked for drift"
+            return
+        fi
+        case $body in
+        *'"not_delivered":0'*) ;;
+        *) lost=1 ;;
+        esac
+        left=$(number left "$body")
+        checked=$(number monitored "$body")
+        if [ "${left:-0}" -eq 0 ] || [ "$calls" -ge "$MONITOR_CALLS" ]; then
+            break
+        fi
+    done
+    if [ "$lost" -ne 0 ]; then
         problem "monitor: an alert could not be delivered to the alert webhook"
-        ;;
-    esac
+    fi
+    if [ "${left:-0}" -eq 0 ]; then
+        say "monitor: the agents of ${checked:-0} organization(s) were checked for drift today, and none is left"
+    else
+        problem "monitor: the agents of ${checked:-0} organization(s) were checked for drift today, and $left were not, after $calls calls: they are left for tomorrow's run, and the System view says so"
+    fi
 }
 
 # report OUTCOME: tell the engine how the backup ended, for the System view.

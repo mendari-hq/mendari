@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The named step that migrates (ADR-0028): every Mendari store a database holds, brought up to
+this release's schema, and what was done said store by store.
+
+`mendari migrate --db` and the site's `python -m mendari.install migrate` run it. It reads each
+store's mark as a read-only open does (`core/db.py` `found_version`: nothing made, written or
+waited for), and opens told to migrate only a store whose mark is older than this release's: the
+engine's, and the registry's where its tables are. Each store migrates in one transaction under
+its own schema lock, so a second run at the same time finds it migrated, and a migration that
+fails leaves that store as it was. With `check`, nothing is opened to write: it says what it
+would do.
+
+Before it runs, stop every engine of an older release that serves the database: the fence
+refuses their writes from then on (`core/db.py`), and they could not read the newer schema."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from mendari.core.audit import ENGINE_SCHEMA, AuditStore
+from mendari.core.db import Baseline, found_version
+from mendari.errors import MendariError
+
+
+@dataclass(frozen=True)
+class StoreState:
+    """One store of a database, as the step found and left it."""
+
+    name: str  # its mark's name: mendari-engine, mendari-registry
+    found: int | None  # the version the database held; None: no such store in it
+    current: int  # this release's
+    migrated: bool  # this run migrated it
+
+    def said(self, *, check: bool = False) -> str:
+        if self.found is None:
+            return f"{self.name}: not in this database"
+        if self.found == self.current:
+            return f"{self.name}: /{self.current}, up to date"
+        if check:
+            return f"{self.name}: /{self.found}, would be migrated to /{self.current}"
+        if not self.migrated:
+            return f"{self.name}: /{self.current}, up to date (another process migrated it)"
+        return f"{self.name}: migrated from /{self.found} to /{self.current}"
+
+    @property
+    def due(self) -> bool:
+        return self.found is not None and self.found < self.current and not self.migrated
+
+
+def _stores() -> list[tuple[Baseline, Callable[[str, str | None], Any]]]:
+    """Each store a database may hold, with how it is opened told to migrate. The registry is
+    imported only here: it brings the web framework with it."""
+    from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore
+
+    def engine(target: str, migrate_url: str | None) -> Any:
+        # No mark of a PHI mode or key: migrating is no deployment's start.
+        return AuditStore(target, migrate_url=migrate_url, marks=False, migrate=True)
+
+    def registry(target: str, migrate_url: str | None) -> Any:
+        return RegistryStore(target, migrate_url=migrate_url, migrate=True)
+
+    return [(ENGINE_SCHEMA, engine), (REGISTRY_SCHEMA, registry)]
+
+
+def migrate_database(
+    target: str, *, check: bool = False, migrate_url: str | None = None
+) -> list[StoreState]:
+    """Each store the database at `target` holds, brought up to this release's schema (with
+    `check`: none, only read), in the order engine, registry. A SQLite file that is not there
+    is refused, never made; a store this release cannot read (a pre-release one, a newer one)
+    is refused before any store is migrated."""
+    stores = _stores()
+    found = [(baseline, opener, found_version(target, baseline)) for baseline, opener in stores]
+    states = []
+    for baseline, opener, version in found:
+        if version is None or version >= baseline.version or check:
+            states.append(StoreState(baseline.name, version, baseline.version, migrated=False))
+            continue
+        store = opener(target, migrate_url)
+        try:
+            did = store.migrated is not None
+        finally:
+            store.close()
+        states.append(StoreState(baseline.name, version, baseline.version, migrated=did))
+    return states
+
+
+def holds_a_store(states: list[StoreState]) -> bool:
+    """Whether the database held any Mendari store."""
+    return any(state.found is not None for state in states)
+
+
+# What the command line says of a database that holds no store (the site's step says nothing:
+# a new install's database is made by the engine's first start).
+NO_STORE = (
+    "no Mendari store in this database (neither the engine's nor the registry's): nothing to "
+    "migrate. Give the database a deployment serves."
+)
+
+
+def refuse_empty(states: list[StoreState]) -> None:
+    if not holds_a_store(states):
+        raise MendariError(NO_STORE)

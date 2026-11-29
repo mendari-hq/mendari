@@ -179,6 +179,10 @@ class Deployment:
     demo_only: bool = False
     recalls: Sequence[Mapping[str, str]] = ()
     ehr_checked: Mapping[str, Any] | None = None  # the last check of an EHR's connection
+    # The scheduled monitor's days (ADR-0028, `AuditStore.monitoring_summary`): how today
+    # stands (`today`: listed, done, claimed) and how the last day before it ended (`ended`:
+    # its day, listed, done). None: not read (a command line's schedule, an older store).
+    monitoring: Mapping[str, Any] | None = None
 
 
 def answer(deployment: Deployment, *, version: str) -> SystemChecks:
@@ -478,6 +482,27 @@ def _database(d: Deployment) -> SystemCheck:
     label = "Database"
     storage = "Postgres" if d.health.get("storage") == "postgres" else "SQLite"
     state = (d.ready.get("checks") or {}).get("database")
+    if state == "not_migrated":
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            "The database holds an older version's tables, and this server was not told to "
+            "bring them up to date: it reads them and writes nothing, so it decides nothing.",
+            "Stop every server of the older version, run `mendari migrate --db <the database>` "
+            "with this version (the one-machine install's upgrade does), then restart this one.",
+        )
+    if state == "fenced":
+        return _check(
+            "database",
+            AUDIT,
+            label,
+            "attention",
+            "A newer version of Mendari brought this database up to date under this server, "
+            "which now writes nothing to it.",
+            "Run the newer version, and retire this one.",
+        )
     if state != "ok":
         return _check(
             "database",
@@ -502,8 +527,7 @@ def _database(d: Deployment) -> SystemCheck:
         AUDIT,
         label,
         "ok",
-        f"The database ({storage}) answers, and its tables were brought up to date when this "
-        "version started.",
+        f"The database ({storage}) answers, and its tables are this version's.",
     )
 
 
@@ -681,11 +705,38 @@ def _job_runs(d: Deployment) -> dict[str, Mapping[str, Any]]:
     return found
 
 
+def _monitored(d: Deployment) -> tuple[str, str | None]:
+    """What the monitor's days say (ADR-0028): how many organizations' agents were checked for
+    drift and how many were not, as a phrase for the check's words; and, when the last day
+    that ended left organizations unchecked, what to say of it (None: it left none, or there
+    is no such day). A day still under way is never a fault: its next run goes on."""
+    summary = d.monitoring or {}
+    ended, today = summary.get("ended"), summary.get("today")
+    shown = today or ended
+    phrase = "the drift check ran"
+    if shown is not None:
+        done, listed = int(shown["done"]), int(shown["listed"])
+        when = "today" if shown is today else f"on {ended['day']}" if ended else ""
+        phrase = f"the agents of {done} organization(s) were checked for drift {when}".rstrip()
+        if done < listed:
+            phrase += f" ({listed - done} not yet)" if shown is today else f" ({listed - done} not)"
+    missed = None
+    if ended is not None and int(ended["done"]) < int(ended["listed"]):
+        missed = (
+            f"On {ended['day']}, {int(ended['listed']) - int(ended['done'])} of "
+            f"{int(ended['listed'])} organizations were not checked for drift: the day's "
+            "scheduled runs ran out of time before they reached them."
+        )
+    return phrase, missed
+
+
 def _scheduled_jobs(d: Deployment) -> SystemCheck:
     label = "Daily jobs"
     ran = _job_runs(d)
     words = dict(JOBS)
-    failed = [name for name, run in ran.items() if run["outcome"] != "ok"]
+    # A run that left part of its work (`partial`, the monitor's) is no failure: the next run
+    # goes on with it. A day that ended with organizations not checked is (`_monitored`).
+    failed = [name for name, run in ran.items() if run["outcome"] == "failed"]
     # Run from the command line, the monitor records nothing: without the scheduled routes its
     # absence says nothing, so it is not counted as missing.
     expected = [name for name, _ in JOBS if d.scheduled or name != "monitor"]
@@ -693,7 +744,7 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
     late = [
         name
         for name, run in ran.items()
-        if run["outcome"] == "ok" and _older(str(run["ran_at"]), d.now)
+        if run["outcome"] != "failed" and _older(str(run["ran_at"]), d.now)
     ]
     oldest = min((str(run["ran_at"]) for run in ran.values()), default=None)
     if failed:
@@ -744,8 +795,21 @@ def _scheduled_jobs(d: Deployment) -> SystemCheck:
             "Check that the scheduled jobs are running, and read their log.",
             at=oldest,
         )
+    phrase, missed = _monitored(d)
+    if missed is not None:
+        return _check(
+            "scheduled_jobs",
+            SCHEDULE,
+            label,
+            "attention",
+            missed,
+            "Call the monitor's route more often (the one-machine install calls it until none "
+            "is left; the hosted schedule calls it three times), or serve fewer organizations "
+            "from one deployment. The alert webhook was told which ones.",
+            at=oldest,
+        )
     drift = (
-        " and every agent was checked for drift"
+        f" and {phrase}"
         if "monitor" in ran
         else "; the drift check leaves no record when it is run from the command line"
     )

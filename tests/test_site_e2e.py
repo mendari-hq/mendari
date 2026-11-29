@@ -29,8 +29,9 @@ What it does, in order:
 7. Fail closed: with a secret missing from the settings, `start` refuses and what was serving
    still serves.
 8. An upgrade to a new build of the image: the audit trail verified read-only and checked for
-   forks by the new version, a backup, the database brought up to date, the restart; then a
-   rollback to the image before.
+   forks by the new version, a backup, the version running stopped, the database brought up to
+   date by the new one, its start; then a rollback to the image before, which first asks that
+   image whether it opens the database.
 """
 
 from __future__ import annotations
@@ -421,13 +422,14 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     upgraded = site.run("upgrade", "--source", str(newer_source(site.folder.parent)))
     assert upgraded.returncode == 0, upgraded.stdout[-3000:] + upgraded.stderr[-3000:]
     steps = [
-        "1 of 6. The audit trail, checked with the new version, read-only",
+        "1 of 7. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
-        "2 of 6. The settings, read by the new version",
-        "3 of 6. A backup, before anything changes",
-        "4 of 6. The database, brought up to date by the new version",
-        "5 of 6. Recording the new version",
-        "6 of 6. Restarting on the new version",
+        "2 of 7. The settings, read by the new version",
+        "3 of 7. A backup, before anything changes",
+        "4 of 7. Stopping the version running",
+        "5 of 7. The database, brought up to date by the new version",
+        "6 of 7. Recording the new version",
+        "7 of 7. Starting the new version",
         "Upgraded to mendari-engine:site-",
         "./mendari-site rollback",
     ]
@@ -446,6 +448,8 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     assert running.stdout.strip() == now["MENDARI_IMAGE"]
     back = site.run("rollback")
     assert back.returncode == 0, back.stdout[-3000:] + back.stderr[-3000:]
+    # The build before writes the same mark, so it opens the database: no restore is asked for.
+    assert "can open the database as it is now (read-only)" in back.stdout
     assert install.parse(site.settings())["MENDARI_IMAGE"] == values["MENDARI_IMAGE"]
     with httpx.Client(verify=False, timeout=30) as web:
         assert web.get(f"{site.base}/api/health").status_code == 200
