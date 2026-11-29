@@ -61,8 +61,7 @@ automated.
   released (a trigger on both databases, since a check constraint copies the refused row
   into the error and the server's log); only a named step migrates; every transaction is bounded, not the exclusive
   ones alone; two writing connections, not one. The wave became two releases.
-- [ ] **Wave E1a. An older writer is refused by the database** (0.2.1; ADR-0028). Built and
-  checked; the release waits for its two reviews and the owner's approval.
+- [x] **Wave E1a. An older writer is refused by the database** (0.2.1; ADR-0028), released.
   - [x] The chain's table refuses a writer that does not name the store's mark, on SQLite
     and Postgres, for the engine's store and the registry's; the marks become `/2`.
   - [x] Only a named step migrates (`mendari migrate`, or a server told to).
@@ -83,7 +82,19 @@ automated.
     swap starts nothing, the noted backup is never rewritten wrongly or pruned, a migration
     that stops between stores starts nothing and keeps the first backup); Kubernetes and
     on-premises migrate by name; the words say what the fence stops and what it does not.
-  - [ ] The release: tag `v0.2.1`, the release run, the owner's approval, the checks after.
+  - [x] Released 2026-11-29: `v0.2.1` on `64104bef`; the owner approved the run's `pypi` and
+    `ghcr` environments. Checked: the wheel and the sdist PyPI serves are the run's, byte for
+    byte, each with its provenance (GitHub, `release.yml`, environment `pypi`); a clean install
+    from PyPI reports 0.2.1, runs `mendari test` on the demo agent (3 of 3) and has `mendari
+    migrate`; a database it makes is at `mendari-engine/2`, records a decision and verifies; the
+    image `v0.2.1` is read and pulled with no sign-in, both architectures, and reports 0.2.1;
+    the hosted engine reports 0.2.1, ready, its database migrated since the merge; the docs site
+    redeployed from `main`.
+  - [x] `MENDARI_MIGRATE=on` in Vercel for Production and Preview, never Development (the
+    owner's go, 2026-11-29), so that the next release that raises a mark migrates where it
+    should. Checked first that a preview has a database of its own: a decision made on one
+    preview is absent from the next one's, and a preview whose Neon branch cannot be made
+    fails to deploy rather than falling back to production's database.
 - [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
   - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder.
