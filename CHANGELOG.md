@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.2.2
 
 Every wait is bounded
 ([ADR-0029](docs/decisions/ADR-0029-every-wait-is-bounded.md)). An overloaded deployment was
@@ -55,6 +55,9 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   engine without liveness's route; on Kubernetes, take the manifest back with the image (as
   `kubectl rollout undo` does), since 0.2.1 has no `/api/health/live` for the probe. The settings
   and how to choose them are in [Deploying with real patient data](docs/deploying-with-phi.md#4-limits-and-quotas).
+  CI's `older-releases` job checks going back: the released 0.2.1, installed from PyPI, and this
+  release write to one database in turn, an engine of each and 0.2.1's running server beside
+  this release, each resolving a review the other left, and the chain verifies with both.
 
 ## 0.2.1
 

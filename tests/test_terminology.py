@@ -44,6 +44,20 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # ADR-0029: every wait is bounded. No code system changes: every definition is 0.2.1's,
+    # each carrying the version.
+    "0.2.2": {
+        "CodeSystem/decision-outcome": "f94fc4b53d2054ef",
+        "CodeSystem/audit-event": "cb523e31ae9048ca",
+        "CodeSystem/audit-administrative-event": "f53b180546cc74d2",
+        "CodeSystem/card-override-reasons": "6c7fd944794ea4ed",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "4040b997c2613867",
+        "CodeSystem/message-channel": "9bb964d3564d9946",
+    },
     # ADR-0028: an older writer is refused by the database. No code system changes: every
     # definition is 0.2.0's, each carrying the version.
     "0.2.1": {
