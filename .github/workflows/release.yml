@@ -229,6 +229,13 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          # A run again after a failure part-way ("Re-run failed jobs": the wheel went up, the
+          # sdist did not) skips the file PyPI already has instead of failing on it, and the
+          # release can still be finished. Skipping cannot hide a different file: PyPI never takes
+          # a second file of one name, and verify-release, which needs this job, compares every
+          # file PyPI serves with the build, byte for byte.
+          skip-existing: true
 
   publish-images:
     # Each image is a deployment the reviewer approves in the run; with a release to PyPI only,
@@ -371,6 +378,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
+          skip-existing: true  # as on PyPI; verify-testpypi compares what TestPyPI serves
 
   verify-testpypi:
     # What TestPyPI serves is the tested wheel, byte for byte, and it installs and runs on a clean

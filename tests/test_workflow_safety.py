@@ -333,6 +333,25 @@ def test_the_release_ends_by_checking_what_it_published_with_no_credential() -> 
     assert jobs["verify-testpypi"]["needs"] == "publish-testpypi"
 
 
+def test_a_publish_run_again_skips_what_it_uploaded_and_the_release_checks_the_bytes() -> None:
+    """A publishing job that failed part-way (the wheel up, the sdist not) is run again: its
+    upload skips a file the index already has rather than failing on it, so the release can be
+    finished, and a job that needs it compares every file the index serves with the build."""
+    jobs = _workflow(RELEASE)["jobs"]
+    for publish, checks in (
+        ("publish-pypi", "verify-release"),
+        ("publish-testpypi", "verify-testpypi"),
+    ):
+        [upload] = [
+            step
+            for step in jobs[publish]["steps"]
+            if "gh-action-pypi-publish" in step.get("uses", "")
+        ]
+        assert upload.get("with", {}).get("skip-existing") is True, publish
+        needs = jobs[checks]["needs"]
+        assert publish in ([needs] if isinstance(needs, str) else needs), checks
+
+
 def test_ci_checks_the_images_licences() -> None:
     jobs = _workflow(ROOT / ".github" / "workflows" / "ci.yml")["jobs"]
     runs = "\n".join(step.get("run", "") for step in jobs["docker"]["steps"])
