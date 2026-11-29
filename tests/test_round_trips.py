@@ -192,7 +192,10 @@ def test_a_session_is_counted_in_its_three_parts(schema_url: str, trips: RoundTr
     # A store's open: BEGIN and the lock, then its schema under the lock, then COMMIT.
     assert (made.kind, made.exclusive, made.opening, made.closing) == (OPEN, True, 2, 1)
     assert made.statements > 0 and made.site.startswith("mendari.")
-    assert made.key == made.site + " [open]" and trips.sites[made.key] == made.statements
+    # The counter is shared with the lock ratchet when it runs (tests/lock_ratchet.py), so a
+    # site's figure is the most any test of this worker ran there: a migrating open runs more
+    # than this fresh one, and may have come first.
+    assert made.key == made.site + " [open]" and trips.sites[made.key] >= made.statements
     assert opened.outside == 0 and opened.connections >= 1
     assert opened.round_trips == sum(session.round_trips for session in opened.sessions)
     with AuditStore(schema_url) as store:
