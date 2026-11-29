@@ -1362,43 +1362,52 @@ def _probe(
 ) -> tuple[bool, bool]:
     """(the database has Mendari's `tables`, they hold anything: a decision, a deployment or a
     hold, or a row of `also`'s tables that it has), read without writing: nothing is created or
-    migrated in a database that is not Mendari's."""
-    tables = tables or _MENDARI_TABLES
-    if target.startswith(("postgres://", "postgresql://")):
-        import psycopg
+    migrated in a database that is not Mendari's. A read of its own with the deployment's
+    bounds (ADR-0029: on Postgres, `core/db.py` `reading`), which asks whether a table holds a
+    row, never how many."""
+    from mendari.settings import database_bounds
 
-        with psycopg.connect(target) as connection:
-            found = connection.execute(
-                "SELECT count(*) FROM unnest(%s::text[]) AS t WHERE to_regclass(t) IS NOT NULL",
-                (list(tables),),
-            ).fetchone()
-            if not found or found[0] != len(tables):
+    tables = tables or _MENDARI_TABLES
+    names = [*tables, *(table for table in also if table not in tables)]
+    if target.startswith(("postgres://", "postgresql://")):
+        from mendari.core.db import reading
+
+        with reading(target) as db:
+            present = {
+                row["name"]
+                for row in db.all(
+                    "SELECT t AS name FROM unnest(?::text[]) AS t WHERE to_regclass(t) IS NOT NULL",
+                    (names,),
+                )
+            }
+            if not set(tables) <= present:
                 return False, False
-            present = [
-                table
-                for table in also
-                if (connection.execute("SELECT to_regclass(%s)", (table,)).fetchone() or (None,))[0]
-            ]
-            rows = sum(
-                (connection.execute(f"SELECT count(*) FROM {table}").fetchone() or (0,))[0]
-                for table in (*tables, *present)
+            held = db.one(
+                "SELECT "
+                + " OR ".join(f"EXISTS (SELECT 1 FROM {name})" for name in names if name in present)
+                + " AS held"
             )
-        return True, rows > 0
+        return True, bool(held and held["held"])
     import sqlite3
 
     # as_uri() escapes what a URI would read otherwise ("#", "?", "%", spaces).
-    lite = sqlite3.connect(Path(target).resolve().as_uri() + "?mode=ro", uri=True)
+    lite = sqlite3.connect(
+        Path(target).resolve().as_uri() + "?mode=ro",
+        uri=True,
+        timeout=database_bounds().sqlite_busy_s,
+    )
     try:
-        names = {
+        found = {
             row[0] for row in lite.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        if not set(tables) <= names:
+        if not set(tables) <= found:
             return False, False
-        rows = 0
-        for table in (*tables, *(table for table in also if table in names)):
-            counted = lite.execute(f"SELECT count(*) FROM {table}").fetchone()
-            rows += counted[0] if counted else 0
-        return True, rows > 0
+        held = any(
+            lite.execute(f"SELECT EXISTS (SELECT 1 FROM {name})").fetchone()[0]
+            for name in names
+            if name in found
+        )
+        return True, held
     finally:
         lite.close()
 
@@ -1440,6 +1449,8 @@ def _servers_database(
         raise MendariError(f"no database at {shown}: give the server's --db")
     try:
         mendari, held = _probe(target, tables or _MENDARI_TABLES, also)
+    except Unavailable:
+        raise  # the database is busy: the command says so, and the break-glass tries again
     except Exception as error:
         raise MendariError(f"cannot read {shown} ({type(error).__name__})") from None
     if not mendari:

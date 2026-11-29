@@ -72,6 +72,7 @@ anywhere, is one error, `StoreBusy`, naming the wait; nothing of the transaction
 
 from __future__ import annotations
 
+import math
 import random
 import re
 import sqlite3
@@ -195,6 +196,42 @@ def _bounds() -> Bounds:
     from mendari.settings import database_bounds
 
     return database_bounds()
+
+
+# How the kernel finds a peer gone without a word (a host down, a network cut), which
+# acknowledges nothing: TCP keepalives on a connection idle for 30 s, every 10 s, given up after
+# 3 unanswered; and data sent that goes unacknowledged for 30 s gives the connection up too
+# (`tcp_user_timeout`, Linux; libpq ignores it elsewhere). A peer gone is found in about a
+# minute, idle in a pool or in the middle of a statement, where TCP's own retries took about
+# fifteen. A server that stops answering with its connection open (frozen, paused, a stuck
+# pooler) still has its kernel acknowledge everything: those end on the client (`_Watchdog`).
+TCP_OPTIONS: dict[str, int] = {
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 30_000,
+}
+
+
+def client_options(url: str, bounds: Bounds) -> dict[str, Any]:
+    """What every connection Mendari makes to the Postgres database at `url` is made with,
+    beyond the URL's own (ADR-0029): the connection's bound on making it (`connect_timeout`, the
+    connection's bound rounded up; psycopg's floor is 2 s; off: psycopg's own default, 130 s)
+    and `TCP_OPTIONS`. What the URL, or libpq's environment for the connection's bound
+    (`PGCONNECT_TIMEOUT`), sets itself is left as it is."""
+    import os
+
+    from psycopg.conninfo import conninfo_to_dict
+
+    given = conninfo_to_dict(url)
+    options: dict[str, Any] = {
+        name: value for name, value in TCP_OPTIONS.items() if name not in given
+    }
+    own = "connect_timeout" in given or "PGCONNECT_TIMEOUT" in os.environ
+    if bounds.connect_s and not own:
+        options["connect_timeout"] = math.ceil(bounds.connect_s)
+    return options
 
 
 def _busy(error: BaseException) -> StoreBusy | None:
@@ -919,11 +956,13 @@ class PostgresBackend(Backend):
             # is rolled back and the open refused (`migration_waited`).
             stage = ["schema lock"]
             try:
+                direct = migrate_url or url
                 with psycopg.connect(
-                    migrate_url or url,
+                    direct,
                     prepare_threshold=None,
                     row_factory=dict_row,
                     autocommit=True,
+                    **client_options(direct, bounds),
                 ) as connection:
                     connection.execute(bounds.opening(lock_key))
                     stage[0] = "schema"
@@ -985,6 +1024,7 @@ class PostgresBackend(Backend):
                     "prepare_threshold": None,
                     "application_name": "mendari",
                     "autocommit": True,
+                    **client_options(url, bounds),
                 },
                 name=name,
                 open=True,
@@ -1147,6 +1187,36 @@ def connect(
     )
 
 
+@contextmanager
+def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
+    """One read of its own of the Postgres database at `target` (a postgres:// URL): a connection
+    that is not pooled, made as every connection is (`client_options`), in one snapshot, READ
+    ONLY, begun with `bounds` (default: the deployment's) and rolled back when the block ends.
+    Nothing is created or written. A wait that runs out is `StoreBusy`."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    bounds = bounds or _bounds()
+    try:
+        with psycopg.connect(
+            target,
+            prepare_threshold=None,
+            row_factory=dict_row,
+            autocommit=True,
+            **client_options(target, bounds),
+        ) as connection:
+            connection.execute(bounds.begin("REPEATABLE READ, READ ONLY"))
+            try:
+                yield PostgresSession(connection)
+            finally:
+                _roll_back(connection)
+    except psycopg.Error as error:
+        busy = _busy(error)
+        if busy is None:
+            raise
+        raise busy from None
+
+
 def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None) -> int | None:
     """The version of the store's schema the database at `target` holds, None when it holds no
     such store: read as a read-only open reads it, in one snapshot that holds a schema and its
@@ -1158,27 +1228,8 @@ def found_version(target: str, baseline: Baseline, bounds: Bounds | None = None)
     waits are `bounds` (default: the deployment's)."""
     bounds = bounds or _bounds()
     if target.startswith(("postgres://", "postgresql://")):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        try:
-            with psycopg.connect(
-                target,
-                prepare_threshold=None,
-                connect_timeout=15,
-                row_factory=dict_row,
-                autocommit=True,
-            ) as connection:
-                connection.execute(bounds.begin("REPEATABLE READ, READ ONLY"))
-                try:
-                    return check_baseline(PostgresSession(connection), baseline)
-                finally:
-                    _roll_back(connection)
-        except psycopg.Error as error:
-            busy = _busy(error)
-            if busy is None:
-                raise
-            raise busy from None
+        with reading(target, bounds) as db:
+            return check_baseline(db, baseline)
     if "://" in target:
         raise MendariError(
             "the database is neither a SQLite path nor a postgres:// or postgresql:// URL "
