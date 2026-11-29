@@ -378,8 +378,8 @@ def _roll_back(connection: Any) -> None:
 
 # What a wait on the database is given on the client beyond its bound on the server: whenever the
 # server answers, its own bound ends the wait first (its error comes back in a round trip), so
-# this is reached only when it does not answer at all, and is also how long the pool's check of a
-# connection, and a rollback, may wait.
+# this is reached only when it does not answer at all. It is also how long a rollback may wait,
+# and the pool's check of a connection at most (which ends with the wait for the connection).
 CLIENT_MARGIN_S = 5.0
 
 
@@ -400,8 +400,9 @@ class _Watchdog:
     sends none of the errors its bounds would, and its kernel still acknowledges what is sent,
     so neither TCP's keepalives nor its user timeout end the wait (`TCP_OPTIONS`: those end one
     on a peer that is gone). Each blocking call on a connection (a statement, `BEGIN`, `COMMIT`,
-    a rollback, the pool's check) is armed with its bound and the client's margin
-    (`CLIENT_MARGIN_S`); one that outlives them has its connection's socket shut down, so the
+    a rollback) is armed with its bound and the client's margin (`CLIENT_MARGIN_S`), and the
+    pool's check of a connection until the wait for it ends (`_checked`); one that outlives
+    them has its connection's socket shut down, so the
     read or write blocked on it fails at once, the work is refused as busy (`StoreBusy`, where
     nothing could have committed), and the pool discards the connection. A `COMMIT` cut so is
     raised as the driver raised it: whether it committed is unknown. One thread for the

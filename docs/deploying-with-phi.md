@@ -866,10 +866,11 @@ How to choose them:
 or paused, a pooler stuck) sends none of the errors its bounds would. So every connection
 Mendari makes is opened with `connect_timeout` from `MENDARI_DB_CONNECT_WAIT_S` and with TCP
 keepalives (30 s idle, then every 10 s, given up after 3) and a user timeout of 30 s (Linux),
-which find a database host that is gone in about a minute; and each statement, `BEGIN`,
-`COMMIT` and the pool's check of a connection is ended on the client 5 s past its bound, its
-connection closed under it: refused as busy (`store.busy`, `statement`, or `connection` for
-the check), or, for a `COMMIT`, an error whose outcome is unknown. A statement's bound off is
+which find a database host that is gone in about a minute; and each statement, `BEGIN` and
+`COMMIT` is ended on the client 5 s past its bound, and the pool's check of a connection when
+the wait for one ends, its connection closed under it: refused as busy (`store.busy`,
+`statement`, or `connection` for the check), or, for a `COMMIT`, an error whose outcome is
+unknown. A statement's bound off is
 off on the client too. These follow the settings above and add none: a database URL that sets
 its own (`?keepalives_idle=60&connect_timeout=10`, or `PGCONNECT_TIMEOUT`) keeps them.
 

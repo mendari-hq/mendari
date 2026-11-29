@@ -68,9 +68,10 @@ Read from the code and measured on 2026-11-28:
      bound) and with TCP keepalives and a user timeout, so a peer gone without a word (a host
      down, a network cut) is given up in about a minute, idle in a pool or not. A server, or a
      pooler, that stops answering with its connection open (frozen, stuck) still has its kernel
-     acknowledge, and sends none of the errors its bounds would: each statement, `BEGIN`,
-     `COMMIT` and the pool's check of a connection is ended on the client past its bound and
-     5 s more, its connection's socket shut down. The work is refused as `StoreBusy`, but a
+     acknowledge, and sends none of the errors its bounds would: each statement, `BEGIN` and
+     `COMMIT` is ended on the client past its bound and 5 s more, and the pool's check of a
+     connection when the wait for one ends, its connection's socket shut down. The work is
+     refused as `StoreBusy`, but a
      `COMMIT` so cut, whose outcome is unknown, which fails as the driver says. Off, a
      statement's bound is off on the client too.
    - Each bound has an off value, 0, so that one that proves wrong in production can be

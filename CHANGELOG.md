@@ -28,9 +28,10 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   is current waits for no table.
 - **A wait the database cannot end ends on the client.** Every connection is made with a bound
   on making it (the connection's) and with TCP keepalives, so a database host that is gone is
-  given up in about a minute. A statement, `BEGIN`, `COMMIT` or the pool's check whose server,
-  or pooler, stopped answering with its connection open (frozen, stuck) is ended past its bound
-  and 5 s more: refused as busy, or, a `COMMIT`, as a lost connection, its outcome unknown.
+  given up in about a minute. A statement, `BEGIN` or `COMMIT` whose server, or pooler,
+  stopped answering with its connection open (frozen, stuck) is ended past its bound and 5 s
+  more, and the pool's check of a connection when the wait for one ends: refused as busy, or,
+  a `COMMIT`, as a lost connection, its outcome unknown.
   Connection settings your database URL sets itself (`keepalives_idle`, `connect_timeout`) are
   kept.
 - **Readers never wait behind writers:** each store has four connections for reads
