@@ -118,6 +118,25 @@ filterwarnings = [
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
 ]
 
+# Branch coverage of the package (CI's jobs `test`, `browser` and `coverage`; scripts/
+# check_coverage.py holds it to tests/baselines/coverage.json): every process the tests start
+# is measured too (`subprocess`; `_exit` and `sigterm` save what a process ran however it ends),
+# each to a file of its own that `coverage combine` puts together.
+[tool.coverage.run]
+branch = true
+source_pkgs = ["mendari"]
+parallel = true
+data_file = "var/coverage/.coverage"
+patch = ["subprocess", "_exit"]
+sigterm = true
+
+[tool.coverage.report]
+# Code that never runs by design: imports for the type checker, and a module run as a script.
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]
+
 # Mutation testing of the gate code (CI's job `mutation`; scripts/check_mutants.py holds it to
 # tests/baselines/mutation.json). mutmut copies src/ and the files the tests read to mutants/,
 # changes the two modules one mutant at a time, and runs the tests below that reach the function
