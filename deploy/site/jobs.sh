@@ -80,7 +80,10 @@ call() {
 
 wait_for_engine() {
     tries=0
-    until wget -q -T 5 -O /dev/null "$ENGINE_URL/api/health/live"; do
+    # Liveness (ADR-0029). An engine before 0.2.2 has no such route, and a rollback runs one
+    # under these jobs: it is asked /api/health, as before.
+    until wget -q -T 5 -O /dev/null "$ENGINE_URL/api/health/live" ||
+        wget -q -T 5 -O /dev/null "$ENGINE_URL/api/health"; do
         tries=$((tries + 1))
         if [ "$tries" -ge 60 ]; then
             problem "the engine did not answer at $ENGINE_URL"

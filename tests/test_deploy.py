@@ -365,8 +365,12 @@ def test_every_site_service_restarts_is_bounded_and_says_when_it_is_unwell() -> 
     assert services["proxy"]["depends_on"] == {"engine": {"condition": "service_healthy"}}
     # The engine drops every capability; so do the jobs.
     assert services["engine"]["cap_drop"] == ["ALL"] and services["jobs"]["cap_drop"] == ["ALL"]
-    # The engine's liveness takes no thread and does no database work (ADR-0029).
-    assert "/api/health/live'" in " ".join(services["engine"]["healthcheck"]["test"])
+    # The engine's liveness takes no thread and does no database work (ADR-0029); an engine
+    # before 0.2.2, which a rollback runs under this file, has no such route and is asked
+    # /api/health instead, as before.
+    alive = services["engine"]["healthcheck"]["test"]
+    assert alive[0] == "CMD-SHELL"
+    assert "/api/health/live')\" || python" in alive[1] and alive[1].endswith("/api/health')\"")
     # A stop gives the engine its drain and ten seconds more, and the engine is told its drain.
     drain = int(services["engine"]["environment"]["MENDARI_DRAIN_S"])
     assert services["engine"]["stop_grace_period"] == f"{drain + 10}s"
@@ -672,6 +676,17 @@ def test_the_daily_jobs_ask_the_engine_with_their_secret_and_back_the_database_u
     os.utime(old, (0, 0))
     jobs.run("backup")
     assert old.name not in jobs.dumps() and dump in jobs.dumps()
+
+
+@posix
+def test_the_daily_jobs_wait_for_an_engine_before_liveness_on_its_health(tmp_path: Path) -> None:
+    """A rollback runs an engine before 0.2.2 under these jobs: it has no /api/health/live (it
+    answers 404), and the jobs ask /api/health, as they did."""
+    jobs = Jobs(tmp_path)
+    (jobs.answers / "_api_health_live.fail").write_text("")
+    ran = jobs.run("once")
+    assert ran.returncode == 0, ran.stderr
+    assert jobs.asked() == ["GET /api/health/live none", "GET /api/health none", *EVERY_JOB[1:]]
 
 
 @posix

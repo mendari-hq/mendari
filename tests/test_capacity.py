@@ -102,6 +102,11 @@ def test_with_more_than_one_organization_each_holds_its_share() -> None:
     known = ModelWork(8, per_org=4, several=True)  # two organizations' records at start
     assert all(isinstance(known.take("a", kind="work"), Slot) for _ in range(4))
     assert known.take("a", kind="work") == "org_share"
+    # The share's off value (MENDARI_MAX_DECISIONS_PER_ORG=0: None): one organization takes
+    # every slot the routes share, however many there are.
+    unshared = ModelWork(8, per_org=None, several=True)
+    assert all(isinstance(unshared.take("a", kind="work"), Slot) for _ in range(6))
+    assert unshared.take("a", kind="work") == "slots"
 
 
 def test_no_bound_refuses_nothing() -> None:

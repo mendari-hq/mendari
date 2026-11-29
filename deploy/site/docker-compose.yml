@@ -108,9 +108,10 @@ services:
       migrate:
         condition: service_completed_successfully
     # Liveness (ADR-0029): answered with no thread, no credential and no database, so neither
-    # slow model calls nor a database outage restart the engine.
+    # slow model calls nor a database outage restart the engine. An engine before 0.2.2 has no
+    # such route, and a rollback runs one under this file: it is asked /api/health, as before.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live')"]
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live')\" || python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')\""]
       interval: 10s
       timeout: 3s
       retries: 5
