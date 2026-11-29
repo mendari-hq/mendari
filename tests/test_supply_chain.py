@@ -197,8 +197,9 @@ def test_every_job_that_uses_cosign_installs_the_same_pinned_cosign() -> None:
     """The release signs with cosign and checks its signatures with it. The installer action is
     pinned by commit like every action; the cosign it installs is named beside it, one version
     in every job (Dependabot moves the action, not this: bump it by hand, CONTRIBUTING.md). The
-    action checks the binary it downloads: against a sha256 it carries, then by cosign's own
-    release signature."""
+    action carries a sha256 for one cosign only, the 3.1.5 it starts from: it checks that one
+    against it, then with it verifies the version named here by the signature bundles published
+    beside that version (Sigstore's, and one made with cosign's release key)."""
     installs = [
         step
         for path in WORKFLOWS

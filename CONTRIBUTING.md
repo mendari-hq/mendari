@@ -105,7 +105,9 @@ hand:
   the `sigstore/cosign-installer` action; the cosign it installs is named beside it
   (`cosign-release`, in both of `release.yml`'s steps), so change that by hand, to a release
   of at least 3.1.6 (`tests/test_supply_chain.py` holds both steps to one version). The action
-  checks what it downloads against a sha256 it carries, then against cosign's own signature.
+  carries a sha256 for one cosign only, the one it starts from (3.1.5, in v4.1.4): it checks
+  that one against it, then with it verifies the cosign named here by the signature bundles
+  published beside it. 3.1.6 was pinned before it was seven days old; `release.yml` says why.
 - **A download:** pin its version and its sha256, and check it with `sha256sum -c` right after.
 - **Swagger UI (the API reference) and axe-core (the browser tests' accessibility checks):**
   Dependabot changes only `package.json` and its lockfile in

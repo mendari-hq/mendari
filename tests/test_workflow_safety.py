@@ -136,6 +136,9 @@ def test_a_release_publishes_only_by_hand_after_its_build_from_a_guarded_environ
         job = jobs[name]
         # Images also wait for their corresponding source (test_images_are_pushed_only_...).
         extra = {"image-sources"} if name == "publish-images" else set()
+        # PyPI goes last: a version there can never be replaced, so it waits for the images to
+        # be pushed, signed and attested, and a failure before leaves nothing on PyPI.
+        extra |= {"publish-images"} if name == "publish-pypi" else set()
         assert set(job["needs"]) == {"build", "images"} | extra, name
         assert job["if"] == (
             f"inputs.publish && inputs.target == '{targets[name]}' "
@@ -298,10 +301,11 @@ def test_each_image_pushed_is_signed_and_attested_by_the_digest_of_the_tested_ar
 
 
 def test_the_release_ends_by_checking_what_it_published_with_no_credential() -> None:
-    """The last job does what anyone can do, so it is given nothing: no secret, no token, no
-    environment, no write permission, no registry login. It runs the script a person runs
-    (scripts/verify_release.py), on the build's own files, requiring the signatures, and asks
-    again within one bound for what is not served yet."""
+    """The last job does what anyone can do, so it names nothing: no secret, no token, no
+    environment, no write permission, no registry login (it holds only the workflow's read-only
+    token, which the checkout is given by default), and its check runs with no credential. It
+    runs the script a person runs (scripts/verify_release.py), on the build's own files,
+    requiring the signatures, and asks again within one bound for what is not served yet."""
     jobs = _workflow(RELEASE)["jobs"]
     assert list(jobs)[-1] == "verify-release"
     job = jobs["verify-release"]

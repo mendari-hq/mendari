@@ -19,12 +19,18 @@ name: release
 #      environment's reviewer approves; its first step then checks, through the API, that the
 #      repository is public and the environment has required reviewers, refusing when it cannot
 #      tell (an environment a job names is created unprotected if it does not exist, and would
-#      need no approval). Each image pushed, and the image of its source, is then signed and
-#      given a provenance attestation, by its digest (Sigstore, with no key to keep: the
-#      certificate is issued to this workflow at this tag). The run ends by checking what it
-#      published as anyone can, with no sign-in (job `verify-release`,
+#      need no approval). The images go first: approve `ghcr`, and each image pushed, and the
+#      image of its source, is signed and given a provenance attestation, by its digest
+#      (Sigstore, with no key to keep: the certificate is issued to this workflow at this tag).
+#      `pypi` is asked for only once the images are signed and attested: a version on PyPI can
+#      never be replaced, so nothing reaches it while a step before it can still fail. The run
+#      ends by checking what it published as anyone can, with no sign-in (job `verify-release`,
 #      scripts/verify_release.py): what PyPI serves is what was built and carries its
 #      provenance, a clean install runs, each image is read, pulled, signed and attested.
+#      If a job fails, "Re-run failed jobs": it runs that job and the jobs after it again, on
+#      the same build, within the seven days its files are kept. Never "Re-run all jobs" once a
+#      publishing job has passed: it would build the image again, with another digest, move
+#      the tag to it, and `publish-pypi` would then fail on a file PyPI already has.
 # PyPI and TestPyPI use trusted publishing (environments `pypi` and `testpypi`): no API token is
 # stored anywhere. Images, for linux/amd64 and linux/arm64, go to GitHub Container Registry with
 # a release to PyPI (environment `ghcr`): each is built once, tested on both architectures, and
@@ -199,7 +205,9 @@ jobs:
           retention-days: 7
 
   publish-pypi:
-    needs: [build, images]
+    # Last: a version on PyPI can never be replaced, so the images are pushed, signed and
+    # attested first, and a failure there leaves nothing on PyPI.
+    needs: [build, images, publish-images]
     if: inputs.publish && inputs.target == 'pypi' && !github.event.repository.private
     runs-on: ubuntu-latest
     environment: pypi
@@ -261,6 +269,11 @@ jobs:
           path: /tmp/sources
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
+          # Pinned before it was seven days old (published 2026-11-25; Dependabot waits seven,
+          # .github/dependabot.yml), knowingly: 3.1.6 is the first whose `cosign verify` takes
+          # only a signature for a signature (the `https://sigstore.dev/cosign/sign/v1`
+          # statement), where 3.1.5 takes any statement signed about the image, its provenance
+          # among them.
           cosign-release: "v3.1.6"
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
         with:
@@ -400,16 +413,18 @@ jobs:
           /tmp/clean/bin/mendari test mendari/portal-message-agent
 
   verify-release:
-    # What the release published, checked as anyone can check it, with no sign-in anywhere: this
-    # job is given no secret and no token, signs in to no registry and names no environment
-    # (scripts/verify_release.py, which a person runs the same way for any release:
+    # What the release published, checked as anyone can check it, with no sign-in anywhere: its
+    # check runs with no credential. The job names no secret and no environment and signs in to
+    # no registry; it holds only the workflow's read-only token, which the checkout is given by
+    # default (scripts/verify_release.py, which a person runs the same way for any release:
     # docs/operations/verifying-a-release.md). What PyPI serves is what the build made, byte for
     # byte, and carries provenance signed for this workflow at this tag; a clean install from
     # PyPI is that wheel and runs; each image's index is read and holds both architectures and
     # its SBOMs; each image and the image of its source is signed and attested for this workflow
     # at this tag; and the image is pulled and reports the version. PyPI and the registry take a
-    # moment to show a new release: what is not served yet is asked for again, every 30 seconds,
-    # for five minutes at most in all.
+    # moment to show a new release: what is not served yet, or not reached (cosign's own reach
+    # of the registry and of Sigstore included), is asked for again, every 30 seconds, for five
+    # minutes at most in all.
     needs: [publish-pypi, publish-images]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -420,7 +435,7 @@ jobs:
           ref: ${{ github.sha }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
         with:
-          cosign-release: "v3.1.6"
+          cosign-release: "v3.1.6"  # the cosign publish-images signs with, pinned early there
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: dist
