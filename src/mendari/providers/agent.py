@@ -251,6 +251,12 @@ class AgentProvider(Provider):
                 return None, [f"{where}: {error.detail or error.code}"]
         return settings, []
 
+    @property
+    def call_timeout_s(self) -> float | None:
+        """Its service's timeout, whether it answers from its fixture now or not: an
+        organization's connection may reach a live service while the server runs (ADR-0021)."""
+        return self.settings.timeout_seconds
+
     def use_connection(self, source: ConnectionSource) -> None:
         """Where an organization's own connection for this agent is read from (a server's
         `Decision` wires it in, as it wires the budget): asked once for each call, for the

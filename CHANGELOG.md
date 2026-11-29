@@ -56,9 +56,13 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
 - **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
   no database: the one-machine install, the image's health check and the Kubernetes example ask
   it.
-- **A stop drains:** told to stop, the server says it is not ready (`checks.server: stopping`),
-  and each decision in flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that
-  failed where its time ran out. The one-machine install gives its engine 40 s to stop.
+- **A stop drains:** told to stop, the server takes no new connection, and each decision in
+  flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that failed where its time
+  ran out. A call under way keeps its own timeout, so `mendari serve` refuses a drain shorter
+  than the longest call an agent served there may make; what is still running five seconds
+  after the drain is cut, and the security log says how many (`stop.cut`). The one-machine
+  install gives its engine 40 s to stop; the Kubernetes example waits 5 s before the signal
+  (`preStop`), while the pod leaves its Service, and gives it 45 s.
 - **What to do when you upgrade:** nothing, unless your database or pooler accepts few
   connections: count six for each store an instance opens (twelve with the registry under the
   engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many. Going back to

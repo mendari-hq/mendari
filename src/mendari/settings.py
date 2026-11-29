@@ -226,8 +226,8 @@ def max_decisions_per_org(total: int, threads: int) -> int | None:
 
 def drain_s() -> float:
     """How long a server told to stop gives the work in flight ($MENDARI_DRAIN_S; 30 s, 0: as
-    long as it takes): it says it is not ready, and each decision's deadline falls when the time
-    is up (ADR-0029). The container's own grace period is this plus ten seconds."""
+    long as it takes): it takes no new connection, and each decision's deadline falls when the
+    time is up (ADR-0029). The container's own grace period is this plus ten seconds."""
     return _wait_s("MENDARI_DRAIN_S", DEFAULT_DRAIN_S)
 
 

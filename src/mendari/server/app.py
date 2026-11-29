@@ -88,7 +88,12 @@ from mendari.server.pages import (
 )
 from mendari.server.readiness import Stop
 from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for
-from mendari.server.serving import agent_providers_for, kept_connections, start_serving
+from mendari.server.serving import (
+    agent_providers_for,
+    kept_connections,
+    longest_call,
+    start_serving,
+)
 from mendari.server.shared import (
     DEMO_AGENT,
     REGISTRY_PREFIX,
@@ -458,7 +463,6 @@ def create_app(
         validation=validation,
         deadline_s=deadline_s,
         connection_for=connection_for,
-        stop=stop,
     )
     agents, served_here = serving.agents, serving.served_here
     agent_or_404, decision_for = serving.agent_or_404, serving.decision_for
@@ -494,6 +498,9 @@ def create_app(
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
     app.state.model_work = model_work  # the slots for work that calls a model, held now
     app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
+    # The longest one remote call an agent here may make, which the drain is to cover: `mendari
+    # serve` refuses a shorter drain (ADR-0029).
+    app.state.longest_call = longest_call(serving.built, store=store_on)
 
     def limit_class(method: str, path: str) -> str | None:
         return limiter.classify(method, path, auth.permission(method, path))

@@ -1173,6 +1173,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     not_taken = app.state.provider_settings_not_taken
     if args.provider and not_taken:
         raise MendariError(f"--provider settings no served agent takes: {', '.join(not_taken)}")
+    _refuse_a_short_drain(app)
     # No uvicorn access log: its line carries the query string (a sign-in callback's code and
     # state, a search's values). Mendari's own access line (server/security_log.py) replaces it.
     _run_server(
@@ -1191,12 +1192,32 @@ def cmd_serve(args: argparse.Namespace) -> int:
 DRAIN_MARGIN_S = 5.0
 
 
+def _refuse_a_short_drain(app: Any) -> None:
+    """A drain (`MENDARI_DRAIN_S`) shorter than the longest one remote call an agent served here
+    may make (`app.state.longest_call`) stops `mendari serve` before it listens: a call under way
+    at the stop keeps the timeout it started with, so a decision making it would outlive the
+    drain and be cut, unrecorded (ADR-0029). 0, no drain, waits as long as the work takes."""
+    stop = app.state.stop
+    longest = app.state.longest_call
+    if not stop.drain_s or longest is None or stop.drain_s >= longest.seconds:
+        return
+    raise MendariError(
+        f"MENDARI_DRAIN_S ({stop.drain_s:g} s) is shorter than the longest call an agent served "
+        f"here may make, {longest.seconds:g} s ({longest.whose}): a decision whose call is under "
+        "way when the server is told to stop keeps that time, and would be cut, unrecorded. Set "
+        f"MENDARI_DRAIN_S to {longest.seconds:g} or more (and the container's grace period ten "
+        "seconds more), or 0 to wait as long as the work takes"
+    )
+
+
 def _server(app: Any, host: str, port: int, **options: Any) -> Any:
-    """The uvicorn server `_run_server` runs. At the stop signal the app's stop begins
-    (`server/readiness.py` `Stop`, ADR-0029): readiness says it is stopping, and every
-    decision's deadline falls when the drain (`MENDARI_DRAIN_S`) ends; uvicorn takes no new
-    connection, waits for the work in flight the drain and `DRAIN_MARGIN_S` more at most, then
-    cancels what is left. A drain of 0 waits as long as the work takes, as before."""
+    """The uvicorn server `_run_server` runs. At the stop signal uvicorn takes no new connection
+    (it closes its listener at once), and the app's stop begins (`server/readiness.py` `Stop`,
+    ADR-0029): every decision's deadline falls when the drain (`MENDARI_DRAIN_S`) ends. uvicorn
+    waits for the work in flight the drain and `DRAIN_MARGIN_S` more at most, then cancels what
+    is left, and the security log says how many requests it cut (`stop.cut`): a thread cannot be
+    stopped, so their callers get no answer and what they were doing is lost. A drain of 0 waits
+    as long as the work takes, as before."""
     import uvicorn
 
     stop = getattr(app.state, "stop", None)  # the registry's own app has none
@@ -1207,6 +1228,17 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
             if stop is not None:
                 stop.begin()
             super().handle_exit(sig, frame)
+
+        async def shutdown(self, sockets: list[Any] | None = None) -> None:
+            running = set(self.server_state.tasks)  # the requests in flight at the stop
+            await super().shutdown(sockets)
+            # Those not done by now were cancelled at the end of the wait (a request's thread
+            # runs on: its task ends with it, if the process lasts that long).
+            cut = [task for task in running if not task.done() or task.cancelled()]
+            if cut:
+                from mendari.server import security_log
+
+                security_log.event("stop.cut", outcome="error", count=len(cut))
 
     config = uvicorn.Config(
         app,

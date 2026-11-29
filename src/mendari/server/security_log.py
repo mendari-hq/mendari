@@ -82,7 +82,8 @@ recorded: the error's type), `store.busy` (a wait on the database ran out, ADR-0
 `lock`, `statement`, `idle` or `connection`), `decide.shed` (work that calls a model refused for
 want of a slot, `slots`, or its organization's share, `org_share`), `decide.unrecorded` (a
 decision made and not recorded: its id, the wait, and as `count` the remote calls whose usage the
-ledger could not keep either), and `error.unhandled`.
+ledger could not keep either), `stop.cut` (a stop's drain and its margin over with requests still
+running, cancelled unanswered: as `count`, how many), and `error.unhandled`.
 
 **Library loggers** that would log a URL or a connection at INFO (httpx, psycopg's pool: see
 `QUIETED`) keep only warnings: on Vercel the runtime gives the root logger INFO and a handler.

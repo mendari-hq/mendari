@@ -133,6 +133,10 @@ class LlmProvider(Provider):
         self.temperatures = self._load_calibration()
         self.info = replace(self.info, model=model)
 
+    @property
+    def call_timeout_s(self) -> float | None:
+        return self.settings.timeout_ms / 1000
+
     def _load_calibration(self) -> dict[str, float]:
         """Temperatures fitted for this model; a file fitted on another model is not used."""
         if self.settings.calibration is None:

@@ -20,7 +20,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from mendari import install
+from mendari import install, settings
 from mendari.errors import MendariError
 from mendari.server.app import create_app
 
@@ -84,6 +84,42 @@ def test_the_templates_parse_and_hold_no_secrets() -> None:
     )
     for secret in ("POSTGRES_PASSWORD", *secret_names):
         assert example[secret] == "", secret
+
+
+def env_example() -> dict[str, str]:
+    """`deploy/onprem/.env.example`'s settings, as `.env` gives them to the engine."""
+    return dict(
+        line.split("=", 1)
+        for line in (DEPLOY / "onprem" / ".env.example").read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+
+
+def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more() -> None:
+    """A stop (ADR-0029): the engine gets the signal itself (`exec`: a shell before it would
+    keep it, and the container be killed with no drain), and its container the drain and ten
+    seconds more before it is killed; on Kubernetes, the wait before the signal too, while the
+    pod leaves its Service (the engine takes no new connection from the signal)."""
+    drain = settings.DEFAULT_DRAIN_S
+    site = yaml.safe_load((SITE / "docker-compose.yml").read_text())["services"]["engine"]
+    assert site["command"][-1].startswith("exec mendari serve")
+    site_drain = float(site["environment"].get("MENDARI_DRAIN_S", drain))
+    assert site["stop_grace_period"] == f"{site_drain + 10:g}s"
+    onprem = yaml.safe_load((DEPLOY / "onprem" / "docker-compose.yml").read_text())
+    engine = onprem["services"]["engine"]
+    assert engine["command"][-1].startswith("exec mendari serve")
+    onprem_drain = float(env_example().get("MENDARI_DRAIN_S") or drain)
+    assert engine["stop_grace_period"] == f"{onprem_drain + 10:g}s"
+    manifests = list(yaml.safe_load_all((DEPLOY / "kubernetes" / "mendari.yaml").read_text()))
+    config, deployment = manifests[0]["data"], manifests[1]
+    pod = deployment["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert container["command"][-1].startswith("exec mendari serve")
+    sleep, seconds = container["lifecycle"]["preStop"]["exec"]["command"]
+    kube_drain = float(config.get("MENDARI_DRAIN_S", drain))
+    assert sleep == "sleep" and pod["terminationGracePeriodSeconds"] == (
+        int(seconds) + kube_drain + 10
+    )
 
 
 def test_compose_trusts_x_forwarded_for_from_the_gateway_a_proxy_on_the_host_comes_from() -> None:

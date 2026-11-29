@@ -241,8 +241,10 @@ apart from the one that changes how the engine behaves under load.
   rate limit and the daily cap, with a share for each organization where there are several
   and slots kept for CDS Hooks; every route is placed, as model work or not, by a test.
 - *Liveness has a route of its own,* with no thread and no database.
-- *A stop:* the compose file gives the time, the server reports not ready, and deadlines in
-  flight are clamped to it.
+- *A stop:* the compose file gives the time, the server takes no new connection (a balancer
+  stops sending first: the Kubernetes example waits before the signal), deadlines in flight are
+  clamped to it, a drain shorter than the longest call is refused, and what a stop cuts is
+  said (`stop.cut`).
 
 Built on 2026-11-29, by an engineer whose session ended before it was checked, then taken over
 and finished. Where the build departed from ADR-0029 or said more than it, the record's text

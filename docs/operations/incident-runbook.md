@@ -76,6 +76,11 @@ in the security log. Count the lines by event and `reason` for the window:
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
   the usage ledger).
+- `stop.cut`: an instance told to stop still had requests running five seconds after its drain
+  (`MENDARI_DRAIN_S`), and cancelled them: their callers got no answer of Mendari's, and a
+  decision among them may or may not have been recorded (its id is in the audit trail if it
+  was). This is to be 0; any says the drain is shorter than the work it held, or the database
+  was too slow to take the last records.
 
 A hold is tried for a minute before it is refused, so holding automation (First moves, 1) works
 through an overload that refuses other writes. Liveness (`/api/health/live`) stays up throughout:

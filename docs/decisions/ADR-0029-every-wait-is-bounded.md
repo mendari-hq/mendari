@@ -131,16 +131,24 @@ Read from the code and measured on 2026-11-28:
    the new one whether the process is alive; the status checks say that liveness probes do.
 
 8. **A stop.**
-   - The site's compose file gives the container `MENDARI_DRAIN_S` (30 s) plus ten.
-   - On the stop signal the server reports not ready, and the deadline of each decision in
-     flight is clamped to what is left of the drain, so that a decision ends as a recorded
-     one with a failed provider and not as a cut connection. What starts after the signal
-     waits what is left of the drain at most: a remote call, a retry, each step of a
-     connection, each piece of an answer. A call already under way keeps the timeout it
-     started with (an agent's service 15 s, an LLM 30 s, unless a manifest says more), so the
-     drain is to be at least the longest of them.
+   - The site's compose file gives the container `MENDARI_DRAIN_S` (30 s) plus ten. The
+     Kubernetes example waits five seconds before the signal (a `preStop` hook) and gives the
+     pod those, the drain and ten more.
+   - On the stop signal the server takes no new connection: the server library closes its
+     listener at once, so readiness cannot be asked either, and an instance is taken out of
+     its balancer before it is signalled. Kubernetes does so itself, as it signals the pod,
+     whatever readiness says; the wait before the signal covers the time that takes to reach
+     every node.
+   - The deadline of each decision in flight is clamped to what is left of the drain, so that
+     a decision ends as a recorded one with a failed provider and not as a cut connection.
+     What starts after the signal waits what is left of the drain at most: a remote call, a
+     retry, each step of a connection, each piece of an answer. A call already under way
+     keeps the timeout it started with (an agent's service 15 s, an LLM 30 s, unless a
+     manifest says more), so the drain is at least the longest call an agent served there may
+     make: `mendari serve` refuses to start with a shorter one, naming the agent and the call.
    - `mendari serve` waits for the work in flight the drain and five seconds more, then
-     cancels what is left; with no drain (0), as long as it takes, as before.
+     cancels what is left, whose callers get no answer of Mendari's, and the security log says
+     how many requests it cut (`stop.cut`); with no drain (0), as long as it takes, as before.
 
 ## What it costs
 
@@ -291,3 +299,11 @@ and a baseline taken from them would loosen every row's check from 20% to 33%. T
   true.
 - **Refuse new work with 503 during a stop.** The server already refuses new connections at
   the signal: there is nobody to answer.
+- **Keep answering through the drain and say not ready** (a lame duck), so that a balancer
+  that asks readiness moves work elsewhere before the listener closes. Kubernetes takes a
+  terminating pod out of its Service whatever its readiness says (a terminating endpoint is
+  never `ready`), at the moment it signals it, so what it needs is time before the signal,
+  which a `preStop` wait gives. And every stop would then last the drain, 30 s: the default
+  grace periods (Docker's 10 s, Kubernetes' 30 s) would kill the server while it held work it
+  took after the signal, which nothing could log. A connection refused at the signal is the
+  one failure every caller can retry safely.

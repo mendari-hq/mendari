@@ -8,7 +8,8 @@ and `agent_or_404`, an organization's promoted store versions (`served_here`), a
 `/api/health` reports. Three look-ups are kept `HOLD_SECONDS` on an instance and forgotten at
 once by a change made here: automation holds (`held`, `forget_holds`), an organization's
 promoted versions (`promoted_here`, `forget_promoted`) and its agents' connections
-(`kept_connections`).
+(`kept_connections`). `longest_call` says the longest one remote call an agent served here may
+make, which a server's drain is to cover (ADR-0029).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from mendari import settings
 from mendari.core import tenancy
@@ -29,6 +31,7 @@ from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.connections import ConnectionStore
 from mendari.core.decision import CallBudget, Decision
+from mendari.core.origin import NOT_OWNED_CAPS
 from mendari.core.phi import PhiPolicy
 from mendari.core.policy import GovernanceOverride
 from mendari.core.registry import SearchPath, discover, newest
@@ -46,7 +49,7 @@ from mendari.providers import slots_without_model
 from mendari.providers.agent import AgentProvider, Connection
 from mendari.server.auth import AuthSettings
 from mendari.server.cds_clients import CdsRegistry
-from mendari.server.readiness import Readiness, Stop, agents_state
+from mendari.server.readiness import Readiness, agents_state
 from mendari.server.recalls import RecallWatch
 from mendari.settings import FhirValidation, applies_to, providers_for
 from mendari.standards.ehr_declarations import EhrDeclarations, ehr_declarations
@@ -109,6 +112,38 @@ class Serving:
     not_taken: list[str]
 
 
+class Call(NamedTuple):
+    """One remote call an agent may make: how long it may wait, and whose it is."""
+
+    seconds: float
+    whose: str
+
+
+# What a remote call is called in a sentence, by its provider's type.
+_CALLED = {"agent": "service", "llm": "LLM"}
+
+
+def longest_call(built: Mapping[str, Decision], *, store: bool) -> Call | None:
+    """The longest one remote call an agent served here may make (ADR-0029): each served agent's
+    variants in use (`built`), a composite's members included, by each one's own timeout; and,
+    with the agent store on (`store`), what an agent an organization adds while the server runs
+    may make, held to the caps of an agent the deployment does not own (`NOT_OWNED_CAPS`). None:
+    no agent here calls out. A call under way when the server is told to stop keeps its
+    timeout, so the drain is to be at least this long (`mendari serve` refuses one shorter)."""
+    calls = [
+        Call(seconds, f"{agent_id}, its `{leaf.info.slot}` {_CALLED.get(leaf.type, leaf.type)}")
+        for agent_id, decision in sorted(built.items())
+        for provider in decision.providers.values()
+        for leaf in provider.leaves()
+        if (seconds := leaf.call_timeout_s) is not None
+    ]
+    if store:
+        added = "an agent added from an organization's store, its"
+        calls.append(Call(NOT_OWNED_CAPS["llm"]["timeout_ms"] / 1000, f"{added} LLM"))
+        calls.append(Call(float(NOT_OWNED_CAPS["agent"]["timeout_seconds"]), f"{added} service"))
+    return max(calls, key=lambda call: call.seconds, default=None)
+
+
 def kept_connections(
     connection_store: ConnectionStore, *, connections_on: bool
 ) -> tuple[Callable[[], None], Callable[[str], Connection | None]]:
@@ -161,14 +196,12 @@ def start_serving(
     validation: FhirValidation,
     deadline_s: float,
     connection_for: Callable[[str], Connection | None],
-    stop: Stop | None = None,
 ) -> Serving:
     """Find the agents and build each one's Decision, once, at start-up. `agents_paths`,
     `providers`, `default_providers` and `datasets_dir` are `create_app`'s own; the rest is
     what it read of the deployment's settings before this: `sign_in` (None: open mode), the
     registered `ehrs` and `cds` clients, the `phi` policy, the remote calls' `budget`, the FHIR
-    `validation` mode, a decision's deadline, the connections' look-up (`kept_connections`) and
-    the server's stop, which readiness reports (`Stop`).
+    `validation` mode, a decision's deadline and the connections' look-up (`kept_connections`).
     An agent that is not installed here, or a site code map or EHR declaration that is wrong,
     fails here, at startup; an agent whose providers cannot be built never does."""
     found = discover(agents_paths)
@@ -514,7 +547,6 @@ def start_serving(
         store.ping,
         agents_state(built=len(built), problems=len(health_invalid)),
         refused=lambda: store.writes_refused,
-        stopping=(lambda: False) if stop is None else (lambda: stop.stopping),
     )
     # An owned served agent whose provider configs, prefetch or wording templates `mendari validate`
     # refuses (`Agent.warnings`): it loads and serves what builds, and says so once here and in
