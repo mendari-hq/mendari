@@ -157,7 +157,7 @@ def test_a_record_that_meets_a_busy_store_is_tried_again_and_recorded(
     assert took >= 1.0, took  # it waited for the lock to be let go
     found = client.get(f"/api/audit/{decided.json()['id']}")
     assert found.status_code == 200
-    assert [event["event"] for event in found.json()["events"]][0] == "decision.created"
+    assert found.json()["events"][0]["event"] == "decision.created"
     assert len(client.get("/api/audit").json()) == 2
 
 
@@ -215,7 +215,11 @@ def test_a_decision_never_recorded_is_a_503_its_usage_kept_and_said(
     (line,) = [
         line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"
     ]
-    assert (line["event"], line["outcome"], line["reason"]) == ("decide.unrecorded", "error", "lock")
+    assert (line["event"], line["outcome"], line["reason"]) == (
+        "decide.unrecorded",
+        "error",
+        "lock",
+    )
     assert line["count"] == (0 if ledger == "kept" else 1)
     assert len(line["ids"]) == 1
 

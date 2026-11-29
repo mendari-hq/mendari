@@ -1,0 +1,417 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0029, points 6 and 7: slow model calls cannot starve the rest, and liveness has a route
+of its own.
+
+- The thread pool's size is set (`MENDARI_THREADS`, 40), and at most `MENDARI_MAX_DECISIONS`
+  (32, never more than the threads less 8) pieces of work that call a model run at once, on
+  every route that runs an agent or calls an agent's service. One more is refused at once with
+  `503` and a `Retry-After`, before the rate limit and the daily cap, so it spends neither.
+  Where there is more than one organization, each holds half the slots at most
+  (`MENDARI_MAX_DECISIONS_PER_ORG`); CDS Hooks keep four slots of their own.
+- `GET /api/health/live` is answered on the event loop, with no thread, no credential and no
+  database.
+
+The end-to-end tests run a real server (uvicorn, in a thread of this process) on the triage
+fixture, its agent's service stalled: each decision waits in its model call, holding its thread,
+until the test lets it go.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import anyio
+import anyio.to_thread
+import httpx
+import pytest
+import uvicorn
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from mendari import settings
+from mendari.errors import MendariError
+from mendari.providers.agent import AgentProvider
+from mendari.server import guard
+from mendari.server.app import create_app
+from mendari.server.capacity import CDS_SLOTS, ModelWork, Slot, cds_slots, model_work
+from mendari.server.shared import mounted_routes
+from tests.conftest import CALM_ANSWERS, CALM_URL, TRIAGE_DIR, message, security_lines
+from tests.support.platform import COMMUNICATION, PATIENT
+
+DECIDE = "/api/agents/mendari-test/triage/decide"
+HOOK = "/cds-services/mendari-test.triage"
+BOTH_ON_THE_SERVICE = {"screen": "agent", "router": "agent"}
+
+
+def hook_request() -> dict[str, Any]:
+    refill = {**COMMUNICATION, "payload": [{"contentString": "a refill of my lisinopril"}]}
+    return {
+        "hook": "mendari-message-received",
+        "hookInstance": "d1577c69-dfbe-44ad-ba6d-3e05e953b2ea",
+        "context": {"communicationId": "msg-1", "patientId": "pat-1"},
+        "prefetch": {"communication": refill, "patient": PATIENT},
+    }
+
+
+# -- the slots ---------------------------------------------------------------------------------
+
+
+def test_cds_hooks_keep_four_slots_and_the_rest_share_the_others() -> None:
+    work = ModelWork(32, per_org=None)
+    shared = [work.take("default", kind="work") for _ in range(28)]
+    assert all(isinstance(slot, Slot) and not slot.kept for slot in shared)
+    assert work.take("default", kind="work") == "slots"  # the 29th: four are the hooks'
+    hooks = [work.take("default", kind="cds") for _ in range(4)]
+    assert all(isinstance(slot, Slot) and slot.kept for slot in hooks)
+    assert work.held() == 32
+    assert work.take("default", kind="cds") == "slots"  # the 33rd, whatever asks
+    assert work.take("default", kind="work") == "slots"
+    released = shared.pop()
+    assert isinstance(released, Slot)
+    work.release(released)
+    taken = work.take("default", kind="cds")  # a hook takes a shared slot when its own are held
+    assert isinstance(taken, Slot) and not taken.kept
+    for slot in [*shared, *hooks, taken]:
+        assert isinstance(slot, Slot)
+        work.release(slot)
+    assert work.held() == 0
+
+
+@pytest.mark.parametrize(("total", "kept"), [(32, 4), (16, 4), (12, 3), (8, 2), (4, 1), (3, 0)])
+def test_cds_hooks_keep_a_quarter_of_fewer_slots(total: int, kept: int) -> None:
+    assert cds_slots(total) == kept <= CDS_SLOTS
+
+
+def test_with_more_than_one_organization_each_holds_its_share() -> None:
+    """One organization alone may take every slot. Once a second asks for work, each holds its
+    share at most: the first keeps what it holds, and takes no more past the share."""
+    alone = ModelWork(8, per_org=4)
+    assert all(isinstance(alone.take("a", kind="work"), Slot) for _ in range(6))  # 8 less 2 kept
+    several = ModelWork(8, per_org=4)
+    assert all(isinstance(several.take("a", kind="work"), Slot) for _ in range(3))
+    assert isinstance(several.take("b", kind="work"), Slot)  # now there are two
+    assert isinstance(several.take("a", kind="work"), Slot)  # its fourth
+    assert several.take("a", kind="work") == "org_share"
+    assert isinstance(several.take("b", kind="work"), Slot)
+    known = ModelWork(8, per_org=4, several=True)  # two organizations' records at start
+    assert all(isinstance(known.take("a", kind="work"), Slot) for _ in range(4))
+    assert known.take("a", kind="work") == "org_share"
+
+
+def test_no_bound_refuses_nothing() -> None:
+    work = ModelWork(0, per_org=None)
+    slots = [work.take("a", kind="work") for _ in range(200)]
+    assert all(isinstance(slot, Slot) for slot in slots) and work.held() == 200
+
+
+# -- the settings ------------------------------------------------------------------------------
+
+
+def test_the_threads_and_the_slots_have_their_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("THREADS", "MAX_DECISIONS", "MAX_DECISIONS_PER_ORG", "DRAIN_S"):
+        monkeypatch.delenv(f"MENDARI_{name}", raising=False)
+    threads = settings.threads()
+    assert (threads, settings.max_decisions(threads)) == (40, 32)
+    assert settings.max_decisions_per_org(32) == 16
+    assert settings.drain_s() == 30.0
+    monkeypatch.setenv("MENDARI_THREADS", "20")
+    assert settings.max_decisions(settings.threads()) == 12  # never more than the threads less 8
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "0")
+    assert settings.max_decisions(20) == 0 and settings.max_decisions_per_org(0) is None
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS_PER_ORG", "0")
+    assert settings.max_decisions_per_org(12) is None  # no share
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "said"),
+    [
+        ("MENDARI_THREADS", "8", "MENDARI_THREADS is a whole number, 9 to 1000"),
+        ("MENDARI_MAX_DECISIONS", "33", "MENDARI_MAX_DECISIONS is a whole number, 0 (no bound) "
+         "to 32: MENDARI_THREADS (40) less the 8 kept for everything that calls no model"),
+        ("MENDARI_MAX_DECISIONS_PER_ORG", "40", "MENDARI_MAX_DECISIONS_PER_ORG is a whole number, "
+         "0 (no share) to 32: MENDARI_MAX_DECISIONS"),
+        ("MENDARI_DRAIN_S", "soon", "MENDARI_DRAIN_S is a number of seconds, 0 (no bound) to 3600"),
+    ],
+)  # fmt: skip
+def test_a_setting_out_of_range_stops_startup_naming_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, said: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(MendariError) as refused:
+        create_app(db_path=tmp_path / "bad.db")
+    assert str(refused.value) == said
+
+
+# -- which routes are work that calls a model --------------------------------------------------
+
+# Every route that runs an agent or calls an agent's service (ADR-0029), and the hooks apart.
+MODEL_WORK = {
+    ("POST", "/api/agents/{namespace}/{name}/decide"): "work",
+    ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "work",
+    ("POST", "/api/agents/{namespace}/{name}/evals"): "work",
+    ("POST", "/fhir/$decide"): "work",
+    ("POST", "/api/smart/decide"): "work",
+    ("POST", "/api/store/jobs/{job_id}/advance"): "work",
+    ("POST", "/api/store/versions/{digest}/tests"): "work",
+    ("GET", "/api/store/versions/{digest}/proposed-tests"): "work",
+    ("POST", "/api/connections/{namespace}/{name}/check"): "work",
+    ("POST", "/cds-services/{service_id}"): "cds",
+}
+
+
+def test_every_route_that_calls_a_model_takes_a_slot_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_AGENT_STORE", "on")  # the store's routes, mounted
+    monkeypatch.setenv("MENDARI_ACCOUNTS", "memberships")
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari")
+    from tests.conftest import encrypt_mode
+
+    encrypt_mode(monkeypatch)
+    monkeypatch.setenv("MENDARI_SMART_CLIENT_ID", "mendari-smart")
+    monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.test")
+    app = create_app(db_path=tmp_path / "routes.db")
+    found = {
+        (method, path): kind
+        for method, path in mounted_routes(app)
+        if (kind := model_work(method, sample(path))) is not None
+    }
+    assert found == MODEL_WORK
+
+
+def sample(path: str) -> str:
+    """A path the template matches: each parameter a word."""
+    import re
+
+    return re.sub(r"\{[^}]+\}", "x", path)
+
+
+# -- end to end: a real server whose agent's service has stalled -------------------------------
+
+
+@contextmanager
+def serving(app: FastAPI) -> Iterator[str]:
+    """`app` served by uvicorn on a port of this machine, in a thread of this process."""
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="off")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        assert time.monotonic() < deadline, "the server did not start"
+        time.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(15)
+
+
+def stalled_service(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """The agent's service, stalled: every call waits until the returned event is set (or a
+    minute, the test's own safety), then answers as a calm service does."""
+    monkeypatch.setenv("MENDARI_AGENT_URL", CALM_URL)
+    monkeypatch.delenv("MENDARI_AGENT_TOKEN", raising=False)
+    release = threading.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        release.wait(60)
+        asked = [question["key"] for question in json.loads(request.content)["questions"]]
+        answers = {key: CALM_ANSWERS[key] for key in asked}
+        return httpx.Response(200, json={"model": "calm", "service_version": "2.0.0",
+                                         "answers": answers})  # fmt: skip
+
+    original = AgentProvider.__init__
+
+    def init(self: AgentProvider, *args: Any, **kwargs: Any) -> None:
+        kwargs["client"] = httpx.Client(transport=httpx.MockTransport(handler))
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentProvider, "__init__", init)
+    return release
+
+
+def held(app: FastAPI, count: int) -> None:
+    """Wait until `count` slots are held."""
+    deadline = time.monotonic() + 20
+    while app.state.model_work.held() < count:
+        assert time.monotonic() < deadline, app.state.model_work.held()
+        time.sleep(0.02)
+
+
+def in_background(call: Callable[[], Any]) -> tuple[threading.Thread, list[Any]]:
+    answers: list[Any] = []
+
+    def run() -> None:
+        try:
+            answers.append(call())
+        except BaseException as error:  # the test reads it
+            answers.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, answers
+
+
+def timed(call: Callable[[], Any]) -> tuple[Any, float]:
+    started = time.monotonic()
+    answer = call()
+    return answer, time.monotonic() - started
+
+
+def test_a_33rd_piece_of_work_is_refused_at_once_and_the_rest_still_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """32 pieces of work hold the slots, their agent's service stalled: 28 decisions and 4
+    hooks. A 29th decision was refused already (four slots are the hooks'); a 33rd anything is
+    refused at once, with a `503` and a `Retry-After`; and liveness, the review queue and a
+    hold answer meanwhile, on the eight threads kept for them (liveness on none)."""
+    release = stalled_service(monkeypatch)
+    app = create_app(
+        db_path=tmp_path / "busy.db", agents_paths=[TRIAGE_DIR], providers=BOTH_ON_THE_SERVICE
+    )
+    with serving(app) as base, httpx.Client(base_url=base, timeout=90) as http:
+        assert http.post("/api/holds", json={"reason": "warm"}).status_code == 201
+        lifted = http.get("/api/holds").json()[0]["id"]
+        assert http.delete(f"/api/holds/{lifted}").status_code in (200, 204)
+        waiting = [
+            in_background(lambda: http.post(DECIDE, json=message("a refill please")))
+            for _ in range(28)
+        ]
+        held(app, 28)
+        refused, took = timed(lambda: http.post(DECIDE, json=message("one more")))
+        assert refused.status_code == 503 and refused.json()["error"] == "Overloaded", refused
+        assert took < 0.5, took
+        hooks = [in_background(lambda: http.post(HOOK, json=hook_request())) for _ in range(4)]
+        held(app, 32)
+        for asked in (
+            lambda: http.post(DECIDE, json=message("a 33rd")),
+            lambda: http.post(HOOK, json=hook_request()),
+        ):
+            refused, took = timed(asked)
+            assert refused.status_code == 503, refused.text
+            assert refused.json()["error"] == "Overloaded"
+            assert 1 <= int(refused.headers["retry-after"]) <= 3
+            assert refused.headers["cache-control"] == "no-store"
+            assert took < 0.5, took
+        for asked, status in (
+            (lambda: http.get("/api/health/live"), 200),
+            (lambda: http.get("/api/review"), 200),
+            (lambda: http.post("/api/holds", json={"reason": "a recall"}), 201),
+            (lambda: http.get("/api/health/ready"), 200),
+        ):
+            answer, took = timed(asked)
+            assert answer.status_code == status, answer.text
+            assert took < 1.0, took
+        release.set()
+        for thread, answers in [*waiting, *hooks]:
+            thread.join(30)
+            assert answers and answers[0].status_code == 200, answers
+        assert app.state.model_work.held() == 0
+    shed = [line for line in security_lines(capsys.readouterr().out) if line["event"] ==
+            "decide.shed"]  # fmt: skip
+    assert [(line["outcome"], line["reason"]) for line in shed] == [("limited", "slots")] * 3
+
+
+@pytest.mark.parametrize("allowance", ["rate", "day"])
+def test_a_refusal_for_want_of_a_slot_spends_nothing_of_the_rate_or_the_day(
+    allowance: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two slots, both held, six more decisions are refused: none of them took a token of
+    the rate limit's bucket (a burst of five), nor a decision of the principal's day (five,
+    signed in with a service key), so once the two have answered, three more are admitted and
+    the fourth is limited."""
+    from tests.test_limits import service_key, sign_in_on
+
+    release = stalled_service(monkeypatch)
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "2")
+    database = str(tmp_path / f"{allowance}.db")
+    headers: dict[str, str] = {}
+    if allowance == "rate":
+        monkeypatch.setenv("MENDARI_RATE_LIMITS", "on,decide=1/h:5")
+    else:
+        sign_in_on(monkeypatch, "off")
+        monkeypatch.setenv("MENDARI_PRINCIPAL_DAILY_LIMIT", "5")
+    app = create_app(db_path=database, agents_paths=[TRIAGE_DIR], providers=BOTH_ON_THE_SERVICE)
+    if allowance == "day":
+        headers = service_key(database)
+    with serving(app) as base, httpx.Client(base_url=base, timeout=90, headers=headers) as http:
+        waiting = [
+            in_background(lambda: http.post(DECIDE, json=message("a refill please")))
+            for _ in range(2)
+        ]
+        held(app, 2)
+        refused = [http.post(DECIDE, json=message("one more")) for _ in range(6)]
+        assert [answer.status_code for answer in refused] == [503] * 6
+        release.set()
+        for thread, answers in waiting:
+            thread.join(30)
+            assert answers and answers[0].status_code == 200
+        after = [http.post(DECIDE, json=message("later")).status_code for _ in range(4)]
+    assert after == [200, 200, 200, 429]
+
+
+def test_the_thread_pool_has_the_size_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MENDARI_THREADS", "24")
+    with TestClient(create_app(db_path=tmp_path / "t.db")) as client:
+        assert client.get("/api/review").status_code == 200
+        portal = client.portal
+        assert portal is not None
+        size = portal.call(lambda: anyio.to_thread.current_default_thread_limiter().total_tokens)
+    assert size == 24
+
+
+def test_liveness_takes_no_thread_and_answers_while_every_thread_is_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every thread of the server's pool is held: liveness answers, a route that needs a thread
+    (here `/api/health`) does not, until one is free."""
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    with TestClient(create_app(db_path=tmp_path / "live.db")) as client:
+        assert client.get("/api/health/live").json()["status"] == "ok"
+        assert client.get("/api/health").status_code == 200  # the pool has its size now
+        portal = client.portal
+        assert portal is not None
+        release = threading.Event()
+        for _ in range(10):
+            portal.start_task_soon(anyio.to_thread.run_sync, release.wait, 30)
+        time.sleep(0.2)
+        live, took = timed(lambda: client.get("/api/health/live"))
+        assert live.status_code == 200 and took < 0.5, took
+        assert client.head("/api/health/live").status_code == 200
+        blocked, answers = in_background(lambda: client.get("/api/health"))
+        blocked.join(0.5)
+        assert blocked.is_alive() and answers == []  # it waits for a thread
+        release.set()
+        blocked.join(10)
+        assert answers and answers[0].status_code == 200
+
+
+def test_liveness_reads_no_credential_and_no_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard lets liveness through before anything it checks: with sign-in on, no
+    credential is looked up, nothing is counted, and no database is read."""
+    from tests.test_limits import sign_in_on
+
+    sign_in_on(monkeypatch, "on")
+    client = TestClient(create_app(db_path=tmp_path / "quiet.db"))
+
+    def refused(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("liveness took a thread")
+
+    monkeypatch.setattr(guard, "run_in_threadpool", refused)
+    answer = client.get("/api/health/live", headers={"authorization": "Bearer not-a-key"})
+    assert answer.status_code == 200 and answer.json()["status"] == "ok"

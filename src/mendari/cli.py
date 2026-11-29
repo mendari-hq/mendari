@@ -1185,19 +1185,56 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+# How much longer than its drain the server waits for the work in flight at a stop before it
+# cancels what is left: the site's container is given the drain plus ten seconds (ADR-0029).
+DRAIN_MARGIN_S = 5.0
+
+
+def _server(app: Any, host: str, port: int, **options: Any) -> Any:
+    """The uvicorn server `_run_server` runs. At the stop signal the app's stop begins
+    (`server/readiness.py` `Stop`, ADR-0029): readiness says it is stopping, and every
+    decision's deadline falls when the drain (`MENDARI_DRAIN_S`) ends; uvicorn takes no new
+    connection, waits for the work in flight the drain and `DRAIN_MARGIN_S` more at most, then
+    cancels what is left. A drain of 0 waits as long as the work takes, as before."""
+    import uvicorn
+
+    stop = getattr(app.state, "stop", None)  # the registry's own app has none
+    drain_s = 0.0 if stop is None else stop.drain_s
+
+    class Draining(uvicorn.Server):
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            if stop is not None:
+                stop.begin()
+            super().handle_exit(sig, frame)
+
+    config = uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        timeout_graceful_shutdown=round(drain_s + DRAIN_MARGIN_S) if drain_s else None,
+        **options,
+    )
+    return Draining(config)
+
+
 def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
     """uvicorn, whose failure to start (a port in use, a host it cannot bind) is one line and
     exit 1 like any other error, not its own exit code."""
-    import uvicorn
-
+    server = _server(app, host, port, **options)
+    refused = MendariError(
+        f"could not listen on {host}:{port} (in use, or not allowed here): choose another "
+        "--port or --host"
+    )
     try:
-        uvicorn.run(app, host=host, port=port, log_level="info", **options)
+        server.run()
+    except KeyboardInterrupt:
+        pass
     except SystemExit as stop:
         if stop.code not in (None, 0):
-            raise MendariError(
-                f"could not listen on {host}:{port} (in use, or not allowed here): choose another "
-                "--port or --host"
-            ) from None
+            raise refused from None
+    if not server.started:
+        raise refused
         raise
 
 

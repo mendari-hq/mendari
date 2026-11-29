@@ -11,6 +11,9 @@ ships after 0.2.1, as 0.2.2, and changes no table: 0.2.2 can be taken back to 0.
 
 It changes no decision in normal running. Under overload it refuses work that used to wait.
 
+Built on 2026-11-29 (wave E1b), test first. Where building it departed from the text below, or
+said more than it did, the text was changed and "What building it found" says what and why.
+
 ## Context
 Read from the code and measured on 2026-11-28:
 
@@ -49,12 +52,17 @@ Read from the code and measured on 2026-11-28:
      and the lock is free. A plain session makes the same round trips as today; an exclusive
      one and a snapshot make one fewer.
    - Defaults: 5 s for a lock (`MENDARI_DB_LOCK_WAIT_S`), 30 s for a statement
-     (`MENDARI_DB_STATEMENT_S`), 15 s idle (`MENDARI_DB_IDLE_S`). A verification, an export
-     and the other long reads are named and take a longer statement bound. The schema lock
-     at start waits 60 s, since cold starts take it in turn.
+     (`MENDARI_DB_STATEMENT_S`), 15 s idle (`MENDARI_DB_IDLE_S`). A verification (the chain's,
+     the registry's, the agent store's), an export (the events, the administrative events,
+     the feedback) and an open of a store are named (`long=True`) and take a longer bound, 10
+     minutes, for a statement and for idle time: a verification hashes between its
+     statements. The schema lock at start waits 60 s, since cold starts take it in turn; then
+     the open's waits for a table are the lock's bound, a migration's among them, so 0.2.1's
+     own bound on a migration's wait is this one setting now, not a second.
    - SQLite keeps its busy timeout, read from the lock's setting.
    - Each bound has an off value, 0, so that one that proves wrong in production can be
-     taken off without a release.
+     taken off without a release. Off sends no bound at all: the database's own setting (a
+     role's, a database's) holds.
 
 2. **Readers never wait behind writers.** A process has two pools for each store: four
    connections for reads (`MENDARI_DB_POOL`) and two for exclusive sessions
@@ -80,6 +88,9 @@ Read from the code and measured on 2026-11-28:
      ledgers anyway, the answer is a 503 that says the decision was not recorded, and the
      security log says so (`decide.unrecorded`). The number of those is reported with every
      wave: the target is 0.
+   - A remote call whose daily budget the store is too busy to count is not made: its provider
+     fails as one that cannot answer does (`unavailable`), and the decision, recorded, goes
+     to a person, where the calls already made for it would otherwise be thrown away.
 
 5. **A hold is tried until it holds.** A hold is a chained write and meets the same bounds.
    The route that sets one tries again for up to 60 s before it answers that it could not:
@@ -90,16 +101,20 @@ Read from the code and measured on 2026-11-28:
    - At most `MENDARI_MAX_DECISIONS` pieces of work that call a model run in a process at
      once (32 by default, and never more than the threads less 8). It covers every route
      that runs an agent or calls an agent's service: the decide routes, the FHIR ones, CDS
-     Hooks, a SMART launch's decide, `$decide`, an evaluation job's slice, the proposed
-     results and the connection check.
-   - One more is refused at once with 503 and a `Retry-After`, before the admission check,
-     so that a refusal spends none of the caller's rate or of its day's allowance. It is not
-     queued: a queue hides overload from the caller and holds what the caller would retry
-     elsewhere.
+     Hooks, a SMART launch's decide, `$decide`, an evaluation and an evaluation job's slice,
+     a draft's tests and the proposed results, and the connection check.
+   - One more is refused at once with 503 and a `Retry-After`, once sign-in has said whose it
+     is and before the rate limit and the daily cap, so that a refusal spends none of the
+     caller's rate or of its day's allowance. It is not queued: a queue hides overload from
+     the caller and holds what the caller would retry elsewhere.
    - Where a deployment has more than one organization, each may hold half of the slots at
      most (`MENDARI_MAX_DECISIONS_PER_ORG` sets another share). One organization whose own
-     service hangs would otherwise hold them all for a deadline's length.
-   - CDS Hooks keep four slots of their own: an EHR does not retry a hook.
+     service hangs would otherwise hold them all for a deadline's length. A process knows of
+     more than one when it starts with more than one organization's record (memberships
+     mode), or once work has been asked for by more than one.
+   - CDS Hooks keep four of the slots for themselves (a quarter, where there are fewer than
+     sixteen): an EHR does not retry a hook. The other routes share the rest, 28 by default,
+     and a hook takes one of the rest when its own are taken.
 
 7. **Liveness has a route of its own,** `GET /api/health/live`, answered on the event loop
    with no thread, no credential and no database. `/api/health` is unchanged. The site's
@@ -109,7 +124,13 @@ Read from the code and measured on 2026-11-28:
    - The site's compose file gives the container `MENDARI_DRAIN_S` (30 s) plus ten.
    - On the stop signal the server reports not ready, and the deadline of each decision in
      flight is clamped to what is left of the drain, so that a decision ends as a recorded
-     one with a failed provider and not as a cut connection.
+     one with a failed provider and not as a cut connection. What starts after the signal
+     waits what is left of the drain at most: a remote call, a retry, each step of a
+     connection, each piece of an answer. A call already under way keeps the timeout it
+     started with (an agent's service 15 s, an LLM 30 s, unless a manifest says more), so the
+     drain is to be at least the longest of them.
+   - `mendari serve` waits for the work in flight the drain and five seconds more, then
+     cancels what is left; with no drain (0), as long as it takes, as before.
 
 ## What it costs
 
@@ -123,8 +144,9 @@ Read from the code and measured on 2026-11-28:
 - **Round trips:** none added, and one fewer for each exclusive session and snapshot.
 - **Connections:** six for each store in a process, where there were four; twelve where the
   registry is served from the same process.
-- **Settings:** nine, each with a default and an off value, in the operations guide with
-  how to choose them.
+- **Settings:** ten, each with a default, in the operations guide with how to choose them.
+  Each wait has an off value (0), and so do the work at once and its share; the pools and the
+  threads are sizes.
 - **Complexity:** the Postgres backend manages its transactions itself instead of leaving
   it to the driver.
 

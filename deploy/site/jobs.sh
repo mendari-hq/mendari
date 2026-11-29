@@ -80,7 +80,7 @@ call() {
 
 wait_for_engine() {
     tries=0
-    until wget -q -T 5 -O /dev/null "$ENGINE_URL/api/health"; do
+    until wget -q -T 5 -O /dev/null "$ENGINE_URL/api/health/live"; do
         tries=$((tries + 1))
         if [ "$tries" -ge 60 ]; then
             problem "the engine did not answer at $ENGINE_URL"

@@ -23,7 +23,8 @@ uuid4. Every response carries it as `X-Request-Id`, and JSON errors on `/api` as
 a person can quote it and the line be found.
 
 **Access lines** (`event: request`): one per `/api`, `/fhir`, `/cds-services`, `/auth` and
-`/smart` request, refused ones included, but not `/api/health` and `/api/health/ready`
+`/smart` request, refused ones included, but not `/api/health`, `/api/health/live` and
+`/api/health/ready`
 (probes) or static files. Where the agent registry is mounted (`MENDARI_REGISTRY=on`, LP-19d),
 one per `/registry/` request too, with the registry's own route template under the mount
 (`/registry/v1/agents/{namespace}/{name}`) and `anonymous` as its actor: the engine reads no
@@ -77,7 +78,11 @@ setting, ADR-0022: it made its administrator, once, with the membership's id; or
 signed in to a database that no longer takes it), `system.audit.verified`,
 `system.alert.tested` and `system.ehr.checked` (an operator's actions, `server/system_routes.py`:
 who acted and whether it passed), `system.run.unrecorded` (a scheduled job's run could not be
-recorded: the error's type), and `error.unhandled`.
+recorded: the error's type), `store.busy` (a wait on the database ran out, ADR-0029: the wait,
+`lock`, `statement`, `idle` or `connection`), `decide.shed` (work that calls a model refused for
+want of a slot, `slots`, or its organization's share, `org_share`), `decide.unrecorded` (a
+decision made and not recorded: its id, the wait, and as `count` the remote calls whose usage the
+ledger could not keep either), and `error.unhandled`.
 
 **Library loggers** that would log a URL or a connection at INFO (httpx, psycopg's pool: see
 `QUIETED`) keep only warnings: on Vercel the runtime gives the root logger INFO and a handler.
@@ -128,7 +133,7 @@ FIELDS = (
 Outcome = Literal["ok", "refused", "limited", "invalid", "error"]
 REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 LOGGED_PREFIXES = ("/api/", "/fhir", "/cds-services", "/auth/", "/smart/")
-NOT_LOGGED = frozenset({"/api/health", "/api/health/ready"})
+NOT_LOGGED = frozenset({"/api/health", "/api/health/live", "/api/health/ready"})
 MAX_IDS = 500  # the largest page a route answers
 MAX_FRAMES = 30
 MAX_TEXT = 200  # any one string value: a reason, an id, a route

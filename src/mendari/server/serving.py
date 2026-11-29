@@ -40,7 +40,7 @@ from mendari.providers import slots_without_model
 from mendari.providers.agent import AgentProvider, Connection
 from mendari.server.auth import AuthSettings
 from mendari.server.cds_clients import CdsRegistry
-from mendari.server.readiness import Readiness, agents_state
+from mendari.server.readiness import Readiness, Stop, agents_state
 from mendari.server.recalls import RecallWatch
 from mendari.settings import FhirValidation, applies_to, providers_for
 from mendari.standards.ehr_declarations import EhrDeclarations, ehr_declarations
@@ -155,12 +155,14 @@ def start_serving(
     validation: FhirValidation,
     deadline_s: float,
     connection_for: Callable[[str], Connection | None],
+    stop: Stop | None = None,
 ) -> Serving:
     """Find the agents and build each one's Decision, once, at start-up. `agents_paths`,
     `providers`, `default_providers` and `datasets_dir` are `create_app`'s own; the rest is
     what it read of the deployment's settings before this: `sign_in` (None: open mode), the
     registered `ehrs` and `cds` clients, the `phi` policy, the remote calls' `budget`, the FHIR
-    `validation` mode, a decision's deadline and the connections' look-up (`kept_connections`).
+    `validation` mode, a decision's deadline, the connections' look-up (`kept_connections`) and
+    the server's stop, which readiness reports (`Stop`).
     An agent that is not installed here, or a site code map or EHR declaration that is wrong,
     fails here, at startup; an agent whose providers cannot be built never does."""
     found = discover(agents_paths)
@@ -504,6 +506,7 @@ def start_serving(
         store.ping,
         agents_state(built=len(built), problems=len(health_invalid)),
         refused=lambda: store.writes_refused,
+        stopping=(lambda: False) if stop is None else (lambda: stop.stopping),
     )
     # An owned served agent whose provider configs, prefetch or wording templates `mendari validate`
     # refuses (`Agent.warnings`): it loads and serves what builds, and says so once here and in

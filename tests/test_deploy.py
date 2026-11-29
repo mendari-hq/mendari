@@ -365,8 +365,11 @@ def test_every_site_service_restarts_is_bounded_and_says_when_it_is_unwell() -> 
     assert services["proxy"]["depends_on"] == {"engine": {"condition": "service_healthy"}}
     # The engine drops every capability; so do the jobs.
     assert services["engine"]["cap_drop"] == ["ALL"] and services["jobs"]["cap_drop"] == ["ALL"]
-    # The engine's liveness does no database work, as the image's own check.
-    assert "/api/health'" in " ".join(services["engine"]["healthcheck"]["test"])
+    # The engine's liveness takes no thread and does no database work (ADR-0029).
+    assert "/api/health/live'" in " ".join(services["engine"]["healthcheck"]["test"])
+    # A stop gives the engine its drain and ten seconds more, and the engine is told its drain.
+    drain = int(services["engine"]["environment"]["MENDARI_DRAIN_S"])
+    assert services["engine"]["stop_grace_period"] == f"{drain + 10}s"
     # A day's jobs that failed turn their container unhealthy until a run passes.
     assert ".jobs-status" in services["jobs"]["healthcheck"]["test"][1]
 

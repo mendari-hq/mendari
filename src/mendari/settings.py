@@ -170,6 +170,61 @@ def database_bounds() -> Bounds:
     )
 
 
+# The thread pool's size, the threads kept for work that calls no model, and the most work that
+# calls a model at once (ADR-0029, `server/capacity.py`).
+DEFAULT_THREADS = 40
+THREADS_KEPT = 8
+DEFAULT_MAX_DECISIONS = 32
+DEFAULT_DRAIN_S = 30.0
+
+
+def threads() -> int:
+    """The size of the server's thread pool ($MENDARI_THREADS; 40), which runs every route and
+    the admission check before each: set, not inherited. At least the threads kept for work
+    that calls no model, plus one."""
+    return _count("MENDARI_THREADS", DEFAULT_THREADS, least=THREADS_KEPT + 1, most=1000)
+
+
+def max_decisions(threads: int) -> int:
+    """How many pieces of work that call a model run at once ($MENDARI_MAX_DECISIONS; 32), never
+    more than `threads` less the threads kept for everything else (`THREADS_KEPT`): unset,
+    whichever is less. 0 is no bound."""
+    most = threads - THREADS_KEPT
+    raw = os.environ.get("MENDARI_MAX_DECISIONS", "").strip()
+    if not raw:
+        return min(DEFAULT_MAX_DECISIONS, most)
+    if not _is_whole(raw) or int(raw) > most:
+        raise MendariError(
+            f"MENDARI_MAX_DECISIONS is a whole number, 0 (no bound) to {most}: MENDARI_THREADS "
+            f"({threads}) less the {THREADS_KEPT} kept for everything that calls no model"
+        )
+    return int(raw)
+
+
+def max_decisions_per_org(total: int) -> int | None:
+    """How many of the `total` pieces of work at once one organization holds, where there is
+    more than one ($MENDARI_MAX_DECISIONS_PER_ORG; half of them, at least one). 0, or no bound
+    on the total: no share (None)."""
+    raw = os.environ.get("MENDARI_MAX_DECISIONS_PER_ORG", "").strip()
+    if raw and (not _is_whole(raw) or int(raw) > total):
+        raise MendariError(
+            f"MENDARI_MAX_DECISIONS_PER_ORG is a whole number, 0 (no share) to {total}: "
+            "MENDARI_MAX_DECISIONS"
+        )
+    if total == 0:
+        return None  # no bound on the total: none on a share of it
+    if not raw:
+        return max(1, total // 2)
+    return int(raw) or None
+
+
+def drain_s() -> float:
+    """How long a server told to stop gives the work in flight ($MENDARI_DRAIN_S; 30 s, 0: as
+    long as it takes): it says it is not ready, and each decision's deadline falls when the time
+    is up (ADR-0029). The container's own grace period is this plus ten seconds."""
+    return _wait_s("MENDARI_DRAIN_S", DEFAULT_DRAIN_S)
+
+
 def retention_days() -> int:
     """How long kept inputs and notes are kept ($MENDARI_RETENTION_DAYS; default 30): what the
     scheduled purge (`/api/internal/retention`) and `mendari phi purge` delete after. At least

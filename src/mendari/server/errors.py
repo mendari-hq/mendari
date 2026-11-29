@@ -9,9 +9,10 @@ registers the handlers: a Mendari error, a request FastAPI refuses (answered wit
 `input` it would echo), an HTTP error, and a bug, which is a `500` that says nothing about the
 input.
 
-A wait on the database that ran out (`StoreBusy`, ADR-0029) is a `503` with a `Retry-After`
-drawn between 1 and 3 s (`retry_after_busy`): a fixed time would bring back together the
-callers that failed together. The security log says `store.busy` with the wait that ran out,
+A wait on the database that ran out (`StoreBusy`, ADR-0029), and work that calls a model
+refused for want of a slot (`Overloaded`), are a `503` with a `Retry-After` drawn between 1 and
+3 s (`retry_after_busy`): a fixed time would bring back together the callers that failed
+together. The security log says `store.busy` with the wait that ran out,
 or `decide.unrecorded` for a decision made and not recorded (`DecisionUnrecorded`).
 """
 
@@ -43,6 +44,7 @@ from mendari.errors import (
     MendariError,
     NoAssignment,
     NoteError,
+    Overloaded,
     PrefetchRequired,
     ProviderError,
     ReviewError,
@@ -78,6 +80,8 @@ _STATUS = {
     WritesRefused: 503,
     # A wait on the database ran out (ADR-0029): nothing was changed, and trying again is safe.
     StoreBusy: 503,
+    # As much work that calls a model as this process runs at once (ADR-0029): refused at once.
+    Overloaded: 503,
 }
 # The least and the most `Retry-After` a busy store's 503 gives, in whole seconds.
 BUSY_RETRY_S = (1, 3)
@@ -140,7 +144,7 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     code = _ISSUE_TYPE.get(status, "processing")
     if isinstance(error, AgentNotFoundError):
         code = "not-found"
-    if isinstance(error, StoreBusy):
+    if isinstance(error, StoreBusy | Overloaded):
         code = "transient"
     return operation_outcome(status, [{"code": code, "diagnostics": str(error)}], headers)
 
@@ -160,7 +164,7 @@ def retry_headers(error: MendariError) -> dict[str, str]:
         seconds = error.retry_after
     elif isinstance(error, ProviderError) and error.code in ("budget_exhausted", "quota_exhausted"):
         seconds = clock.seconds_until_tomorrow()
-    elif isinstance(error, StoreBusy):
+    elif isinstance(error, StoreBusy | Overloaded):
         seconds = retry_after_busy()
     else:
         return {}

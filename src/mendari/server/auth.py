@@ -267,6 +267,8 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (method, re.compile(pattern), permission)
     for method, pattern, permission in [
         ("GET", r"^/api/health$", "public"),
+        # Liveness (ADR-0029): answered on the event loop, no thread, credential or database.
+        ("GET", r"^/api/health/live$", "public"),
         # Readiness (status pages, uptime checks, probes): one cached, bounded read per instance.
         # Its HEAD needs what GET needs, as every route's does (`permission_for`).
         ("GET", r"^/api/health/ready$", "public"),

@@ -62,11 +62,13 @@ _ATTEMPT_ENDS: ContextVar[float | None] = ContextVar("attempt_ends", default=Non
 
 def _within(timeout: float | None, late: type[Exception]) -> float | None:
     """`timeout`, or what remains of the attempt under way when that is less; `late` (httpcore's
-    timeout of the step) once nothing remains, so that no step starts after the attempt ends."""
+    timeout of the step) once nothing remains, so that no step starts after the attempt ends.
+    A process told to stop ends each attempt with its drain (`deadline.within_stop`): a step
+    started after the stop waits what is left of the drain at most."""
     ends = _ATTEMPT_ENDS.get()
     if ends is None:
         return timeout
-    left = ends - time.monotonic()
+    left = deadline.within_stop(ends) - time.monotonic()
     if left <= 0:
         raise late("the attempt's time is up")
     return left if timeout is None else min(timeout, left)

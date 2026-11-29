@@ -58,6 +58,29 @@ Treat anything that looks like the opposite as SEV1.
      `--administrative` for keys, clients and holds);
    - the security log lines for the window (stdout, JSON lines).
 
+## Overloaded: 503s with a time to retry
+
+Every wait is bounded ([ADR-0029](../decisions/ADR-0029-every-wait-is-bounded.md)): an
+overloaded deployment answers `503` with a `Retry-After` where it used to be slow, and says why
+in the security log. Count the lines by event and `reason` for the window:
+
+- `store.busy`: a wait on the database ran out. `lock`: a transaction waited for a lock another
+  held (the chain's, or a counter's row) past `MENDARI_DB_LOCK_WAIT_S`; `statement` or `idle`: a
+  statement ran, or a transaction sat, past its bound; `connection`: no connection of the
+  process's pools was free in time. A burst of `lock` with no load says a holder stalled: the
+  database ends it after `MENDARI_DB_IDLE_S`, and the waits end with it.
+- `decide.shed`: work that calls a model was refused for want of a slot (`slots`), or because
+  its organization held its share (`org_share`). Many in one organization: its agent's own
+  service is slow or down, and holds its slots for a deadline each.
+- `decide.unrecorded`: a decision was made and could not be recorded, so it had no effect, after
+  its record was tried again until its deadline. This is to be 0; any is the database failing to
+  keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
+  the usage ledger).
+
+A hold is tried for a minute before it is refused, so holding automation (First moves, 1) works
+through an overload that refuses other writes. Liveness (`/api/health/live`) stays up throughout:
+a probe does not restart an overloaded engine.
+
 ## Telling people
 
 - **The organizations affected**: tell their administrators, whom the organization ids in the

@@ -59,6 +59,7 @@ from mendari.server.agent_routes import (
 from mendari.server.audit_routes import add_audit_routes, newest_signed_for
 from mendari.server.auth import Auth, add_auth_routes, auth_settings
 from mendari.server.backend_services import add_backend_routes, backend_settings
+from mendari.server.capacity import ModelWork
 from mendari.server.cds_clients import CdsOpenMode, cds_clients, cds_sandbox
 from mendari.server.connection_routes import add_connection_routes
 from mendari.server.cors import Cors
@@ -85,6 +86,7 @@ from mendari.server.pages import (
     add_static_pages,
     versioned_page,
 )
+from mendari.server.readiness import Stop
 from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for
 from mendari.server.serving import agent_providers_for, kept_connections, start_serving
 from mendari.server.shared import (
@@ -297,6 +299,13 @@ def create_app(
     org_limits = settings.org_daily_limits()  # likewise
     principal_limit = settings.principal_daily_limit()  # likewise
     session_lifetime = sessions.lifetime()  # likewise
+    # The thread pool's size and the work that calls a model at once (ADR-0029): a total over
+    # the threads less those kept for the rest, or a share over the total, fails here.
+    threads = settings.threads()
+    most_work = settings.max_decisions(threads)
+    work_share = settings.max_decisions_per_org(most_work)
+    # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
+    stop = Stop(settings.drain_s())  # likewise
     security_log.configure()
     if launch and phi.mode == "off":  # sign-in is off: with it on, `off` never starts
         phi_logger.warning(
@@ -398,6 +407,13 @@ def create_app(
         open_mode=not auth.enabled, trusted=trusted, cds_origins=cds_origins, registry=registry_on
     )
     limiter = Limiter(store, rate_limits)
+    # The process's slots for work that calls a model (`server/capacity.py`): where organizations
+    # are records, more than one of them shares the slots from the start.
+    model_work = ModelWork(
+        most_work,
+        per_org=work_share,
+        several=memberships and work_share is not None and len(store.organizations()) > 1,
+    )
     # The daily cap per principal (MENDARI_PRINCIPAL_DAILY_LIMIT): sign-in only.
     cap = DailyCap(store, principal_limit) if principal_limit is not None and auth.enabled else None
     if principal_limit is not None and cap is None:
@@ -442,6 +458,7 @@ def create_app(
         validation=validation,
         deadline_s=deadline_s,
         connection_for=connection_for,
+        stop=stop,
     )
     agents, served_here = serving.agents, serving.served_here
     agent_or_404, decision_for = serving.agent_or_404, serving.decision_for
@@ -475,6 +492,8 @@ def create_app(
     )
     app.state.provider_settings_not_taken = not_taken  # `mendari serve --provider`
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
+    app.state.model_work = model_work  # the slots for work that calls a model, held now
+    app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
 
     def limit_class(method: str, path: str) -> str | None:
         return limiter.classify(method, path, auth.permission(method, path))
@@ -745,6 +764,8 @@ def create_app(
         cap=cap,
         acknowledgement=acknowledgement,
         acknowledged=acknowledged,
+        work=model_work,
+        threads=threads,
     )
 
     # Outside the guard, so a registered origin's preflight is answered before it and its

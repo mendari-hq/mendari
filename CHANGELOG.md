@@ -6,6 +6,51 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+Every wait is bounded
+([ADR-0029](docs/decisions/ADR-0029-every-wait-is-bounded.md)). An overloaded deployment was
+slow without end: a writer that stalled with the audit chain's lock stopped every write of every
+organization, four waiting writers took every connection a process had, and forty decisions
+waiting on a slow model took every thread, liveness's and the review queue's included. Now each
+wait has a bound, and past it the answer is a `503` with a `Retry-After` drawn between 1 and 3 s.
+It changes no table, so it can be taken back to 0.2.1, and no decision in normal running: the
+demo agent's evaluation is as it was (326 of its 600 test cases automate).
+
+- **Every transaction begins with its bounds** (Postgres), in the one statement that begins it:
+  how long it waits for a lock (`MENDARI_DB_LOCK_WAIT_S`, 5 s), runs a statement
+  (`MENDARI_DB_STATEMENT_S`, 30 s) and sits idle (`MENDARI_DB_IDLE_S`, 15 s); a verification and
+  an export read for 10 minutes. A holder that stops (a frozen instance) is ended by the
+  database after the idle bound, which frees the chain's lock. An exclusive session and a
+  snapshot make one round trip fewer than before (every request in the round-trip baseline: one
+  fewer). SQLite's busy timeout is the lock's bound. A migration's wait for a table is the same
+  setting. Each bound is off at 0.
+- **Readers never wait behind writers:** each store has four connections for reads
+  (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a wait for one
+  is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a process, where
+  there were four: twelve where the registry is served by the engine.
+- **A decision that was paid for is not thrown away.** Its record is tried again, after a wait
+  drawn at random, until its deadline; if it still cannot be recorded, the answer is a `503`
+  (`DecisionUnrecorded`: it is kept nowhere and has no effect), what its model calls used is in
+  the usage ledger, and the security log says `decide.unrecorded`. A remote call whose daily
+  budget the database is too busy to count is not made: the decision goes to a person. A hold
+  is tried again for a minute.
+- **Slow models cannot starve the rest:** the thread pool is `MENDARI_THREADS` (40), and at most
+  `MENDARI_MAX_DECISIONS` (32) pieces of work that call a model run at once, four of them kept
+  for CDS Hooks and, where there is more than one organization, half of them at most for one
+  (`MENDARI_MAX_DECISIONS_PER_ORG`). One more is refused at once (`Overloaded`), before its rate
+  limit and its daily cap, so it spends neither.
+- **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
+  no database: the one-machine install, the image's health check and the Kubernetes example ask
+  it.
+- **A stop drains:** told to stop, the server says it is not ready (`checks.server: stopping`),
+  and each decision in flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that
+  failed where its time ran out. The one-machine install gives its engine 40 s to stop.
+- **What to do when you upgrade:** nothing, unless your database or pooler accepts few
+  connections: count six for each store an instance opens (twelve with the registry under the
+  engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many. The settings
+  and how to choose them are in [Deploying with real patient data](docs/deploying-with-phi.md#4-limits-and-quotas).
+
 ## 0.2.1
 
 An older writer is refused by the database

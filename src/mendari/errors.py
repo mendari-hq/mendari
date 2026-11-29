@@ -263,6 +263,19 @@ class DecisionUnrecorded(StoreBusy):
         )
 
 
+class Overloaded(MendariError):
+    """This process runs as much work that calls a model as it may at once (ADR-0029,
+    `server/capacity.py`), or the caller's organization holds its share of it: refused at once,
+    before the rate limit and the daily cap, so that it spends neither. Not queued: the caller
+    tries again, here or elsewhere (a `503` with a `Retry-After`)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This server is running as many decisions at once as it can: nothing was done, "
+            "and nothing of your rate or your day was spent. Try again in a moment."
+        )
+
+
 class WritesRefused(MendariError):
     """This process writes nothing to the store's database (ADR-0028), and says why: its schema
     is older than this release's and nobody told this process to migrate it (`NotMigrated`), or

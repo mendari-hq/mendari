@@ -65,6 +65,7 @@ LABEL org.opencontainers.image.title="Mendari engine" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 EXPOSE 8000
+# Liveness (ADR-0029): no thread, no credential, no database.
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live')"
 CMD ["mendari", "serve", "--host", "0.0.0.0", "--port", "8000", "--db", "/data/mendari.db"]

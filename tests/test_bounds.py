@@ -218,6 +218,28 @@ def test_the_off_value_takes_each_bound_off(
         store.close()
 
 
+def test_off_sends_no_bound_and_waits_for_a_connection_without_end() -> None:
+    """Each bound at 0 is left out of the statement that begins a transaction (the database's
+    own setting holds), and a connection is waited for as long as a thread can wait."""
+    off = Bounds(lock_s=0, statement_s=0, idle_s=0, connect_s=0)
+    assert off.begin("READ COMMITTED") == "BEGIN ISOLATION LEVEL READ COMMITTED"
+    assert off.begin("READ COMMITTED", long=True) == "BEGIN ISOLATION LEVEL READ COMMITTED"
+    assert off.connect_wait_s == threading.TIMEOUT_MAX
+    assert off.sqlite_busy_s == db_module.SQLITE_LONGEST_WAIT_S
+    on = Bounds()
+    assert on.begin("READ COMMITTED", lock_key=7) == (
+        "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = 5000; "
+        "SET LOCAL statement_timeout = 30000; "
+        "SET LOCAL idle_in_transaction_session_timeout = 15000; SELECT pg_advisory_xact_lock(7)"
+    )
+    assert on.opening(7) == (
+        "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = 60000; "
+        "SELECT pg_advisory_xact_lock(7); SET LOCAL lock_timeout = 5000; "
+        "SET LOCAL statement_timeout = 600000; "
+        "SET LOCAL idle_in_transaction_session_timeout = 600000"
+    )
+
+
 def test_sqlite_s_busy_timeout_is_the_lock_s_bound(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -10,6 +10,8 @@
 #   - only `migrate` migrates the database, and a failed one stops the start: the engine waits
 #     for it to finish well, and an upgrade that migrates stops the engine before it runs;
 #   - every service restarts with the machine, has a memory limit and bounded logs;
+#   - a stop gives the engine its drain (MENDARI_DRAIN_S) and ten seconds more: it says it is
+#     not ready, and the decisions in flight end, recorded, before it is cut;
 #   - the front serves https only (port 80 only redirects), limits sign-in per address, and
 #     has a fixed address, the only one the engine trusts for X-Forwarded-For;
 #   - the scheduled jobs call the engine's own routes, so a broken audit trail raises the
@@ -30,6 +32,10 @@ x-engine: &engine
     DATABASE_URL: postgresql://mendari:${POSTGRES_PASSWORD:?run ./mendari-site install first, which writes .env}@postgres:5432/mendari
     # X-Forwarded-For is trusted from the front alone, at its fixed address (below).
     FORWARDED_ALLOW_IPS: ${SITE_PROXY_ADDRESS:-172.31.87.10}
+    # At the stop signal the engine says it is not ready, and every decision in flight ends by
+    # this many seconds from then, recorded (ADR-0029): the engine's grace period (below) is
+    # this plus ten.
+    MENDARI_DRAIN_S: "30"
   volumes:
     # What the engine pulls from a registry and the registry keys it pins: kept across
     # upgrades, and seen by every container of the engine's image.
@@ -94,15 +100,17 @@ services:
   engine:
     <<: *engine
     command: ["sh", "-c", "exec mendari serve --host 0.0.0.0 --port 8000 --db \"$$DATABASE_URL\""]
+    # The engine's drain (MENDARI_DRAIN_S, above) and ten seconds more: change the two together.
+    stop_grace_period: 40s
     depends_on:
       postgres:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    # Liveness, as the image's own check: it does no database work, so a database outage never
-    # restarts the engine.
+    # Liveness (ADR-0029): answered with no thread, no credential and no database, so neither
+    # slow model calls nor a database outage restart the engine.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live')"]
       interval: 10s
       timeout: 3s
       retries: 5
