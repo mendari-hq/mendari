@@ -5,9 +5,10 @@ workflow's last job, and what a person runs for any release).
 No test here reaches the network. PyPI and the registry answer as they really did for 0.2.0
 (`tests/fixtures/release`, recorded on 2026-11-28), and `cosign`, `docker` and `pip` are stood in
 for by `World`, which answers as they do: what `cosign` prints for a signed image and for signed
-provenance is written after its real output (cosign 3.1.6, on public images that carry them).
-0.2.0 itself was published before images were signed, so the signed release these tests check
-is made from the same answers, under another version."""
+provenance is written after its real output (cosign 3.1.6, on public images that carry them), and
+what it prints when it fails is its own words (`cosign.json`, recorded on 2026-11-29). 0.2.0
+itself was published before images were signed, so the signed release these tests check is made
+from the same answers, under another version."""
 
 from __future__ import annotations
 
@@ -33,6 +34,8 @@ INDEX = "sha256:8e6168d9d982fc367f549dbf549fabd50a5356eb1a214ce1f0b84aca00fb403d
 SOURCES_INDEX = "sha256:259af7978fb8de18b5bddc1ef784538493356238bee0393f9ef578502a9717a8"
 IMAGE = "ghcr.io/mendari-hq/mendari-engine"
 ISSUER = "https://token.actions.githubusercontent.com"
+# What cosign 3.1.6 wrote when it failed: its verdicts, and what stopped it short of one.
+COSIGN = json.loads((FIXTURES / "cosign.json").read_text())
 
 
 def _script() -> Any:
@@ -120,6 +123,8 @@ class World:
         self.signature_kind = verify.SIGNATURE
         self.attests_to: str | None = None  # the digest the provenance names; its own, unless set
         self.refused: set[str] = set()  # cosign commands that find nothing valid
+        # For a cosign command: the failures it answers with first, one each time it is run.
+        self.failing: dict[str, list[Any]] = {}
         self.installed: str | None = None  # the sha256 pip reports having installed
         self.pip_fails = False
         self.reports = f"mendari {version}"
@@ -252,6 +257,8 @@ class World:
         command = argv[1]
         named, rest = _options(argv[2:])
         (target,) = rest
+        if self.failing.get(command):
+            return self.failing[command].pop(0)
         if command in self.refused:
             return verify.Ran(1, "", "Error: no matching signatures exist\n")
         if named["--certificate-identity"] != self.identity:
@@ -405,7 +412,7 @@ def test_the_recorded_release_passes_and_its_images_are_reported_unsigned(tmp_pa
         f"  ok        index {SOURCES_INDEX}, read with no sign-in: linux/amd64 and linux/arm64",
         f"  unsigned  no signature on {SOURCES_INDEX}",
         f"  unsigned  no signed provenance on {SOURCES_INDEX}",
-        "0.2.0 is what was released: 9 checks passed; 4 unsigned, as every release up to 0.2.0 "
+        "0.2.0 is what was released: 9 checks passed; 4 unsigned, as every release up to 0.2.1 "
         "(--require-signatures fails on them)",
     ]
     assert world.slept == []  # nothing was missing, so nothing was asked for twice
@@ -452,20 +459,20 @@ def test_requiring_signatures_fails_a_release_from_before_images_were_signed(
     assert world.said[-1] == "0.2.0 FAILED 4 checks; 9 checks passed"
 
 
-@pytest.mark.parametrize("version", ["0.2.1", "0.3.0", "1.0.0"])
-def test_a_release_after_0_2_0_must_be_signed_without_being_asked(
+@pytest.mark.parametrize("version", ["0.2.2", "0.3.0", "1.0.0"])
+def test_a_release_after_0_2_1_must_be_signed_without_being_asked(
     tmp_path: Path, version: str
 ) -> None:
     """Only the releases made before signing are let through unsigned. A later one whose
     signature is gone, or was never made, fails by itself."""
-    assert verify.UNSIGNED_UNTIL == "0.2.0"
+    assert verify.UNSIGNED_UNTIL == "0.2.1"
     world = World(version)
     assert world.checked(tmp_path) == 1
     assert len(world.lines("FAILED")) == 4 and not world.lines("unsigned")
 
 
-@pytest.mark.parametrize("version", ["0.1.0", "0.1.2", "0.2.0"])
-def test_the_releases_up_to_0_2_0_are_the_unsigned_ones(tmp_path: Path, version: str) -> None:
+@pytest.mark.parametrize("version", ["0.1.0", "0.1.2", "0.2.0", "0.2.1"])
+def test_the_releases_up_to_0_2_1_are_the_unsigned_ones(tmp_path: Path, version: str) -> None:
     world = World(version)
     assert world.checked(tmp_path) == 0 and len(world.lines("unsigned")) == 4
 
@@ -585,6 +592,90 @@ def test_a_signature_cosign_does_not_verify_fails(tmp_path: Path) -> None:
         f"the signature on {INDEX} is not release.yml at refs/tags/v0.3.0's: "
         "Error: no matching signatures exist"
     )
+
+
+# -- what cosign said ------------------------------------------------------------------------------
+
+
+def _recorded(verdict: bool) -> list[Any]:
+    return [
+        pytest.param(recorded, id=f"{recorded['command']}, {recorded['case']}")
+        for recorded in COSIGN
+        if recorded["verdict"] is verdict
+    ]
+
+
+def _fails_with(world: World, recorded: Mapping[str, Any], times: int) -> Any:
+    """cosign, for the recorded command, failing as it did, the next `times` times it runs."""
+    ran = verify.Ran(recorded["exit"], "", recorded["stderr"])
+    world.failing[recorded["command"]] = [ran] * times
+    return ran
+
+
+def test_each_verdict_cosign_wrote_is_read_as_one_and_nothing_else_is() -> None:
+    """The words the script takes for cosign's verdict are words cosign 3.1.6 wrote when what it
+    read did not verify, and none of them is in what it wrote when it did not get that far."""
+    for recorded in COSIGN:
+        found = [words for words in verify.VERDICTS if words in recorded["stderr"]]
+        assert bool(found) is recorded["verdict"], recorded["case"]
+    for words in verify.VERDICTS:
+        assert any(words in r["stderr"] for r in COSIGN if r["verdict"]), words
+    assert {r["command"] for r in COSIGN if not r["verdict"]} == {
+        "verify",
+        "verify-attestation",
+        "verify-blob-attestation",
+    }
+
+
+@pytest.mark.parametrize("recorded", _recorded(verdict=True))
+def test_cosign_s_verdict_fails_the_check_at_once(
+    tmp_path: Path, recorded: Mapping[str, Any]
+) -> None:
+    world = World("0.3.0", signed=True)
+    ran = _fails_with(world, recorded, times=10)
+    assert world.checked(tmp_path, attempts=5) == 1
+    assert world.slept == [] and not world.lines("waiting")  # a verdict is not waited for
+    signer = "release.yml at refs/tags/v0.3.0"
+    wrong = {
+        "verify-blob-attestation": [
+            f"{name}: its provenance is not signed for {signer}"
+            for name in (world.wheel, world.sdist)
+        ],
+        "verify": [f"the signature on {d} is not {signer}'s" for d in (INDEX, SOURCES_INDEX)],
+        "verify-attestation": [
+            f"the provenance on {d} is not {signer}'s" for d in (INDEX, SOURCES_INDEX)
+        ],
+    }[recorded["command"]]
+    assert world.lines("FAILED") == [f"{line}: {ran.said}" for line in wrong]
+
+
+@pytest.mark.parametrize("recorded", _recorded(verdict=False))
+def test_cosign_stopped_short_of_a_verdict_is_asked_again_within_the_bound(
+    tmp_path: Path, recorded: Mapping[str, Any]
+) -> None:
+    """A registry or Sigstore's TUF repository that cosign did not reach says nothing about the
+    release: the check asks again, and passes once cosign gets through. If it never does, the
+    run fails within its one bound, saying cosign did not finish, not that the release is wrong."""
+    once = World("0.3.0", signed=True)
+    ran = _fails_with(once, recorded, times=1)
+    assert once.checked(tmp_path, attempts=3, wait=30) == 0
+    about = {
+        "verify-blob-attestation": f"the provenance of {once.wheel}",
+        "verify": f"the signature on {INDEX}",
+        "verify-attestation": f"the provenance on {INDEX}",
+    }[recorded["command"]]
+    assert once.lines("waiting") == [
+        f"{about}: cosign did not finish: {ran.said}; asking again in 30 s"
+    ]
+    assert once.slept == [30] and not once.lines("FAILED")
+
+    never = World("0.3.0", signed=True)
+    _fails_with(never, recorded, times=10)
+    assert never.checked(tmp_path, attempts=3, wait=30) == 1
+    assert never.slept == [30, 30]
+    failed = never.lines("FAILED")
+    assert failed[0] == f"{about}: cosign did not finish: {ran.said}"
+    assert len(failed) == 2 and f": cosign did not finish: {ran.said}" in failed[1]
 
 
 # -- the package -----------------------------------------------------------------------------------
@@ -1050,6 +1141,13 @@ def test_the_command_line_is_what_the_verifier_is_given(
 def served() -> Iterator[str]:
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path.startswith("/cut"):
+                # An answer that stops short of the length it announced: the connection dropped.
+                self.send_response(200 if self.path == "/cut" else 404)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b'{"cut": ')
+                return
             found = self.path == "/there"
             self.send_response(200 if found else 404)
             self.send_header("Docker-Content-Digest", "sha256:abc")
@@ -1077,6 +1175,16 @@ def test_a_status_is_an_answer_and_a_host_not_reached_is_asked_again(served: str
     closed = served.rsplit(":", 1)[0] + ":1"
     with pytest.raises(verify.NotYet, match=r"127\.0\.0\.1 was not reached \(URLError\)"):
         verify.fetch(f"{closed}/there", {})
+
+
+@pytest.mark.parametrize("path", ["/cut", "/cut-missing"])  # a 200, and a 404, each cut short
+def test_an_answer_cut_short_is_asked_for_again(served: str, path: str) -> None:
+    """A connection that drops mid-answer raises `http.client.IncompleteRead`, which is no
+    OSError: it is asked for again, as a host not reached is, and does not end the run."""
+    with pytest.raises(
+        verify.NotYet, match=r"127\.0\.0\.1 did not answer in full \(IncompleteRead\)"
+    ):
+        verify.fetch(f"{served}{path}", {})
 
 
 def test_a_tool_that_is_not_installed_fails_the_check_that_needs_it(tmp_path: Path) -> None:

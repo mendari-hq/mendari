@@ -2,7 +2,7 @@
 """What a release published, checked as anyone can check it: with no sign-in anywhere. Standard
 library only; it runs `cosign`, `docker` and, in a new virtual environment, `pip`.
 
-    uv run python scripts/verify_release.py --version 0.2.0
+    python3 scripts/verify_release.py --version 0.2.1
 
 The release workflow ends with this (release.yml, job `verify-release`), and a person runs the
 same for any release (docs/operations/verifying-a-release.md). It checks:
@@ -27,7 +27,8 @@ Each image, on GitHub Container Registry (`IMAGES`), and the image of its corres
 - `docker pull` with no sign-in works, and the image reports the version.
 
 A new release takes a moment to show everywhere: with `--attempts N --wait S` a check asks again,
-after S seconds, for what is not served yet and for nothing else (a wrong digest fails at once).
+after S seconds, for what is not served yet or was not reached (a service, or cosign stopped
+short of a verdict), and for nothing else (a wrong digest, or cosign's verdict, fails at once).
 The whole run waits at most N - 1 times, whatever is missing. Exit 0 when every check passes, 1
 when one fails, 2 for arguments it cannot use.
 """
@@ -37,6 +38,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -66,7 +68,7 @@ ISSUER = "https://token.actions.githubusercontent.com"
 PLATFORMS = ("linux/amd64", "linux/arm64")
 AGENT = "mendari/portal-message-agent"  # the agent every release bundles
 # The last release published before images were signed and given provenance.
-UNSIGNED_UNTIL = "0.2.0"
+UNSIGNED_UNTIL = "0.2.1"
 
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:(?:a|b|rc)\d+)?")
 # owner/name, as GitHub writes it; never `.` or `..`, which would leave the path.
@@ -95,6 +97,11 @@ SBOM = "https://spdx.dev/Document"
 ATTESTS = "vnd.docker.reference.digest"
 ATTESTATION = ("vnd.docker.reference.type", "attestation-manifest")
 STATEMENT_LAYER = "in-toto.io/predicate-type"
+
+# What cosign says once it has read what it checks, and that does not verify: its verdict, in the
+# words cosign 3.1.6 writes (tests/fixtures/release/cosign.json). Whatever else it fails with (a
+# registry, or Sigstore's TUF repository, not reached) is no verdict, and is asked for again.
+VERDICTS = ("no signatures found", "no matching", "failed to verify", "none of the attestations")
 
 TOOLS = {
     "cosign": "https://docs.sigstore.dev/cosign/system_config/installation/",
@@ -148,26 +155,36 @@ class Ran:
         lines = [line.strip() for line in (self.err or self.out).splitlines() if line.strip()]
         return lines[-1][:300] if lines else f"exit {self.code}"
 
+    def refused(self, wrong: str, about: str) -> Wrong | NotYet:
+        """A cosign run that failed: its verdict (`wrong`), or, when it stopped short of one,
+        something to ask for again (`about` what)."""
+        if any(verdict in f"{self.err}\n{self.out}" for verdict in VERDICTS):
+            return Wrong(f"{wrong}: {self.said}")
+        return NotYet(f"{about}: cosign did not finish: {self.said}")
+
 
 Fetch = Callable[[str, Mapping[str, str]], Answer]
 Run = Callable[..., Ran]
 
 
 def fetch(url: str, headers: Mapping[str, str]) -> Answer:
-    """One GET. An HTTP status is an answer; a host that is not reached is asked again."""
+    """One GET. An HTTP status is an answer; a host that is not reached, or whose answer is cut
+    short, is asked again."""
     request = urllib.request.Request(
         url, headers={"User-Agent": "mendari-verify-release", **headers}
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            names = {name.lower(): value for name, value in response.headers.items()}
-            return Answer(response.status, names, response.read())
-    except urllib.error.HTTPError as error:
-        names = {name.lower(): value for name, value in error.headers.items()}
-        return Answer(error.code, names, error.read())
-    except OSError as error:
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                names = {name.lower(): value for name, value in response.headers.items()}
+                return Answer(response.status, names, response.read())
+        except urllib.error.HTTPError as error:  # a status: the answer, its body read here too
+            names = {name.lower(): value for name, value in error.headers.items()}
+            return Answer(error.code, names, error.read())
+    except (OSError, http.client.HTTPException) as error:
         host = urlsplit(url).hostname
-        raise NotYet(f"{host} was not reached ({type(error).__name__})") from error
+        what = "was not reached" if isinstance(error, OSError) else "did not answer in full"
+        raise NotYet(f"{host} {what} ({type(error).__name__})") from error
 
 
 def run(argv: Sequence[str], env: Mapping[str, str] | None = None, cwd: Path | None = None) -> Ran:
@@ -479,7 +496,10 @@ class Verifier:
             ]
         )
         if ran.code != 0:
-            raise Wrong(f"{name}: its provenance is not signed for {self.signer}: {ran.said}")
+            raise ran.refused(
+                f"{name}: its provenance is not signed for {self.signer}",
+                about=f"the provenance of {name}",
+            )
         return (
             f"{name}  provenance: published by {self.repository}, {publisher['workflow']}, "
             f"environment {ENVIRONMENT}; signed for {self.signer}"
@@ -660,7 +680,10 @@ class Verifier:
             raise Unsigned(f"no signature on {digest}")
         ran = self.cosign("verify", image, digest, "--output", "json")
         if ran.code != 0:
-            raise Wrong(f"the signature on {digest} is not {self.signer}'s: {ran.said}")
+            raise ran.refused(
+                f"the signature on {digest} is not {self.signer}'s",
+                about=f"the signature on {digest}",
+            )
         try:
             claims = [entry["critical"] for entry in json.loads(ran.out)]
         except (ValueError, KeyError, TypeError) as error:
@@ -684,7 +707,10 @@ class Verifier:
             raise Unsigned(f"no signed provenance on {digest}")
         ran = self.cosign("verify-attestation", image, digest, "--type", "slsaprovenance1")
         if ran.code != 0:
-            raise Wrong(f"the provenance on {digest} is not {self.signer}'s: {ran.said}")
+            raise ran.refused(
+                f"the provenance on {digest} is not {self.signer}'s",
+                about=f"the provenance on {digest}",
+            )
         workflow = {
             "ref": self.ref,
             "repository": f"https://github.com/{self.repository}",

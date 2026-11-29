@@ -16,3 +16,15 @@ The registry files have no newline at their end and must keep none: the tests ch
 against its digest. 0.2.0 was published before images were signed, so nothing here is a
 signature. The tests make a signed release from these same answers, with what `cosign` prints
 written after its real output for a signed image.
+
+## What cosign said
+
+`cosign.json` is what cosign 3.1.6 wrote to its standard error, with its exit code, each time it
+failed, recorded on 2026-11-29 with no sign-in. Eight are its verdicts, written once it had read
+what it checks and that did not verify: 0.2.1's image, which is not signed; images signed or
+attested by someone else (cosign's own image, GitHub's runner image), or carrying the other kind
+of statement; 0.2.1's wheel with the provenance PyPI serves for it, held to another tag or given
+for another file. Five are cosign stopped short of a verdict: the registry not reached, or
+Sigstore's TUF repository not reached with no root cached (every connection refused, through a
+proxy on a closed port). `scripts/verify_release.py` fails a check at once on a verdict
+(`VERDICTS`, the words each one holds) and asks again on anything else.
