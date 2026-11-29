@@ -25,10 +25,14 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   snapshot make one round trip fewer than before (every request in the round-trip baseline: one
   fewer). SQLite's busy timeout is the lock's bound. A migration's wait for a table is the same
   setting. Each bound is off at 0.
-- **Readers never wait behind writers:** each store has four connections for reads
-  (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a wait for one
-  is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a process, where
-  there were four: twelve where the registry is served by the engine.
+- **Readers no longer wait behind the audit chain's writers:** each store has four connections
+  for reads (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a
+  wait for one is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a
+  process, where there were four: twelve where the registry is served by the engine. The
+  counters a decision writes (a daily budget, a rate limit's bucket) still use the readers'
+  connections: behind a row a frozen instance holds, each waits the lock's bound at most (5 s),
+  and under load reads waited up to 10 s until the database ended the holder at the idle bound
+  (15 s), as the decision record measured. Keeping them apart is for a later release.
 - **A decision that was paid for is not thrown away.** Its record is tried again, after a wait
   drawn at random, until its deadline; if it still cannot be recorded, the answer is a `503`
   (`DecisionUnrecorded`: it is kept nowhere and has no effect), what its model calls used is in

@@ -230,7 +230,8 @@ apart from the one that changes how the engine behaves under load.
 - *Every transaction begins with its bounds,* on its `BEGIN`: the lock, a statement, an idle
   transaction, for a writing session and a reading one, at no round trip. Each has an off
   value. A test freezes a lock holder with a signal.
-- *Readers never wait behind writers:* two pools, four for reads and two for writes.
+- *Readers never wait behind the chain's writers:* two pools, four for reads and two for
+  writes. The counters a decision writes still share the readers' (bounded: wave E3's).
 - *A wait that runs out is a 503* with a time to retry that varies.
 - *A decision that was paid for is not thrown away:* its record is tried again while its
   result is in memory, and what it reads after its models answered (its hold, a pulled

@@ -66,10 +66,12 @@ Read from the code and measured on 2026-11-28:
      taken off without a release. Off sends no bound at all: the database's own setting (a
      role's, a database's) holds.
 
-2. **Readers never wait behind writers.** A process has two pools for each store: four
-   connections for reads (`MENDARI_DB_POOL`) and two for exclusive sessions
+2. **Readers never wait behind the chain's writers.** A process has two pools for each store:
+   four connections for reads (`MENDARI_DB_POOL`) and two for exclusive sessions
    (`MENDARI_DB_WRITERS`). Taking a connection waits 30 s at most, as today
-   (`MENDARI_DB_CONNECT_WAIT_S`); the 5 s is for the lock.
+   (`MENDARI_DB_CONNECT_WAIT_S`); the 5 s is for the lock. The counters a decision writes are
+   plain sessions on the readers' pool, so readers may still wait behind them, bounded
+   ("What building it found": counters behind a stalled row).
    - Two, not one. Measured with eight callers: one writing connection costs 21 to 28% of a
      process's rate of writes and about 30% of its p50; two cost nothing (204 against 209
      decisions a second on the same machine, 13.2 against 13.2 with the database 5 ms away).
