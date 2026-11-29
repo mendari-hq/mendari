@@ -326,21 +326,18 @@ def test_the_pool_s_check_of_a_connection_whose_server_stopped_ends_on_the_clien
     relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A connection idle in the pool when the server, or the pooler, stops answering: the
-    pool's check of it (one round trip) is bounded on the client, so taking a connection waits
-    the connection's bound and the margin at most, and says so (`StoreBusy`, `connection`),
-    where the check waited until the server answered again."""
+    pool's check of it (one round trip) ends on the client when the wait for the connection
+    does, so taking a connection waits the connection's bound at most, and says so
+    (`StoreBusy`, `connection`), where the check waited until the server answered again."""
     between, url = relay
-    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
-    bounded(monkeypatch, connect_wait_s="1")
+    bounded(monkeypatch, connect_wait_s="1")  # the client's margin is its own, 5 s
     store = AuditStore(url)
     try:
         assert store.holds("default") == []  # one connection, idle in the pool
         between.freeze()
-        took, outcome = ends_within(
-            lambda: store.holds("default"), 1 + 0.5 + MARGIN_S, between.restore
-        )
+        took, outcome = ends_within(lambda: store.holds("default"), 1 + MARGIN_S, between.restore)
         assert isinstance(outcome, StoreBusy) and outcome.wait == "connection", outcome
-        assert took < 1 + 0.5 + MARGIN_S, took
+        assert took < 1 + MARGIN_S, took
         between.restore()
         assert store.holds("default") == []
     finally:

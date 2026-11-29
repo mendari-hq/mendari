@@ -488,15 +488,33 @@ def _watched(connection: Any, seconds: float | None) -> Iterator[None]:
         _WATCHDOG.disarm(armed)
 
 
+# When the wait for a pooled connection ends (`_handed_within`): the pool's check of the
+# connection it hands out ends by then too (`_checked`).
+_HANDED_BY: ContextVar[float | None] = ContextVar("mendari_db_handed_by", default=None)
+
+
+@contextmanager
+def _handed_within(seconds: float) -> Iterator[None]:
+    """The connection taken from a pool in the block is handed out within `seconds`, its
+    check included (`_checked`)."""
+    token = _HANDED_BY.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _HANDED_BY.reset(token)
+
+
 def _checked(connection: Any) -> None:
     """The pool's check of a connection it hands out: one round trip (an empty statement, as
-    `ConnectionPool.check_connection`), ended on the client past the client's margin, or what
-    is left before this work's instant (`within`), so that a connection whose server stopped
-    answering is given up: the pool discards it, and takes another, or a new one, within its
-    own wait."""
+    `ConnectionPool.check_connection`), ended on the client past the client's margin, or when
+    the wait for the connection ends, if sooner (`_handed_within`), so that a connection whose
+    server stopped answering is given up: the pool discards it, and takes another, or a new
+    one, within its own wait, which so ends at its bound."""
     import psycopg
 
-    armed = _WATCHDOG.arm(connection, _at_most(CLIENT_MARGIN_S, _left()))
+    ends = _HANDED_BY.get()
+    seconds = CLIENT_MARGIN_S if ends is None else min(CLIENT_MARGIN_S, ends - time.monotonic())
+    armed = _WATCHDOG.arm(connection, max(seconds, _LEAST_S))
     try:
         connection.execute("")
     except BaseException:
@@ -1354,7 +1372,7 @@ class PostgresBackend(Backend):
 
         try:
             waited = _at_most(self.bounds.connect_wait_s, _left())
-            with pool.connection(timeout=waited) as connection:
+            with _handed_within(waited), pool.connection(timeout=waited) as connection:
                 left = _left()
                 client_s = _client_s(self.bounds.statement(long=long, left=left))
                 begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
@@ -1424,6 +1442,7 @@ class PostgresBackend(Backend):
         # A wait that runs out is raised as the driver raised it (readiness says `unreachable`).
         begin = Bounds(lock_s=0, statement_s=timeout_s, idle_s=0).begin(self._level())
         with (
+            _handed_within(timeout_s),
             self._readers.connection(timeout=timeout_s) as connection,
             _watched(connection, _client_s(timeout_s)),
         ):
