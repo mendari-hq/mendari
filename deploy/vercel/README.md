@@ -125,6 +125,37 @@ and the Hub shows that it cannot reach the registry. Unsetting `MENDARI_REGISTRY
 alone leaves the registry up and takes reviewing back to the operator's commands
 (`mendari registry approve|refuse`).
 
+## The database, upgrades and going back
+
+Production and each Preview have a database of their own (the Neon integration makes a branch
+for each); Development has none of production's. A release that changes the database raises
+its **mark**, and once a database is migrated to a mark, a release before it cannot open it
+([Upgrades and going back](../../docs/operations/upgrades.md),
+[ADR-0028](../../docs/decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md)).
+
+- **Who migrates.** The hosted entry point migrates its database when a new release starts only
+  where `MENDARI_MIGRATE=on` is set. Set it for Production and for Preview, never for
+  Development: `vercel dev` with the project's settings pulled would otherwise migrate the
+  database they name, and a preview that shares production's database by a misconfiguration
+  would migrate production under the engines serving it. Without it, a release that meets an
+  older database reads it, writes nothing and says `not_migrated` on `/api/health/ready`.
+- **Upgrading across a mark.** Promote the new release whole. A Rolling Release or a staged
+  promotion keeps the older deployment serving part of production on a database it cannot open
+  once the new one has migrated it, and the older one's warm instances answer a chained write
+  with an error until the platform retires them. A cold start whose migration waited more than
+  5 s for the chain's table (a verification or an export reading it) fails that request, and the
+  next start tries again.
+- **Going back across a mark.** Never by Instant Rollback, a Rolling Release or a staged
+  promotion: each leaves production on a deployment that cannot open the database, and every
+  request there fails. Going back is a restore of the database to a point before the migration
+  (Neon's history: a branch made from a point in time before it, given to Production as its
+  database), then a deployment of the older release on it. What was decided since the migration
+  is not on that branch. Within one mark, Instant Rollback works as it always has.
+- **Seeing the state.** Nothing on Vercel asks readiness by itself: point a status page or a
+  probe at `/api/health/ready` (`checks.database`: `ok`, `not_migrated`, `fenced` or
+  `unreachable`), and read the security log (`store.migrated`, `store.not_migrated`,
+  `writer.fenced`).
+
 ## Order at launch
 
 All of Phase 4b, the external review and its fixes, this rule enforced after its week in log

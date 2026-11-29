@@ -15,7 +15,7 @@ Keep a copy of this page where the people on call can read it when Mendari canno
 |---|---|---|
 | **SEV1** | Possible harm to a patient, or a breach. Any of: an emergency message automated or routed away from a nurse; one organization's data shown to another; a key, client or session misused to read cases; the audit chain fails verification (`mendari audit verify`, or an `audit_broken` alert); every decision failing for 15 minutes or more. | At once, day or night: hold automation for what is affected (everything, if unsure), revoke what was misused, page the owner. |
 | **SEV2** | Safety margin lost, no known harm. Any of: a monitor alert `automated_wrong` or `accuracy`; `provider_errors`; readiness failing (`503` from `/api/health/ready`) for less than 15 minutes; a leaked key that may only decide; alerts that could not be posted: `mendari monitor` exit 3, a scheduled monitor answering `not_delivered` or `retried.failed` above 0, or deliveries left `pending` or `failed` (`failed` after one try usually means the webhook's address or token is wrong). | Within the working day: hold the agent if its decisions are automated, then find the cause. |
-| **SEV3** | Service worse, not less safe. Any of: `drift`, `overrides`, `latency` or `abstention` alerts; a quota reached (`quota_reached`); a run that could not reach every organization (`monitor_incomplete`). | Next working day. |
+| **SEV3** | Service worse, not less safe. Any of: `drift`, `overrides`, `latency` or `abstention` alerts; a quota reached (`quota_reached`); a day that ended with organizations not monitored (`monitor_incomplete`, sent once, by the next day's first run). | Next working day. |
 
 Automation only ever falls back to people. A hold, a quota, a failed provider or a passed
 deadline sends decisions to the review queue: a degraded Mendari is slower, never more automatic.
@@ -124,6 +124,18 @@ After a restore, **before serving from it**:
    made carries it in its name (`mendari-20261124T020000Z.dump` is
    `--since 20261124T020000Z`). A time the command cannot read is refused, never taken as an
    empty list.
+
+   Read the incident's database with a release that opens it. After going back across a mark
+   (a restore of the backup made before an upgrade that migrated the database), that is the
+   newer release, the one that migrated it: the release you went back to refuses it (`This
+   database was made by a newer Mendari`). On the one-machine install the incident's database
+   is the one the restore kept beside the restored one, `mendari_before_<time>` on the same
+   database server, and the restore ends with both commands written out for it, to run in the
+   install's folder, with the newer image after `./mendari-site rollback --restore`:
+
+   ```bash
+   MENDARI_IMAGE=<the newer image> docker compose run --rm --no-deps -T engine sh -c 'mendari audit export --since 20261124T020000Z --db "postgresql://mendari:$POSTGRES_PASSWORD@postgres:5432/mendari_before_20261124093000"'
+   ```
 
    Then, on the restored database:
    - keys and clients revoked (`key.revoked`, `client.revoked`): revoke them again

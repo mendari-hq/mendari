@@ -15,6 +15,12 @@
 # Deploy by digest, not by tag: `ghcr.io/...:v0.1.0@sha256:<digest>` (find it with
 # `docker buildx imagetools inspect <image>:<tag>`), so a re-pushed tag never changes what runs.
 # then: kubectl apply -f mendari.yaml
+#
+# An upgrade to a release that migrates the database (ADR-0028: its notes say so) is not a
+# rolling update: a pod of the new release is never ready on a database nobody migrated, and the
+# pods of the older release write nothing once it is migrated. The older release is stopped,
+# the database backed up, a Job of the new release migrates it, and only then is the new
+# release applied here: migrate.yaml gives the commands.
 apiVersion: v1
 kind: ConfigMap
 metadata:

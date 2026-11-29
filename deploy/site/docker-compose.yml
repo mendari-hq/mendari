@@ -8,7 +8,7 @@
 # What is built in, and why:
 #   - the database is never published on the host, and its data is a named volume;
 #   - only `migrate` migrates the database, and a failed one stops the start: the engine waits
-#     for it to finish well, and an upgrade stops the engine before it runs;
+#     for it to finish well, and an upgrade that migrates stops the engine before it runs;
 #   - every service restarts with the machine, has a memory limit and bounded logs;
 #   - the front serves https only (port 80 only redirects), limits sign-in per address, and
 #     has a fixed address, the only one the engine trusts for X-Forwarded-For;
@@ -78,7 +78,8 @@ services:
     # Brings the database up to date, and stops: the named step that migrates (ADR-0028), which
     # the engine never takes at its start. The engine starts only once this has finished well:
     # a migration that refuses leaves the database as it was, says why here, and nothing serves
-    # from it. `./mendari-site upgrade` stops the engine before it runs this with a new image.
+    # from it. `./mendari-site upgrade` asks it first what a new image would migrate (`--check`),
+    # and stops the engine, the jobs and the front before it runs this with one that migrates.
     <<: *engine
     command: ["python", "-m", "mendari.install", "migrate"]
     depends_on:

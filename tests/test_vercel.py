@@ -21,10 +21,16 @@ def test_database_url_is_used_when_present(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_vercel_refuses_to_run_without_a_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """And says how to connect one: a database of its own for Production and for each Preview,
+    and the migration at start switched on for those two only (ADR-0028): never Development,
+    where `vercel dev` with the project's settings pulled would migrate the database it names."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("VERCEL", "1")
-    with pytest.raises(MendariError, match="DATABASE_URL is not set"):
+    with pytest.raises(MendariError, match="DATABASE_URL is not set") as refused:
         database_target()
+    said = str(refused.value)
+    assert "a database of its own for Production and for each Preview" in said
+    assert "MENDARI_MIGRATE=on for Production and Preview only, never Development" in said
 
 
 def test_local_runs_fall_back_to_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:

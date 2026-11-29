@@ -1059,13 +1059,14 @@ def set_image(directory: Path, image: str | None, *, back: bool = False) -> tupl
     return image, current
 
 
-def migrate(*, check: bool = False) -> list[str]:
+def migrate(*, check: bool = False, say: Callable[[str], None] = print) -> None:
     """Bring every store the deployment's database holds up to this release's schema, each in
     one transaction under its lock (`core/migration.py`), then build the server on it as at
     start-up, so that whatever would stop the engine on it stops here: what was done, a line a
-    store. A migration that refuses leaves its store as it was and raises, so the engine is never
-    started on it. A new install's database holds no store yet: the server's build makes it.
-    `check` says what it would do and writes nothing."""
+    store, said (`say`) as soon as each is done. A migration that refuses leaves its store as it
+    was and raises, so the engine is never started on it; a store migrated before it stays
+    migrated, and its line was said. A new install's database holds no store yet: the server's
+    build makes it. `check` says what it would do and writes nothing."""
     from mendari.core.migration import holds_a_store, migrate_database
 
     target = os.environ.get("DATABASE_URL", "").strip()
@@ -1073,13 +1074,15 @@ def migrate(*, check: bool = False) -> list[str]:
         raise Refused("DATABASE_URL is not set: there is no database to bring up to date")
     new = "no Mendari store yet: the engine makes it when it first starts"
     if not target.startswith(("postgres://", "postgresql://")) and not Path(target).is_file():
-        said = [new]
+        say(new)
     else:
-        states = migrate_database(target, check=check)
-        said = [state.said(check=check) for state in states] if holds_a_store(states) else [new]
+        states = migrate_database(
+            target, check=check, each=lambda state: say(state.said(check=check))
+        )
+        if not holds_a_store(states):
+            say(new)
     if not check:
         starts(target)
-    return said
 
 
 def _owner(text: str) -> tuple[int, int]:
@@ -1175,8 +1178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             starts()
             print(f"these settings start Mendari {__version__}")
         elif args.command == "migrate":
-            for line in migrate(check=args.check):
-                print(line)
+            migrate(check=args.check, say=print)
             if not args.check:
                 print(f"the database is up to date for Mendari {__version__}")
         else:

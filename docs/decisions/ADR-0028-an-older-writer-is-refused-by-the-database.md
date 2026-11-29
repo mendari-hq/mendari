@@ -11,6 +11,12 @@ bounds on waiting that the draft also held are
 ADR-0029 (its own record, on its way), a release of their own: the step that cannot
 be undone is kept apart from the one that changes how the engine behaves under load.
 
+Two independent reviews of the merged release, before its tag, found where it fell short: a
+migration's wait for its table without limit, a refused server's scheduled jobs that posted
+and recorded, the hosted entry point migrating by default, words that claimed more than the
+fence does, and a pin blind to a decision's record. What changed for each is said where it
+belongs below, as "after the review of the release".
+
 It changes no decision: an agent's outcome, its reasons and what becomes of each action are
 as they were.
 
@@ -63,18 +69,40 @@ as they were.
      migration took 0.06 s; the server's next decision and review each failed and left the
      chain as it was (18 events before and after); an engine that names the mark wrote. On
      SQLite the same.
+   - **What the fence does not stop.** It is on the chain's table: an older engine's writes
+     outside the chain, in transactions that chain nothing, are taken until it is stopped.
+     Reproduced by the review of the release, with 0.2.0 and 0.1.2 holding the database open
+     through a migration: their chained inserts were refused, and their records of a job's
+     run, a rate bucket, an alert's delivery, a session, a capability's version, a usage
+     counter and a checkpoint were taken. What goes on is sign-in sessions, a user's profile,
+     OAuth tokens, rate buckets, usage counters, alert deliveries and the alerts they post,
+     the scheduled jobs' records, checkpoints, capability versions and the agent store's
+     upload parts. None of them makes or changes a decision, an input, a note, a review, an
+     action, a held text, a hold or an approval: each of those is chained. Stopping the older
+     engine remains the operator's step, which the upgrade's order says first.
    - The comparison is equality, not "at least": a newer engine cannot write an older store
      either. The migration that raises a mark replaces the trigger, in its transaction.
    - The engine knows the refusal when it meets it (`WriterFenced`): at a chained insert the
      database refuses (SQLite's `SQLITE_CONSTRAINT_TRIGGER`; Postgres's `check_violation` on
-     the chain's table), or at readiness, which reads the mark with the chain's table every few
-     seconds and so finds a newer release's migration before the next write. From then on it
-     writes nothing: an exclusive session is refused at once, and every connection refuses a
-     write (SQLite `query_only`, Postgres `READ ONLY` transactions), each refusal raised as the
-     one error. The server answers a write with a 503 before its route runs, and any refusal
-     met inside a route with a 503; readiness says `fenced`; the security log has
+     the chain's table); at readiness, which reads the mark with the chain's table when
+     something asks it (the Kubernetes template's readiness probe every 10 s, `./mendari-site
+     status` when it is run; the one-machine install's own healthcheck asks liveness, which
+     reads nothing, and on the hosted service nothing asks unless a status page or a probe
+     does), and so finds a newer release's migration before the next write; or at a scheduled
+     job's start, whose first read is the mark. Until then its writes outside the chain go
+     on, as an older release's do (above). From then on it writes nothing: an exclusive
+     session is refused at once, and every connection refuses a write (SQLite `query_only`,
+     Postgres `READ ONLY` transactions), each refusal raised as the one error. The server
+     answers a write with a 503 before its route runs, a scheduled job with a 503 before any
+     work (so it posts no pending
+     alert again and records nothing: added after the review of the release, which saw a
+     fenced monitor post the same alert at every run and record none), and any refusal met
+     inside a route with a 503; readiness says `fenced`; the security log has
      `writer.fenced`. It does not exit: a platform that restarted it would meet the refusal at
-     open.
+     open. It answers a read only where reading writes nothing: with sign-in on, signing in, a
+     session's refresh, a rate bucket and an agent's first use in the process (its deployment's
+     record) are writes, so most routes answer 503 and nobody signs in; in open mode with the
+     rate limits off, reads answer. The state is read from readiness and the log.
    - The registry's store is fenced the same way (`hub_events`), in the same step, and its own
      app answers a write with a 503 too.
 
@@ -89,18 +117,30 @@ as they were.
      transaction under its own lock, a line a store of what it did; `--check` says what it
      would do and writes nothing. The site's `python -m mendari.install migrate` does the same
      for `DATABASE_URL`. A migration (`_migrate`) is told the version it found.
-   - A server migrates when it starts only if told to (`MENDARI_MIGRATE=on`). The hosted entry
-     point is told for its own environment's database: production and every preview have one
-     each. It defaults to on there, and `MENDARI_MIGRATE=off` keeps an environment as it is
-     (for a preview that shares a database it should not move).
+   - A server migrates when it starts only if told to (`MENDARI_MIGRATE=on`), the hosted
+     entry point included: the operator sets it for Production and Preview, which have a
+     database each, and never for Development. (The release first had the hosted entry point
+     migrate unless told `off`. The review of the release found that importing it with
+     `DATABASE_URL` alone migrated that database, under a warm 0.2.0 server using it: `vercel
+     dev` with the project's settings pulled, or a preview sharing production's database by a
+     misconfiguration, would migrate production. The lead's decision: told, as everywhere.)
    - An engine that meets an older store and was not told to migrate runs no DDL at all, not
      even `CREATE TABLE IF NOT EXISTS` (a new table would change the older database), and marks
-     nothing; it reads what that schema lets it read, and refuses every write with the one
-     error that names `mendari migrate` (`NotMigrated`; the database's own read-only refusals
-     raised as it). A decision is refused before any provider sees the case, an evaluation
-     before its run. A server in that state reports not ready with the reason
-     (`not_migrated`), answers a write with a 503 and logs `store.not_migrated`: run the
-     migration, then restart it.
+     nothing; it reads what that schema lets it read where reading writes nothing (above), and
+     refuses every write with the one error that names `mendari migrate` (`NotMigrated`; the
+     database's own read-only refusals raised as it). A decision is refused before any
+     provider sees the case, an evaluation before its run. A server in that state reports not
+     ready with the reason (`not_migrated`), answers a write with a 503 and logs
+     `store.not_migrated`: run the migration, then restart it. It stays `not_migrated` until
+     it is restarted, the database migrated or not: its refusal never lifts while it runs.
+   - **A migration waits for a table 5 s at most** (added after the review of the release).
+     Once the schema's lock is held and the mark read, the migration sets its transaction's
+     `lock_timeout` on Postgres (`MIGRATION_LOCK_WAIT_S`); a table another transaction holds
+     longer than that makes it roll back and refuse, saying that another transaction holds the
+     chain's table and to run the migration again. The store is as it was; `mendari migrate`
+     and the site's step say so, each store's line said as soon as it is done (a store
+     migrated before the one that refused stays migrated: each is its own transaction); a
+     hosted cold start fails its request, and the next start tries again.
    - An empty database is still made at the current mark by whoever opens it first.
 
 4. **The site's upgrade stops the old engine before it migrates,** then migrates by name and
@@ -123,23 +163,59 @@ as they were.
    running older server's decide, review and action routes answer 500 there and write
    nothing (nothing can change a released one), where this release's answer 503.
 
-6. **The mark moves with what a writer writes.** A test pins, for each mark, the schema, the
-   kinds of chained event and the keys of each kind's payload (`tests/pins/`). A change to any
-   of them without a new mark fails it, unless the pin records it as compatible, with a
-   reason: a new optional key an older reader of the same mark can ignore is; a key whose
-   absence changes what a reader concludes (as `free_text` was in 0.2.0) is not. What a
-   released mark's pin held at the last tag cannot change: it is compared with the last tag's
-   (a clone without tags cannot say, and skips it). The schema is a new store's catalog; the
-   kinds are read where they are listed, the engine's FHIR audit code systems and the
-   registry's `REGISTRY_EVENTS`, which its writer now enforces. The payloads' keys are built in
-   many places, so they are collected from the events the whole suite really chains (every
-   chained insert a store's session makes, merged across the test workers, compared at the end
-   of the run): a key no pin holds fails any run; on a whole run that passed, a pinned key no
-   event carried fails too. The suite chains every listed kind (62 and 27); a key only a path
-   no test takes would write is not seen, and an object keyed by data is pinned by its key
-   alone. The job of point 5 is the proof; the pin is the tripwire that says a new mark is due.
-   Neither catches a change of rules that touches no table, kind or key: that is what a record
-   like this one is for.
+6. **The mark moves with what a writer writes.** A test pins, for each mark (`tests/pins/`):
+   the schema; the kinds of chained event and the keys of each kind's payload; the keys of the
+   documents a reader concludes from beside the chain; and the values of the closed
+   vocabularies a reader branches on. A change to any of them without a new mark fails it,
+   unless the pin records it as compatible, with a reason: a new optional key an older reader
+   of the same mark can ignore is; a key whose absence changes what a reader concludes (as
+   `free_text` was in 0.2.0), or a value it does not know where it branches (a new
+   `disposition`), is not. What a released mark's pin held at the last tag cannot change: it is
+   compared with the last tag's (a clone without tags cannot say, and skips it).
+   - **Where each is read.** The schema is a new store's catalog; the kinds are read where they
+     are listed, the engine's FHIR audit code systems and the registry's `REGISTRY_EVENTS`,
+     which its writer now enforces; the documents are listed in the pin's module
+     (`tests/support/writer_pin.py`, `DOCUMENTS`); a vocabulary the code declares (a `Literal`,
+     an enum, a tuple) is pinned as declared, and a test holds the two equal.
+   - **What is collected.** The keys and the values are built in many places, so they are
+     collected from what the whole suite really writes: every insert and update a store's
+     session runs, merged across the test workers and compared at the end of the run. A key,
+     a document or a value no pin holds fails any run; on a whole run that passed, a pinned
+     key nothing written carried fails too. Keys are collected at every depth: through an
+     object keyed by data (answers by question, texts by output name, a confusion matrix twice),
+     pinned as `.*` with its values' keys under it, and through lists (`[]`).
+   - **The documents** (18 of the engine's, 3 of the registry's): a decision's record, which
+     holds most of what a reader reads (its agent, answers, governance, data coverage and the
+     `written` of ADR-0027); an evaluation's report; a grading round's rubric and report, and a
+     grader's grades; an agent store version's checks, files, origin and problems, a
+     promotion's authors and reports, a dataset's checks and a job's definition; a member's and
+     an invitation's roles; a deployment's providers; the registry's version metadata and its
+     signed acceptances and recalls. A document its writer never updates is collected from its
+     inserts only: an update of it is a test tampering with it.
+   - **The vocabularies:** an action's `disposition`, `effect`, `reason`, `source` and
+     `free_text` (a held action, one a review releases only by name), a held text's `verdict`,
+     a review's `human_override` (the FHIR export's confirmed review), a decision's `outcome`,
+     `priority` and where its texts stand, a member's and an invitation's roles, a recall's
+     `severity`.
+   - **How complete.** The suite chains every listed kind (62 and 27) and writes every listed
+     document. Not seen: a key only a path no test takes would write. Not collected, with why:
+     what is sealed, whose plaintext no statement holds (a decision's kept input and evidence,
+     a note, a held text, a session); what is written whole and only sent or verified as it was
+     (an alert's body, a signed checkpoint statement, a client's JWK Set, which RFC 7517
+     defines); an evaluation job's ledger and a grading round's (`mendari.ledger/1`,
+     `mendari.written-ledger/1`: formats of their own, checked where they are read); a
+     dataset's cases and a decision's kept input (the agent's own content: the input is pinned
+     by its key alone); a body a client signed and the
+     registry keeps as sent (a shared report); one value a row (`settings`, `hub_meta`); and
+     the values of the tables' own columns (a row's state, a namespace's publisher type),
+     which the schema pins by name only.
+   - (The first pin collected the chain's payloads alone, one level deep, and no value: it did
+     not see a decision's record, so it would not have caught 0.2.0's `written`. Found by the
+     review of the release.)
+
+   The job of point 5 is the proof; the pin is the tripwire that says a new mark is due.
+   Neither catches a change of rules that touches no table, kind, key or value: that is what a
+   record like this one is for.
 
 7. **The monitoring job finishes and tells the truth.**
    - A table holds, for each day and organization, that it was monitored (`monitor_days`). A
@@ -156,9 +232,16 @@ as they were.
      still pending from before are sent again when due, as at every run.)
    - A run that leaves some sends no alert about them, since the next run may finish the day.
      The first run of a later day sends one alert naming the organizations the day before
-     ended with unmonitored, once, whichever run comes first.
-   - `jobs.sh` calls it until none is left, six times at most; the hosted schedule calls it
-     three times, at 09:00, 09:10 and 09:20 UTC (three entries, each once a day). Both
+     ended with unmonitored, once, whichever run comes first. It says what is known, how many
+     of the day's organizations were not monitored and which, never why: the runs ran out of
+     time, or a run that claimed one never finished it while no later run that day found the
+     claim old enough to take again, or no run came. (It first said the runs ran out of time,
+     which the review of the release found untrue for a held claim; the System view said the
+     same, and now says only the count.)
+   - `jobs.sh` calls it until none is left: six calls that start organizations at most,
+     and while another run holds the rest, a call a minute, five minutes in all at most. The
+     hosted schedule calls it three times, at 09:00, 09:10 and 09:20 UTC (three entries, each
+     once a day). Both
      messages that said every agent was checked say how many were, and how many were not.
 
 ## What it costs
@@ -175,13 +258,31 @@ as they were.
 - **The migration:** one more column, a trigger that reads no existing row, and an empty
   table: 0.09 s on Postgres and 0.01 s on SQLite for a store of 5,500 events (0.06 s measured
   by the review with the first build).
+- **The migration's wait for its table, 5 s at most.** On Postgres its `ALTER TABLE` takes the
+  chain's table whole, so it waits for every transaction that holds it, as a verification or
+  an export reading the chain in one snapshot does until it ends; and while it waits, every
+  other reader of the table queues behind it, readiness's read of the mark among them, and
+  every chained write of every engine waits for the schema's lock it holds. Measured by the
+  review of the release on Postgres 16, with a REPEATABLE READ reader of `audit_events`:
+  `mendari migrate` waited 8.1 s, until the reader committed (without limit in general), a
+  plain count from another connection waited as long, and readiness reported `unreachable`
+  on every instance. Bounded now (point 3): for 5 s at most, readers and chained writers wait
+  and readiness may say `unreachable`; then the migration gives up with the store as it was
+  (measured here: refused after 5.03 s), and runs again once the reader is done. On SQLite a
+  reader holds no writer back (WAL).
 - **Going back:** once 0.2.1 has migrated a database, 0.2.0 and 0.1.2 cannot open it. Going
   back is a restore. That was already true of 0.1.2 once a text was held; now the database
-  says so. 0.2.1 holds nothing else that changes behaviour, so that the release that cannot
-  be undone is the smallest one.
+  says so. Beside the fence, 0.2.1 holds the monitor's day (point 7), which needs the table
+  the mark comes with; nothing else in it changes behaviour, so that the release that cannot
+  be undone is as small as it can be. On the hosted service, going back is a restore of the
+  database (Neon's history: a branch from a point in time before the migration) and a
+  deployment of the older release on it: never Instant Rollback, a Rolling Release or a staged
+  promotion across a mark, each of which leaves production on a deployment that cannot open
+  the database.
 - **An upgrade has a gap.** A site's engine is stopped for as long as the migration and the
-  start take. On the hosted service an instance of the old release that is still warm
-  answers 503 to a write until the platform retires it.
+  start take. On the hosted service an instance of the old release that is still warm answers
+  an error to a chained write until the platform retires it, and writes what is not chained
+  meanwhile (point 1).
 - **A step to run.** An operator who does not use the site's script runs `mendari migrate`.
   A newer engine pointed at an older database by mistake now refuses to write, where it used
   to migrate it under everyone.
@@ -197,7 +298,8 @@ as they were.
   migration.
 - The security log gains `writer.fenced`, `store.migrated` and `store.not_migrated`.
 - Readiness reads the schema's mark with the chain's table, where it read the chain's table
-  alone, and says `not_migrated` or `fenced` beside `ok` and `unreachable`.
+  alone, and says `not_migrated` or `fenced` beside `ok` and `unreachable`; each scheduled job
+  reads the mark first.
 
 ## Not decided here
 
