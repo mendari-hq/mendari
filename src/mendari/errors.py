@@ -287,8 +287,8 @@ class EvaluationUnrecorded(StoreBusy):
         self.calls_unkept = calls_unkept
         super().__init__(
             wait,
-            message="The evaluation ran but could not be kept, so no report was saved: the "
-            "database was busy. What its model calls used is counted. Try again in a moment.",
+            message="The evaluation ran but could not be kept, so nothing of it was saved: "
+            "the database was busy. What its model calls used is counted. Try again in a moment.",
         )
 
 

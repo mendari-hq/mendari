@@ -76,7 +76,7 @@ def test_an_evaluation_whose_calls_cannot_be_counted_saves_nothing_and_its_figur
         assert store.usage("agent") == counted + 1  # the helper's own count: no call's
     assert busy.status_code == 503, busy.text
     assert busy.json()["error"] == "EvaluationUnrecorded"
-    assert "no report was saved" in busy.json()["detail"]
+    assert "nothing of it was saved" in busy.json()["detail"]
     assert 1 <= int(busy.headers["retry-after"]) <= 3
     assert len(client.get("/api/evals").json()) == 1  # the free run's, and no other
     again = client.post(EVALS, json=DATASET)

@@ -29,6 +29,7 @@ from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
     daily_limits,
+    decision_deadline_s,
     fhir_validation,
     parse_providers,
     providers_for,
@@ -860,15 +861,31 @@ def cmd_written_round_create(args: argparse.Namespace) -> int:
         judge = Judge(agent, args.rubric, mode=args.judge)
         workers = args.workers or (8 if decision.is_remote or not judge.canned else 1)
         run = written.run(decision, dataset, args.rubric, judge=judge, workers=workers)
-        made = store.create_round(
-            args.org,
-            agent,
-            args.rubric,
-            run,
-            sample=args.sample,
-            seed=args.seed,
-            created_by=_command_line_actor(),
-        )
+        # The run's remote calls are paid for (the judge's, and the agent's where it is remote):
+        # a round that meets a busy store is tried again as a decision's record is, until the
+        # decision deadline; still refused, what the calls used is counted (ADR-0029).
+        from mendari.core.db import retried
+        from mendari.core.decision import RECORD_FIRST_S
+        from mendari.evals.harness import unrecorded
+        from mendari.providers.deadline import due
+
+        try:
+            made = retried(
+                lambda: store.create_round(
+                    args.org,
+                    agent,
+                    args.rubric,
+                    run,
+                    sample=args.sample,
+                    seed=args.seed,
+                    created_by=_command_line_actor(),
+                ),
+                until=due(decision_deadline_s()),
+                first_s=RECORD_FIRST_S,
+            )
+        except StoreBusy as busy:
+            with tenancy.acting_for(args.org):
+                raise unrecorded(store.store, run.usage, busy) from None
     _print_json(made)
     print(
         f"created in {shown}: give its items to graders with "

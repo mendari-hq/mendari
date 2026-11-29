@@ -68,6 +68,15 @@ A store has **two pools** on Postgres: `readers` connections for everything but 
 sessions, which take one of `writers`, so a writer waiting for the chain's lock never holds a
 connection a read needs. Taking a connection waits `connect_s` at most. A wait that runs out,
 anywhere, is one error, `StoreBusy`, naming the wait; nothing of the transaction is kept.
+
+**On the client too.** Every connection is made with a bound on making it and TCP keepalives
+(`client_options`), which give up a peer gone without a word. A server, or a pooler, that stops
+answering with its connection open still has its kernel acknowledge, and sends none of the
+errors its bounds would: each blocking call on a connection is ended on the client past its
+bound and `CLIENT_MARGIN_S` (`_WATCHDOG`), as `StoreBusy`, but a `COMMIT`, whose outcome is then
+unknown. Work that must end by an instant (`within`: a decision's record, its deadline; a
+hold, its minute) has every wait of its sessions end by then as well. An open whose schema is
+current makes only what its catalog says it lacks (`_missing`), so it waits for no table.
 """
 
 from __future__ import annotations
@@ -277,8 +286,6 @@ def client_options(url: str, bounds: Bounds) -> dict[str, Any]:
     connection's bound rounded up; psycopg's floor is 2 s; off: psycopg's own default, 130 s)
     and `TCP_OPTIONS`. What the URL, or libpq's environment for the connection's bound
     (`PGCONNECT_TIMEOUT`), sets itself is left as it is."""
-    import os
-
     from psycopg.conninfo import conninfo_to_dict
 
     given = conninfo_to_dict(url)
@@ -463,7 +470,8 @@ def _shut(connection: Any) -> None:
 
 
 _WATCHDOG = _Watchdog()
-os.register_at_fork(after_in_child=_WATCHDOG._reset)  # a child has no thread of its parent's
+if hasattr(os, "register_at_fork"):  # POSIX: a child has no thread of its parent's
+    os.register_at_fork(after_in_child=_WATCHDOG._reset)
 
 
 @contextmanager
@@ -1115,12 +1123,18 @@ class PostgresSession(Session):
         self.client_s = client_s
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        bound = tuple(params)
+        return self._execute(_pg_sql(sql, bool(bound)), bound)
+
+    def _execute(self, sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
+        """Run a statement as Postgres takes it (`%s` placeholders: `all` translates its `?`;
+        None: none to look for), ended on the client past `client_s`: a session's own `BEGIN`
+        comes here as it is."""
         import psycopg
 
-        bound = tuple(params)
         armed = None if self.client_s is None else _WATCHDOG.arm(self.connection, self.client_s)
         try:
-            cursor = self.connection.execute(_pg_sql(sql, bool(bound)), bound)
+            cursor = self.connection.execute(sql, params)
         except psycopg.Error as error:
             if armed is not None and _WATCHDOG.disarm(armed):
                 raise StoreBusy("statement") from None  # the server stopped answering
@@ -1222,7 +1236,7 @@ class PostgresBackend(Backend):
                     # Ended on the client too (`_WATCHDOG`): the schema's lock past its wait,
                     # and what the open runs past a long read's bound, each with the margin.
                     waits = max(SCHEMA_LOCK_WAIT_S, bounds.lock_s) if bounds.lock_s else 0.0
-                    PostgresSession(connection, client_s=_client_s(waits)).all(
+                    PostgresSession(connection, client_s=_client_s(waits))._execute(
                         bounds.opening(lock_key)
                     )
                     stage[0] = "schema"
@@ -1345,7 +1359,7 @@ class PostgresBackend(Backend):
                 client_s = _client_s(self.bounds.statement(long=long, left=left))
                 begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
                 try:
-                    PostgresSession(connection, client_s=client_s).all(begin)
+                    PostgresSession(connection, client_s=client_s)._execute(begin)
                     yield PostgresSession(
                         connection, exclusive=exclusive, backend=self, client_s=client_s
                     )
@@ -1499,7 +1513,7 @@ def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
             **client_options(target, bounds),
         ) as connection:
             client_s = _client_s(bounds.statement())
-            PostgresSession(connection, client_s=client_s).all(
+            PostgresSession(connection, client_s=client_s)._execute(
                 bounds.begin("REPEATABLE READ, READ ONLY")
             )
             try:

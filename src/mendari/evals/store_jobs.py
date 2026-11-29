@@ -246,23 +246,6 @@ class JobStore:
             done, total = int(row["done"]), int(row["total"])
         try:
             part = self._slice(org, row, done, total)
-            if reader is not None:
-                self.store.chain_input_reads(org, part.cases, reader=reader)
-            # Its cases are paid for: a save that meets a busy store is tried again while the
-            # claim holds, and the deadline its decisions ran under allows (ADR-0029).
-            until = claimed + CLAIM_SECONDS
-            if part.deadline_s is not None:
-                until = min(until, time.monotonic() + part.deadline_s)
-            instant = partial(within_stop, until)
-            try:
-                outlived = retried(
-                    lambda: self._keep(org, job_id, claim, done, part),
-                    until=instant,
-                    first_s=RECORD_FIRST_S,
-                )
-            except StoreBusy as busy:
-                with tenancy.acting_for(org):
-                    raise unrecorded(self.store, part.usage, busy, instant) from None
         except Unavailable:
             # Nothing of the slice was kept: the next call takes it again at once, rather than
             # when its claim expires (when the store can say so now).
@@ -270,6 +253,28 @@ class JobStore:
             raise
         except (MendariError, StoreError) as error:
             return self._fail(org, job_id, claim, str(error))
+        # Its cases are paid for: what is written of them meets a busy store and is tried again
+        # while the claim holds, and the deadline its decisions ran under allows (ADR-0029).
+        until = claimed + CLAIM_SECONDS
+        if part.deadline_s is not None:
+            until = min(until, time.monotonic() + part.deadline_s)
+        instant = partial(within_stop, until)
+        try:
+            if reader is not None:
+                retried(
+                    lambda: self.store.chain_input_reads(org, part.cases, reader=reader),
+                    until=instant,
+                    first_s=RECORD_FIRST_S,
+                )
+            outlived = retried(
+                lambda: self._keep(org, job_id, claim, done, part),
+                until=instant,
+                first_s=RECORD_FIRST_S,
+            )
+        except StoreBusy as busy:
+            self._release(org, job_id, claim)
+            with tenancy.acting_for(org):
+                raise unrecorded(self.store, part.usage, busy, instant) from None
         if outlived is not None:  # this slice outlived its claim: the next call has it
             return outlived
         if done + len(part.lines) >= total:  # the last slice's header lists the manifest's order

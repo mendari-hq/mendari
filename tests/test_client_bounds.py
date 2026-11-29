@@ -15,11 +15,17 @@ it only after its own retries, about fifteen minutes on Linux.
 - **The command line's probe** (`mendari automation hold` and the other break-glass commands
   read it first) is a read of its own with the deployment's bounds, and asks whether a table
   holds a row (`EXISTS`), never how many it holds.
+- **A wait the server cannot end ends on the client** (`core/db.py` `_WATCHDOG`): a statement,
+  `BEGIN`, `COMMIT` and the pool's check of a connection, past its bound and the client's
+  margin, its connection's socket shut down.
 
 Each runs on Postgres, straight to the server and through PgBouncer where the suite has one
 (`MENDARI_TEST_POOLER_URL`), behind a relay that can freeze (`tests/test_readiness.py`):
 nothing gets through it, and no connection is closed, as a frozen server or a stuck pooler is
-seen from the client."""
+seen from the client, whose kernel acknowledges as the relay's does. A peer gone without a word
+cannot be made here (its kernel must acknowledge nothing, which takes a firewall rule and root),
+so what ends a wait on one is shown in its two parts: the kernel's options on every connection,
+and the client's own bound, which ends a blocked read whatever keeps it blocked."""
 
 from __future__ import annotations
 
