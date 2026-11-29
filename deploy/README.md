@@ -20,13 +20,12 @@ below and the checks to run before go-live.
 
 A release publishes one image to GitHub Container Registry (workflow `release`, started by a
 maintainer, never by a tag push alone), for linux/amd64 and linux/arm64: `mendari-engine`, which
-serves every bundled agent. No release has been tagged yet, so build your own until then:
-`docker build .`, or, for an image that serves only one agent,
-`docker build --build-arg AGENT=mendari/portal-message-agent .`.
+serves every bundled agent. To build your own instead: `docker build .`, or, for an image that
+serves only one agent, `docker build --build-arg AGENT=mendari/portal-message-agent .`.
 
 The image installs exactly the dependencies in `uv.lock`, on a base image pinned by digest.
-**Deploy by digest, not by tag**: `ghcr.io/mendari-hq/mendari-engine:v0.1.0@sha256:<digest>`
-(a release's tag is `v` and the package version, so the first is `v0.1.0`; `docker buildx
+**Deploy by digest, not by tag**: `ghcr.io/mendari-hq/mendari-engine:v0.2.1@sha256:<digest>`
+(a release's tag is `v` and the package version; `docker buildx
 imagetools inspect <image>:<tag>` shows the digest), in `MENDARI_IMAGE` for docker
 compose, with `./mendari-site install --image` for `site/`, and in both `image:` fields for
 Kubernetes. A tag can be pushed again; a digest always names the same image you tested.
