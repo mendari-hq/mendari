@@ -64,6 +64,11 @@ dev = [
     "hypothesis>=6.100",
     # The import contracts ([tool.importlinter], below): CI's lint step runs `lint-imports`.
     "import-linter>=2.17",
+    # Branch coverage, the subprocesses tests start included ([tool.coverage.run]: `patch`).
+    "coverage>=7.10",
+    # The gate code's mutation score ([tool.mutmut]). Which mutants there are is its version's,
+    # and tests/baselines/mutation.json names them: it moves only on purpose.
+    "mutmut==3.8.1",
 ]
 docs = [
     "mkdocs==1.6.1",
@@ -111,6 +116,30 @@ filterwarnings = [
     "error",
     # Starlette's TestClient warns about its own httpx dependency; nothing we can act on.
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+
+# Mutation testing of the gate code (CI's job `mutation`; scripts/check_mutants.py holds it to
+# tests/baselines/mutation.json). mutmut copies src/ and the files the tests read to mutants/,
+# changes the two modules one mutant at a time, and runs the tests below that reach the function
+# it changed: the gate code's own tests, which must notice every change a caller could.
+[tool.mutmut]
+source_paths = ["src"]
+only_mutate = ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]
+also_copy = ["agents", "docs"]
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_policy.py",
+    "tests/test_caps_together.py",
+    "tests/test_second_signal.py",
+    "tests/test_actions.py",
+    "tests/test_safety_invariant.py",
+    "tests/test_spec.py",
+    "tests/test_spec_02.py",
+    "tests/test_spec_04.py",
+    "tests/test_spec_04_written.py",
+    "tests/test_manifest_hostile.py",
+    "tests/test_policy_reasons.py",
+    "tests/test_manifest_problems.py",
 ]
 
 [tool.ruff]

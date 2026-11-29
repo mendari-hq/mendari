@@ -29,6 +29,7 @@ import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from hypothesis import settings as hypothesis_settings
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import audit as _audit
@@ -110,6 +111,13 @@ LIVE_SETTINGS = (
 # And every setting under the project's former name, which stops a server at startup.
 for _name in [*LIVE_SETTINGS, *(name for name in os.environ if name.startswith("OPENHEALTH_"))]:
     os.environ.pop(_name, None)
+# Under mutation testing (`mutmut run` names the mutant it runs in MUTANT_UNDER_TEST), every
+# property test draws the same examples each time and none replays a failure an earlier run saved:
+# a mutant is killed or survives by what the tests say, never by chance (scripts/check_mutants.py).
+# Loaded before any test module is, so every `@settings` of theirs inherits it.
+if "MUTANT_UNDER_TEST" in os.environ:
+    hypothesis_settings.register_profile("mutation", derandomize=True, database=None)
+    hypothesis_settings.load_profile("mutation")
 # An input hash key (MENDARI_INPUT_HASH_KEY), which PHI modes hash and encrypt require.
 INPUT_HASH_KEY = secrets.token_bytes(32)
 HASH_KEY_B64 = base64.b64encode(INPUT_HASH_KEY).decode()

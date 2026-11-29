@@ -1,0 +1,85 @@
+{
+  "format": "mendari-mutation/1",
+  "about": "The gate code's mutation score (core/policy.py, core/spec.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises; `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason.",
+  "floor": 100.0,
+  "equivalent": [
+    {
+      "function": "mendari.core.policy._caps",
+      "before": "label_policy = manifest.policy.labels.get(recommendation or \"\")",
+      "after": "label_policy = manifest.policy.labels.get(recommendation or \"XXXX\")",
+      "reason": "_caps runs only on an AUTO decision, which apply_policy makes only with a recommendation; and no label is '' or 'XXXX' (labels are lowercase keys)"
+    },
+    {
+      "function": "mendari.core.policy.action_stops",
+      "before": "elif gate_of(item.spec.effect, vouched=vouched) is Gate.PERSON:",
+      "after": "elif gate_of(item.spec.effect, vouched=None) is Gate.PERSON:",
+      "reason": "only an effect makes this gate `person` (an order): an agent nobody vouched for has its gate tightened to `auto` at most, so `vouched` cannot change the test"
+    },
+    {
+      "function": "mendari.core.policy.action_stops",
+      "before": "elif gate_of(item.spec.effect, vouched=vouched) is Gate.PERSON:",
+      "after": "elif gate_of(item.spec.effect, ) is Gate.PERSON:",
+      "reason": "only an effect makes this gate `person` (an order): vouching only ever tightens a gate to `auto`, so leaving `vouched` at its default cannot change the test"
+    },
+    {
+      "function": "mendari.core.spec.Question.expected_score",
+      "before": "if self.type != \"score\" or not levels:",
+      "after": "if self.type != \"score\" and not levels:",
+      "reason": "a question's validators give it levels exactly when its type is score, so the two conditions are always equal and `and` reads as `or`"
+    },
+    {
+      "function": "mendari.core.spec._menu",
+      "before": "stack: list[tuple[Any, int, bool]] = [(schema, -1, False)]",
+      "after": "stack: list[tuple[Any, int, bool]] = [(schema, +1, False)]",
+      "reason": "the root's parent is never read: the products are folded into each schema's parent for every schema but the root (the range stops before index 0)"
+    },
+    {
+      "function": "mendari.core.spec._menu",
+      "before": "stack: list[tuple[Any, int, bool]] = [(schema, -1, False)]",
+      "after": "stack: list[tuple[Any, int, bool]] = [(schema, -2, False)]",
+      "reason": "the root's parent is never read: the products are folded into each schema's parent for every schema but the root (the range stops before index 0)"
+    },
+    {
+      "function": "mendari.core.spec._menu",
+      "before": "stack: list[tuple[Any, int, bool]] = [(schema, -1, False)]",
+      "after": "stack: list[tuple[Any, int, bool]] = [(schema, -1, True)]",
+      "reason": "whether the root is optional is never read: only a property counts once more for its absence, and the root is no property"
+    },
+    {
+      "function": "mendari.core.spec.action_schema_problems",
+      "before": "while stack and len(problems) < 10:",
+      "after": "while stack and len(problems) <= 10:",
+      "reason": "the bound only ends the walk early: what is returned is cut to the first ten problems, and walking further only adds after them"
+    },
+    {
+      "function": "mendari.core.spec.action_schema_problems",
+      "before": "while stack and len(problems) < 10:",
+      "after": "while stack and len(problems) < 11:",
+      "reason": "the bound only ends the walk early: what is returned is cut to the first ten problems, and walking further only adds after them"
+    },
+    {
+      "function": "mendari.core.spec.is_spdx_expression",
+      "before": "elif token not in _SPDX_OPERATORS and token != \")\" and _SPDX_ID.match(token):",
+      "after": "elif token not in _SPDX_OPERATORS and token != \"XX)XX\" and _SPDX_ID.match(token):",
+      "reason": "a closing parenthesis never matches _SPDX_ID (an identifier begins with a letter or a digit), so the term is refused either way"
+    },
+    {
+      "function": "mendari.core.spec.is_spdx_expression",
+      "before": "expect_term = False",
+      "after": "expect_term = None",
+      "reason": "expect_term is only read as a truth value (`if expect_term`, `not expect_term`), where None reads as False"
+    },
+    {
+      "function": "mendari.core.spec.is_spdx_expression",
+      "before": "if position + 1 < len(tokens) and tokens[position + 1] == \"WITH\":",
+      "after": "if position + 2 < len(tokens) and tokens[position + 1] == \"WITH\":",
+      "reason": "the two differ only when WITH is the last token, which is refused either way: here for want of an exception, or next as an operator that is not AND or OR"
+    },
+    {
+      "function": "mendari.core.spec.version_key",
+      "before": "parts = (part.lstrip(\"0\") for part in re.findall(r\"\\d+\", version.split(\"-\")[0]))",
+      "after": "parts = (part.lstrip(\"XX0XX\") for part in re.findall(r\"\\d+\", version.split(\"-\")[0]))",
+      "reason": "lstrip takes a set of characters: 'XX0XX' strips X and 0, and a run of digits holds no X"
+    }
+  ]
+}
