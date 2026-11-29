@@ -78,6 +78,29 @@ def test_a_mutant_is_named_by_its_function_and_its_mutation_not_its_number() -> 
     assert one.key == two.key  # renumbered by an edit above it: still the same mutant
 
 
+def test_identical_mutations_of_one_function_are_told_apart_by_their_order() -> None:
+    """The same mutation of the same text, at two places of one function (an `outcome = ...`
+    written twice): each is named by which it is, in the function's order, which mutmut's
+    numbers follow (compared as numbers: 2 before 10)."""
+    found = check.counted(
+        [
+            check.Mutant("m.x_f__mutmut_10", "m.f", "x = 1", "x = None", 0),
+            check.Mutant("m.x_f__mutmut_2", "m.f", "x = 1", "x = None", 1),
+            check.Mutant("m.x_g__mutmut_1", "m.g", "x = 1", "x = None", 1),
+        ]
+    )
+    assert [(m.name, m.occurrence, m.of) for m in found] == [
+        ("m.x_f__mutmut_2", 1, 2),
+        ("m.x_f__mutmut_10", 2, 2),
+        ("m.x_g__mutmut_1", 1, 1),
+    ]
+    assert found[1].said() == "m.f: x = 1 -> x = None (2 of 2)"
+    held = check.Baseline(floor=100.0, equivalent=[equivalent("m.f", "x = 1", "x = None")])
+    held.equivalent[0].occurrence = 2  # the second survives, and is the one recorded
+    verdict = check.judge(found, held)
+    assert (verdict.killed, verdict.equivalent, verdict.failures(held.floor)) == (2, 1, [])
+
+
 def test_each_verdict_is_counted_and_only_killed_or_survived_holds() -> None:
     mutants = [
         mutant("m.x_f__mutmut_1", "a > b", "a >= b", 1),  # killed
@@ -131,17 +154,31 @@ def test_a_record_that_a_test_kills_or_that_matches_nothing_fails() -> None:
     assert "recorded as equivalent with no reason: m.f: a > b -> a >= b" in failures
 
 
+def test_a_mutant_that_hangs_the_tests_is_detected_and_named() -> None:
+    """mutmut stops a run past 30 times its tests' own CPU time: the mutant made them hang (a
+    loop that never ends), so it is detected, and the summary names it."""
+    held = check.Baseline(floor=100.0, equivalent=[])
+    for code in (36, 24, -24, 152, 255):
+        hung = [mutant("m.x_f__mutmut_1", "position += 2", "position -= 2", code)]
+        verdict = check.judge(hung, held)
+        assert (verdict.killed, verdict.score, verdict.failures(held.floor)) == (1, 100.0, [])
+        assert verdict.hung == ["m.f: position += 2 -> position -= 2"]
+    text = check.summary(verdict, held, [])
+    assert "1 of the killed made the tests hang, and were stopped:" in text
+    assert "- m.f: position += 2 -> position -= 2" in text
+
+
 def test_a_verdict_that_could_depend_on_the_machine_fails() -> None:
     mutants = [
-        mutant("m.x_f__mutmut_1", "while a:", "while not a:", 36),  # timed out
         mutant("m.x_f__mutmut_2", "a", "b", -11),  # crashed
         mutant("m.x_f__mutmut_3", "c", "d", None),  # never run
+        mutant("m.x_f__mutmut_4", "e", "f", 35),  # mutmut's own "suspicious"
     ]
     failures = check.judge(mutants, check.Baseline(floor=0.0, equivalent=[])).failures(0.0)
     assert failures == [
-        "no verdict that holds on any machine: m.f: while a: -> while not a: (exit code 36)",
         "no verdict that holds on any machine: m.f: a -> b (exit code -11)",
         "no verdict that holds on any machine: m.f: c -> d (not run)",
+        "no verdict that holds on any machine: m.f: e -> f (exit code 35)",
     ]
 
 

@@ -250,8 +250,8 @@ jobs:
       - name: One report of what each process ran
         run: |
           uv run coverage combine
-          uv run coverage json -o var/coverage/coverage.json
-          uv run coverage html -d var/coverage/html
+          uv run coverage json
+          uv run coverage html
       - name: The floors, and the lines this pull request touched
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -286,6 +286,8 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - name: Each mutant of the gate code against the tests that reach it
+        env:
+          PYTHONHASHSEED: "0"  # mutmut runs a mutant's tests in a set's order: one order, every run
         run: uv run mutmut run
       - name: Held to the floor, every survivor named
         run: uv run python scripts/check_mutants.py --summary "$GITHUB_STEP_SUMMARY"

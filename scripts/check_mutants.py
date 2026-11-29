@@ -21,14 +21,17 @@ one-line reason a reviewer checks. Then:
   with a test that pins the behaviour, or record it, with its reason;
 - a mutant recorded as equivalent that a test kills fails (it was not equivalent), and so does
   a record that matches no mutant (the code it named changed): remove the record;
-- a mutant whose verdict is a timeout, a crash or anything but killed or survived fails, since
-  its verdict could depend on the machine;
+- a mutant that made the tests hang (they ran past mutmut's limit, 30 times their own CPU time)
+  is detected, and named; one whose run crashed, or gave a verdict this check does not know,
+  fails;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
   fails. The floor only rises (`tests/test_mutation_score.py` holds it against the merge base
   with main).
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, run with
-Hypothesis's examples fixed (`tests/conftest.py`), so a verdict never depends on chance.
+Hypothesis's examples fixed (`tests/conftest.py`) and in one order (`PYTHONHASHSEED=0`: mutmut
+runs them in the order of a set of their names), so a verdict never depends on chance: the
+same mutant is killed by the same test on every run.
 
 Exit status: 0 when the score holds, 1 when it does not, 2 when mutmut's results cannot be read.
 """
@@ -52,6 +55,10 @@ KILLED = {1, 3}  # the tests failed; 3 is pytest's internal error, which mutmut 
 SURVIVED = {0}
 NO_TESTS = {5, 33}  # no selected test reaches the function: a survivor too
 SKIPPED = {34}
+# Its tests did not finish inside mutmut's limit, 30 times what they take on the code as it is
+# (in CPU time, so a busy machine does not reach it): the mutant made them hang, which is a
+# change no caller misses either. Detected, as PIT and Stryker count it, and named.
+TIMED_OUT = {36, 24, -24, 152, 255}
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
 Key = tuple[str, str, str, int]
@@ -86,6 +93,8 @@ class Mutant:
             return "no tests"
         if self.code in SKIPPED:
             return "skipped"
+        if self.code in TIMED_OUT:
+            return "timed out"
         return "not run" if self.code is None else f"exit code {self.code}"
 
     def said(self) -> str:
@@ -217,7 +226,8 @@ class Verdict:
     survivors: list[str] = field(default_factory=list)  # fail: not recorded as equivalent
     not_equivalent: list[str] = field(default_factory=list)  # fail: recorded, and killed
     unmatched: list[str] = field(default_factory=list)  # fail: a record no mutant matches
-    unsure: list[str] = field(default_factory=list)  # fail: a timeout, a crash, not run
+    hung: list[str] = field(default_factory=list)  # detected: the tests hung, said
+    unsure: list[str] = field(default_factory=list)  # fail: a crash, an unknown code, not run
     unexplained: list[str] = field(default_factory=list)  # fail: a record with no reason
 
     @property
@@ -247,8 +257,10 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline) -> Verdict:
         if record is not None:
             matched[mutant.key] += 1
         verdict_of = mutant.verdict
-        if verdict_of == "killed":
+        if verdict_of in ("killed", "timed out"):
             verdict.killed += 1
+            if verdict_of == "timed out":
+                verdict.hung.append(mutant.said())
             if record is not None:
                 verdict.not_equivalent.append(mutant.said())
         elif verdict_of in ("survived", "no tests"):
@@ -278,6 +290,9 @@ def summary(verdict: Verdict, baseline: Baseline, failures: Sequence[str]) -> st
         f"recorded as equivalent, {verdict.skipped} skipped, of {verdict.mutants} in all.",
         "",
     ]
+    if verdict.hung:
+        out += [f"{len(verdict.hung)} of the killed made the tests hang, and were stopped:", ""]
+        out += [f"- {line}" for line in verdict.hung] + [""]
     if failures:
         out += ["### Failed", ""] + [f"- {line}" for line in failures] + [""]
     return "\n".join(out)

@@ -137,6 +137,13 @@ exclude_also = [
     "if __name__ == .__main__.:",
 ]
 
+# The reports scripts/check_coverage.py reads and CI keeps, beside the data.
+[tool.coverage.json]
+output = "var/coverage/coverage.json"
+
+[tool.coverage.html]
+directory = "var/coverage/html"
+
 # Mutation testing of the gate code (CI's job `mutation`; scripts/check_mutants.py holds it to
 # tests/baselines/mutation.json). mutmut copies src/ and the files the tests read to mutants/,
 # changes the two modules one mutant at a time, and runs the tests below that reach the function

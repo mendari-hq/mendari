@@ -93,7 +93,10 @@ def test_versions_are_ordered_by_their_numbers_and_their_length_is_bounded() -> 
 @pytest.mark.parametrize(
     ("text", "expression"),
     [
-        ("MIT AND GPL-2.0-only WITH Classpath-exception-2.0", True),
+        # An exception after a parenthesis or an operator. (Not after `A AND`: a mutant that
+        # steps back from WITH would loop on that one, and a hang decides nothing quickly.)
+        ("(Apache-2.0 WITH LLVM-exception)", True),
+        ("MIT OR (Apache-2.0 WITH LLVM-exception)", True),
         ("Apache-2.0 WITH LLVM-exception OR MIT", True),
         ("(MIT OR Apache-2.0) AND BSD-3-Clause", True),
         ("MIT) AND (Apache-2.0", False),  # a parenthesis closed before one was opened
