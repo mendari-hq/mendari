@@ -31,9 +31,10 @@ from tests.lock_ratchet import (
     write_baseline,
 )
 
-RECORD = "mendari.core.audit:AuditStore.record"
-HOLD = "mendari.core.audit:AuditStore.hold_automation"
-OPEN = "mendari.core.audit:AuditStore.__init__ [open]"
+# Three of the product's sites, as the baseline names them.
+RECORD = "mendari.core.audit._decisions:_Decisions.record"
+HOLD = "mendari.core.audit._governance:_Governance.hold_automation"
+OPEN = "mendari.core.audit._base:_Base.__init__ [open]"
 
 
 def test_the_most_any_process_saw_is_kept(tmp_path: Path) -> None:
@@ -91,6 +92,7 @@ def test_the_repositorys_baseline_is_the_products_sites_by_name() -> None:
     sites = read_baseline(BASELINE)
     assert sites, "write it: MENDARI_LOCK_RATCHET=update on a run of the whole suite on Postgres"
     assert list(sites) == sorted(sites)
+    assert {RECORD, HOLD, OPEN} <= set(sites)  # the examples above are real sites
     for site, statements in sites.items():
         assert site.startswith(PRODUCT) and ":" in site, site
         assert type(statements) is int and statements >= 0, site
