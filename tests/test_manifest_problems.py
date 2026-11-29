@@ -557,3 +557,58 @@ def test_a_card_summary_is_measured_at_its_bound() -> None:
         f"display names; a card's summary is at most {SUMMARY_CHARS} (CDS Hooks: under 140)"
     ]
     assert card_summary_problems(AgentManifest.model_validate(raw())) == []  # no card
+
+
+# -- the refusals no other test reached ------------------------------------------------------------
+
+
+def test_a_question_is_refused_for_each_shape_it_may_not_take() -> None:
+    with pytest.raises(ValidationError, match="valid dictionary"):
+        Question.model_validate("Who reads it?")
+    with pytest.raises(ValidationError, match="label 'no' needs a non-empty criterion"):
+        Question.model_validate({"instructions": "x", "criteria": {"yes": "Yes.", "no": " "}})
+    levels = {"low": {"score": 0, "criterion": "Low."}, "high": {"score": 1, "criterion": "High."}}
+    with pytest.raises(ValidationError, match="only score questions have `levels`"):
+        Question.model_validate(
+            {"instructions": "x", "criteria": {"low": "Low.", "high": "High."}, "levels": levels}
+        )
+
+
+def test_a_slot_s_default_variant_and_a_label_s_threshold_are_checked() -> None:
+    manifest = raw()
+    manifest["providers"]["reader"]["use"] = "elsewhere"
+    assert refusal(manifest).startswith("default variant 'elsewhere' is not one of ['agent']")
+    manifest = raw()
+    manifest["policy"]["labels"] = {"refill": {"auto_threshold": 0.4}}
+    assert refusal(manifest) == "policy.labels.refill.auto_threshold must be >= thresholds.review"
+
+
+def test_a_composite_member_that_is_no_mapping_is_left_out_of_the_configs() -> None:
+    manifest = raw()
+    manifest["providers"]["reader"]["variants"]["checked"] = {
+        "type": "check",
+        "members": {"agent": {"type": "agent", "service_id": "x"}, "second": "rules"},
+    }
+    listed = [
+        (name, member)
+        for _, name, member, _ in variant_configs(AgentManifest.model_validate(manifest))
+    ]
+    assert listed == [("agent", None), ("checked", None), ("checked", "agent")]
+
+
+def test_a_question_names_only_its_own_labels() -> None:
+    with pytest.raises(
+        ValidationError, match=r"`names` names labels the question does not have: \['maybe'\]"
+    ):
+        Question.model_validate(
+            {"instructions": "x", "criteria": {"yes": "Yes.", "no": "No."}, "names": {"maybe": "M"}}
+        )
+
+
+def test_a_variant_naming_a_deployment_secret_is_refused_at_load() -> None:
+    manifest = raw()
+    manifest["providers"]["reader"]["variants"]["agent"]["token_env"] = "SOME_TOKEN"
+    assert refusal(manifest) == (
+        "an agent may not choose the environment variables a provider reads its endpoint, model "
+        "or key from; these are the deployment's. Remove: token_env"
+    )
