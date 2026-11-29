@@ -452,13 +452,15 @@ def test_a_frozen_lock_holder_delays_a_writer_no_longer_than_the_lock_bound(
         store.close()
 
 
-def test_a_writer_stalled_on_a_budget_row_no_longer_takes_every_connection(
+def test_a_writer_stalled_on_a_budget_row_holds_each_connection_the_lock_bound_at_most(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The design review's reproduction (ADR-0029): with one writer stalled on a budget's row,
     four `consume` calls waited with no end and held all four connections; a read then waited
     until the stalled writer was ended, and readiness failed. Now each of the four ends at the
-    lock's bound, so a read waits that long at most, and readiness answers."""
+    lock's bound, so a read waits that long at most, and readiness answers. (Under a steady
+    load the waiters still take the readers' connections in turn until the database ends the
+    holder at the idle bound: ADR-0029, "What building it found", has what that measured.)"""
     if not postgres(db_target):
         pytest.skip("Postgres's pool")
     bounded(monkeypatch, lock_wait_s="0.8", pool="4")

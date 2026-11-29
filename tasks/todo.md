@@ -95,17 +95,29 @@ automated.
     should. Checked first that a preview has a database of its own: a decision made on one
     preview is absent from the next one's, and a preview whose Neon branch cannot be made
     fails to deploy rather than falling back to production's database.
-- [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
-  - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
-    lock holder.
-  - [ ] Two pools: four for reads, two for writes.
-  - [ ] A wait that runs out is a 503 with a time to retry that varies.
-  - [ ] A record that meets a busy store is tried again while its result is in memory:
-    decisions decided and not recorded, 0. A hold is tried until it holds.
-  - [ ] A bound on work that calls a model, checked before admission, with a share for each
-    organization and slots for CDS Hooks.
-  - [ ] Liveness on a route of its own.
-  - [ ] A stop: the compose file's time, not ready, deadlines in flight clamped.
+- [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table. Built on
+  branch `eng/e1b-bounds` (2026-11-29): its first engineer's session ended with the second half
+  unrun; taken over, reviewed, finished and measured (ADR-0029, "What building it found").
+  Not merged or released yet; the version is bumped with the release.
+  - [x] Every transaction begins with its bounds, each with an off value; a test freezes a
+    lock holder (`tests/test_bounds.py`).
+  - [x] Two pools: four for reads, two for writes.
+  - [x] A wait that runs out is a 503 with a time to retry that varies
+    (`tests/test_store_busy.py`).
+  - [x] A record that meets a busy store is tried again while its result is in memory, and
+    what a decision reads after its models answered is taken as the stricter answer when the
+    store is too busy: decisions decided and not recorded, 0. A hold is tried until it holds,
+    from the route and from `mendari automation hold`.
+  - [x] A bound on work that calls a model, checked once sign-in says whose it is and before
+    the rate limit and the daily cap, with a share for each organization and slots for CDS
+    Hooks; every route placed by a test (`tests/test_capacity.py`).
+  - [x] Liveness on a route of its own.
+  - [x] A stop: the compose file's time, not ready, deadlines in flight clamped
+    (`tests/test_stop.py`).
+  - [ ] Left for wave E3, measured: counters waiting behind a frozen holder of their row take
+    the readers' connections in turn until the database ends the holder (15 s): reads waited
+    up to 10 s, readiness failed three times. Bounded, not yet apart.
+  - [ ] Two reviews by engineers who built none of it; merge; release 0.2.2.
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
   model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives

@@ -166,7 +166,78 @@ Read from the code and measured on 2026-11-28:
   time to retry, and `store.busy`, `decide.shed` and `decide.unrecorded` in the security
   log.
 - The console meets a 503 on a review or a hold where it used to wait. It says so and
-  offers to try again.
+  offers to try again: a review refused keeps every verdict and says it was not recorded,
+  with the server's words ("try again in a moment"); a hold refused says the same and keeps
+  its form. Nothing in the console had to change for it.
+
+## What building it found
+
+Built on 2026-11-29, test first, in two halves: points 1 to 5, then points 6 to 8 and the
+words, the second left unrun when its engineer's session ended. Another engineer took it over,
+reviewed every file of both halves, closed what was missing and measured the whole. The text
+above says what was built. Where it says more than the record's first text, this is why:
+
+- **The schema's lock is the chain's** (point 1). They are one advisory lock, so an open (a
+  cold start, a command of the command line) waits for a busy chain the 60 s the schema's lock
+  is given, not the 5 s of a write. Seen when the break-glass hold, opened while another
+  instance held the chain 1.5 s, waited that long in its open and then held at once.
+- **A long read is long when idle too** (point 1). A verification hashes between its
+  statements and an export pages through the chain, so 15 s idle would end them: they take
+  10 minutes for a statement and for idle time, and so does an open, which makes or migrates a
+  schema. Off is no bound at all, the database's own setting then holds.
+- **What a decision reads once its models have answered** (point 4). It reads its hold then
+  (from the database whenever the five-second cache misses) and, for an agent from a registry,
+  its organization's approval (always from the database). A busy store there was a plain 503:
+  the decision was thrown away with nothing of its usage written and no `decide.unrecorded`,
+  the case point 4 rules out. Either read that meets a busy store is now taken as the stricter
+  answer (a hold; not approved), and the decision, recorded, goes to a person, as one does
+  whose remote call's budget could not be counted (which the build also added to point 4).
+- **The break-glass hold** (point 5). The record named the route. `mendari automation hold`
+  is the incident runbook's first move, so it is used when the store is busiest, and it gave
+  up at the first refusal. It is tried for the same minute now, and says so.
+- **Where the bound on work is checked** (point 6). Not before the admission check: a share
+  for each organization needs to know whose the work is, which sign-in says. The slot is taken
+  after sign-in and before the rate limit and the daily cap, which is what the record wanted:
+  a refusal spends neither.
+- **What the bound covers** (point 6). Reading every route found two more that run an agent
+  than the record named: an evaluation (`POST /api/agents/{namespace}/{name}/evals`) and a
+  draft's tests (`POST /api/store/versions/{digest}/tests`). A test now places every route the
+  server mounts, as work that calls a model or as known to call none, and fails on a route
+  added in neither.
+- **CDS Hooks' slots** (point 6): four, or a quarter of the slots where there are fewer than
+  sixteen, so that the other routes always keep some.
+- **A slot outlives its client** (point 6). A thread cannot be stopped, so a client that goes
+  away leaves its work running, and its slot held, until the work ends: what is bounded is the
+  threads. A request refused, failed or cancelled after it took its slot gives it back; the
+  first build could keep one for good when a request was cancelled during its admission.
+- **Liveness is `GET` and `HEAD`** (point 7). Anything else sent to its path meets every check,
+  as on every route: the first build let every method through ahead of the origin check.
+- **The stop** (point 8). `mendari serve` runs uvicorn's server itself, to begin the stop at
+  the signal, and waits for the work in flight the drain and five seconds more.
+- **Ten settings, not nine** (What it costs): each wait has an off value, the pools and the
+  threads are sizes.
+- **Counters behind a stalled row, under load** (points 1 and 2, measured). The counters a
+  decision writes (a daily budget, a rate limit's bucket, a quota) are plain sessions on the
+  readers' pool. The design review's reproduction is bounded now: four waiting behind a frozen
+  holder of a budget's row are refused at 5.0 s, and a read then answers in 4.8 s. Under load
+  (eight callers counting in a loop, the holder frozen with its transaction begun with these
+  bounds), the database ends the holder at 15.0 s, the idle bound, and reads take 0.08 s at
+  most after it. But while it holds, the waiters take the readers' connections in turn: reads
+  waited up to 10.0 s, and readiness's read (3 s) failed three times in those 15 s. What was
+  without end is bounded; it is not yet apart. Keeping a connection back from such writes for
+  reads, or giving them a pool of their own, is left to wave E3, which takes the write path
+  apart (`notes/engineering.md`).
+
+Its numbers, before (0.2.1, `main` at `9fbb4306`) and after, on one machine (10 cores, macOS),
+Postgres 16.15 in a container, PgBouncer 1.26 in transaction mode in front of it:
+
+| | 0.2.1 | 0.2.2 |
+|---|---|---|
+| Round trips of a request, each of the 13 scenarios of `tests/test_round_trips.py`, straight and through PgBouncer | as its baseline | one fewer each (its one exclusive session); none more |
+| A signed-in decision automated: round trips, in all and under the chain's lock | 30 and 10 | 29 and 10 |
+| Statements under the chain's lock, over the whole suite (98 sites; the most at one, 67) | as its baseline | the same at 96 sites; a store's open (the engine's, the registry's) 9 to 8 |
+| The demo agent's evaluation (`mendari demo`) | 326 of 600 automated | 326 of 600, its output the same |
+| A writer behind a lock holder frozen with `SIGSTOP` (the test's bound: 1 s) | waits without end | refused at 1.0 s; a reader not held back |
 
 ## Not decided here
 
