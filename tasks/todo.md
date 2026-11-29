@@ -90,8 +90,11 @@ automated.
     image `v0.2.1` is read and pulled with no sign-in, both architectures, and reports 0.2.1;
     the hosted engine reports 0.2.1, ready, its database migrated since the merge; the docs site
     redeployed from `main`.
-  - [ ] Before the next release that raises a mark: `MENDARI_MIGRATE=on` in Vercel for
-    Production and Preview, never Development (the owner's go).
+  - [x] `MENDARI_MIGRATE=on` in Vercel for Production and Preview, never Development (the
+    owner's go, 2026-11-29), so that the next release that raises a mark migrates where it
+    should. Checked first that a preview has a database of its own: a decision made on one
+    preview is absent from the next one's, and a preview whose Neon branch cannot be made
+    fails to deploy rather than falling back to production's database.
 - [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
   - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder.
