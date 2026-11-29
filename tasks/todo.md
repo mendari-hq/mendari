@@ -117,6 +117,12 @@ automated.
   - [ ] Left for wave E3, measured: counters waiting behind a frozen holder of their row take
     the readers' connections in turn until the database ends the holder (15 s): reads waited
     up to 10 s, readiness failed three times. Bounded, not yet apart.
+  - [ ] Unexplained, seen once: one full Postgres run of four hung at its end in
+    `tests/test_two_organizations.py::test_every_route_called_as_two_organizations_shows_neither_the_others_data[memberships-postgres]`
+    (its main thread waiting on a request whose thread waited on the database; no lock wait
+    in `pg_stat_activity`). It passed in the other three full runs, alone three times and in
+    three rounds of its file under load. Run CI with `-o faulthandler_timeout=600` until a
+    repeat shows its stack, or it is clear none comes.
   - [ ] Two reviews by engineers who built none of it; merge; release 0.2.2.
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
