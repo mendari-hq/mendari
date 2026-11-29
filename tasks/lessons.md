@@ -1,5 +1,24 @@
 # Lessons
 
+## 2026-11-29 - testing
+
+### What happened
+The 0.2.1 release reported "mypy: no issues in 519 source files", and CI's type check then failed
+on two errors in `tests/support/writer_pin.py` (one name held a list and then a set). They
+reproduced locally only with `--no-incremental`: the run that passed had read mypy's cache.
+
+### Root cause
+A worktree's `.mypy_cache` outlived a series of edits and answered for code it had not seen as
+it stood. The clean result was the cache's, not the code's.
+
+### Rule
+The type check that a report or a pull request cites is run as `uv run mypy src tests
+--no-incremental` (or after removing `.mypy_cache`), as CI runs it on a fresh checkout. The
+incremental run is for the edit loop only.
+
+### Verification
+A pull request's "Checked" names `--no-incremental` beside the mypy result.
+
 ## 2026-11-28 - testing
 
 ### What happened

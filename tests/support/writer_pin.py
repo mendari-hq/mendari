@@ -278,13 +278,13 @@ def finish(config: pytest.Config, exitstatus: int, folder: Path) -> tuple[bool, 
         # The kinds the code chains are those listed (the engine's are each a literal the source
         # holds, `tests/test_audit_fhir.py`; the registry's writer refuses another): a kind no
         # list holds was a test's own, made to see what a reader does with it.
-        listed = set(listed_kinds()[store]) | {
+        known = set(listed_kinds()[store]) | {
             entry["kind"] for entry in pin.get("compatible", ()) if "kind" in entry
         }
-        strays = sorted(set(seen) - listed)
+        strays = sorted(set(seen) - known)
         if strays and whole and exitstatus == 0:
             lines.append(f"{mark}: kinds only a test chained, not compared: {strays}")
-        seen = {kind: keys for kind, keys in seen.items() if kind in listed}
+        seen = {kind: keys for kind, keys in seen.items() if kind in known}
         problems = compare(pin, seen, whole=whole and exitstatus == 0)
         if problems:
             failed = True
