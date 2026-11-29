@@ -666,7 +666,10 @@ class PostgresBackend(Backend):
             # An older store not told to migrate is left as it was: nothing is run but the read
             # of its mark. A migration waits for a table another transaction holds for
             # MIGRATION_LOCK_WAIT_S at most (`lock_timeout`, set once the schema's lock is held
-            # and the mark read), then the transaction is rolled back and the open refused.
+            # and the mark read), then the transaction is rolled back and the open refused. A
+            # lock timeout of the server's own (a role's or a database's default) is not this
+            # bound, and is raised as it is.
+            bounded: list[bool] = []
             try:
                 with psycopg.connect(
                     migrate_url or url, prepare_threshold=None, row_factory=dict_row
@@ -683,6 +686,7 @@ class PostgresBackend(Backend):
                         def bound_waits() -> None:
                             waited = max(1, round(MIGRATION_LOCK_WAIT_S * 1000))
                             connection.execute(f"SET LOCAL lock_timeout = {waited}")
+                            bounded.append(True)
 
                         found, self.refusal = _open_schema(
                             db,
@@ -694,6 +698,8 @@ class PostgresBackend(Backend):
                             bound_waits=bound_waits,
                         )
             except psycopg.errors.LockNotAvailable:
+                if not bounded:
+                    raise
                 raise MendariError(migration_waited(baseline)) from None
             if self.refusal is None and found is not None and found < baseline.version:
                 self.migrated = (found, baseline.version)

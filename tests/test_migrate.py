@@ -413,6 +413,24 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
     assert mark_of(db_target, "registry") == "mendari-registry/2"
 
 
+def test_a_lock_timeout_of_the_server_s_own_is_not_said_to_be_the_migration_s(
+    db_target: str,
+) -> None:
+    """A role or a database can set a `lock_timeout` of its own. An open that migrates nothing
+    and meets it (here, the schema's index on a table another transaction writes) raises the
+    driver's error as it is: only a migration's own bound says that the migration waited."""
+    if not postgres(db_target):
+        pytest.skip("Postgres's lock_timeout")
+    import psycopg
+
+    AuditStore(db_target).close()  # a current store: its open migrates nothing
+    impatient = db_target + "%20-clock_timeout%3D200"  # the session's default, 200 ms
+    with psycopg.connect(db_target) as writer, writer.transaction():
+        writer.execute("LOCK TABLE decisions IN ROW EXCLUSIVE MODE")  # as an insert holds it
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            AuditStore(impatient)
+
+
 def test_mendari_migrate_says_when_the_registry_is_not_there(
     db_target: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
