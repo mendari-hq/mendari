@@ -498,7 +498,8 @@ def merge(text: str) -> None:
 
 def whole_run(config: pytest.Config) -> bool:
     """Whether every test of the default run was selected: the keys a pin holds can then be
-    asked for as well as those it does not."""
+    asked for as well as those it does not. A part of the suite (`--suite-part`,
+    `tests/support/suite_parts.py`) is a selection."""
     option = config.option
     places = {str(Path(arg).resolve()) for arg in config.args} - {str(ROOT / "tests"), str(ROOT)}
     marks = " ".join(str(getattr(option, "markexpr", "") or "").split())
@@ -509,6 +510,7 @@ def whole_run(config: pytest.Config) -> bool:
         and not getattr(option, "lf", False)
         and not getattr(option, "failedfirst", False)
         and not getattr(option, "deselect", None)
+        and not getattr(option, "suite_part", None)
     )
 
 

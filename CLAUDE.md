@@ -35,13 +35,15 @@ MENDARI_ROUND_TRIPS=update uv run pytest tests/test_round_trips.py -n0   # write
 MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the whole suite runs (update: write it)
 uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
 uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
-# Branch coverage, the subprocesses tests start included (CI: the jobs test and coverage),
-# held to floors that only rise (tests/baselines/coverage.json; --update raises them); --base
-# measures the lines a change touched. On Postgres too (MENDARI_TEST_DATABASE_URL), as CI.
-uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
+# Branch coverage, the subprocesses tests start included (CI: the job coverage-run, the suite in
+# three parts side by side, and the job coverage), held to floors that only rise
+# (tests/baselines/coverage.json; --update raises them); --base measures the lines a change
+# touched. With MENDARI_TEST_DATABASE_URL a whole run measures what CI does. --suite-part 2/3: a part.
+uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
-# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation): every
-# survivor is killed by a test or recorded as equivalent in tests/baselines/mutation.json.
+# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, under 5
+# minutes): every survivor is killed by a test or recorded as equivalent in
+# tests/baselines/mutation.json. mutants/ keeps verdicts between runs: remove it for a fresh one.
 rm -rf mutants && PYTHONHASHSEED=0 uv run mutmut run && uv run python scripts/check_mutants.py
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests

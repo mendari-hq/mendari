@@ -47,7 +47,7 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
-from tests.support import writer_pin
+from tests.support import suite_parts, writer_pin
 
 # The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
 # MENDARI_LOCK_RATCHET is set.
@@ -184,11 +184,30 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        suite_parts.OPTION,
+        metavar="K/N",
+        help="run the k-th of n parts of the suite, side by side (tests/support/suite_parts.py)",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    suite_parts.chosen(config)  # a part that is not k/n stops the run before it collects
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     for item in items:
         core = item.path.parent == ROOT / "tests" and item.path.name in CORE
         if core and item.get_closest_marker("slow") is None:
             item.add_marker(pytest.mark.core)
+    part = suite_parts.chosen(config)
+    if part is not None:
+        number, parts = part
+        left = [item for item in items if suite_parts.part_of(item.path, parts) != number]
+        if left:
+            config.hook.pytest_deselected(items=left)
+            items[:] = [item for item in items if suite_parts.part_of(item.path, parts) == number]
 
 
 @pytest.fixture(scope="session", autouse=True)

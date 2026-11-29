@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tests.support.merge_base import text_at_merge_base
 
@@ -335,6 +336,31 @@ def test_the_gate_code_is_complete_in_what_a_change_touches() -> None:
     assert held.complete == ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]
     assert all((ROOT / path).is_file() for path in held.complete)
     assert 0 < held.margin < held.slack
+
+
+def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> None:
+    """The job `coverage-run` runs each part of the suite (`--suite-part`) under coverage.py,
+    with what the job `test` runs on 3.12 (the same command, database and ratchet), and the job
+    `coverage` waits for every part and reads each one's data: a part left out would measure a
+    share of the suite, and a part run otherwise would measure another suite."""
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    run, test = jobs["coverage-run"], jobs["test"]
+    parts = int(run["env"]["PARTS"])
+    assert parts >= 2 and run["strategy"]["matrix"]["part"] == list(range(1, parts + 1))
+    plain = "uv run pytest -n auto --dist loadscope"
+    assert plain in [step.get("run") for step in test["steps"]]
+    measured = f'uv run coverage run -m {plain.removeprefix("uv run ")} --suite-part "$PART/$PARTS"'
+    assert measured in [step.get("run") for step in run["steps"]]
+    database = run["env"]["MENDARI_TEST_DATABASE_URL"]
+    assert f"'{database}'" in test["env"]["MENDARI_TEST_DATABASE_URL"]
+    assert run["env"]["MENDARI_LOCK_RATCHET"] == "check"
+    assert "'check'" in test["env"]["MENDARI_LOCK_RATCHET"]
+    kept = [step for step in run["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert [step["with"]["name"] for step in kept] == ["coverage-data-${{ matrix.part }}"]
+    combine = jobs["coverage"]
+    assert combine["needs"] == "coverage-run"
+    (fetched,) = [step for step in combine["steps"] if "download-artifact" in step.get("uses", "")]
+    assert fetched["with"]["pattern"] == "coverage-data-*" and fetched["with"]["merge-multiple"]
 
 
 def test_no_floor_is_lower_than_the_merge_base_with_main_held() -> None:
