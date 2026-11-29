@@ -24,9 +24,14 @@ under the chain's lock, or in one snapshot when read-only. Each is counted in th
   session holds the lock for `statements + 1` round trips.
 
 Each session names its **site**: the function that opened it, as `module:qualified name`, never
-a line. Nothing here reads `core/audit.py` or depends on where a function lives in it: the
-database layer is wrapped (`core/db.py`: the backend's four entry points and `check_baseline`),
-and the site is whatever function called it.
+a line. Nothing here reads the audit store (`core/audit/`) or depends on where a function lives
+in it: the database layer is wrapped (`core/db.py`: the backend's four entry points and
+`check_baseline`), and the site is whatever function called it.
+
+A round trip belongs to the session of the thread that made it: the one whose connection
+carried it, or, before the session has its connection, the one that thread is opening. A
+connection is known by the thread that holds it, since the pool can hand it to another thread
+the moment it is back, before the session that returned it has ended.
 
 Times are `time.perf_counter()` readings taken in this process: `queued_s` is the wait for a
 connection of the pool, `lock_wait_s` the round trip that took the lock, `held_s` from that
@@ -85,7 +90,7 @@ class SessionTrips:
     done: float = 0.0
     _phase: int = field(default=_OPENING, repr=False)
     _outer: SessionTrips | None = field(default=None, repr=False)
-    _connection: int = field(default=0, repr=False)
+    _connection: tuple[int, int] | None = field(default=None, repr=False)
 
     @property
     def round_trips(self) -> int:
@@ -149,7 +154,8 @@ class RoundTrips:
     def __init__(self) -> None:
         self._guard = threading.Lock()
         self._local = threading.local()
-        self._by_connection: dict[int, SessionTrips] = {}
+        # The session each thread's connection carries: (thread, connection) -> session.
+        self._by_connection: dict[tuple[int, int], SessionTrips] = {}
         self._windows: list[Measured] = []
         self._listeners: list[Callable[[SessionTrips], None]] = []
         self.round_trips = 0  # every round trip since it was installed
@@ -197,7 +203,7 @@ class RoundTrips:
         session.entered = True
         session._phase = _STATEMENTS
         if connection is not None:
-            session._connection = id(connection)
+            session._connection = (threading.get_ident(), id(connection))
             self._by_connection[session._connection] = session
             self._local.opening = session._outer
 
@@ -206,7 +212,7 @@ class RoundTrips:
 
     def _done(self, session: SessionTrips) -> None:
         session.done = time.perf_counter()
-        if session._connection:
+        if session._connection is not None:
             self._by_connection.pop(session._connection, None)
         if getattr(self._local, "opening", None) is session:
             self._local.opening = session._outer
@@ -221,7 +227,7 @@ class RoundTrips:
             listener(session)
 
     def _trip(self, connection: Any, sent: float, answered: float) -> None:
-        session = self._by_connection.get(id(connection))
+        session = self._by_connection.get((threading.get_ident(), id(connection)))
         if session is None:
             session = getattr(self._local, "opening", None)
         with self._guard:

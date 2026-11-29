@@ -369,7 +369,11 @@ def _load(
     try:
         # The clock starts for every caller at once, when each has decided twice (its
         # connection, its server's pool) and the servers have forgotten what that cost.
-        barrier = threading.Barrier(callers + 1, action=lambda: [each.take() for each in servers])
+        def forget() -> None:
+            for each in servers:
+                each.take()
+
+        barrier = threading.Barrier(callers + 1, action=forget)
         latencies: list[list[float]] = [[] for _ in made]
         failed: list[BaseException] = []
         ends = [0.0] * callers
@@ -608,21 +612,24 @@ def merge(taken: Sequence[dict[str, Any]]) -> dict[str, Any]:
 # -- the table --------------------------------------------------------------------------------
 
 HEAD = (
-    "target  delay  round trip  proc  round trips   callers  decisions/s    p50 ms    p95 ms  "
-    "lock held p50/p95  lock wait p50/p95  pool wait p50/p95"
+    "target  delay  added  round trip  proc  round trips   callers  decisions/s    p50 ms    "
+    "p95 ms  lock held p50/p95  lock wait p50/p95  pool wait p50/p95"
 )
 
 
 def _show(row: dict[str, Any] | None) -> None:
-    """A setting's lines in the table (None: the heading). Times are milliseconds; `round
-    trips` is a decision's in all, then the statements it runs between the lock and the commit."""
+    """A setting's lines in the table (None: the heading). Times are milliseconds: `delay` is
+    the nominal delay, `added` what the proxy really added to a round trip (its mean), `round
+    trip` what one round trip took on that path; `round trips` is a decision's in all, then the
+    statements it runs between the lock and the commit."""
     if row is None:
         print(HEAD)
         return
     counted = row.get("round_trips")
     trips = f"{counted['decision']:3} / {counted['under_lock']:<3}" if counted else " " * 9
+    added = f"{row['added_ms']['mean']:5.3f}" if row.get("added_ms") else "    -"
     lead = (
-        f"{row['target']:7} {row['delay_ms']:3.0f} ms  {row['round_trip_ms']:7.3f} ms  "
+        f"{row['target']:7} {row['delay_ms']:3.0f} ms  {added}  {row['round_trip_ms']:7.3f} ms  "
         f"{row['processes']:4}  {trips:11}"
     )
     for callers, got in row["callers"].items():

@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -69,7 +70,15 @@ from tests.conftest import (
 )
 from tests.support import round_trips
 from tests.support.delay_proxy import proxy
-from tests.support.round_trips import EXCLUSIVE, OPEN, SHARED, SNAPSHOT, Measured, RoundTrips
+from tests.support.round_trips import (
+    EXCLUSIVE,
+    OPEN,
+    SHARED,
+    SNAPSHOT,
+    Measured,
+    RoundTrips,
+    SessionTrips,
+)
 
 BASELINE = ROOT / "tests" / "baselines" / "round_trips.json"
 FORMAT = "mendari-round-trips/1"
@@ -227,6 +236,48 @@ def test_a_session_inside_another_is_counted_apart(schema_url: str, trips: Round
     assert (inside.kind, inside.opening, inside.statements, inside.closing) == (SHARED, 2, 1, 1)
     assert (outside.kind, outside.statements) == (EXCLUSIVE, 3)
     assert measured.round_trips == inside.round_trips + outside.round_trips
+
+
+def test_a_connection_handed_on_is_counted_for_the_thread_that_took_it() -> None:
+    """The pool hands a connection back out the moment it is returned, before the session that
+    returned it has ended: another thread's check of it belongs to that thread's session.
+    Played here step by step on one connection, with no database."""
+    counter, connection = RoundTrips(), object()
+    returned, checked = threading.Event(), threading.Event()
+    sessions: dict[str, SessionTrips] = {}
+
+    def first() -> None:
+        session = sessions["first"] = counter._ask(EXCLUSIVE, exclusive=True)
+        for _ in range(3):  # the pool's check, BEGIN, the lock
+            counter._trip(connection, 0.0, 0.0)
+        counter._enter(session, connection)
+        counter._trip(connection, 0.0, 0.0)  # its one statement
+        counter._leave(session)
+        counter._trip(connection, 0.0, 0.0)  # COMMIT: the connection goes back to the pool
+        returned.set()
+        assert checked.wait(5)
+        counter._done(session)  # only now does its session end
+
+    def second() -> None:
+        assert returned.wait(5)
+        session = sessions["second"] = counter._ask(SHARED, exclusive=False)
+        counter._trip(connection, 0.0, 0.0)  # the pool's check of the same connection
+        checked.set()
+        counter._trip(connection, 0.0, 0.0)  # BEGIN
+        counter._enter(session, connection)
+        counter._trip(connection, 0.0, 0.0)
+        counter._leave(session)
+        counter._trip(connection, 0.0, 0.0)
+        counter._done(session)
+
+    threads = [threading.Thread(target=run) for run in (first, second)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    shapes = {name: (s.opening, s.statements, s.closing) for name, s in sessions.items()}
+    assert shapes == {"first": (3, 1, 1), "second": (2, 1, 1)}
+    assert (counter.round_trips, counter.outside) == (9, 0)
 
 
 def test_the_count_is_what_the_wire_carries(
