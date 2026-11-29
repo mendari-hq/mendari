@@ -3,7 +3,10 @@
 rate limits and the daily cap (`add_guard`); and the limit on a request's body (`BodyCap`).
 While the store writes nothing (ADR-0028: an older schema not migrated, or a newer release's
 fence), a request that writes (POST, PUT, PATCH, DELETE) is answered with a 503 first, before
-its body is read or a provider is called, and so is any request whose checks would write.
+its body is read or a provider is called, and so is any request whose checks would write. Each
+503 the guard gives (that, a busy store, no slot) is in the route's own shape, as a route's
+own is (`server/errors.py` `unavailable_response`): OAuth's at the token endpoint, a page for a
+browser signing in or launched from an EHR, an OperationOutcome on FHIR routes, else JSON.
 
 `create_app` mounts them in this order, innermost first: `BodyCap`, the FHIR media types
 (`server/fhir_routes.py`), the guard, CORS (`server/cors.py`), the security headers
@@ -43,6 +46,7 @@ from mendari.server.errors import (
     limited_response,
     log_busy,
     operation_outcome,
+    unavailable_response,
 )
 from mendari.server.health_routes import LIVE_PATH
 from mendari.server.limits import DailyCap, Limiter
@@ -168,7 +172,7 @@ def add_guard(
             taken = work.take(principal_of(request).org or tenancy.DEFAULT_ORG, kind=kind)
             if not isinstance(taken, Slot):
                 log_event(request, "decide.shed", outcome="limited", reason=taken)
-                return error_response(request.url.path, 503, Overloaded())
+                return unavailable_response(request.url.path, Overloaded())
             request.state.model_slot = taken  # given back when the request ends (`_guard`)
         if not (limiter.on or cap):
             return None
@@ -214,17 +218,17 @@ def add_guard(
                 raise credential_in_url_or_form()
             writes_refused = store.writes_refused
             if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                return error_response(request.url.path, 503, writes_refused)
+                return unavailable_response(request.url.path, writes_refused)
             # A credential lookup and a limit are database work: in the thread pool, as sync
             # routes are, so a slow database never stalls the event loop.
             refused = await run_in_threadpool(admit, request)
         except AuthError as error:
             return error_response(request.url.path, error.status, error)
         except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
-            return error_response(request.url.path, 503, error)
+            return unavailable_response(request.url.path, error)
         except StoreBusy as error:  # a credential's look-up, a limit's bucket: bounded waits
             log_busy(error)
-            return error_response(request.url.path, 503, error)
+            return unavailable_response(request.url.path, error)
         if refused is not None:
             return refused
         principal = getattr(request.state, "principal", None)

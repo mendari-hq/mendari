@@ -818,7 +818,10 @@ the same deadline first, and the remote calls get what they leave: set it with b
 **Every wait is bounded**
 ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)). Nothing waits on the database, or on a
 slow model, without a limit. Past one, the answer is a `503` with a `Retry-After` drawn between
-1 and 3 s (an OperationOutcome, `transient`, on FHIR routes), and nothing was done: try again.
+1 and 3 s, in the route's own shape (an OperationOutcome, `transient`, on FHIR routes; OAuth's
+`temporarily_unavailable` at the token endpoint; a page where a person signs in or is launched
+from an EHR; a CDS client's page on its registered origin can read the `Retry-After`), and
+nothing was done: try again.
 The security log says which: `store.busy` (with the wait that ran out: `lock`, `statement`,
 `idle` or `connection`), `decide.shed` (no room for work that calls a model: `slots`, or
 `org_share`) or `decide.unrecorded` (below).

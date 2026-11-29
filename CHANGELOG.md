@@ -45,11 +45,14 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
 - **Work that cannot be done now is never taken for work that failed.** A busy store, a store
   that writes nothing and a full process share one base, `Unavailable` (a `MendariError` still),
   and wherever Mendari turns an error into an answer of its own it lets them through first, as
-  a `503` with a `Retry-After`: a promoted store agent is no longer a `404` for a few seconds, an
-  evaluation job is no longer failed for good, a draft's tests, a job and a comparison are no
-  longer a `422`, the registry no longer answers a `500`, and an agent's connection that could
-  not be read is the provider's `unavailable`, not a token that does not open. A test holds
-  every such place in the package to it.
+  a `503` with a `Retry-After` in the route's own shape (OAuth's `temporarily_unavailable` at the
+  token endpoint, a page where a person signs in or is launched from an EHR, an OperationOutcome
+  on FHIR routes, and a `Retry-After` a CDS client's page may read): a promoted store agent is
+  no longer a `404` for a few seconds, an evaluation job is no longer failed for good, a draft's
+  tests, a job and a comparison are no longer a `422`, the registry (on its own and under the
+  engine) no longer answers a `500`, and an agent's connection that could not be read is the
+  provider's `unavailable`, not a token that does not open. A test holds every such place in the
+  package to it.
 - **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
   no database: the one-machine install, the image's health check and the Kubernetes example ask
   it.

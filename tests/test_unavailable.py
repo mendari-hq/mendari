@@ -28,6 +28,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,7 @@ from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
 from mendari.hub.registry import create_registry_app
 from mendari.server import serving
+from mendari.server.app import create_app
 from tests.conftest import ROOT, message
 from tests.test_agent_connections import (  # noqa: F401 - fixtures, two of them on their own
     DEMO,
@@ -63,6 +65,8 @@ from tests.test_agent_connections import (  # noqa: F401 - fixtures, two of them
 )
 from tests.test_agent_provider import agent_response, make_agent_provider
 from tests.test_hub_routes import REFILL
+from tests.test_registry_mount import APP as MOUNT_APP
+from tests.test_registry_mount import sign_in_on as mount_sign_in_on
 from tests.test_store_jobs import _author, _copy, _dataset, _job
 from tests.test_store_promotion import _decide, _promoted
 from tests.test_store_uploads import ORG_A, Store, store_world
@@ -344,15 +348,38 @@ def test_the_connection_check_meeting_a_busy_store_is_a_503_not_a_500(
     assert busy_answer(checked), (checked.status_code, checked.text[:200])
 
 
+@contextmanager
+def registry_at(where: str, target: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """A registry on `target`, standalone (`mendari registry serve`) or under an engine
+    (`MENDARI_REGISTRY=on`, on the engine's database), with a client whose `/v1/...` reaches it."""
+    if where == "standalone":
+        with TestClient(create_registry_app(target), raise_server_exceptions=False) as client:
+            yield client
+        return
+    mount_sign_in_on(monkeypatch)
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    app = create_app(db_path=target)
+    try:
+        with TestClient(
+            app, base_url=f"{MOUNT_APP}/registry", raise_server_exceptions=False
+        ) as client:
+            yield client
+    finally:
+        app.state.registry_store.close()
+
+
+@pytest.mark.parametrize("where", ["standalone", "mounted"])
 def test_a_busy_registry_store_is_a_503_with_retry_after_not_a_500(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
     """Another instance really holds the registry database's write lock past the lock's bound,
-    and every request's rate bucket (a write) meets it. Nothing is patched."""
+    and every request's rate bucket (a write) meets it: the registry served on its own, and the
+    one an engine mounts at `/registry` on its own database, answer alike. Nothing is
+    patched."""
     monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
     monkeypatch.setenv("MENDARI_REGISTRY_RATE_LIMITS", "on")
     target = tmp_path / "registry.db"
-    with TestClient(create_registry_app(target), raise_server_exceptions=False) as client:
+    with registry_at(where, target, monkeypatch) as client:
         assert client.get("/v1/health").status_code == 200
         other = sqlite3.connect(target, isolation_level=None, check_same_thread=False)
         holding, release = threading.Event(), threading.Event()
