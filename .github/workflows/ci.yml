@@ -23,6 +23,10 @@ jobs:
       # Run the full suite (with Postgres, linters and agent tests) on 3.12 and the fast core
       # compatibility suite on 3.11/3.13 on both pull requests and pushes to main.
       MENDARI_TEST_DATABASE_URL: ${{ matrix.python == '3.12' && 'postgresql://postgres:mendari-test@localhost:5432/mendari_test' || '' }}
+      # Every exclusive session the suite runs on Postgres, held to its baseline
+      # (tests/lock_ratchet.py, tests/baselines/lock_ratchet.json): a statement more under the
+      # chain's lock fails the run, with the site and the test that showed it.
+      MENDARI_LOCK_RATCHET: ${{ matrix.python == '3.12' && 'check' || 'off' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -171,10 +175,6 @@ jobs:
           uv run pytest -n auto
           tests/test_round_trips.py tests/test_lock_ratchet.py tests/test_delay_proxy.py
           tests/test_bench_chain.py
-      - name: Every exclusive session the suite runs, held to its baseline
-        env:
-          MENDARI_LOCK_RATCHET: check
-        run: uv run pytest -n auto --dist loadscope
       - name: Decisions a second with the database 1 and 5 ms away, straight and through the pooler
         run: >-
           uv run python scripts/bench_chain.py
