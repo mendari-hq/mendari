@@ -766,3 +766,38 @@ jobs:
             --sbom /tmp/sbom/mendari-engine-amd64.attestation.json \
             --sbom-out /tmp/sbom/mendari-engine-amd64.spdx.json \
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
+
+  older-releases:
+    # ADR-0028, point 5: the released 0.1.2 and 0.2.0, installed from PyPI (each wheel checked by
+    # the sha256 tests/support/older.py pins, its dependencies as of its upload, wheels only),
+    # against this tree on one database, SQLite and Postgres. Started after the migration, an
+    # older engine refuses the database, its read-only commands too; running through it, an
+    # older engine or server gets 0 chained writes accepted, nothing of a refused transaction is
+    # kept and the chain verifies; a running 0.1.2 cannot resolve a review held with texts; this
+    # tree writes nothing to an older store until `mendari migrate` has run. Each run installs
+    # the releases again, so it also proves the pins still resolve. Not a required check.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
+        ports: ["5432:5432"]
+        env:
+          POSTGRES_PASSWORD: mendari-test
+          POSTGRES_DB: mendari_test
+        options: >-
+          --health-cmd "pg_isready -U postgres -d mendari_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: The released 0.1.2 and 0.2.0 against this tree, on SQLite and Postgres
+        run: uv run pytest -m older -n auto
