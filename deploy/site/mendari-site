@@ -667,8 +667,13 @@ cmd_rollback() {
     current=$(setting MENDARI_IMAGE)
     previous=$(setting MENDARI_IMAGE_PREVIOUS)
     [ -n "$previous" ] || die "there is no earlier version to go back to. Nothing was changed."
-    backup_made=$(upgrade_note backup)
-    [ "$(upgrade_note to)" = "$current" ] || backup_made=
+    # The note's backup, when the note is about this rollback: its upgrade left the version gone
+    # back to, or went to the one running (a site built from its copy of Mendari has a new image
+    # at each build, so the one running may be a later build of the version the note went to).
+    backup_made=
+    if [ "$(upgrade_note from)" = "$previous" ] || [ "$(upgrade_note to)" = "$current" ]; then
+        backup_made=$(upgrade_note backup)
+    fi
 
     # First, before anything changes: can the version before open the database as it is now?
     # An upgrade that migrated it raised its schema's mark, which an older version refuses.

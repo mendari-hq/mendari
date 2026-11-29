@@ -1652,3 +1652,26 @@ def test_going_back_to_a_newer_version_that_migrates_is_done_as_an_upgrade(tmp_p
     now = site.settings()
     assert (now["MENDARI_IMAGE"], now["MENDARI_IMAGE_PREVIOUS"]) == (NEW, OLD)
     assert f"backups/{made}" in ran.stdout and "copy it off this machine" in ran.stdout
+
+
+@posix
+def test_a_rollback_names_the_noted_backup_when_the_newer_version_was_built_again(
+    tmp_path: Path,
+) -> None:
+    """A site built from its copy of Mendari gets a new image at each build, the same code or
+    not: after an upgrade run again (one stopped before it recorded the new version), the image
+    in use is not the one the note went to. The note still says what going back to the version
+    it left takes: its backup."""
+    site = rolled_forward(tmp_path)
+    rebuilt = "mendari-engine:site-0123456789ab"
+    site.write_settings(rebuilt, OLD)
+    refused = site.run("rollback")
+    assert refused.returncode == 1
+    assert f"./mendari-site rollback --restore backups/{KEPT}" in refused.stderr
+    # A note about another version than the one gone back to names nothing.
+    before = "registry.example/mendari-engine:v0@sha256:" + "0" * 64
+    state = json.loads(site.state.read_text())
+    site.state.write_text(json.dumps({**state, "refused_by": [OLD, before]}))
+    site.write_settings(rebuilt, before)
+    other = site.run("rollback")
+    assert "<the backup the upgrade made>" in other.stderr and KEPT not in other.stderr
