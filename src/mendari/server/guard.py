@@ -169,23 +169,16 @@ def add_guard(
             if not isinstance(taken, Slot):
                 log_event(request, "decide.shed", outcome="limited", reason=taken)
                 return error_response(request.url.path, 503, Overloaded())
-            request.state.model_slot = taken
+            request.state.model_slot = taken  # given back when the request ends (`_guard`)
         if not (limiter.on or cap):
             return None
-        try:
-            permission = auth.permission(request.method, request.url.path)
-            principal = principal_of(request)
-            over = limiter.check(request, permission, principal.id) if limiter.on else None
-            decides = DailyCap.counts(request.method, request.url.path)
-            if over is None and cap is not None and principal.kind != "open" and decides:
-                over = cap.check(principal.id, principal.org)
-        except BaseException:
-            give_back(request)
-            raise
-        if over is None:
-            return None
-        give_back(request)
-        return limited_response(request.url.path, over)
+        permission = auth.permission(request.method, request.url.path)
+        principal = principal_of(request)
+        over = limiter.check(request, permission, principal.id) if limiter.on else None
+        decides = DailyCap.counts(request.method, request.url.path)
+        if over is None and cap is not None and principal.kind != "open" and decides:
+            over = cap.check(principal.id, principal.org)
+        return None if over is None else limited_response(request.url.path, over)
 
     @app.middleware("http")
     async def _guard(request: Request, call_next: Any) -> Response:
@@ -204,6 +197,15 @@ def add_guard(
             pool.total_tokens = threads
         if not path_is_whole(request):
             return JSONResponse({"detail": "Not Found"}, status_code=404)
+        # A slot for work that calls a model, taken in `admit`, is given back however the
+        # request ends: answered (a route's work is done by then: none of them streams), refused
+        # after it, failed, or cancelled while the admission's thread ran.
+        try:
+            return await guarded(request, call_next)
+        finally:
+            give_back(request)
+
+    async def guarded(request: Request, call_next: Any) -> Response:
         try:
             origins.check(request)
             if names_a_credential(request.query_params):
@@ -234,9 +236,6 @@ def add_guard(
             if who is not None and (who.org is None or tenancy.is_blank(who.org))
             else tenancy.acting_for(who.org if who else None, who.actor if who else None)
         )
-        try:
-            with acting:
-                response: Response = await call_next(request)
-        finally:
-            give_back(request)  # once the route has answered: a slot for work, if it held one
+        with acting:
+            response: Response = await call_next(request)
         return response

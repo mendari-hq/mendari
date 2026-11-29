@@ -1235,7 +1235,6 @@ def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
             raise refused from None
     if not server.started:
         raise refused
-        raise
 
 
 def cmd_migrate(args: argparse.Namespace) -> int:

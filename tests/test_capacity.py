@@ -359,6 +359,57 @@ def test_a_refusal_for_want_of_a_slot_spends_nothing_of_the_rate_or_the_day(
             assert answers and answers[0].status_code == 200
         after = [http.post(DECIDE, json=message("later")).status_code for _ in range(4)]
     assert after == [200, 200, 200, 429]
+    assert app.state.model_work.held() == 0  # the one limited took a slot first, and gave it back
+
+
+def test_a_slot_is_given_back_when_the_route_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bug in the work (a `500`) gives its slot back, as an answer does."""
+    from mendari.core.decision import Decision
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "1")
+    app = create_app(db_path=tmp_path / "bug.db", agents_paths=[TRIAGE_DIR])
+    client = TestClient(app, raise_server_exceptions=False)
+    monkeypatch.setattr(Decision, "decide", broken)
+    for _ in range(3):  # one slot: each takes it in turn, so each gave it back
+        assert client.post(DECIDE, json=message("a refill please")).status_code == 500
+    assert app.state.model_work.held() == 0
+
+
+def test_a_client_that_goes_away_leaves_its_slot_held_until_the_work_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread cannot be stopped: a client that gives up while its decision waits on the stalled
+    service leaves the work running, so its slot stays held (the bound is on threads) until the
+    work ends, and is given back then, its decision recorded."""
+    release = stalled_service(monkeypatch)
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "1")
+    app = create_app(
+        db_path=tmp_path / "gone.db", agents_paths=[TRIAGE_DIR], providers=BOTH_ON_THE_SERVICE
+    )
+    with serving(app) as base:
+        with (
+            httpx.Client(base_url=base, timeout=0.5) as impatient,
+            pytest.raises(httpx.ReadTimeout),
+        ):
+            impatient.post(DECIDE, json=message("a refill please"))
+        with httpx.Client(base_url=base, timeout=30) as http:
+            assert app.state.model_work.held() == 1  # the work runs on without its client
+            refused = http.post(DECIDE, json=message("one more"))
+            assert refused.status_code == 503 and refused.json()["error"] == "Overloaded"
+            release.set()
+            deadline = time.monotonic() + 20
+            while app.state.model_work.held():
+                assert time.monotonic() < deadline, "the slot was never given back"
+                time.sleep(0.02)
+            assert http.post(DECIDE, json=message("now")).status_code == 200
+            assert len(http.get("/api/audit").json()) == 2  # the one whose client left, too
 
 
 def test_the_thread_pool_has_the_size_it_was_given(

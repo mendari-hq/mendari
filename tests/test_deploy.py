@@ -641,7 +641,7 @@ class Jobs:
 
 
 EVERY_JOB = [
-    "GET /api/health none",
+    "GET /api/health/live none",  # the engine answers at all (ADR-0029): no thread, no database
     "GET /api/internal/retention ok",
     "GET /api/internal/checkpoint ok",
     "GET /api/internal/monitor ok",
