@@ -125,6 +125,18 @@ After a restore, **before serving from it**:
    `--since 20261124T020000Z`). A time the command cannot read is refused, never taken as an
    empty list.
 
+   Read the incident's database with a release that opens it. After going back across a mark
+   (a restore of the backup made before an upgrade that migrated the database), that is the
+   newer release, the one that migrated it: the release you went back to refuses it (`This
+   database was made by a newer Mendari`). On the one-machine install the incident's database
+   is the one the restore kept beside the restored one, `mendari_before_<time>` on the same
+   database server, and the restore ends with both commands written out for it, to run in the
+   install's folder, with the newer image after `./mendari-site rollback --restore`:
+
+   ```bash
+   MENDARI_IMAGE=<the newer image> docker compose run --rm --no-deps -T engine sh -c 'mendari audit export --since 20261124T020000Z --db "postgresql://mendari:$POSTGRES_PASSWORD@postgres:5432/mendari_before_20261124093000"'
+   ```
+
    Then, on the restored database:
    - keys and clients revoked (`key.revoked`, `client.revoked`): revoke them again
      (`mendari access revoke`);

@@ -55,12 +55,23 @@ same words, before a provider sees anything; a read-only one (`audit verify`, `a
 reads what the older schema holds. To have a server migrate when it starts, as a deployment with
 one database per environment may, set `MENDARI_MIGRATE=on`.
 
-**The one-machine install** does it in one command: `./mendari-site upgrade` verifies the audit
-trail with the new version (read-only), reads the settings with it, backs up, stops the front,
-the jobs and the engine, migrates with the new image (`python -m mendari.install migrate`),
-records the new version and starts it. If the migration fails, the database is as it was and
-the version before starts again
+**The one-machine install** does it in one command: `./mendari-site upgrade` first asks the new
+image, read-only, whether the database needs migrating (`python -m mendari.install migrate
+--check`), verifies the audit trail with it (read-only) and reads the settings with it. When a
+store is due it stops the front, the jobs and the engine, backs up with nothing writing,
+migrates with the new image (`python -m mendari.install migrate`), notes that backup for going
+back (`backups/.upgrade`, which the daily jobs never delete), records the new version and
+starts it; if the migration fails, the database is as it was and the version before starts
+again. When none is due it backs up and starts the new version in place of the one running,
+which serves until then
 ([Install at your site](../guides/install-at-your-site.md#upgrades)).
+
+**Kubernetes and on-premises** ([`deploy/`](https://github.com/mendari-hq/mendari/tree/main/deploy)):
+the same four steps, by hand. On Kubernetes, the Deployment and its CronJob are stopped, the
+database backed up, the Job in `deploy/kubernetes/migrate.yaml` migrates it with the new image,
+then the new release is applied; on-premises, `docker compose stop engine jobs`, a backup,
+`docker compose run --rm migrate` with the new `MENDARI_IMAGE`, then `docker compose up -d`,
+whose `migrate` step the engine and the jobs wait for. Each template's header has the commands.
 
 **The hosted deployment** (Vercel) migrates its own environment's database when a new release
 starts there: production and each preview have a database of their own (a Neon branch each).
@@ -85,8 +96,11 @@ it, and run the newer release.
   which drops what was decided since. On the one-machine install, `./mendari-site rollback`
   first asks the older image, with a read-only command, whether it can open the database, and
   when it cannot says so and changes nothing; `./mendari-site rollback --restore
-  backups/<the backup the upgrade made>` then restores that backup with the version before and
-  starts it (the upgrade names the file, and keeps it in `backups/.upgrade`). Elsewhere: restore
+  backups/<the backup the upgrade made>` then asks, restores that backup with the version before
+  and starts it (the upgrade names the file and notes it in `backups/.upgrade`; the daily jobs
+  never delete it), and prints the commands that read what to re-apply from the database it
+  kept, with the newer image, the one that opens it
+  ([the runbook](incident-runbook.md#backup-and-restore), step 3). Elsewhere: restore
   the backup into a new database ([the runbook](incident-runbook.md#backup-and-restore)) and
   run the older release on it.
 
