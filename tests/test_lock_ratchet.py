@@ -81,7 +81,8 @@ def test_a_baseline_is_written_a_site_a_line_and_read_back(tmp_path: Path) -> No
     write_baseline(path, {RECORD: (15, "t"), HOLD: (3, "t"), OPEN: (40, "")})
     assert read_baseline(path) == {RECORD: 15, HOLD: 3, OPEN: 40}
     lines = path.read_text(encoding="utf-8").splitlines()
-    assert f'    "{HOLD}": 3,' in lines and f'    "{RECORD}": 15' in lines
+    # By name: the last site has no comma after it.
+    assert lines[-4:-2] == [f'    "{RECORD}": 15,', f'    "{HOLD}": 3']
     assert json.loads(path.read_text(encoding="utf-8"))["format"] == FORMAT
     path.write_text('{"format": "something-else/1", "sites": {}}', encoding="utf-8")
     with pytest.raises(pytest.UsageError, match="mendari-lock-ratchet/1"):
