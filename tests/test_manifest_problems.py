@@ -1,0 +1,559 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What a manifest is refused for, word for word and at each bound (`core/spec.py`): the problem
+an author reads for each rule the spec holds a manifest to, the bounds where a value stops being
+accepted, and the small functions those rules are built on (names, versions, licences, code
+system OIDs, argument menus, card summaries, prefetch templates). Each test pins what a mutant of
+the gate code changed and no other test noticed (`scripts/check_mutants.py`)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from mendari.core import spec
+from mendari.core.spec import (
+    MAX_ACTION_ENUM_CHARS,
+    MAX_ACTION_SCHEMA_CHARS,
+    MAX_ACTIONS_CHARS,
+    MAX_OUTPUTS,
+    MAX_RUBRICS,
+    MAX_VERSION_CHARS,
+    SUMMARY_CHARS,
+    AgentManifest,
+    CdsCard,
+    CdsHooksConfig,
+    Question,
+    action_schema_problems,
+    card_summary_problems,
+    deployment_env_problem,
+    is_spdx_expression,
+    is_version,
+    prefetch_problems,
+    readable,
+    variant_configs,
+    version_key,
+)
+from tests.conftest import ROOT, TRIAGE_DIR
+
+MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
+WRITTEN = ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini"
+LONG = "a" * 50  # a valid key, longer than the 40 characters a problem shows of one
+
+
+def raw(folder: Any = MINI) -> dict[str, Any]:
+    loaded: dict[str, Any] = yaml.safe_load((folder / "agent.yaml").read_text(encoding="utf-8"))
+    return copy.deepcopy(loaded)
+
+
+def refusal(manifest: dict[str, Any]) -> str:
+    """The one problem a manifest is refused for, as its author reads it."""
+    with pytest.raises(ValidationError) as refused:
+        AgentManifest.model_validate(manifest)
+    (error,) = refused.value.errors()
+    return str(error["msg"]).removeprefix("Value error, ")
+
+
+# -- the small functions the rules are built on ----------------------------------------------------
+
+
+def test_a_key_reads_as_words() -> None:
+    assert readable("medical_assistant") == "Medical assistant"
+    assert readable("_x_") == "X"
+    assert readable("") == ""
+
+
+def test_a_question_names_a_label_as_its_manifest_says_or_as_words() -> None:
+    question = Question.model_validate(
+        {
+            "instructions": "Who reads it?",
+            "criteria": {"front_desk": "Admin.", "nurse": "Health."},
+            "names": {"front_desk": "Reception"},
+        }
+    )
+    assert question.name_of("front_desk") == "Reception"
+    assert question.name_of("nurse") == "Nurse"
+
+
+def test_versions_are_ordered_by_their_numbers_and_their_length_is_bounded() -> None:
+    assert version_key("1.2.3") == ((1, "1"), (1, "2"), (1, "3"))
+    assert version_key("1.2.3-rc.10") == version_key("1.2.3")  # a pre-release's numbers: none
+    assert version_key("1.010.0") == version_key("1.10.0")
+    assert version_key("1.10.0") > version_key("1.9.0") > version_key("1.1.0")
+    longest = "1.2.3-" + "a" * (MAX_VERSION_CHARS - 6)
+    assert len(longest) == MAX_VERSION_CHARS and is_version(longest)
+    assert not is_version(longest + "a")
+
+
+@pytest.mark.parametrize(
+    ("text", "expression"),
+    [
+        ("MIT AND GPL-2.0-only WITH Classpath-exception-2.0", True),
+        ("Apache-2.0 WITH LLVM-exception OR MIT", True),
+        ("(MIT OR Apache-2.0) AND BSD-3-Clause", True),
+        ("MIT) AND (Apache-2.0", False),  # a parenthesis closed before one was opened
+        ("MIT WITH", False),
+        ("MIT AND", False),
+    ],
+)
+def test_an_spdx_expression_is_read_as_spdx_writes_it(text: str, expression: bool) -> None:
+    assert is_spdx_expression(text) is expression
+
+
+def test_an_oid_is_matched_whole_or_with_its_children_when_asked() -> None:
+    bare = spec._oid("1.2.3")
+    assert re.search(bare, "1.2.3") and re.search(bare, "urn:oid:1.2.3 next")
+    for longer in ("1.2.3.4", "1.2.34", "11.2.3", "0.1.2.3"):
+        assert re.search(bare, longer) is None, longer
+    children = spec._oid("1.2.3", children=True)
+    assert re.fullmatch(children, "1.2.3.4") and re.fullmatch(children, "1.2.3")
+    assert re.search(children, "1.2.34") is None
+
+
+def test_an_agent_may_not_choose_where_a_provider_reads_its_secrets() -> None:
+    said = (
+        "an agent may not choose the environment variables a provider reads its endpoint, model "
+        "or key from; these are the deployment's. Remove: "
+    )
+    assert deployment_env_problem({"type": "llm", "model_env": "M", "api_key_env": "K"}) == (
+        said + "api_key_env, model_env"
+    )
+    assert deployment_env_problem({"type": "agent", "token_env": "T"}) == said + "token_env"
+    assert deployment_env_problem({"type": "rules", "api_key_env": "K"}) is None
+    assert deployment_env_problem({"type": None, "api_key_env": "K"}) is None
+    assert deployment_env_problem({"type": "llm"}) is None
+    assert deployment_env_problem(["type", "llm", "api_key_env"]) is None
+
+
+def test_each_variant_and_each_member_of_a_composite_is_listed_with_its_config() -> None:
+    manifest = AgentManifest.model_validate(raw(TRIAGE_DIR))
+    listed = {
+        (slot, name, member): config for slot, name, member, config in variant_configs(manifest)
+    }
+    assert listed[("router", "agent", None)] == {
+        "type": "agent",
+        "service_id": "triage-router",
+        "state_fields": ["message.subject", "message.body"],
+        "mock_file": "fixtures/router.json",
+    }
+    assert listed[("screen", "checked", "second")] == {
+        "type": "rules",
+        "config": "logic/screen_rules.yaml",
+    }
+    assert listed[("screen", "checked", "agent")]["service_id"] == "triage-screen"
+    assert ("screen", "checked", None) in listed
+    assert len(listed) == 10  # 3 router variants, 5 screen variants, 2 members
+
+
+def test_a_card_names_refused_input_in_any_of_its_three_places() -> None:
+    assert CdsCard(summaries={"refill": "x"}, show=["refused"]).names_refused()
+    assert CdsCard(summaries={"refill": "x"}, indicators={"refused": "info"}).names_refused()
+    assert not CdsCard(summaries={"refill": "x"}).names_refused()
+
+
+# -- an action's arguments schema ------------------------------------------------------------------
+
+
+def string(**keywords: Any) -> dict[str, Any]:
+    return {"type": "string", **keywords}
+
+
+def obj(properties: dict[str, Any], *required: str) -> dict[str, Any]:
+    made: dict[str, Any] = {"type": "object", "additionalProperties": False}
+    made["properties"] = properties
+    if required:
+        made["required"] = list(required)
+    return made
+
+
+def test_an_arguments_schema_is_a_mapping_of_what_json_carries() -> None:
+    assert action_schema_problems([]) == ["it must be a mapping"]
+    assert action_schema_problems(string(title=float("nan"))) == [
+        "it must hold only what JSON carries"
+    ]
+
+
+def test_an_arguments_schema_is_held_to_its_length_at_the_bound() -> None:
+    padding = MAX_ACTION_SCHEMA_CHARS - len(json.dumps(string(description="")))
+    longest = string(description="x" * padding)
+    assert len(json.dumps(longest)) == MAX_ACTION_SCHEMA_CHARS
+    assert action_schema_problems(longest) == []
+    assert action_schema_problems(string(description="x" * (padding + 1))) == [
+        f"it is longer than {MAX_ACTION_SCHEMA_CHARS:,} characters as JSON"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("other", "said"),
+    [
+        (5, "b: a schema is a mapping"),
+        (string(pattern="x"), "b: keywords an arguments schema may not use: pattern"),
+        (
+            {"type": "date"},
+            "b: `type` is one of object, array, string, integer, number, boolean",
+        ),
+        (
+            obj({"c": obj({"d": obj({"e": obj({})})})}),
+            "b.c.d.e: objects nest at most 4 deep",
+        ),
+        (
+            {"type": "object", "additionalProperties": False, "properties": [1]},
+            "b: `properties` is a mapping of at most 32",
+        ),
+        (
+            obj({"no space": string()}),
+            r"b: a property's name matches ^[A-Za-z_][A-Za-z0-9_]{0,63}\Z",
+        ),
+    ],
+)
+def test_a_schema_found_wrong_does_not_stop_the_rest_being_checked(other: Any, said: str) -> None:
+    """Each problem that ends one schema's check is followed by the rest of the schema's: `b` is
+    checked before `a`, the last property first."""
+    schema = obj({"a": string(title=5), "b": other})
+    assert action_schema_problems(schema) == [said, "a: `title` is a text"]
+
+
+def test_unknown_keywords_are_named_five_at_most_each_cut_to_forty_characters() -> None:
+    long_keyword = "z" * 45
+    schema = string(**{key: 1 for key in ("pattern", "format", "anyOf", "oneOf", "$ref")})
+    schema[long_keyword] = 1
+    assert action_schema_problems(schema) == [
+        "(root): keywords an arguments schema may not use: $ref, anyOf, format, oneOf, pattern"
+    ]
+    (said,) = action_schema_problems(string(**{long_keyword: 1}))
+    assert said == f"(root): keywords an arguments schema may not use: {'z' * 40}"
+
+
+def test_only_an_object_has_properties_required_or_additional_properties() -> None:
+    for keyword, value in (("required", ["x"]), ("additionalProperties", False)):
+        assert action_schema_problems(string(**{keyword: value})) == [
+            "(root): only an object has properties"
+        ]
+
+
+def test_ten_problems_are_named_at_most() -> None:
+    """Each property here has three problems, so the fourth checked makes twelve: ten are
+    said."""
+    bad = string(title=5, description=5, minLength=-1)
+    found = action_schema_problems(obj({f"p{index}": bad for index in range(6)}))
+    assert len(found) == 10
+    assert found[:3] == ["p5: `title` is a text", "p5: `description` is a text",
+                         "p5: `minLength` is a whole number, 0 or more"]  # fmt: skip
+
+
+def test_an_enum_value_or_a_const_is_a_scalar_of_bounded_length() -> None:
+    longest = "x" * MAX_ACTION_ENUM_CHARS
+    assert action_schema_problems(string(enum=[longest])) == []
+    assert action_schema_problems(string(enum=[longest + "x"])) == [
+        f"(root): an `enum` value is no object or list, and a text of at most "
+        f"{MAX_ACTION_ENUM_CHARS} characters"
+    ]
+    assert action_schema_problems(string(const=[1])) == ["(root): `const` is no object or list"]
+
+
+def test_a_menu_counts_each_listed_value() -> None:
+    """A `const` admits one value and a boolean two: the count the free-text rule holds to
+    `MAX_ACTION_MENU` (ADR-0027)."""
+    assert spec._menu(obj({"flag": {"type": "boolean"}}, "flag")) == 2
+    assert spec._menu(obj({"kind": string(const="x")}, "kind")) == 1
+    nineteen = obj({f"b{index}": {"type": "boolean"} for index in range(19)},
+                   *(f"b{index}" for index in range(19)))  # fmt: skip
+    assert spec._menu(nineteen) == 2**19 and not spec.holds_free_text(nineteen)
+    twenty = obj({f"c{index}": string(const="x") for index in range(20)},
+                 *(f"c{index}" for index in range(20)))  # fmt: skip
+    assert spec._menu(twenty) == 1 and not spec.holds_free_text(twenty)
+
+
+# -- the actions section ---------------------------------------------------------------------------
+
+
+def test_an_action_name_out_of_bounds_is_shown_whole_up_to_its_bound_and_cut_after() -> None:
+    manifest = raw()
+    whole = "A" + "a" * 63  # 64 characters, and not lowercase
+    manifest["actions"][whole] = {"description": "x", "effect": "read"}
+    assert refusal(manifest) == (
+        f"action name {whole!r} must match ^[a-z][a-z0-9_]*$, at most 64 characters"
+    )
+    manifest = raw()
+    longer = "a" * 70
+    manifest["actions"][longer] = {"description": "x", "effect": "read"}
+    assert refusal(manifest) == (
+        f"action name {('a' * 40 + '...')!r} must match ^[a-z][a-z0-9_]*$, at most 64 characters"
+    )
+
+
+def actions_of_length(total: int) -> dict[str, Any]:
+    """Nine actions, named, whose request (spec section 13.5) is `total` characters as JSON."""
+    actions = {
+        f"action_{index}": {"description": "x", "effect": "read", "schema": string(description="")}
+        for index in range(9)
+    }
+    sent = json.dumps(
+        [{"name": name, "description": "x", "effect": "read", "schema": string(description="")}
+         for name in actions]
+    )  # fmt: skip
+    room = total - len(sent)
+    for action in actions.values():
+        share = min(room, MAX_ACTION_SCHEMA_CHARS - 60)
+        action["schema"] = string(description="d" * share)
+        room -= share
+    assert room == 0
+    return actions
+
+
+def test_the_actions_together_are_held_to_their_length_at_the_bound() -> None:
+    manifest = raw()
+    manifest["actions"] = actions_of_length(MAX_ACTIONS_CHARS)
+    AgentManifest.model_validate(manifest)
+    manifest["actions"] = actions_of_length(MAX_ACTIONS_CHARS + 1)
+    assert refusal(manifest) == (
+        f"actions are longer than {MAX_ACTIONS_CHARS:,} characters together, as a request "
+        "sends them"
+    )
+
+
+# -- what a manifest refers to ---------------------------------------------------------------------
+
+
+def test_a_question_answered_twice_names_both_slots() -> None:
+    manifest = raw()
+    manifest["providers"]["second"] = copy.deepcopy(manifest["providers"]["reader"])
+    manifest["providers"]["second"]["answers"] = ["abusive"]
+    assert refusal(manifest) == "question 'abusive' is answered by both 'reader' and 'second'"
+
+
+def test_a_question_may_not_take_the_name_of_a_built_in_placeholder() -> None:
+    manifest = raw()
+    manifest["questions"]["priority"] = manifest["questions"].pop("abusive")
+    manifest["providers"]["reader"]["answers"] = ["request", "priority"]
+    manifest["policy"]["rules"][0]["when"]["question"] = "priority"
+    assert refusal(manifest) == (
+        "question key 'priority' is taken by the built-in placeholder {priority} (the decision's "
+        "priority): rename the question"
+    )
+
+
+def test_a_rule_names_known_questions_and_labels() -> None:
+    manifest = raw()
+    manifest["policy"]["rules"][0]["when"]["question"] = "nope"
+    assert refusal(manifest) == "rule 'abusive-message' references unknown question 'nope'"
+    manifest = raw()
+    manifest["policy"]["rules"][0]["when"]["labels"] = ["yes", "maybe", "never"]
+    assert (
+        refusal(manifest) == "rule 'abusive-message' references unknown labels ['maybe', 'never']"
+    )
+
+
+def test_policy_labels_and_automation_requirements_name_what_there_is() -> None:
+    manifest = raw()
+    manifest["policy"]["labels"] = {"elsewhere": {"allow_auto": False}}
+    assert refusal(manifest) == "policy.labels has unknown label 'elsewhere'"
+    manifest = raw()
+    manifest["policy"]["automation_requires"] = {"reader": []}
+    assert refusal(manifest) == "policy.automation_requires.reader must list variants of the slot"
+
+
+def test_a_critical_label_and_a_benchmark_dataset_name_what_there_is() -> None:
+    for critical in ({"question": "nope", "label": "yes"}, {"question": "abusive", "label": "x"}):
+        manifest = raw()
+        manifest["evaluation"] = {"critical": [critical]}
+        name = f"{critical['question']}={critical['label']}"
+        assert refusal(manifest) == f"evaluation.critical {name} is unknown"
+    manifest = raw()
+    manifest["evaluation"] = {"datasets": {"test": "data/test.jsonl"}, "benchmark_dataset": "x"}
+    assert refusal(manifest) == "evaluation.benchmark_dataset must name one of evaluation.datasets"
+
+
+def with_card(**card: Any) -> dict[str, Any]:
+    manifest = raw()
+    manifest["cds_hooks"] = {
+        "hook": "patient-view",
+        "title": "Mini",
+        "description": "Mini.",
+        "card": {"summaries": {"refill": "A refill"}, **card},
+    }
+    return manifest
+
+
+def test_a_card_names_only_what_the_agent_has() -> None:
+    assert refusal(with_card(indicators={"later": "info"})) == (
+        "cds_hooks.card names unknown recommendations ['later']"
+    )
+    assert refusal(with_card(show=["refill", "later"])) == (
+        "cds_hooks.card names unknown recommendations ['later']"
+    )
+    rule_card = {"summary": "Abusive", "indicator": "warning"}
+    assert refusal(with_card(show=["refill"], also_show={"nope": rule_card})) == (
+        "cds_hooks.card.also_show names unknown policy rules ['nope']"
+    )
+    assert refusal(with_card(also_show={"abusive-message": rule_card})) == (
+        "cds_hooks.card.also_show needs a `show` list (every card shows)"
+    )
+    assert refusal(with_card(summaries={"refill": "For {whom}"})) == (
+        "cds_hooks.card.summaries.refill uses unknown placeholders ['whom']"
+    )
+
+
+def test_refused_input_cannot_also_be_a_label_a_card_names() -> None:
+    manifest = with_card(show=["refused"])
+    manifest["questions"]["request"]["criteria"]["refused"] = "The patient refuses."
+    assert refusal(manifest) == (
+        "cds_hooks.card: 'refused' is a label of 'request' and the key of refused input"
+    )
+
+
+# -- written output --------------------------------------------------------------------------------
+
+
+def test_each_written_output_and_rubric_is_checked_and_long_names_are_cut() -> None:
+    manifest = raw(WRITTEN)
+    output = manifest["outputs"].pop("reply_draft")
+    manifest["outputs"]["given_draft"] = manifest["outputs"].pop("given_draft")  # first: no slot
+    manifest["outputs"][LONG] = {**output, "slot": "z" * 45}
+    manifest["rubrics"]["reply_quality"]["output"] = LONG
+    assert refusal(manifest) == f"outputs.{'a' * 40}.slot names unknown slot {('z' * 40)!r}"
+
+
+def test_a_written_output_comes_from_an_agent() -> None:
+    manifest = raw(WRITTEN)
+    output = manifest["outputs"].pop("reply_draft")
+    manifest["outputs"][LONG] = output
+    manifest["rubrics"]["reply_quality"]["output"] = LONG
+    manifest["providers"]["reader"]["variants"]["agent"]["type"] = "rules"
+    manifest["providers"]["reader"]["variants"]["agent"]["config"] = "x.yaml"
+    assert refusal(manifest) == (
+        f"outputs.{'a' * 40}.slot: slot 'reader' has no variant of type `agent`; only an agent "
+        "writes an output (a composite's member does not count)"
+    )
+
+
+def test_a_rubric_alone_still_grades_a_declared_output() -> None:
+    manifest = raw(WRITTEN)
+    manifest.pop("outputs")
+    manifest["rubrics"] = {LONG: {**manifest["rubrics"]["reply_quality"], "output": "o" * 45}}
+    assert not manifest["evaluation"].get("grades")
+    assert refusal(manifest) == f"rubrics.{'a' * 40}.output {('o' * 40)!r} is not a declared output"
+
+
+def test_a_rubric_s_names_and_floors_are_checked_and_long_names_are_cut() -> None:
+    manifest = raw(WRITTEN)
+    rubric = manifest["rubrics"].pop("reply_quality")
+    criteria = rubric["criteria"]
+    criteria["Not_a_key"] = criteria.pop("plain_language")
+    manifest["rubrics"][LONG] = rubric
+    assert refusal(manifest) == (
+        f"rubrics.{'a' * 40}: criterion key 'Not_a_key' must match ^[a-z][a-z0-9_]*$, at most 64 "
+        "characters"
+    )
+    for floors, said in (
+        ({"agreement": 0.5}, f"rubrics.{'a' * 40}.floors.agreement is below the engine's 0.6: a "
+         "manifest may raise a floor, never lower it"),
+        ({"max_judge_errors": 0.5}, f"rubrics.{'a' * 40}.floors.max_judge_errors is above the "
+         "engine's 0.05: a manifest may lower this ceiling, never raise it"),
+    ):  # fmt: skip
+        manifest = raw(WRITTEN)
+        manifest["rubrics"][LONG] = {**manifest["rubrics"].pop("reply_quality"), "floors": floors}
+        assert refusal(manifest) == said
+
+
+def test_an_output_s_name_is_held_to_its_bound() -> None:
+    manifest = raw(WRITTEN)
+    longest = "o" * 64
+    manifest["outputs"][longest] = manifest["outputs"].pop("given_draft")
+    manifest["rubrics"]["draft_check"]["output"] = longest
+    AgentManifest.model_validate(manifest)
+    manifest["outputs"][longest + "o"] = manifest["outputs"].pop(longest)
+    manifest["rubrics"]["draft_check"]["output"] = longest + "o"
+    assert refusal(manifest) == (
+        f"output name {('o' * 40)!r} must match ^[a-z][a-z0-9_]*$, at most 64 characters"
+    )
+
+
+def test_grades_name_a_declared_rubric_and_dataset_and_long_names_are_cut() -> None:
+    manifest = raw(WRITTEN)
+    manifest["evaluation"]["grades"] = {LONG: {"dataset": "written", "file": "g.jsonl"}}
+    assert refusal(manifest) == f"evaluation.grades.{'a' * 40} is not a declared rubric"
+    manifest = raw(WRITTEN)
+    manifest["rubrics"][LONG] = manifest["rubrics"].pop("reply_quality")
+    manifest["evaluation"]["grades"] = {LONG: {"dataset": "nope", "file": "g.jsonl"}}
+    assert refusal(manifest) == (
+        f"evaluation.grades.{'a' * 40}.dataset must name one of evaluation.datasets"
+    )
+
+
+def test_outputs_and_rubrics_are_counted_at_their_bound() -> None:
+    manifest = raw(WRITTEN)
+    given = manifest["outputs"]["given_draft"]
+    rubric = manifest["rubrics"]["reply_quality"]
+    manifest["outputs"] = {f"out_{index}": given for index in range(MAX_OUTPUTS - 1)}
+    manifest["outputs"]["reply_draft"] = {"description": "x", "slot": "reader"}
+    manifest["rubrics"] = {f"rubric_{index}": rubric for index in range(MAX_RUBRICS)}
+    AgentManifest.model_validate(manifest)
+    manifest["outputs"]["one_more"] = given
+    assert refusal(manifest) == f"an agent declares at most {MAX_OUTPUTS} outputs"
+    manifest["outputs"].pop("one_more")
+    manifest["rubrics"]["one_more"] = rubric
+    assert refusal(manifest) == f"an agent declares at most {MAX_RUBRICS} rubrics"
+
+
+# -- CDS Hooks: prefetch templates and card summaries ----------------------------------------------
+
+
+def hooks(**prefetch: str) -> CdsHooksConfig:
+    return CdsHooksConfig(hook="patient-view", title="t", description="d", prefetch=prefetch)
+
+
+def test_a_prefetch_template_is_a_relative_read_or_search() -> None:
+    valid = {
+        "a": "Patient/{{context.patientId}}",
+        "b": "Communication/abc-1.2",
+        "c": "Observation?code=1234-5&_count=10",
+        "d": "Patient",
+    }
+    assert prefetch_problems(hooks(**valid)) == []
+    assert prefetch_problems(None) == []
+    said = (
+        " is not a read or search relative to the EHR's FHIR server (`Type/<id>`, "
+        "`Type/{{context.<name>}}` or `Type?<query>`, with no `..`, `$` operation, `#` or "
+        "whitespace)"
+    )
+    for template in (
+        "Patient/.",  # a segment that is a dot
+        "Patient/.?_count=1",
+        "Patient?x=..",
+        "http://ehr.example/Patient",
+        "Patient/$everything",
+    ):
+        assert prefetch_problems(hooks(a="Patient", b=template)) == [
+            f"cds_hooks.prefetch.b {template!r}{said}"
+        ], template
+
+
+def test_a_refused_prefetch_template_is_shown_whole_up_to_sixty_characters() -> None:
+    exactly = "Patient/$" + "x" * 51
+    longer = exactly + "y"
+    assert len(exactly) == 60
+    assert [
+        problem.partition(" is not")[0] for problem in prefetch_problems(hooks(a=exactly, b=longer))
+    ] == [
+        f"cds_hooks.prefetch.a {exactly!r}",
+        f"cds_hooks.prefetch.b {(exactly + '...')!r}",
+    ]
+
+
+def test_a_card_summary_is_measured_at_its_bound() -> None:
+    def problems(**summaries: str) -> list[str]:
+        manifest = with_card(summaries=summaries)
+        return card_summary_problems(AgentManifest.model_validate(manifest))
+
+    assert problems(refill="x" * SUMMARY_CHARS) == []
+    assert problems(refill="{priority!r}", appointment="x" * (SUMMARY_CHARS + 1)) == [
+        f"cds_hooks.card.summaries.appointment can read {SUMMARY_CHARS + 1} characters with "
+        f"display names; a card's summary is at most {SUMMARY_CHARS} (CDS Hooks: under 140)"
+    ]
+    assert card_summary_problems(AgentManifest.model_validate(raw())) == []  # no card
