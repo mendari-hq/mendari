@@ -358,8 +358,9 @@ def test_a_flood_of_readiness_during_a_black_hole_never_starves_liveness(
 def test_a_frozen_postgres_is_unreachable_within_the_bound(
     db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Postgres stops answering with its connections open (a black hole): the pool's own check
-    of a connection has no client-side limit, so readiness bounds its wait itself."""
+    """Postgres stops answering with its connections open (a black hole): readiness bounds its
+    wait itself, whatever the client's bound on the read (its time and the client's margin,
+    `core/db.py` `_WATCHDOG`, which ends the read later and frees its thread)."""
     monkeypatch.setattr(readiness, "READY_SECONDS", 0.0)
     monkeypatch.setattr(readiness, "READY_TIMEOUT_S", 1.0)
     parts = urlsplit(db_target)

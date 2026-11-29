@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from mendari import cli
+from mendari.core import db as db_module
 from mendari.core.audit import ENGINE_SCHEMA, AuditStore
 from mendari.core.db import Bounds, PostgresBackend, client_options, found_version
 from mendari.errors import StoreBusy
@@ -277,3 +278,102 @@ def test_the_probe_reads_a_sqlite_file_as_before(tmp_path: Any) -> None:
         assert cli._probe(target, tables=("decisions", "nothing")) == (False, False)
         store.hold_automation(org=None, agent_id=None, agent_digest=None, reason="x", set_by="t")
     assert cli._probe(target) == (True, True)
+
+
+# -- a wait the server cannot end ends on the client --------------------------------------------
+
+
+def test_a_statement_whose_server_stops_answering_ends_on_the_client(
+    relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server, or the pooler, stops answering while a statement runs: neither its bound on
+    the server (whose error would never arrive) nor TCP (whose peer still acknowledges) ends
+    the wait, so the client shuts the connection's socket once the statement's bound and the
+    client's margin have passed: the work is refused as busy, nothing of it kept, and the pool
+    discards the connection, so the store serves again once the database answers."""
+    between, url = relay
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
+    bounded(monkeypatch, statement_s="1")
+    store = AuditStore(url)
+    try:
+        assert store.holds("default") == []
+
+        def read() -> Any:
+            with store._db.session(exclusive=False) as db:
+                return db.all("SELECT pg_sleep(0.3) AS slept")
+
+        def freezing() -> Any:
+            threading.Timer(0.1, between.freeze).start()
+            return read()
+
+        took, outcome = ends_within(freezing, 1 + 0.5 + MARGIN_S, between.restore)
+        assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
+        assert took < 1 + 0.5 + MARGIN_S, took
+        between.restore()
+        assert store.holds("default") == []  # served again, on a connection of its own
+    finally:
+        between.restore()
+        store.close()
+
+
+def test_the_pool_s_check_of_a_connection_whose_server_stopped_ends_on_the_client(
+    relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection idle in the pool when the server, or the pooler, stops answering: the
+    pool's check of it (one round trip) is bounded on the client, so taking a connection waits
+    the connection's bound and the margin at most, and says so (`StoreBusy`, `connection`),
+    where the check waited until the server answered again."""
+    between, url = relay
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
+    bounded(monkeypatch, connect_wait_s="1")
+    store = AuditStore(url)
+    try:
+        assert store.holds("default") == []  # one connection, idle in the pool
+        between.freeze()
+        took, outcome = ends_within(
+            lambda: store.holds("default"), 1 + 0.5 + MARGIN_S, between.restore
+        )
+        assert isinstance(outcome, StoreBusy) and outcome.wait == "connection", outcome
+        assert took < 1 + 0.5 + MARGIN_S, took
+        between.restore()
+        assert store.holds("default") == []
+    finally:
+        between.restore()
+        store.close()
+
+
+def test_a_write_whose_server_stops_answering_keeps_nothing(
+    relay: tuple[Relay, str], served: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chain's lock taken, then the server stops answering mid-write: the client ends the
+    wait, the write is refused as busy, and once the server answers again nothing of it is
+    there and the chain verifies (the server ended the transaction when its client went)."""
+    between, url = relay
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
+    bounded(monkeypatch, statement_s="1")
+    store = AuditStore(url)
+    try:
+        real = store._append_many
+
+        def stalled(*args: Any, **kwargs: Any) -> Any:
+            between.freeze()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(store, "_append_many", stalled)
+        took, outcome = ends_within(
+            lambda: store.hold_automation(
+                org=None, agent_id=None, agent_digest=None, reason="x", set_by="t"
+            ),
+            1 + 0.5 + MARGIN_S,
+            between.restore,
+        )
+        assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
+        assert took < 1 + 0.5 + MARGIN_S, took
+        between.restore()
+        monkeypatch.undo()
+    finally:
+        between.restore()
+        store.close()
+    with AuditStore(served) as again:
+        assert again.holds("default") == []
+        assert again.verify()["ok"]

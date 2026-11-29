@@ -41,7 +41,8 @@ The public sandbox and the project's own Vercel deployment are **synthetic only*
   pages and uptime checks.
   Each instance reads the database at most once every 5 seconds whoever asks and keeps the
   answer, a failure too. A read the database never answers (a network black hole, its
-  connection left open) holds one thread, and none starts again until it returns; a caller
+  connection left open) holds one thread until the client gives it up (its time and a margin
+  of 5 s), and none starts again until it returns; a caller
   that comes while a check runs gets the last answer at once. So it keeps answering through an
   outage, and a flood of it never takes the threads liveness needs. There is no per-address
   limit, which would fail a probe that shares its address with other callers (a kubelet behind

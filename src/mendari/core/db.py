@@ -73,8 +73,10 @@ anywhere, is one error, `StoreBusy`, naming the wait; nothing of the transaction
 from __future__ import annotations
 
 import math
+import os
 import random
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -356,14 +358,150 @@ def retried(
 
 
 def _roll_back(connection: Any) -> None:
-    """Roll a Postgres connection's transaction back, if it is still there: a connection the
-    server ended (an idle transaction past its bound) is discarded by its pool."""
+    """Roll a Postgres connection's transaction back, if it is still there, waiting the client's
+    margin at most (`_WATCHDOG`): a connection the server ended (an idle transaction past its
+    bound), or one that stopped answering, is discarded by its pool."""
     import psycopg
 
     if connection.closed:
         return
-    with suppress(psycopg.Error):  # gone meanwhile: the pool sees it is broken and replaces it
-        connection.rollback()
+    with suppress(psycopg.Error), _watched(connection, CLIENT_MARGIN_S):
+        connection.rollback()  # gone meanwhile: the pool sees it is broken and replaces it
+
+
+# What a wait on the database is given on the client beyond its bound on the server: whenever the
+# server answers, its own bound ends the wait first (its error comes back in a round trip), so
+# this is reached only when it does not answer at all, and is also how long the pool's check of a
+# connection, and a rollback, may wait.
+CLIENT_MARGIN_S = 5.0
+
+
+class _Armed:
+    """One blocking call on a connection, and the instant past which it is ended."""
+
+    __slots__ = ("connection", "fired", "until")
+
+    def __init__(self, connection: Any, until: float):
+        self.connection = connection
+        self.until = until
+        self.fired = False
+
+
+class _Watchdog:
+    """Ends a wait on the database that the database's own bounds cannot end (ADR-0029): a
+    server, or a pooler, that stops answering with its connection open (frozen, paused, stuck)
+    sends none of the errors its bounds would, and its kernel still acknowledges what is sent,
+    so neither TCP's keepalives nor its user timeout end the wait (`TCP_OPTIONS`: those end one
+    on a peer that is gone). Each blocking call on a connection (a statement, `BEGIN`, `COMMIT`,
+    a rollback, the pool's check) is armed with its bound and the client's margin
+    (`CLIENT_MARGIN_S`); one that outlives them has its connection's socket shut down, so the
+    read or write blocked on it fails at once, the work is refused as busy (`StoreBusy`, where
+    nothing could have committed), and the pool discards the connection. A `COMMIT` cut so is
+    raised as the driver raised it: whether it committed is unknown. One thread for the
+    process, asleep until the soonest instant armed; arming costs no round trip."""
+
+    def __init__(self) -> None:
+        self._reset()
+
+    def _reset(self) -> None:
+        self._lock = threading.Condition(threading.Lock())
+        self._armed: dict[int, _Armed] = {}
+        self._wakes = math.inf  # when the thread wakes next
+        self._thread: threading.Thread | None = None
+
+    def arm(self, connection: Any, seconds: float) -> _Armed:
+        armed = _Armed(connection, time.monotonic() + seconds)
+        with self._lock:
+            self._armed[id(armed)] = armed
+            if armed.until < self._wakes:
+                self._wakes = armed.until
+                if self._thread is None:
+                    self._thread = threading.Thread(
+                        target=self._run, name="mendari-db-watchdog", daemon=True
+                    )
+                    self._thread.start()
+                else:
+                    self._lock.notify()
+        return armed
+
+    def disarm(self, armed: _Armed) -> bool:
+        """Whether the call was ended (its connection's socket shut down) before it returned."""
+        with self._lock:
+            self._armed.pop(id(armed), None)
+        return armed.fired
+
+    def _run(self) -> None:
+        with self._lock:
+            while True:
+                now = time.monotonic()
+                wakes = math.inf
+                for key, armed in list(self._armed.items()):
+                    if armed.until > now:
+                        wakes = min(wakes, armed.until)
+                        continue
+                    del self._armed[key]
+                    armed.fired = True
+                    _shut(armed.connection)
+                self._wakes = wakes
+                self._lock.wait(None if wakes == math.inf else wakes - now)
+
+
+def _shut(connection: Any) -> None:
+    """Shut a connection's socket down from another thread: what is blocked reading or writing
+    on it ends at once, with the driver's error. Never raises: a connection closed meanwhile
+    has nothing left to end."""
+    try:
+        held = socket.socket(fileno=os.dup(connection.pgconn.socket))
+    except Exception:  # closed or broken meanwhile, or no descriptor left to duplicate
+        return
+    try:
+        held.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # already shut, or reset by the peer
+    finally:
+        held.close()  # the duplicate only: the driver closes its own
+
+
+_WATCHDOG = _Watchdog()
+os.register_at_fork(after_in_child=_WATCHDOG._reset)  # a child has no thread of its parent's
+
+
+@contextmanager
+def _watched(connection: Any, seconds: float | None) -> Iterator[None]:
+    """The blocking calls made on `connection` in the block, ended once `seconds` have passed
+    (None or 0: no bound), raising the driver's own error then."""
+    if not seconds:
+        yield
+        return
+    armed = _WATCHDOG.arm(connection, seconds)
+    try:
+        yield
+    finally:
+        _WATCHDOG.disarm(armed)
+
+
+def _checked(connection: Any) -> None:
+    """The pool's check of a connection it hands out: one round trip (an empty statement, as
+    `ConnectionPool.check_connection`), ended on the client past the client's margin, or what
+    is left before this work's instant (`within`), so that a connection whose server stopped
+    answering is given up: the pool discards it, and takes another, or a new one, within its
+    own wait."""
+    import psycopg
+
+    armed = _WATCHDOG.arm(connection, _at_most(CLIENT_MARGIN_S, _left()))
+    try:
+        connection.execute("")
+    except BaseException:
+        _WATCHDOG.disarm(armed)
+        raise
+    if _WATCHDOG.disarm(armed):  # answered as its bound ran out: the connection is gone
+        raise psycopg.OperationalError("the connection's server stopped answering")
+
+
+def _client_s(server_s: float) -> float | None:
+    """The client's bound on a wait whose bound on the server is `server_s` (0: off, and so is
+    the client's)."""
+    return server_s + CLIENT_MARGIN_S if server_s else None
 
 
 @dataclass(frozen=True)
@@ -672,9 +810,10 @@ class Backend(ABC):
     def ping(self, sql: str, timeout_s: float) -> list[dict[str, Any]]:
         """Run `sql` once and return its rows, or raise whatever the database raised; nothing
         is created or written. `timeout_s` bounds what the driver can: SQLite's wait for a
-        lock, Postgres's wait for a pooled connection and the statement's time on the server. A
-        connection that stops answering without closing (a network black hole) is not bounded
-        here: the caller bounds its own wait (`server/readiness.py`)."""
+        lock, Postgres's wait for a pooled connection and the statement's time on the server,
+        and on the client that time and its margin (`_WATCHDOG`: a connection that stops
+        answering without closing). The caller bounds its own wait as well
+        (`server/readiness.py`)."""
 
     @abstractmethod
     def close(self) -> None:
@@ -960,22 +1099,38 @@ def _pg_sql(sql: str, has_params: bool) -> str:
 
 
 class PostgresSession(Session):
-    def __init__(self, connection: Any, *, exclusive: bool = False, backend: Backend | None = None):
+    def __init__(
+        self,
+        connection: Any,
+        *,
+        exclusive: bool = False,
+        backend: Backend | None = None,
+        client_s: float | None = None,
+    ):
         self.connection = connection
         self.exclusive = exclusive
         self.backend = backend
+        # How long one statement is waited for on the client (`_WATCHDOG`; None: as long as
+        # it takes): its bound on the server and the client's margin.
+        self.client_s = client_s
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         import psycopg
 
         bound = tuple(params)
+        armed = None if self.client_s is None else _WATCHDOG.arm(self.connection, self.client_s)
         try:
             cursor = self.connection.execute(_pg_sql(sql, bool(bound)), bound)
         except psycopg.Error as error:
+            if armed is not None and _WATCHDOG.disarm(armed):
+                raise StoreBusy("statement") from None  # the server stopped answering
             refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
             if refused is None:
                 raise
             raise refused from None
+        if armed is not None and _WATCHDOG.disarm(armed):
+            # Answered as its bound ran out: the connection is gone, and its transaction with it.
+            raise StoreBusy("statement")
         return list(cursor.fetchall()) if cursor.description else []
 
     def columns(self, table: str) -> set[str]:
@@ -1064,13 +1219,20 @@ class PostgresBackend(Backend):
                     autocommit=True,
                     **client_options(direct, bounds),
                 ) as connection:
-                    connection.execute(bounds.opening(lock_key))
+                    # Ended on the client too (`_WATCHDOG`): the schema's lock past its wait,
+                    # and what the open runs past a long read's bound, each with the margin.
+                    waits = max(SCHEMA_LOCK_WAIT_S, bounds.lock_s) if bounds.lock_s else 0.0
+                    PostgresSession(connection, client_s=_client_s(waits)).all(
+                        bounds.opening(lock_key)
+                    )
                     stage[0] = "schema"
+                    client_s = _client_s(bounds.statement(long=True))
                     try:
-                        db = PostgresSession(connection, exclusive=True)
+                        db = PostgresSession(connection, exclusive=True, client_s=client_s)
 
                         def run_ddl(statements: Sequence[str]) -> None:
-                            connection.execute("".join(statements))  # one script, one trip
+                            with _watched(connection, client_s):
+                                connection.execute("".join(statements))  # one script, one trip
 
                         def bound_waits() -> None:
                             stage[0] = "migration"
@@ -1085,7 +1247,8 @@ class PostgresBackend(Backend):
                             migrate=migrate,
                             bound_waits=bound_waits,
                         )
-                        connection.commit()
+                        with _watched(connection, client_s):
+                            connection.commit()
                     except BaseException:
                         _roll_back(connection)
                         raise
@@ -1109,16 +1272,16 @@ class PostgresBackend(Backend):
             # Autocommit: each transaction begins with its own statement (`Bounds.begin`).
             # prepare_threshold=None: prepared statements break behind transaction-mode poolers
             # (Neon's pooled endpoint, PgBouncer).
-            # check_connection: Neon suspends idle compute and the server closes pooled
-            # connections, so every connection is verified (one round trip) before use and
-            # replaced if dead.
+            # `_checked`: Neon suspends idle compute and the server closes pooled connections,
+            # so every connection is verified (one round trip) before use and replaced if dead,
+            # and one whose server stopped answering is given up on the client.
             return ConnectionPool(
                 url,
                 min_size=1,
                 max_size=size,
                 max_idle=60,
                 timeout=bounds.connect_wait_s,
-                check=ConnectionPool.check_connection,
+                check=_checked,
                 kwargs={
                     "row_factory": dict_row,
                     "prepare_threshold": None,
@@ -1158,28 +1321,39 @@ class PostgresBackend(Backend):
 
     @contextmanager
     def _transaction(
-        self, pool: Any, level: str, *, long: bool = False, lock_key: int | None = None
-    ) -> Iterator[Any]:
-        """A connection of `pool` (waited for the connection's bound at most), in a transaction
-        at `level` begun with its bounds (`Bounds.begin`), each wait also ending by the
-        instant this work must end by, if any (`within`, read as each wait begins): committed
-        when the block ends, rolled back when it raises. A wait that runs out anywhere in it
-        raises `StoreBusy`."""
+        self,
+        pool: Any,
+        level: str,
+        *,
+        long: bool = False,
+        lock_key: int | None = None,
+        exclusive: bool = False,
+    ) -> Iterator[PostgresSession]:
+        """A session on a connection of `pool` (waited for the connection's bound at most), in a
+        transaction at `level` begun with its bounds (`Bounds.begin`), each wait also ending by
+        the instant this work must end by, if any (`within`, read as each wait begins), and
+        each statement, `BEGIN` and `COMMIT` included, ended on the client past its bound and
+        the client's margin (`_WATCHDOG`): committed when the block ends, rolled back when it
+        raises. A wait that runs out anywhere in it raises `StoreBusy`, but a `COMMIT` cut on
+        the client, which is raised as the driver raised it: whether it committed is unknown."""
         import psycopg
 
         try:
-            with pool.connection(
-                timeout=_at_most(self.bounds.connect_wait_s, _left())
-            ) as connection:
+            waited = _at_most(self.bounds.connect_wait_s, _left())
+            with pool.connection(timeout=waited) as connection:
+                left = _left()
+                client_s = _client_s(self.bounds.statement(long=long, left=left))
+                begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
                 try:
-                    connection.execute(
-                        self.bounds.begin(level, long=long, lock_key=lock_key, left=_left())
+                    PostgresSession(connection, client_s=client_s).all(begin)
+                    yield PostgresSession(
+                        connection, exclusive=exclusive, backend=self, client_s=client_s
                     )
-                    yield connection
                 except BaseException:
                     _roll_back(connection)
                     raise
-                connection.commit()
+                with _watched(connection, client_s):
+                    connection.commit()
         except psycopg.Error as error:
             busy = _busy(error)
             if busy is None:
@@ -1197,8 +1371,11 @@ class PostgresBackend(Backend):
             pool, lock_key = self._writers, self.lock_key
         else:
             pool, lock_key = self._readers, None
-        with self._transaction(pool, self._level(), long=long, lock_key=lock_key) as connection:
-            yield PostgresSession(connection, exclusive=exclusive, backend=self)
+        level = self._level()
+        with self._transaction(
+            pool, level, long=long, lock_key=lock_key, exclusive=exclusive
+        ) as db:
+            yield db
 
     @contextmanager
     def atomic(self) -> Iterator[Session]:
@@ -1223,15 +1400,19 @@ class PostgresBackend(Backend):
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
         # This transaction alone: its first read takes the snapshot every later one reads.
-        with self._transaction(self._readers, self._level(snapshot=True), long=long) as connection:
-            yield PostgresSession(connection, backend=self)
+        with self._transaction(self._readers, self._level(snapshot=True), long=long) as db:
+            yield db
 
     def ping(self, sql: str, timeout_s: float) -> list[dict[str, Any]]:
-        # The pool verifies the connection it hands out (`check_connection`); the statement then
-        # has the same bound on the server, so a database that answers but stalls still fails.
+        # The pool verifies the connection it hands out (`_checked`); the statement then has the
+        # same bound on the server, so a database that answers but stalls still fails, and the
+        # client ends the whole past it and its margin, so one that stopped answering fails too.
         # A wait that runs out is raised as the driver raised it (readiness says `unreachable`).
         begin = Bounds(lock_s=0, statement_s=timeout_s, idle_s=0).begin(self._level())
-        with self._readers.connection(timeout=timeout_s) as connection:
+        with (
+            self._readers.connection(timeout=timeout_s) as connection,
+            _watched(connection, _client_s(timeout_s)),
+        ):
             try:
                 connection.execute(begin)
                 cursor = connection.execute(_pg_sql(sql, False))
@@ -1317,9 +1498,12 @@ def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
             autocommit=True,
             **client_options(target, bounds),
         ) as connection:
-            connection.execute(bounds.begin("REPEATABLE READ, READ ONLY"))
+            client_s = _client_s(bounds.statement())
+            PostgresSession(connection, client_s=client_s).all(
+                bounds.begin("REPEATABLE READ, READ ONLY")
+            )
             try:
-                yield PostgresSession(connection)
+                yield PostgresSession(connection, client_s=client_s)
             finally:
                 _roll_back(connection)
     except psycopg.Error as error:

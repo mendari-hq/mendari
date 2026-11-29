@@ -28,7 +28,9 @@ drain ends (`providers/deadline.py` `stop_by`).
 **Bounded, whoever asks.** An instance checks at most once every READY_SECONDS and keeps the
 answer, a failure too. The read runs in a thread of its own, waited for at most
 READY_TIMEOUT_S plus a margin: a database that stops answering without closing the connection
-(a network black hole) holds that one thread, and no second read starts until it returns.
+(a network black hole) holds that one thread, and no second read starts until it returns, which
+the client's own bound on the read ends (`core/db.py` `_WATCHDOG`: its time and the client's
+margin).
 Callers that arrive while a check runs get the last answer at once (only the very first check
 of an instance is waited for), so readiness never holds more than one request thread, and a
 flood of it, during an outage or not, can never starve liveness. That is its rate limit: a
