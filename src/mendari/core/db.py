@@ -367,11 +367,30 @@ def migration_waited(baseline: Baseline, waited_s: float) -> str:
     )
 
 
+# What a statement of a store's schema makes: a table or an index, by name (`_missing`).
+_MADE = re.compile(
+    r"\s*CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)", re.IGNORECASE
+)
+
+
+def _missing(db: Session, statements: Sequence[str]) -> list[str]:
+    """The statements of a schema whose table or index the database does not hold, read from
+    its catalog alone: a statement that makes anything else is kept."""
+    made = [_MADE.match(statement) for statement in statements]
+    held = db.relations([found.group(1) for found in made if found is not None])
+    return [
+        statement
+        for statement, found in zip(statements, made, strict=True)
+        if found is None or found.group(1) not in held
+    ]
+
+
 def _open_schema(
     db: Session,
     kind: str,
     baseline: Baseline,
-    run_ddl: Callable[[], None],
+    statements: Sequence[str],
+    run_ddl: Callable[[Sequence[str]], None],
     migration: Migration,
     *,
     migrate: bool,
@@ -381,14 +400,23 @@ def _open_schema(
     empty database), migrate it (an older one, told to), or leave it as it is (an older one,
     not told to: the refusal every write will get). Returns the version found and the refusal.
     `bound_waits` runs before a migration's first statement: from there on, a wait for a table
-    another transaction holds that runs out is the migration's (`migration_waited`)."""
+    another transaction holds that runs out is the migration's (`migration_waited`).
+
+    A current schema runs only what its catalog says it lacks (`_missing`), most often nothing,
+    so an open of one takes no lock on any table: on Postgres, `CREATE INDEX IF NOT EXISTS`
+    takes a SHARE lock on its table before it finds the index there, so it waited for any
+    transaction writing a row of it (a rate bucket's, a session's: a frozen instance holds one
+    until the idle bound) and queued every later write of the table behind its own wait."""
     found = check_baseline(db, baseline)
     if found is not None and found < baseline.version:
         if not migrate:
             return found, NotMigrated(baseline.name, found, baseline.version)
         bound_waits()
         migration(db, found)
-    run_ddl()
+    if found == baseline.version:
+        statements = _missing(db, statements)
+    if statements:
+        run_ddl(statements)
     if found is None or found < baseline.version:
         _fence(db, kind, baseline)
         _mark(db, baseline, found)
@@ -433,6 +461,11 @@ class Session(ABC):
 
     def indexes(self, table: str) -> set[str]:
         """The names of the indexes a table has now."""
+        raise NotImplementedError
+
+    def relations(self, names: Sequence[str]) -> set[str]:
+        """Which of `names` (tables and indexes) the database holds now, from its catalog in one
+        statement: no table is locked."""
         raise NotImplementedError
 
 
@@ -567,6 +600,17 @@ class SqliteSession(Session):
     def indexes(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA index_list({table})")}
 
+    def relations(self, names: Sequence[str]) -> set[str]:
+        if not names:
+            return set()
+        marks = ", ".join("?" for _ in names)
+        rows = self.all(
+            "SELECT name FROM sqlite_master "
+            f"WHERE type IN ('table', 'index') AND name IN ({marks})",
+            list(names),
+        )
+        return {row["name"] for row in rows}
+
 
 class SqliteBackend(Backend):
     kind = "sqlite"
@@ -610,12 +654,12 @@ class SqliteBackend(Backend):
             try:
                 db = SqliteSession(connection, exclusive=True)
 
-                def run_ddl() -> None:
-                    for statement in _statements(ddl):
+                def run_ddl(statements: Sequence[str]) -> None:
+                    for statement in statements:
                         db.all(statement)
 
                 found, self.refusal = _open_schema(
-                    db, self.kind, baseline, run_ddl, migration, migrate=migrate
+                    db, self.kind, baseline, _statements(ddl), run_ddl, migration, migrate=migrate
                 )
                 connection.execute("COMMIT")
             except BaseException:
@@ -817,6 +861,16 @@ class PostgresSession(Session):
         )
         return {row["indexname"] for row in rows}
 
+    def relations(self, names: Sequence[str]) -> set[str]:
+        rows = self.all(
+            "SELECT c.relname FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'i', 'I') "
+            "AND c.relname = ANY(?)",
+            (list(names),),
+        )
+        return {row["relname"] for row in rows}
+
 
 class PostgresBackend(Backend):
     kind = "postgres"
@@ -876,9 +930,8 @@ class PostgresBackend(Backend):
                     try:
                         db = PostgresSession(connection, exclusive=True)
 
-                        def run_ddl() -> None:
-                            if ddl.strip():
-                                connection.execute(ddl)
+                        def run_ddl(statements: Sequence[str]) -> None:
+                            connection.execute("".join(statements))  # one script, one trip
 
                         def bound_waits() -> None:
                             stage[0] = "migration"
@@ -887,6 +940,7 @@ class PostgresBackend(Backend):
                             db,
                             self.kind,
                             baseline,
+                            _statements(ddl),
                             run_ddl,
                             migration,
                             migrate=migrate,

@@ -1410,11 +1410,17 @@ def _hold_store(target: str | None) -> tuple[AuditStore, str]:
     is created in it). A Mendari store nothing has used yet is held all the same: a backup made
     before the first decision, restored, would otherwise start automating once served (the
     one-machine install's restore holds it). Returns it and its name as shown (no password)."""
+    target, shown = _hold_target(target)
+    return AuditStore(target), shown
+
+
+def _hold_target(target: str | None) -> tuple[str, str]:
+    """The deployment's database for the break-glass, as `_hold_store` checks it, without
+    opening it: the target, and its name as shown (no password)."""
     target = target or os.environ.get("DATABASE_URL", "").strip() or None
     if target is None:
         raise MendariError("give --db (the server's database) or set DATABASE_URL")
-    shown = _servers_database(target, used=False)
-    return AuditStore(target), shown
+    return target, _servers_database(target, used=False)
 
 
 def _servers_database(
@@ -1453,36 +1459,45 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
     Running servers see it within a few seconds."""
     if args.digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest):
         raise MendariError("--digest is an agent's digest (sha256:<64 hex>)")
-    store, shown = _hold_store(args.db)
-    if args.agent is not None:
-        served = {d["agent_digest"] for d in store.deployments(args.agent, limit=1000)}
-        if not served:
-            raise MendariError(f"{shown} has never served {args.agent}")
-        if args.digest is not None and args.digest not in served:
-            raise MendariError(f"{shown} has never served {args.agent} at {args.digest}")
+    target, shown = _hold_target(args.db)
     org = None if args.all_orgs else args.org
+    refused: list[StoreBusy] = []
 
     def held() -> dict[str, Any]:
-        return store.hold_automation(
-            org=org,
-            agent_id=args.agent,
-            agent_digest=args.digest,
-            reason=args.reason,
-            set_by=_command_line_actor(),
-        )
+        # Opened in each try, with the hold: an open that meets a busy store (the schema's lock,
+        # which is the chain's) is tried again as the hold is, never the end of the command.
+        try:
+            with AuditStore(target) as store:
+                if args.agent is not None:
+                    served = {d["agent_digest"] for d in store.deployments(args.agent, limit=1000)}
+                    if not served:
+                        raise MendariError(f"{shown} has never served {args.agent}")
+                    if args.digest is not None and args.digest not in served:
+                        raise MendariError(
+                            f"{shown} has never served {args.agent} at {args.digest}"
+                        )
+                return store.hold_automation(
+                    org=org,
+                    agent_id=args.agent,
+                    agent_digest=args.digest,
+                    reason=args.reason,
+                    set_by=_command_line_actor(),
+                )
+        except StoreBusy as busy:
+            if not refused:
+                print(
+                    f"the database is busy: trying the hold again for up to {HOLD_TRIES_S:g} s",
+                    file=sys.stderr,
+                )
+            refused.append(busy)
+            raise
 
     # Stopping automation is the one write that is never shed (ADR-0029): a database too busy to
-    # take it now is asked again, as the route that sets a hold asks, for HOLD_TRIES_S.
+    # take it now is asked again, as the route that sets a hold asks, for HOLD_TRIES_S from the
+    # first try.
     from mendari.core.db import retried
 
-    try:
-        hold = held()
-    except StoreBusy:
-        print(
-            f"the database is busy: trying the hold again for up to {HOLD_TRIES_S:g} s",
-            file=sys.stderr,
-        )
-        hold = retried(held, until=time.monotonic() + HOLD_TRIES_S)
+    hold = retried(held, until=time.monotonic() + HOLD_TRIES_S)
     _print_json(hold)
     print(f"held in {shown}", file=sys.stderr)
     return 0

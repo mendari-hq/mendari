@@ -545,6 +545,48 @@ def test_the_schema_s_lock_at_start_is_waited_for_a_bounded_time(
     AuditStore(db_target).close()  # free again: it opens
 
 
+def test_an_open_whose_schema_is_current_waits_for_no_table(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer of rows holds every table of the store (a rate bucket's, a session's, a job's:
+    what any instance holds while it writes, and a frozen one until the idle bound) while a
+    cold start or the break-glass opens it. The schema is current, so the open runs no DDL:
+    on Postgres, `CREATE INDEX IF NOT EXISTS` takes a SHARE lock on its table before it finds
+    the index there, which waited the lock's bound and failed, and queued every write to the
+    table behind it meanwhile."""
+    if not postgres(db_target):
+        pytest.skip("Postgres's table locks")
+    import psycopg
+
+    AuditStore(db_target).close()  # made: its schema is current
+    bounded(monkeypatch, lock_wait_s="0.5")
+    with psycopg.connect(db_target) as writer:
+        tables = [
+            row[0]
+            for row in writer.execute(
+                "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema()"
+            ).fetchall()
+        ]
+        assert len(tables) > 40
+        for table in tables:  # as a write of a row does, each in one transaction left open
+            writer.execute(f"LOCK TABLE {table} IN ROW EXCLUSIVE MODE")
+        with timed() as took:
+            AuditStore(db_target).close()
+        writer.rollback()
+    assert took() < 0.5, took()
+
+
+def test_an_open_makes_what_a_current_schema_lacks(db_target: str) -> None:
+    """A current schema missing one of its indexes (dropped by hand) gets it back at the next
+    open, which runs only what is missing."""
+    AuditStore(db_target).close()
+    with AuditStore(db_target) as store, store._db.session(exclusive=True) as db:
+        db.all("DROP INDEX rate_limits_expiry")
+        assert "rate_limits_expiry" not in db.indexes("rate_limits")
+    with AuditStore(db_target) as store, store._db.session(exclusive=False) as db:
+        assert "rate_limits_expiry" in db.indexes("rate_limits")
+
+
 def test_the_in_memory_database_is_waited_for_a_bounded_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

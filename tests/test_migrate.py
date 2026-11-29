@@ -417,16 +417,18 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
 def test_an_open_that_migrates_nothing_and_waits_too_long_is_not_said_to_be_the_migration(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An open that migrates nothing and waits for a table past the lock's bound (here, the
-    schema's index on a table another transaction writes) says the database is busy
-    (`StoreBusy`, ADR-0029): only a migration's wait says that the migration waited. A
-    `lock_timeout` of the role's or the database's own is the one that holds where the bound
-    is off, and it says the same."""
+    """An open that migrates nothing and waits for a table past the lock's bound (here, making
+    the schema's index a current store lacks, on a table another transaction writes) says the
+    database is busy (`StoreBusy`, ADR-0029): only a migration's wait says that the migration
+    waited. A `lock_timeout` of the role's or the database's own is the one that holds where
+    the bound is off, and it says the same."""
     if not postgres(db_target):
         pytest.skip("Postgres's lock_timeout")
     import psycopg
 
     AuditStore(db_target).close()  # a current store: its open migrates nothing
+    with psycopg.connect(db_target, autocommit=True) as dropper:
+        dropper.execute("DROP INDEX decisions_created")  # what its next open makes again
     impatient = db_target + "%20-clock_timeout%3D200"  # the session's default, 200 ms
     for bound in ("0.2", "0"):
         monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", bound)

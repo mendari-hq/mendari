@@ -322,6 +322,30 @@ def test_the_break_glass_hold_is_tried_until_it_holds(
         assert [hold["reason"] for hold in store.holds(everyone=True)] == ["x"]
 
 
+def test_the_break_glass_open_is_tried_again_with_its_hold(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The break-glass opens the store, then holds: an open that meets a busy store (its
+    schema's lock, a connection) is tried again with the hold, for the same minute, rather than
+    ending the command before the hold was ever tried."""
+    server(db_target, monkeypatch)  # the server's database
+    real = cli.AuditStore
+    opened: list[float] = []
+
+    def busy_once(*args: Any, **kwargs: Any) -> AuditStore:
+        opened.append(time.monotonic())
+        if len(opened) == 1:
+            raise StoreBusy("lock")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "AuditStore", busy_once)
+    assert cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target]) == 0
+    assert len(opened) == 2
+    assert "the database is busy: trying the hold again for up to 60 s" in capsys.readouterr().err
+    with real(db_target) as store:
+        assert [hold["reason"] for hold in store.holds(everyone=True)] == ["x"]
+
+
 def test_a_break_glass_hold_that_never_holds_says_so_after_its_time(
     db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
