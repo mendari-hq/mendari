@@ -866,9 +866,10 @@ it still cannot be recorded, the answer is a `503` that says so (`DecisionUnreco
 it is kept and it has no effect, so act on none of it), what its model calls used is written to
 the usage ledger anyway, and the security log says `decide.unrecorded` with the decision's id.
 Their number is to be 0: one says the database cannot keep up with the load. A remote call whose
-daily budget cannot be counted is not made: the decision goes to a person, recorded. A hold
-(`POST /api/holds`) is tried again for a minute: stopping automation is the one write that is
-never shed.
+daily budget cannot be counted is not made: the decision goes to a person, recorded, and so
+does one whose hold, or whose registry approval, the database is too busy to read once its
+models have answered. A hold (`POST /api/holds`, and `mendari automation hold`) is tried again
+for a minute: stopping automation is the one write that is never shed.
 
 **Liveness** is `GET /api/health/live`: answered with no thread, no credential and no database,
 so neither slow models nor a database outage make a liveness probe restart a server that is

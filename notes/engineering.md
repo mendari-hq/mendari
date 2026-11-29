@@ -233,13 +233,20 @@ apart from the one that changes how the engine behaves under load.
 - *Readers never wait behind writers:* two pools, four for reads and two for writes.
 - *A wait that runs out is a 503* with a time to retry that varies.
 - *A decision that was paid for is not thrown away:* its record is tried again while its
-  result is in memory. Decisions decided and not recorded: 0.
-- *A hold is tried until it holds.*
-- *A bound on work that calls a model,* checked before admission, with a share for each
-  organization where there are several and slots kept for CDS Hooks.
+  result is in memory, and what it reads after its models answered (its hold, a pulled
+  agent's approval) is taken as the stricter answer when the store is too busy to say.
+  Decisions decided and not recorded: 0.
+- *A hold is tried until it holds,* from the route and from the break-glass command.
+- *A bound on work that calls a model,* checked once sign-in says whose it is and before the
+  rate limit and the daily cap, with a share for each organization where there are several
+  and slots kept for CDS Hooks; every route is placed, as model work or not, by a test.
 - *Liveness has a route of its own,* with no thread and no database.
 - *A stop:* the compose file gives the time, the server reports not ready, and deadlines in
   flight are clamped to it.
+
+Built on 2026-11-29, by an engineer whose session ended before it was checked, then taken over
+and finished. Where the build departed from ADR-0029 or said more than it, the record's text
+was changed, and its "What building it found" says what and why, with the wave's numbers.
 
 **E2. Instruments.** How the later waves are known to be right, and what production shows.
 

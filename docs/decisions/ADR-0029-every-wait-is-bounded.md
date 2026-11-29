@@ -58,7 +58,9 @@ Read from the code and measured on 2026-11-28:
      minutes, for a statement and for idle time: a verification hashes between its
      statements. The schema lock at start waits 60 s, since cold starts take it in turn; then
      the open's waits for a table are the lock's bound, a migration's among them, so 0.2.1's
-     own bound on a migration's wait is this one setting now, not a second.
+     own bound on a migration's wait is this one setting now, not a second. The schema's lock
+     is the chain's (one advisory lock), so an open (a cold start, a command of the command
+     line) waits for a busy chain those 60 s, not the 5 s of a write.
    - SQLite keeps its busy timeout, read from the lock's setting.
    - Each bound has an off value, 0, so that one that proves wrong in production can be
      taken off without a release. Off sends no bound at all: the database's own setting (a
@@ -91,10 +93,14 @@ Read from the code and measured on 2026-11-28:
    - A remote call whose daily budget the store is too busy to count is not made: its provider
      fails as one that cannot answer does (`unavailable`), and the decision, recorded, goes
      to a person, where the calls already made for it would otherwise be thrown away.
+   - What a decision reads once its models have answered, its hold and, for an agent from a
+     registry, its organization's approval, is taken as the stricter answer when the store is
+     too busy to say (a hold; not approved): the decision, recorded, goes to a person.
 
 5. **A hold is tried until it holds.** A hold is a chained write and meets the same bounds.
-   The route that sets one tries again for up to 60 s before it answers that it could not:
-   stopping automation is the one write that must not be shed.
+   The route that sets one, and the break-glass `mendari automation hold`, try again for up
+   to 60 s before they answer that they could not: stopping automation is the one write that
+   must not be shed.
 
 6. **Slow model calls cannot starve the rest.**
    - The thread pool's size is set, not inherited (`MENDARI_THREADS`, 40).
@@ -115,10 +121,14 @@ Read from the code and measured on 2026-11-28:
    - CDS Hooks keep four of the slots for themselves (a quarter, where there are fewer than
      sixteen): an EHR does not retry a hook. The other routes share the rest, 28 by default,
      and a hook takes one of the rest when its own are taken.
+   - A slot is given back when its work ends, however the request ends. A client that goes
+     away does not end it: a thread cannot be stopped, so the slot stays held until the work
+     is done, since what is bounded is the threads.
 
-7. **Liveness has a route of its own,** `GET /api/health/live`, answered on the event loop
-   with no thread, no credential and no database. `/api/health` is unchanged. The site's
-   compose file and the status checks ask the new one whether the process is alive.
+7. **Liveness has a route of its own,** `GET /api/health/live` (and `HEAD`), answered on the
+   event loop with no thread, no credential and no database. `/api/health` is unchanged. The
+   site's compose file, its daily jobs, the image's own check and the Kubernetes example ask
+   the new one whether the process is alive; the status checks say that liveness probes do.
 
 8. **A stop.**
    - The site's compose file gives the container `MENDARI_DRAIN_S` (30 s) plus ten.

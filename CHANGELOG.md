@@ -33,8 +33,10 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   drawn at random, until its deadline; if it still cannot be recorded, the answer is a `503`
   (`DecisionUnrecorded`: it is kept nowhere and has no effect), what its model calls used is in
   the usage ledger, and the security log says `decide.unrecorded`. A remote call whose daily
-  budget the database is too busy to count is not made: the decision goes to a person. A hold
-  is tried again for a minute.
+  budget the database is too busy to count is not made, and a hold or a registry's approval it
+  is too busy to read once the models have answered is taken as the stricter answer: either
+  way the decision, recorded, goes to a person. A hold is tried again for a minute, from the
+  console and the API and from `mendari automation hold`.
 - **Slow models cannot starve the rest:** the thread pool is `MENDARI_THREADS` (40), and at most
   `MENDARI_MAX_DECISIONS` (32) pieces of work that call a model run at once, four of them kept
   for CDS Hooks and, where there is more than one organization, half of them at most for one
