@@ -3,6 +3,34 @@
 ## 2026-11-29 - testing
 
 ### What happened
+Wave E1b was taken over from an engineer whose session ended. Its committed half and its WIP
+had never been run whole: the full suite failed 10 tests on SQLite and one file hung. The WIP
+ran uvicorn's `Server` itself instead of `uvicorn.run` (for the drain), and three tests still
+patched `uvicorn.run`: they started real servers, and on a free port one served forever, so a
+run stopped at 96% with no output. The other failures were a new route missing from four route
+inventories (auth, origin, two organizations) and a new keyword (`long=`) on `session` and
+`snapshot` that two tests patching those methods did not take.
+
+### Root cause
+A seam a test patches was changed without searching the tests for the old one, and a change to
+a shared signature and to the route table was committed after running only the tests written
+for it.
+
+### Rule
+When a function stops being called on a path (`uvicorn.run`), or a method every caller shares
+gains a parameter (`session`, `snapshot`), grep `tests/` for every patch of it (`setattr` of
+the name, a replacement `def` with its old signature) in the same change. A new route is added
+to the route inventories in the same change (`grep -rn '/api/health/ready' tests/` finds
+them). A wave's commit is preceded by the full suite, not the new test files alone; a run that
+stops making progress is a hang to find, never one to wait out.
+
+### Verification
+The commit that changes a seam names the tests it updated; the full suite's exit code and its
+`FAILED` count are in the report.
+
+## 2026-11-29 - testing
+
+### What happened
 The 0.2.1 release reported "mypy: no issues in 519 source files", and CI's type check then failed
 on two errors in `tests/support/writer_pin.py` (one name held a list and then a set). They
 reproduced locally only with `--no-incremental`: the run that passed had read mypy's cache.

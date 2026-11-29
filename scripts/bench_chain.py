@@ -9,10 +9,10 @@ Every decision is recorded in one hash chain, appended to under one lock, so the
 is held bounds what a deployment records however many processes serve it. Each **setting** here
 is a target (`direct`: Postgres itself; `pooler`: PgBouncer in transaction mode in front of
 it), a delay and a number of server processes. For each one this starts real servers
-(`mendari serve`, each a process with its own pool of four connections), signed in with a
-service key, PHI mode `encrypt`, rate limits on, the bundled demo agent answered by a live
-agent service (`mendari.agent_kit`), so that every decision is automated, as a deployment's
-are, and measures:
+(`mendari serve`, each a process with its own pools: four connections for reads and two for
+the chain's writes, ADR-0029), signed in with a service key, PHI mode `encrypt`, rate limits
+on, the bundled demo agent answered by a live agent service (`mendari.agent_kit`), so that
+every decision is automated, as a deployment's are, and measures:
 
 - **round trips** for one decision, and the statements it runs between taking the chain's lock
   and its commit, on a warm server and one caller: counted in the server
