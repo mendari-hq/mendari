@@ -236,6 +236,18 @@ CASES: list[Case] = [
     ("database", {"health": health(storage="sqlite")}, "attention", "single SQLite file"),
     (
         "database",
+        {"ready": {"status": "unready", "checks": {"database": "not_migrated"}}},
+        "attention",
+        "run `mendari migrate --db <the database>`",
+    ),
+    (
+        "database",
+        {"ready": {"status": "unready", "checks": {"database": "fenced"}}},
+        "attention",
+        "A newer version of Mendari brought this database up to date under this server",
+    ),
+    (
+        "database",
         {"health": health(storage="sqlite", sign_in=False), "accounts": "open"},
         "ok",
         "The database (SQLite) answers",
@@ -308,7 +320,39 @@ CASES: list[Case] = [
     ("checkpoint_signing", {"health": health(checkpoint_key=None)}, "not_set", "not signed"),
     ("checkpoint_signing", {"statement_day": None}, "attention", "no checkpoint has been signed"),
     # The scheduled jobs.
-    ("scheduled_jobs", {}, "ok", "every agent was checked for drift"),
+    ("scheduled_jobs", {}, "ok", "and the drift check ran"),
+    (
+        # The monitor's day (ADR-0028): how many organizations it checked, and how many not yet;
+        # a day under way with some left is no fault, its next run goes on.
+        "scheduled_jobs",
+        {
+            "monitoring": {
+                "today": {"listed": 5, "done": 3, "claimed": 1},
+                "ended": {"day": "2026-11-23", "listed": 5, "done": 5},
+            },
+            "runs": {**healthy().runs, "monitor": run("partial", "left:2")},
+        },
+        "ok",
+        "the agents of 3 organization(s) were checked for drift today (2 not yet)",
+    ),
+    (
+        "scheduled_jobs",
+        {"monitoring": {"today": None, "ended": {"day": "2026-11-23", "listed": 4, "done": 4}}},
+        "ok",
+        "the agents of 4 organization(s) were checked for drift on 2026-11-23",
+    ),
+    (
+        # A day that ended with organizations not checked.
+        "scheduled_jobs",
+        {
+            "monitoring": {
+                "today": {"listed": 5, "done": 5, "claimed": 0},
+                "ended": {"day": "2026-11-23", "listed": 5, "done": 3},
+            }
+        },
+        "attention",
+        "On 2026-11-23, 2 of 5 organizations were not checked for drift",
+    ),
     (
         "scheduled_jobs",
         {"runs": {}, "checkpoint": None, "health": health(last_purge=None), "scheduled": False},

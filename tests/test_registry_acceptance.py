@@ -546,7 +546,9 @@ def _restart_chain(db_target: str) -> None:
         for kind, (table, name) in registry_module.ROWS.items():
             for row in db.all(f"SELECT * FROM {table}"):
                 written = {"kind": kind, "key": name(row), "sha256": registry_module._row_sha(row)}
-                registry_module.record_event(db, "row.rewritten", "registry", {"row": written})
+                # A kind the registry chains: `record_event` takes no other, and an outsider
+                # writing the rows by hand would choose any it likes.
+                registry_module.record_event(db, "namespace.created", "registry", {"row": written})
     assert _verify(db_target)["ok"]
 
 

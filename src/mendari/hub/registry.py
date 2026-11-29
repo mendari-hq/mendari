@@ -445,6 +445,24 @@ def _row_sha(row: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical(dict(row)).encode()).hexdigest()
 
 
+# Every kind of event the registry chains: `record_event` refuses another, so this is the whole
+# list, which the pin of what a writer writes holds for each mark (ADR-0028,
+# `tests/test_writer_pin.py`). A new kind is added here.
+REGISTRY_EVENTS = frozenset(
+    {
+        *("namespace.created", "namespace.publisher_type_set", "namespace.claimed"),
+        *("namespace.approved", "namespace.refused"),
+        *("key.added", "key.revoked", "token.issued", "token.revoked"),
+        *("agent.published", "agent.reviewed", "agent.accepted", "agent.yanked"),
+        "agent.deleted",
+        *("evaluation.published", "evaluation.superseded", "report.shared"),
+        *("site.registered", "site.verified", "site.refused", "site.closed"),
+        *("site.key_added", "site.key_revoked", "site.ticket_issued", "site.ticket_reported"),
+        *("site.ticket_withdrawn", "site.correction_opened"),
+    }
+)
+
+
 def record_event(
     db: Session,
     event: str,
@@ -458,7 +476,10 @@ def record_event(
     write left (its kind, and the clause and parameters that select it): the event holds its
     hash, so `verify` finds any later change to it, its removal, or a row with no event. The
     row names its writer, the version of the mark this release writes, which the database's
-    fence holds to the store's (ADR-0028); it is not hashed."""
+    fence holds to the store's (ADR-0028); it is not hashed. A kind `REGISTRY_EVENTS` does not
+    list is refused, before anything is chained."""
+    if event not in REGISTRY_EVENTS:
+        raise ValueError(f"the registry chains no {event!r} event: list it in REGISTRY_EVENTS")
     payload = dict(payload)
     if row is not None:
         kind, where, params = row
