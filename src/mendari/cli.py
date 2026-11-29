@@ -1382,12 +1382,12 @@ def _probe(
             }
             if not set(tables) <= present:
                 return False, False
-            held = db.one(
+            row = db.one(
                 "SELECT "
                 + " OR ".join(f"EXISTS (SELECT 1 FROM {name})" for name in names if name in present)
                 + " AS held"
             )
-        return True, bool(held and held["held"])
+        return True, bool(row and row["held"])
     import sqlite3
 
     # as_uri() escapes what a URI would read otherwise ("#", "?", "%", spaces).

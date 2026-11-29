@@ -38,7 +38,7 @@ import pytest
 from mendari import cli
 from mendari.core.audit import AuditStore
 from mendari.core.audit._schema import ENGINE_SCHEMA
-from mendari.core.db import Bounds, client_options, found_version
+from mendari.core.db import Bounds, PostgresBackend, client_options, found_version
 from mendari.errors import StoreBusy
 from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL
 from tests.support.released import postgres
@@ -172,6 +172,7 @@ def test_every_connection_is_made_with_the_client_s_bounds(
     store = AuditStore(served)
     try:
         store.holds("default")
+        assert isinstance(store._db, PostgresBackend)
         with store._db._readers.connection() as pooled:
             raw = socket.socket(fileno=os.dup(pooled.pgconn.socket))
             try:
