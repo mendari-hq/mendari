@@ -56,23 +56,23 @@ from mendari.errors import (
     AccountRefused,
     ConnectionsFull,
     EvaluationCut,
+    LookupUnavailable,
     OutboundFailed,
     OutOfResources,
     ProviderError,
 )
-from mendari.providers import deadline, http
+from mendari.providers import deadline, http, reach
 from mendari.providers.agent import ENDPOINT_ENV, TOKEN_ENV, AgentProvider, Connection
 from mendari.providers.base import measuring
 from tests.conftest import CALM_ANSWERS, CALM_VERSION, ROOT, message, security_lines
 from tests.test_agent_connections import (  # noqa: F401 - fixtures
     DEMO,
     ELSEWHERE,
+    PUBLIC,
     TOKEN,
     Outside,
     agent,
     lite,
-    looked_up,
-    outside,
     put,
 )
 from tests.test_agent_provider import make_agent_provider
@@ -469,20 +469,30 @@ def test_a_deployment_token_a_header_cannot_carry_is_refused_before_any_call(
 # -- the agent's own account: an organization's connection ------------------------------------
 
 
+@pytest.fixture
+def elsewhere(monkeypatch: pytest.MonkeyPatch) -> Outside:
+    """An organization's agent service, in place of `reach.public_client`: nothing leaves the
+    test (as `tests/test_agent_connections.py`'s own, which this module does not take whole:
+    the lookup tests below need the real client)."""
+    made = Outside()
+    monkeypatch.setattr(reach, "public_client", lambda: made.client)
+    monkeypatch.setattr(reach, "resolve", lambda host, port: [PUBLIC])
+    return made
+
+
 @pytest.mark.parametrize(
     ("status", "code"), [(401, "credential_unavailable"), (429, "rate_limited")]
 )
 def test_an_organization_s_service_refusing_its_own_token_is_the_agent_s(
     lite: Store,  # noqa: F811
-    outside: Outside,  # noqa: F811
-    looked_up: dict[str, list[str]],  # noqa: F811
+    elsewhere: Outside,
     status: int,
     code: str,
 ) -> None:
     """The organization's connection is the agent's service as it runs it, on its own account: its
     refusal is what a live decision of that organization meets, and the run counts it."""
     assert put(lite, token=TOKEN).status_code == 200
-    outside.status = status
+    elsewhere.status = status
     answer = lite.client.post(
         f"/api/agents/{DEMO}/evals",
         json={"dataset": "examples", "limit": 3},
@@ -490,13 +500,12 @@ def test_an_organization_s_service_refusing_its_own_token_is_the_agent_s(
     )
     assert answer.status_code == 200, answer.text
     assert set(answer.json()["errors"]) == {code}
-    assert outside.seen  # asked, and refused
+    assert elsewhere.seen  # asked, and refused
 
 
 def test_a_token_this_deployment_s_keys_cannot_open_is_the_deployment_s(
     lite: Store,  # noqa: F811
-    outside: Outside,  # noqa: F811
-    looked_up: dict[str, list[str]],  # noqa: F811
+    elsewhere: Outside,
 ) -> None:
     """n3: Mendari's own keys cannot open the token an organization saved, which is known before
     any call. The report was kept with every case failed."""
@@ -514,7 +523,7 @@ def test_a_token_this_deployment_s_keys_cannot_open_is_the_deployment_s(
     assert "retry-after" not in answer.headers
     assert "an administrator sets it again" in answer.json()["detail"]
     assert lite.client.get("/api/evals", headers=lite.as_(ORG_A, "admin")).json() == []
-    assert outside.seen == []  # known before any call
+    assert elsewhere.seen == []  # known before any call
 
 
 # -- the deployment's way out: its proxy, its host ----------------------------------------------
@@ -750,6 +759,104 @@ def test_a_lookup_that_cannot_be_begun_fails_at_once_as_the_deployment_s(
     unanswered.set()
     held.join(10)
     assert http.looked_up("192.0.2.7", 443, 0.0) == ["192.0.2.7"]  # an address is its own
+
+
+def test_no_lookup_to_begin_is_the_deployment_s_through_either_client_and_a_503_where_set(
+    unanswered: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lead's reproduction (I1): pools sized to one, one lookup of a dead name under way. The
+    public client (an organization's connection) and the check of an address being set let
+    `NoLookup` out raw, which no provider may raise: a live decision would have been a `500`. Each
+    meets it as the deployment's client does now: a call not made, its run marked; and the
+    address being set is refused as busy, with a time to send it again, never as a name that
+    could not be looked up."""
+    monkeypatch.setattr(http, "_POOL_SIZE", 1)
+    held = threading.Thread(target=lambda: suppress_os(http.looked_up, "unanswered.test", 443, 5.0))
+    held.start()
+    time.sleep(0.3)  # its lookup is under way
+    try:
+        for client, allowed in ((None, False), (reach.public_client(), True)):
+            with measuring() as run, pytest.raises(ProviderError) as failed:
+                http.post_json(
+                    client, "https://live.example/decide", {}, headers={}, timeout_s=3,
+                    allowed=allowed,
+                )  # fmt: skip
+            assert failed.value.code == "unavailable", client
+            assert isinstance(run.cut, ConnectionsFull), client
+        with pytest.raises(LookupUnavailable) as busy:
+            reach.check_public("https://live.example/decide")
+        assert busy.value.status == 503
+    finally:
+        unanswered.set()
+        held.join(10)
+
+
+# What Mendari's own code raises where a connection to a name is begun, as the lookup's outcome,
+# and how the table places it through either client.
+OWN_FAILURES: dict[str, tuple[Callable[[], BaseException], str, str]] = {
+    "every lookup under way": (lambda: http.NoLookup("zq"), DEPLOYMENT, "unavailable"),
+    "no thread for a lookup": (lambda: OSError(errno.EAGAIN, "zq"), DEPLOYMENT, "unavailable"),
+    "a lookup out of its time": (lambda: TimeoutError("zq"), AGENT, "timeout"),
+    "a resolver saying to try again": (
+        lambda: socket.gaierror(socket.EAI_AGAIN, "zq"),
+        AGENT,
+        "timeout",
+    ),
+    "a name that is not one": (
+        lambda: socket.gaierror(socket.EAI_NONAME, "zq"),
+        AGENT,
+        "provider_unavailable",
+    ),
+}
+
+
+@pytest.mark.parametrize("failure", list(OWN_FAILURES))
+@pytest.mark.parametrize("through", ["the deployment's client", "the public client"])
+def test_what_mendari_s_own_code_raises_is_placed_through_either_client(
+    monkeypatch: pytest.MonkeyPatch, failure: str, through: str
+) -> None:
+    """Beneath the table of what httpx raises: what Mendari's own connecting raises (the lead's
+    I1). Every one reaches a provider as a `ProviderError` on the side the table gives it, through
+    the deployment's client and through the one an organization's connection goes out by."""
+    made, side, code = OWN_FAILURES[failure]
+
+    def looked_up(host: str, port: int, seconds: float) -> list[str]:
+        raise made()
+
+    monkeypatch.setattr(http, "looked_up", looked_up)
+    http.close_shared_client()
+    client = None if through == "the deployment's client" else reach.public_client()
+    try:
+        with measuring() as run, pytest.raises(ProviderError) as failed:
+            http.post_json(
+                client, "https://live.example/decide", {}, headers={}, timeout_s=3,
+                allowed=client is not None,
+            )  # fmt: skip
+    finally:
+        http.close_shared_client()
+    assert ((DEPLOYMENT if run.cut is not None else AGENT), failed.value.code) == (side, code)
+
+
+@pytest.mark.parametrize("failure", list(OWN_FAILURES))
+def test_an_address_being_set_whose_name_cannot_be_looked_up_now_is_a_503_not_a_bad_name(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Where a connection is set: a name this server could not look up now is no verdict on it
+    (`LookupUnavailable`, a `503` to send again); a name that is not one is the address's
+    (`invalid_endpoint`, said to the person who typed it)."""
+    made = OWN_FAILURES[failure][0]
+
+    def looked_up(host: str, port: int, seconds: float) -> list[str]:
+        raise made()
+
+    monkeypatch.setattr(http, "looked_up", looked_up)
+    if failure == "a name that is not one":
+        with pytest.raises(ProviderError) as refused:
+            reach.check_public("https://live.example/decide")
+        assert refused.value.code == "invalid_endpoint"
+    else:
+        with pytest.raises(LookupUnavailable):
+            reach.check_public("https://live.example/decide")
 
 
 def suppress_os(looked: Callable[..., Any], *args: Any) -> None:

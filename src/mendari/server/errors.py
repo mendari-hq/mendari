@@ -65,6 +65,7 @@ from mendari.errors import (
     FhirStructureError,
     InvitationRefused,
     LabelError,
+    LookupUnavailable,
     MendariError,
     NoAssignment,
     NoteError,
@@ -210,7 +211,10 @@ def retry_headers(error: MendariError) -> dict[str, str]:
         seconds = clock.seconds_until_tomorrow()
     elif isinstance(cause, AccountRefused) and cause.reason == "rate_limited":
         seconds = RATE_LIMIT_RETRY_S
-    elif isinstance(cause, StoreBusy | Overloaded | Stopping | ConnectionsFull | OutOfResources):
+    elif isinstance(
+        cause,
+        StoreBusy | Overloaded | Stopping | ConnectionsFull | OutOfResources | LookupUnavailable,
+    ):
         seconds = retry_after_busy()
     else:
         return {}

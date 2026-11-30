@@ -30,6 +30,7 @@ no redirect is followed, and an answer is read as the agent contract or not at a
 from __future__ import annotations
 
 import ipaddress
+import socket
 import threading
 from collections.abc import Iterable
 from typing import Any
@@ -39,8 +40,8 @@ import httpcore
 import httpx
 
 from mendari.core.https_only import is_local_host
-from mendari.errors import ProviderError
-from mendari.providers.http import Budgeted, lookup, pool_size
+from mendari.errors import LookupUnavailable, ProviderError
+from mendari.providers.http import LOCAL_ERRNOS, Budgeted, NoLookup, lookup, pool_size, unanswered
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 # The NAT64 well-known prefix (RFC 6052): its last 32 bits are an IPv4 address.
@@ -60,6 +61,13 @@ class NotPublic(Exception):
     def __init__(self, why: str):
         self.why = why
         super().__init__(why)
+
+
+class NotLookedUp(Exception):
+    """A name this server could not look up now, which is no verdict on the name: every lookup
+    it may make at once under way (`http.NoLookup`), its own resolver out of time or saying to
+    try again (`http.unanswered`), or its host short of a thread for it. Raised from the cause,
+    which `http._failed` reads to place a call's failure."""
 
 
 def _literal(host: str) -> Address | None:
@@ -133,7 +141,14 @@ def public_addresses(host: str, port: int) -> list[str]:
         return [str(literal)]
     try:
         found = resolve(host, port)
-    except (OSError, UnicodeError):
+    except NoLookup as error:
+        raise NotLookedUp(str(error)) from error
+    except OSError as error:
+        local = not isinstance(error, socket.gaierror) and error.errno in LOCAL_ERRNOS
+        if unanswered(error) or local:
+            raise NotLookedUp("its name could not be looked up from this server now") from error
+        raise NotPublic("its name could not be looked up from this server") from None
+    except UnicodeError:
         raise NotPublic("its name could not be looked up from this server") from None
     addresses = [address for address in map(_literal, found) if address is not None]
     if not addresses:
@@ -165,10 +180,13 @@ def check_name(url: str) -> None:
 
 def check_public(url: str) -> None:
     """`invalid_endpoint` unless `url` leads to the public internet now (`public_addresses`):
-    checked when a connection is set and when it is checked on request."""
+    checked when a connection is set. A name this server could not look up now is no verdict on
+    it: `LookupUnavailable`, a `503` to send again."""
     host, port = _host_and_port(url)
     try:
         public_addresses(host, port)
+    except NotLookedUp:
+        raise LookupUnavailable() from None
     except NotPublic as error:
         raise ProviderError("invalid_endpoint", f"{error.why}: {HOW_TO_ALLOW}") from None
 
@@ -189,8 +207,10 @@ class PublicOnly(Budgeted):
     ) -> httpcore.NetworkStream:
         try:
             addresses = public_addresses(host, port)
+        except NotLookedUp as error:  # read through by `http._failed`: the deployment's, or time
+            raise httpcore.ConnectTimeout(str(error)) from error
         except NotPublic as error:
-            raise httpcore.ConnectError(error.why) from None
+            raise httpcore.ConnectError(error.why) from error
         failed: Exception | None = None
         for address in addresses:
             try:

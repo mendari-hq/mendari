@@ -229,6 +229,15 @@ def looked_up(host: str, port: int, seconds: float) -> list[str]:
     return found
 
 
+def unanswered(error: OSError) -> bool:
+    """Whether a lookup failed for want of an answer, not with one: its time ran out
+    (`TimeoutError`), or its resolver said to try again (`EAI_AGAIN`). The name's, or the
+    resolver's, which cannot be told apart."""
+    return isinstance(error, TimeoutError) or (
+        isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN
+    )
+
+
 def lookup(host: str, port: int) -> list[str]:
     """Every address `host` resolves to (`looked_up`), the wait held to what remains of the call
     under way, or to `LOOKUP_S` outside one."""
@@ -286,9 +295,9 @@ class Budgeted(httpcore.SyncBackend):
             addresses = looked_up(host, port, LOOKUP_S if left is None else left)
         except NoLookup as error:
             raise httpcore.ConnectError(str(error)) from error
-        except TimeoutError as error:
-            raise httpcore.ConnectTimeout(str(error)) from error
         except OSError as error:  # as httpcore maps the resolver's own failure
+            if unanswered(error):
+                raise httpcore.ConnectTimeout(str(error)) from error
             raise httpcore.ConnectError(str(error)) from error
         failed: Exception | None = None
         for address in addresses:

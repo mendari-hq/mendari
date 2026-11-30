@@ -39,12 +39,18 @@ from fastapi.testclient import TestClient
 from mendari.core.agent_store import AgentStore
 from mendari.core.connections import ConnectionStore
 from mendari.errors import (
+    AccountRefused,
+    ConnectionsFull,
+    Cut,
     DecisionUnrecorded,
     EvaluationCut,
     EvaluationUnrecorded,
     Exhausted,
+    LookupUnavailable,
     MendariError,
     NotMigrated,
+    OutboundFailed,
+    OutOfResources,
     Overloaded,
     PartlyDone,
     ProviderError,
@@ -222,12 +228,28 @@ def test_each_kind_of_unavailable_is_one_and_still_a_mendari_error() -> None:
         NotMigrated,
         WriterFenced,
         Overloaded,
+        Cut,
         Stopping,
         Exhausted,
+        ConnectionsFull,
+        OutOfResources,
+        OutboundFailed,
+        AccountRefused,
         EvaluationCut,
+        LookupUnavailable,
         PartlyDone,
     ):
         assert issubclass(kind, Unavailable) and issubclass(kind, MendariError), kind
+    # Every way the deployment cuts a run short is a `Cut`, which an evaluation's refusal carries.
+    for kind in (
+        Stopping,
+        Exhausted,
+        ConnectionsFull,
+        OutOfResources,
+        OutboundFailed,
+        AccountRefused,
+    ):
+        assert issubclass(kind, Cut), kind
 
 
 # -- where each answer was wrong ---------------------------------------------------------------

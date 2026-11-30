@@ -567,6 +567,20 @@ class EvaluationCut(Unavailable):
         )
 
 
+class LookupUnavailable(Unavailable):
+    """An address's name could not be looked up now, where a connection to it is set (ADR-0029,
+    point 4; `providers/reach.py` `check_public`): every lookup this process may make at once
+    was under way, or its resolver did not answer in time, or said to try again. Not a verdict on
+    the address, which may well be one: a route answers `503` with a `Retry-After`."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This server could not look the address's name up now: its lookups were all under "
+            "way, or its resolver did not answer in time. Nothing was changed: try again in a "
+            "moment."
+        )
+
+
 class Overloaded(Unavailable):
     """This process runs as much work that calls a model as it may at once (ADR-0029,
     `server/capacity.py`), or the caller's organization holds its share of it: refused at once,
