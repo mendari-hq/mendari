@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.support import merge_base
 from tests.support.merge_base import text_at_merge_base
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -804,6 +805,49 @@ def test_a_child_given_an_environment_of_its_own_is_measured_too(tmp_path: Path)
     report = json.loads((tmp_path / "measured.json").read_text())
     measured_files = {Path(name).name for name in report["files"]}
     assert measured_files & {"parent.py", "child.py", "bare.py"} == {"parent.py", "child.py"}
+
+
+def test_a_stacked_pull_request_is_held_to_the_floors_its_own_base_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On CI a pull request is compared with the merge base of its own base branch
+    (`GITHUB_BASE_REF`), not with main: B, stacked on A, which raised a floor, and lowering it
+    back to main's figure, is compared with A's floor and caught; compared with main, as before,
+    it passed. Anywhere else (no `GITHUB_BASE_REF`), main."""
+
+    def git(*arguments: str) -> str:
+        environment = {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+            "PATH": os.environ["PATH"],
+        }  # fmt: skip
+        done = subprocess.run(
+            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    floors = tmp_path / "floors.json"
+
+    def commit(figure: int) -> str:
+        floors.write_text(f'{{"core": {figure}}}\n')
+        git("add", ".")
+        git("commit", "-q", "-m", f"core at {figure}")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    git("update-ref", "refs/remotes/origin/main", commit(90))  # main
+    git("update-ref", "refs/remotes/origin/a", commit(95))  # A raises the floor
+    commit(90)  # B, on A, lowers it back to main's figure
+    monkeypatch.setattr(merge_base, "ROOT", tmp_path)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("GITHUB_BASE_REF", "a")
+    assert merge_base.bases() == ("origin/a",)
+    assert text_at_merge_base(floors) == '{"core": 95}\n'  # A's: B's 90 is lower, and fails
+    monkeypatch.delenv("GITHUB_BASE_REF")
+    assert merge_base.bases() == ("origin/main", "main")
+    assert text_at_merge_base(floors) == '{"core": 90}\n'  # main's: as before, B passed
 
 
 def test_no_floor_is_lower_than_the_merge_base_held() -> None:
