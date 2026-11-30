@@ -54,7 +54,11 @@ them fastest first, by what each took on the code as it is, and stops at the fir
 (`-x`): which test that is can change with the machine, the verdict cannot. A mutant is killed
 when any of its tests fails, whichever ran first, and a hang is detected as a kill is; the tests
 share no state (pytest-xdist runs them in any order). `PYTHONHASHSEED=0` fixes the rest: the
-order of tests that took the same time, and of every set a test walks.
+order of tests that took the same time, and of every set a test walks. Each mutant's session
+keeps its temporary files in a folder of its own (`tests/conftest.py`): hundreds of sessions
+side by side once cleaned pytest's shared folder at once, and a walk of it left unclosed failed a
+session whose tests all passed, so that a mutant no test kills read as killed (2 fresh runs in
+12; none of 4,734 sessions since).
 
 Exit status: 0 when the score holds, 1 when it does not, 2 when mutmut's results cannot be read.
 """

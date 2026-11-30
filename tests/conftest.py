@@ -192,8 +192,31 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+# Under mutation testing, a session's own folder for `tmp_path` (`pytest_configure`).
+_MUTANT_BASETEMP = pytest.StashKey[str]()
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     suite_parts.chosen(config)  # a part that is not k/n stops the run before it collects
+    # Under mutation testing each mutant's tests are a pytest session of their own, which
+    # mutmut forks, hundreds side by side. In one shared temporary root they would all make and
+    # clean pytest's numbered folders (`pytest-N`) at once, and a cleanup cut short leaves
+    # pytest's walk of that root unfinished: its `os.scandir` is finalized unclosed, and the
+    # warning that raises, an error here, fails a session whose tests all passed, so that a
+    # mutant no test kills reads as killed (2 fresh runs in 12, 2026-11-30;
+    # scripts/check_mutants.py). So such a session takes a folder of its own, made fresh, and
+    # removes it at its end (`pytest_unconfigure`). Before pytest's own `pytest_configure`,
+    # which reads it.
+    if "MUTANT_UNDER_TEST" in os.environ and config.option.basetemp is None:
+        config.option.basetemp = tempfile.mkdtemp(prefix="mendari-mutant-")
+        config.stash[_MUTANT_BASETEMP] = config.option.basetemp
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    own = config.stash.get(_MUTANT_BASETEMP, None)
+    if own is not None:
+        shutil.rmtree(own, ignore_errors=True)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

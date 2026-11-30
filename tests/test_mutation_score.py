@@ -494,3 +494,35 @@ def test_property_tests_draw_fixed_examples_under_mutation_testing(
     assert ran.returncode == 0, ran.stderr
     expected = ["mutation", "True", "True", "True", "True", "100"] if mutating else ["none"]
     assert ran.stdout.split() == expected
+
+
+@pytest.mark.parametrize("mutating", [True, False])
+def test_a_session_under_mutation_testing_keeps_its_temporary_files_apart(
+    tmp_path: Path, mutating: bool
+) -> None:
+    """Under mutmut (`MUTANT_UNDER_TEST` set) a session's `tmp_path` is in a folder of its own,
+    made fresh and removed at the session's end, never in the root pytest's numbered folders
+    share (`tests/conftest.py`, `pytest_configure`): hundreds of mutants' sessions side by side
+    cleaning that root left pytest's walk of it unclosed, a warning that failed a session whose
+    tests all passed, so that two fresh runs in twelve read a mutant no test kills as killed.
+    Any other run keeps pytest's own folders."""
+    test = tmp_path / "test_where.py"
+    test.write_text("def test_where(tmp_path):\n    print('AT', tmp_path)\n")
+    environment = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"}
+    if mutating:
+        environment["MUTANT_UNDER_TEST"] = "stats"
+    command = [sys.executable, "-m", "pytest", "-q", "-s", "-n", "0", "-p", "no:cacheprovider"]
+    ran = subprocess.run(
+        [*command, "-p", "tests.conftest", str(test)],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    (where,) = [Path(line[3:]) for line in ran.stdout.splitlines() if line.startswith("AT ")]
+    if mutating:
+        assert where.parent.name.startswith("mendari-mutant-"), where
+        assert not where.parent.exists()  # removed at the session's end
+    else:
+        assert where.parent.name.startswith("pytest-") and where.exists(), where
