@@ -192,8 +192,28 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-# Under mutation testing, a session's own folder for `tmp_path` (`pytest_configure`).
+# Under mutation testing, a session's own folder for `tmp_path` (`pytest_configure`), named with
+# the session's process: `mendari-mutant-<pid>-...`.
 _MUTANT_BASETEMP = pytest.StashKey[str]()
+_MUTANT_FOLDER = re.compile(r"mendari-mutant-(\d+)-[^/]+")
+
+
+def _sweep_mutant_folders(root: Path) -> None:
+    """Remove each mutant session's folder whose session is gone. A session stopped before its
+    end never reaches `pytest_unconfigure`: mutmut stops a mutant's tests at its limits
+    (SIGXCPU), and `scripts/check_mutants.py` stops one it runs again past its own (SIGKILL), so
+    their folders stayed (14 of them, 48 MB, after the re-check's runs). A folder whose process
+    is alive is that session's, and is never touched."""
+    for folder in root.glob("mendari-mutant-*-*"):
+        found = _MUTANT_FOLDER.fullmatch(folder.name)
+        if found is None or int(found[1]) == os.getpid():
+            continue
+        try:
+            os.kill(int(found[1]), 0)
+        except ProcessLookupError:
+            shutil.rmtree(folder, ignore_errors=True)
+        except PermissionError:
+            continue  # another user's process: alive
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -206,10 +226,12 @@ def pytest_configure(config: pytest.Config) -> None:
     # warning that raises, an error here, fails a session whose tests all passed, so that a
     # mutant no test kills reads as killed (2 fresh runs in 12, 2026-11-30;
     # scripts/check_mutants.py). So such a session takes a folder of its own, made fresh, and
-    # removes it at its end (`pytest_unconfigure`). Before pytest's own `pytest_configure`,
-    # which reads it.
+    # removes it at its end (`pytest_unconfigure`); and as it starts, it removes those of the
+    # sessions stopped before their end (`_sweep_mutant_folders`). Before pytest's own
+    # `pytest_configure`, which reads it.
     if "MUTANT_UNDER_TEST" in os.environ and config.option.basetemp is None:
-        config.option.basetemp = tempfile.mkdtemp(prefix="mendari-mutant-")
+        _sweep_mutant_folders(Path(tempfile.gettempdir()))
+        config.option.basetemp = tempfile.mkdtemp(prefix=f"mendari-mutant-{os.getpid()}-")
         config.stash[_MUTANT_BASETEMP] = config.option.basetemp
 
 

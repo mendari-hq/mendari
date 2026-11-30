@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -762,3 +763,72 @@ def test_ci_lists_the_records_a_pull_request_adds_against_its_merge_base() -> No
     (checked,) = [s for s in job["steps"] if "scripts/check_mutants.py" in s.get("run", "")]
     assert checked["env"] == {"BASE": "${{ github.event.pull_request.base.sha }}"}
     assert '${BASE:+--base "$BASE"}' in checked["run"]
+
+
+def test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts(
+    tmp_path: Path,
+) -> None:
+    """A mutant's session stopped before its end (mutmut's limits, SIGXCPU; a run again past its
+    own, SIGKILL) never reaches `pytest_unconfigure`, so its folder stayed: 14, 48 MB, after the
+    re-check's runs. Each folder is named with its session's process, and a session under
+    mutation testing removes, as it starts, every one whose process is gone; a live session's is
+    never touched (`tests/conftest.py`, `_sweep_mutant_folders`)."""
+    (tmp_path / "test_wait.py").write_text(
+        "import time\n"
+        "def test_wait(tmp_path):\n"
+        "    print('AT', tmp_path, flush=True)\n"
+        "    time.sleep(120)\n"
+    )
+    (tmp_path / "test_quick.py").write_text(
+        "def test_quick(tmp_path):\n    print('AT', tmp_path)\n"
+    )
+    environment = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "MUTANT_UNDER_TEST"
+        and not k.startswith(("MENDARI_TEST_", "MENDARI_LOCK_", "PYTEST_"))
+    }
+    environment["MUTANT_UNDER_TEST"] = "stats"
+    command = [sys.executable, "-m", "pytest", "-q", "-s", "-n", "0", "-p", "no:cacheprovider"]
+
+    def started(test: str) -> tuple[subprocess.Popen[str], Path]:
+        process = subprocess.Popen(
+            [*command, "-p", "tests.conftest", str(tmp_path / test)],
+            cwd=ROOT,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert process.stdout is not None
+        for line in process.stdout:
+            if line.startswith("AT "):
+                return process, Path(line[3:].strip()).parent
+        process.wait()
+        pytest.fail(f"the session ended before its test ran (exit {process.returncode})")
+
+    sessions: list[subprocess.Popen[str]] = []
+    live, live_folder = started("test_wait.py")
+    sessions.append(live)
+    try:
+        killed, killed_folder = started("test_wait.py")
+        sessions.append(killed)
+        killed.kill()  # as a limit stops it: no `pytest_unconfigure`
+        killed.communicate()
+        assert killed_folder.exists() and killed_folder.name.startswith(
+            f"mendari-mutant-{killed.pid}-"
+        )
+        quick, quick_folder = started("test_quick.py")
+        sessions.append(quick)
+        quick.communicate()
+        assert quick.returncode == 0
+        assert not killed_folder.exists()  # gone: its process is
+        assert live_folder.exists()  # kept: its session runs on
+        assert not quick_folder.exists()  # its own, removed at its end
+    finally:
+        for process in sessions:
+            if process.poll() is None:
+                process.kill()
+            if process.stdout is not None and not process.stdout.closed:
+                process.communicate()
+        shutil.rmtree(live_folder, ignore_errors=True)
