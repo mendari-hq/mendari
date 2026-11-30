@@ -447,42 +447,44 @@ class ConnectionsFull(Cut):
 
 class OutOfResources(Cut):
     """This process's host refused a remote call of work whose figures are an agent's what a
-    connection needs (ADR-0029, point 4): a file descriptor (`EMFILE`, `ENFILE`), buffer space or
-    memory (`ENOBUFS`, `ENOMEM`), a local port or a thread for its name's lookup
-    (`EADDRNOTAVAIL`, `EAGAIN`). The call was not made, which says nothing of the agent. A route
-    answers `503` with a `Retry-After`."""
+    connection needs, at every address of the service's name (ADR-0029, point 4): a file
+    descriptor (`EMFILE`, `ENFILE`), buffer space or memory (`ENOBUFS`, `ENOMEM`), a thread for
+    its name's lookup (`EAGAIN`), none of which a service's choices can lead the host to give
+    (`providers/http.py` `LOCAL_ERRNOS`). The call was not made, which says nothing of the agent.
+    A route answers `503` with a `Retry-After`."""
 
     status = 503
     reason: CutReason = "resources"
     advice = (
         "this server's host refused it what a connection needs (open files, buffers, memory or "
-        "a local port): send it again in a moment, and if it recurs, whoever runs this "
-        "deployment raises the host's limits (open files, above all)"
+        "a thread): send it again in a moment, and if it recurs, whoever runs this deployment "
+        "raises the host's limits (open files, above all)"
     )
 
     def __init__(self) -> None:
         super().__init__(
             "This server's host refused it what a connection to the service needs (open files, "
-            "buffers, memory or a local port), so a call this needed was not made and nothing "
-            "of it was kept. Send it again in a moment."
+            "buffers, memory or a thread), so a call this needed was not made and nothing of it "
+            "was kept. Send it again in a moment."
         )
 
 
 class OutboundFailed(Cut):
     """This deployment's own way out to the services it calls failed a remote call of work whose
     figures are an agent's (ADR-0029, point 4): its egress proxy (the deployment's client reads
-    `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`) could not be reached, or refused the tunnel itself
-    (`407`, `403`, before the service is reached), or its outbound settings make no call (a
-    proxy's address of a kind the client does not speak, a CA bundle it cannot read). The call
-    never reached the service. A route answers `503` with no `Retry-After`: asked again soon, it
-    fails the same until whoever runs the deployment sets it right."""
+    `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`) could not be reached, before the destination was
+    named to it, or its outbound settings make no call (a proxy's address of a kind the client
+    does not speak, a CA bundle it cannot read). The call never reached the service. An answer of
+    the proxy to the tunnel, whatever its status, is its verdict on where the call was going, and
+    the agent's. A route answers `503` with no `Retry-After`: asked again soon, it fails the same
+    until whoever runs the deployment sets it right."""
 
     status = 503
     reason: CutReason = "outbound"
     advice = (
         "this deployment's way out to the services it calls failed: its egress proxy could not "
-        "be reached or refused the call, or its outbound settings make no call (HTTPS_PROXY, "
-        "SSL_CERT_FILE): whoever runs this deployment sets them right, then send it again"
+        "be reached, or its outbound settings make no call (HTTPS_PROXY, SSL_CERT_FILE): "
+        "whoever runs this deployment sets them right, then send it again"
     )
 
     def __init__(self) -> None:

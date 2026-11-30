@@ -156,41 +156,47 @@ Read from the code and measured on 2026-11-28:
      daily count it keeps run out (the deployment's budget, `budget_exhausted`, or the
      organization's evaluation quota, `quota_exhausted` on `eval_<type>`: `count_ran_out`); its
      connections to the services it calls all in use, or its lookups of their names
-     (`connections`: the next point); its host refusing what a connection needs, with an error
-     no service can cause (a file descriptor, buffers, memory, a local port, a thread:
-     `resources`); its own way out failing (its egress proxy out of reach, or refusing the
-     tunnel itself with `407` or `403` before any service is reached, or outbound settings that
-     make no client: `outbound`); and its own account at a party that is not the agent under
-     evaluation, an `llm` variant's model provider called with the deployment's key, refused
-     (the key, `credential_unavailable`; the credit, `insufficient_credit`; the account's rate
-     limit, `rate_limited`), or one of its credentials found wanting before any call: a key its
-     settings lack, or hold in a form no header can carry (`MENDARI_AGENT_TOKEN`'s among them),
-     or the token an organization saved for the agent's connection that its keys cannot open
-     (`unreadable`). None of them says anything of the agent. The agent's: what a live decision
-     of the same case would meet alike. That is every answer of the agent's own service,
-     whatever its status and whoever holds the token it is called with (an organization's
-     connection, the deployment's `MENDARI_AGENT_TOKEN`), since a service could otherwise void
-     the runs it does badly in by refusing them; every answer of its model provider but a
-     refusal of the deployment's account (a `529`, an answer that is not one); every other
-     failure of the connection (refused, reset, its TLS, a name that does not resolve, or whose
-     lookup did not answer in time); its time under the bounds it is served with (its own
-     timeout and the decision's deadline); the case (`invalid_input`); and how it is set up here
-     (`not_configured`, `invalid_endpoint`): a report that counts them says what a person would
-     see live. `tests/test_failure_sides.py` holds every exception httpx raises and every status
-     to the rule, and each refusal of Mendari's own through both its clients. Every place the
-     deployment stops a call marks the run (`providers.base.Run`, one mark), and a marked run
-     makes no call from then on and is never kept: the route saves nothing, a slice keeps none
-     of its cases and gives its claim back, so the next call (another instance's, after a stop)
-     takes it at once, and what the calls made used is in the usage ledger. The refusal says
-     what to do, and who does it. A busy store's is a `503` with a `Retry-After`
-     (`EvaluationUnrecorded`: run it again in a moment), and so are a stop's and those of
-     connections all in use or a host short of what one needs (`EvaluationCut`: run it again, on
-     another instance or in a moment); a count's is a `429` with one until local midnight (raise
-     the budget or the quota, or run it again tomorrow), and an account's rate limit's a `429`
-     with a minute's; the deployment's way out, a key, its credit and a sealed token are a `503`
-     with none, since asked again soon each fails the same until a person acts (whoever runs the
-     deployment, or an administrator who sets the token again). The security log says
-     `eval.unrecorded` with the wait or the reason (`stop`, `budget_exhausted`,
+     (`connections`: the next point); its host refusing what a connection needs at every address
+     of the service's name, with an error no choice of the service's (its DNS records, its
+     addresses, its answers, its timing) can lead it to give (a file descriptor, buffers,
+     memory, a thread: `resources`; `providers/http.py` says why of each, and why not
+     `EADDRNOTAVAIL`, which a host with IPv6 switched off gives for any IPv6 address a service's
+     DNS names); its own way out failing (its egress proxy out of reach, before the destination
+     is named to it, or outbound settings that make no client: `outbound`); and its own account
+     at a party that is not the agent under evaluation, an `llm` variant's model provider called
+     with the deployment's key, refused (the key, `credential_unavailable`; the credit,
+     `insufficient_credit`; the account's rate limit, `rate_limited`), or one of its credentials
+     found wanting before any call: a key its settings lack, or hold in a form no header can
+     carry (`MENDARI_AGENT_TOKEN`'s among them), or the token an organization saved for the
+     agent's connection that its keys cannot open (`unreadable`). None of them says anything of
+     the agent. The agent's: what a live decision of the same case would meet alike. That is
+     every answer of the agent's own service, whatever its status and whoever holds the token it
+     is called with (an organization's connection, the deployment's `MENDARI_AGENT_TOKEN`),
+     since a service could otherwise void the runs it does badly in by refusing them; every
+     answer of its model provider but a refusal of the deployment's account (a `529`, an answer
+     that is not one); every answer of an egress proxy to the tunnel, whatever its status (its
+     verdict on where the call was going, and where that is, the service's DNS says: a guard
+     answers a destination it denies `403` or `407` alike); every other failure of the
+     connection (refused, reset, its TLS, an address this host cannot route to, a name that does
+     not resolve, or whose lookup did not answer in time), the failure of the first address that
+     gave a verdict standing for a name's, never a later address's; its time under the bounds it
+     is served with (its own timeout and the decision's deadline); the case (`invalid_input`);
+     and how it is set up here (`not_configured`, `invalid_endpoint`): a report that counts them
+     says what a person would see live. `tests/test_failure_sides.py` holds every exception
+     httpx raises and every status to the rule, and each refusal of Mendari's own through both
+     its clients. Every place the deployment stops a call marks the run (`providers.base.Run`,
+     one mark), and a marked run makes no call from then on and is never kept: the route saves
+     nothing, a slice keeps none of its cases and gives its claim back, so the next call
+     (another instance's, after a stop) takes it at once, and what the calls made used is in the
+     usage ledger. The refusal says what to do, and who does it. A busy store's is a `503` with
+     a `Retry-After` (`EvaluationUnrecorded`: run it again in a moment), and so are a stop's and
+     those of connections all in use or a host short of what one needs (`EvaluationCut`: run it
+     again, on another instance or in a moment); a count's is a `429` with one until local
+     midnight (raise the budget or the quota, or run it again tomorrow), and an account's rate
+     limit's a `429` with a minute's; the deployment's way out, a key, its credit and a sealed
+     token are a `503` with none, since asked again soon each fails the same until a person acts
+     (whoever runs the deployment, or an administrator who sets the token again). The security
+     log says `eval.unrecorded` with the wait or the reason (`stop`, `budget_exhausted`,
      `quota_exhausted`, `connections`, `resources`, `outbound`, `credential_unavailable`,
      `insufficient_credit`, `rate_limited`, `unreadable`). The connection check is a run too: a
      call the deployment stopped is refused the same way, never "it could not answer". A report
@@ -203,19 +209,19 @@ Read from the code and measured on 2026-11-28:
      deployment's client, and the one connections set in the console are called through), and
      each holds a connection for every call the process's slots admit at once (point 6): an
      evaluation asks eight cases at once (`EVAL_WORKERS`) and a hook one, so
-     (`MENDARI_MAX_DECISIONS` less the hooks' four) times eight, and four, which is 228 by
-     default; with no bound on the work at once, the threads times eight; a command, its
-     `--workers`. A call that finds every connection lent fails at once (`connections`), the
+     (`MENDARI_MAX_DECISIONS` less the slots the hooks keep) times eight, and those slots, which
+     is 228 by default; with no bound on the work at once, the threads times eight; a command,
+     its `--workers`. A call that finds every connection lent fails at once (`connections`), the
      backstop of a bound that holds. The pools held 64 and 32, so a ninth evaluation at once (a
-     fifth, through connections set in the console) waited for one, and a wait that outlasted
-     its call's timeout failed as the agent's `timeout` and was kept. A call's own time, its
-     timeout, begins when it has its connection (connecting, or its first write on one kept
-     alive), never when it asks its pool; its decision's deadline, and a stop's drain, bound the
-     whole, as for a live decision. The other waits before a call are Mendari's as well, and
-     none is the service's time: a slot is taken when the work is admitted, before its deadline
-     begins, and is never waited for (point 6); the daily budget's count and the organization's
-     connection for the agent are read before the call begins, within the decision's deadline,
-     and a wait there that runs out is `store_busy`.
+     fifth, through connections set in the console) could wait for one, and a wait that
+     outlasted its call's timeout failed as the agent's `timeout` and was kept. A call's own
+     time, its timeout, begins when it has its connection (connecting, or its first write on one
+     kept alive), never when it asks its pool; its decision's deadline, and a stop's drain,
+     bound the whole, as for a live decision. The other waits before a call are Mendari's as
+     well, and none is the service's time: a slot is taken when the work is admitted, before its
+     deadline begins, and is never waited for (point 6); the daily budget's count and the
+     organization's connection for the agent are read before the call begins, within the
+     decision's deadline, and a wait there that runs out is `store_busy`.
    - A name's lookup is held to its call's time. The system's resolver cannot be ended from
      outside, and httpx's bound on connecting does not cover it: a resolver that did not answer
      held a call 10.0 to 10.1 s in the release image (glibc's 5 s, twice), past the call's
@@ -647,6 +653,27 @@ certainty, and checked each place a call can fail against it. Each was fixed tes
   measures what it proves as load leaves it (a decision thread's CPU, not the wall clock; a try
   counted where it begins), each passing alone and under the load.
 
+**The fourth re-check.** A sixth engineer checked those fixes while they were being finished,
+and found places where the rule's own lists did not hold. Each was fixed test first:
+
+- **An address this host cannot route to** (R4-1). Linux gives `EADDRNOTAVAIL` for a connect to
+  any IPv6 address where IPv6 is switched off (`net.ipv6.conf.all.disable_ipv6=1`, a hardened
+  host's setting), and the resolver gives a name's AAAA record after its A record. Each address
+  was tried in turn and the last one's failure raised, read as no local port left: a service
+  with both records that refused one connection at its IPv4 address voided its own run (in the
+  release image, a run cut where the commit before kept 32 `provider_unavailable`; kept again
+  now). `EADDRNOTAVAIL` is the agent's, a later address's failure never stands for an earlier
+  one's verdict, and a call is the host's only where every address failed for a reason of the
+  host's own. Beside each errno left, the code says why no choice of a service's can lead the
+  host to give it.
+- **A proxy's verdict on a destination** (R4-2). An egress proxy's answer to a tunnel is its
+  verdict on where the call was going: one that guards against server-side request forgery
+  (stock Squid) refuses a name that resolves to loopback or a link-local address with `403`, and
+  a guard such as Smokescreen answers a destination it denies with `407`. A service could void
+  its run by pointing its name there. Every answer of a proxy to the tunnel is the agent's now,
+  as a `502` is; the deployment's is what fails before the destination is named, the proxy out
+  of reach.
+
 Left as they are:
 
 - A database wait already under way at a stop keeps its bound (a free connection's or a
@@ -655,6 +682,9 @@ Left as they are:
   which a stop may cut.
 - A `COMMIT` cut by the watchdog is a `500` whose outcome is unknown, and is not tried again:
   until wave E4, a caller's retry could repeat the work.
+- A deployment whose egress proxy turns its calls away (its credentials wrong, the agent's
+  service not on its list) has every call of an evaluation fail, as the agent's: the report
+  shows it whole and plainly broken, no case answered, nothing automated.
 - A hang seen once in four local Postgres runs was not reproduced. A test container started
   without the settings CI gives it (no `fsync`) logged checkpoints of 509 and 639 s, which stall
   commits as it was seen.

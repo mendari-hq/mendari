@@ -64,30 +64,31 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   (from the signal it makes no new call, and one under way then is not kept: the drain fails its
   calls as `timeout`), a daily count that ran out part-way (the deployment's budget,
   `MENDARI_LLM_DAILY_LIMIT`, or the organization's evaluation quota, `eval_llm`), its
-  connections to the services it calls all in use, its host short of what a connection needs
-  (open files, a local port), its own egress proxy or outbound settings, and its own account at
-  an `llm` variant's model provider refusing its key, its credit or its rate, or a key or a
-  sealed token it cannot send. An evaluation would count each call not made as an answer that
-  failed, and so read safer than the agent is: it makes no call after the cut, the route saves
-  nothing, and a store job's slice keeps none of its cases and gives its claim back, so the next
-  call, another instance's after a stop, takes it at once. The answer says what to do: a busy
-  store's is a `503` (`EvaluationUnrecorded`: run it again in a moment), a stop's, a full pool's
-  and a host's a `503` (`EvaluationCut`: run it again), each with its `Retry-After`; a count's a
-  `429` until midnight (raise the budget or the quota, or run it again tomorrow), the model
-  provider's rate limit a `429` for a minute (raise the account's limit if it recurs: an
-  evaluation asks eight cases at once); the deployment's egress, keys, credit or a sealed token
-  a `503` with no `Retry-After`, which says who sets it right. An evaluation over its quota used
-  to be kept, its calls left counted as `quota_exhausted` failures, and one its model provider
-  turned away, its cases counted as the agent's failures. What is the agent's is kept as it is:
-  every answer of the agent's own service, whatever its status and whoever holds its token, a
-  connection that fails, and a service that runs past its own timeout or the decision's
-  deadline, as it would for a live decision. The connection check is refused the same way, never
-  "it could not answer": a token this deployment's keys cannot open is a `503` that says to set
-  it again, where it was the check's own result. An evaluation that was paid for is kept as a
-  decision's record is: its report, or a slice's cases, tried again until the deadline (`mendari
-  eval --db` too), else what its calls used is in the usage ledger, the answer is a `503` and
-  the security log says `eval.unrecorded`, with the reason. A job's calls are now in the usage
-  ledger too, each slice's with its cases.
+  connections to the services it calls all in use, its host short of what a connection needs at
+  every address of the service (open files, memory), its own egress proxy out of reach or
+  outbound settings that make no call, and its own account at an `llm` variant's model provider
+  refusing its key, its credit or its rate, or a key or a sealed token it cannot send. An
+  evaluation would count each call not made as an answer that failed, and so read safer than the
+  agent is: it makes no call after the cut, the route saves nothing, and a store job's slice
+  keeps none of its cases and gives its claim back, so the next call, another instance's after a
+  stop, takes it at once. The answer says what to do: a busy store's is a `503`
+  (`EvaluationUnrecorded`: run it again in a moment), a stop's, a full pool's and a host's a
+  `503` (`EvaluationCut`: run it again), each with its `Retry-After`; a count's a `429` until
+  midnight (raise the budget or the quota, or run it again tomorrow), the model provider's rate
+  limit a `429` for a minute (raise the account's limit if it recurs: an evaluation asks eight
+  cases at once); the deployment's egress, keys, credit or a sealed token a `503` with no
+  `Retry-After`, which says who sets it right. An evaluation over its quota used to be kept, its
+  calls left counted as `quota_exhausted` failures, and one its model provider turned away, its
+  cases counted as the agent's failures. What is the agent's is kept as it is: every answer of
+  the agent's own service, whatever its status and whoever holds its token, a connection that
+  fails, and a service that runs past its own timeout or the decision's deadline, as it would
+  for a live decision. The connection check is refused the same way, never "it could not
+  answer": a token this deployment's keys cannot open is a `503` that says to set it again,
+  where it was the check's own result. An evaluation that was paid for is kept as a decision's
+  record is: its report, or a slice's cases, tried again until the deadline (`mendari eval --db`
+  too), else what its calls used is in the usage ledger, the answer is a `503` and the security
+  log says `eval.unrecorded`, with the reason. A job's calls are now in the usage ledger too,
+  each slice's with its cases.
 - **No call waits for one of Mendari's own connections, nor for a name's lookup past its time.**
   The connections to the services Mendari calls held 64 (32 for connections set in the console),
   and a call that waited for one past its timeout failed as its service's `timeout`. Each pool

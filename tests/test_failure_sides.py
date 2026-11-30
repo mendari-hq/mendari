@@ -21,9 +21,12 @@ badly in (the lead's H2).
   provider refusing its key (`401`, `403`), finding its credit spent (`402`) or its rate limit
   reached (`429`); and, told apart before any call, a key it has not, a token of its settings
   no header can carry, an organization's saved token its own keys cannot open (n3).
-- **The deployment's way out**: its egress proxy, out of reach or refusing the tunnel itself
-  (`407`, `403`, before the service is reached), and its host short of what a connection needs
-  (a real `EMFILE`, in a process of its own).
+- **The deployment's way out**: its egress proxy out of reach, before the destination is named
+  to it (every answer of a proxy to the tunnel, `407` and `403` among them, is its verdict on
+  where the call was going, which the service's DNS chooses: the agent's, re-check 4, R4-2), and
+  its host short of what a connection needs (a real `EMFILE`, in a process of its own) at every
+  address of the name: an address this host cannot route to (IPv6 off) is no verdict of the
+  host's own (R4-1).
 - **A name's lookup is held to the call's time, and never waited for** (D, H1): a resolver that
   does not answer holds the system's lookup 10 s with glibc's defaults (measured in the
   release's image); calls for one name share one lookup, and one that cannot be begun fails at
@@ -36,9 +39,12 @@ The route tests run on SQLite and Postgres (`db_target`)."""
 from __future__ import annotations
 
 import errno
+import ipaddress
 import json
+import os
 import socket
 import socketserver
+import ssl
 import subprocess
 import sys
 import threading
@@ -76,7 +82,7 @@ from tests.test_agent_connections import (  # noqa: F401 - fixtures
     put,
 )
 from tests.test_agent_provider import make_agent_provider
-from tests.test_cut_evaluations import CALM, DATASET, EVALS
+from tests.test_cut_evaluations import CALM, DATASET, EVALS, shown
 from tests.test_store_busy import server
 from tests.test_store_uploads import ORG_A, Store
 from tests.test_usage_ledger import completion, even, gateway
@@ -188,8 +194,11 @@ def test_every_exception_httpx_raises_is_placed_on_one_side() -> None:
         (errno.ENFILE, DEPLOYMENT),  # the host's
         (errno.ENOBUFS, DEPLOYMENT),
         (errno.ENOMEM, DEPLOYMENT),
-        (errno.EADDRNOTAVAIL, DEPLOYMENT),  # no local port left
-        (errno.EAGAIN, DEPLOYMENT),  # Linux's word for the same, and a lookup's thread's
+        (errno.EAGAIN, DEPLOYMENT),  # a lookup's thread not started (Mendari raises it)
+        # A connect to any IPv6 address where IPv6 is switched off, as well as no local port
+        # left: the address is the service's DNS's choice (re-check 4, R4-1).
+        (errno.EADDRNOTAVAIL, AGENT),
+        (errno.EAFNOSUPPORT, AGENT),
         (errno.ECONNREFUSED, AGENT),
         (errno.ECONNRESET, AGENT),
         (errno.EHOSTUNREACH, AGENT),
@@ -213,6 +222,118 @@ def test_a_connection_s_failure_is_the_deployment_s_where_its_own_host_refused_i
     # A failed lookup's number is an `EAI_*` code, of another space: never read as an errno (H3).
     found, _ = side_of(caused(httpx.ConnectError, socket.gaierror(number, "zq")))
     assert found == AGENT
+    # Nor a TLS error's, an `SSL_ERROR_*` code: what the service's TLS answers (R4-1, 3).
+    found, _ = side_of(caused(httpx.ConnectError, ssl.SSLError(number, "zq")))
+    assert found == AGENT
+
+
+# -- a name's addresses, tried in turn (re-check 4, R4-1) ---------------------------------------
+
+V4, V6 = "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"  # public; never connected to
+TIMED_OUT = 0  # an address that took no connection in time, which has no errno
+# The failures of a name's two addresses, in the order they are tried, and where the call is
+# placed: the deployment's only where every address failed for a reason of the host's own.
+ADDRESSES: dict[str, tuple[tuple[int, int], str, str]] = {
+    "refused, then IPv6 off": (
+        (errno.ECONNREFUSED, errno.EADDRNOTAVAIL),
+        AGENT,
+        "provider_unavailable",
+    ),
+    "IPv6 off, then refused": (
+        (errno.EADDRNOTAVAIL, errno.ECONNREFUSED),
+        AGENT,
+        "provider_unavailable",
+    ),
+    "timed out, then IPv6 off": ((TIMED_OUT, errno.EADDRNOTAVAIL), AGENT, "timeout"),
+    "unreachable at each": (
+        (errno.EADDRNOTAVAIL, errno.ENETUNREACH),
+        AGENT,
+        "provider_unavailable",
+    ),
+    "refused, then the host's own": (
+        (errno.ECONNREFUSED, errno.EMFILE),
+        AGENT,
+        "provider_unavailable",
+    ),
+    "the host's own, then refused": (
+        (errno.EMFILE, errno.ECONNREFUSED),
+        AGENT,
+        "provider_unavailable",
+    ),
+    "the host's own, then IPv6 off": (
+        (errno.EMFILE, errno.EADDRNOTAVAIL),
+        AGENT,
+        "provider_unavailable",
+    ),
+    "the host's own at each": ((errno.EMFILE, errno.ENFILE), DEPLOYMENT, "unavailable"),
+}
+
+
+@pytest.fixture
+def two_addresses(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[tuple[int, int]], None]]:
+    """Every name resolves to `V4` and then `V6`, and a connection to each fails as `failures`
+    says, as the kernel's answer reaches httpcore: an `OSError` its `ConnectError` is raised
+    from, or a `ConnectTimeout`."""
+
+    def give(failures: tuple[int, int]) -> None:
+        by_address = dict(zip((V4, V6), failures, strict=True))
+
+        def looked_up(host: str, port: int, seconds: float) -> list[str]:
+            with suppress(ValueError):
+                return [str(ipaddress.ip_address(host))]
+            return [V4, V6]
+
+        def connect(_: Any, host: str, port: int, *args: Any, **kwargs: Any) -> Any:
+            number = by_address[host]
+            if number == TIMED_OUT:
+                raise httpcore.ConnectTimeout("timed out")
+            try:  # as httpcore's `map_exceptions` raises it: from the socket's error, and in it
+                raise OSError(number, os.strerror(number))
+            except OSError as cause:
+                raise httpcore.ConnectError(str(cause)) from cause
+
+        monkeypatch.setattr(http, "looked_up", looked_up)
+        monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", connect)
+        http.close_shared_client()
+
+    yield give
+    http.close_shared_client()
+
+
+@pytest.mark.parametrize("pair", list(ADDRESSES))
+@pytest.mark.parametrize("through", ["the deployment's client", "the public client"])
+def test_a_name_s_addresses_are_placed_together_never_by_the_last_tried(
+    two_addresses: Callable[[tuple[int, int]], None], pair: str, through: str
+) -> None:
+    """Re-check 4's R4-1. A host with IPv6 switched off (`net.ipv6.conf.all.disable_ipv6=1`, as
+    hardened hosts and containers given the sysctl are) gives `EADDRNOTAVAIL` for a connect to
+    any IPv6 address, and the resolver gives a name's AAAA record after its A record. Each
+    address was tried in turn and the last one's failure raised, read as no local port left: a
+    service with both records that refused one connection at its IPv4 address voided its own
+    run. A later address's failure never stands for an earlier one's verdict now, and the call is
+    the deployment's only where every address failed for a reason of the host's own."""
+    failures, side, code = ADDRESSES[pair]
+    two_addresses(failures)
+    client = None if through == "the deployment's client" else reach.public_client()
+    with measuring() as run, pytest.raises(ProviderError) as failed:
+        http.post_json(
+            client, "https://live.example/decide", {}, headers={}, timeout_s=3,
+            allowed=client is not None,
+        )  # fmt: skip
+    assert ((DEPLOYMENT if run.cut is not None else AGENT), failed.value.code) == (side, code)
+
+
+def test_the_failure_a_name_s_connection_raises_is_its_first_verdict(
+    two_addresses: Callable[[tuple[int, int]], None],
+) -> None:
+    """The refusal at the first address, not the second address's `EADDRNOTAVAIL`, through
+    both network backends (the deployment's client's and the public client's)."""
+    two_addresses((errno.ECONNREFUSED, errno.EADDRNOTAVAIL))
+    for backend in (http.Budgeted(), reach.PublicOnly()):
+        with pytest.raises(httpcore.ConnectError) as failed:
+            backend.connect_tcp("live.example", 443, timeout=3)
+        cause = failed.value.__cause__
+        assert isinstance(cause, OSError) and cause.errno == errno.ECONNREFUSED, backend
 
 
 def test_the_deployment_s_proxy_is_the_deployment_s_and_what_it_cannot_reach_the_agent_s() -> None:
@@ -221,15 +342,17 @@ def test_the_deployment_s_proxy_is_the_deployment_s_and_what_it_cannot_reach_the
     no_lookup = caused(httpx.ConnectError, http.NoLookup("zq: as many as it may"))
     assert side_of(no_lookup) == (DEPLOYMENT, "unavailable")
     for said, side in (
-        ("407 Proxy Authentication Required", DEPLOYMENT),
-        ("403 Forbidden", DEPLOYMENT),
+        # Every answer of a proxy to the tunnel is its verdict on the destination, which the
+        # service's DNS chose: a guard answers a destination it denies `403` or `407` (R4-2).
+        ("407 Proxy Authentication Required", AGENT),
+        ("403 Forbidden", AGENT),
         ("502 Bad Gateway", AGENT),  # the service out of the proxy's reach
         ("504 Gateway Timeout", AGENT),
         ("SOCKS handshake failed", AGENT),
     ):
         assert side_of(made(httpx.ProxyError, said))[0] == side, said
     with measuring() as run:
-        http._failed(made(httpx.ProxyError, "407 Proxy Authentication Required"))
+        http._failed(unreachable)
     assert isinstance(run.cut, OutboundFailed)
 
 
@@ -576,12 +699,19 @@ def through_the_proxy() -> tuple[str, str]:
     return (DEPLOYMENT if run.cut is not None else AGENT), failed.value.code
 
 
-def test_a_proxy_that_refuses_the_tunnel_on_its_own_account_is_the_deployment_s(
+def test_every_answer_of_a_proxy_to_the_tunnel_is_the_agent_s(
     proxied: Callable[[str], None],
 ) -> None:
+    """A proxy's answer to `CONNECT` is its verdict on the destination, and where that is the
+    service's DNS says at that moment: an egress proxy that guards against server-side request
+    forgery refuses a name that resolves to loopback or a link-local address (stock Squid does,
+    with `403`), and a guard such as Smokescreen answers a destination it denies `407`. So a
+    service could void its own run by pointing its name there (re-check 4, R4-2): every answer
+    is the agent's, as a `502` is, and the deployment's is what fails before the destination is
+    named (the proxy out of reach, below)."""
     for status, side in (
-        (b"407 Proxy Authentication Required", DEPLOYMENT),
-        (b"403 Forbidden", DEPLOYMENT),
+        (b"407 Proxy Authentication Required", AGENT),
+        (b"403 Forbidden", AGENT),
         (b"502 Bad Gateway", AGENT),  # it could not reach the service
     ):
         proxy = Proxy(b"HTTP/1.1 " + status + b"\r\ncontent-length: 0\r\n\r\n")
@@ -602,9 +732,28 @@ def test_a_proxy_out_of_reach_is_the_deployment_s(proxied: Callable[[str], None]
     assert through_the_proxy() == (DEPLOYMENT, "unavailable")
 
 
-def test_an_evaluation_whose_proxy_refused_it_is_refused_with_what_to_do(
+def test_an_evaluation_whose_proxy_is_out_of_reach_is_refused_with_what_to_do(
     db_target: str, monkeypatch: pytest.MonkeyPatch, proxied: Callable[[str], None]
 ) -> None:
+    monkeypatch.setenv("MENDARI_AGENT_URL", "https://agent.test/v1/decide")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]  # nothing listens here once it is closed
+    proxied(f"http://127.0.0.1:{port}")
+    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 503, answer.text
+    assert "retry-after" not in answer.headers
+    assert "egress proxy" in answer.json()["detail"]
+    assert client.get("/api/evals").json() == []
+
+
+def test_an_evaluation_whose_proxy_answers_every_tunnel_407_is_kept_plainly_broken(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, proxied: Callable[[str], None]
+) -> None:
+    """What reading every answer of a proxy as the agent's leaves (R4-2): a deployment whose
+    proxy credentials are wrong has every call of its evaluation fail, the agent's. The report
+    shows it whole: no case answered, each one's call failed, nothing automated."""
     monkeypatch.setenv("MENDARI_AGENT_URL", "https://agent.test/v1/decide")
     proxy = Proxy(b"HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n")
     try:
@@ -614,10 +763,11 @@ def test_an_evaluation_whose_proxy_refused_it_is_refused_with_what_to_do(
     finally:
         proxy.shutdown()
         proxy.server_close()
-    assert answer.status_code == 503, answer.text
-    assert "retry-after" not in answer.headers
-    assert "egress proxy" in answer.json()["detail"]
-    assert client.get("/api/evals").json() == []
+    assert answer.status_code == 200, answer.text
+    report = answer.json()
+    assert set(report["errors"]) == {"provider_unavailable"}, report["errors"]
+    assert shown(report)["AUTO"] == 0
+    assert len(client.get("/api/evals").json()) == 1  # kept, as the agent's
 
 
 def test_a_settings_proxy_the_client_cannot_speak_is_the_deployment_s(

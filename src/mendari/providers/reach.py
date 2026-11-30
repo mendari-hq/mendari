@@ -41,7 +41,15 @@ import httpx
 
 from mendari.core.https_only import is_local_host
 from mendari.errors import LookupUnavailable, ProviderError
-from mendari.providers.http import LOCAL_ERRNOS, Budgeted, NoLookup, lookup, pool_size, unanswered
+from mendari.providers.http import (
+    LOCAL_ERRNOS,
+    Budgeted,
+    NoLookup,
+    connect_failure,
+    lookup,
+    pool_size,
+    unanswered,
+)
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 # The NAT64 well-known prefix (RFC 6052): its last 32 bits are an IPv4 address.
@@ -211,7 +219,7 @@ class PublicOnly(Budgeted):
             raise httpcore.ConnectTimeout(str(error)) from error
         except NotPublic as error:
             raise httpcore.ConnectError(error.why) from error
-        failed: Exception | None = None
+        failures: list[Exception] = []
         for address in addresses:
             try:
                 return super().connect_tcp(
@@ -222,9 +230,8 @@ class PublicOnly(Budgeted):
                     socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
-                failed = error
-        assert failed is not None  # `addresses` is never empty
-        raise failed
+                failures.append(error)
+        raise connect_failure(failures)  # `addresses` is never empty: the first verdict
 
 
 class _PublicTransport(httpx.HTTPTransport):

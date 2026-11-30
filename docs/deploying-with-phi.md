@@ -946,24 +946,25 @@ answer that failed, and so read safer than the agent is. What cuts it is a failu
 for certain arose on its own side: a call whose budget could not be counted (a busy store), a
 stop (from the signal an evaluation makes no new call, and one under way then is not kept), a
 daily count that ran out part-way (above), its connections to the services it calls all in use,
-its host short of what a connection needs (open files, a local port), its own egress proxy or
-outbound settings, and its own account at an `llm` variant's model provider refusing its key,
-its credit or its rate, or a key or a connection's sealed token it cannot send. The evaluation
-route saves nothing, and a store job's slice keeps none of its cases and gives its claim back, so
-the next call takes it at once. A busy store's answer is a `503` (`EvaluationUnrecorded`): run it
-again once the database answers; a stop's, a full pool's and a host's are a `503`
-(`EvaluationCut`): run it again, and another instance, or this one once it has room, takes it.
-The model provider's rate limit is a `429` for a minute: an evaluation asks eight cases at once,
-so on an account whose limit is below that pace a server's evaluation cannot finish until the
-limit is raised (`mendari eval --workers 1` asks one at a time). Your egress proxy, a key, the
-credit and a token that cannot be opened are a `503` with no `Retry-After`: they fail the same
-until you set them right (a token, its organization's administrator sets again). What the
-agent's service does is the agent's, and kept as it is: every answer it gives, whatever its
-status and whoever holds its token, and a connection that fails, or runs past its own timeout or
-the decision's deadline, would do so for a live decision too. An evaluation that was paid for is
-kept as a decision's record is: its report, or a slice's cases, tried again until the decision
-deadline, else what its calls used is in the usage ledger, the answer is a `503`
-(`EvaluationUnrecorded`), and the security log says `eval.unrecorded`, with the reason.
+its host short of what a connection needs at every address of the service (open files, memory),
+its own egress proxy out of reach or outbound settings that make no call, and its own account at
+an `llm` variant's model provider refusing its key, its credit or its rate, or a key or a
+connection's sealed token it cannot send. The evaluation route saves nothing, and a store job's
+slice keeps none of its cases and gives its claim back, so the next call takes it at once. A
+busy store's answer is a `503` (`EvaluationUnrecorded`): run it again once the database answers;
+a stop's, a full pool's and a host's are a `503` (`EvaluationCut`): run it again, and another
+instance, or this one once it has room, takes it. The model provider's rate limit is a `429` for
+a minute: an evaluation asks eight cases at once, so on an account whose limit is below that
+pace a server's evaluation cannot finish until the limit is raised (`mendari eval --workers 1`
+asks one at a time). Your egress proxy, a key, the credit and a token that cannot be opened are
+a `503` with no `Retry-After`: they fail the same until you set them right (a token, its
+organization's administrator sets again). What the agent's service does is the agent's, and kept
+as it is: every answer it gives, whatever its status and whoever holds its token, and a
+connection that fails, or runs past its own timeout or the decision's deadline, would do so for
+a live decision too. An evaluation that was paid for is kept as a decision's record is: its
+report, or a slice's cases, tried again until the decision deadline, else what its calls used is
+in the usage ledger, the answer is a `503` (`EvaluationUnrecorded`), and the security log says
+`eval.unrecorded`, with the reason.
 
 **Liveness** is `GET /api/health/live`: answered with no thread, no credential and no database,
 so neither slow models nor a database outage make a liveness probe restart a server that is

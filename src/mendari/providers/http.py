@@ -29,14 +29,17 @@ its own side is the deployment's, and marks the run the call belongs to (`provid
 one it cannot tell from the service's own is the agent's. `_failed` places each exception httpx
 raises, and `post_json` each status: `tests/test_failure_sides.py` holds every one to a table.
 The deployment's, where nothing the service does can make it: its pools with every connection,
-or every lookup, in use (`ConnectionsFull`), its host short of what a connection needs
-(`OutOfResources`: an errno of `LOCAL_ERRNOS`), its own way out (`OutboundFailed`: its egress
-proxy out of reach or refusing the tunnel itself, `407` or `403`; outbound settings that make no
-client), each a call not made (`not_made`, `unavailable`); and, for a call on its own account at
-a party that is not the agent under evaluation (`account`: an `llm` variant's model provider),
-that account's refusal (`account_refused`). The agent's, as a live decision of the same case
-would meet it: every answer of the agent's own service, whatever its status and whoever holds
-its token, every other failure of the connection, and its time.
+or every lookup, in use (`ConnectionsFull`), its host short of what a connection needs at every
+address of the name (`OutOfResources`: an errno of `LOCAL_ERRNOS`, each with why no service can
+lead the host to give it), its own way out (`OutboundFailed`: its egress proxy out of reach,
+before the destination is named to it; outbound settings that make no client), each a call not
+made (`not_made`, `unavailable`); and, for a call on its own account at a party that is not the
+agent under evaluation (`account`: an `llm` variant's model provider), that account's refusal
+(`account_refused`). The agent's, as a live decision of the same case would meet it: every
+answer of the agent's own service, whatever its status and whoever holds its token, every answer
+of an egress proxy to the tunnel, whatever its status (its verdict on where the call was going,
+and where that is the service's DNS says at that moment: re-check 4, R4-2), an address this host
+cannot route to (IPv6 switched off), every other failure of the connection, and its time.
 
 A deployment may also list the origins its remote providers may be called at
 (`MENDARI_PROVIDER_ALLOWED_ORIGINS`, comma-separated, read as `MENDARI_FHIR_ALLOWED_SERVERS` is).
@@ -94,15 +97,38 @@ CONNECTIONS_FULL = "every connection to the services this server calls was in us
 OUT_OF_RESOURCES = "this server's host refused it what a connection needs"
 OUTBOUND_FAILED = "this deployment's egress proxy or outbound settings failed the call"
 # The errors a host's kernel gives a connection it has not the resources for: Mendari's own side,
-# never the service's (`_failed`). EAGAIN is Linux's at a connect with no local port left, and a
-# thread's that could not be started for a lookup (`looked_up`).
+# never the service's (`_failed`), where every address of the name met one (`connect_failure`).
+# Of each: can anything a service chooses (its DNS records, its addresses, its answers, its
+# timing) lead this host to give it? No:
 LOCAL_ERRNOS = frozenset(
-    {errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM, errno.EADDRNOTAVAIL, errno.EAGAIN}
+    {
+        # This process's open files, or the host's. A service's timing can hold at most what the
+        # work at once may: a connection for each call (`size_pools`), and a lookup for each name
+        # (`looked_up`), each sized by Mendari; a process past its limit has one below that.
+        errno.EMFILE,
+        errno.ENFILE,
+        # The kernel's memory for a socket: a socket's buffers are bounded by the kernel, the
+        # sockets by the same sizes, and an answer is read to `max_bytes` at most.
+        errno.ENOBUFS,
+        errno.ENOMEM,
+        # A thread for a lookup that could not be started: Mendari raises it itself
+        # (`looked_up`), and the lookups are as many names as calls at most. Linux gives a TCP
+        # connect EAGAIN only for its routing cache, which it has not had since 3.6.
+        errno.EAGAIN,
+    }
 )
-# What a proxy answers a call it refuses on its own account with (Proxy Authentication
-# Required; Forbidden, its own policy). Any other answer of a proxy's to a tunnel (a `502`, a
-# `504`) is the service out of its reach, which cannot be told from the service down.
-PROXY_REFUSALS = frozenset({403, 407})
+# Not EADDRNOTAVAIL: Linux gives it a connect to any IPv6 address where IPv6 is switched off
+# (`net.ipv6.conf.all.disable_ipv6=1`), and the address is the one the service's DNS gave
+# (re-check 4, R4-1). Running out of local ports, its other meaning, takes tens of thousands of
+# connections to one address, and a pool holds a few hundred.
+#
+# What a connect gives where this host cannot route to an address at all: no source address of
+# its family (IPv6 switched off), no route, a family it does not speak. No verdict of the
+# service's: where another address of the name gave one, that one stands for the call
+# (`connect_failure`).
+UNROUTED_ERRNOS = frozenset(
+    {errno.EADDRNOTAVAIL, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EAFNOSUPPORT}
+)
 # What a lookup made outside a call waits at most (a connection's address checked as it is set):
 # within a call, what remains of it.
 LOOKUP_S = 5.0
@@ -299,7 +325,7 @@ class Budgeted(httpcore.SyncBackend):
             if unanswered(error):
                 raise httpcore.ConnectTimeout(str(error)) from error
             raise httpcore.ConnectError(str(error)) from error
-        failed: Exception | None = None
+        failures: list[Exception] = []
         for address in addresses:
             try:
                 return super().connect_tcp(
@@ -310,10 +336,10 @@ class Budgeted(httpcore.SyncBackend):
                     socket_options=socket_options,
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
-                failed = error
-        if failed is None:
+                failures.append(error)
+        if not failures:
             raise httpcore.ConnectError(f"{host} has no address")
-        raise failed
+        raise connect_failure(failures)
 
 
 class _BudgetedStream(httpcore.NetworkStream):
@@ -699,25 +725,24 @@ def _failed(error: httpx.HTTPError) -> ProviderError:
     make it: a call not made (`not_made`, which marks its run), for every connection of its pool,
     or every lookup it may make at once, in use (`ConnectionsFull`: each holds one for every call
     the slots admit); its host short of what a connection needs (`OutOfResources`: an errno of
-    `LOCAL_ERRNOS` behind it); its own way out (`OutboundFailed`): its egress proxy out of reach
-    (`ProxyUnreachable`) or refusing the tunnel itself (`PROXY_REFUSALS`, before the service is
-    reached), a scheme the client does not speak, which only a URL Mendari asks can be. Else the
-    agent's, which cannot be told from its service's own: `timeout` for a wait that ran out (a
-    lookup begun and not answered in time among them), `provider_unavailable` for the rest (a
-    connection refused, reset or cut, a name that does not resolve, an exchange that broke HTTP,
-    from either side, since every header Mendari forms is checked before the call, a proxy that
-    could not reach the service)."""
+    `LOCAL_ERRNOS` behind it, which a name's connection raises only where every address met one,
+    `connect_failure`); its own way out (`OutboundFailed`): its egress proxy out of reach, before
+    the destination is named to it (`ProxyUnreachable`: connecting to it, or its TLS), a scheme
+    the client does not speak, which only a URL Mendari asks can be. Else the agent's, which
+    cannot be told from its service's own: `timeout` for a wait that ran out (a lookup begun and
+    not answered in time among them), `provider_unavailable` for the rest (a connection refused,
+    reset or cut, an address this host cannot route to, a name that does not resolve, an
+    exchange that broke HTTP, from either side, since every header Mendari forms is checked
+    before the call, and every answer of a proxy to the tunnel, whatever its status: a proxy
+    answers for the destination, which the service's DNS chose, and a guard that refuses a
+    destination answers `403` or `407` alike, re-check 4, R4-2)."""
     if isinstance(error, httpx.PoolTimeout) or _behind(error, NoLookup):
         # Every connection of the process's pool was in use, or every lookup it may make at
         # once: the call was never sent, which says nothing of the service it was for.
         return not_made(ConnectionsFull(), CONNECTIONS_FULL)
-    if _local_errno(error) is not None:
+    if _errno_in(error, LOCAL_ERRNOS) is not None:
         return not_made(OutOfResources(), OUT_OF_RESOURCES)
-    if (
-        _behind(error, ProxyUnreachable)
-        or isinstance(error, httpx.UnsupportedProtocol)
-        or (isinstance(error, httpx.ProxyError) and _proxy_status(error) in PROXY_REFUSALS)
-    ):
+    if _behind(error, ProxyUnreachable) or isinstance(error, httpx.UnsupportedProtocol):
         return not_made(OutboundFailed(), OUTBOUND_FAILED)
     if isinstance(error, httpx.TimeoutException):
         return ProviderError("timeout")
@@ -735,25 +760,34 @@ def _causes(error: BaseException) -> Iterable[BaseException]:
         found = found.__cause__ or found.__context__
 
 
-def _local_errno(error: BaseException) -> int | None:
-    """The errno of `LOCAL_ERRNOS` behind `error`, if one is: the host's own refusal. A failed
-    lookup's (`socket.gaierror`) is never read: its number is an `EAI_*` code, of another space."""
+def _errno_in(error: BaseException, numbers: frozenset[int]) -> int | None:
+    """The errno of `numbers` behind `error`, if one is. A number of another space is never read:
+    a failed lookup's (`socket.gaierror`, an `EAI_*` code) or a TLS error's (`ssl.SSLError`, an
+    `SSL_ERROR_*` code, from what the service's TLS answered)."""
     for cause in _causes(error):
         if (
             isinstance(cause, OSError)
-            and not isinstance(cause, socket.gaierror)
-            and cause.errno in LOCAL_ERRNOS
+            and not isinstance(cause, socket.gaierror | ssl.SSLError)
+            and cause.errno in numbers
         ):
             return cause.errno
     return None
 
 
+def connect_failure(failures: list[Exception]) -> Exception:
+    """What a connection to a name raises once every one of its addresses failed (`failures`, in
+    the order they were tried; `Budgeted`, `reach.PublicOnly`): the host's own (an errno of
+    `LOCAL_ERRNOS`, the deployment's) only where every address failed so; else the first failure
+    that is not, and of those the first from an address this host could route to
+    (`UNROUTED_ERRNOS`), whose verdict is the service's. A later address's failure never stands
+    for an earlier one's verdict: a service that refuses a connection at its IPv4 address has
+    refused, whatever its IPv6 address gives a host with IPv6 switched off (re-check 4, R4-1)."""
+    theirs = [failure for failure in failures if _errno_in(failure, LOCAL_ERRNOS) is None]
+    if not theirs:
+        return failures[0]
+    routed = [failure for failure in theirs if _errno_in(failure, UNROUTED_ERRNOS) is None]
+    return (routed or theirs)[0]
+
+
 def _behind(error: BaseException, kind: type[BaseException]) -> bool:
     return any(isinstance(cause, kind) for cause in _causes(error))
-
-
-def _proxy_status(error: httpx.ProxyError) -> int | None:
-    """The status a proxy answered the tunnel's `CONNECT` with: httpcore's message begins with
-    it (`407 Proxy Authentication Required`); None where it does not (a SOCKS proxy's)."""
-    found = re.match(r"\s*(\d{3})\b", str(error))
-    return int(found.group(1)) if found else None
