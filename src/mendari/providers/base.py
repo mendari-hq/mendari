@@ -129,11 +129,13 @@ class Run:
     to stop, `refuse_if_cut`; a daily count it keeps run out, `count_ran_out`), what a call goes
     out through (every connection of its pools in use, its host short of what a connection
     needs, its own egress proxy or outbound settings: `not_made`, `providers/http.py`), and
-    its own account at a service it calls (`account_refused`, `unreadable_token`). What a call
-    meets beyond it, as a live decision of the same case would, is the agent's: its service's
-    answers and failures, on the service's own account where it is the organization's or the
-    agent's, its time under the bounds it is served with (its own timeout, the decision's
-    deadline), and how it is set up here."""
+    its own account at a party that is not the agent (an `llm` variant's model provider), and its
+    own credentials, told apart before any call (`account_refused`, `unreadable_token`). What a
+    call meets beyond it, as a live decision of the same case would, is the agent's: every
+    answer of the agent's own service, whatever its status and whoever holds its token (else a
+    service could void the runs it does badly in), every other failure of reaching it, its time
+    under the bounds it is served with (its own timeout, the decision's deadline), and how it is
+    set up here."""
 
     cut: Unavailable | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
@@ -218,13 +220,16 @@ def count_ran_out(refused: ProviderError, metric: str) -> ProviderError:
 
 
 def account_refused(refused: ProviderError, setting: str) -> ProviderError:
-    """`refused`, the failure of a remote call this deployment made on its own account, with its
-    own credential (`setting` names it: an `llm` variant's key, `MENDARI_AGENT_TOKEN`), as a live
-    decision records it. Where the service refused that account or its credential
+    """`refused`, the failure of a remote call this deployment makes on its own account at a party
+    that is not the agent under evaluation (an `llm` variant's model provider, with the key
+    `setting` names), as a live decision records it; or of one it does not make, its credential
+    told apart before any call (a key it has not, a token of its settings no header can carry,
+    `MENDARI_AGENT_TOKEN`'s among them). Where that account or its credential was refused
     (`credential_unavailable`, `insufficient_credit`, `rate_limited`: ADR-0029, point 4), which
     says nothing of the agent and which an evaluation's own calls at once may be what reached,
     a run (`measuring`) is marked (`AccountRefused`), makes no other call, and is never kept.
-    Any other failure is returned as it is."""
+    Any other failure is returned as it is. Never an answer of the agent's own service: that is
+    the agent's, whatever its status, or a service could void the runs it does badly in."""
     code = refused.code
     if code == "credential_unavailable" or code == "insufficient_credit" or code == "rate_limited":
         return _marked(AccountRefused(code, setting), refused)

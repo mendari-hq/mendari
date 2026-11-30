@@ -28,14 +28,15 @@ service's; the decision's deadline, and a stop's drain, bound the whole.
 its own side is the deployment's, and marks the run the call belongs to (`providers.base.Run`);
 one it cannot tell from the service's own is the agent's. `_failed` places each exception httpx
 raises, and `post_json` each status: `tests/test_failure_sides.py` holds every one to a table.
-The deployment's: a wait for a connection of its pools that ran out (`ConnectionsFull`), its
-host short of what a connection needs (`OutOfResources`: an errno of `LOCAL_ERRNOS`), its own
-way out (`OutboundFailed`: its egress proxy out of reach or refusing, `407` or `403`; outbound
-settings that make no client; a request that HTTP cannot carry), each a call not made
-(`not_made`, `unavailable`); and, for a call on its own account (`account`: an `llm`'s key,
-`MENDARI_AGENT_TOKEN`), that account's refusal (`account_refused`). The agent's, as a live
-decision of the same case would meet it: every other failure of the connection, every other
-status, the answer, and its time.
+The deployment's, where nothing the service does can make it: its pools with every connection,
+or every lookup, in use (`ConnectionsFull`), its host short of what a connection needs
+(`OutOfResources`: an errno of `LOCAL_ERRNOS`), its own way out (`OutboundFailed`: its egress
+proxy out of reach or refusing the tunnel itself, `407` or `403`; outbound settings that make no
+client), each a call not made (`not_made`, `unavailable`); and, for a call on its own account at
+a party that is not the agent under evaluation (`account`: an `llm` variant's model provider),
+that account's refusal (`account_refused`). The agent's, as a live decision of the same case
+would meet it: every answer of the agent's own service, whatever its status and whoever holds
+its token, every other failure of the connection, and its time.
 
 A deployment may also list the origins its remote providers may be called at
 (`MENDARI_PROVIDER_ALLOWED_ORIGINS`, comma-separated, read as `MENDARI_FHIR_ALLOWED_SERVERS` is).
@@ -105,10 +106,6 @@ PROXY_REFUSALS = frozenset({403, 407})
 # What a lookup made outside a call waits at most (a connection's address checked as it is set):
 # within a call, what remains of it.
 LOOKUP_S = 5.0
-# The lookups under way at once: each runs on a thread of its own, which a resolver that does not
-# answer holds for its own time (10 s with glibc's defaults, measured), so this many at most.
-LOOKUPS_AT_ONCE = 32
-_LOOKUPS = threading.BoundedSemaphore(LOOKUPS_AT_ONCE)
 # The connections each pool holds where the process said nothing (`size_pools`): a command's
 # default workers, eight, and room to spare.
 DEFAULT_POOL_SIZE = 64
@@ -160,45 +157,76 @@ def _within(timeout: float | None, late: type[Exception]) -> float | None:
     return left if timeout is None else min(timeout, left)
 
 
+class NoLookup(Exception):
+    """No lookup of a name could be begun: the process looks up as many names at once as it may
+    make calls (`pool_size()`), each held by a resolver that does not answer. Mendari's own state,
+    as a pool with every connection lent is (`_failed`: `ConnectionsFull`)."""
+
+
+class _Lookup:
+    """One name's lookup under way, on a thread of its own, which every call for the name waits
+    on (`looked_up`): a name whose resolver does not answer holds one thread, not one a call."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.found: list[str] | OSError | None = None
+
+
+# The lookups under way, by (name, port): at most `pool_size()` names at once.
+_LOOKUPS: dict[tuple[str, int], _Lookup] = {}
+_LOOKUPS_LOCK = threading.Lock()
+
+
 def looked_up(host: str, port: int, seconds: float) -> list[str]:
     """Every address `host` resolves to (the system's resolver), in its order, once `seconds`
     at most have passed: `TimeoutError` past them, the resolver's own `OSError` when it fails.
-    The resolver cannot be ended from outside, so the lookup runs on a thread of its own, at most
-    `LOOKUPS_AT_ONCE` at once, which is left to end on its own when the time is up (a resolver
-    that does not answer holds it 10 s with glibc's defaults: its `timeout` of 5 s, twice). An
-    IP address is its own, at once."""
+    The resolver cannot be ended from outside, so the lookup runs on a thread of its own, which is
+    left to end on its own when the time is up (a resolver that does not answer holds it 10 s
+    with glibc's defaults: its `timeout` of 5 s, twice), and every call for the same name waits
+    on the one lookup under way. No call waits for a lookup to be begun: as many names are looked
+    up at once as calls may be made (`pool_size()`), and past them, or with no thread to be had,
+    the call fails at once, Mendari's own (`NoLookup`; `EAGAIN`). A lookup that was begun and did
+    not answer in time is the name's, as far as anyone can tell: its resolver cannot be told from
+    the name's own servers. An IP address is its own, at once."""
     try:
         return [str(ipaddress.ip_address(host.strip("[]")))]
     except ValueError:
         pass
-    ends = time.monotonic() + seconds
-    slots = _LOOKUPS  # the one this lookup takes a place in, and gives back
-    if not slots.acquire(timeout=max(seconds, 0.0)):
-        raise TimeoutError("every lookup thread waits on a resolver that does not answer")
-    found: list[list[str] | OSError] = []
-    done = threading.Event()
+    key = (host, port)
+    with _LOOKUPS_LOCK:
+        lookup = _LOOKUPS.get(key)
+        if lookup is None:
+            if len(_LOOKUPS) >= pool_size():
+                raise NoLookup(f"{len(_LOOKUPS)} names are being looked up, as many as it may")
+            lookup = _Lookup()
+            begun = lookup
 
-    def look() -> None:
-        try:
-            answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            found.append(list(dict.fromkeys(str(item[4][0]) for item in answers)))
-        except OSError as error:
-            found.append(error)
-        finally:
-            slots.release()
-            done.set()
+            def look() -> None:
+                try:
+                    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                    begun.found = list(dict.fromkeys(str(item[4][0]) for item in answers))
+                except OSError as error:
+                    begun.found = error
+                finally:
+                    with _LOOKUPS_LOCK:
+                        if _LOOKUPS.get(key) is begun:
+                            del _LOOKUPS[key]
+                    begun.done.set()
 
-    try:
-        threading.Thread(target=look, name="mendari-lookup", daemon=True).start()
-    except RuntimeError:  # no thread left: pthread_create's own EAGAIN
-        slots.release()
-        raise OSError(errno.EAGAIN, "no thread could be started to look the name up") from None
-    if not done.wait(max(ends - time.monotonic(), 0.0)):
+            try:
+                threading.Thread(target=look, name="mendari-lookup", daemon=True).start()
+            except RuntimeError:  # no thread left: pthread_create's own EAGAIN
+                raise OSError(
+                    errno.EAGAIN, "no thread could be started to look the name up"
+                ) from None
+            _LOOKUPS[key] = lookup
+    if not lookup.done.wait(max(seconds, 0.0)):
         raise TimeoutError(f"the name was not looked up within {seconds:.1f} s")
-    result = found[0]
-    if isinstance(result, OSError):
-        raise result
-    return result
+    found = lookup.found
+    if isinstance(found, OSError):
+        raise found
+    assert found is not None  # set before `done`
+    return found
 
 
 def lookup(host: str, port: int) -> list[str]:
@@ -256,6 +284,8 @@ class Budgeted(httpcore.SyncBackend):
         left = _within(timeout, httpcore.ConnectTimeout)
         try:
             addresses = looked_up(host, port, LOOKUP_S if left is None else left)
+        except NoLookup as error:
+            raise httpcore.ConnectError(str(error)) from error
         except TimeoutError as error:
             raise httpcore.ConnectTimeout(str(error)) from error
         except OSError as error:  # as httpcore maps the resolver's own failure
@@ -475,11 +505,13 @@ def post_json(
     or an infinity, a string that is not UTF-8) is not sent either (`invalid_input`).
 
     `account` names the setting that holds the deployment's own credential, for a call made on
-    the deployment's own account (an `llm` variant's key, `MENDARI_AGENT_TOKEN`): that account's
-    refusal (`credential_unavailable`, `insufficient_credit`, `rate_limited`) is then the
-    deployment's, and marks the run the call belongs to (`account_refused`, ADR-0029, point 4).
-    None, for a call on another's account (an organization's connection, an agent's own
-    endpoint), where the service's refusal is the agent's.
+    the deployment's own account at a party that is not the agent under evaluation (an `llm`
+    variant's model provider): that account's refusal (`credential_unavailable`,
+    `insufficient_credit`, `rate_limited`) is then the deployment's, and marks the run the call
+    belongs to (`account_refused`, ADR-0029, point 4). None for a call to the agent's own
+    service, whoever holds its token (an organization's connection, its own endpoint,
+    `MENDARI_AGENT_URL`): every answer of the agent's service is the agent's, else the service
+    could void the runs it does badly in.
     """
     try:
         return _posted(client, endpoint, body, headers, timeout_s, max_bytes, retries, allowed)
@@ -624,8 +656,6 @@ def _post_once(
                 raise ProviderError("credential_unavailable", f"HTTP {status}")
             if status == 402:  # e.g. the AI Gateway's credit balance is empty
                 raise ProviderError("insufficient_credit")
-            if status == 407:  # a forward proxy's own refusal: the deployment's egress proxy
-                raise not_made(OutboundFailed(), OUTBOUND_FAILED)
             if not response.is_success:
                 raise ProviderError("provider_unavailable", f"HTTP {status}")
             chunks, size = [], 0
@@ -656,24 +686,27 @@ def _post_once(
 def _failed(error: httpx.HTTPError) -> ProviderError:
     """The failure of an attempt that raised `error`, placed on the side it arose on (ADR-0029,
     point 4; `tests/test_failure_sides.py` places every class httpx defines). The deployment's
-    where Mendari knows for certain it arose on its own side, a call not made (`not_made`,
-    which marks its run): every connection of its pool in use (`ConnectionsFull`); its host
-    short of what a connection needs (`OutOfResources`: an errno of `LOCAL_ERRNOS` behind it);
-    its own way out (`OutboundFailed`): its egress proxy out of reach (`ProxyUnreachable`) or
-    refusing the tunnel on its own account (`PROXY_REFUSALS`), a request HTTP cannot carry or a
-    scheme the client does not speak, which only Mendari's own forming or settings make. Else
-    the agent's, which cannot be told from its service's own: `timeout` for a wait that ran
-    out, `provider_unavailable` for the rest (a connection refused, reset or cut, a name that
-    does not resolve, an answer that breaks HTTP, a proxy that could not reach the service)."""
-    if isinstance(error, httpx.PoolTimeout):
-        # Every connection of the process's pool was in use: the call was never sent, which says
-        # nothing of the service it was for.
+    where Mendari knows for certain it arose on its own side, and nothing the service does can
+    make it: a call not made (`not_made`, which marks its run), for every connection of its pool,
+    or every lookup it may make at once, in use (`ConnectionsFull`: each holds one for every call
+    the slots admit); its host short of what a connection needs (`OutOfResources`: an errno of
+    `LOCAL_ERRNOS` behind it); its own way out (`OutboundFailed`): its egress proxy out of reach
+    (`ProxyUnreachable`) or refusing the tunnel itself (`PROXY_REFUSALS`, before the service is
+    reached), a scheme the client does not speak, which only a URL Mendari asks can be. Else the
+    agent's, which cannot be told from its service's own: `timeout` for a wait that ran out (a
+    lookup begun and not answered in time among them), `provider_unavailable` for the rest (a
+    connection refused, reset or cut, a name that does not resolve, an exchange that broke HTTP,
+    from either side, since every header Mendari forms is checked before the call, a proxy that
+    could not reach the service)."""
+    if isinstance(error, httpx.PoolTimeout) or _behind(error, NoLookup):
+        # Every connection of the process's pool was in use, or every lookup it may make at
+        # once: the call was never sent, which says nothing of the service it was for.
         return not_made(ConnectionsFull(), CONNECTIONS_FULL)
     if _local_errno(error) is not None:
         return not_made(OutOfResources(), OUT_OF_RESOURCES)
     if (
         _behind(error, ProxyUnreachable)
-        or isinstance(error, httpx.LocalProtocolError | httpx.UnsupportedProtocol)
+        or isinstance(error, httpx.UnsupportedProtocol)
         or (isinstance(error, httpx.ProxyError) and _proxy_status(error) in PROXY_REFUSALS)
     ):
         return not_made(OutboundFailed(), OUTBOUND_FAILED)
@@ -694,9 +727,14 @@ def _causes(error: BaseException) -> Iterable[BaseException]:
 
 
 def _local_errno(error: BaseException) -> int | None:
-    """The errno of `LOCAL_ERRNOS` behind `error`, if one is: the host's own refusal."""
+    """The errno of `LOCAL_ERRNOS` behind `error`, if one is: the host's own refusal. A failed
+    lookup's (`socket.gaierror`) is never read: its number is an `EAI_*` code, of another space."""
     for cause in _causes(error):
-        if isinstance(cause, OSError) and cause.errno in LOCAL_ERRNOS:
+        if (
+            isinstance(cause, OSError)
+            and not isinstance(cause, socket.gaierror)
+            and cause.errno in LOCAL_ERRNOS
+        ):
             return cause.errno
     return None
 

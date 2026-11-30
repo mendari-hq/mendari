@@ -417,17 +417,17 @@ class AgentProvider(Provider):
         deadline.refuse_if_past()
         self.sending()
 
-        # The deployment's own endpoint is called on the deployment's own account, with its
-        # token: that account's refusal is the deployment's (ADR-0029, point 4). An
-        # organization's connection, or an agent's own endpoint, is the agent's service on its
-        # own account: its refusal is the agent's, as a live decision of that case would meet.
-        account = TOKEN_ENV if live.source == "deployment" else None
         headers = {"idempotency-key": str(uuid.uuid4())}
         if live.token:
-            try:
-                token = live.token if account is None else sendable(live.token, account)
-            except ProviderError as unsendable:
-                raise account_refused(unsendable, TOKEN_ENV) from None
+            token = live.token
+            if live.source == "deployment":
+                # The deployment's own token, read from its settings: one no header can carry is
+                # the deployment's, told apart before any call (ADR-0029, point 4). Whatever the
+                # service answers it is the agent's: the service is the agent under evaluation.
+                try:
+                    token = sendable(live.token, TOKEN_ENV)
+                except ProviderError as unsendable:
+                    raise account_refused(unsendable, TOKEN_ENV) from None
             headers["authorization"] = f"Bearer {token}"
         raw = post_json(
             client,
@@ -440,7 +440,6 @@ class AgentProvider(Provider):
             # Off the deployment's list and allowed by an operator: `_secure` just read the
             # list, checked the host, and gave the client that opens public addresses only.
             allowed=live.source == "organization" and live.allowed,
-            account=account,
         )
         parsed = validate_response(raw, self.questions, actions=self.proposes, outputs=self.outputs)
         usage = parsed["usage"]

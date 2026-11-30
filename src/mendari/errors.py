@@ -471,11 +471,11 @@ class OutOfResources(Cut):
 class OutboundFailed(Cut):
     """This deployment's own way out to the services it calls failed a remote call of work whose
     figures are an agent's (ADR-0029, point 4): its egress proxy (the deployment's client reads
-    `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`) could not be reached, or refused the call itself
-    (`407`, `403`), or its outbound settings make no call HTTP can carry (a proxy's address of a
-    kind the client does not speak, a CA bundle it cannot read). The call never reached the
-    service. A route answers `503` with no `Retry-After`: asked again soon, it fails the same
-    until whoever runs the deployment sets it right."""
+    `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`) could not be reached, or refused the tunnel itself
+    (`407`, `403`, before the service is reached), or its outbound settings make no call (a
+    proxy's address of a kind the client does not speak, a CA bundle it cannot read). The call
+    never reached the service. A route answers `503` with no `Retry-After`: asked again soon, it
+    fails the same until whoever runs the deployment sets it right."""
 
     status = 503
     reason: CutReason = "outbound"
@@ -496,18 +496,17 @@ class OutboundFailed(Cut):
 # What a refusal of the deployment's own account tells a person to do, by what was refused.
 _ACCOUNT_ADVICE: dict[str, str] = {
     "credential_unavailable": (
-        "a service this deployment calls on its own account refused its key or token for it, or "
-        "it has none that can be sent ({setting}): whoever runs this deployment sets it, then "
-        "send it again"
+        "this deployment's key or token for a service it calls was refused, or it has none that "
+        "can be sent ({setting}): whoever runs this deployment sets it, then send it again"
     ),
     "insufficient_credit": (
-        "this deployment's account at a service it calls is out of credit: whoever runs this "
+        "this deployment's account at its model provider is out of credit: whoever runs this "
         "deployment adds to it, then send it again"
     ),
     "rate_limited": (
-        "a service this deployment calls on its own account turned its calls away at the "
-        "account's rate limit: send it again in a minute, with the account's limit raised if it "
-        "recurs (an evaluation asks eight cases at once)"
+        "this deployment's model provider turned its calls away at the account's rate limit: "
+        "send it again in a minute, with the account's limit raised if it recurs (an evaluation "
+        "asks eight cases at once)"
     ),
     "unreadable": (
         "the token this organization saved for the agent's connection could not be opened with "
@@ -518,14 +517,15 @@ _ACCOUNT_ADVICE: dict[str, str] = {
 
 
 class AccountRefused(Cut):
-    """A service this deployment calls on its own account (an `llm` variant's model endpoint, with
-    the deployment's key; `MENDARI_AGENT_URL`, with `MENDARI_AGENT_TOKEN`) refused that account
-    or its credential, for a remote call of work whose figures are an agent's (ADR-0029, point
-    4): its key or token did not open, or it has none (`credential_unavailable`; `setting` names
-    it), its credit there ran out (`insufficient_credit`), or its rate limit was reached
-    (`rate_limited`), which an evaluation's own eight calls at once are what reach; or this
-    deployment's keys could not open the token an organization saved for the agent's connection
-    (`unreadable`). None says anything of the agent: nothing of the work is kept. A route
+    """This deployment's own account or credential failed a remote call of work whose figures are
+    an agent's (ADR-0029, point 4): its model provider, a party that is not the agent under
+    evaluation, refused the key (`credential_unavailable`; `setting` names it), found its credit
+    spent (`insufficient_credit`) or its rate limit reached (`rate_limited`, which an
+    evaluation's own eight calls at once are what reach); or, told apart before any call, a key
+    of its settings is missing or no header can carry it (`credential_unavailable`,
+    `MENDARI_AGENT_TOKEN`'s among them), or its keys could not open the token an organization
+    saved for the agent's connection (`unreadable`). Never an answer of the agent's own service,
+    which is the agent's. None says anything of the agent: nothing of the work is kept. A route
     answers `503` with no `Retry-After` (asked again soon, it fails the same until someone acts:
     the words say who), or, for a rate limit, `429` with one (a minute: providers count their
     limits by the minute)."""
