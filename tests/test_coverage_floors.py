@@ -10,8 +10,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -67,7 +69,7 @@ def report(files: dict[str, dict[str, Any]], branches: bool = True) -> dict[str,
 def baseline(floors: dict[str, dict[str, float]], **changed: Any) -> Any:
     return check.Baseline(
         floors=floors,
-        margin=0.1,
+        margin=changed.get("margin", check.Margin(points=0.1, count=0)),
         slack=1.0,
         threshold=changed.get("threshold", 90.0),
         complete=changed.get("complete", ["src/mendari/core/policy.py"]),
@@ -77,6 +79,7 @@ def baseline(floors: dict[str, dict[str, float]], **changed: Any) -> Any:
 POLICY = "src/mendari/core/policy.py"
 DB = "src/mendari/core/db.py"
 CLI = "src/mendari/cli.py"
+NO_SOURCE: dict[str, str] = {}  # read with `.get`: no file, so each line is its statement's
 FILES = {
     POLICY: file([1, 2, 3, 4], [], [[2, 3], [2, 4]]),
     DB: file([1, 2], [3, 4], [[1, 2]], [[1, 3]]),
@@ -125,18 +128,19 @@ def test_a_figure_under_its_floor_fails_and_one_far_over_it_fails_too() -> None:
         "core": {"lines": 75.0, "branches": 75.0},
         "mendari": {"lines": 75.0},
     }
-    assert not check.judge(figures, baseline(held)).failed
+    assert not check.judge(figures, baseline(held)).failed()
     under = check.judge(figures, baseline({**held, "core": {"lines": 75.01, "branches": 75.0}}))
     assert under.below == ["core lines: 75.00% under its floor 75.01%"]
-    over = check.judge(figures, baseline({**held, "core": {"lines": 73.9, "branches": 75.0}}))
-    assert over.failed
+    over = check.judge(figures, baseline({**held, "core": {"lines": 73.8, "branches": 75.0}}))
+    assert over.failed()
     assert over.above == [
-        "core lines: 75.00%, more than 1 points over its floor 73.90%: raise the floor to "
-        "74.90 (`--update --report` on this job's coverage.json)"
+        "core lines: 75.00%, and its floor 73.80% could rise to 74.90, more than 1 points: raise "
+        "it (`--update --report` on this job's coverage.json)"
     ]
-    near = check.judge(figures, baseline({**held, "core": {"lines": 74.5, "branches": 75.0}}))
-    assert not near.failed
-    assert near.raisable == ["core lines: 75.00%, its floor 74.50% could be 74.90"]
+    assert not over.failed(pull_request=True)  # a notice there: see the next test
+    near = check.judge(figures, baseline({**held, "core": {"lines": 73.9, "branches": 75.0}}))
+    assert not near.failed()
+    assert near.raisable == ["core lines: 75.00%, its floor 73.90% could be 74.90"]
 
 
 def test_a_part_with_no_floor_fails_and_so_does_a_floor_with_no_part() -> None:
@@ -149,7 +153,7 @@ def test_a_part_with_no_floor_fails_and_so_does_a_floor_with_no_part() -> None:
     verdict = check.judge(figures, baseline(held))
     assert verdict.new == ["mendari: no floor (`--update` writes one)"]
     assert verdict.gone == ["evals: a floor, and no such part"]
-    assert verdict.failed
+    assert verdict.failed() and verdict.failed(pull_request=True)
 
 
 def test_an_update_raises_floors_and_never_lowers_one() -> None:
@@ -163,8 +167,23 @@ def test_an_update_raises_floors_and_never_lowers_one() -> None:
     lowered = baseline(held)
     lowered.lowered = {"total lines": "a well-tested feature was removed, on purpose"}
     assert check.updated(figures, lowered).lowered == {}  # its work is done
-    assert check.floor_of(80.0, 0.1) == 79.9
-    assert check.floor_of(0.05, 0.1) == 0.0
+
+
+def test_a_floor_leaves_a_tenth_of_a_point_or_two_statements_whichever_is_more_room() -> None:
+    """`margin`: under what was measured, a floor leaves `points`, or `count` statements (or
+    branches) more unrun, whichever is more, so that a change that rightly lowers a figure a
+    little (a well-tested statement removed) passes in a small part as in a large one."""
+    margin = check.Margin(points=0.1, count=2)
+    lines = check.Figure(statements=100_000, run=90_000)
+    assert check.floor_of(lines, "lines", margin) == 89.9  # 2 statements: 0.002 points
+    assert check.floor_of(check.Figure(1000, 900), "lines", margin) == 89.8  # 0.2 points
+    assert check.floor_of(check.Figure(0, 0, 200, 150), "branches", margin) == 74.0  # 1 point
+    assert check.floor_of(check.Figure(10, 9), "lines", margin) == 70.0
+    assert check.floor_of(check.Figure(10, 0), "lines", margin) == 0.0  # never under 0
+    assert check.floor_of(check.Figure(10, 9), "branches", margin) is None  # none to take
+    # Two statements of room: a part of 900 at 810 run loses two run ones and still holds.
+    floor = check.floor_of(check.Figure(900, 810), "lines", margin)
+    assert check.Figure(898, 808).percent("lines") >= floor
 
 
 def test_the_baseline_file_reads_back_as_it_was_written(tmp_path: Path) -> None:
@@ -222,8 +241,9 @@ def test_the_lines_a_change_touched_are_read_from_its_diff() -> None:
 
 def test_the_lines_a_change_touched_are_judged_and_each_one_left_out_is_named() -> None:
     files = check.files_of(report(FILES))
-    found = check.touched(files, {DB: {1, 3, 9}, POLICY: {2}, "src/mendari/other.py": {1}})
-    assert [item.path for item in found] == [DB, POLICY]
+    changed = {DB: {1, 3, 9}, POLICY: {2}, "tests/test_x.py": {1}}
+    found = check.touched(files, changed, read=NO_SOURCE.get)
+    assert [item.path for item in found] == [DB, POLICY]  # a file outside the package: none
     db, policy = found
     assert (db.figure.statements, db.figure.run, db.figure.branches, db.figure.taken) == (
         2,
@@ -249,6 +269,214 @@ def test_the_lines_a_change_touched_are_judged_and_each_one_left_out_is_named() 
 def test_a_branch_out_of_a_function_is_named_as_its_exit() -> None:
     item = check.Touched(POLICY, check.Figure(1, 1, 1, 0), [], [(7, -5)])
     assert check.describe(item) == "branches 7->exit"
+
+
+# A module as a change leaves it: a call written on four lines (2-5) whose statement did not run,
+# a condition on two (6-7) whose branch into its body (8) was not taken, and an excluded block.
+SOURCE = (
+    "def f(x):\n"  # 1
+    "    y = g(\n"  # 2
+    "        x,\n"  # 3
+    "        1,\n"  # 4
+    "    )\n"  # 5
+    "    if (x and\n"  # 6
+    "            y):\n"  # 7
+    "        return y\n"  # 8
+    "    if TYPE_CHECKING:  # pragma: no cover\n"  # 9
+    "        import os\n"  # 10
+    "    return x\n"  # 11
+)
+MODULE = file([1, 6, 11], [2, 8], [[6, 11]], [[6, 8]]) | {"excluded_lines": [9, 10]}
+
+
+def test_a_change_to_any_line_of_a_statement_is_a_change_to_the_statement() -> None:
+    """coverage.py counts a statement, and the branches out of it, by its first line: a change
+    to the third line of a call, or the second of a condition, changes that statement and its
+    branches (the review: an edit to one of 382 such lines passed as "nothing changed")."""
+    read = {DB: SOURCE}.get
+    (item,) = check.touched({DB: MODULE}, {DB: {4}}, read=read)
+    assert (item.figure.statements, item.figure.run, item.missing) == (1, 0, [2])
+    (item,) = check.touched({DB: MODULE}, {DB: {7}}, read=read)
+    assert (item.figure.statements, item.figure.branches, item.partial) == (1, 2, [(6, 8)])
+    assert check.statements_of(SOURCE, [3, 7, 11]) == {2, 6, 11}
+    # Read as before, line by line: the call's third line is no statement, and nothing changed.
+    assert check.touched({DB: MODULE}, {DB: {3}}, read=NO_SOURCE.get) == []
+
+
+def test_a_changed_line_coverage_excludes_is_named_and_not_counted() -> None:
+    complete = baseline({}, threshold=0.0, complete=[DB])
+    (item,) = check.touched({DB: MODULE}, {DB: {10}}, read={DB: SOURCE}.get)
+    assert (item.figure.statements, item.excluded) == (0, [10])
+    assert check.describe(item) == "lines coverage excludes 10"
+    assert check.judge_touched([item], baseline({}, threshold=90.0, complete=[])) == []
+    assert check.judge_touched([item], complete) == [
+        f"{DB}: every line a change touches in the gate code runs, and lines coverage excludes "
+        "10 did not"
+    ]
+    files = check.files_of(report({DB: MODULE}))
+    text = check.summary(check.parts(files), {}, complete, check.Verdict(), [item], [])
+    assert f"| `{DB}` | 0/0 | 0/0 | - | 10 |" in text
+
+
+def test_a_changed_file_the_report_does_not_hold_fails() -> None:
+    """A module in a folder without `__init__.py` is not in the report (coverage does not walk
+    a namespace package): a change to it is named, never passed as "nothing changed"."""
+    found = check.touched({}, {"src/mendari/plugins/x.py": {1, 2}}, read=NO_SOURCE.get)
+    assert [(item.path, item.measured) for item in found] == [("src/mendari/plugins/x.py", False)]
+    assert check.judge_touched(found, baseline({})) == [
+        "src/mendari/plugins/x.py: this change touched it, and coverage did not measure it (a "
+        "folder without `__init__.py` is not walked)"
+    ]
+    files = check.files_of(report(FILES))
+    text = check.summary(check.parts(files), {}, baseline({}), check.Verdict(), found, [])
+    assert "| `src/mendari/plugins/x.py` | - | - | not measured | - |" in text
+
+
+def test_every_file_of_the_package_is_measured(tmp_path: Path) -> None:
+    package = tmp_path / "src" / "mendari"
+    for name in ("__init__.py", "core/__init__.py", "core/a.py", "plugins/b.py"):
+        (package / name).parent.mkdir(parents=True, exist_ok=True)
+        (package / name).write_text("")
+    files = {path: file([], []) for path in ("src/mendari/__init__.py", "src/mendari/core/a.py")}
+    files["src/mendari/core/__init__.py"] = file([], [])
+    assert check.unmeasured(files, root=tmp_path) == [
+        "src/mendari/plugins/b.py: a file of the package that coverage did not measure (a "
+        "folder without `__init__.py` is not walked)"
+    ]
+
+
+def test_the_gate_code_is_held_complete_over_each_whole_file() -> None:
+    """Not only the lines a change touched: every statement and branch of the gate code runs,
+    and coverage excludes none of its lines, so that an edit elsewhere that leaves a gate line
+    unrun, or a `# pragma: no cover`, fails."""
+    whole = {POLICY: file([1, 2], [], [[1, 2]], [])}
+    assert check.incomplete(whole, [POLICY]) == []
+    gaps = {POLICY: file([1], [2], [], [[1, 2]]) | {"excluded_lines": [7, 8]}}
+    assert check.incomplete(gaps, [POLICY]) == [
+        f"{POLICY}: every line and branch of the gate code runs, and lines 2 and branches 1->2 "
+        "did not",
+        f"{POLICY}: coverage excludes lines 7, 8 of the gate code, all of which is to be measured",
+    ]
+    assert check.incomplete({}, [POLICY]) == [
+        f"{POLICY}: the gate code, and coverage did not measure it"
+    ]
+
+
+# -- code moved -----------------------------------------------------------------------------------
+
+FUNCTION = [
+    "def held_to_its_bound(value: int) -> bool:",
+    '    """Whether a value is within the bound."""',
+    "    return value <= LIMIT",
+]
+
+
+def diff_of(*files: tuple[str, int, list[str], int, list[str]]) -> str:
+    """A `git diff --unified=0` of hunks: each a file, where its lines are removed and which, and
+    where its lines are added and which."""
+    out = []
+    for path, at_old, removed, at_new, added in files:
+        out += [f"--- a/{path}", f"+++ b/{path}"]
+        out.append(f"@@ -{at_old},{len(removed)} +{at_new},{len(added)} @@")
+        out += [f"-{line}" for line in removed] + [f"+{line}" for line in added]
+    return "\n".join(out)
+
+
+def test_code_moved_unchanged_is_not_new_and_an_edit_inside_it_is() -> None:
+    """A run of lines removed in one place and added in another, the same but for indentation,
+    holding 20 letters and digits or more, is a move (`git diff --color-moved`): splitting a
+    file adds no line to measure. A line edited inside it is new; a line re-indented in place,
+    a short run, and a second copy are not moves."""
+    into_class = ["    " + line for line in FUNCTION]
+    moved = diff_of(
+        (POLICY, 10, FUNCTION, 9, []),  # out of policy.py
+        ("src/mendari/core/gates.py", 0, [], 1, ["import re", *into_class]),  # into a class there
+    )
+    assert check.changed_lines(moved) == {"src/mendari/core/gates.py": {1}}  # the import only
+    edited = moved.replace("+        return value <= LIMIT", "+        return value < LIMIT")
+    assert check.changed_lines(edited) == {"src/mendari/core/gates.py": {1, 4}}
+    in_place = diff_of((POLICY, 10, FUNCTION, 10, into_class))  # the same hunk: re-indented
+    assert check.changed_lines(in_place) == {POLICY: {10, 11, 12}}
+    short = diff_of((POLICY, 10, ["return None"], 9, []), (DB, 4, [], 4, ["return None"]))
+    assert check.changed_lines(short) == {DB: {4}}
+    copied = diff_of((POLICY, 10, FUNCTION, 9, []), (DB, 0, [], 1, FUNCTION + FUNCTION))
+    assert check.changed_lines(copied) == {DB: {4, 5, 6}}  # one copy moved, the other new
+
+
+def test_a_line_of_code_that_looks_like_a_header_is_read_as_code() -> None:
+    """A hunk is read by its counts: an added line `++ x` (two unary pluses) is code, not the
+    header of another file."""
+    diff = diff_of((POLICY, 3, ["-- x"], 3, ["++ x", "+++ y"]))
+    assert check.changed_lines(diff) == {POLICY: {3, 4}}
+    with pytest.raises(ValueError, match="a hunk git did not write"):
+        check.hunks_of(diff_of((POLICY, 3, [], 3, ["x"])).replace("+x", "x"))
+
+
+def test_a_function_moved_into_a_new_module_with_git_changes_nothing(tmp_path: Path) -> None:
+    """The same, from git itself: a function moved from one module to a new one, and the import
+    that now finds it there, is one changed line."""
+
+    def git(*arguments: str) -> str:
+        environment = {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+            "PATH": os.environ["PATH"],
+        }  # fmt: skip
+        done = subprocess.run(
+            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    package = tmp_path / "src" / "mendari"
+    package.mkdir(parents=True)
+    kept = ["LIMIT = 3", "", "", "def kept(x: int) -> int:", "    return x + LIMIT"]
+    (package / "big.py").write_text("\n".join([*kept, "", "", *FUNCTION]) + "\n")
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "one module")
+    base = git("rev-parse", "HEAD").strip()
+    (package / "big.py").write_text("\n".join(kept) + "\n")
+    split = ["from mendari.big import LIMIT", "", "", *FUNCTION]
+    (package / "small.py").write_text("\n".join(split) + "\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "a function moved")
+    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", base, "HEAD", "--",
+               "src/mendari/*.py", "src/mendari/**/*.py")  # fmt: skip
+    assert check.changed_lines(diff) == {"src/mendari/small.py": {1}}
+
+
+# -- a pull request's run --------------------------------------------------------------------------
+
+
+def test_on_a_pull_request_a_floor_that_could_rise_is_a_notice_and_on_main_a_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Main's protection is not strict: two pull requests, each within `slack`, can together put
+    main over it, and no later pull request is to fail for that. On a pull request
+    (`--pull-request`) a floor that could rise is a notice, an annotation on its checks; a run
+    on main fails on it, and the floors are raised by a change of their own."""
+    every = {
+        path.relative_to(ROOT).as_posix(): file([1, 2, 3, 4], [], [[1, 2]], [])
+        for path in (ROOT / "src" / "mendari").rglob("*.py")
+    }
+    measured = tmp_path / "coverage.json"
+    measured.write_text(json.dumps(report(every)))
+    figures = check.parts(check.files_of(report(every)))
+    held = baseline({part: {"lines": 100.0, "branches": 100.0} for part in figures})
+    held.floors["core"] = {"lines": 98.0, "branches": 100.0}  # could rise to 99.9: 1.9 points
+    floors = tmp_path / "floors.json"
+    held.write(floors)
+    common = ["--report", str(measured), "--baseline", str(floors)]
+    assert check.main(common) == 1
+    assert (
+        "core lines: 100.00%, and its floor 98.00% could rise to 99.90" in capsys.readouterr().out
+    )
+    assert check.main([*common, "--pull-request"]) == 0
+    said = capsys.readouterr().out
+    assert "### Floors to raise (a notice on a pull request; a failure on main)" in said
+    assert "::notice title=A coverage floor to raise::core lines: 100.00%" in said
 
 
 def test_the_lines_each_change_left_are_read_from_git_blame() -> None:
@@ -288,13 +516,13 @@ def test_the_summary_names_what_failed_and_each_module() -> None:
     figures = check.parts(files)
     held = baseline({"total": {"lines": 80.0, "branches": 75.0}, "core": {"lines": 75.0}})
     verdict = check.judge(figures, held)
-    found = check.touched(files, {DB: {3}})
+    found = check.touched(files, {DB: {3}}, read=NO_SOURCE.get)
     failures = check.judge_touched(found, held)
     text = check.summary(figures, check.modules(files), held, verdict, found, failures)
     assert "**75.00%** of statements and **75.00%** of branches run" in text
     assert "- total lines: 75.00% under its floor 80.00%" in text
     assert "- mendari: no floor (`--update` writes one)" in text
-    assert "| `src/mendari/core/db.py` | 0/1 | 0/0 | lines 3 |" in text
+    assert "| `src/mendari/core/db.py` | 0/1 | 0/0 | lines 3 | - |" in text
     assert "| `src/mendari/cli.py` | 75.00% | - |" in text
 
 
@@ -369,7 +597,86 @@ def test_the_gate_code_is_complete_in_what_a_change_touches() -> None:
     held = check.Baseline.read(BASELINE)
     assert held.complete == ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]
     assert all((ROOT / path).is_file() for path in held.complete)
-    assert 0 < held.margin < held.slack
+    assert 0 < held.margin.points < held.slack and held.margin.count >= 1
+
+
+def effective_coverage_settings(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """coverage.py's settings as coverage.py reads them here: from the first file it finds
+    (`.coveragerc`, `setup.cfg`, `tox.ini`, then pyproject.toml), not only the table."""
+    import coverage
+
+    monkeypatch.chdir(ROOT)
+    for name in [name for name in os.environ if name.startswith("COVERAGE_")]:
+        monkeypatch.delenv(name)
+    return coverage.Coverage().config
+
+
+def test_coverage_s_settings_are_pinned_where_they_could_hide_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What coverage.py measures, and what it leaves out, is pyproject.toml's table alone, as
+    coverage.py reads it: the package measured (`source_pkgs`), nothing omitted, the exclusions
+    (coverage.py 7.17's own, which `exclude_lines` would replace, and two more), the partial
+    branches, no report that skips a file, no plugin. Another settings file would take the
+    table's place, and an upgrade of coverage.py that changes its defaults fails here too."""
+    table = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["coverage"]
+    assert table == {
+        "run": {
+            "branch": True,
+            "source_pkgs": ["mendari"],
+            "parallel": True,
+            "data_file": "var/coverage/.coverage",
+            "patch": ["subprocess", "_exit"],
+            "sigterm": True,
+        },
+        "report": {"exclude_also": ["if TYPE_CHECKING:", "if __name__ == .__main__.:"]},
+        "json": {"output": "var/coverage/coverage.json"},
+        "html": {"directory": "var/coverage/html"},
+    }
+    held = effective_coverage_settings(monkeypatch)
+    assert held.config_file == str(ROOT / "pyproject.toml")
+    assert (held.source, held.source_pkgs, held.source_dirs) == (None, ["mendari"], [])
+    assert (held.run_omit, held.run_include, held.report_omit, held.report_include) == (
+        [],
+        [],
+        None,
+        None,
+    )
+    assert held.exclude_list == [
+        r"#\s*(pragma|PRAGMA)[:\s]?\s*(no|NO)\s*(cover|COVER)",
+        r"^\s*(((async )?def .*?)?[\])]+(\s*->.*?)?:\s*)?\.\.\.\s*(#|$)",
+        r"^\s*if (typing\.)?TYPE_CHECKING:",
+        "if TYPE_CHECKING:",
+        "if __name__ == .__main__.:",
+    ]
+    assert held.partial_list == [r"#\s*(pragma|PRAGMA)[:\s]?\s*(no|NO)\s*(branch|BRANCH)"]
+    assert held.partial_always_list == [
+        r"^\s*while (True|1|False|0):",
+        r"^\s*if (True|1|False|0):",
+    ]
+    assert (held.branch, held.skip_covered, held.skip_empty, held.plugins) == (
+        True,
+        False,
+        False,
+        [],
+    )
+
+
+def test_coverage_excludes_no_line_of_the_gate_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No line of the files held complete is excluded from measuring, by a `# pragma: no cover`
+    or any other exclusion, and none is marked `no branch`: what they hold is all measured
+    (and in the job `coverage`, `check_coverage.py` fails on an excluded line of them too)."""
+    from coverage.parser import PythonParser
+
+    held = effective_coverage_settings(monkeypatch)
+    excluded = "|".join(f"(?:{pattern})" for pattern in held.exclude_list)
+    partial = re.compile("|".join(f"(?:{pattern})" for pattern in held.partial_list))
+    for path in check.Baseline.read(BASELINE).complete:
+        text = (ROOT / path).read_text(encoding="utf-8")
+        parser = PythonParser(text=text, filename=path, exclude=excluded)
+        parser.parse_source()
+        assert parser.excluded == set(), path
+        assert [line for line in text.splitlines() if partial.search(line)] == [], path
 
 
 def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> None:
@@ -395,6 +702,24 @@ def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> N
     assert combine["needs"] == "coverage-run"
     (fetched,) = [step for step in combine["steps"] if "download-artifact" in step.get("uses", "")]
     assert fetched["with"]["pattern"] == "coverage-data-*" and fetched["with"]["merge-multiple"]
+
+
+def test_the_coverage_check_fails_unless_every_part_ran_and_on_a_pull_request_notes() -> None:
+    """The jobs `coverage` and `mutation` are to be required checks. A job skipped because a job
+    it needs failed reports success to branch protection, so `coverage` runs whatever its parts
+    did (`always()`) and fails first thing unless every part succeeded; and on a pull request a
+    floor that could rise is a notice (`--pull-request`), never a failure that main's next
+    pull requests would all share."""
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    combine = jobs["coverage"]
+    assert (combine["needs"], combine["if"]) == ("coverage-run", "always()")
+    first = combine["steps"][0]
+    assert first["env"] == {"PARTS": "${{ needs.coverage-run.result }}"}
+    assert 'if [ "$PARTS" != success ]; then' in first["run"] and "exit 1" in first["run"]
+    (checked,) = [s for s in combine["steps"] if "scripts/check_coverage.py" in s.get("run", "")]
+    assert checked["env"] == {"BASE": "${{ github.event.pull_request.base.sha }}"}
+    assert '${BASE:+--base "$BASE" --pull-request}' in checked["run"]  # a base: a pull request
+    assert "needs" not in jobs["mutation"] and "if" not in jobs["mutation"]
 
 
 def test_a_time_bound_holds_untraced_and_not_where_coverage_measures(tmp_path: Path) -> None:

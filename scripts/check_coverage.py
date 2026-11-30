@@ -3,7 +3,7 @@
 
     uv run coverage combine && uv run coverage json      # the run's data, as one report
     uv run python scripts/check_coverage.py [--report var/coverage/coverage.json]
-        [--base origin/main] [--summary FILE] [--update] [--history N]
+        [--base origin/main] [--pull-request] [--summary FILE] [--update] [--history N]
 
 The suite runs under coverage.py with branch measurement (`[tool.coverage.run]` in
 pyproject.toml), its subprocesses too (the command line and the servers tests start), in CI's
@@ -16,34 +16,50 @@ together. This reads the JSON report of that data and holds it to
   `mendari`, `core`, `server` and the rest, and the modules directly under it together, as the
   part `mendari`: `cli`, `install` and the rest), two figures: the share of statements run
   (`lines`) and the share of branches taken (`branches`, each way a condition can go). A
-  figure under its floor fails. A figure more than `slack` above its floor fails too, and says
-  what to raise the floor to, so that a floor never sits far under what the suite runs; nearer
-  than that it is only said. A part with no floor fails, and so does a floor of a part that is
-  gone. Each module's figure is in the report and nowhere else: splitting a module moves no
+  figure under its floor fails. A part with no floor fails, and so does a floor of a part that
+  is gone. Each module's figure is in the report and nowhere else: splitting a module moves no
   floor. The suite runs the same lines from one run to the next, on a developer's macOS as on
   CI's Linux, whole or in parts (2026-11-29: whole on a Mac, whole on CI, and in CI's three
   parts, not one line or branch apart), so `margin`, the room a floor leaves under what was
   measured, is for a change that rightly lowers a figure a little (a well-tested feature
-  removed), not for chance.
+  removed), not for chance: `margin.points`, or `margin.count` statements (or branches) more
+  left unrun, whichever is more room, so that a small part's floor leaves room for a statement
+  or two and a large one's for a tenth of a point.
+- **A floor that could rise.** A floor more than `slack` points under the one `--update` would
+  write fails, and says what to raise it to, so that a floor never sits far under what the
+  suite runs; nearer than that it is only said. On a pull request (`--pull-request`) it is a
+  notice and does not fail: main's protection is not strict, so two pull requests measured
+  apart, each within `slack`, can together put main over it, and no later pull request is to
+  fail for that. A push to main fails, and the floors are raised by a change of their own.
+- **Every file is measured.** A file of the package the report does not hold fails: a folder
+  without `__init__.py` is not walked, and its code would be measured by nothing.
+- **The gate code is complete.** Every statement and branch of the files `changed.complete`
+  names (`core/policy.py`, `core/spec.py`) runs, and coverage excludes none of their lines.
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`: their share run must reach
-  `changed.threshold`, and in the files `changed.complete` names (the gate code), every one of
-  them must run. Each line left out is named. The threshold is set from evidence that
-  `--history N` reproduces: what the suite runs of the statements and branches each of main's
-  last N changes left standing (`git blame`). On 2026-11-29, of the last 60: the median ran
-  95.62%, a fifth under 89.51%, a tenth under 85.81%; 12 under 90% (one in five, most of them
-  feature work of October and early November), 2 under 85%, and each of the last 14 at 94.97%
-  or more. 90% holds a change to what the suite does now and fails one that leaves a tenth of
-  its code unrun, as those 12 did; 85% would have failed 2.
+  `changed.threshold`, and in the files `changed.complete` names, every one of them must run.
+  A change to any line of a statement changes the statement (coverage.py counts it, and the
+  branches out of it, by its first line). A file the change touched that the report does not
+  hold fails. Lines a move brought are not counted: a run of lines removed in one place and
+  added in another, unchanged but for their indentation (`moved`, as `git diff --color-moved`
+  finds a moved block), so that splitting a file is not new code. Each line left out is named,
+  and so is each changed line coverage excludes (`# pragma: no cover`, `exclude_also`), which
+  is not counted. The threshold is set from evidence that `--history N` reproduces: what the
+  suite runs of the statements and branches each of main's last N changes left standing (`git
+  blame`). On 2026-11-29, of the last 60: the median ran 95.62%, a fifth under 89.51%, a tenth
+  under 85.81%; 12 under 90% (one in five, most of them feature work of October and early
+  November), 2 under 85%, and each of the last 14 at 94.97% or more. 90% holds a change to what
+  the suite does now and fails one that leaves a tenth of its code unrun, as those 12 did; 85%
+  would have failed 2.
 
-`--update` writes the floors from this report: each figure less `margin`, rounded down, and
+`--update` writes the floors from this report: each figure less its margin, rounded down, and
 never under the floor already there. A floor only rises: `tests/test_coverage_floors.py` fails
-one lower than the merge base with main held, unless the file names it under `lowered` with
-the reason a reviewer accepted (as a writer's pin records a compatible change); `--update`
-clears `lowered`, whose work is done once the change is merged, and until then a reason the
-merge base already held excuses no further lowering. Run it on the JSON report the
-job `coverage` keeps as its artifact, so that floors are CI's figures. `--summary` writes the
-report as Markdown (CI gives it the job's summary).
+one lower than the merge base held (with the branch the change merges into), unless the file
+names it under `lowered` with the reason a reviewer accepted (as a writer's pin records a
+compatible change); `--update` clears `lowered`, whose work is done once the change is merged,
+and until then a reason the merge base already held excuses no further lowering. Run it on the
+JSON report the job `coverage` keeps as its artifact, so that floors are CI's figures.
+`--summary` writes the report as Markdown (CI gives it the job's summary).
 
 Exit status: 0 when every figure holds, 1 when one does not, 2 when the report or the baseline
 cannot be read.
@@ -52,13 +68,15 @@ cannot be read.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -74,9 +92,21 @@ ABOUT = (
     "(scripts/check_coverage.py): `lines` is the share of statements the suite runs, "
     "`branches` the share of branches it takes, measured in CI's job `coverage-run` (the 3.12 "
     "suite on SQLite and Postgres, in parts), the subprocesses its tests start included. "
-    "`--update` writes the floors from CI's report; `changed` holds the lines a change touches."
+    "`margin` is the room `--update` leaves under a figure: `points`, or `count` statements "
+    "(or branches) more unrun, whichever is more. `--update` writes the floors from CI's "
+    "report; `changed` holds the lines a change touches."
 )
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+_HUNK = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+# The fewest letters and digits a run of lines holds to count as moved, as `git diff
+# --color-moved` counts them: fewer (a `return None`, a closing bracket) is no move.
+MOVED_CHARACTERS = 20
+# How a file of the checkout is read, by its path relative to the repository; None if none.
+Reader = Callable[[str], str | None]
+
+
+def checkout(path: str) -> str | None:
+    file = ROOT / path
+    return file.read_text(encoding="utf-8") if file.is_file() else None
 
 
 @dataclass
@@ -94,11 +124,13 @@ class Figure:
         self.branches += other.branches
         self.taken += other.taken
 
+    def counts(self, kind: str) -> tuple[int, int]:
+        """How many statements there are and ran (`lines`), or branches and were taken."""
+        return (self.statements, self.run) if kind == "lines" else (self.branches, self.taken)
+
     def percent(self, kind: str) -> float | None:
         """The share run (`lines`) or taken (`branches`), in percent; None for code with none."""
-        whole, part = (
-            (self.statements, self.run) if kind == "lines" else (self.branches, self.taken)
-        )
+        whole, part = self.counts(kind)
         return 100.0 * part / whole if whole else None
 
     @property
@@ -161,13 +193,35 @@ def modules(files: Mapping[str, Mapping[str, Any]]) -> dict[str, Figure]:
     return {path: figure_of(file) for path, file in sorted(files.items())}
 
 
+def unmeasured(files: Mapping[str, Mapping[str, Any]], root: Path = ROOT) -> list[str]:
+    """Each Python file of the package in the checkout that the report does not hold: coverage
+    walks a package's folders for files no process imported, but not a folder without
+    `__init__.py`, whose code nothing would then measure."""
+    on_disk = sorted(path.relative_to(root).as_posix() for path in (root / PACKAGE).rglob("*.py"))
+    return [
+        f"{path}: a file of the package that coverage did not measure (a folder without "
+        "`__init__.py` is not walked)"
+        for path in on_disk
+        if path not in files
+    ]
+
+
 # -- the floors ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Margin:
+    """The room `--update` leaves under a figure: `points`, or `count` statements (or
+    branches) more left unrun, whichever is more."""
+
+    points: float
+    count: int
 
 
 @dataclass
 class Baseline:
     floors: dict[str, dict[str, float]]
-    margin: float
+    margin: Margin
     slack: float
     threshold: float
     complete: list[str]
@@ -184,10 +238,10 @@ class Baseline:
         held = json.loads(text)
         if held.get("format") != FORMAT:
             raise ValueError(f"{name} is not a {FORMAT} file")
-        changed = held["changed"]
+        changed, margin = held["changed"], held["margin"]
         return cls(
             floors={part: dict(floor) for part, floor in held["floors"].items()},
-            margin=float(held["margin"]),
+            margin=Margin(points=float(margin["points"]), count=int(margin["count"])),
             slack=float(held["slack"]),
             threshold=float(changed["threshold"]),
             complete=list(changed["complete"]),
@@ -203,7 +257,7 @@ class Baseline:
         head = {
             "format": FORMAT,
             "about": ABOUT,
-            "margin": self.margin,
+            "margin": {"points": self.margin.points, "count": self.margin.count},
             "slack": self.slack,
             "changed": {"threshold": self.threshold, "complete": self.complete},
             "lowered": self.lowered,
@@ -212,9 +266,15 @@ class Baseline:
         path.write_text(text + ',\n  "floors": {\n' + ",\n".join(lines) + "\n  }\n}\n", "utf-8")
 
 
-def floor_of(value: float, margin: float) -> float:
-    """A figure less the margin, rounded down to a hundredth, and never under 0."""
-    return max(0.0, math.floor((value - margin) * 100 + 1e-9) / 100)
+def floor_of(figure: Figure, kind: str, margin: Margin) -> float | None:
+    """The floor `--update` writes for a figure: what was measured less the larger room of
+    `margin.points` and `margin.count` statements (or branches) more unrun, rounded down to a
+    hundredth and never under 0. None for code with no statement (or branch)."""
+    whole, part = figure.counts(kind)
+    if not whole:
+        return None
+    room = max(margin.points, 100.0 * margin.count / whole)
+    return max(0.0, math.floor((100.0 * part / whole - room) * 100 + 1e-9) / 100)
 
 
 @dataclass
@@ -222,14 +282,14 @@ class Verdict:
     """The figures against their floors. Each line names the part, the figure and the floor."""
 
     below: list[str] = field(default_factory=list)  # under the floor: fails
-    above: list[str] = field(default_factory=list)  # more than `slack` over it: fails
-    raisable: list[str] = field(default_factory=list)  # over it, within `slack`: said
+    above: list[str] = field(default_factory=list)  # could rise more than `slack`: fails on main
+    raisable: list[str] = field(default_factory=list)  # could rise, within `slack`: said
     new: list[str] = field(default_factory=list)  # a part with no floor: fails
     gone: list[str] = field(default_factory=list)  # a floor of a part that is gone: fails
 
-    @property
-    def failed(self) -> bool:
-        return bool(self.below or self.above or self.new or self.gone)
+    def failed(self, pull_request: bool = False) -> bool:
+        """Whether a figure fails: on a pull request, a floor that could rise is a notice."""
+        return bool(self.below or self.new or self.gone or (self.above and not pull_request))
 
 
 def judge(figures: Mapping[str, Figure], baseline: Baseline) -> Verdict:
@@ -241,22 +301,21 @@ def judge(figures: Mapping[str, Figure], baseline: Baseline) -> Verdict:
             continue
         for kind in KINDS:
             value = figures[part].percent(kind)
-            if value is None or kind not in floors:
+            raised = floor_of(figures[part], kind, baseline.margin)
+            if value is None or raised is None or kind not in floors:
                 continue
             floor = floors[kind]
             if value < floor:
                 verdict.below.append(f"{part} {kind}: {value:.2f}% under its floor {floor:.2f}%")
-            elif value - floor > baseline.slack:
-                raised = floor_of(value, baseline.margin)
+            elif raised - floor > baseline.slack:
                 verdict.above.append(
-                    f"{part} {kind}: {value:.2f}%, more than {baseline.slack:g} points over its "
-                    f"floor {floor:.2f}%: raise the floor to {raised:.2f} (`--update --report` "
-                    "on this job's coverage.json)"
+                    f"{part} {kind}: {value:.2f}%, and its floor {floor:.2f}% could rise to "
+                    f"{raised:.2f}, more than {baseline.slack:g} points: raise it (`--update "
+                    "--report` on this job's coverage.json)"
                 )
-            elif floor_of(value, baseline.margin) > floor:
+            elif raised > floor:
                 verdict.raisable.append(
-                    f"{part} {kind}: {value:.2f}%, its floor {floor:.2f}% could be "
-                    f"{floor_of(value, baseline.margin):.2f}"
+                    f"{part} {kind}: {value:.2f}%, its floor {floor:.2f}% could be {raised:.2f}"
                 )
     verdict.gone = [
         f"{part}: a floor, and no such part" for part in sorted(set(baseline.floors) - set(figures))
@@ -265,16 +324,16 @@ def judge(figures: Mapping[str, Figure], baseline: Baseline) -> Verdict:
 
 
 def updated(figures: Mapping[str, Figure], baseline: Baseline) -> Baseline:
-    """The floors this report gives: each figure less the margin, never under the floor there,
+    """The floors this report gives: each figure less its margin, never under the floor there,
     for the parts there are (a part gone loses its floor)."""
     floors: dict[str, dict[str, float]] = {}
     for part, figure in figures.items():
         held = baseline.floors.get(part, {})
         floors[part] = {}
         for kind in KINDS:
-            value = figure.percent(kind)
-            if value is not None:
-                floors[part][kind] = max(held.get(kind, 0.0), floor_of(value, baseline.margin))
+            raised = floor_of(figure, kind, baseline.margin)
+            if raised is not None:
+                floors[part][kind] = max(held.get(kind, 0.0), raised)
     return Baseline(floors, baseline.margin, baseline.slack, baseline.threshold, baseline.complete)
 
 
@@ -309,27 +368,133 @@ def fallen(before: Baseline, now: Baseline, parts_now: set[str]) -> list[str]:
     return said
 
 
+def incomplete(files: Mapping[str, Mapping[str, Any]], complete: Iterable[str]) -> list[str]:
+    """What fails of the files that must be complete (the gate code), over each whole file:
+    one the report does not hold, a statement or a branch that did not run, and a line coverage
+    excludes from measuring (all of it is to be measured)."""
+    said = []
+    for path in complete:
+        file = files.get(path)
+        if file is None:
+            said.append(f"{path}: the gate code, and coverage did not measure it")
+            continue
+        item = Touched(
+            path,
+            figure_of(file),
+            sorted(file.get("missing_lines", [])),
+            sorted((a, b) for a, b in file.get("missing_branches", [])),
+        )
+        if item.missing or item.partial:
+            said.append(
+                f"{path}: every line and branch of the gate code runs, and {describe(item)} did not"
+            )
+        if file.get("excluded_lines"):
+            excluded = ", ".join(map(str, sorted(file["excluded_lines"])))
+            said.append(
+                f"{path}: coverage excludes lines {excluded} of the gate code, all of which is "
+                "to be measured"
+            )
+    return said
+
+
 # -- the lines a change touched --------------------------------------------------------------------
+
+
+@dataclass
+class Hunk:
+    """What one hunk of a `git diff --unified=0` takes out and puts in: the lines it removes, and
+    the lines it adds with their numbers in the file after the change."""
+
+    path: str | None  # the file after the change; None for a file the change deletes
+    removed: list[str] = field(default_factory=list)
+    added: list[tuple[int, str]] = field(default_factory=list)
+
+
+def hunks_of(diff: str) -> list[Hunk]:
+    """The hunks of a `git diff --unified=0`, in order. A hunk is read by the counts its header
+    gives (with no context, its removed lines and then its added ones), so that a line of code
+    that begins `++ ` or `-- ` is never taken for a file's header."""
+    found: list[Hunk] = []
+    path: str | None = None
+    current = Hunk(None)
+    removing = adding = number = 0
+    for line in diff.splitlines():
+        if line.startswith("\\"):  # "\ No newline at end of file"
+            continue
+        if removing and line.startswith("-"):
+            current.removed.append(line[1:])
+            removing -= 1
+        elif adding and line.startswith("+") and not removing:
+            current.added.append((number, line[1:]))
+            number += 1
+            adding -= 1
+        elif removing or adding:
+            raise ValueError(f"a hunk git did not write: {line!r}")
+        elif line.startswith("+++ "):
+            name = line[4:]
+            path = None if name == "/dev/null" else name.removeprefix("b/")
+        elif line.startswith("@@"):
+            hunk = _HUNK.match(line)
+            if hunk is None:
+                raise ValueError(f"a hunk header git did not write: {line!r}")
+            removing = 1 if hunk["old"] is None else int(hunk["old"])
+            adding = 1 if hunk["count"] is None else int(hunk["count"])
+            number = int(hunk["start"])
+            current = Hunk(path)
+            found.append(current)
+    return found
+
+
+def moved(hunks: Sequence[Hunk]) -> set[tuple[str, int]]:
+    """The added lines a move brought, by file and line: a run of consecutive lines one hunk
+    adds that equals, but for indentation and trailing space, a run of consecutive lines another
+    hunk removes, in any file of the change, and holds `MOVED_CHARACTERS` letters and digits or
+    more (as `git diff --color-moved` finds a moved block). A line re-indented in place is not a
+    move (the same hunk), and a removed line accounts for one added line at most: code moved and
+    also copied is new in one of its places. Longest runs first."""
+    removed = [[line.strip() for line in hunk.removed] for hunk in hunks]
+    where: dict[str, set[int]] = {}
+    for index, lines in enumerate(removed):
+        for line in lines:
+            if any(character.isalnum() for character in line):
+                where.setdefault(line, set()).add(index)
+    candidates = []
+    for index, hunk in enumerate(hunks):
+        added = [line.strip() for _, line in hunk.added]
+        sources = set().union(*(where.get(line, set()) for line in added)) - {index}
+        for source in sorted(sources):
+            matcher = SequenceMatcher(None, removed[source], added, autojunk=False)
+            for block in matcher.get_matching_blocks():
+                text = added[block.b : block.b + block.size]
+                if sum(c.isalnum() for line in text for c in line) >= MOVED_CHARACTERS:
+                    candidates.append((block.size, index, block.b, source, block.a))
+    used_added: set[tuple[int, int]] = set()
+    used_removed: set[tuple[int, int]] = set()
+    found: set[tuple[str, int]] = set()
+    for size, index, at, source, start in sorted(candidates, key=lambda c: (-c[0], c[1:])):
+        into = {(index, at + k) for k in range(size)}
+        out = {(source, start + k) for k in range(size)}
+        if into & used_added or out & used_removed:
+            continue
+        used_added |= into
+        used_removed |= out
+        path = hunks[index].path
+        if path is not None:
+            found |= {(path, hunks[index].added[at + k][0]) for k in range(size)}
+    return found
 
 
 def changed_lines(diff: str) -> dict[str, set[int]]:
     """The lines each file has after a change that the change added or modified, from a
-    `git diff --unified=0` of it."""
+    `git diff --unified=0` of it; a line a move brought is not one (`moved`)."""
+    hunks = hunks_of(diff)
+    brought = moved(hunks)
     found: dict[str, set[int]] = {}
-    current: set[int] | None = None
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            name = line[4:]
-            current = (
-                None if name == "/dev/null" else found.setdefault(name.removeprefix("b/"), set())
-            )
-        elif line.startswith("@@") and current is not None:
-            hunk = _HUNK.match(line)
-            if hunk is None:
-                raise ValueError(f"a hunk header git did not write: {line!r}")
-            count = 1 if hunk["count"] is None else int(hunk["count"])
-            start = int(hunk["start"])
-            current.update(range(start, start + count))
+    for hunk in hunks:
+        if hunk.path is None:
+            continue
+        lines = {number for number, _ in hunk.added if (hunk.path, number) not in brought}
+        found.setdefault(hunk.path, set()).update(lines)
     return {name: lines for name, lines in found.items() if lines}
 
 
@@ -346,6 +511,23 @@ def git_diff(base: str) -> str:
     ).stdout  # fmt: skip
 
 
+def statements_of(source: str, lines: Iterable[int]) -> set[int]:
+    """The statements `lines` are in, each by its first line: coverage.py counts a statement,
+    and the branches out of it, by its first line, and a change to any line of a statement (the
+    third of a call written on five) changes it."""
+    return set(_parsed(source).first_lines(lines))
+
+
+@functools.lru_cache(maxsize=64)
+def _parsed(source: str) -> Any:
+    """coverage.py's own reading of a module's source (`--history` asks of each file often)."""
+    from coverage.parser import PythonParser
+
+    parser = PythonParser(text=source)
+    parser.parse_source()
+    return parser
+
+
 @dataclass
 class Touched:
     """What the suite ran of the lines a change touched in one file."""
@@ -354,38 +536,54 @@ class Touched:
     figure: Figure
     missing: list[int]  # statements the change touched that did not run
     partial: list[tuple[int, int]]  # branches it touched that were not taken: (from, to)
+    excluded: list[int] = field(default_factory=list)  # lines it touched that coverage excludes
+    measured: bool = True  # whether the report holds the file at all
 
 
 def touched(
-    files: Mapping[str, Mapping[str, Any]], changed: Mapping[str, set[int]]
+    files: Mapping[str, Mapping[str, Any]],
+    changed: Mapping[str, set[int]],
+    read: Reader = checkout,
 ) -> list[Touched]:
-    """For each file a change touched, its touched statements and the branches out of its
-    touched lines, and what of them ran. A line coverage.py does not count (a comment, a blank,
-    an excluded line) is not counted here either."""
+    """For each file of the package a change touched, the statements it touched (any of their
+    lines: `statements_of`) and the branches out of them, and what of them ran; and the lines
+    it touched that coverage excludes, which are not counted. A line coverage.py does not count
+    (a comment, a blank) is not counted here either. A file the report does not hold is said."""
     found = []
     for path in sorted(changed):
+        if part_of(path) is None:
+            continue
         file = files.get(path)
         if file is None:
+            found.append(Touched(path, Figure(), [], [], measured=False))
             continue
-        lines = changed[path]
+        source = read(path)
+        lines = statements_of(source, changed[path]) if source is not None else set(changed[path])
         ran = set(file["executed_lines"]) & lines
         missing = sorted(set(file["missing_lines"]) & lines)
+        excluded = sorted(set(file.get("excluded_lines", [])) & set(changed[path]))
         taken = [(a, b) for a, b in file.get("executed_branches", []) if a in lines]
         partial = sorted((a, b) for a, b in file.get("missing_branches", []) if a in lines)
         figure = Figure(len(ran) + len(missing), len(ran), len(taken) + len(partial), len(taken))
-        if figure.statements or figure.branches:
-            found.append(Touched(path, figure, missing, partial))
+        if figure.statements or figure.branches or excluded:
+            found.append(Touched(path, figure, missing, partial, excluded))
     return found
 
 
 def judge_touched(found: Sequence[Touched], baseline: Baseline) -> list[str]:
-    """What fails of the lines a change touched: their share under the threshold, and any line
-    of a file that must be complete left out."""
+    """What fails of the lines a change touched: a file the report does not hold, their share
+    under the threshold, and any line of a file that must be complete left out or excluded."""
     failures = []
     whole = Figure()
     for item in found:
+        if not item.measured:
+            failures.append(
+                f"{item.path}: this change touched it, and coverage did not measure it (a "
+                "folder without `__init__.py` is not walked)"
+            )
+            continue
         whole.add(item.figure)
-        if item.path in baseline.complete and (item.missing or item.partial):
+        if item.path in baseline.complete and (item.missing or item.partial or item.excluded):
             failures.append(
                 f"{item.path}: every line a change touches in the gate code runs, and "
                 f"{describe(item)} did not"
@@ -406,6 +604,8 @@ def describe(item: Touched) -> str:
         said.append(
             "branches " + ", ".join(f"{a}->{'exit' if b < 0 else b}" for a, b in item.partial)
         )
+    if item.excluded:
+        said.append("lines coverage excludes " + ", ".join(map(str, item.excluded)))
     return " and ".join(said)
 
 
@@ -491,6 +691,7 @@ def summary(
     verdict: Verdict,
     found: Sequence[Touched] | None,
     failures: Sequence[str],
+    pull_request: bool = False,
 ) -> str:
     total = figures[TOTAL]
     out = [
@@ -502,9 +703,13 @@ def summary(
         f"{total.branches:,} branches.",
         "",
     ]
-    problems = [*verdict.below, *verdict.above, *verdict.new, *verdict.gone, *failures]
+    raise_now = [] if pull_request else verdict.above
+    problems = [*verdict.below, *raise_now, *verdict.new, *verdict.gone, *failures]
     if problems:
         out += ["### Failed", ""] + [f"- {line}" for line in problems] + [""]
+    if pull_request and verdict.above:
+        out += ["### Floors to raise (a notice on a pull request; a failure on main)", ""]
+        out += [f"- {line}" for line in verdict.above] + [""]
     out += ["| Part | Lines | Floor | Branches | Floor |", "|---|---:|---:|---:|---:|"]
     for part in sorted(figures, key=lambda name: (name != TOTAL, name)):
         floors = baseline.floors.get(part, {})
@@ -530,13 +735,18 @@ def summary(
             f"{whole.branches} branches this change touched ran (threshold "
             f"{baseline.threshold:g}%; every one, in {complete}).",
             "",
-            "| File | Statements | Branches | Not run |",
-            "|---|---:|---:|---|",
+            "| File | Statements | Branches | Not run | Excluded |",
+            "|---|---:|---:|---|---|",
         ]
         for item in found:
+            if not item.measured:
+                out.append(f"| `{item.path}` | - | - | not measured | - |")
+                continue
+            missed = describe(Touched(item.path, item.figure, item.missing, item.partial))
+            excluded = ", ".join(map(str, item.excluded)) or "-"
             out.append(
                 f"| `{item.path}` | {item.figure.run}/{item.figure.statements} "
-                f"| {item.figure.taken}/{item.figure.branches} | {describe(item) or '-'} |"
+                f"| {item.figure.taken}/{item.figure.branches} | {missed or '-'} | {excluded} |"
             )
     out += ["", "<details><summary>Each module</summary>", ""]
     out += ["| Module | Lines | Branches |", "|---|---:|---:|"]
@@ -553,6 +763,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--report", type=Path, default=REPORT, help="coverage.py's JSON report")
     parser.add_argument("--baseline", type=Path, default=BASELINE)
     parser.add_argument("--base", help="the ref a change is measured against (its merge base)")
+    parser.add_argument(
+        "--pull-request",
+        action="store_true",
+        help="a pull request's run: a floor that could rise is a notice, not a failure",
+    )
     parser.add_argument("--summary", type=Path, help="also write the report here, as Markdown")
     parser.add_argument("--update", action="store_true", help="write the floors from the report")
     parser.add_argument(
@@ -585,13 +800,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    failures = judge_touched(found or [], baseline)
-    text = summary(figures, modules(files), baseline, verdict, found, failures)
+    failures = [
+        *unmeasured(files),
+        *incomplete(files, baseline.complete),
+        *judge_touched(found or [], baseline),
+    ]
+    text = summary(figures, modules(files), baseline, verdict, found, failures, args.pull_request)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:
             out.write(text)
     print(text)
-    return 1 if verdict.failed or failures else 0
+    if args.pull_request:
+        for line in verdict.above:  # a GitHub annotation, on the pull request's checks
+            print(f"::notice title=A coverage floor to raise::{line}")
+    return 1 if verdict.failed(args.pull_request) or failures else 0
 
 
 if __name__ == "__main__":
