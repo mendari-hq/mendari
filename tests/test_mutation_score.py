@@ -996,3 +996,30 @@ def test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts(
             if process.stdout is not None and not process.stdout.closed:
                 process.communicate()
         shutil.rmtree(live_folder, ignore_errors=True)
+
+
+def test_no_folder_a_session_meets_can_stop_it(tmp_path: Path) -> None:
+    """The sweep runs inside every mutant's session, where any error would end its tests as
+    pytest's internal error, which mutmut counts as a kill. A folder whose process is gone is
+    removed; one of this process, of a process alive, or named with a number no process can
+    have, is kept, and none of them raises."""
+    from tests.conftest import _sweep_mutant_folders
+
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    folders = {
+        "gone": tmp_path / f"mendari-mutant-{gone.pid}-abc",
+        "own": tmp_path / f"mendari-mutant-{os.getpid()}-abc",
+        "alive": tmp_path / f"mendari-mutant-{os.getppid()}-abc",
+        "absurd": tmp_path / f"mendari-mutant-{10**30}-abc",
+        "other": tmp_path / "mendari-mutant-not-a-number",
+    }
+    for folder in folders.values():
+        folder.mkdir()
+    _sweep_mutant_folders(tmp_path)
+    assert {name for name, folder in folders.items() if folder.exists()} == {
+        "own",
+        "alive",
+        "absurd",
+        "other",
+    }

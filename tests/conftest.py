@@ -203,7 +203,9 @@ def _sweep_mutant_folders(root: Path) -> None:
     end never reaches `pytest_unconfigure`: mutmut stops a mutant's tests at its limits
     (SIGXCPU), and `scripts/check_mutants.py` stops one it runs again past its own (SIGKILL), so
     their folders stayed (14 of them, 48 MB, after the re-check's runs). A folder whose process
-    is alive is that session's, and is never touched."""
+    is alive is that session's, and is never touched. Nothing a folder's name holds may stop a
+    session: an error here would end a mutant's tests as pytest's internal error, which mutmut
+    counts as a kill."""
     for folder in root.glob("mendari-mutant-*-*"):
         found = _MUTANT_FOLDER.fullmatch(folder.name)
         if found is None or int(found[1]) == os.getpid():
@@ -212,8 +214,8 @@ def _sweep_mutant_folders(root: Path) -> None:
             os.kill(int(found[1]), 0)
         except ProcessLookupError:
             shutil.rmtree(folder, ignore_errors=True)
-        except PermissionError:
-            continue  # another user's process: alive
+        except (OSError, OverflowError):
+            continue  # another user's process, alive; or a number no process has: kept
 
 
 @pytest.hookimpl(tryfirst=True)
