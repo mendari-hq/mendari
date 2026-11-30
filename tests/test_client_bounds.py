@@ -51,8 +51,15 @@ from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL
 from tests.support.released import postgres
 from tests.test_readiness import Relay
 
-# What a bounded wait may take beyond its bound here: a thread to wake, a socket to close.
-MARGIN_S = 1.5
+# What a wait may take beyond its bound here: a thread to wake, a socket to close. Seconds on a
+# loaded machine: at a load of 150 on ten cores (re-check 3's sweep) a statement's wait of 1.5 s
+# on a frozen server had not ended 3 s in. So each test allows what still tells its wait from the
+# one it would be if its bound did not hold: `MARGIN_S` where that is psycopg's own connect
+# (130 s), the long read's bound (10 minutes) or a frozen server's (until it answers again);
+# `NEAR_MARGIN_S` where it is a few seconds away, the lock's default bound or the client's own
+# margin (5 s each).
+MARGIN_S = 10.0
+NEAR_MARGIN_S = 3.0
 POOLER_URL = os.environ.get("MENDARI_TEST_POOLER_URL", "").strip()
 TCP = ("keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count")
 
@@ -253,11 +260,11 @@ def test_the_probe_waits_for_a_table_the_lock_s_bound(
     with psycopg.connect(db_target) as migration:
         migration.execute("LOCK TABLE decisions IN ACCESS EXCLUSIVE MODE")
         took, outcome = ends_within(
-            lambda: cli._probe(db_target), 0.3 + MARGIN_S + 1, migration.rollback
+            lambda: cli._probe(db_target), 0.3 + NEAR_MARGIN_S + 1, migration.rollback
         )
         migration.rollback()
     assert isinstance(outcome, StoreBusy) and outcome.wait == "lock", outcome
-    assert took < 0.3 + MARGIN_S, took
+    assert took < 0.3 + NEAR_MARGIN_S, took
     assert cli._probe(db_target) == (True, False)  # let go: it reads
 
 
@@ -408,9 +415,11 @@ def test_the_pool_s_check_of_a_connection_whose_server_stopped_ends_on_the_clien
     try:
         assert store.holds("default") == []  # one connection, idle in the pool
         between.freeze()
-        took, outcome = ends_within(lambda: store.holds("default"), 1 + MARGIN_S, between.restore)
+        took, outcome = ends_within(
+            lambda: store.holds("default"), 1 + NEAR_MARGIN_S, between.restore
+        )
         assert isinstance(outcome, StoreBusy) and outcome.wait == "connection", outcome
-        assert took < 1 + MARGIN_S, took
+        assert took < 1 + NEAR_MARGIN_S, took  # not the client's own margin (5 s) past it
         between.restore()
         assert store.holds("default") == []
     finally:
