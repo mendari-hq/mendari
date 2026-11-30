@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari.core import decision as decision_module
 from mendari.core.agent import load_agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
@@ -166,6 +168,35 @@ def test_an_order_hook_busy_after_recording_an_order_answers_its_cards_and_names
     assert "store.partial" in events
     if busy == "unrecorded":
         assert "decide.unrecorded" in events
+
+
+def test_an_order_hook_whose_store_turns_busy_after_its_first_record_answers_what_it_made(
+    orders_app: TestClient,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Nothing mocked but the store: every session after the first order's record meets a busy
+    store, so the second order is not decided (a record that would be tried is tried until its
+    deadline, half a second here). The hook answers `200` once, with the first order's card and
+    the card naming the second, and the security log says why (`store.busy`, or
+    `decide.unrecorded`) and that the answer kept part of its work (`store.partial`)."""
+    monkeypatch.setattr(decision_module, "due", lambda seconds: time.monotonic() + 0.5)
+    with monkeypatch.context() as busy:
+        refused = busy_once_kept(busy)
+        http, seen = retrying(orders_app)
+        with http:
+            answer = http.post(ORDERS_SERVICE, json=two_orders())
+    assert refused, "the store was busy after the first record"
+    assert [status for status, _ in seen.answers] == [200], seen.answers
+    cards = answer.json()["cards"]
+    assert [card["summary"] for card in cards][-1] == cds_hooks.NOT_DECIDED_SUMMARY
+    assert "- ServiceRequest/sr1" in cards[-1]["detail"]
+    with AuditStore(db_target) as store:
+        assert len(store.query(limit=10)) == 1
+    events = [line["event"] for line in security_lines(capsys.readouterr().out)]
+    assert "store.partial" in events, events
+    assert {"store.busy", "decide.unrecorded"} & set(events), events
 
 
 def test_an_order_hook_busy_before_it_recorded_any_is_a_503_to_send_again(
