@@ -508,7 +508,13 @@ def test_a_session_under_mutation_testing_keeps_its_temporary_files_apart(
     Any other run keeps pytest's own folders."""
     test = tmp_path / "test_where.py"
     test.write_text("def test_where(tmp_path):\n    print('AT', tmp_path)\n")
-    environment = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"}
+    # A session of its own: none of this run's database, lock ratchet or pytest-xdist worker.
+    environment = {
+        k: v
+        for k, v in os.environ.items()
+        if k != "MUTANT_UNDER_TEST"
+        and not k.startswith(("MENDARI_TEST_", "MENDARI_LOCK_", "PYTEST_"))
+    }
     if mutating:
         environment["MUTANT_UNDER_TEST"] = "stats"
     command = [sys.executable, "-m", "pytest", "-q", "-s", "-n", "0", "-p", "no:cacheprovider"]
