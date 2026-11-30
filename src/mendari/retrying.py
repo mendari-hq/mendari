@@ -6,14 +6,18 @@ database was too busy (`StoreBusy`), it runs as much work that calls a model as 
 (`Overloaded`), or a decision it made could not be recorded (`DecisionUnrecorded`). Nothing of
 the request was kept, a decision's included, so asking again is safe, and the server's own
 `Retry-After` (1 to 3 s, drawn at random so that callers refused together do not come back
-together) says when. `Retrying`, the transport each of Mendari's own HTTP clients is built on
-(the registry's client, `hub/client.py`, and the sandbox's commands against an engine), asks
-again after those seconds, `TRIES` times in all at most.
+together) says when. The server holds that to be true: it records what each request's work
+commits, and a request that kept something is never answered so (`core/db.py` `kept`,
+`server/errors.py` `answered`). `Retrying`, the transport each of Mendari's own HTTP clients is
+built on (the registry's client, `hub/client.py`, and the sandbox's commands against an
+engine), asks again after those seconds, `TRIES` times in all at most.
 
 Not asked again:
 
 - **a `503` with no `Retry-After`**: it is not about load (a provider that is not set up, an
-  instance whose store writes nothing), and asking again soon would change nothing;
+  instance whose store writes nothing), and asking again soon would change nothing; or the
+  request changed something before the database became busy (`PartlyDone`), and sent again it
+  could do twice what was kept;
 - **a `Retry-After` longer than `LONGEST_WAIT_S`**, or one that is a date: waiting it out is
   the caller's choice, not a client's;
 - **a request whose answer never came** (a connection cut, a client's timeout): it may have

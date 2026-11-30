@@ -7,9 +7,11 @@ the server takes no new connection (uvicorn closes its listener at once: a balan
 sending before it), and the deadline of each decision in flight falls when the drain ends, so
 that a decision ends as a recorded one with a provider that failed, not as a cut connection.
 uvicorn waits for the work in flight, the drain and a few seconds more at most; what is still
-running then is cut, and the security log says how many (`stop.cut`). A call already under way
-keeps the timeout it started with, so `mendari serve` refuses a drain shorter than the longest
-call an agent served there may make.
+running then is cut, and the security log says how many (`stop.cut`). Every wait on the
+database that begins after the stop ends with the drain, a hold's tries included. A call already
+under way keeps its timeout (at most its decision's deadline), and a wait on the database under
+way its bound, so `mendari serve` refuses a drain the operator set shorter than the longest of
+them, and says so of the default drain, which still starts (re-check, R3 and R6).
 
 Each runs a real server: `mendari serve` in a process of its own, stopped with the signal a
 container is stopped with, or uvicorn in a thread of this process where a service must stall

@@ -23,10 +23,11 @@ from mendari.core import actions, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision
-from mendari.errors import AgentNotFoundError, AuthError
+from mendari.errors import AgentNotFoundError, AuthError, StoreBusy, Unavailable
 from mendari.server import security_log
 from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
+from mendari.server.errors import log_busy
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.shared import NOTICE, JsonBody, principal_of
 from mendari.standards import cds_hooks
@@ -293,7 +294,17 @@ def add_cds_routes(
             charge=charge,
             links=links,
             declared=declared,
+            stopped=stopped_part_way,
         )
+
+    def stopped_part_way(busy: Unavailable) -> None:
+        """An order hook stopped by a busy store after it recorded some of its orders, which it
+        answers with their cards (`cds_hooks.invoke`): the security log says what stopped it, as
+        the answer to a busy store does (a decision not recorded, the wait), and that the
+        request was answered with part of its work done."""
+        if isinstance(busy, StoreBusy):
+            log_busy(busy)
+            security_log.event("store.partial", outcome="error", reason=busy.wait)
 
     def card_links(caller: Principal, fhir_server: object) -> cds_hooks.CardLinks:
         """Where this request's cards may link (LP-23f): the audit view under

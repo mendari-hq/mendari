@@ -36,6 +36,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mendari import notices
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
+from mendari.core.db import keeping
 from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
 from mendari.server.capacity import ModelWork, Slot, model_work
@@ -242,6 +243,8 @@ def add_guard(
             if who is not None and (who.org is None or tenancy.is_blank(who.org))
             else tenancy.acting_for(who.org if who else None, who.actor if who else None)
         )
-        with acting:
+        # What the route commits is recorded (`core/db.py` `keeping`): a busy store it meets
+        # after keeping part of its work is never answered as one that kept nothing.
+        with acting, keeping():
             response: Response = await call_next(request)
         return response

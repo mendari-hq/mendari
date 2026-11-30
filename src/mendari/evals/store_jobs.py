@@ -37,7 +37,7 @@ from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
 from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
-from mendari.core.db import retried
+from mendari.core.db import read_back, retried
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.errors import MendariError, StoreBusy, Unavailable
 from mendari.evals import figures, paired
@@ -222,7 +222,7 @@ class JobStore:
             payload = {"job": job_id, **named, "dataset_sha256": data.sha256, "by": by}
             chained = self.store._bound(payload, org)
             self.store._append(db, f"store_job:{job_id}", "store_job.created", chained)
-        return self.job(org, job_id)
+        return read_back(lambda: self.job(org, job_id))
 
     def advance(self, org: str, job_id: str, *, reader: str | None = None) -> dict[str, Any]:
         """Run the job's next slice, if no other call holds it: claim it in one transaction,

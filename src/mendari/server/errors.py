@@ -19,6 +19,12 @@ model refused for want of a slot (`Overloaded`), carry a `Retry-After` drawn bet
 The security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a
 decision made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation
 run and not kept (`EvaluationUnrecorded`).
+
+**A `503` with a `Retry-After` kept nothing of the request** (`answered`): the guard keeps a
+record of what each request's route commits (`core/db.py` `keeping`), and a busy store met
+after the route kept part of its work is answered `PartlyDone`, with no `Retry-After` (its
+callers would send it again) and words that say part of it was done (`store.partial` in the
+security log), unless the route says what was done in its own shape first.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mendari.core import clock
+from mendari.core.db import kept
 from mendari.core.https_only import is_local_host
 from mendari.errors import (
     AgentNotFoundError,
@@ -51,6 +58,7 @@ from mendari.errors import (
     NoAssignment,
     NoteError,
     Overloaded,
+    PartlyDone,
     PrefetchRequired,
     ProviderError,
     ReviewError,
@@ -153,6 +161,8 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
         code = "not-found"
     if isinstance(error, StoreBusy | Overloaded):
         code = "transient"
+    if isinstance(error, PartlyDone):
+        code = "processing"  # sent again unchanged, it could do twice what was done
     return operation_outcome(status, [{"code": code, "diagnostics": str(error)}], headers)
 
 
@@ -200,6 +210,17 @@ def log_busy(error: StoreBusy) -> None:
     security_log.event("store.busy", outcome="error", reason=error.wait)
 
 
+def answered(error: Unavailable) -> Unavailable:
+    """What a request is answered for work that cannot be done now: `error`, unless it is a
+    busy store met after the request's route kept part of its work (`core/db.py` `kept`), which
+    is answered `PartlyDone` (no `Retry-After`), and said in the security log (`store.partial`,
+    with the wait). So a `503` with a `Retry-After` never answers a request that kept anything."""
+    if not isinstance(error, StoreBusy) or not kept():
+        return error
+    security_log.event("store.partial", outcome="error", reason=error.wait)
+    return PartlyDone(error.wait)
+
+
 def page_route(path: str) -> bool:
     """Whether `path` answers a browser: one signing in or launched from an EHR, under `/auth/`
     or `/smart/`, but the token endpoint, which machines call (OAuth's shape)."""
@@ -226,8 +247,9 @@ def unavailable_response(path: str, error: Unavailable) -> Response:
     store that writes nothing), in the shape the route speaks, wherever it was met: OAuth's
     `temporarily_unavailable` at the token endpoint, a page for a browser signing in or launched
     from an EHR, an OperationOutcome on FHIR routes, else JSON. With `Retry-After` and
-    `no-store` where trying again soon can work (`retry_headers`). A busy store's is logged
-    (`log_busy`) by whoever met it."""
+    `no-store` where trying again soon can work (`retry_headers`): never once the request kept
+    part of its work (`answered`). A busy store's is logged (`log_busy`) by whoever met it."""
+    error = answered(error)
     if path == TOKEN_PATH:
         seconds = retry_headers(error).get("Retry-After")
         return oauth_error(unavailable(None if seconds is None else int(seconds)))

@@ -38,6 +38,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from mendari.core.db import read_back
 from mendari.core.origin import COMPOSITE_PROVIDER_TYPES, LOCAL_PROVIDER_TYPES
 from mendari.errors import HubError
 from mendari.evals.share import MIN_DATASET, Name, SharedAgent
@@ -348,7 +349,7 @@ class SiteStore:
                 {"site": site_id, **payload},
                 row=("sites", "id = ?", (site_id,)),
             )
-        return self.site_record(site_id)
+        return read_back(lambda: self.site_record(site_id))
 
     def decide_site(
         self, site_id: str, *, verify: bool, by: str, note: str, by_org: str | None
@@ -380,7 +381,7 @@ class SiteStore:
                 record_event(db, "site.verified", f"site:{site_id}", decided, row=row)
             else:
                 record_event(db, "site.refused", f"site:{site_id}", decided, row=row)
-        return self.site_record(site_id)
+        return read_back(lambda: self.site_record(site_id))
 
     def close_site(self, site_id: str, *, org: str | None, by: str, reason: str) -> dict[str, Any]:
         """Close a site (its organization's, or the operator's with `org` None): it gets no
@@ -403,7 +404,7 @@ class SiteStore:
                 {"site": site_id, "org": site["org"], "by": by, "reason": reason},
                 row=("sites", "id = ?", (site_id,)),
             )
-        return self.site_record(site_id)
+        return read_back(lambda: self.site_record(site_id))
 
     def add_site_key(
         self, site_id: str, public_pem: str, proof: str, *, org: str | None, by: str
@@ -499,7 +500,7 @@ class SiteStore:
                 },
                 row=("site_keys", "key_id = ?", (key_id,)),
             )
-        return self.site_record(row["site"])
+        return read_back(lambda: self.site_record(row["site"]))
 
     def site_record(self, site_id: str, *, org: str | None = None) -> dict[str, Any]:
         """A site with its keys, to its own organization or the operator (`org` None)."""
@@ -795,7 +796,7 @@ class SiteStore:
                 {"ticket": ticket_id, "site": signer["site"], "org": signer["org"]},
                 row=("tickets", "id = ?", (ticket_id,)),
             )
-        return self.ticket(ticket_id)
+        return read_back(lambda: self.ticket(ticket_id))
 
     def ticket(self, ticket_id: str) -> dict[str, Any]:
         """A ticket as its site sees it: never its secret's hash or its nonce."""

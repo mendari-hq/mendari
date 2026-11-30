@@ -471,8 +471,8 @@ def add_hub_routes(
             refused("checks")
             raise HTTPException(error.status, str(error)) from None
         security_log.event("store.pull.added", actor=by, org=org, ids=[made.digest])
-        shown = _detail(kept.version(org, made.digest))
-        return JSONResponse({**shown, "source": HUB}, status_code=201)
+        # The version as its transaction wrote it: no read after the commit (ADR-0029).
+        return JSONResponse({**_detail(made.row), "source": HUB}, status_code=201)
 
 
 def _shown(url: str) -> str:

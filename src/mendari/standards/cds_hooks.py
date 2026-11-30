@@ -74,6 +74,7 @@ from mendari.errors import (
     FhirStructureError,
     PrefetchRequired,
     ReadReason,
+    Unavailable,
 )
 from mendari.standards import fhir_structure
 from mendari.standards.data_coverage import source_type
@@ -127,6 +128,16 @@ OUTCOME_SENTENCES = {
         "matched."
     ),
 }
+# What a card says of the orders an order hook did not decide, when the store became busy after
+# it had recorded others (ADR-0029): fixed words, then each order not decided, by its type and
+# its id in the request (else its place in it).
+NOT_DECIDED_SUMMARY = "Not decided: Mendari's database was busy"
+NOT_DECIDED_DETAIL = (
+    "Mendari's database became busy while it decided the orders of this request: it decided "
+    "{decided} of {orders}, and made no recommendation for the orders below, nor recorded "
+    "anything about them. A person decides them; asked again, Mendari decides them then. Not "
+    "decided:"
+)
 # A card with suggestions lets the clinician take at most one (CDS Hooks 2.0).
 SELECTION_BEHAVIOR = "at-most-one"
 AUDIT_LINK = "Reasons and engine detail (Mendari audit trail)"
@@ -191,11 +202,18 @@ def invoke(
     charge: Callable[[int], None] | None = None,
     links: CardLinks = NO_LINKS,
     declared: EhrDeclaration | None = None,
+    stopped: Callable[[Unavailable], None] | None = None,
 ) -> dict[str, Any]:
     """The cards for one hook request. An order hook decides each draft order the agent is about,
     at most `most` of them; `charge` is given the number of decisions about to be made, before
     anything is fetched or decided (the rate limit), and refuses by raising. `links` says where
     the cards may link.
+
+    An order hook whose store becomes busy (`Unavailable`) once it has recorded one order or
+    more answers with the cards of those, and a card that names the orders it did not decide
+    (`NOT_DECIDED_SUMMARY`), and tells `stopped` what stopped it: never a `503` to send again,
+    which would decide the recorded orders a second time (ADR-0029). Busy before any is
+    recorded, it raises, and nothing of the request was kept.
 
     `declared` is what the request's `fhirServer` does not offer, as the site declared it for
     the caller's organization (`standards/ehr_declarations.py`): a prefetch key of such a type,
@@ -274,21 +292,31 @@ def invoke(
     _require_one_patient(request, prefetch)
     templates = hooks.prefetch
     linking = linker(decision, request)
+    left: list[dict[str, Any]] = []  # the orders not decided, once the store became busy
     with linking if linking is not None else nullcontext():
         if hooks.hook in ORDER_HOOKS:
-            decided = [
-                decision.decide_fhir(
-                    prefetch,
-                    focus=order,
-                    unreadable=unreadable,
-                    sources=templates,
-                    links=linking,
-                    not_offered=not_offered,
-                    declaration=declared if not_offered else None,
-                    statuses=statuses,
-                )
-                for order in orders
-            ]
+            decided = []
+            for place, order in enumerate(orders):
+                try:
+                    decided.append(
+                        decision.decide_fhir(
+                            prefetch,
+                            focus=order,
+                            unreadable=unreadable,
+                            sources=templates,
+                            links=linking,
+                            not_offered=not_offered,
+                            declaration=declared if not_offered else None,
+                            statuses=statuses,
+                        )
+                    )
+                except Unavailable as busy:
+                    if not decided:
+                        raise  # nothing of the request kept: a 503, to send again
+                    if stopped is not None:
+                        stopped(busy)
+                    left = orders[place:]
+                    break
         else:
             decided = [
                 decision.decide_fhir(
@@ -307,7 +335,41 @@ def invoke(
         if not shows_card(template, result):
             continue  # decided and audited, but nothing worth interrupting the user for
         cards.append(card(decision.agent, result, task, links))
+    if left:
+        cards.append(not_decided_card(decision.agent, left, len(decided), links))
     return {"cards": cards}
+
+
+def not_decided_card(
+    agent: Agent, left: list[dict[str, Any]], decided: int, links: CardLinks = NO_LINKS
+) -> dict[str, Any]:
+    """The card for the orders an order hook did not decide (`invoke`): a warning, with no
+    suggestion, naming each order by its type and its id in the request (else its place)."""
+    total = decided + len(left)
+    named = [
+        f"- {order.get('resourceType', 'order')}/{order['id']}"
+        if isinstance(order.get("id"), str)
+        else f"- order {decided + place + 1} of {total}"
+        for place, order in enumerate(left)
+    ]
+    detail = "\n".join(
+        [
+            f"*{agent.status_label}* *{notices.NOTICE}*",
+            "",
+            NOT_DECIDED_DETAIL.format(decided=decided, orders=total),
+            "",
+            *named,
+        ]
+    )
+    source: dict[str, Any] = {"label": source_label(agent)}
+    if links.public_url:
+        source["url"] = f"{links.public_url.rstrip('/')}/?agent={quote(agent.id, safe='/')}#card"
+    return {
+        "summary": NOT_DECIDED_SUMMARY[:SUMMARY_CHARS],
+        "indicator": "warning",
+        "detail": detail,
+        "source": source,
+    }
 
 
 def fetch(

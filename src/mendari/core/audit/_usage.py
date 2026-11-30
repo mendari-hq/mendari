@@ -11,6 +11,7 @@ from mendari.core import clock, tenancy
 from mendari.core.audit._base import _Base
 from mendari.core.audit._schema import USAGE_PURPOSES
 from mendari.core.db import Session as _Session
+from mendari.core.db import repeatable
 from mendari.errors import ProviderError
 
 if TYPE_CHECKING:
@@ -114,7 +115,7 @@ class _Usage(_Base):
         if not any(metered.calls for metered in usage.values()):
             return
         org = tenancy.current() or tenancy.DEFAULT_ORG
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             _add_usage(db, org, purpose, usage)
 
     def usage_ledger(
@@ -174,7 +175,7 @@ class _Usage(_Base):
             return None
         day = clock.today().isoformat()
         reached = None
-        with self._db.atomic() as db:
+        with repeatable(), self._db.atomic() as db:
             if quota is not None:
                 org, metric, limit = quota
                 reached = _count_org(db, day, org, metric, limit)
@@ -193,7 +194,7 @@ class _Usage(_Base):
         counted). One statement, so instances never count past the limit together."""
         if daily_limit < 1:  # admits nothing, and writes nothing (the INSERT would count one)
             return None
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             return _count_org(db, clock.today().isoformat(), org, metric, daily_limit)
 
     def consume_principal(self, principal: str, *, daily_limit: int, cost: int = 1) -> int | None:
@@ -205,7 +206,7 @@ class _Usage(_Base):
             raise ValueError("cost must be at least 1")
         if cost > daily_limit:  # a cap of 0 admits nothing, and writes nothing
             return None
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             row = db.one(
                 "INSERT INTO principal_usage (day, principal, count) VALUES (?, ?, ?) "
                 "ON CONFLICT (day, principal) DO UPDATE SET count = principal_usage.count + ? "

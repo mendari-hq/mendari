@@ -335,6 +335,88 @@ def _busy(error: BaseException) -> StoreBusy | None:
     return None
 
 
+class Kept:
+    """What one request's work has committed so far (ADR-0029): whether a transaction that wrote
+    committed (`wrote`). The server keeps one for each request's route (`keeping`) and its
+    answer to a busy store consults it (`kept`): a request that kept part of its work is never
+    answered "nothing was kept, try again", which its callers would send again. A write the
+    request makes again, harmlessly, when it is sent again (`repeatable`) is no part of it."""
+
+    __slots__ = ("wrote",)
+
+    def __init__(self) -> None:
+        self.wrote = False
+
+
+# The record of the request whose work runs in this context (`keeping`), None outside one.
+_KEPT: ContextVar[Kept | None] = ContextVar("mendari_db_kept", default=None)
+# Whether the writes of this context's sessions are ones a request sent again makes again,
+# harmlessly (`repeatable`).
+_REPEATABLE: ContextVar[bool] = ContextVar("mendari_db_repeatable", default=False)
+
+
+@contextmanager
+def keeping() -> Iterator[Kept]:
+    """A record of what the work run in the block commits (`Kept`), seen by every thread it
+    runs on (a context is copied into each): the server's, around each request's route."""
+    record = Kept()
+    token = _KEPT.set(record)
+    try:
+        yield record
+    finally:
+        _KEPT.reset(token)
+
+
+def kept() -> bool:
+    """Whether the work of this context's request committed a write (`keeping`): its answer to
+    a busy store then says that part of it was done."""
+    record = _KEPT.get()
+    return record is not None and record.wrote
+
+
+@contextmanager
+def repeatable() -> Iterator[None]:
+    """The writes of the sessions opened in the block are ones the request makes again,
+    harmlessly, when it is sent again, so they are no part of what it kept (`kept`): what it
+    spends, counted again (a rate's bucket, a daily budget or quota, the usage ledger, a token's
+    day of use); what it found to do once, found done (this process's record of an agent it
+    serves, a database's marks); a read of what it may read, recorded again as the read it is
+    (`input.read`); where a resumed piece of work stopped, taken up again (a job's claim, a
+    scheduled job's run)."""
+    token = _REPEATABLE.set(True)
+    try:
+        yield
+    finally:
+        _REPEATABLE.reset(token)
+
+
+def _wrote() -> None:
+    """A transaction of this context that wrote has committed: the request's record says so,
+    unless its writes are ones a request sent again makes again harmlessly (`repeatable`)."""
+    record = _KEPT.get()
+    if record is not None and not _REPEATABLE.get():
+        record.wrote = True
+
+
+# What a Postgres command tag says of a statement that changes the database: its command (with
+# the rows it changed, where the tag counts them), or one that makes or changes a table.
+_COUNTED = frozenset({"INSERT", "UPDATE", "DELETE", "MERGE", "COPY"})
+_SCHEMA = frozenset({"CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "COMMENT", "DO"})
+
+
+def _changes(tag: str | None) -> bool:
+    """Whether a statement whose command tag (`cursor.statusmessage`) is `tag` changed the
+    database: a row written, or a table made or changed. A tag is the server's own answer, so
+    this costs no round trip."""
+    if not tag:
+        return False
+    command, _, rest = tag.partition(" ")
+    if command in _COUNTED:
+        count = rest.rpartition(" ")[2]
+        return not count.isdigit() or int(count) > 0
+    return command in _SCHEMA
+
+
 # A piece of work tried again after the store refused it as busy (`retried`) first waits up to
 # RETRY_FIRST_S, then up to twice as long after each refusal, RETRY_LONGEST_S at most.
 RETRY_FIRST_S = 0.05
@@ -379,6 +461,26 @@ def retried(
             if instant is None or time.monotonic() + wait >= instant():
                 raise
             time.sleep(wait)
+
+
+# How long a read a request makes to answer, once its work was kept, is tried again while the
+# store is busy (`read_back`): the lock's bound twice, by default.
+READ_BACK_S = 10.0
+
+
+def read_back(read: Callable[[], _T]) -> _T:
+    """A read a request makes to answer once its work was kept (ADR-0029): tried again while the
+    store is busy, `READ_BACK_S` at most (a process's stop, when that comes first), each of its
+    waits ending by then too (`retried`), so that a store busy for a moment after the commit
+    does not leave kept work unanswered. Still busy, it raises, and the request's answer says
+    that part of its work was done (`server/errors.py` `answered`)."""
+    until = time.monotonic() + READ_BACK_S
+
+    def instant() -> float:
+        stops = stops_at()
+        return until if stops is None else min(until, stops)
+
+    return retried(read, until=instant)
 
 
 def _roll_back(connection: Any) -> None:
@@ -1049,12 +1151,21 @@ class SqliteBackend(Backend):
         with self._connect() as connection:
             if self.refusal is not None and self._memory is not None:
                 connection.execute("PRAGMA query_only=1")  # fenced since it was opened
+            before = connection.total_changes
             if not exclusive:
-                yield SqliteSession(connection, backend=self)
+                try:
+                    yield SqliteSession(connection, backend=self)
+                finally:
+                    # Each write of a plain session commits as it runs: one that ran is kept,
+                    # whatever the session does after it (`kept`).
+                    if connection.total_changes > before:
+                        _wrote()
                 return
             # IMMEDIATE takes the write lock up front so hash-chain appends are serialised.
             with _immediate(connection):
                 yield SqliteSession(connection, exclusive=True, backend=self)
+            if connection.total_changes > before:  # committed, and it wrote
+                _wrote()
 
     @contextmanager
     def atomic(self) -> Iterator[Session]:
@@ -1062,8 +1173,12 @@ class SqliteBackend(Backend):
             raise MendariError("this database was opened read-only: nothing is written to it")
         if self.refusal is not None:
             raise self.refusal
-        with self._connect() as connection, _immediate(connection):
-            yield SqliteSession(connection, backend=self)
+        with self._connect() as connection:
+            before = connection.total_changes
+            with _immediate(connection):
+                yield SqliteSession(connection, backend=self)
+            if connection.total_changes > before:  # committed, and it wrote
+                _wrote()
 
     def _fenced_by(self, error: BaseException) -> bool:
         # The only trigger of a store is its fence, which refuses with RAISE(ROLLBACK).
@@ -1172,6 +1287,9 @@ class PostgresSession(Session):
         # How long one statement is waited for on the client (`_WATCHDOG`; None: as long as
         # it takes): its bound on the server and the client's margin.
         self.client_s = client_s
+        # Whether a statement of it changed the database (its command tag, `_changes`): its
+        # transaction, once committed, is part of what the request kept (`kept`).
+        self.changed = False
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         bound = tuple(params)
@@ -1196,6 +1314,8 @@ class PostgresSession(Session):
         if armed is not None and _WATCHDOG.disarm(armed):
             # Answered as its bound ran out: the connection is gone, and its transaction with it.
             raise StoreBusy("statement")
+        if not self.changed and _changes(cursor.statusmessage):
+            self.changed = True
         return list(cursor.fetchall()) if cursor.description else []
 
     def columns(self, table: str) -> set[str]:
@@ -1412,16 +1532,19 @@ class PostgresBackend(Backend):
                 left = _left()
                 client_s = _client_s(self.bounds.statement(long=long, left=left))
                 begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
+                session = PostgresSession(
+                    connection, exclusive=exclusive, backend=self, client_s=client_s
+                )
                 try:
                     PostgresSession(connection, client_s=client_s)._execute(begin)
-                    yield PostgresSession(
-                        connection, exclusive=exclusive, backend=self, client_s=client_s
-                    )
+                    yield session
                 except BaseException:
                     _roll_back(connection)
                     raise
                 with _watched(connection, client_s):
                     connection.commit()
+                if session.changed:  # committed, and it wrote
+                    _wrote()
         except psycopg.Error as error:
             busy = _busy(error)
             if busy is None:

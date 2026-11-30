@@ -245,9 +245,11 @@ class StoreBusy(Unavailable):
     """A wait on the store's database ran out (ADR-0029): for a lock another transaction held
     (`lock`, the chain's lock included), for a statement past its bound (`statement`), for this
     transaction itself, left idle past its bound and ended by the database (`idle`), or for a
-    free connection of the process's pool (`connection`). Nothing of the work was committed,
-    so trying again is safe. A route answers `503` with a `Retry-After`. `wait` is the fixed
-    code the security log gives it (`store.busy`); the message names no table, row or value."""
+    free connection of the process's pool (`connection`). Nothing of its transaction was
+    committed. A route answers `503` with a `Retry-After`, so that its caller sends it again,
+    when nothing of the request was kept either; one whose work had kept something is answered
+    `PartlyDone`. `wait` is the fixed code the security log gives it (`store.busy`); the
+    message names no table, row or value."""
 
     def __init__(self, wait: StoreWait, detail: str | None = None, *, message: str | None = None):
         self.wait: StoreWait = wait
@@ -289,6 +291,25 @@ class EvaluationUnrecorded(StoreBusy):
             wait,
             message="The evaluation ran but could not be kept, so nothing of it was saved: "
             "the database was busy. What its model calls used is counted. Try again in a moment.",
+        )
+
+
+class PartlyDone(Unavailable):
+    """A request whose work met a busy store after it had kept something (ADR-0029, `core/db.py`
+    `kept`): what it kept stays, and the rest of its work, or the read that answers it, was not
+    done. Not a busy store's `503` to send again as it is: it carries no `Retry-After`, since a
+    request sent twice could do twice what was kept, so its caller looks at what it was to
+    change first. `wait` is the busy store's; the security log says `store.partial`. A route
+    that can say what was done says it in its own shape instead (a CDS hook: the cards it
+    made), and one that reads to answer tries that read again first (`core/db.py`
+    `read_back`)."""
+
+    def __init__(self, wait: StoreWait):
+        self.wait: StoreWait = wait
+        super().__init__(
+            "This request changed something before the database became busy: what it changed "
+            "stays, and it may not all be done. Look at what it was to change before you send it "
+            "again."
         )
 
 

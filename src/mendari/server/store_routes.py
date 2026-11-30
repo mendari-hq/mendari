@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -31,6 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
+from mendari.core.db import repeatable
 from mendari.core.decision import Decision
 from mendari.errors import HubError, MendariError, Unavailable
 from mendari.server import security_log
@@ -203,7 +205,9 @@ def add_store_routes(
             )
             raise _refused(error) from None
         security_log.event("store.version.created", actor=by, org=org, ids=[made.digest])
-        return JSONResponse(_detail(store.version(org, made.digest)), status_code=201)
+        # The version as its transaction wrote it: no read after the commit, which a busy store
+        # would refuse after the version was kept (ADR-0029).
+        return JSONResponse(_detail(made.row), status_code=201)
 
     def owned(org: str, digest: str, *, states: tuple[str, ...] | None = None) -> dict[str, Any]:
         try:
@@ -346,13 +350,31 @@ def add_store_routes(
     )
     def finish_upload(request: Request, upload_id: str) -> JSONResponse:
         """Join the parts, check their size and SHA-256, then the archive as
-        `POST /api/store/versions` checks one."""
+        `POST /api/store/versions` checks one. The upload is gone once its archive was checked,
+        whatever the check found; a busy store that keeps the version from being made leaves it
+        whole, to be finished again."""
         by, org = person(request)
         try:
-            data = store.finish_upload(org, upload_id)
+            data = store.uploaded(org, upload_id)
         except StoreError as error:
+            if error.status != 404:  # parts that make no archive: gone, as a refused one is
+                finished(org, upload_id)
             raise _refused(error) from None
-        return checked_archive(org, by, data)
+        try:
+            answer = checked_archive(org, by, data)
+        except Unavailable:
+            raise  # nothing kept: its parts are all there, and the same request is sent again
+        except BaseException:
+            finished(org, upload_id)  # refused: gone, whatever the check found
+            raise
+        finished(org, upload_id)
+        return answer
+
+    def finished(org: str, upload_id: str) -> None:
+        """An upload removed once its archive was checked. A busy store leaves it to the drop of
+        uploads a day old: the version, or the refusal, is the answer all the same."""
+        with suppress(Unavailable):
+            store.finish_upload(org, upload_id)
 
     @app.post(
         "/api/store/copies",
@@ -500,24 +522,39 @@ def add_store_routes(
         by, org = person(request)
         if (body.content is None) == (body.upload is None):
             raise HTTPException(422, "send the dataset as content or as an upload, not both")
+        upload = None if body.upload is None else str(body.upload)
         try:
-            # The day's quota before the parts are joined (an upload refused today stays for
-            # tomorrow); the size again, with the content's bytes, before it is parsed.
+            # The day's quota before the parts are joined: an upload refused today stays for
+            # tomorrow.
             store.refuse_over_dataset_quota(org)
-            raw = (
-                body.content.encode("utf-8")
-                if body.content is not None
-                else store.finish_upload(org, str(body.upload))
-            )
+        except StoreError as error:
+            raise _refused(error) from None
+        joined = False
+        try:
+            # The size again, with the content's bytes, before it is parsed. An upload's parts
+            # stay until the dataset is kept or refused: a busy store that keeps it from being
+            # made leaves them whole, to be sent again (ADR-0029).
+            if upload is None:
+                raw = str(body.content).encode("utf-8")
+            else:
+                raw, joined = store.uploaded(org, upload), True
             made = store.add_dataset(org, raw, by=by, name=body.name, digest=body.version)
+        except Unavailable:
+            raise
         except PhiRejected as error:
+            if upload is not None:
+                finished(org, upload)
             security_log.event(
                 "store.dataset.refused", outcome="refused", reason="phi", actor=by, org=org,
                 count=len(error.report["findings"]),
             )  # fmt: skip
             return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
         except StoreError as error:
+            if upload is not None and (joined or error.status != 404):
+                finished(org, upload)  # refused: gone, whatever the check found
             raise _refused(error) from None
+        if upload is not None:
+            finished(org, upload)
         security_log.event("store.dataset.created", actor=by, org=org, ids=[made["id"]])
         return JSONResponse(made, status_code=201)
 
@@ -593,7 +630,11 @@ def add_store_routes(
             reader = None
             if improvement(org, with_jobs().job(org, job_id).get("dataset")):
                 reader = case_reader(request, "running a job on the improvement dataset")
-            return dict(with_jobs().advance(org, job_id, reader=reader))
+            # A job advances where it stopped, whatever an earlier call kept (its claim, a
+            # slice's cases, its report): sent again, it takes up the next step, so what it
+            # writes is no part of what a busy store's answer says was kept (ADR-0029).
+            with repeatable():
+                return dict(with_jobs().advance(org, job_id, reader=reader))
         except StoreError as error:
             raise _refused(error) from None
 
