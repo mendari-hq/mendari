@@ -9,6 +9,7 @@ import math
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Hashable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from typing import Any, ClassVar, TypeVar
@@ -19,7 +20,7 @@ from mendari.core.actions import Proposed
 from mendari.core.agent import Agent
 from mendari.core.spec import Question
 from mendari.core.text import plain
-from mendari.errors import AgentValidationError, ProviderError
+from mendari.errors import AgentValidationError, ProviderError, Unavailable
 from mendari.providers.signals import Signals
 
 T = TypeVar("T")
@@ -103,6 +104,60 @@ def refuse_if_over_quota() -> None:
     refused = OVER_QUOTA.get()
     if refused is not None:
         raise refused
+
+
+@dataclass
+class Run:
+    """A run whose figures are an agent's (ADR-0029): an evaluation, an evaluation job's slice,
+    the check of a connection. Once a busy store stopped one of its remote calls (`stopped`,
+    by `store_busy`), its figures would count that call as an answer that failed, which reads
+    safer than the agent is (a case that does not automate is no automated miss): it is never
+    kept, and makes no call from then on (`refuse_if_stopped`)."""
+
+    stopped: Unavailable | None = None
+
+
+# The run the decisions being made belong to (`measuring`), None for a live decision: every
+# thread of the run sees it (`parallel_map` copies the context it is set in).
+RUN: ContextVar[Run | None] = ContextVar("mendari_run", default=None)
+# What each call of a run a busy store stopped fails with, from then on.
+RUN_STOPPED = "an earlier call of this run was stopped by a busy database: it makes no other"
+
+
+@contextmanager
+def measuring() -> Iterator[Run]:
+    """The decisions made in the block are one run's (`Run`): a call a busy store stops marks
+    it, and from then on none of them makes a call. The caller reads `stopped` once the block
+    ends, and keeps nothing of a run that has it."""
+    run = Run()
+    token = RUN.set(run)
+    try:
+        yield run
+    finally:
+        RUN.reset(token)
+
+
+def store_busy(busy: Unavailable, detail: str) -> ProviderError:
+    """The failure of a remote call that a busy store stopped (ADR-0029): what the call needs
+    from the store (its daily budget counted, its organization's connection read, the
+    deployment's allow-list) could not be had, so it is not made. Its code is `unavailable`,
+    which nothing else makes. A live decision so failed goes to a person, recorded; a run
+    (`measuring`) is marked, makes no other call, and is never kept. Every place a busy store
+    stops a call makes its failure here (`tests/test_unavailable.py`)."""
+    run = RUN.get()
+    if run is not None and run.stopped is None:
+        run.stopped = busy
+    return ProviderError("unavailable", detail)
+
+
+def refuse_if_stopped() -> None:
+    """Raise when the run the decision belongs to was stopped by a busy store (`store_busy`):
+    called before each provider is asked (`Decision.decide`), so that it reads nothing more of
+    the store, and before each billable call (`Provider.charge`), so that a case another
+    thread had begun makes no call either."""
+    run = RUN.get()
+    if run is not None and run.stopped is not None:
+        raise ProviderError("unavailable", RUN_STOPPED)
 
 
 # The most one call may report (the usage ledger, LP-21g): above, a figure is not believed. A
@@ -237,8 +292,9 @@ class Provider(ABC):
         self._budget = acquire
 
     def charge(self) -> None:
-        """Before each billable call, once it can be made: the daily budget, which may refuse
-        it."""
+        """Before each billable call, once it can be made: none in a run a busy store stopped
+        (`refuse_if_stopped`), then the daily budget, which may refuse it."""
+        refuse_if_stopped()
         if self._budget is not None:
             self._budget(self.info.type)
 

@@ -56,6 +56,7 @@ from mendari.server import serving
 from mendari.server.app import create_app
 from tests.conftest import ROOT, message
 from tests.test_agent_connections import (  # noqa: F401 - fixtures, two of them on their own
+    AT,
     DEMO,
     agent,
     looked_up,
@@ -72,6 +73,9 @@ from tests.test_store_promotion import _decide, _promoted
 from tests.test_store_uploads import ORG_A, Store, store_world
 
 PACKAGE = ROOT / "src" / "mendari"
+# Where a remote call's daily budget is counted: a busy store there stops the call, as in a
+# provider (file under src/mendari, function).
+BUDGET = ("core/decision.py", "acquire")
 # Boundaries whose own answer to a `MendariError` is right for `Unavailable` too, by file under
 # src/mendari and function: what each does with it.
 BOUNDARIES = {
@@ -166,21 +170,41 @@ def test_each_boundary_listed_still_catches_and_the_rule_sees_what_it_should() -
 
 def test_a_provider_answers_unavailable_with_its_own_error() -> None:
     """Providers raise nothing but `ProviderError` for an expected failure (CLAUDE.md): a busy
-    store there is `ProviderError("unavailable")`, never let through."""
+    store there is the failure `store_busy` makes (`unavailable`), never let through. Made
+    there, it marks the run the call belongs to (an evaluation's, a connection's check), which
+    then makes no other call and is never kept (re-check, R1): so does the budget's count."""
     wrong = []
     for file, function, _, handlers in _handlers():
-        if not file.startswith("providers/"):
+        if not (file.startswith("providers/") or (file, function) == BUDGET):
             continue
         for handler in handlers:
             if not _names(handler.type) & {"Unavailable", "StoreBusy", "WritesRefused"}:
                 continue
             raised = [node.exc for node in ast.walk(handler) if isinstance(node, ast.Raise)]
             if not any(
-                isinstance(exc, ast.Call) and _names(exc.func) == {"ProviderError"}
-                for exc in raised
+                isinstance(exc, ast.Call) and _names(exc.func) == {"store_busy"} for exc in raised
             ):
                 wrong.append(f"src/mendari/{file}:{handler.lineno} ({function})")
-    assert not wrong, f"a provider lets a busy store through: {wrong}"
+    assert not wrong, f"a busy store stops a call without marking its run: {wrong}"
+
+
+def test_the_failure_of_a_call_a_busy_store_stopped_is_made_in_one_place() -> None:
+    """`unavailable` is the code of a call a busy store stopped and of nothing else: the one
+    place that makes it (`providers/base.py`: `store_busy`, and the refusal of every later
+    call of a run so stopped) is where its run is marked."""
+    made = []
+    for path in sorted(PACKAGE.rglob("*.py")):
+        file = path.relative_to(PACKAGE).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            if (
+                isinstance(node, ast.Call)
+                and _names(node.func) == {"ProviderError"}
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "unavailable"
+            ):
+                made.append(file)
+    assert sorted(made) == ["providers/base.py", "providers/base.py"], made
 
 
 def test_each_kind_of_unavailable_is_one_and_still_a_mendari_error() -> None:
@@ -346,6 +370,20 @@ def test_the_connection_check_meeting_a_busy_store_is_a_503_not_a_500(
     )
     checked = loose.post(f"{at}/check", headers={**site.client.headers, **site.as_(ORG_A, "admin")})
     assert busy_answer(checked), (checked.status_code, checked.text[:200])
+
+
+def test_the_connection_check_whose_connection_meets_a_busy_store_is_a_503(
+    site: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check's call reads the organization's connection first: a busy store there says
+    nothing of the service, and was answered `200` "It could not answer." (re-check, R1)."""
+    assert put(site).status_code == 200
+    monkeypatch.setattr(serving, "HOLD_SECONDS", 0.0)  # every look-up reads the store
+    calls = busy_once(monkeypatch, ConnectionStore, "resolve", "connection")
+    checked = site.client.post(f"{AT}/check", headers=site.as_(ORG_A, "admin"))
+    assert calls and busy_answer(checked), (checked.status_code, checked.text[:200])
+    again = site.client.post(f"{AT}/check", headers=site.as_(ORG_A, "admin"))
+    assert again.status_code == 200, again.text  # the store answers: the check runs
 
 
 @contextmanager

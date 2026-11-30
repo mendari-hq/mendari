@@ -63,8 +63,10 @@ from mendari.providers.base import (
     refuse_if_over_quota,
     select_fields,
     state_fields_problem,
+    store_busy,
 )
 from mendari.providers.http import (
+    ALLOW_LIST_BUSY,
     allowed_origins,
     post_json,
     require_allowed,
@@ -81,6 +83,8 @@ TOKEN_ENV = "MENDARI_AGENT_TOKEN"
 # dashboard and the audit trail show it.
 CANNED = f"canned answers: {ENDPOINT_ENV} is not set"
 
+# Why a live call was not made when the store was too busy to read the organization's connection.
+CONNECTION_BUSY = "this agent's connection could not be read now: the database was busy"
 # Where a live call's endpoint came from (`AgentProvider.live`).
 Source = Literal["organization", "agent", "deployment"]
 
@@ -284,13 +288,10 @@ class AgentProvider(Provider):
                 connection = self._connection(self.agent.id)
             except ProviderError:
                 raise
-            except Unavailable:
+            except Unavailable as busy:
                 # The store could not be read now (ADR-0029): the call is not made, as one whose
                 # budget could not be counted, and nothing says the token is broken.
-                raise ProviderError(
-                    "unavailable",
-                    "this agent's connection could not be read now: the database was busy",
-                ) from None
+                raise store_busy(busy, CONNECTION_BUSY) from None
             except MendariError:
                 raise ProviderError(
                     "credential_unavailable", "this agent's connection cannot be read"
@@ -326,10 +327,8 @@ class AgentProvider(Provider):
         require_https(live.url, "Agent")
         try:
             listed = allowed_origins()
-        except Unavailable:
-            raise ProviderError(
-                "unavailable", "the provider allow-list could not be read now"
-            ) from None
+        except Unavailable as busy:
+            raise store_busy(busy, ALLOW_LIST_BUSY) from None
         except MendariError:
             require_allowed(live.url, "Agent")  # a list that cannot be read refuses every call
             raise

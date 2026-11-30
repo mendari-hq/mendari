@@ -62,6 +62,7 @@ from mendari.core.spec import is_agent_id
 from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.evals.behaviour_tests import load_cases
 from mendari.providers.agent import ENDPOINT_ENV, AgentProvider
+from mendari.providers.base import measuring
 from mendari.providers.deadline import decision_deadline
 from mendari.providers.http import allowed_origins
 from mendari.server import security_log
@@ -410,7 +411,12 @@ def add_connection_routes(
         if example is None:
             raise HTTPException(409, "this agent carries no synthetic example to check with")
         case, inputs = example
-        checked = [_checked(leaf, inputs) for leaf in leaves]
+        # A call a busy store stopped (its connection, or the allow-list, not read) says nothing
+        # of the service: the check is a `503` to try again, never "it could not answer".
+        with measuring() as run:
+            checked = [_checked(leaf, inputs) for leaf in leaves]
+        if run.stopped is not None:
+            raise run.stopped
         passed = all(item["ok"] for item in checked)
         security_log.event(
             "admin.connection.checked",

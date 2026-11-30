@@ -314,7 +314,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if args.limit:
             dataset = dataset.head(args.limit)
     workers = args.workers or (8 if decision.is_remote else 1)
-    run = evaluation(decision, dataset, workers=workers, targets=targets)
+    run = evaluation(decision, dataset, workers=workers, targets=targets, store=kept)
     report = run.report
     checked = None
     if stated.stated or held is not None:

@@ -47,11 +47,14 @@ import httpx
 from mendari.core.text import well_formed
 from mendari.errors import MendariError, ProviderError, ProviderErrorCode, Unavailable
 from mendari.providers import deadline
+from mendari.providers.base import store_busy
 from mendari.standards.fhir_client import allowed_servers, origin_of
 
 MAX_RESPONSE_BYTES = 65_536
 _LOCAL_HOST = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\]|::1)\Z")
 ALLOWED_ORIGINS_ENV = "MENDARI_PROVIDER_ALLOWED_ORIGINS"
+# Why a call was not made when the store was too busy to say where it may go (`store_busy`).
+ALLOW_LIST_BUSY = "the provider allow-list could not be read now: the database was busy"
 _ORIGINAL_CLIENT = httpx.Client
 _POOL_LOCK = threading.Lock()
 _POOLED_CLIENT: httpx.Client | None = None
@@ -201,10 +204,8 @@ def require_allowed(url: str, service: str) -> None:
     stops a server at start-up, refuses every call (a command reads it only when it calls)."""
     try:
         allowed = allowed_origins()
-    except Unavailable:
-        raise ProviderError(
-            "unavailable", "the provider allow-list could not be read now"
-        ) from None
+    except Unavailable as busy:
+        raise store_busy(busy, ALLOW_LIST_BUSY) from None
     except MendariError:
         raise ProviderError("invalid_endpoint", f"{ALLOWED_ORIGINS_ENV} is malformed") from None
     if allowed is not None and origin_of(url) not in allowed:

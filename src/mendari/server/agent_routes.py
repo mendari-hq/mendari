@@ -526,7 +526,7 @@ def add_eval_routes(
             dataset = dataset.head(request.limit)
         workers = REMOTE_EVAL_WORKERS if decision.is_remote else 1
         log_event(http, "eval.run", ids=[agent.id], count=len(dataset.records))
-        run = evaluation(decision, dataset, workers=workers)
+        run = evaluation(decision, dataset, workers=workers, store=store)
         report = run.report
         baseline = benchmark(agent)
         if baseline is not None and request.dataset != agent.manifest.evaluation.benchmark_dataset:

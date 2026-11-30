@@ -17,6 +17,11 @@ one whose remote calls could not be counted is never kept.
   the security log says `eval.unrecorded`.
 - **A job's remote calls are in the usage ledger,** each slice's with its cases, as an
   evaluation's: before, a job's were in its quota and the daily budget but never in the ledger.
+- **Every way a busy store stops a call is the same** (re-check, R1): an `agent` variant reads
+  its organization's connection before its budget is counted, and a busy store there stopped
+  the call as well, with nothing marking the run, so the report was kept as the agent's. A
+  call a busy store stops, wherever, marks the run (`providers.base.store_busy`), and a marked
+  run makes no call from then on and is never kept.
 
 Each runs on SQLite and Postgres (`db_target`)."""
 
@@ -25,17 +30,31 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
+import httpx
 import pytest
 
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
+from mendari.core.connections import ConnectionStore
 from mendari.core.decision import CallBudget, Decision
 from mendari.errors import EvaluationUnrecorded, StoreBusy
 from mendari.evals import harness, store_jobs
+from mendari.evals.harness import declared_dataset, evaluation
 from mendari.evals.store_jobs import JobStore
-from tests.conftest import calm_agent, message, security_lines
+from mendari.providers.agent import AgentProvider
+from mendari.server import serving
+from mendari.server.serving import kept_connections
+from tests.conftest import (
+    CALM_ANSWERS,
+    CALM_VERSION,
+    TRIAGE_DIR,
+    calm_agent,
+    message,
+    security_lines,
+)
 from tests.test_bounds import budget_row_held
 from tests.test_store_busy import DECIDE, chain_lock_held, refusing, server
 from tests.test_store_jobs import _copy
@@ -241,3 +260,189 @@ def test_a_job_s_remote_calls_are_in_the_usage_ledger(
     assert made > 0
     with tenancy.acting_for(ORG_A):
         assert ledgered(world.db) == [("agent", "evaluation", made)]
+
+
+# -- every way a busy store stops one of its calls (re-check, R1) ----------------------------
+
+
+def connection_busy(monkeypatch: pytest.MonkeyPatch, times: int | None = None) -> list[float]:
+    """The organization's connection meets a busy store when it is read (the read an `agent`
+    variant makes before its budget is counted): `times` times, then it answers (None:
+    always). The list gets each read's time."""
+    real = ConnectionStore.resolve
+    reads: list[float] = []
+
+    def resolve(self: ConnectionStore, org: str, agent_id: str) -> Any:
+        reads.append(time.monotonic())
+        if times is None or len(reads) <= times:
+            raise StoreBusy("connection")
+        return real(self, org, agent_id)
+
+    monkeypatch.setattr(ConnectionStore, "resolve", resolve)
+    return reads
+
+
+def counted_service(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The calm agent service (`calm_agent`), each call it gets counted: the list gets each
+    call's time."""
+    calm_agent(monkeypatch)
+    calls: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(time.monotonic())
+        asked = [question["key"] for question in json.loads(request.content)["questions"]]
+        answers = {key: CALM_ANSWERS[key] for key in asked}
+        body = {"model": "calm-agent", "service_version": CALM_VERSION, "answers": answers}
+        return httpx.Response(200, json=body)
+
+    original = AgentProvider.__init__
+
+    def init(self: AgentProvider, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        self._client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(AgentProvider, "__init__", init)
+    return calls
+
+
+def test_an_evaluation_whose_connection_cannot_be_read_saves_nothing_and_its_figures_hold(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each case's `agent` variant reads the organization's connection first: the store is too
+    busy to answer, so no call is made, and the run is never kept. It was kept as the agent's:
+    twelve cases abstained and the calm agent's four automated misses of urgent cases were not
+    in the report. Let go, the same evaluation reads as it did on a free store."""
+    providers = calm_agent(monkeypatch)
+    monkeypatch.setattr(serving, "HOLD_SECONDS", 0.0)  # every case reads the connection
+    client = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    free = client.post(EVALS, json=DATASET)
+    assert free.status_code == 200, free.text
+    with AuditStore(db_target) as store:
+        counted = store.usage("agent")
+    with monkeypatch.context() as busy:
+        reads = connection_busy(busy)
+        refused = client.post(EVALS, json=DATASET)
+    assert reads, "the connection was read"
+    assert refused.status_code == 503, refused.text[:300]
+    assert refused.json()["error"] == "EvaluationUnrecorded"
+    assert 1 <= int(refused.headers["retry-after"]) <= 3
+    with AuditStore(db_target) as store:
+        assert store.usage("agent") == counted  # no call made
+    assert len(client.get("/api/evals").json()) == 1  # the free run's, and no other
+    again = client.post(EVALS, json=DATASET)
+    assert again.status_code == 200, again.text
+    assert figures(again.json()) == figures(free.json())
+
+
+def test_an_evaluation_a_busy_store_stopped_makes_no_call_after_it(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first case's connection meets a busy store and every later read answers: no case
+    after it calls the service, though each could, since the run will never be kept. Its
+    store is read for no case after it either."""
+    calls = counted_service(monkeypatch)
+    with AuditStore(db_target) as store:
+        _, connection_for = kept_connections(ConnectionStore(store), connections_on=True)
+        decision = Decision.from_path(
+            TRIAGE_DIR,
+            providers={"screen": "agent", "router": "agent"},
+            origin_cap=False,
+            connection_source=connection_for,
+        )
+        reads = connection_busy(monkeypatch, times=1)
+        with pytest.raises(EvaluationUnrecorded) as refused:
+            evaluation(decision, declared_dataset(decision.agent, "examples"), store=store)
+    assert refused.value.wait == "connection"
+    assert len(reads) == 1, reads  # the store is not asked again either
+    assert calls == []
+
+
+def test_an_evaluation_running_on_threads_makes_no_call_once_stopped(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its cases asked at once on eight threads: a case that has not been sent when one of them
+    meets a busy store is never sent."""
+    calls = counted_service(monkeypatch)
+    with AuditStore(db_target) as store:
+        _, connection_for = kept_connections(ConnectionStore(store), connections_on=True)
+        decision = Decision.from_path(
+            TRIAGE_DIR,
+            providers={"screen": "agent", "router": "agent"},
+            origin_cap=False,
+            connection_source=connection_for,
+        )
+        reads = connection_busy(monkeypatch, times=1)
+        with pytest.raises(EvaluationUnrecorded):
+            evaluation(decision, declared_dataset(decision.agent, "examples"), workers=8)
+    stopped = reads[0]
+    assert all(sent <= stopped + 0.5 for sent in calls), (stopped, calls)
+    assert len(calls) < 2 * 12, calls  # the run stopped short of its every call
+
+
+@contextmanager
+def table_locked(target: str, table: str) -> Iterator[None]:
+    """Another transaction holds `table` whole (Postgres, ACCESS EXCLUSIVE), as a migration's
+    `ALTER TABLE` does: every read of it waits the lock's bound and is refused as busy."""
+    import psycopg
+
+    with psycopg.connect(target, autocommit=True) as holder:
+        holder.execute("BEGIN")
+        holder.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+        try:
+            yield
+        finally:
+            holder.execute("ROLLBACK")
+
+
+def test_an_evaluation_behind_a_held_connections_table_saves_nothing(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The re-check's reproduction, with nothing injected: another transaction holds the
+    organizations' connections whole while the evaluation runs."""
+    if not db_target.startswith("postgres"):
+        pytest.skip("a table held whole by another transaction: Postgres")
+    providers = calm_agent(monkeypatch)
+    client = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    with table_locked(db_target, "agent_connections"):
+        refused = client.post(EVALS, json=DATASET)
+    assert refused.status_code == 503, refused.text[:300]
+    assert refused.json()["error"] == "EvaluationUnrecorded"
+    assert client.get("/api/evals").json() == []
+
+
+def jobs_with_connections(world: Store, monkeypatch: pytest.MonkeyPatch) -> JobStore:
+    """Jobs as `server/app.py` makes them (`job_decision`): the calm agent service, a daily
+    budget, and each organization's connection read for its decisions."""
+    calm_agent(monkeypatch)
+    deployment = CallBudget(world.db, {"agent": 1000})
+    _, connection_for = kept_connections(ConnectionStore(world.db), connections_on=True)
+    return JobStore(
+        world.client.app.state.agent_store,  # type: ignore[attr-defined]
+        served=lambda: {},
+        decision_for=lambda agent, variants: Decision(
+            agent,
+            providers=dict(variants),
+            budget=deployment.for_evaluation(),
+            origin_cap=False,
+            connection_source=connection_for,
+        ),
+    )
+
+
+def test_a_job_s_slice_whose_connection_cannot_be_read_keeps_nothing_and_is_tried_again(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slice's first connection read meets a busy store: it keeps none of its cases and
+    says so (`503`), and the next call takes the slice again. The job's report then reads as
+    a free store's run does. It used to finish, every case abstaining, its report kept."""
+    monkeypatch.setattr(serving, "HOLD_SECONDS", 0.0)  # every case reads the connection
+    jobs = jobs_with_connections(world, monkeypatch)
+    digest = _copy(world)
+    free = ran(jobs, a_job(jobs, digest))
+    job_id = a_job(jobs, digest)
+    with monkeypatch.context() as busy:
+        connection_busy(busy, times=1)
+        with tenancy.acting_for(ORG_A), pytest.raises(EvaluationUnrecorded):
+            jobs.advance(ORG_A, job_id)
+    assert jobs.job(ORG_A, job_id)["done"] == 0  # none of its cases kept
+    assert figures(ran(jobs, job_id)) == figures(free)

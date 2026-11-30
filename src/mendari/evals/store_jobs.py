@@ -44,7 +44,7 @@ from mendari.evals import figures, paired
 from mendari.evals import ledger as ledgers
 from mendari.evals.harness import Dataset, record_problems, unrecorded, usage_of
 from mendari.evals.result import result_from_ledger, result_sha256
-from mendari.providers.base import Metered
+from mendari.providers.base import Metered, measuring
 from mendari.providers.deadline import within_stop
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
@@ -313,10 +313,11 @@ class JobStore:
             )
 
     def _slice(self, org: str, row: Mapping[str, Any], done: int, total: int) -> _Slice:
-        """Decide the next cases (one at least) within `SLICE_SECONDS`. A slice whose remote
-        call's budget could not be counted (a busy store) keeps none of its cases, since its
-        figures would count that call as an answer that failed: what its calls used is written
-        to the usage ledger, and `EvaluationUnrecorded` is raised (ADR-0029)."""
+        """Decide the next cases (one at least) within `SLICE_SECONDS`. A slice a busy store
+        stopped (one of its remote calls not made: its daily budget not counted, its
+        organization's connection not read) decides no case after it and keeps none of its
+        cases, since its figures would count that call as an answer that failed: what its calls
+        used is written to the usage ledger, and `EvaluationUnrecorded` is raised (ADR-0029)."""
         named = json.loads(row["target"])
         target, _ = self._target(org, *_named(named))
         if target.digest != named["digest"]:
@@ -327,15 +328,15 @@ class JobStore:
         decision = self.decision_for(target, json.loads(row["config"])["variants"])
         started = self.clock()
         results: list[DecisionResult] = []
-        for record in data.records[done:total]:
-            if results and self.clock() - started > SLICE_SECONDS:
-                break
-            results.append(decision.decide(record["input"]))
+        with measuring() as run:
+            for record in data.records[done:total]:
+                if run.stopped is not None or (results and self.clock() - started > SLICE_SECONDS):
+                    break
+                results.append(decision.decide(record["input"]))
         usage = usage_of(results)
-        budget = decision.budget
-        if budget is not None and budget.uncounted is not None:
+        if run.stopped is not None:
             with tenancy.acting_for(org):
-                raise unrecorded(self.store, usage, budget.uncounted)
+                raise unrecorded(self.store, usage, run.stopped)
         part = replace(data, records=data.records[done : done + len(results)])
         built = ledgers.build(decision, part, results)
         ids = [str(record.get("id")) for record in part.records]

@@ -58,7 +58,14 @@ from mendari.errors import (
 )
 from mendari.providers import Answer, Provider, ProviderInfo, build_provider
 from mendari.providers.agent import AgentProvider, ConnectionSource
-from mendari.providers.base import METER, OVER_QUOTA, Meter, Metered
+from mendari.providers.base import (
+    METER,
+    OVER_QUOTA,
+    Meter,
+    Metered,
+    refuse_if_stopped,
+    store_busy,
+)
 from mendari.providers.batch import batching
 from mendari.providers.deadline import deadline_until, due, within_stop
 from mendari.providers.signals import Signals
@@ -285,17 +292,11 @@ class CallBudget:
         self.org_limits = dict(org_limits or {})
         self.on_quota_reached = on_quota_reached
         self.evaluation = evaluation  # its calls count against `eval_<type>`, never a decision's
-        # An evaluation's: why a call of it could not be counted (a busy store), once one could
-        # not. Its run is never kept (its figures would count that call as an answer that
-        # failed: `evals/harness.py`), so it makes no call from then on.
-        self.uncounted: StoreBusy | None = None
 
     def acquire(self, provider_type: str) -> None:
         refused = OVER_QUOTA.get()
         if refused is not None:
             raise refused
-        if self.uncounted is not None:
-            raise ProviderError("unavailable", BUDGET_BUSY)
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
         org = tenancy.current() or tenancy.DEFAULT_ORG
         limit = self.org_limits.get(metric)
@@ -311,11 +312,9 @@ class CallBudget:
         except StoreBusy as busy:
             # A call whose budget could not be counted is not made (ADR-0029): the provider
             # fails as one that cannot answer does, and the decision, recorded, goes to a
-            # person, where the calls already made for it would otherwise be thrown away. An
-            # evaluation's run is not kept at all: it makes no more calls.
-            if self.evaluation:
-                self.uncounted = busy
-            raise ProviderError("unavailable", BUDGET_BUSY) from None
+            # person, where the calls already made for it would otherwise be thrown away. A
+            # run (an evaluation's) is not kept at all: it makes no more calls.
+            raise store_busy(busy, BUDGET_BUSY) from None
         if reached is not None and reached == limit and self.on_quota_reached is not None:
             self.on_quota_reached(org, metric, limit)
 
@@ -863,6 +862,9 @@ class Decision:
                             try:
                                 if stopped is not None:
                                     raise stopped
+                                # A run a busy store stopped (an evaluation's) asks nothing
+                                # more: not its store, nor a provider.
+                                refuse_if_stopped()
                                 provider.preflight()
                                 output = provider.answer(inputs)
                             except ProviderError as error:
