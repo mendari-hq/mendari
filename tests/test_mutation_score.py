@@ -220,6 +220,17 @@ def test_mutmut_mutates_the_gate_code_and_nothing_else() -> None:
     assert check.mutated_files() == list(GATE)
 
 
+def test_no_mutant_of_the_gate_code_is_hidden_from_the_check() -> None:
+    """mutmut leaves out what a `# pragma: no mutate` marks (a line or a block), and what
+    `do_not_mutate` or `do_not_mutate_patterns` names: a survivor hidden that way would need no
+    reason. The gate code has no such pragma and [tool.mutmut] sets neither: a mutant no caller
+    can tell apart is recorded as equivalent instead, with why (tests/baselines/mutation.json)."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["mutmut"]
+    assert not {"do_not_mutate", "do_not_mutate_patterns"} & set(config)
+    for path in GATE:
+        assert "no mutate" not in (ROOT / path).read_text(encoding="utf-8"), path
+
+
 def test_every_equivalent_mutant_names_a_function_of_the_gate_code_and_why() -> None:
     held = check.Baseline.read(BASELINE)
     functions = set().union(*(defined(path) for path in GATE))
