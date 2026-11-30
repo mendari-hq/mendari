@@ -522,17 +522,32 @@ def _handed_within(seconds: float) -> Iterator[None]:
         _HANDED_BY.reset(token)
 
 
+# The least time the pool's check of a connection is given when the wait for the connection ends
+# sooner (a try begun close to its instant, `within`): one round trip to a database that
+# answers, with room to spare. A check cut sooner shuts the socket of a connection whose server
+# is fine but farther away than what was left, and the pool replaces it, at the moments the
+# store is already busy (measured: a database 5 ms away, reads begun 3 ms before their instant,
+# lost a connection every second read). A server that stopped answering is still given up
+# within it.
+CHECK_FLOOR_S = 0.5
+
+
 def _checked(connection: Any) -> None:
     """The pool's check of a connection it hands out: one round trip (an empty statement, as
     `ConnectionPool.check_connection`), ended on the client past the client's margin, or when
-    the wait for the connection ends, if sooner (`_handed_within`), so that a connection whose
-    server stopped answering is given up: the pool discards it, and takes another, or a new
-    one, within its own wait, which so ends at its bound."""
+    the wait for the connection ends, if sooner (`_handed_within`), but never in less than
+    `CHECK_FLOOR_S`: a connection whose server stopped answering is given up, the pool discards
+    it and takes another, or a new one, within its own wait, which so ends at its bound (and the
+    floor, for a try begun close to its instant), while one that answers is never cut."""
     import psycopg
 
     ends = _HANDED_BY.get()
-    seconds = CLIENT_MARGIN_S if ends is None else min(CLIENT_MARGIN_S, ends - time.monotonic())
-    armed = _WATCHDOG.arm(connection, max(seconds, _LEAST_S))
+    seconds = (
+        CLIENT_MARGIN_S
+        if ends is None
+        else min(CLIENT_MARGIN_S, max(ends - time.monotonic(), CHECK_FLOOR_S))
+    )
+    armed = _WATCHDOG.arm(connection, seconds)
     try:
         connection.execute("")
     except BaseException:

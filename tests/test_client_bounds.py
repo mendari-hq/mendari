@@ -36,6 +36,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -380,3 +381,61 @@ def test_a_write_whose_server_stops_answering_keeps_nothing(
     with AuditStore(served) as again:
         assert again.holds("default") == []
         assert again.verify()["ok"]
+
+
+# -- a try begun close to its instant costs the pool nothing (re-check, R5) ------------------
+
+
+def test_a_try_begun_close_to_its_instant_cuts_no_healthy_connection(served: str) -> None:
+    """The database 5 ms away, its pool warm with connections that answer: reads begun 3 ms
+    before their instant (`within`: a record's last try, a hold's) gave the pool's check those
+    3 ms, and its one round trip was cut, the socket of a healthy connection shut and the pool
+    made to replace it: every second read lost one. The check is given `CHECK_FLOOR_S` at
+    least now, and no connection that answers is lost (measured beside the record: none from
+    1 to 300 ms away)."""
+    from tests.support.delay_proxy import proxy
+
+    parts = urlsplit(served)
+    with proxy((parts.hostname or "localhost", parts.port or 5432), 0.005) as far:
+        where = f"127.0.0.1:{far.port}"
+        through = served.replace(parts.netloc.split("@")[-1], where, 1)
+        through += ("&" if "?" in through else "?") + "sslmode=disable"
+        store = AuditStore(through)
+        try:
+            for _ in range(3):
+                store.holds("default")  # a warm pool, its connections healthy
+            before = store._db._readers.get_stats()
+            for _ in range(10):
+                with suppress(StoreBusy), db_module.within(time.monotonic() + 0.003):
+                    store.holds("default")
+            stats = store._db._readers.get_stats()
+        finally:
+            store.close()
+    lost = stats.get("connections_lost", 0) - before.get("connections_lost", 0)
+    assert lost == 0, (before, stats)
+
+
+def test_a_late_try_still_gives_up_a_server_that_stopped_answering(
+    relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The floor does not keep a frozen server's connection: a read begun 10 ms before its
+    instant, the server frozen, is refused as busy within the floor and the margin."""
+    between, url = relay
+    store = AuditStore(url)
+    try:
+        assert store.holds("default") == []  # one connection, idle in the pool
+        between.freeze()
+
+        def late() -> Any:
+            with db_module.within(time.monotonic() + 0.01):
+                return store.holds("default")
+
+        bound = db_module.CHECK_FLOOR_S + MARGIN_S
+        took, outcome = ends_within(late, bound, between.restore)
+        assert isinstance(outcome, StoreBusy) and outcome.wait == "connection", outcome
+        assert took < bound, took
+        between.restore()
+        assert store.holds("default") == []
+    finally:
+        between.restore()
+        store.close()
