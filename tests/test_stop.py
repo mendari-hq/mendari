@@ -48,7 +48,7 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import governance_routes
 from mendari.server.app import create_app
 from mendari.server.readiness import Stop
-from mendari.server.serving import longest_call, longest_wait
+from mendari.server.serving import longest_call, longest_wait, unbounded_waits
 from tests.conftest import CALM_ANSWERS, CALM_URL, ROOT, TRIAGE_DIR, message, security_lines
 from tests.test_store_busy import chain_lock_held_until
 
@@ -534,6 +534,41 @@ def test_the_longest_wait_under_way_is_each_database_s_own() -> None:
     )
     assert longest_wait(Bounds(lock_s=0), "sqlite") is None
     assert longest_wait(Bounds(lock_s=0, statement_s=0, connect_s=0), "postgres") is None
+
+
+def test_a_bound_that_is_off_is_named_at_start_and_said_to_outlast_any_drain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A wait whose bound is off (0) is the database's own, which may have none: a decision under
+    way in it when the server is told to stop can outlast any drain, and nothing counted it.
+    `mendari serve` names each such bound at start and says that no drain covers it (re-check
+    2's round, C). It starts all the same, a drain set or not: off is the lever for a bound that
+    proves wrong in production, which a refusal would turn into a server that does not start,
+    and the database may bound the wait itself (a role's `lock_timeout`)."""
+    monkeypatch.setenv("MENDARI_DRAIN_S", "20")
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0")
+    monkeypatch.setenv("MENDARI_AGENTS", "mendari-test/triage")
+    ran = serving(monkeypatch)
+    said = cli.main(["serve", "--db", str(tmp_path / "off.db"), "--provider", "screen=rules"])
+    err = capsys.readouterr().err
+    assert said == 0 and len(ran) == 1, err
+    assert "MENDARI_DB_LOCK_WAIT_S is 0 (off)" in err, err
+    assert "a lock another transaction holds" in err and "no drain covers it" in err, err
+
+
+def test_the_bounds_that_are_off_are_each_database_s_own() -> None:
+    """What a decision may wait for with no bound of Mendari's: on Postgres a free connection
+    (the pool's own wait, without end), a statement and a lock (the database's own settings);
+    on SQLite a lock (its longest busy timeout)."""
+    off = Bounds(lock_s=0, statement_s=0, connect_s=0)
+    assert [setting for setting, _ in unbounded_waits(off, "postgres")] == [
+        "MENDARI_DB_CONNECT_WAIT_S",
+        "MENDARI_DB_STATEMENT_S",
+        "MENDARI_DB_LOCK_WAIT_S",
+    ]
+    assert [setting for setting, _ in unbounded_waits(off, "sqlite")] == ["MENDARI_DB_LOCK_WAIT_S"]
+    assert unbounded_waits(Bounds(), "postgres") == []
+    assert unbounded_waits(Bounds(idle_s=0), "postgres") == []  # no decision waits for it
 
 
 def test_a_wait_on_the_database_that_begins_after_the_stop_ends_with_the_drain(

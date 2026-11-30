@@ -19,8 +19,11 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
 
 - **Every transaction begins with its bounds** (Postgres), in the one statement that begins it:
   how long it waits for a lock (`MENDARI_DB_LOCK_WAIT_S`, 5 s), runs a statement
-  (`MENDARI_DB_STATEMENT_S`, 30 s) and sits idle (`MENDARI_DB_IDLE_S`, 15 s); a verification and
-  an export read for 10 minutes. A holder that stops (a frozen instance) is ended by the
+  (`MENDARI_DB_STATEMENT_S`, 30 s) and sits idle (`MENDARI_DB_IDLE_S`, 15 s); a verification, an
+  export and what a store's open changes (a migration, the tables and indexes it makes) for 10
+  minutes. A store's open reads its schema with the ordinary bounds, so a cold start whose
+  database stops answering then is refused within 35 s, and started again by its platform,
+  where it waited 10 minutes. A holder that stops (a frozen instance) is ended by the
   database after the idle bound, which frees the chain's lock. An exclusive session and a
   snapshot make one round trip fewer than before (every request in the round-trip baseline: one
   fewer). SQLite's busy timeout is the lock's bound. A migration's wait for a table is the same
@@ -34,7 +37,8 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   least, so that a connection that answers is never cut): refused as busy, or, a `COMMIT`, as a
   lost connection, its outcome unknown.
   Connection settings your database URL sets itself (`keepalives_idle`, `connect_timeout`) are
-  kept.
+  kept. The server runs on Linux, as every deployment Mendari documents does: Windows, where the
+  client cannot end such a wait, is no server platform of Mendari's.
 - **Readers no longer wait behind the audit chain's writers:** each store has four connections
   for reads (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a
   wait for one is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a
@@ -83,7 +87,9 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   and wherever Mendari turns an error into an answer of its own it lets them through first, as
   a `503` with a `Retry-After` in the route's own shape (OAuth's `temporarily_unavailable` at the
   token endpoint, a page where a person signs in or is launched from an EHR, an OperationOutcome
-  on FHIR routes, and a `Retry-After` a CDS client's page may read): a promoted store agent is
+  on FHIR routes, `transient`, or `no-store` from an instance that may not write its database,
+  where it said `not-supported`, and a `Retry-After` a CDS client's page may read): a promoted
+  store agent is
   no longer a `404` for a few seconds, an evaluation job is no longer failed for good, a draft's
   tests, a job and a comparison are no longer a `422`, the registry (on its own and under the
   engine) no longer answers a `500`, and an agent's connection that could not be read is the
@@ -102,13 +108,17 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   again": sent again, it could do twice what it kept. A count of what a request spends, or a
   write a request sent again repeats harmlessly (an agent's deployment record, an evaluation
   job's step, whose claim, cases, report and state a job sent again takes up where it stopped, a
-  scheduled job's progress, an alert's delivery), is no part of it. Where a route can say what it did, it does: a CDS
+  scheduled job's progress, an alert's delivery), is no part of it. Where a route can say what it
+  did, it does: a CDS
   order hook that recorded some of its orders answers with their cards and a card naming the
   orders it did not decide; a store's new version (an upload, a copy, an edit, an agent added
   from a registry) and a registry's publish, review, recall and deletion are answered from what
   their transaction wrote; an upload in parts, or a dataset, keeps its parts until it is kept or
   refused; and a read that answers once the work is kept is tried again for ten seconds, its
-  first try given 2 s at least, as the record's is.
+  first try given 2 s at least, as the record's is. A secret shown once is answered from the
+  write that keeps it, never from a read after it: a publisher token's mint and a site's ticket
+  read themselves back, and a busy store there kept the token, or the ticket's secret, without
+  ever showing it.
 - **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
   no database: the one-machine install, the image's health check and the Kubernetes example ask
   it.
@@ -116,14 +126,16 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that failed where its time
   ran out; every wait on the database that begins after the stop ends with the drain too (the
   pool's check of a connection excepted, which has half a second at least), but for the last
-  steps of work kept as it ends (a decision's record, and the read that answers it,
-  such as FHIR `$decide`'s, 2 s at least for their first try, in the five seconds the server
-  waits past the drain: the read was given a millisecond, and answered `503`). What
+  steps of work kept or cut as it ends: a decision's record, the read that answers it (FHIR
+  `$decide`'s: it was given a millisecond, and answered `503`) and a job's claim given back
+  have 2 s at least for their first try, in the five seconds the server waits past the drain.
+  What
   is under way keeps its time: a call its own timeout, at most its decision's deadline, and a
   wait on the database its bound (a free connection, a statement: 30 s; a lock: 5 s). So
   `mendari serve` refuses a drain the operator set shorter than the longest of them an agent
   served there may have under way, naming it, and says so of the default drain, with what to
-  set; what is still running five seconds after the drain is cut, and the security log says how
+  set; it names each bound you turned off (0), whose wait no drain covers, and starts; what is
+  still running five seconds after the drain is cut, and the security log says how
   many (`stop.cut`). The one-machine install gives its engine 40 s to stop, both set in `.env`
   (`MENDARI_DRAIN_S`, `SITE_ENGINE_STOP_GRACE`); the Kubernetes example waits 5 s before the
   signal (`preStop`), while the pod leaves its Service, and gives it 45 s.

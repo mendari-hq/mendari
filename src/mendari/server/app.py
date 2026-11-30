@@ -94,6 +94,7 @@ from mendari.server.serving import (
     longest_call,
     longest_wait,
     start_serving,
+    unbounded_waits,
 )
 from mendari.server.shared import (
     DEMO_AGENT,
@@ -504,6 +505,8 @@ def create_app(
     # the time it began with, so the drain is to cover both (ADR-0029, `mendari serve`).
     app.state.longest_call = longest_call(serving.built, store=store_on, deadline_s=deadline_s)
     app.state.longest_wait = longest_wait(store._db.bounds, store._db.kind)
+    # The waits a decision may have under way whose bound is off: no drain covers them.
+    app.state.unbounded_waits = unbounded_waits(store._db.bounds, store._db.kind)
 
     def limit_class(method: str, path: str) -> str | None:
         return limiter.classify(method, path, auth.permission(method, path))

@@ -822,7 +822,8 @@ the same deadline first, and the remote calls get what they leave: set it with b
 **Every wait is bounded**
 ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)). Nothing waits on the database, or on a
 slow model, without a limit. Past one, the answer is a `503` with a `Retry-After` drawn between
-1 and 3 s, in the route's own shape (an OperationOutcome, `transient`, on FHIR routes; OAuth's
+1 and 3 s, in the route's own shape (an OperationOutcome on FHIR routes, `transient`, or
+`no-store` from an instance that may not write its database; OAuth's
 `temporarily_unavailable` at the token endpoint; a page where a person signs in or is launched
 from an EHR; a CDS client's page on its registered origin can read the `Retry-After`), and
 nothing was done: try again. Mendari's own callers do, after the `Retry-After`, three tries in
@@ -889,7 +890,9 @@ How to choose them:
   five seconds the server waits past the drain), a hold's tries. `mendari serve` refuses a
   drain you set shorter than the call or the wait, naming it, and says so of the default (30 s,
   unset) with what to set, and starts. A bound that is off (0) is not counted: its wait is the
-  database's own. A verification or an export under way keeps its longer bound (10 minutes),
+  database's own, which may have none, so no drain covers it, and `mendari serve` names each such
+  bound when it starts and says so (it starts all the same: off is how a bound that proves wrong
+  is taken off). A verification or an export under way keeps its longer bound (10 minutes),
   and is cut at a stop that comes during it. A database that stops answering altogether has a
   statement under way ended 5 s past its bound (below), which a stop may cut.
   From the signal the server takes no new connection, its readiness's included, so take an
@@ -908,9 +911,16 @@ which find a database host that is gone in about a minute; and each statement, `
 the wait for one ends (half a second at least, so that a connection that answers is never cut
 for a try begun close to its time), its connection closed under it: refused as busy
 (`store.busy`, `statement`, or `connection` for the check), or, for a `COMMIT`, an error whose
-outcome is unknown. A statement's bound off is off on the client too. These follow the settings above and
-add none: a database URL that sets its own (`?keepalives_idle=60&connect_timeout=10`, or
-`PGCONNECT_TIMEOUT`) keeps them.
+outcome is unknown. A statement's bound off is off on the client too. These follow the
+settings above and add none: a database URL that sets its own
+(`?keepalives_idle=60&connect_timeout=10`, or `PGCONNECT_TIMEOUT`) keeps them. A store's open
+reads its schema with the ordinary bounds, and takes the long read's (10 minutes) only for what
+it changes, a migration or the tables and indexes it makes: a cold start whose database stops
+answering is refused within 35 s, and its platform starts it again. Mendari's server runs on
+Linux: its image, the one-machine install, the Kubernetes example and Vercel do, and CI tests
+nothing else. Windows is no server platform of Mendari's: there the client cannot shut a
+connection's socket (psycopg's is a Windows handle), so a database that stops answering is
+waited for as long as the driver waits.
 
 **A decision that was paid for is not thrown away.** A decision's record that meets a busy
 database is tried again, after a wait drawn at random, for as long as its own deadline allows. If

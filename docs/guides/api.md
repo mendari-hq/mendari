@@ -240,7 +240,9 @@ Do not send again:
   can be a second decision.
 
 The answer is in the route's own shape: Mendari's JSON (`{"error": "StoreBusy", ...}`) on
-`/api` and CDS Hooks, an OperationOutcome (`transient`) on FHIR routes, OAuth's
+`/api` and CDS Hooks, an OperationOutcome on FHIR routes (`transient`; `no-store` from an
+instance that may not write its database, a `503` with no `Retry-After`; `processing` for a
+request that changed something before it stopped, `PartlyDone`), OAuth's
 `temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
 may read the `Retry-After`.
 

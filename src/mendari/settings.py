@@ -478,7 +478,8 @@ def org_daily_limits() -> dict[str, int]:
     against `eval_*`, never its decisions' quotas, and still spends the deployment's daily
     budgets, which live decisions share). Unset: no per-organization quota (each one left out:
     no limit). Over a decision's quota a decision falls back to human review, as over a
-    provider's daily budget; over an evaluation's, the evaluation's remote calls fail."""
+    provider's daily budget; an evaluation that reaches its quota is not kept (ADR-0029, point
+    4: the calls it had left are not made, and would read as answers that failed)."""
     limits: dict[str, int] = {}
     for item in os.environ.get("MENDARI_ORG_DAILY_LIMITS", "").split(","):
         if not item.strip():

@@ -502,6 +502,21 @@ READ_BACK_S = 10.0
 FIRST_TRY_S = 2.0
 
 
+@contextmanager
+def last_step(seconds: float = FIRST_TRY_S) -> Iterator[None]:
+    """The waits of the sessions opened in the block, for a last step of work a stop cut (a
+    claim given back, so that another instance takes the work at once): what is left of the
+    drain, `seconds` at the least, so that a step that begins as the drain ends still runs in the
+    five seconds `mendari serve` waits past it, where it would be given a millisecond. While the
+    process serves, each wait keeps its own bound, as outside the block."""
+    stops = stops_at()
+    if stops is None:
+        yield
+        return
+    with within(max(stops, time.monotonic() + seconds)):
+        yield
+
+
 def read_back(read: Callable[[], _T]) -> _T:
     """A read a request makes to answer once its work was kept (ADR-0029): tried again while the
     store is busy, `READ_BACK_S` at most (a process's stop, when that comes first), each of its

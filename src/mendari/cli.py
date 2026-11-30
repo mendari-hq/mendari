@@ -1239,6 +1239,17 @@ def _check_the_drain(app: Any) -> None:
     stop = app.state.stop
     if not stop.drain_s:
         return
+    # A wait whose bound is off is the database's own, which may have none: no drain covers it,
+    # and nothing below counts it. Said, never refused: off is how a bound that proves wrong in
+    # production is taken off, which a refusal would turn into a server that does not start.
+    for setting, what in getattr(app.state, "unbounded_waits", ()):
+        print(
+            f"note: {setting} is 0 (off): a decision waiting for {what} when the server is told "
+            "to stop has no bound of Mendari's, and waits as long as the database lets it: no "
+            "drain covers it, and one still waiting five seconds after the drain is cut, "
+            f"unrecorded (`stop.cut`). Set {setting} again for the drain to cover it",
+            file=sys.stderr,
+        )
     longer = [
         (needed, what)
         for needed, what in (

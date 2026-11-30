@@ -170,6 +170,23 @@ def longest_wait(bounds: Bounds, kind: str) -> Call | None:
     return max(waits, key=lambda wait: wait.seconds, default=None)
 
 
+def unbounded_waits(bounds: Bounds, kind: str) -> list[tuple[str, str]]:
+    """The waits a decision may have under way when the server is told to stop whose bound is
+    off (0), each as (its setting, what it waits for), in `longest_wait`'s order: on Postgres a
+    free connection of the pool (whose wait then has no end), a statement and a lock (the
+    database's own settings then hold, none unless it sets one); on SQLite a lock (its longest
+    busy timeout, 24 days). No drain covers one (ADR-0029, point 8) and `longest_wait` counts
+    none: `mendari serve` names each at start. The idle bound is no wait of a decision's."""
+    named = [(bounds.lock_s, "MENDARI_DB_LOCK_WAIT_S", "a lock another transaction holds")]
+    if kind == "postgres":
+        named = [
+            (bounds.connect_s, "MENDARI_DB_CONNECT_WAIT_S", "a free connection to the database"),
+            (bounds.statement_s, "MENDARI_DB_STATEMENT_S", "a statement that runs long"),
+            *named,
+        ]
+    return [(setting, what) for seconds, setting, what in named if not seconds]
+
+
 def kept_connections(
     connection_store: ConnectionStore, *, connections_on: bool
 ) -> tuple[Callable[[], None], Callable[[str], Connection | None]]:

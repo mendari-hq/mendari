@@ -575,6 +575,27 @@ def test_a_server_on_an_older_store_is_not_ready_and_answers_503_with_the_step(
     assert any(line["event"] == "store.not_migrated" for line in lines)
 
 
+def test_a_fhir_route_on_a_store_that_writes_nothing_says_no_store(
+    db_target: str, triage_agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FHIR route answers a store this instance may not write (an older schema not migrated,
+    or a newer release's fence) with FHIR R4's code for a persistent store that is unavailable,
+    `no-store`, where it said `not-supported` (the operation is not supported at all: re-check
+    2's round, D), and no `Retry-After`: asked again soon, this instance changes nothing. A
+    busy store's stays `transient` (`tests/test_store_busy.py`)."""
+    from tests.test_decide_op import TRIAGE, load, parameters
+
+    populated(db_target, triage_agent)
+    monkeypatch.delenv("MENDARI_MIGRATE", raising=False)
+    client = TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR]))
+    refused = client.post("/fhir/$decide", json=parameters(TRIAGE, load("triage.json")))
+    assert refused.status_code == 503, refused.text
+    assert refused.headers["content-type"].startswith("application/fhir+json")
+    (issue,) = refused.json()["issue"]
+    assert issue["code"] == "no-store" and "mendari migrate" in issue["diagnostics"], issue
+    assert "retry-after" not in refused.headers
+
+
 def test_a_server_told_to_migrate_migrates_at_start(
     db_target: str,
     triage_agent: Any,

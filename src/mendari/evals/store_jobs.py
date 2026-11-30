@@ -37,7 +37,7 @@ from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
 from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
-from mendari.core.db import read_back, retried
+from mendari.core.db import last_step, read_back, retried
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.errors import MendariError, StoreBusy, Unavailable
 from mendari.evals import figures, paired
@@ -304,8 +304,9 @@ class JobStore:
 
     def _release(self, org: str, job_id: str, claim: str) -> None:
         """Give back the claim of a slice that kept nothing, so that the next call takes it at
-        once; a store too busy for that lets the claim expire instead."""
-        with suppress(Unavailable), self.store._db.session(exclusive=True) as db:
+        once (another instance's, when a stop cut it: a last step, given 2 s at the least past
+        the drain, `db.last_step`); a store too busy for that lets the claim expire instead."""
+        with suppress(Unavailable), last_step(), self.store._db.session(exclusive=True) as db:
             db.all(
                 "UPDATE store_jobs SET claim = NULL, claimed_until = NULL "
                 "WHERE id = ? AND org = ? AND claim = ?",

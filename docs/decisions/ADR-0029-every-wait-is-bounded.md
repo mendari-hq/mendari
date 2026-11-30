@@ -57,9 +57,13 @@ Read from the code and measured on 2026-11-28:
    - Defaults: 5 s for a lock (`MENDARI_DB_LOCK_WAIT_S`), 30 s for a statement
      (`MENDARI_DB_STATEMENT_S`), 15 s idle (`MENDARI_DB_IDLE_S`). A verification (the chain's,
      the registry's, the agent store's), an export (the events, the administrative events,
-     the feedback) and an open of a store are named (`long=True`) and take a longer bound, 10
-     minutes, for a statement and for idle time: a verification hashes between its
-     statements. The schema lock at start waits 60 s, since cold starts take it in turn; then
+     the feedback) and what a store's open changes (a migration, the tables and indexes it
+     makes) are named (`long=True`) and take a longer bound, 10 minutes, for a statement and
+     for idle time: a verification hashes between its statements, and an index on a large table
+     takes its time. The open's reads of the mark and the catalog have the ordinary bounds, so a
+     cold start whose database stops answering there is refused within the statement's bound
+     and the client's margin, and its platform starts it again; the open raises its bounds with
+     its first change, in that statement's round trip. The schema lock at start waits 60 s, since cold starts take it in turn; then
      the open's waits for a table are the lock's bound, a migration's among them, so 0.2.1's
      own bound on a migration's wait is this one setting now, not a second. The schema's lock
      is the chain's (one advisory lock), so an open (a cold start, a command of the command
@@ -117,7 +121,10 @@ Read from the code and measured on 2026-11-28:
      answered from what their transaction wrote; an upload in parts, and a dataset, keep their
      parts until the version or the dataset is kept or refused; a read that answers once the
      work is kept is tried again for ten seconds (`read_back`), its first try given 2 s at least,
-     as the record it answers is (point 8).
+     as the record it answers is (point 8). A secret shown once (an API key, a publisher token, a
+     site's ticket secret, an invitation's token, an access token, a session's id) is answered
+     from the write that keeps it, never from a read after it: a read the store refused would
+     leave the secret kept and never shown.
 
 4. **A decision that was paid for is not thrown away.**
    - A record that meets a busy store is tried again, with a wait drawn at random, for as
@@ -225,10 +232,10 @@ Read from the code and measured on 2026-11-28:
      is not kept (point 4): its calls cut by the drain are not the agent's failures.
      What starts after the signal waits what is left of the drain at most: a remote call, a
      retry, each step of a connection, each piece of an answer, every wait on the database (a
-     decision's record's first try, the write of what an unrecorded one used, and the first try
-     of the read that answers kept work, `read_back`, 2 s at least: the last steps of work kept
-     at the drain's end, which the five seconds below cover; the pool's check of a connection
-     half a second at least, point 1), a hold's tries. What is under way keeps the time it began
+     decision's record's first try, the write of what an unrecorded one used, the first try of
+     the read that answers kept work, `read_back`, and a job's claim given back, 2 s at least:
+     the last steps of work kept or cut at the drain's end, which the five seconds below cover;
+     the pool's check of a connection half a second at least, point 1), a hold's tries. What is under way keeps the time it began
      with: a call its own timeout (an agent's service 15 s, an LLM 30 s, unless a manifest says
      more), at most its decision's deadline, which every attempt of a call is held to; and a
      wait on the database its bound (on Postgres a free connection's or a statement's, 30 s; a
@@ -237,7 +244,10 @@ Read from the code and measured on 2026-11-28:
      ending statements at the stop would not shorten the drain a deployment needs: the drain
      is at least the longest of them. `mendari serve` refuses a drain the operator set
      shorter, naming the call or the wait, and says so of the default (30 s), with what to
-     set, and starts: a deployment that never set a drain starts as it did.
+     set, and starts: a deployment that never set a drain starts as it did. A wait whose bound
+     is off (0) is the database's own, which may have none, so no drain covers it: `mendari
+     serve` names each such bound at start, and says so, and starts (the off value is the lever
+     for a bound that proves wrong in production, and the database may bound the wait itself).
    - `mendari serve` waits for the work in flight the drain and five seconds more, then
      cancels what is left, whose callers get no answer of Mendari's, and the security log says
      how many requests it cut (`stop.cut`); with no drain (0), as long as it takes, as before.
@@ -293,8 +303,9 @@ above says what was built. Where it says more than the record's first text, this
   instance held the chain 1.5 s, waited that long in its open and then held at once.
 - **A long read is long when idle too** (point 1). A verification hashes between its
   statements and an export pages through the chain, so 15 s idle would end them: they take
-  10 minutes for a statement and for idle time, and so does an open, which makes or migrates a
-  schema. Off is no bound at all, the database's own setting then holds.
+  10 minutes for a statement and for idle time, and so does what an open changes, as it makes
+  or migrates a schema (its reads of the schema have the ordinary bounds: the second re-check,
+  below). Off is no bound at all, the database's own setting then holds.
 - **What a decision reads once its models have answered** (point 4). It reads its hold then
   (from the database whenever the five-second cache misses) and, for an agent from a registry,
   its organization's approval (always from the database). A busy store there was a plain 503:
@@ -424,7 +435,8 @@ the same. Each was fixed test first, and the text above says what the fixes made
   the registry's client, the sandbox's worker, the console and the Hub site; the site's daily
   jobs five times, 3 s apart.
 - **Shapes and settings.** The OAuth token endpoint answers a busy store as OAuth does
-  (`temporarily_unavailable`), the FHIR routes with an OperationOutcome, the sign-in and launch
+  (`temporarily_unavailable`), the FHIR routes with an OperationOutcome (`transient`; a store
+  that writes nothing, `no-store`; work kept in part, `processing`), the sign-in and launch
   pages with a page; CORS lets a CDS client read `Retry-After`. The work bound turned off with a
   share set starts; a share that can never be reached is refused at start. The ten settings are
   in each deployment's files with their defaults.
@@ -453,8 +465,8 @@ narrow residues, and six defects more, which were fixed test first:
   nothing else sets the header). A probe over the whole suite (on SQLite) listed every route
   that opens a session after its work wrote: 44. Twelve had written only what a request sent
   again repeats harmlessly (an agent's deployment record, an input's read, an evaluation job's
-  step, a scheduled job's progress), now marked so; each of the other 32 is answered in its own shape,
-  from what it wrote or from a read tried again, or, where what it used cannot be used twice (a
+  step, a scheduled job's progress), now marked so; each of the other 32 is answered in its own
+  shape, from what it wrote or from a read tried again, or, where what it used cannot be used twice (a
   sign-in's state, a launch, a token request's assertion), `PartlyDone`.
 - **The drain's check** (R3). It counted each call's own timeout, though every attempt is held
   to the decision's deadline, and it stopped a deployment upgraded from 0.2.1 whose agent may
@@ -475,6 +487,66 @@ narrow residues, and six defects more, which were fixed test first:
 - **The break-glass's probe** (N1) ran once, before the hold's tries: it is tried with them, and
   each try's waits end with the minute, where an open could wait the schema's lock 60 s.
 
+**The second re-check.** A fourth engineer checked those fixes, found each closed, and found
+two defects more and six places where the record and the code disagreed. The owner then asked
+for everything known to be fixed before the release, the residues the re-check had left as they
+were among them. Each was fixed test first:
+
+- **An evaluation the deployment cut short** (S1). At a stop the drain refused or cut an
+  evaluation's calls as `timeout`, and nothing marked the run: the route and a job's slice kept a
+  report that read safer than the agent is (the calm agent's 12 automated cases and 4 urgent
+  misses saved as 0 and 0), as an evaluation's budget or quota that ran out part-way was kept,
+  by design. Point 4 now draws the line between the deployment's failures and the agent's, one
+  mark holds every way the deployment cuts a run short (a busy store, a stop, a daily count), and
+  the refusal says what to do (`EvaluationCut`: run it again after the stop, or raise the budget
+  or the quota). The re-check's reproduction is a test, the route and a job, on both databases.
+- **A read-back past the drain** (S2). Every wait begun after the drain's end was given a
+  millisecond, the read that answers kept work included: FHIR `$decide` answered `503
+  PartlyDone` for a decision it had recorded (of sixteen read-backs at once, ten times, 120 of
+  160 were refused in the re-check's run and 138 to 142 in this one's; none now). A read-back's
+  first try has the record's 2 s now (points 3 and 8). Of the same kind: a job's slice cut at the
+  drain's end gave its claim back with a millisecond's bounds, and behind another writer it
+  failed quietly, so the slice waited out its claim's two minutes; the release is a last step
+  now, with 2 s at the least, and another instance takes the slice at once.
+- **Where the record said more than the code** (N1 to N6). A job's whole step is what a
+  request sent again repeats (point 3), and the API guide names what a `503` with a
+  `Retry-After` may have kept. A CDS order hook stopped by a fence says Mendari stopped
+  recording decisions, not that it was busy, and the security log says `store.partial` with
+  `fenced`. The pool's check of a connection may end half a second past an instant (points 4
+  and 8). `mendari eval --db --out` says its report file holds the run the database did not
+  keep, and an unrecorded decision or evaluation says its usage was counted only when it was.
+  The drain's advice counts the Kubernetes example's `preStop` wait (the drain and 15 s).
+- **A cold start whose database stops answering** (A). The whole open had the long read's
+  bound, so a cold start whose database froze while it read the schema waited 10 minutes and
+  5 s. Its reads of the mark and the catalog have the ordinary bounds now, and what it changes
+  the long ones, raised with its first change in that statement's round trip, so the open runs
+  no more statements under the lock (8 at most, as before): frozen, a cold start is refused
+  within the statement's bound and the client's margin (35 s by default; 1.6 s in the test,
+  with a bound of 1 s and a margin of 0.5 s), and a migration whose `ALTER TABLE` waits 1.5 s
+  for its table, against a statement bound of 1 s, migrates.
+- **A secret shown once** (B). A publisher token's mint read its row back after its write, and
+  a site's ticket read itself back: a busy store there answered `PartlyDone`, the write kept and
+  the secret never shown. Both answer from their write now (`RETURNING`), as an API key, an
+  invitation, an access token and a session's cookie already did. Every place the package makes
+  a random value is listed, each secret shown once with the route that answers it, and a test
+  holds each such route with every session refused from its write on (a session's cookie, which
+  no store call follows, by reading: its tests reach it through an identity provider's flow).
+- **A bound that is off** (C). The drain's check counted the bounds that are on, and a wait
+  whose bound is off can outlast any drain. `mendari serve` names each such bound at start and
+  says that no drain covers it. It does not refuse to start, a drain set or not: off is the lever
+  for a bound that proves wrong in production, which a refusal would turn into a server that
+  does not start at its next restart, and with Mendari's bound off the database's own holds
+  (a role's `lock_timeout`, say), which the server does not read.
+- **A store that writes nothing, on FHIR routes** (D), was `not-supported`, which says the
+  operation is not supported at all. It is `no-store` now, FHIR R4's code for a persistent store
+  that is unavailable (a kind of `transient`). A busy store stays `transient`. A request answered
+  `PartlyDone` stays `processing`, which R4 gives what there is no point sending again unchanged:
+  `transient` would tell a FHIR client to send it again.
+- **Windows** (E) is no server platform of Mendari's: every deployment it documents runs Linux
+  (its image, the one-machine install, Kubernetes, Vercel), and CI tests nothing else. The
+  operations guide says so where it lists the client's bounds, since there the client could not
+  end a wait on a database that stops answering.
+
 Left as they are:
 
 - A database wait already under way at a stop keeps its bound (a free connection's or a
@@ -483,9 +555,6 @@ Left as they are:
   which a stop may cut.
 - A `COMMIT` cut by the watchdog is a `500` whose outcome is unknown, and is not tried again:
   until wave E4, a caller's retry could repeat the work.
-- A cold start whose database freezes while it reads the schema waits the long bound (10
-  minutes) and 5 s.
-- On Windows the watchdog cannot shut a socket's handle, and does nothing.
 - A hang seen once in four local Postgres runs was not reproduced. A test container started
   without the settings CI gives it (no `fsync`) logged checkpoints of 509 and 639 s, which stall
   commits as it was seen.
@@ -500,7 +569,15 @@ finish at two statements under the chain's lock where it ran four; decisions a s
 to the benchmark's baseline (the database 1 ms away: 17.0, 58.2 and 58.6 a second straight,
 15.8, 56.1 and 56.2 through PgBouncer; 5 ms away: 5.2, 14.5 and 14.7, and 5.2, 14.3 and 14.5);
 the demo agent at 326 of 600 automated. Recording what a request committed adds no round trip:
-it reads the server's own answers.
+it reads the server's own answers. After the second re-check's fixes, on the same machine: the
+whole suite on Postgres (9,362 passed), the lock's ratchet holding over its 100 sites (a store's
+open at 8 statements under the lock, as before: the raise of its bounds rides with its first
+change); a decision's round trips 29, and 10 under the chain's lock, every scenario's as its
+baseline, straight and through PgBouncer; decisions a second holding to the benchmark's
+baseline (the database 1 ms away: 17.0, 55.5 and 57.6 a second straight, 16.6, 54.0 and 54.9
+through PgBouncer; 5 ms away: 5.4, 15.1 and 15.4, and 5.3, 14.7 and 14.9); the demo agent at 326
+of 600 automated. A secret's answer from its write (`RETURNING`) adds no statement: it drops the
+read that followed.
 
 ## Not decided here
 

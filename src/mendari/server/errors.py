@@ -12,13 +12,16 @@ which is a `500` that says nothing about the input.
 Work that cannot be done now (`Unavailable`) is a `503` in the route's own shape
 (`unavailable_response`), whether the guard meets it or a route does: OAuth's
 `temporarily_unavailable` at the token endpoint, a page for a browser signing in or launched,
-an OperationOutcome (`transient`) on FHIR routes, else JSON (CDS Hooks give an error no body of
-their own). A wait on the database that ran out (`StoreBusy`, ADR-0029), and work that calls a
-model refused for want of a slot (`Overloaded`), carry a `Retry-After` drawn between 1 and 3 s
-(`retry_after_busy`): a fixed time would bring back together the callers that failed together.
-The security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a
-decision made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation
-run and not kept (`EvaluationUnrecorded`).
+an OperationOutcome on FHIR routes (`transient`; `no-store` for a store that writes nothing,
+FHIR R4's code for a persistent store that is unavailable; `processing` for `PartlyDone`, which
+is not to be sent again unchanged), else JSON (CDS Hooks give an error no body of their own).
+A wait on the database that ran out (`StoreBusy`, ADR-0029), work that calls a model refused for
+want of a slot (`Overloaded`), and work a stop cut short (`Stopping`), carry a `Retry-After`
+drawn between 1 and 3 s (`retry_after_busy`): a fixed time would bring back together the callers
+that failed together; work a daily count cut short (`Exhausted`) is a `429` until midnight. The
+security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a decision
+made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation run and not
+kept (`EvaluationUnrecorded`, `EvaluationCut`).
 
 **A `503` with a `Retry-After` kept nothing of the request** (`answered`): the guard keeps a
 record of what each request's route commits (`core/db.py` `keeping`), and a busy store met
@@ -166,6 +169,8 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
         code = "not-found"
     if isinstance(error, StoreBusy | Overloaded | Stopping):
         code = "transient"
+    if isinstance(error, WritesRefused):
+        code = "no-store"  # FHIR R4: the persistent store is unavailable (a kind of transient)
     if isinstance(error, PartlyDone):
         code = "processing"  # sent again unchanged, it could do twice what was done
     return operation_outcome(status, [{"code": code, "diagnostics": str(error)}], headers)
