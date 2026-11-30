@@ -24,6 +24,7 @@ from mendari.core.agent import load_agent
 from mendari.evals import resolve_dataset
 from mendari.evals.gate import Limits
 from tests.conftest import DEMO_AGENT_DIR, ROOT
+from tests.support.child_env import measured
 from tests.test_supply_chain import COMMIT_PIN, USES_LINE, VERSION_COMMENT, WORKFLOWS
 from tests.test_vocabulary import offences
 
@@ -282,7 +283,7 @@ def use(tmp_path: Path, **inputs: str) -> Run:
         done = subprocess.run(
             ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
             cwd=ROOT,
-            env=env,
+            env=measured(env),  # the steps run this checkout's `mendari`: measured as any other
             capture_output=True,
             text=True,
             timeout=300,

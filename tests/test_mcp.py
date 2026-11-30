@@ -25,6 +25,7 @@ from mendari.mcp import PROTOCOL_VERSIONS, QUEUE_FIELDS, McpServer, serve
 from mendari.server import recalls
 from mendari.server.recalls import RecallWatch
 from tests.conftest import releasing
+from tests.support.child_env import measured
 from tests.support.registry import BILL, OUTSIDE_ID
 from tests.test_registry_engine import outside_sorter
 
@@ -185,7 +186,9 @@ def test_mendari_mcp_runs_as_a_command(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         check=True,
-        env={"PATH": "", "MENDARI_AGENTS_PATH": str(ROOT / "agents"), "HOME": str(tmp_path)},
+        env=measured(
+            {"PATH": "", "MENDARI_AGENTS_PATH": str(ROOT / "agents"), "HOME": str(tmp_path)}
+        ),
     )
     answers = [json.loads(line) for line in done.stdout.splitlines()]
     assert [a["id"] for a in answers] == [1, 2]

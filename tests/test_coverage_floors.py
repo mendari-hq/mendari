@@ -418,6 +418,38 @@ def test_a_time_bound_holds_untraced_and_not_where_coverage_measures(tmp_path: P
     assert said == ["0.5", "inf"]
 
 
+def test_a_child_given_an_environment_of_its_own_is_measured_too(tmp_path: Path) -> None:
+    """`tests/support/child_env.py`: coverage.py measures a process the suite starts through
+    the settings the child inherits (`patch = ["subprocess"]`). A child whose environment a
+    test builds from nothing is measured only with `measured(...)`, which adds those settings
+    and nothing else of this process's."""
+    (tmp_path / "child.py").write_text("def ran():\n    return 1\n\n\nran()\n")
+    (tmp_path / "bare.py").write_text("def ran():\n    return 2\n\n\nran()\n")
+    (tmp_path / "parent.py").write_text(
+        "import subprocess, sys\n"
+        "from tests.support.child_env import measured\n"
+        "subprocess.run([sys.executable, 'child.py'], env=measured({'PATH': ''}), check=True)\n"
+        "subprocess.run([sys.executable, 'bare.py'], env={'PATH': ''}, check=True)\n"
+    )
+    settings = tmp_path / "coveragerc"  # not the project's: no part of it is measured here
+    settings.write_text(
+        f"[run]\ndata_file = {tmp_path / '.coverage'}\nparallel = true\npatch = subprocess\n"
+    )
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE_")}
+    environment["PYTHONPATH"] = str(ROOT)
+    coverage = [sys.executable, "-m", "coverage"]
+    for command in (
+        [*coverage, "run", f"--rcfile={settings}", "parent.py"],
+        [*coverage, "combine", f"--rcfile={settings}"],
+        [*coverage, "json", f"--rcfile={settings}", "-o", "measured.json"],
+    ):
+        ran = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+    report = json.loads((tmp_path / "measured.json").read_text())
+    measured_files = {Path(name).name for name in report["files"]}
+    assert measured_files & {"parent.py", "child.py", "bare.py"} == {"parent.py", "child.py"}
+
+
 def test_no_floor_is_lower_than_the_merge_base_with_main_held() -> None:
     """A floor only rises: one lowered fails here, unless the file names it under `lowered`
     with a reason; so does the threshold for the lines a change touches lowered, or a gate file
