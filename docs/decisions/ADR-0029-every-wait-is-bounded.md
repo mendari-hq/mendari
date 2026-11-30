@@ -14,8 +14,8 @@ It changes no decision in normal running. Under overload it refuses work that us
 Built on 2026-11-29 (wave E1b), test first. Where building it departed from the text below, or
 said more than it did, the text was changed and "What building it found" says what and why.
 Two engineers who wrote none of it then reviewed what was built, and what they found was fixed
-before the release, and a third checked the fixes, whose findings were fixed too: "What the
-reviews found" says what, and what was done.
+before the release; three more checked the fixes in turn, and their findings were fixed too:
+"What the reviews found" says what, and what was done.
 
 ## Context
 Read from the code and measured on 2026-11-28:
@@ -146,37 +146,87 @@ Read from the code and measured on 2026-11-28:
    - An evaluation, or an evaluation job's slice, that the deployment cut short is never kept,
      and makes no call after the cut, nor reads its store for one: an evaluation counts a
      missing answer as wrong, and a case that does not automate as no automated miss, so its
-     report would read safer than the agent is. The line between the deployment's failure and
-     the agent's is Mendari's own state at that moment. The deployment's: its store too busy to
+     report would read safer than the agent is. Whose failure a failed call is follows one rule:
+     a failure Mendari knows for certain arose on its own side is the deployment's, and one it
+     cannot tell from the service's own is the agent's. The deployment's: its store too busy to
      say what a call needs (its daily budget not counted, its organization's connection for the
      agent or the allow-list not read: `store_busy`); the process told to stop (from the signal
      a run makes no new call, and a run under way at the signal is not kept, since the drain
      refuses or cuts its calls as `timeout`, which nothing tells from the agent's own time); a
      daily count it keeps run out (the deployment's budget, `budget_exhausted`, or the
-     organization's evaluation quota, `quota_exhausted` on `eval_<type>`: `count_ran_out`). Each
-     says nothing of the agent and passes: a later run does not meet it. The agent's: what a
-     live decision of the same case would meet alike, its service's answers and failures
-     (`invalid_response`, `provider_unavailable`, `rate_limited`, and a refusal of the
-     deployment's credential or account, `credential_unavailable`, `insufficient_credit`, which
-     the service's own refusals cannot be told from), its time under the bounds it is served
-     with (its own timeout and the decision's deadline: a service that times out on its own),
-     the case (`invalid_input`), and how it is set up here (`not_configured`,
-     `invalid_endpoint`): a report that counts them says what a person would see live. Every
-     place the deployment stops a call marks the run (`providers.base.Run`, one mark), and a
-     marked run makes no call from then on and is never kept: the route saves nothing, a slice
-     keeps none of its cases and gives its claim back, so the next call (another instance's,
-     after a stop) takes it at once, and what the calls made used is in the usage ledger. The
-     refusal says what to do: a busy store's is a `503` with a `Retry-After`
-     (`EvaluationUnrecorded`: run it again in a moment), a stop's a `503` with one
-     (`EvaluationCut`: run it again, on another instance or once this one is back), a count's a
-     `429` with one until local midnight (`EvaluationCut`: raise the budget or the quota, or run
-     it again tomorrow); the security log says `eval.unrecorded` with the wait or the reason
-     (`stop`, `budget_exhausted`, `quota_exhausted`). The connection check is a run too: a call
-     the deployment stopped is refused the same way, never "it could not answer". A report that
-     was paid for is kept as a decision's record is (`mendari eval --db`'s too): tried again
-     until the deployment's decision deadline (a slice's cases, while its claim holds), else its
-     usage is written, the answer is a `503` and the security log says `eval.unrecorded`. A
-     job's calls are in the usage ledger, each slice's with its cases.
+     organization's evaluation quota, `quota_exhausted` on `eval_<type>`: `count_ran_out`); its
+     connections to the services it calls all in use, or its lookups of their names
+     (`connections`: the next point); its host refusing what a connection needs, with an error
+     no service can cause (a file descriptor, buffers, memory, a local port, a thread:
+     `resources`); its own way out failing (its egress proxy out of reach, or refusing the
+     tunnel itself with `407` or `403` before any service is reached, or outbound settings that
+     make no client: `outbound`); and its own account at a party that is not the agent under
+     evaluation, an `llm` variant's model provider called with the deployment's key, refused
+     (the key, `credential_unavailable`; the credit, `insufficient_credit`; the account's rate
+     limit, `rate_limited`), or one of its credentials found wanting before any call: a key its
+     settings lack, or hold in a form no header can carry (`MENDARI_AGENT_TOKEN`'s among them),
+     or the token an organization saved for the agent's connection that its keys cannot open
+     (`unreadable`). None of them says anything of the agent. The agent's: what a live decision
+     of the same case would meet alike. That is every answer of the agent's own service,
+     whatever its status and whoever holds the token it is called with (an organization's
+     connection, the deployment's `MENDARI_AGENT_TOKEN`), since a service could otherwise void
+     the runs it does badly in by refusing them; every answer of its model provider but a
+     refusal of the deployment's account (a `529`, an answer that is not one); every other
+     failure of the connection (refused, reset, its TLS, a name that does not resolve, or whose
+     lookup did not answer in time); its time under the bounds it is served with (its own
+     timeout and the decision's deadline); the case (`invalid_input`); and how it is set up here
+     (`not_configured`, `invalid_endpoint`): a report that counts them says what a person would
+     see live. `tests/test_failure_sides.py` holds every exception httpx raises and every status
+     to the rule, and each refusal of Mendari's own through both its clients. Every place the
+     deployment stops a call marks the run (`providers.base.Run`, one mark), and a marked run
+     makes no call from then on and is never kept: the route saves nothing, a slice keeps none
+     of its cases and gives its claim back, so the next call (another instance's, after a stop)
+     takes it at once, and what the calls made used is in the usage ledger. The refusal says
+     what to do, and who does it. A busy store's is a `503` with a `Retry-After`
+     (`EvaluationUnrecorded`: run it again in a moment), and so are a stop's and those of
+     connections all in use or a host short of what one needs (`EvaluationCut`: run it again, on
+     another instance or in a moment); a count's is a `429` with one until local midnight (raise
+     the budget or the quota, or run it again tomorrow), and an account's rate limit's a `429`
+     with a minute's; the deployment's way out, a key, its credit and a sealed token are a `503`
+     with none, since asked again soon each fails the same until a person acts (whoever runs the
+     deployment, or an administrator who sets the token again). The security log says
+     `eval.unrecorded` with the wait or the reason (`stop`, `budget_exhausted`,
+     `quota_exhausted`, `connections`, `resources`, `outbound`, `credential_unavailable`,
+     `insufficient_credit`, `rate_limited`, `unreadable`). The connection check is a run too: a
+     call the deployment stopped is refused the same way, never "it could not answer". A report
+     that was paid for is kept as a decision's record is (`mendari eval --db`'s too): tried
+     again until the deployment's decision deadline (a slice's cases, while its claim holds),
+     else its usage is written, the answer is a `503` and the security log says
+     `eval.unrecorded`. A job's calls are in the usage ledger, each slice's with its cases.
+   - No call waits for a connection of Mendari's own, so no call's service is charged such a
+     wait. Every remote call of a process goes out through a pool the process shares (the
+     deployment's client, and the one connections set in the console are called through), and
+     each holds a connection for every call the process's slots admit at once (point 6): an
+     evaluation asks eight cases at once (`EVAL_WORKERS`) and a hook one, so
+     (`MENDARI_MAX_DECISIONS` less the hooks' four) times eight, and four, which is 228 by
+     default; with no bound on the work at once, the threads times eight; a command, its
+     `--workers`. A call that finds every connection lent fails at once (`connections`), the
+     backstop of a bound that holds. The pools held 64 and 32, so a ninth evaluation at once (a
+     fifth, through connections set in the console) waited for one, and a wait that outlasted
+     its call's timeout failed as the agent's `timeout` and was kept. A call's own time, its
+     timeout, begins when it has its connection (connecting, or its first write on one kept
+     alive), never when it asks its pool; its decision's deadline, and a stop's drain, bound the
+     whole, as for a live decision. The other waits before a call are Mendari's as well, and
+     none is the service's time: a slot is taken when the work is admitted, before its deadline
+     begins, and is never waited for (point 6); the daily budget's count and the organization's
+     connection for the agent are read before the call begins, within the decision's deadline,
+     and a wait there that runs out is `store_busy`.
+   - A name's lookup is held to its call's time. The system's resolver cannot be ended from
+     outside, and httpx's bound on connecting does not cover it: a resolver that did not answer
+     held a call 10.0 to 10.1 s in the release image (glibc's 5 s, twice), past the call's
+     timeout and its decision's deadline. A lookup runs on a thread of its own now, held to what
+     remains of its call (5 s where a connection's address is set, outside any call) and left to
+     end on its own; every call for one name waits on the one lookup under way, and as many
+     names are looked up at once as calls may be made. Past them, or with no thread to be had, a
+     call fails at once, Mendari's own (`connections`, `resources`), and setting a connection's
+     address is a `503` to send again (`LookupUnavailable`), never a refusal of the address. A
+     lookup begun that did not answer in time is the name's (`timeout`): its resolver cannot be
+     told from the name's own servers.
    - What a decision reads once its models have answered, its hold and, for an agent from a
      registry, its organization's approval, is taken as the stricter answer when the store is
      too busy to say (a hold; not approved): the decision, recorded, goes to a person.
@@ -226,31 +276,33 @@ Read from the code and measured on 2026-11-28:
      its balancer before it is signalled. Kubernetes does so itself, as it signals the pod,
      whatever readiness says; the wait before the signal covers the time that takes to reach
      every node.
-   - The deadline of each decision in flight is clamped to what is left of the drain, so that
-     a decision ends as a recorded one with a failed provider and not as a cut connection. An
-     evaluation, or a job's slice, makes no new call from the signal, and one under way then
-     is not kept (point 4): its calls cut by the drain are not the agent's failures.
-     What starts after the signal waits what is left of the drain at most: a remote call, a
-     retry, each step of a connection, each piece of an answer, every wait on the database (a
-     decision's record's first try, the write of what an unrecorded one used, the first try of
-     the read that answers kept work, `read_back`, and a job's claim given back, 2 s at least:
-     the last steps of work kept or cut at the drain's end, which the five seconds below cover;
-     the pool's check of a connection half a second at least, point 1), a hold's tries. What is under way keeps the time it began
-     with: a call its own timeout (an agent's service 15 s, an LLM 30 s, unless a manifest says
-     more), at most its decision's deadline, which every attempt of a call is held to; and a
-     wait on the database its bound (on Postgres a free connection's or a statement's, 30 s; a
-     lock's, 5 s, SQLite's too). Neither a wait for a pooled connection nor SQLite's wait for its
-     lock can be ended from outside it, and by default the first is as long as the drain, so
-     ending statements at the stop would not shorten the drain a deployment needs: the drain
-     is at least the longest of them. `mendari serve` refuses a drain the operator set
-     shorter, naming the call or the wait, and says so of the default (30 s), with what to
-     set, and starts: a deployment that never set a drain starts as it did. A wait whose bound
-     is off (0) is the database's own, which may have none, so no drain covers it: `mendari
-     serve` names each such bound at start, and says so, and starts (the off value is the lever
-     for a bound that proves wrong in production, and the database may bound the wait itself).
-   - `mendari serve` waits for the work in flight the drain and five seconds more, then
-     cancels what is left, whose callers get no answer of Mendari's, and the security log says
-     how many requests it cut (`stop.cut`); with no drain (0), as long as it takes, as before.
+   - The deadline of each decision in flight is clamped to what is left of the drain, so that a
+     decision ends as a recorded one with a failed provider and not as a cut connection. An
+     evaluation, or a job's slice, makes no new call from the signal, and one under way then is
+     not kept (point 4): its calls cut by the drain are not the agent's failures. What starts
+     after the signal waits what is left of the drain at most: a remote call, a retry, each step
+     of a connection, each piece of an answer, every wait on the database (a decision's record's
+     first try, the write of what an unrecorded one used, the first try of the read that answers
+     kept work, `read_back`, and a job's claim given back, 2 s at least: the last steps of work
+     kept or cut at the drain's end, which the six seconds below cover; the pool's check of a
+     connection half a second at least, point 1), a hold's tries. What is under way keeps the
+     time it began with: a call its own timeout (an agent's service 15 s, an LLM 30 s, unless a
+     manifest says more), at most its decision's deadline, which every attempt of a call is held
+     to; and a wait on the database its bound (on Postgres a free connection's or a statement's,
+     30 s; a lock's, 5 s, SQLite's too). Neither a wait for a pooled connection nor SQLite's
+     wait for its lock can be ended from outside it, and by default the first is as long as the
+     drain, so ending statements at the stop would not shorten the drain a deployment needs: the
+     drain is at least the longest of them. `mendari serve` refuses a drain the operator set
+     shorter, naming the call or the wait, and says so of the default (30 s), with what to set,
+     and starts: a deployment that never set a drain starts as it did. A wait whose bound is off
+     (0) is the database's own, which may have none, so no drain covers it: `mendari serve`
+     names each such bound at start, and says so, and starts (the off value is the lever for a
+     bound that proves wrong in production, and the database may bound the wait itself).
+   - `mendari serve` waits for the work in flight the drain and six seconds more (a request's
+     two last steps at most, each its first try's 2 s and the pool's check of a connection's
+     half a second, and a second to answer), then cancels what is left, whose callers get no
+     answer of Mendari's, and the security log says how many requests it cut (`stop.cut`); with
+     no drain (0), as long as it takes, as before.
 
 ## What it costs
 
@@ -271,14 +323,29 @@ Read from the code and measured on 2026-11-28:
   one session fewer (answered from their transaction). Ending a wait on the client sends
   nothing, and neither does recording what a request committed.
 - **Connections:** six for each store in a process, where there were four; twelve where the
-  registry is served from the same process.
+  registry is served from the same process. Each pool of connections to the services Mendari
+  calls holds up to 228 by default (point 4), where they held 64 and, for connections set in the
+  console, 32: opened only as calls need them, and at most 32 and 16 kept alive. Each is a file
+  descriptor, which a host with a low limit on open files refuses (`resources`).
+- **Evaluations:** one that the deployment's own account cannot serve is refused, where it was
+  kept as the agent's. A model provider's `429` on the deployment's account is tried twice at
+  most, as for a live decision: the second time only after a `Retry-After` of 2 s or less (half
+  a second where it gives none). A second refusal, or one with a longer `Retry-After`, cuts the
+  run (`rate_limited`): a `429` with a minute's `Retry-After`, which says to raise the account's
+  limit if it recurs. An evaluation asks eight cases at once, so on an account whose limit is
+  below that pace (a free tier's few requests a minute) a server's evaluation cannot finish: each
+  run is cut at the first call the limit turns away for good, where it used to be kept with the
+  cases turned away counted as the agent's failures, a report that read safer than the agent
+  is. `mendari eval --workers 1` asks one case at a time. A `529`, the provider's own overload,
+  stays the agent's, and a live decision is unchanged: a refusal fails its provider and the
+  decision, recorded, goes to a person.
 - **Settings:** ten, each with a default, in the operations guide with how to choose them, and
   in each deployment's files with its default (a test holds them to the code). Each wait has an
   off value (0), and so do the work at once and its share, each of which holds without the
   other; the pools and the threads are sizes.
 - **Complexity:** the Postgres backend manages its transactions itself instead of leaving
-  it to the driver, and a thread of each process ends, on the client, a wait the database
-  cannot.
+  it to the driver, a thread of each process ends, on the client, a wait the database
+  cannot, and a name's lookup runs on a thread of its own, which is left to end on its own.
 
 ## Consequences
 
@@ -546,6 +613,39 @@ were among them. Each was fixed test first:
   (its image, the one-machine install, Kubernetes, Vercel), and CI tests nothing else. The
   operations guide says so where it lists the client's bounds, since there the client could not
   end a wait on a database that stops answering.
+
+**The third re-check.** A fifth engineer checked those fixes, found each closed, and found one
+defect more and three places where the record said more than the code. Asked where the line
+between the deployment and the agent falls, the lead engineer drew it as point 4 says, by
+certainty, and checked each place a call can fail against it. Each was fixed test first:
+
+- **A call that waited for a connection of Mendari's own** (F1). The pools of outbound
+  connections held 64 and 32, an evaluation asks eight cases at once, and a call that waited
+  for a connection past its timeout failed as the agent's `timeout`: the run was kept. Each pool
+  now holds a connection for every call the slots admit, a call finds one or fails at once, the
+  deployment's, and its own time begins once it has one: a call that waited 0.8 s had 0.2 s of
+  its 1 s left and failed, its service answering in 0.6 s, and is answered now.
+- **Whose failure it is** (the design question). An `llm` variant's model provider refusing the
+  deployment's key, credit or rate is the deployment's, and so are a host short of what a
+  connection needs, the deployment's egress proxy and outbound settings, and a sealed token its
+  keys cannot open. A first fix made every refusal of a service called with the deployment's
+  `MENDARI_AGENT_TOKEN` the deployment's; the lead engineer showed that such a service could
+  then void the runs it does badly in by refusing them, and every answer of the agent's own
+  service is the agent's again, whatever its status. A test holds every exception httpx raises
+  and every status to the rule, and each refusal of Mendari's own through both clients.
+- **A name's lookup** (the lead engineer's). Its wait was the resolver's: 10 s in the release
+  image, past the call's timeout. It is held to the call's time now, one lookup a name, and
+  capped at as many names as calls may be made; the cap's refusal first escaped as a raw error
+  through the console's client and the address's check, and now meets the rule as the others do.
+- **Where the record said more than the code** (F2, n1, n2, n4). The changelog and the PHI guide
+  listed a store that writes nothing among the `503`s with a `Retry-After`; it has none. `mendari
+  eval --out` to something that is not a file said its ledger was beside it. The margin past the
+  drain was five seconds where its own arithmetic is six (point 8). A slice's failure written
+  past the drain had a millisecond's bounds; it is a last step now, as its claim's release is.
+- **Tests that held only on a quiet machine.** Four tests failed under load, and a sweep of the
+  suite under a synthetic load (sixty processes spinning on ten cores) found others: each now
+  measures what it proves as load leaves it (a decision thread's CPU, not the wall clock; a try
+  counted where it begins), each passing alone and under the load.
 
 Left as they are:
 

@@ -167,7 +167,10 @@ When the address you type is not on the list:
 
 **Check connection** sends one synthetic example the agent carries, never a patient's case,
 and says what came back: that it answered, how long it took, and the model and version the
-service reports; or why not, in plain words.
+service reports; or why not, in plain words. Where what failed is this deployment's own, not the
+service's (a saved token its keys cannot open, its egress proxy, every connection it keeps in
+use), the check is refused and says who sets it right. An address whose name the server cannot
+look up just then is not refused when you save it: the answer says to try again in a moment.
 
 Where a live call goes is decided in this order:
 

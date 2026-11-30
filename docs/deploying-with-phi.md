@@ -879,6 +879,11 @@ How to choose them:
   organization uses an instance, `MENDARI_MAX_DECISIONS_PER_ORG` (half the work at once) keeps one
   whose own service hangs from holding every slot for a deadline's length: lower it where many
   organizations each send a little, and set it 0 only where one organization may take every slot.
+  The connections to the services Mendari calls follow these: each pool holds one for every call
+  the work at once may make (an evaluation asks eight cases at once, a hook one: 228 with the
+  defaults), so no call waits for one, and a call's own timeout begins once it has its
+  connection. Count them among the process's open files (`ulimit -n`): a host that refuses one
+  fails the call as this deployment's own, never the agent's.
 - **The drain** (`MENDARI_DRAIN_S`). At least the longest call an agent served here may make
   (an agent's service 15 s, an LLM 30 s unless a manifest says more; with the agent store on,
   30 s, what an agent an organization adds may take; each at most the decision's deadline,
@@ -889,7 +894,7 @@ How to choose them:
   connection nor SQLite's wait for its lock can be ended from outside it. Everything that begins
   after the stop ends with the drain: a remote call, a retry, every wait on the database, a
   decision's record and the read that answers it (2 s at least for each's first try, in the
-  five seconds the server waits past the drain), a hold's tries. `mendari serve` refuses a
+  six seconds the server waits past the drain), a hold's tries. `mendari serve` refuses a
   drain you set shorter than the call or the wait, naming it, and says so of the default (30 s,
   unset) with what to set, and starts. A bound that is off (0) is not counted: its wait is the
   database's own, which may have none, so no drain covers it, and `mendari serve` names each such
@@ -900,7 +905,7 @@ How to choose them:
   From the signal the server takes no new connection, its readiness's included, so take an
   instance out of its load balancer before you stop it: Kubernetes does so as it stops a pod, and
   the example's `preStop` wait (5 s) lets that reach every node first. Give the container the
-  wait, the drain and ten seconds more. What is still running five seconds after the drain is
+  wait, the drain and ten seconds more. What is still running six seconds after the drain is
   cut: its caller gets no answer of Mendari's, and the security log says how many requests were
   cut (`stop.cut`), which is to be 0.
 
@@ -937,18 +942,28 @@ the database is too busy to read once its models have answered. A hold (`POST /a
 that is never shed.
 
 **An evaluation the deployment cut short is never kept**: it would count a call not made as an
-answer that failed, and so read safer than the agent is. What cuts it is Mendari's own state: a
-call whose budget could not be counted (a busy store), a stop (from the signal an evaluation
-makes no new call, and one under way then is not kept), or a daily count that ran out part-way
-(above). The evaluation route saves nothing, and a store job's slice keeps none of its cases and
-gives its claim back, so the next call takes it at once. A busy store's answer is a `503`
-(`EvaluationUnrecorded`): run it again once the database answers; a stop's is a `503`
-(`EvaluationCut`): run it again, and another instance, or this one once it is back, takes it.
-What the agent's service does is the agent's, and kept as it is: one that fails, or runs past
-its own timeout or the decision's deadline, would do so for a live decision too. An evaluation
-that was paid for is kept as a decision's record is: its report, or a slice's cases, tried
-again until the decision deadline, else what its calls used is in the usage ledger, the answer
-is a `503` (`EvaluationUnrecorded`), and the security log says `eval.unrecorded`.
+answer that failed, and so read safer than the agent is. What cuts it is a failure Mendari knows
+for certain arose on its own side: a call whose budget could not be counted (a busy store), a
+stop (from the signal an evaluation makes no new call, and one under way then is not kept), a
+daily count that ran out part-way (above), its connections to the services it calls all in use,
+its host short of what a connection needs (open files, a local port), its own egress proxy or
+outbound settings, and its own account at an `llm` variant's model provider refusing its key,
+its credit or its rate, or a key or a connection's sealed token it cannot send. The evaluation
+route saves nothing, and a store job's slice keeps none of its cases and gives its claim back, so
+the next call takes it at once. A busy store's answer is a `503` (`EvaluationUnrecorded`): run it
+again once the database answers; a stop's, a full pool's and a host's are a `503`
+(`EvaluationCut`): run it again, and another instance, or this one once it has room, takes it.
+The model provider's rate limit is a `429` for a minute: an evaluation asks eight cases at once,
+so on an account whose limit is below that pace a server's evaluation cannot finish until the
+limit is raised (`mendari eval --workers 1` asks one at a time). Your egress proxy, a key, the
+credit and a token that cannot be opened are a `503` with no `Retry-After`: they fail the same
+until you set them right (a token, its organization's administrator sets again). What the
+agent's service does is the agent's, and kept as it is: every answer it gives, whatever its
+status and whoever holds its token, and a connection that fails, or runs past its own timeout or
+the decision's deadline, would do so for a live decision too. An evaluation that was paid for is
+kept as a decision's record is: its report, or a slice's cases, tried again until the decision
+deadline, else what its calls used is in the usage ledger, the answer is a `503`
+(`EvaluationUnrecorded`), and the security log says `eval.unrecorded`, with the reason.
 
 **Liveness** is `GET /api/health/live`: answered with no thread, no credential and no database,
 so neither slow models nor a database outage make a liveness probe restart a server that is

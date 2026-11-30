@@ -84,7 +84,9 @@ want of a slot, `slots`, or its organization's share, `org_share`), `decide.unre
 decision made and not recorded: its id, the wait, and as `count` the remote calls whose usage the
 ledger could not keep either), `eval.unrecorded` (an evaluation, or a job's slice, run and not kept:
 a busy store stopped one of its remote calls, or its report could not be saved, with the wait; or
-the deployment cut it short, with `stop`, `budget_exhausted` or `quota_exhausted`; and the same
+the deployment cut it short, with `stop`, `budget_exhausted`, `quota_exhausted`, `connections`,
+`resources`, `outbound`, or its own account or credential refused, `credential_unavailable`,
+`insufficient_credit`, `rate_limited` or `unreadable`: `errors.CutReason`; and the same
 `count`), `store.partial` (a request answered after it changed something, its store then
 busy, with no `Retry-After`: the wait), `stop.cut` (a stop's drain and its margin over with
 requests still running, cancelled unanswered: as `count`, how many), and `error.unhandled`.
