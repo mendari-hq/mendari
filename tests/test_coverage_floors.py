@@ -8,6 +8,7 @@ check."""
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -601,20 +602,34 @@ def test_the_gate_code_is_complete_in_what_a_change_touches() -> None:
     assert 0 < held.margin.points < held.slack and held.margin.count >= 1
 
 
-def effective_coverage_settings(monkeypatch: pytest.MonkeyPatch) -> Any:
+SETTINGS = (
+    "config_file", "source", "source_pkgs", "source_dirs", "run_omit", "run_include",
+    "report_omit", "report_include", "exclude_list", "partial_list", "partial_always_list",
+    "branch", "skip_covered", "skip_empty", "plugins",
+)  # fmt: skip
+
+
+def effective_coverage_settings() -> dict[str, Any]:
     """coverage.py's settings as coverage.py reads them here: from the first file it finds
-    (`.coveragerc`, `setup.cfg`, `tox.ini`, then pyproject.toml), not only the table."""
-    import coverage
+    (`.coveragerc`, `setup.cfg`, `tox.ini`, then pyproject.toml), not only the table. Read in a
+    process of its own, which coverage.py does not measure: a `Coverage` built in a process it
+    measures stops that process's data from being saved, and the worker running this test
+    would lose all it measured (see the next test but one)."""
+    code = (
+        "import coverage, json, sys\n"
+        "held = coverage.Coverage().config\n"
+        f"json.dump({{name: getattr(held, name) for name in {SETTINGS!r}}}, sys.stdout)\n"
+    )
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE_")}
+    ran = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, env=environment, capture_output=True, text=True
+    )
+    assert ran.returncode == 0, ran.stderr
+    found: dict[str, Any] = json.loads(ran.stdout)
+    return found
 
-    monkeypatch.chdir(ROOT)
-    for name in [name for name in os.environ if name.startswith("COVERAGE_")]:
-        monkeypatch.delenv(name)
-    return coverage.Coverage().config
 
-
-def test_coverage_s_settings_are_pinned_where_they_could_hide_code(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_coverage_s_settings_are_pinned_where_they_could_hide_code() -> None:
     """What coverage.py measures, and what it leaves out, is pyproject.toml's table alone, as
     coverage.py reads it: the package measured (`source_pkgs`), nothing omitted, the exclusions
     (coverage.py 7.17's own, which `exclude_lines` would replace, and two more), the partial
@@ -634,50 +649,65 @@ def test_coverage_s_settings_are_pinned_where_they_could_hide_code(
         "json": {"output": "var/coverage/coverage.json"},
         "html": {"directory": "var/coverage/html"},
     }
-    held = effective_coverage_settings(monkeypatch)
-    assert held.config_file == str(ROOT / "pyproject.toml")
-    assert (held.source, held.source_pkgs, held.source_dirs) == (None, ["mendari"], [])
-    assert (held.run_omit, held.run_include, held.report_omit, held.report_include) == (
-        [],
-        [],
+    held = effective_coverage_settings()
+    assert held["config_file"] == str(ROOT / "pyproject.toml")
+    assert [held[name] for name in ("source", "source_pkgs", "source_dirs")] == [
         None,
-        None,
-    )
-    assert held.exclude_list == [
+        ["mendari"],
+        [],
+    ]
+    omitted = ("run_omit", "run_include", "report_omit", "report_include")
+    assert [held[name] for name in omitted] == [[], [], None, None]
+    assert held["exclude_list"] == [
         r"#\s*(pragma|PRAGMA)[:\s]?\s*(no|NO)\s*(cover|COVER)",
         r"^\s*(((async )?def .*?)?[\])]+(\s*->.*?)?:\s*)?\.\.\.\s*(#|$)",
         r"^\s*if (typing\.)?TYPE_CHECKING:",
         "if TYPE_CHECKING:",
         "if __name__ == .__main__.:",
     ]
-    assert held.partial_list == [r"#\s*(pragma|PRAGMA)[:\s]?\s*(no|NO)\s*(branch|BRANCH)"]
-    assert held.partial_always_list == [
+    assert held["partial_list"] == [r"#\s*(pragma|PRAGMA)[:\s]?\s*(no|NO)\s*(branch|BRANCH)"]
+    assert held["partial_always_list"] == [
         r"^\s*while (True|1|False|0):",
         r"^\s*if (True|1|False|0):",
     ]
-    assert (held.branch, held.skip_covered, held.skip_empty, held.plugins) == (
-        True,
-        False,
-        False,
-        [],
-    )
+    reports = ("branch", "skip_covered", "skip_empty", "plugins")
+    assert [held[name] for name in reports] == [True, False, False, []]
 
 
-def test_coverage_excludes_no_line_of_the_gate_code(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_coverage_excludes_no_line_of_the_gate_code() -> None:
     """No line of the files held complete is excluded from measuring, by a `# pragma: no cover`
     or any other exclusion, and none is marked `no branch`: what they hold is all measured
     (and in the job `coverage`, `check_coverage.py` fails on an excluded line of them too)."""
     from coverage.parser import PythonParser
 
-    held = effective_coverage_settings(monkeypatch)
-    excluded = "|".join(f"(?:{pattern})" for pattern in held.exclude_list)
-    partial = re.compile("|".join(f"(?:{pattern})" for pattern in held.partial_list))
+    held = effective_coverage_settings()
+    excluded = "|".join(f"(?:{pattern})" for pattern in held["exclude_list"])
+    partial = re.compile("|".join(f"(?:{pattern})" for pattern in held["partial_list"]))
     for path in check.Baseline.read(BASELINE).complete:
         text = (ROOT / path).read_text(encoding="utf-8")
         parser = PythonParser(text=text, filename=path, exclude=excluded)
         parser.parse_source()
         assert parser.excluded == set(), path
         assert [line for line in text.splitlines() if partial.search(line)] == [], path
+
+
+def test_no_test_builds_a_coverage_object_in_the_suite_s_own_processes() -> None:
+    """coverage.py measures each of the suite's processes (a pytest-xdist worker among them)
+    from the hook it installs, and a `Coverage` built in such a process stops that process's
+    data from being saved (`coverage.control._prevent_sub_process_measurement`): every line the
+    worker ran would be lost from the floors, with no warning. A test that needs one builds it
+    in a process of its own (`effective_coverage_settings`). `Coverage.current()` builds
+    none."""
+    built = []
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            called = node.func
+            name = called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")
+            if name == "Coverage":
+                built.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert built == []
 
 
 def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> None:
