@@ -229,8 +229,9 @@ organization, so that nobody may), each with the agent's id and who acted.
 | `POST /api/connections/{namespace}/{name}/check` | `keys` |
 
 Each is described at `/docs/reference` on your deployment. The searches, the listings and the
-check each make the server send one request elsewhere, so they are counted per person against
-the same rate limit as labelling.
+check each make the server send one request elsewhere, and setting a connection's address has it
+look the address's name up, so they are counted per person against the same rate limit as
+labelling.
 
 ## What still needs the operator
 

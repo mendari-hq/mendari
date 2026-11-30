@@ -52,6 +52,7 @@ from mendari.providers.http import (
     keeps_no_cookie,
     lookup,
     pool_size,
+    setting_an_address,
     unanswered,
 )
 
@@ -198,7 +199,8 @@ def check_public(url: str) -> None:
     written another way is refused as such."""
     host, port = _host_and_port(url)
     try:
-        public_addresses(host, port)
+        with setting_an_address():  # apart from the calls' lookups (re-check 4, R4-4)
+            public_addresses(host, port)
     except NotLookedUp:
         raise LookupUnavailable() from None
     except NotPublic as error:

@@ -65,7 +65,8 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -185,46 +186,98 @@ def _within(timeout: float | None, late: type[Exception]) -> float | None:
 
 
 class NoLookup(Exception):
-    """No lookup of a name could be begun: the process looks up as many names at once as it may
-    make calls (`pool_size()`), each held by a resolver that does not answer. Mendari's own state,
-    as a pool with every connection lent is (`_failed`: `ConnectionsFull`)."""
+    """No lookup of a name could be begun: as many names are being looked up, each with a caller
+    waiting on it, as its table may (`_Lookups`: the calls' own, as many as calls may be made;
+    an address being set, `SETTING_LOOKUPS`), or as many threads are still at it, those left to
+    end among them, as it may hold. Mendari's own state, as a pool with every connection lent is
+    (`_failed`: `ConnectionsFull`)."""
 
 
 class _Lookup:
     """One name's lookup under way, on a thread of its own, which every call for the name waits
-    on (`looked_up`): a name whose resolver does not answer holds one thread, not one a call."""
+    on (`looked_up`): a name whose resolver does not answer holds one thread, not one a call.
+    `waiting` counts its callers waiting on it now."""
 
     def __init__(self) -> None:
         self.done = threading.Event()
         self.found: list[str] | Exception | None = None
+        self.waiting = 0
 
 
-# The lookups under way, by (name, port): at most `pool_size()` names at once.
-_LOOKUPS: dict[tuple[str, int], _Lookup] = {}
-_LOOKUPS_LOCK = threading.Lock()
+class _Lookups:
+    """A table of the lookups under way, by (name, port). As many names at once as `names()` with
+    a caller waiting on them, so that no call waits for a lookup to be begun; and as many threads
+    in all as `LOOKUP_THREADS` times that, those left to end among them: a lookup nobody waits on
+    any more (its callers' time ran out) is left to end on its own, holds its thread until its
+    resolver gives up, and counts there, never against the names calls may begin, while calls
+    for its name still share it (re-check 4, R4-4)."""
+
+    def __init__(self, names: Callable[[], int]) -> None:
+        self.under_way: dict[tuple[str, int], _Lookup] = {}
+        self.lock = threading.Lock()
+        self.names = names
+
+    def full(self) -> str | None:
+        """Why no other lookup may be begun now (under `lock`), or None."""
+        names = self.names()
+        waited_on = sum(1 for lookup in self.under_way.values() if lookup.waiting)
+        if waited_on >= names:
+            return f"{waited_on} names are being looked up, as many as it may"
+        if len(self.under_way) >= names * LOOKUP_THREADS:
+            return f"{len(self.under_way)} lookups are still at it, as many threads as it may hold"
+        return None
+
+
+# The threads a table's lookups may hold in all, for each name it may begin. A resolver that does
+# not answer holds one 10 s with glibc's defaults (30 s with three nameservers), and a call waits
+# on its lookup for what remains of its own time: what is left to end is a share of what calls
+# begin, which this bounds.
+LOOKUP_THREADS = 4
+# The calls' lookups: as many names at once as calls may be made (`pool_size()`), so that none
+# waits for one to be begun.
+_CALLS = _Lookups(lambda: pool_size())
+# An address being set looks its name up apart (`setting_an_address`, `reach.check_public`): a
+# person's act, at a person's pace (the route's rate limit), which never takes the lookups calls
+# need (re-check 4, R4-4).
+SETTING_LOOKUPS = 8
+_SETTINGS = _Lookups(lambda: SETTING_LOOKUPS)
+_SETTING: ContextVar[bool] = ContextVar("setting_an_address", default=False)
+
+
+@contextmanager
+def setting_an_address() -> Iterator[None]:
+    """The names looked up in the block are an address's being set (`_SETTINGS`), not a call's."""
+    token = _SETTING.set(True)
+    try:
+        yield
+    finally:
+        _SETTING.reset(token)
 
 
 def looked_up(host: str, port: int, seconds: float) -> list[str]:
     """Every address `host` resolves to (the system's resolver), in its order, once `seconds`
-    at most have passed: `TimeoutError` past them, the resolver's own `OSError` when it fails.
-    The resolver cannot be ended from outside, so the lookup runs on a thread of its own, which is
-    left to end on its own when the time is up (a resolver that does not answer holds it 10 s
-    with glibc's defaults: its `timeout` of 5 s, twice), and every call for the same name waits
-    on the one lookup under way. No call waits for a lookup to be begun: as many names are looked
-    up at once as calls may be made (`pool_size()`), and past them, or with no thread to be had,
-    the call fails at once, Mendari's own (`NoLookup`; `EAGAIN`). A lookup that was begun and did
-    not answer in time is the name's, as far as anyone can tell: its resolver cannot be told from
-    the name's own servers. An IP address is its own, at once."""
+    at most have passed: `TimeoutError` past them, whatever the resolver raised when it fails
+    (its own `OSError`; `UnicodeError` for a name it cannot encode). The resolver cannot be ended
+    from outside, so the lookup runs on a thread of its own, which is left to end on its own when
+    the time is up (a resolver that does not answer holds it 10 s with glibc's defaults: its
+    `timeout` of 5 s, twice), and every call for the same name waits on the one lookup under way.
+    No call waits for a lookup to be begun: a table holds as many as it may (`_Lookups`), and past
+    them, or with no thread to be had, the call fails at once, Mendari's own (`NoLookup`;
+    `EAGAIN`). A lookup that was begun and did not answer in time is the name's, as far as anyone
+    can tell: its resolver cannot be told from the name's own servers. An IP address is its own,
+    at once."""
     try:
         return [str(ipaddress.ip_address(host.strip("[]")))]
     except ValueError:
         pass
+    table = _SETTINGS if _SETTING.get() else _CALLS
     key = (host, port)
-    with _LOOKUPS_LOCK:
-        lookup = _LOOKUPS.get(key)
+    with table.lock:
+        lookup = table.under_way.get(key)
         if lookup is None:
-            if len(_LOOKUPS) >= pool_size():
-                raise NoLookup(f"{len(_LOOKUPS)} names are being looked up, as many as it may")
+            full = table.full()
+            if full is not None:
+                raise NoLookup(full)
             lookup = _Lookup()
             begun = lookup
 
@@ -235,9 +288,9 @@ def looked_up(host: str, port: int, seconds: float) -> list[str]:
                 except Exception as error:  # whatever the resolver raised reaches its callers
                     begun.found = error
                 finally:
-                    with _LOOKUPS_LOCK:
-                        if _LOOKUPS.get(key) is begun:
-                            del _LOOKUPS[key]
+                    with table.lock:
+                        if table.under_way.get(key) is begun:
+                            del table.under_way[key]
                     begun.done.set()
 
             try:
@@ -246,8 +299,14 @@ def looked_up(host: str, port: int, seconds: float) -> list[str]:
                 raise OSError(
                     errno.EAGAIN, "no thread could be started to look the name up"
                 ) from None
-            _LOOKUPS[key] = lookup
-    if not lookup.done.wait(max(seconds, 0.0)):
+            table.under_way[key] = lookup
+        lookup.waiting += 1
+    try:
+        answered = lookup.done.wait(max(seconds, 0.0))
+    finally:
+        with table.lock:
+            lookup.waiting -= 1
+    if not answered:
         raise TimeoutError(f"the name was not looked up within {seconds:.1f} s")
     found = lookup.found
     if isinstance(found, Exception):

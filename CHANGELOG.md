@@ -96,7 +96,8 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   `MENDARI_MAX_DECISIONS`; a command's `--workers`), a call that finds none fails at once, and a
   call's own timeout begins once it has its connection: the decision's deadline bounds the
   whole. A name's lookup, which no bound covered (a resolver that did not answer held a call 10
-  s), is held to what remains of its call, one lookup for every call to the same name; setting a
+  s), is held to what remains of its call, one lookup for every call to the same name, and
+  setting a connection's address looks its name up apart, at a person's pace; setting a
   connection's address whose name this server cannot look up now is a `503` to send again, where
   it waited for the resolver and was refused as an address this deployment may not call
   (`invalid_endpoint`).

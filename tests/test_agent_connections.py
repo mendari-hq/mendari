@@ -1104,17 +1104,17 @@ def test_the_check_sends_the_agents_own_example_and_says_what_came_back_in_fixed
 def test_a_check_is_counted_against_each_persons_allowance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: Outside
 ) -> None:
-    """A check makes this server send a request: it counts per person against the `label`
-    class (`server/limits.py`). Setting a connection is a person's pace, chained, with no
-    class."""
-    monkeypatch.setenv("MENDARI_RATE_LIMITS", "on,label=1/min:1")
+    """A check makes this server send a request, and setting a connection's address looks its
+    name up on this server (re-check 4, R4-4): both count per person against the `label` class
+    (`server/limits.py`), a person's pace."""
+    monkeypatch.setenv("MENDARI_RATE_LIMITS", "on,label=2/min:2")
     for site in serving_the_agent(str(tmp_path / "audit.db"), tmp_path, monkeypatch):
         admin = site.as_(ORG_A, "admin")
         assert put(site, token=TOKEN).status_code == 200
         assert site.client.post(f"{AT}/check", headers=admin).status_code == 200
         assert site.client.post(f"{AT}/check", headers=admin).status_code == 429
         assert len(outside.seen) == 1
-        assert put(site, token=TOKEN + "-2").status_code == 200
+        assert put(site, token=TOKEN + "-2").status_code == 429  # the same allowance
         # Another administrator has an allowance of their own.
         second = member(site.db, org=ORG_A, roles=["admin"], sub="second-admin")
         assert site.client.post(f"{AT}/check", headers=second).status_code == 200

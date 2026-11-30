@@ -228,11 +228,15 @@ Read from the code and measured on 2026-11-28:
      timeout and its decision's deadline. A lookup runs on a thread of its own now, held to what
      remains of its call (5 s where a connection's address is set, outside any call) and left to
      end on its own; every call for one name waits on the one lookup under way, and as many
-     names are looked up at once as calls may be made. Past them, or with no thread to be had, a
-     call fails at once, Mendari's own (`connections`, `resources`), and setting a connection's
-     address is a `503` to send again (`LookupUnavailable`), never a refusal of the address. A
-     lookup begun that did not answer in time is the name's (`timeout`): its resolver cannot be
-     told from the name's own servers.
+     names are looked up at once, each with a call waiting on it, as calls may be made. A lookup
+     nobody waits on any more is left to end on its own, and counts against the threads left to
+     end (four times those names), never against the names calls may begin; and setting a
+     connection's address looks its name up apart, under a small cap of its own, its route
+     counted at a person's pace, so that no one setting addresses takes the lookups calls need.
+     Past them, or with no thread to be had, a call fails at once, Mendari's own (`connections`,
+     `resources`), and setting a connection's address is a `503` to send again
+     (`LookupUnavailable`), never a refusal of the address. A lookup begun that did not answer
+     in time is the name's (`timeout`): its resolver cannot be told from the name's own servers.
    - What a decision reads once its models have answered, its hold and, for an agent from a
      registry, its organization's approval, is taken as the stricter answer when the store is
      too busy to say (a hold; not approved): the decision, recorded, goes to a person.
@@ -673,6 +677,20 @@ and found places where the rule's own lists did not hold. Each was fixed test fi
   its run by pointing its name there. Every answer of a proxy to the tunnel is the agent's now,
   as a `502` is; the deployment's is what fails before the destination is named, the proxy out
   of reach.
+- **The lookups, shared** (R4-4). One table held every organization's lookups, and setting an
+  address began one with no slot and no rate limit: an administrator who set addresses their own
+  DNS does not answer for filled it, and every other organization's call that needed a lookup
+  was cut. Setting an address looks its name up apart now, and a lookup nobody waits on no
+  longer counts against the names calls may begin.
+- **Errors that escaped** (R4-5 to R4-7). A host the resolver cannot encode killed the lookup's
+  thread and met an `assert`; an address httpx cannot build (a malformed punycode label, a port
+  that is not a number) raised its own error out of a provider; the public client was built
+  outside the guard the deployment's client is built under. Each is placed now: a name that is
+  not one and an address no request can be made to are the agent's (`invalid_endpoint` where it
+  is set), outbound settings that build no client the deployment's.
+- **Cookies** (R4-8, older than the wave). Each shared client kept the cookies an answer set and
+  sent them back: one organization's session at a service rode on another's call. Neither keeps
+  one now.
 
 Left as they are:
 

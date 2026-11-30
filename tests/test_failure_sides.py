@@ -911,6 +911,92 @@ def test_a_lookup_that_cannot_be_begun_fails_at_once_as_the_deployment_s(
     assert http.looked_up("192.0.2.7", 443, 0.0) == ["192.0.2.7"]  # an address is its own
 
 
+@pytest.fixture
+def dead_names(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """The system's resolver never answers for a name under `dead.example` (until the test
+    ends), as one organization's own DNS may not; `localhost` resolves as it does."""
+    released = threading.Event()
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(host).endswith(".dead.example"):
+            released.wait(30)
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    http.close_shared_client()
+    yield released
+    released.set()
+    http.close_shared_client()
+
+
+def another_organization_s_call() -> tuple[str, str]:
+    """(side, code) of a call for a healthy name, whose service refuses the connection."""
+    with measuring() as run, pytest.raises(ProviderError) as failed:
+        http.post_json(None, "http://localhost:9/decide", {}, headers={}, timeout_s=3)
+    return (DEPLOYMENT if run.cut is not None else AGENT), failed.value.code
+
+
+def test_addresses_being_set_never_take_the_lookups_calls_need(
+    dead_names: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-check 4's R4-4 (its `lookup_table_shared.py`). The lookups were one table for every
+    organization, and setting an address began one with no slot and no rate limit: an
+    administrator who set addresses their own DNS does not answer for filled it, and every other
+    organization's call that needed a lookup failed at once as the deployment's. Setting an
+    address looks its name up apart now, under a small cap of its own (`LookupUnavailable` past
+    it, a `503` to send again), and a call still begins its own."""
+    monkeypatch.setattr(http, "_POOL_SIZE", 4)  # the calls' lookups: four names at once
+    monkeypatch.setattr(http, "LOOKUP_S", 0.2)  # an address being set waits that long
+    stop = threading.Event()
+    refused = {"lookups busy": 0}
+    count = iter(range(10**6))
+
+    def administrator() -> None:
+        while not stop.is_set():
+            try:
+                reach.check_public(f"https://n{next(count)}.dead.example/decide")
+            except LookupUnavailable:
+                refused["lookups busy"] += 1
+
+    admins = [threading.Thread(target=administrator, daemon=True) for _ in range(8)]
+    for admin in admins:
+        admin.start()
+    try:
+        time.sleep(1.5)  # each set address's lookup is left to end, as many as it may
+        assert refused["lookups busy"] > 0  # the setting's own cap held them
+        assert another_organization_s_call() == (AGENT, "provider_unavailable")
+    finally:
+        stop.set()
+        for admin in admins:
+            admin.join(10)
+
+
+def test_a_lookup_nobody_waits_for_any_more_never_takes_a_call_s_place(
+    dead_names: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lookup whose callers all stopped waiting (their call's time ran out) is left to end on
+    its own thread, and counts against the threads left to end (`LOOKUP_THREADS` for each name
+    calls may begin), not against the names calls may begin: a call for another name begins its
+    own at once, and a call for the same name shares the one under way."""
+    monkeypatch.setattr(http, "_POOL_SIZE", 2)
+    for name in ("a", "b"):  # two calls whose time runs out: their lookups are left behind
+        with measuring(), pytest.raises(ProviderError) as failed:
+            http.post_json(None, f"http://{name}.dead.example/x", {}, headers={}, timeout_s=0.2)
+        assert failed.value.code == "timeout"
+    assert another_organization_s_call() == (AGENT, "provider_unavailable")
+    with pytest.raises(TimeoutError):  # the same name again: it waits on the lookup under way
+        http.looked_up("a.dead.example", 80, 0.1)
+    lookups = [t for t in threading.enumerate() if t.name == "mendari-lookup"]
+    assert len(lookups) == 2, lookups
+    for name in "cdefgh":  # every thread left to end it may hold (two names a call, four times)
+        with suppress(TimeoutError, http.NoLookup):
+            http.looked_up(f"{name}.dead.example", 80, 0.05)
+    with pytest.raises(http.NoLookup):  # past them, none is begun: the deployment's own
+        http.looked_up("i.dead.example", 80, 0.05)
+
+
 def test_no_lookup_to_begin_is_the_deployment_s_through_either_client_and_a_503_where_set(
     unanswered: threading.Event, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -933,9 +1019,18 @@ def test_no_lookup_to_begin_is_the_deployment_s_through_either_client_and_a_503_
                 )  # fmt: skip
             assert failed.value.code == "unavailable", client
             assert isinstance(run.cut, ConnectionsFull), client
+        # An address being set looks its name up apart (R4-4): a full table of the calls'
+        # lookups does not refuse it, and its own cap does (above).
+        monkeypatch.setattr(http, "SETTING_LOOKUPS", 1)
+        settings = threading.Thread(
+            target=lambda: suppress_lookup(reach.check_public, "https://unanswered.test/x")
+        )
+        settings.start()
+        time.sleep(0.3)  # its lookup is under way, its own table full
         with pytest.raises(LookupUnavailable) as busy:
             reach.check_public("https://live.example/decide")
         assert busy.value.status == 503
+        settings.join(10)
     finally:
         unanswered.set()
         held.join(10)
@@ -1012,6 +1107,11 @@ def test_an_address_being_set_whose_name_cannot_be_looked_up_now_is_a_503_not_a_
 def suppress_os(looked: Callable[..., Any], *args: Any) -> None:
     with suppress(OSError):
         looked(*args)
+
+
+def suppress_lookup(check: Callable[..., Any], *args: Any) -> None:
+    with suppress(LookupUnavailable, ProviderError):
+        check(*args)
 
 
 # -- names and addresses no request can be made to (re-check 4, R4-5, R4-6) ---------------------

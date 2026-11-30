@@ -611,6 +611,8 @@ EXPECTED_CLASSES = {
     # A check of an agent's connection sends one request to its service (ADR-0021): counted per
     # person at a person's pace, as the console's reads of the deployment's registry are.
     ("POST", "/api/connections/{namespace}/{name}/check"): "label",
+    # Setting an address looks its name up: a person's pace, as its check (re-check 4, R4-4).
+    ("PUT", "/api/connections/{namespace}/{name}"): "label",
     # An operator's actions (the System view): each reads the whole chain or calls out, so they
     # are counted per person at a person's pace, as a labeller's are. Reading the checks is not.
     ("POST", "/api/system/audit/verify"): "label",
