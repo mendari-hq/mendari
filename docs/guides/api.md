@@ -212,13 +212,14 @@ A `503` with a `Retry-After` (seconds, between 1 and 3) is a deployment that cou
 request now: its database was too busy, it runs as much work that calls a model as it may at
 once, it made a decision it could not record, it could not look up the name of an address you
 set, or, while it evaluated an agent or checked a connection, it was told to stop, its
-connections to the services it calls were all in use, or its host refused what a connection
-needs ([Every wait is bounded](../decisions/ADR-0029-every-wait-is-bounded.md)). It kept nothing
-of the request that sending it again would do twice (below), a decision's included (one it made
-and could not record has no effect: act on none of it), so **send it again after those
-seconds**, a few times. Mendari's own callers do: the console, the Hub's pages, the command
-line's commands against a registry or an engine, the sandbox's worker and scripts, and the
-one-machine install's daily jobs, three tries in all (the jobs, five).
+connections to the services it calls, or its lookups of their names, were all in use, or its
+host refused what a connection needs ([Every wait is
+bounded](../decisions/ADR-0029-every-wait-is-bounded.md)). It kept nothing of the request that
+sending it again would do twice (below), a decision's included (one it made and could not record
+has no effect: act on none of it), so **send it again after those seconds**, a few times.
+Mendari's own callers do: the console, the Hub's pages, the command line's commands against a
+registry or an engine, the sandbox's worker and scripts, and the one-machine install's daily
+jobs, three tries in all (the jobs, five).
 
 Do not send again:
 

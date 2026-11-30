@@ -83,22 +83,22 @@ in the security log. Count the lines by event and `reason` for the window:
   answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
   it ran: it is run again elsewhere. `budget_exhausted` and `quota_exhausted` are a daily count
   that ran out part-way (the deployment's budget, an organization's `eval_llm` quota): raise it,
-  or run it again tomorrow. `connections` is every connection to the services the instance calls
-  in use, and `resources` its host refusing what a connection needs at every address of the
-  service (open files, buffers, memory, a thread): both are to be 0, and a run of them says the
-  host's limits are too low for the work at once (`ulimit -n` above all). `outbound` is the
-  deployment's own egress proxy out of reach, or outbound settings that make no client
-  (`HTTPS_PROXY`, `SSL_CERT_FILE`): fix them. A proxy that turns a call away (`403`, `407`)
-  answers for where the call was going, which the service's DNS chooses: that is the agent's, in
-  the report, and a report whose every call failed so says the proxy turned them all away.
-  `credential_unavailable`, `insufficient_credit` and `rate_limited` are the deployment's own
-  account at an `llm` variant's model provider refusing its key, its credit or its rate (or a
-  key it lacks, or cannot send): set the key, add credit, or raise the account's limit if rate
-  limits recur, since an evaluation asks eight cases at once. `unreadable` is an organization's
-  saved token for the agent's connection that the deployment's keys cannot open: its
-  administrator sets it again, or the key it was sealed with is restored. A refusal of the
-  agent's own service is never one of these: it is the agent's, and kept. Nothing of it was
-  saved either way, and its model calls are in the usage ledger.
+  or run it again tomorrow. `connections` is every connection to the services the instance
+  calls, or every lookup of their names, in use, and `resources` its host refusing what a
+  connection needs at every address of the service (open files, buffers, memory, a thread): both
+  are to be 0, and a run of them says the host's limits are too low for the work at once
+  (`ulimit -n` above all). `outbound` is the deployment's own egress proxy out of reach, or
+  outbound settings that make no client (`HTTPS_PROXY`, `SSL_CERT_FILE`): fix them. A proxy that
+  turns a call away (`403`, `407`) answers for where the call was going, which the service's DNS
+  chooses: that is the agent's, in the report, and a report whose every call failed so says the
+  proxy turned them all away. `credential_unavailable`, `insufficient_credit` and `rate_limited`
+  are the deployment's own account at an `llm` variant's model provider refusing its key, its
+  credit or its rate (or a key it lacks, or cannot send): set the key, add credit, or raise the
+  account's limit if rate limits recur, since an evaluation asks eight cases at once.
+  `unreadable` is an organization's saved token for the agent's connection that the deployment's
+  keys cannot open: its administrator sets it again, or the key it was sealed with is restored.
+  A refusal of the agent's own service is never one of these: it is the agent's, and kept.
+  Nothing of it was saved either way, and its model calls are in the usage ledger.
 - `store.partial`: a request met a busy store after it had changed something (a CDS order hook
   that recorded some of its orders, a write whose answer could not be read back), and was
   answered so: a `503` with no `Retry-After` (`PartlyDone`), or, for an order hook, the cards of

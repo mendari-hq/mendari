@@ -298,7 +298,7 @@ def test_an_evaluation_whose_calls_waited_for_a_connection_is_refused_and_never_
     assert 1 <= int(answer.headers["retry-after"]) <= 3
     body = answer.json()
     assert body["error"] == EvaluationCut.__name__
-    assert "connections to the services it calls were all in use" in body["detail"]
+    assert "connections to the services it calls, or its lookups of their names," in body["detail"]
     said = [line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"]
     cut = [line for line in said if line["event"] == "eval.unrecorded"]
     assert [line["reason"] for line in cut] == ["connections"], said

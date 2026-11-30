@@ -413,7 +413,7 @@ above says what was built. Where it says more than the record's first text, this
   liveness, then `/api/health` when that fails; an engine that is down fails both. A Kubernetes
   rollout taken back restores the probe with the image.
 - **The stop** (point 8). `mendari serve` runs uvicorn's server itself, to begin the stop at
-  the signal, and waits for the work in flight the drain and five seconds more.
+  the signal, and waits for the work in flight the drain and six seconds more (point 8).
 - **Ten settings, not nine** (What it costs): each wait has an off value, the pools and the
   threads are sizes.
 - **Counters behind a stalled row, under load** (points 1 and 2, measured). The counters a

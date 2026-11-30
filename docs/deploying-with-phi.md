@@ -876,14 +876,16 @@ How to choose them:
 - **The work at once.** Each decision holds a thread for as long as its model takes. With 40
   threads and 32 decisions waiting on a slow model, 8 still serve the review queue, holds and
   readiness. Raise `MENDARI_THREADS` and `MENDARI_MAX_DECISIONS` together. Where more than one
-  organization uses an instance, `MENDARI_MAX_DECISIONS_PER_ORG` (half the work at once) keeps one
-  whose own service hangs from holding every slot for a deadline's length: lower it where many
-  organizations each send a little, and set it 0 only where one organization may take every slot.
-  The connections to the services Mendari calls follow these: each pool holds one for every call
-  the work at once may make (an evaluation asks eight cases at once, a hook one: 228 with the
-  defaults), so no call waits for one, and a call's own timeout begins once it has its
+  organization uses an instance, `MENDARI_MAX_DECISIONS_PER_ORG` (half the work at once) keeps
+  one whose own service hangs from holding every slot for a deadline's length: lower it where
+  many organizations each send a little, and set it 0 only where one organization may take every
+  slot. The connections to the services Mendari calls follow these: each pool holds one for
+  every call the work at once may make (an evaluation asks eight cases at once, a hook one: 228
+  with the defaults), so no call waits for one, and a call's own timeout begins once it has its
   connection. Count them among the process's open files (`ulimit -n`): a host that refuses one
-  fails the call as this deployment's own, never the agent's.
+  fails the call as this deployment's own, never the agent's. A name's lookup is held to its
+  call's time, and one this server's resolver does not answer in time is the name's: a resolver
+  outage shows as `timeout` on every agent at once, where one agent's service would show alone.
 - **The drain** (`MENDARI_DRAIN_S`). At least the longest call an agent served here may make
   (an agent's service 15 s, an LLM 30 s unless a manifest says more; with the agent store on,
   30 s, what an agent an organization adds may take; each at most the decision's deadline,

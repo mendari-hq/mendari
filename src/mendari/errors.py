@@ -434,14 +434,15 @@ class ConnectionsFull(Cut):
     status = 503
     reason: CutReason = "connections"
     advice = (
-        "this server's connections to the services it calls were all in use when a call asked "
-        "for one: send it again in a moment"
+        "this server's connections to the services it calls, or its lookups of their names, were "
+        "all in use when a call asked for one: send it again in a moment"
     )
 
     def __init__(self) -> None:
         super().__init__(
-            "This server's connections to the services it calls were all in use, so a call "
-            "this needed was not made and nothing of it was kept. Send it again in a moment."
+            "This server's connections to the services it calls, or its lookups of their names, "
+            "were all in use, so a call this needed was not made and nothing of it was kept. Send "
+            "it again in a moment."
         )
 
 
