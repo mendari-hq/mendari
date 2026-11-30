@@ -838,16 +838,68 @@ def test_a_stacked_pull_request_is_held_to_the_floors_its_own_base_raised(
 
     git("init", "-q", "-b", "main")
     git("update-ref", "refs/remotes/origin/main", commit(90))  # main
-    git("update-ref", "refs/remotes/origin/a", commit(95))  # A raises the floor
+    a = commit(95)  # A raises the floor
+    git("update-ref", "refs/remotes/origin/a", a)
     commit(90)  # B, on A, lowers it back to main's figure
     monkeypatch.setattr(merge_base, "ROOT", tmp_path)
     monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
     monkeypatch.setenv("GITHUB_BASE_REF", "a")
-    assert merge_base.bases() == ("origin/a",)
+    assert merge_base.bases() == ("origin/a", "origin/main", "main")
     assert text_at_merge_base(floors) == '{"core": 95}\n'  # A's: B's 90 is lower, and fails
     monkeypatch.delenv("GITHUB_BASE_REF")
     assert merge_base.bases() == ("origin/main", "main")
     assert text_at_merge_base(floors) == '{"core": 90}\n'  # main's: as before, B passed
+
+
+def test_a_stacked_pull_request_whose_base_branch_is_gone_is_compared_with_its_base_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repository deletes a pull request's branch once it merges, and "Re-run jobs" replays
+    the event a stacked pull request's checks first ran for, `GITHUB_BASE_REF` still naming the
+    branch that is gone: in CI that failed every required job `test` ("no merge base"). The base
+    is then the commit the event names (`pull_request.base.sha`), so B is still held to A's
+    floor; with no event to read (a run by hand), main, never a failure."""
+
+    def git(*arguments: str) -> str:
+        environment = {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+            "PATH": os.environ["PATH"],
+        }  # fmt: skip
+        done = subprocess.run(
+            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    floors = tmp_path / "floors.json"
+
+    def commit(figure: int) -> str:
+        floors.write_text(f'{{"core": {figure}}}\n')
+        git("add", ".")
+        git("commit", "-q", "-m", f"core at {figure}")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    git("update-ref", "refs/remotes/origin/main", commit(90))  # main
+    a = commit(95)  # A raises the floor; its branch, merged, is then deleted
+    commit(90)  # B, on A, lowers it back to main's figure
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"base": {"ref": "a", "sha": a}}}))
+    monkeypatch.setattr(merge_base, "ROOT", tmp_path)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_BASE_REF", "a")  # no `origin/a`: the branch is gone
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    assert merge_base.bases() == ("origin/a", a, "origin/main", "main")
+    assert text_at_merge_base(floors) == '{"core": 95}\n'  # A's, from the event: B fails
+    monkeypatch.delenv("GITHUB_EVENT_PATH")
+    assert text_at_merge_base(floors) == '{"core": 90}\n'  # main's, as once retargeted
+    for unreadable in ("not json", "[]", '{"pull_request": {"base": {"sha": ""}}}'):
+        event.write_text(unreadable)
+        monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+        assert merge_base.event_base() is None
 
 
 def test_no_floor_is_lower_than_the_merge_base_held() -> None:
