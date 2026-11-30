@@ -1,0 +1,692 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The gate code's values at module and class level, which mutmut never mutates
+(`scripts/check_mutants.py`, "What the score covers"), each held here as written, and each bound
+at its edge.
+
+- Each field `core/spec.py`'s models declare: its bounds (`ge`, `gt`, `le`, `lt`, `min_length`,
+  `max_length`, `pattern`, and those of what a list or a mapping holds), its choices (a
+  `Literal`), its alias and its default; and each model's settings (`model_config`). Each bound
+  is checked at its edge: the value at it (or just inside it) loads, and the next one past it is
+  refused, for that bound.
+- Each name `core/spec.py` and `core/policy.py` assign at module level (the limits, the risk
+  levels a governance approval lifts, the judge's floors, each effect's gate, the patterns), and
+  each enumeration's members.
+
+Each table is read from the code and compared whole: a value changed, or a bound, a field or a
+name added or removed, fails here until this file says the same. A change to what the gate holds
+an agent to is so made on purpose and seen in review, as a mutant of a function is killed by a
+test."""
+
+from __future__ import annotations
+
+import ast
+import copy
+import math
+import re
+import types
+import typing
+from enum import Enum
+from typing import Annotated, Any, Literal, get_args, get_origin
+
+import pytest
+import yaml
+from pydantic import BaseModel, ValidationError
+from pydantic.fields import FieldInfo
+from pydantic_core import PydanticUndefined
+
+from mendari.core import policy, spec
+from mendari.core.policy import Gate
+from mendari.core.spec import Effect, Priority, RiskLevel
+from tests.conftest import ROOT
+
+MODULES = (spec, policy)
+REQUIRED = "required"
+BOUND_KEYS = ("ge", "gt", "le", "lt", "min_length", "max_length", "pattern")
+
+# Each field's bounds, choices and alias, by `Model.field` (`Model.field[]`: what each item of a
+# list, or each value of a mapping, is held to).
+FIELDS: dict[str, dict[str, Any]] = {
+    "Publisher.type": {"choices": ["community", "verified", "institutional"]},
+    "CodeSystemUse.url": {
+        "min_length": 1,
+        "max_length": 500,
+        "pattern": r"^(?:https?://|urn:)\S+$",
+    },
+    "CodeSystemUse.name": {"min_length": 1, "max_length": 200},
+    "CodeSystemUse.licence_note": {"min_length": 1, "max_length": 1000},
+    "Card.intended_users": {"min_length": 1},
+    "Card.provenance": {"choices": ["synthetic", "de_identified", "site_records"]},
+    "Inputs.json_schema": {"alias": "schema"},
+    "ScoreLevel.criterion": {"min_length": 1},
+    "Question.type": {"choices": ["choice", "boolean", "score"]},
+    "Question.instructions": {"min_length": 1},
+    "Question.display": {"min_length": 1, "max_length": 80},
+    "Question.names[]": {"min_length": 1, "max_length": 80},
+    "ProviderSlot.answers": {"min_length": 1},
+    "ProviderSlot.variants": {"min_length": 1},
+    "Condition.min_confidence": {"ge": 0.0, "le": 1.0},
+    "Condition.min_probability": {"gt": 0.0, "le": 1.0},
+    "Thresholds.auto": {"ge": 0.0, "le": 1.0},
+    "Thresholds.review": {"ge": 0.0, "le": 1.0},
+    "LabelPolicy.auto_threshold": {"ge": 0.0, "le": 1.0},
+    "RubricGrades.file": {"min_length": 1, "max_length": 500},
+    "Evaluation.degradation_tolerance": {"gt": 0.0, "lt": 1.0},
+    "AuditConfig.store_input": {"choices": ["full", "hash"]},
+    "ActionSpec.description": {"min_length": 1, "max_length": 300},
+    "ActionSpec.json_schema": {"alias": "schema"},
+    "WrittenOutput.description": {"min_length": 1, "max_length": 500},
+    "WrittenOutput.max_chars": {"ge": 1, "le": 8000},
+    "JudgeConfig.model": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"},
+    "JudgeConfig.timeout_ms": {"ge": 1000, "le": 120000},
+    "JudgeConfig.max_tokens": {"ge": 64, "le": 32000},
+    "JudgeConfig.temperature": {"ge": 0.0, "le": 2.0},
+    "JudgeConfig.reasoning_effort": {"choices": ["none", "low", "medium", "high"]},
+    "JudgeConfig.mock_file": {"min_length": 1, "max_length": 500},
+    "RubricFloors.agreement": {"ge": 0.0, "lt": 1.0},
+    "RubricFloors.must_pass_recall": {"ge": 0.0, "lt": 1.0},
+    "RubricFloors.max_judge_errors": {"ge": 0.0, "le": 1.0},
+    "Rubric.context_fields": {"max_length": 32},
+    "Rubric.criteria": {"min_length": 1, "max_length": 16},
+    "RuleCard.summary": {"min_length": 1},
+    "RuleCard.indicator": {"choices": ["info", "warning", "critical"]},
+    "CdsCard.summaries": {"min_length": 1},
+    "CdsCard.indicators[]": {"choices": ["info", "warning", "critical"]},
+    "AgentManifest.spec_version": {"choices": ["0.4"]},
+    "AgentManifest.license": {"max_length": 200},
+    "AgentManifest.questions": {"min_length": 1},
+    "AgentManifest.providers": {"min_length": 1},
+}
+# Each field's default, by model: REQUIRED for a field a manifest must give.
+DEFAULTS: dict[str, dict[str, Any]] = {
+    "Publisher": {"name": REQUIRED, "type": "community", "url": None},
+    "Risk": {"level": REQUIRED, "category": REQUIRED, "rationale": REQUIRED},
+    "Evidence": {"title": REQUIRED, "url": None, "note": None},
+    "CodeSystemUse": {"url": REQUIRED, "name": REQUIRED, "licence_note": None},
+    "Card": {
+        "intended_use": REQUIRED,
+        "intended_users": REQUIRED,
+        "patient_population": REQUIRED,
+        "out_of_scope": [],
+        "known_failure_modes": [],
+        "evidence": [],
+        "provenance": None,
+    },
+    "Inputs": {"json_schema": REQUIRED, "fhir": None},
+    "ScoreLevel": {"score": REQUIRED, "criterion": REQUIRED},
+    "Question": {
+        "type": "choice",
+        "instructions": REQUIRED,
+        "criteria": REQUIRED,
+        "levels": None,
+        "display": None,
+        "names": {},
+    },
+    "ProviderVariant": {"type": REQUIRED},
+    "ProviderSlot": {"answers": REQUIRED, "use": REQUIRED, "variants": REQUIRED},
+    "Condition": {
+        "question": REQUIRED,
+        "labels": [],
+        "min_confidence": 0.0,
+        "min_probability": None,
+        "min_score": None,
+        "max_score": None,
+    },
+    "PolicyRule": {
+        "name": REQUIRED,
+        "when": REQUIRED,
+        "outcome": REQUIRED,
+        "recommendation": None,
+        "priority": None,
+        "reason": REQUIRED,
+    },
+    "Thresholds": {"auto": REQUIRED, "review": REQUIRED},
+    "LabelPolicy": {"allow_auto": True, "auto_threshold": None},
+    "Policy": {
+        "primary": REQUIRED,
+        "thresholds": REQUIRED,
+        "rules": [],
+        "labels": {},
+        "automation_requires": {},
+        "fallback": REQUIRED,
+        "default_priority": Priority.ROUTINE,
+    },
+    "CriticalLabel": {"question": REQUIRED, "label": REQUIRED},
+    "RubricGrades": {"dataset": REQUIRED, "file": REQUIRED},
+    "Evaluation": {
+        "datasets": {},
+        "benchmark": None,
+        "benchmark_dataset": None,
+        "critical": [],
+        "subgroups": [],
+        "degradation_tolerance": 0.03,
+        "grades": {},
+    },
+    "AuditConfig": {"store_input": "full"},
+    "ActionSpec": {
+        "description": REQUIRED,
+        "effect": REQUIRED,
+        "allow_auto": True,
+        "json_schema": None,
+    },
+    "WrittenOutput": {"description": REQUIRED, "slot": None, "input": None, "max_chars": 4000},
+    "RubricCriterion": {"must_pass": False, "pass_from": None},
+    "JudgeConfig": {
+        "model": None,
+        "timeout_ms": 30000,
+        "max_tokens": 4096,
+        "temperature": None,
+        "reasoning_effort": None,
+        "mock_file": None,
+    },
+    "RubricFloors": {"agreement": None, "must_pass_recall": None, "max_judge_errors": None},
+    "Rubric": {
+        "output": REQUIRED,
+        "context_fields": [],
+        "criteria": REQUIRED,
+        "judge": {
+            "model": None,
+            "timeout_ms": 30000,
+            "max_tokens": 4096,
+            "temperature": None,
+            "reasoning_effort": None,
+            "mock_file": None,
+        },
+        "floors": {"agreement": None, "must_pass_recall": None, "max_judge_errors": None},
+    },
+    "RuleCard": {"summary": REQUIRED, "indicator": "warning"},
+    "CdsCard": {
+        "summaries": REQUIRED,
+        "indicators": {},
+        "show": None,
+        "also_show": {},
+        "suggestion": "Create a task",
+    },
+    "CdsHooksConfig": {
+        "hook": REQUIRED,
+        "title": REQUIRED,
+        "description": REQUIRED,
+        "prefetch": {},
+        "card": None,
+    },
+    "AgentManifest": {
+        "spec_version": REQUIRED,
+        "id": REQUIRED,
+        "version": REQUIRED,
+        "name": REQUIRED,
+        "summary": REQUIRED,
+        "publisher": REQUIRED,
+        "license": REQUIRED,
+        "risk": REQUIRED,
+        "card": REQUIRED,
+        "inputs": REQUIRED,
+        "code_systems": [],
+        "questions": REQUIRED,
+        "providers": REQUIRED,
+        "policy": REQUIRED,
+        "evaluation": {
+            "datasets": {},
+            "benchmark": None,
+            "benchmark_dataset": None,
+            "critical": [],
+            "subgroups": [],
+            "degradation_tolerance": 0.03,
+            "grades": {},
+        },
+        "tests": None,
+        "audit": {"store_input": "full"},
+        "cds_hooks": None,
+        "actions": {},
+        "outputs": {},
+        "rubrics": {},
+    },
+}
+# Every model but the provider variant's: no key it does not name, frozen, no infinity or NaN.
+STRICT = {"extra": "forbid", "frozen": True, "populate_by_name": True, "allow_inf_nan": False}
+# A variant takes the keys of its provider's config, which `providers.config_problems` checks.
+VARIANT = {"extra": "allow", "frozen": True}
+# Each name assigned at module level, as the module gives it.
+CONSTANTS: dict[str, Any] = {
+    "mendari.core.spec.SPEC_VERSION": "0.4",
+    "mendari.core.spec.MAX_VERSION_CHARS": 64,
+    "mendari.core.spec.MAX_ACTIONS": 16,
+    "mendari.core.spec.MAX_ACTION_NAME_CHARS": 64,
+    "mendari.core.spec.MAX_ACTION_DESCRIPTION": 300,
+    "mendari.core.spec.MAX_ACTION_SCHEMA_CHARS": 4000,
+    "mendari.core.spec.MAX_ACTION_SCHEMA_DEPTH": 4,
+    "mendari.core.spec.MAX_ACTION_PROPERTIES": 32,
+    "mendari.core.spec.MAX_ACTION_ENUM": 100,
+    "mendari.core.spec.MAX_ACTION_ENUM_CHARS": 200,
+    "mendari.core.spec.MAX_ACTION_MENU": 1000000,
+    "mendari.core.spec.MAX_ACTIONS_CHARS": 32000,
+    "mendari.core.spec.MAX_OUTPUTS": 8,
+    "mendari.core.spec.MAX_OUTPUT_CHARS": 8000,
+    "mendari.core.spec.DEFAULT_OUTPUT_CHARS": 4000,
+    "mendari.core.spec.MAX_OUTPUT_DESCRIPTION": 500,
+    "mendari.core.spec.MAX_RUBRICS": 8,
+    "mendari.core.spec.MAX_CRITERIA": 16,
+    "mendari.core.spec.MAX_LEVELS": 7,
+    "mendari.core.spec.MAX_CONTEXT_FIELDS": 32,
+    "mendari.core.spec.JUDGE_MODEL_PATTERN": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",
+    "mendari.core.spec.AGREEMENT_FLOOR": 0.6,
+    "mendari.core.spec.MUST_PASS_RECALL_FLOOR": 0.8,
+    "mendari.core.spec.MAX_JUDGE_ERRORS": 0.05,
+    "mendari.core.spec._AGENT_ID": re.compile("^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"),
+    "mendari.core.spec._SEMVER": re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$"),
+    "mendari.core.spec._KEY": re.compile("^[a-z][a-z0-9_]*$"),
+    "mendari.core.spec.MAX_LICENSE_CHARS": 200,
+    "mendari.core.spec._SPDX_TOKEN": re.compile(r"\(|\)|[^\s()]+"),
+    "mendari.core.spec._SPDX_ID": re.compile(
+        r"^(?:(?:DocumentRef-[A-Za-z0-9.-]+:)?LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9][A-Za-z0-9.-]*\+?)$"
+    ),
+    "mendari.core.spec._SPDX_OPERATORS": frozenset({"AND", "OR", "WITH"}),
+    "mendari.core.spec._THO": r"terminology\.hl7\.org/CodeSystem/",
+    "mendari.core.spec.LICENSED_CODE_SYSTEMS": {
+        "http://www.ama-assn.org/go/cpt": (
+            "CPT (American Medical Association)",
+            re.compile(
+                r"ama-assn\.org/go/cpt|(?<![\d.])2\.16\.840\.1\.113883\.6\.12(?!\d|\.\d)",
+                re.IGNORECASE,
+            ),
+        ),
+        "http://snomed.info/sct": (
+            "SNOMED CT (SNOMED International)",
+            re.compile(
+                r"snomed\.info/(?:x?sct|id/)|(?<![\d.])2\.16\.840\.1\.113883\.6\.96(?!\d|\.\d)",
+                re.IGNORECASE,
+            ),
+        ),
+        "http://terminology.hl7.org/CodeSystem/mdr": (
+            "MedDRA (ICH)",
+            re.compile(
+                r"terminology\.hl7\.org/CodeSystem/(?:mdr|(?:MTH)?MDR[A-Z]*)(?![\w-])|meddra\.org|(?<![\d.])2\.16\.840\.1\.113883\.6\.163(?:\.\d+)?(?!\d|\.\d)|(?<![\d.])2\.16\.840\.1\.113883\.6\.164(?!\d|\.\d)|(?<![\d.])2\.16\.840\.1\.113883\.6\.165(?!\d|\.\d)",
+                re.IGNORECASE,
+            ),
+        ),
+        "https://codesystem.x12.org": (
+            "X12 code lists (X12)",
+            re.compile(
+                r"(?:codesystem|valueset)\.x12\.org|x12\.org/codes/|terminology\.hl7\.org/CodeSystem/X12\.|(?<![\d.])2\.16\.840\.1\.113883\.6\.255(?!\d|\.\d)",
+                re.IGNORECASE,
+            ),
+        ),
+        "http://www.ada.org/cdt": (
+            "CDT (American Dental Association)",
+            re.compile(
+                r"ada\.org/cdt|terminology\.hl7\.org/CodeSystem/CD2(?![\w-])|(?<![\d.])2\.16\.840\.1\.113883\.6\.13(?!\d|\.\d)",
+                re.IGNORECASE,
+            ),
+        ),
+    },
+    "mendari.core.spec.LICENSED_HINTS": (
+        b"ama-assn.org",
+        b"snomed.info",
+        b"113883.6.",
+        b"terminology.hl7.org",
+        b"meddra",
+        b"x12.org",
+        b"ada.org",
+    ),
+    "mendari.core.spec._ESCAPED_SLASH": re.compile(r"\\+/|%2[Ff]|&#(?:47|[xX]0*2[Ff]);"),
+    "mendari.core.spec.DEPLOYMENT_ENV_KEYS": {
+        "llm": frozenset({"api_key_env", "base_url_env", "local_key_env", "model_env"}),
+        "agent": frozenset({"api_key_env", "endpoint_env", "token_env"}),
+    },
+    "mendari.core.spec.Provenance": Literal["synthetic", "de_identified", "site_records"],
+    "mendari.core.spec.ACTION_SCHEMA_KEYWORDS": frozenset(
+        {
+            "additionalProperties",
+            "const",
+            "description",
+            "enum",
+            "exclusiveMaximum",
+            "exclusiveMinimum",
+            "items",
+            "maxItems",
+            "maxLength",
+            "maximum",
+            "minItems",
+            "minLength",
+            "minimum",
+            "properties",
+            "required",
+            "title",
+            "type",
+        }
+    ),
+    "mendari.core.spec._ACTION_TYPES": (
+        "object",
+        "array",
+        "string",
+        "integer",
+        "number",
+        "boolean",
+    ),
+    "mendari.core.spec._ACTION_PROPERTY": re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z"),
+    "mendari.core.spec._ACTION_COUNTS": ("minLength", "maxLength", "minItems", "maxItems"),
+    "mendari.core.spec._ACTION_BOUNDS": (
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+    ),
+    "mendari.core.spec._FIELD": re.compile(
+        r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9_][A-Za-z0-9_-]{0,63}){0,7}\Z"
+    ),
+    "mendari.core.spec.SUMMARY_CHARS": 139,
+    "mendari.core.spec.REFUSED": "refused",
+    "mendari.core.spec.PREFETCH": re.compile(
+        r"^[A-Z][A-Za-z]{0,63}(/(\{\{context\.[A-Za-z][A-Za-z0-9]*\}\}|[A-Za-z0-9.-]{1,64}))?(\?[^/?#\s\\\x00-\x1f\x7f]*)?$"
+    ),
+    "mendari.core.spec._PREFETCH_SHOWN": 60,
+    "mendari.core.policy.MAX_AUTONOMOUS_RISK": RiskLevel.CLINICAL_INFORMATION,
+    "mendari.core.policy.OVERRIDABLE_RISK": (
+        RiskLevel.CLINICAL_SUPPORT,
+        RiskLevel.PATIENT_PREDICTION,
+    ),
+    "mendari.core.policy._THRESHOLD_REASON": re.compile(r"confidence \d\.\d\d (?:>=|<|is below) "),
+    "mendari.core.policy.PERSON_DECIDES": "; a person decides",
+    "mendari.core.policy.GATES": (Gate.DECISION, Gate.AUTO, Gate.PERSON),
+    "mendari.core.policy.EFFECT_GATES": {
+        Effect.READ: Gate.DECISION,
+        Effect.DRAFT: Gate.DECISION,
+        Effect.WRITE: Gate.AUTO,
+        Effect.CONTACT: Gate.AUTO,
+        Effect.ORDER: Gate.PERSON,
+    },
+    "mendari.core.policy.GATE_TEXT": {
+        Gate.DECISION: "With any decision that is not blocked.",
+        Gate.AUTO: "Only with an automated decision; otherwise when a reviewer confirms it.",
+        Gate.PERSON: "Never without a person: when a reviewer confirms the decision.",
+    },
+    "mendari.core.policy.FREE_TEXT_GATE": (
+        "Never without a person: when a reviewer confirms the decision and names this action, "
+        "since its arguments can hold free text."
+    ),
+    "mendari.core.policy.Review": Literal["none", "pending", "confirmed", "overridden"],
+}
+# Each enumeration's members, by name and value.
+ENUMS: dict[str, dict[str, Any]] = {
+    "mendari.core.spec.Outcome": {
+        "AUTO": "AUTO",
+        "HUMAN_REVIEW": "HUMAN_REVIEW",
+        "ABSTAIN": "ABSTAIN",
+        "BLOCK": "BLOCK",
+    },
+    "mendari.core.spec.RiskLevel": {
+        "ADMINISTRATIVE": 0,
+        "CLINICAL_INFORMATION": 1,
+        "CLINICAL_SUPPORT": 2,
+        "PATIENT_PREDICTION": 3,
+        "TIME_CRITICAL": 4,
+    },
+    "mendari.core.spec.Priority": {
+        "ROUTINE": "routine",
+        "URGENT": "urgent",
+        "ASAP": "asap",
+        "STAT": "stat",
+    },
+    "mendari.core.spec.Effect": {
+        "READ": "read",
+        "DRAFT": "draft",
+        "WRITE": "write",
+        "CONTACT": "contact",
+        "ORDER": "order",
+    },
+    "mendari.core.policy.Gate": {"DECISION": "decision", "AUTO": "auto", "PERSON": "person"},
+}
+
+
+def models() -> list[type[BaseModel]]:
+    """The models `core/spec.py` defines (not its private base)."""
+    return [
+        value
+        for name, value in vars(spec).items()
+        if isinstance(value, type)
+        and issubclass(value, BaseModel)
+        and value.__module__ == spec.__name__
+        and not name.startswith("_")
+    ]
+
+
+def own_fields(model: type[BaseModel]) -> dict[str, FieldInfo]:
+    """The fields `model` declares itself, not those it inherits."""
+    declared = vars(model).get("__annotations__", {})
+    return {name: info for name, info in model.model_fields.items() if name in declared}
+
+
+def bounds(items: list[Any]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for item in items:
+        if isinstance(item, FieldInfo):
+            found |= bounds(item.metadata)
+            continue
+        for key in BOUND_KEYS:
+            value = getattr(item, key, None)
+            if value is not None:
+                found[key] = value
+    return found
+
+
+def held_by(annotation: Any, path: str, found: dict[str, dict[str, Any]]) -> None:
+    """The bounds and choices an annotation holds a value to, and what its items are held to."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        inner, *metadata = get_args(annotation)
+        if held := bounds(metadata):
+            found.setdefault(path, {}).update(held)
+        held_by(inner, path, found)
+    elif origin is Literal:
+        found.setdefault(path, {})["choices"] = list(get_args(annotation))
+    elif origin in (typing.Union, types.UnionType):
+        for argument in get_args(annotation):
+            if argument is not type(None):
+                held_by(argument, path, found)
+    elif origin in (list, dict):
+        held_by(get_args(annotation)[-1], f"{path}[]", found)
+
+
+def read_fields() -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    for model in models():
+        for name, info in own_fields(model).items():
+            path = f"{model.__name__}.{name}"
+            if held := bounds(info.metadata):
+                found.setdefault(path, {}).update(held)
+            if info.alias:
+                found.setdefault(path, {})["alias"] = info.alias
+            held_by(info.annotation, path, found)
+    return found
+
+
+def default_of(info: FieldInfo) -> Any:
+    if info.default is PydanticUndefined and info.default_factory is None:
+        return REQUIRED
+    value = info.get_default(call_default_factory=True)
+    return value.model_dump() if isinstance(value, BaseModel) else value
+
+
+def test_every_field_s_bounds_choices_and_alias_are_as_written() -> None:
+    assert read_fields() == FIELDS
+
+
+def test_every_field_s_default_is_as_written() -> None:
+    found = {
+        model.__name__: {name: default_of(info) for name, info in own_fields(model).items()}
+        for model in models()
+    }
+    assert {model: held for model, held in found.items() if held} == DEFAULTS
+
+
+def test_every_model_is_closed_and_frozen_and_takes_no_infinity_but_a_variant() -> None:
+    for model in models():
+        expected = VARIANT if model is spec.ProviderVariant else STRICT
+        assert dict(model.model_config) == expected, model.__name__
+
+
+# -- each bound at its edge ------------------------------------------------------------------------
+
+CRITERION = {"type": "boolean", "instructions": "Is it clear?"}
+MANIFEST = yaml.safe_load(
+    (ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini" / "agent.yaml").read_text()
+)
+# A value of each model that loads, from which one field at a time is taken to its edge.
+VALID: dict[str, dict[str, Any]] = {
+    "CodeSystemUse": {"url": "urn:x", "name": "x"},
+    "Card": {"intended_use": "x", "intended_users": ["x"], "patient_population": "x"},
+    "ScoreLevel": {"score": 0, "criterion": "x"},
+    "Question": {"instructions": "x", "criteria": {"a": "A.", "b": "B."}},
+    "ProviderSlot": {"answers": ["q"], "use": "v0", "variants": {"v0": {"type": "rules"}}},
+    "Condition": {"question": "q", "labels": ["a"]},
+    "Thresholds": {"auto": 1.0, "review": 0.0},
+    "LabelPolicy": {},
+    "RubricGrades": {"dataset": "d", "file": "f"},
+    "Evaluation": {},
+    "ActionSpec": {"description": "x", "effect": "read"},
+    "WrittenOutput": {"description": "x", "slot": "reader"},
+    "JudgeConfig": {},
+    "RubricFloors": {},
+    "Rubric": {"output": "reply", "criteria": {"c0": CRITERION}},
+    "RuleCard": {"summary": "x"},
+    "CdsCard": {"summaries": {"a": "x"}},
+    "AgentManifest": MANIFEST,
+}
+REFUSED_AS = {
+    "ge": "greater_than_equal",
+    "gt": "greater_than",
+    "le": "less_than_equal",
+    "lt": "less_than",
+}
+TOO_SHORT, TOO_LONG = {"string_too_short", "too_short"}, {"string_too_long", "too_long"}
+EDGES = [
+    (path, kind)
+    for path, held in FIELDS.items()
+    for kind in held
+    if kind in (*REFUSED_AS, "min_length", "max_length")
+]
+# A bound another of the field's holds inside its own: a code system's url the pattern accepts
+# has five characters at least (`urn:` and one), so no url of one loads, and only the refused
+# side of the bound is checked.
+SHADOWED = {("CodeSystemUse.url", "min_length")}
+
+
+def step(bound: float, direction: float) -> float:
+    """The next value past `bound`: a whole number's next, or a float's next float."""
+    return (
+        bound + direction if isinstance(bound, int) else math.nextafter(bound, direction * math.inf)
+    )
+
+
+def sized(path: str, size: int) -> dict[str, Any]:
+    """A valid value of `path`'s model, but that field (or what it holds) of `size` characters,
+    items or keys."""
+    model, _, field = path.partition(".")
+    data = copy.deepcopy(VALID[model])
+    if path == "CodeSystemUse.url":
+        data["url"] = "urn:" + "x" * (size - 4) if size >= 5 else "x" * size
+    elif path == "AgentManifest.license":
+        data["license"] = "LicenseRef-" + "x" * (size - 11)
+    elif path == "Question.names[]":
+        data["names"] = {"a": "x" * size}
+    elif path in ("Card.intended_users", "ProviderSlot.answers"):
+        data[field] = ["x"] * size if field != "answers" else ["q"] * size
+    elif path == "Rubric.context_fields":
+        data[field] = [f"f{i}" for i in range(size)]
+    elif path == "ProviderSlot.variants":
+        data[field] = {f"v{i}": {"type": "rules"} for i in range(size)}
+    elif path == "Rubric.criteria":
+        data[field] = {f"c{i}": CRITERION for i in range(size)}
+    elif path == "CdsCard.summaries":
+        data[field] = {f"s{i}": "x" for i in range(size)}
+    elif path == "AgentManifest.questions" and size == 1:
+        del data["questions"]["abusive"]  # the one question, answered, no rule on another
+        data["providers"]["reader"]["answers"] = ["request"]
+        data["policy"]["rules"] = []
+    elif path == "AgentManifest.providers" and size == 1:
+        assert len(data["providers"]) == 1  # the manifest's own slot
+    elif path in ("AgentManifest.questions", "AgentManifest.providers"):
+        data[field] = {f"k{i}": {} for i in range(size)}
+    else:
+        data[field] = "x" * size
+    return data
+
+
+def refused_for(model: type[BaseModel], data: dict[str, Any], field: str, kinds: set[str]) -> bool:
+    with pytest.raises(ValidationError) as caught:
+        model.model_validate(data)
+    return any(e["loc"][0] == field and e["type"] in kinds for e in caught.value.errors())
+
+
+@pytest.mark.parametrize(("path", "kind"), EDGES, ids=[f"{p}:{k}" for p, k in EDGES])
+def test_each_bound_holds_at_its_edge(path: str, kind: str) -> None:
+    """The value at a bound (or just inside one that excludes it) loads; the next past it is
+    refused, for that bound and at that field."""
+    name, _, field = path.partition(".")
+    field = field.removesuffix("[]")
+    model = getattr(spec, name)
+    bound = FIELDS[path][kind]
+    if kind in REFUSED_AS:
+        inside = bound if kind in ("ge", "le") else step(bound, 1 if kind == "gt" else -1)
+        outside = bound if kind in ("gt", "lt") else step(bound, -1 if kind == "ge" else 1)
+        model.model_validate(copy.deepcopy(VALID[name]) | {field: inside})
+        data = copy.deepcopy(VALID[name]) | {field: outside}
+        assert refused_for(model, data, field, {REFUSED_AS[kind]}), (path, kind, outside)
+    else:
+        if (path, kind) not in SHADOWED:
+            model.model_validate(sized(path, bound))
+        past, kinds = (bound - 1, TOO_SHORT) if kind == "min_length" else (bound + 1, TOO_LONG)
+        assert refused_for(model, sized(path, past), field, kinds), (path, kind, past)
+
+
+def test_a_pattern_holds_at_its_edges() -> None:
+    def loads(model: type[BaseModel], data: dict[str, Any]) -> bool:
+        try:
+            model.model_validate(data)
+        except ValidationError as error:
+            assert {e["type"] for e in error.errors()} == {"string_pattern_mismatch"}
+            return False
+        return True
+
+    url = VALID["CodeSystemUse"]
+    assert [
+        loads(spec.CodeSystemUse, url | {"url": text})
+        for text in ("urn:x", "http://x", "https://x", "x", "ftp://x", "urn: x", "http://")
+    ] == [True, True, True, False, False, False, False]
+    assert [
+        loads(spec.JudgeConfig, {"model": text})
+        for text in ("a", "a" * 128, "a0._:/-b", "a" * 129, "-a", "a b", ".a")
+    ] == [True, True, True, False, False, False, False]
+
+
+# -- each value at module level, and each enumeration ---------------------------------------------
+
+
+def module_names() -> set[str]:
+    """Each name the gate modules assign at module level, as `module.NAME`."""
+    found = set()
+    for module in MODULES:
+        tree = ast.parse((ROOT / "src" / f"{module.__name__.replace('.', '/')}.py").read_text())
+        for node in tree.body:
+            if isinstance(node, ast.Assign | ast.AnnAssign):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                found |= {f"{module.__name__}.{t.id}" for t in targets if isinstance(t, ast.Name)}
+    return found
+
+
+def test_every_value_the_gate_code_names_at_module_level_is_as_written() -> None:
+    assert module_names() == set(CONSTANTS)
+    for name, expected in CONSTANTS.items():
+        module, _, short = name.rpartition(".")
+        held = getattr(next(m for m in MODULES if m.__name__ == module), short)
+        assert type(held) is type(expected) and held == expected, name
+
+
+def test_every_enumeration_of_the_gate_code_is_as_written() -> None:
+    found = {
+        f"{module.__name__}.{name}": {member.name: member.value for member in value}
+        for module in MODULES
+        for name, value in vars(module).items()
+        if isinstance(value, type)
+        and issubclass(value, Enum)
+        and value.__module__ == module.__name__
+    }
+    assert found == ENUMS
