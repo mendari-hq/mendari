@@ -403,6 +403,7 @@ template, not by Mendari:
 | Setting | What it is |
 |---|---|
 | `SITE_ENGINE_MEMORY`, `SITE_POSTGRES_MEMORY`, `SITE_PROXY_MEMORY`, `SITE_JOBS_MEMORY` | Each service's memory limit (1g, 1g, 128m and 256m). |
+| `SITE_ENGINE_STOP_GRACE` | How long the engine is given to stop (`40s`): its drain, `MENDARI_DRAIN_S` (30 s unless set in `.env`), and ten seconds more. Set the two together: an agent whose call may take longer than 30 s needs a longer drain, which the engine says when it starts. |
 | `SITE_SUBNET`, `SITE_PROXY_ADDRESS` | The private network the services share (`172.31.87.0/24`) and the front's address in it, the only one the engine trusts to say where a request came from. Change both if that range is taken on your machine. |
 
 ## Removing it

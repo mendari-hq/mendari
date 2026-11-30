@@ -98,6 +98,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from mendari.errors import MendariError, NotMigrated, StoreBusy, WriterFenced, WritesRefused
+from mendari.providers.deadline import stops_at
 
 # A store's migration: brings the schema of the version it found (the argument) up to the
 # current one's, in the schema lock, before the schema's new tables are made (`connect`).
@@ -157,7 +158,9 @@ def within(until: float | Callable[[], float] | None) -> Iterator[None]:
     `time.monotonic`, or a function that says it when asked; None: no instant), as well as by
     its own bound: a pooled connection, a lock (the chain's included), a statement, on Postgres
     and on SQLite. What is left is read as each wait begins, so an instant that moves meanwhile
-    holds from the next wait on; a wait already under way keeps the bound it began with."""
+    holds from the next wait on; a wait already under way keeps the bound it began with. Outside
+    any such block, a process told to stop gives every wait that begins after the stop what is
+    left of its drain (`_left`)."""
     instant = until if until is None or callable(until) else (lambda: until)
     token = _UNTIL.set(instant)
     try:
@@ -168,9 +171,14 @@ def within(until: float | Callable[[], float] | None) -> Iterator[None]:
 
 def _left() -> float | None:
     """The seconds left before the instant this context's waits must end by (`within`), a
-    millisecond at least; None outside one."""
+    millisecond at least. Outside one, once the process was told to stop with a drain
+    (`providers/deadline.py` `stop_by`), the seconds left of the drain: every wait that begins
+    after the stop ends with it (ADR-0029). None otherwise."""
     instant = _UNTIL.get()
-    return None if instant is None else max(instant() - time.monotonic(), _LEAST_S)
+    if instant is not None:
+        return max(instant() - time.monotonic(), _LEAST_S)
+    stops = stops_at()
+    return None if stops is None else max(stops - time.monotonic(), _LEAST_S)
 
 
 @dataclass(frozen=True)

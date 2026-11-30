@@ -39,12 +39,16 @@ from fastapi.testclient import TestClient
 
 from mendari import cli
 from mendari.core.audit import AuditStore
+from mendari.core.db import Bounds
+from mendari.errors import StoreBusy
 from mendari.providers import deadline
 from mendari.providers.agent import AgentProvider
+from mendari.server import governance_routes
 from mendari.server.app import create_app
 from mendari.server.readiness import Stop
-from mendari.server.serving import longest_call
+from mendari.server.serving import longest_call, longest_wait
 from tests.conftest import CALM_ANSWERS, CALM_URL, ROOT, TRIAGE_DIR, message, security_lines
+from tests.test_store_busy import chain_lock_held_until
 
 DECIDE = "/api/agents/mendari-test/triage/decide"
 
@@ -176,7 +180,7 @@ def serving(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         ("15", "screen=agent", True),
         ("29.5", "screen=llm", False),  # an LLM: 30 s
         ("30", "screen=llm", True),
-        ("2", "screen=rules", True),  # no remote call
+        ("5", "screen=rules", True),  # no remote call: a lock's wait, 5 s (SQLite's)
         ("0", "screen=llm", True),  # no drain: the work takes as long as it takes, as before
     ],
 )
@@ -377,6 +381,7 @@ def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_th
         "PYTHONPATH": str(ROOT / "src"),
         "MENDARI_PHI_MODE": "off",
         "MENDARI_DRAIN_S": "3",
+        "MENDARI_DB_LOCK_WAIT_S": "2",  # a lock's wait under way at the stop: inside the drain
         "MENDARI_AGENTS_PATH": str(a_triage_whose_screen_answers_in(2.0, tmp_path)),
         "MENDARI_AGENTS": "mendari-test/triage",
         "MENDARI_AGENT_URL": f"http://127.0.0.1:{service.server_address[1]}/v1/decide",
@@ -435,3 +440,131 @@ def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_th
         assert [found["id"] for found in store.query(limit=5)] == [body["id"]]  # recorded
     log_text = said.read_text()
     assert "Shutting down" in log_text and "Finished server process" in log_text
+
+
+# -- the drain counts what really bounds the work under way (re-check, R3 and R6) ------------
+
+
+def test_a_call_counts_no_longer_than_the_decision_s_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every attempt of a call is held to what is left of its decision's deadline
+    (`providers/deadline.py` `clamp`): with a deadline of 10 s, no call outlives 10 s, whatever
+    its own timeout, so a drain of 12 s covers the triage fixture's 15 s service. It was
+    refused, naming those 15 s."""
+    monkeypatch.setenv("MENDARI_DECISION_DEADLINE_S", "10")
+    monkeypatch.setenv("MENDARI_DRAIN_S", "12")
+    monkeypatch.setenv("MENDARI_AGENTS", "mendari-test/triage")
+    ran = serving(monkeypatch)
+    said = cli.main(["serve", "--db", str(tmp_path / "d.db"), "--provider", "screen=agent"])
+    assert said == 0 and len(ran) == 1, capsys.readouterr().err
+    app = create_app(db_path=tmp_path / "d.db", providers={"screen": "agent"})
+    assert app.state.longest_call == (10.0, "mendari-test/triage, its `screen` service")
+
+
+def test_an_upgrade_whose_call_is_longer_than_the_default_drain_starts_and_says_what_to_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A deployment that started on 0.2.1 starts on 0.2.2 (re-check, R3): an agent whose call may
+    take 60 s, and no drain set (no release before 0.2.2 had one), is served with the default
+    drain, and `mendari serve` says what to set for its stop. A drain the operator set shorter
+    than that call is refused, as before (`test_mendari_serve_refuses_...`)."""
+    monkeypatch.delenv("MENDARI_DRAIN_S", raising=False)
+    monkeypatch.setenv("MENDARI_AGENTS_PATH", str(a_triage_whose_screen_answers_in(60, tmp_path)))
+    monkeypatch.setenv("MENDARI_AGENTS", "mendari-test/triage")
+    ran = serving(monkeypatch)
+    said = cli.main(["serve", "--db", str(tmp_path / "u.db"), "--provider", "screen=agent"])
+    err = capsys.readouterr().err
+    assert said == 0 and len(ran) == 1, err
+    assert "the drain (MENDARI_DRAIN_S, unset: 30 s) is shorter than" in err, err
+    assert "60 s (mendari-test/triage, its `screen` service)" in err, err
+    assert "set MENDARI_DRAIN_S to 60 and give the container 70 s to stop" in err, err
+    assert ran[0].config.timeout_graceful_shutdown == 35  # the default drain, as said
+
+
+@pytest.mark.parametrize(("drain", "starts"), [("4", False), ("5", True)])
+def test_a_drain_set_shorter_than_a_wait_on_the_database_under_way_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    drain: str,
+    starts: bool,
+) -> None:
+    """A wait on the database already under way when the stop comes keeps the bound it began
+    with (re-check, R6): on SQLite a lock's, 5 s. With no remote call at all, a drain set
+    shorter than that is refused, naming the wait and its setting."""
+    monkeypatch.setenv("MENDARI_DRAIN_S", drain)
+    monkeypatch.setenv("MENDARI_AGENTS", "mendari-test/triage")
+    ran = serving(monkeypatch)
+    said = cli.main(["serve", "--db", str(tmp_path / "w.db"), "--provider", "screen=rules"])
+    err = capsys.readouterr().err
+    if starts:
+        assert said == 0 and len(ran) == 1, err
+        return
+    assert said == 1 and ran == []
+    assert f"MENDARI_DRAIN_S ({drain} s) is shorter than the longest wait" in err, err
+    assert "5 s (a lock another transaction holds, MENDARI_DB_LOCK_WAIT_S)" in err, err
+
+
+def test_the_longest_wait_under_way_is_each_database_s_own() -> None:
+    """What a wait under way at the stop may still take: on Postgres a free connection's, a
+    statement's or a lock's bound, whichever is longest (a statement's lock is the lock's); on
+    SQLite a lock's (its busy timeout). A bound that is off is the database's own, and not
+    counted."""
+    bounds = Bounds(lock_s=5, statement_s=30, connect_s=20)
+    assert longest_wait(bounds, "postgres") == (
+        30.0,
+        "a statement that runs long, MENDARI_DB_STATEMENT_S",
+    )
+    assert longest_wait(Bounds(connect_s=45), "postgres") == (
+        45.0,
+        "a free connection to the database, MENDARI_DB_CONNECT_WAIT_S",
+    )
+    assert longest_wait(bounds, "sqlite") == (
+        5.0,
+        "a lock another transaction holds, MENDARI_DB_LOCK_WAIT_S",
+    )
+    assert longest_wait(Bounds(lock_s=0), "sqlite") is None
+    assert longest_wait(Bounds(lock_s=0, statement_s=0, connect_s=0), "postgres") is None
+
+
+def test_a_wait_on_the_database_that_begins_after_the_stop_ends_with_the_drain(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every wait on the database that begins once the server was told to stop ends when the
+    drain does, not only a decision's record's (re-check, R6): another instance holds the
+    chain's lock, the lock's bound is 8 s, and a write begun after a stop with a drain of 0.5 s
+    is refused as busy then. It waited its 8 s."""
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "8")
+    with AuditStore(db_target) as store:
+        release = threading.Event()
+        with chain_lock_held_until(db_target, release):
+            Stop(0.5).begin()
+            started = time.monotonic()
+            with pytest.raises(StoreBusy):
+                store.hold_automation(
+                    org="default", agent_id=None, agent_digest=None, reason="x", set_by="t"
+                )
+            took = time.monotonic() - started
+    assert took < 0.5 + 1.0, took
+
+
+def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold route tries a hold that meets a busy store again for a minute: at a stop, its
+    tries end when the drain does, answered `503` before the server is cut (re-check, R6). They
+    went on for the minute, past the stop."""
+    monkeypatch.setattr(governance_routes, "HOLD_TRIES_S", 4.0)  # the test's, not 60 s
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    monkeypatch.setenv("MENDARI_DRAIN_S", "0.8")
+    app = create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])
+    client = TestClient(app)
+    release = threading.Event()
+    with chain_lock_held_until(db_target, release):
+        app.state.stop.begin()
+        started = time.monotonic()
+        refused = client.post("/api/holds", json={"reason": "a recall in the news"})
+        took = time.monotonic() - started
+    assert refused.status_code == 503, refused.text
+    assert took < 0.8 + 1.0, took

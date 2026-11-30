@@ -1194,7 +1194,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     not_taken = app.state.provider_settings_not_taken
     if args.provider and not_taken:
         raise MendariError(f"--provider settings no served agent takes: {', '.join(not_taken)}")
-    _refuse_a_short_drain(app)
+    _check_the_drain(app)
     # No uvicorn access log: its line carries the query string (a sign-in callback's code and
     # state, a search's values). Mendari's own access line (server/security_log.py) replaces it.
     _run_server(
@@ -1213,21 +1213,50 @@ def cmd_serve(args: argparse.Namespace) -> int:
 DRAIN_MARGIN_S = 5.0
 
 
-def _refuse_a_short_drain(app: Any) -> None:
-    """A drain (`MENDARI_DRAIN_S`) shorter than the longest one remote call an agent served here
-    may make (`app.state.longest_call`) stops `mendari serve` before it listens: a call under way
-    at the stop keeps the timeout it started with, so a decision making it would outlive the
-    drain and be cut, unrecorded (ADR-0029). 0, no drain, waits as long as the work takes."""
+def _check_the_drain(app: Any) -> None:
+    """The drain (`MENDARI_DRAIN_S`) against what a decision in flight when the server is told to
+    stop may still take (ADR-0029): its remote call under way (`app.state.longest_call`, each
+    held to the decision's deadline), or its wait on the database under way
+    (`app.state.longest_wait`), each of which keeps the time it began with; what begins after
+    the stop ends with the drain. A drain the operator set shorter than either stops `mendari
+    serve` before it listens: a decision would be cut, unrecorded. The default drain shorter
+    than either is said on stderr, with what to set: a deployment that never set one (no
+    release before 0.2.2 had one) still starts. 0, no drain, waits as long as the work takes."""
+    from mendari import settings
+
     stop = app.state.stop
-    longest = app.state.longest_call
-    if not stop.drain_s or longest is None or stop.drain_s >= longest.seconds:
+    if not stop.drain_s:
         return
-    raise MendariError(
-        f"MENDARI_DRAIN_S ({stop.drain_s:g} s) is shorter than the longest call an agent served "
-        f"here may make, {longest.seconds:g} s ({longest.whose}): a decision whose call is under "
-        "way when the server is told to stop keeps that time, and would be cut, unrecorded. Set "
-        f"MENDARI_DRAIN_S to {longest.seconds:g} or more (and the container's grace period ten "
-        "seconds more), or 0 to wait as long as the work takes"
+    longer = [
+        (needed, what)
+        for needed, what in (
+            (app.state.longest_call, "call an agent served here may make"),
+            (
+                app.state.longest_wait,
+                "wait on the database a decision may have under way when the server is told to "
+                "stop",
+            ),
+        )
+        if needed is not None and needed.seconds > stop.drain_s
+    ]
+    if not longer:
+        return
+    needed, what = max(longer, key=lambda item: item[0].seconds)
+    if settings.drain_set():
+        raise MendariError(
+            f"MENDARI_DRAIN_S ({stop.drain_s:g} s) is shorter than the longest {what}, "
+            f"{needed.seconds:g} s ({needed.whose}): a decision under way when the server is "
+            "told to stop keeps that time, and would be cut, unrecorded. Set MENDARI_DRAIN_S to "
+            f"{needed.seconds:g} or more (and the container's grace period ten seconds more), "
+            "or 0 to wait as long as the work takes"
+        )
+    print(
+        f"note: the drain (MENDARI_DRAIN_S, unset: {stop.drain_s:g} s) is shorter than the "
+        f"longest {what}, {needed.seconds:g} s ({needed.whose}): a decision under way when the "
+        "server is told to stop would be cut, unrecorded. To give it that time, set "
+        f"MENDARI_DRAIN_S to {needed.seconds:g} and give the container "
+        f"{needed.seconds + 10:g} s to stop",
+        file=sys.stderr,
     )
 
 

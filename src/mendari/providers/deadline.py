@@ -64,6 +64,13 @@ def stopping() -> bool:
     return _STOP is not None
 
 
+def stops_at() -> float | None:
+    """When this process stops (`stop_by`), an instant of `time.monotonic`; None while it
+    serves. Every wait on the database that begins after it was told to stop ends by then
+    (`core/db.py` `within`)."""
+    return _STOP
+
+
 def within_stop(instant: float) -> float:
     """`instant`, or the process's stop when that comes first."""
     return instant if _STOP is None else min(instant, _STOP)

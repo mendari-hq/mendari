@@ -30,6 +30,7 @@ from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.connections import ConnectionStore
+from mendari.core.db import Bounds
 from mendari.core.decision import CallBudget, Decision
 from mendari.core.origin import NOT_OWNED_CAPS
 from mendari.core.phi import PhiPolicy
@@ -123,13 +124,17 @@ class Call(NamedTuple):
 _CALLED = {"agent": "service", "llm": "LLM"}
 
 
-def longest_call(built: Mapping[str, Decision], *, store: bool) -> Call | None:
+def longest_call(
+    built: Mapping[str, Decision], *, store: bool, deadline_s: float | None = None
+) -> Call | None:
     """The longest one remote call an agent served here may make (ADR-0029): each served agent's
     variants in use (`built`), a composite's members included, by each one's own timeout; and,
     with the agent store on (`store`), what an agent an organization adds while the server runs
-    may make, held to the caps of an agent the deployment does not own (`NOT_OWNED_CAPS`). None:
-    no agent here calls out. A call under way when the server is told to stop keeps its
-    timeout, so the drain is to be at least this long (`mendari serve` refuses one shorter)."""
+    may make, held to the caps of an agent the deployment does not own (`NOT_OWNED_CAPS`). Each
+    is held to the decision's deadline (`deadline_s`): every attempt of a call waits what is
+    left of it at most (`providers/deadline.py` `clamp`). None: no agent here calls out. A call
+    under way when the server is told to stop keeps its time, so the drain is to be at least
+    this long (`mendari serve`)."""
     calls = [
         Call(seconds, f"{agent_id}, its `{leaf.info.slot}` {_CALLED.get(leaf.type, leaf.type)}")
         for agent_id, decision in sorted(built.items())
@@ -141,7 +146,28 @@ def longest_call(built: Mapping[str, Decision], *, store: bool) -> Call | None:
         added = "an agent added from an organization's store, its"
         calls.append(Call(NOT_OWNED_CAPS["llm"]["timeout_ms"] / 1000, f"{added} LLM"))
         calls.append(Call(float(NOT_OWNED_CAPS["agent"]["timeout_seconds"]), f"{added} service"))
+    if deadline_s:
+        calls = [Call(min(call.seconds, deadline_s), call.whose) for call in calls]
     return max(calls, key=lambda call: call.seconds, default=None)
+
+
+def longest_wait(bounds: Bounds, kind: str) -> Call | None:
+    """The longest one wait on the database a decision may have under way when the server is
+    told to stop (ADR-0029): it keeps the bound it began with, so the drain is to be at least
+    this long too (`mendari serve`). On Postgres, the wait for a free connection of a pool,
+    one statement, or a lock another transaction holds (inside a statement); on SQLite, a lock
+    (its busy timeout). A bound that is off is not counted: such a wait is the database's own.
+    None: none is bounded. A named long read (a verification, an export) keeps its longer bound,
+    and is not a decision's."""
+    named = [(bounds.lock_s, "a lock another transaction holds, MENDARI_DB_LOCK_WAIT_S")]
+    if kind == "postgres":
+        named = [
+            (bounds.connect_s, "a free connection to the database, MENDARI_DB_CONNECT_WAIT_S"),
+            (bounds.statement_s, "a statement that runs long, MENDARI_DB_STATEMENT_S"),
+            *named,
+        ]
+    waits = [Call(float(seconds), whose) for seconds, whose in named if seconds]
+    return max(waits, key=lambda wait: wait.seconds, default=None)
 
 
 def kept_connections(

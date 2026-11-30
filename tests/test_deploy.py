@@ -104,8 +104,10 @@ def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more()
     drain = settings.DEFAULT_DRAIN_S
     site = yaml.safe_load((SITE / "docker-compose.yml").read_text())["services"]["engine"]
     assert site["command"][-1].startswith("exec mendari serve")
-    site_drain = float(site["environment"].get("MENDARI_DRAIN_S", drain))
-    assert site["stop_grace_period"] == f"{site_drain + 10:g}s"
+    # The site's drain and grace period are its `.env`'s (re-check, R3): the compose file sets
+    # neither over it, and the grace period's default is the default drain and ten seconds.
+    assert "MENDARI_DRAIN_S" not in site["environment"]
+    assert site["stop_grace_period"] == f"${{SITE_ENGINE_STOP_GRACE:-{drain + 10:g}s}}"
     onprem = yaml.safe_load((DEPLOY / "onprem" / "docker-compose.yml").read_text())
     engine = onprem["services"]["engine"]
     assert engine["command"][-1].startswith("exec mendari serve")
@@ -467,9 +469,12 @@ def test_every_site_service_restarts_is_bounded_and_says_when_it_is_unwell() -> 
     alive = services["engine"]["healthcheck"]["test"]
     assert alive[0] == "CMD-SHELL"
     assert "/api/health/live')\" || python" in alive[1] and alive[1].endswith("/api/health')\"")
-    # A stop gives the engine its drain and ten seconds more, and the engine is told its drain.
-    drain = int(services["engine"]["environment"]["MENDARI_DRAIN_S"])
-    assert services["engine"]["stop_grace_period"] == f"{drain + 10}s"
+    # A stop gives the engine its drain and ten seconds more, each set in `.env` where the rest
+    # is: the engine's own settings come from it (`env_file`), and nothing here overrides it.
+    engine = services["engine"]
+    assert engine["env_file"] == ".env" and "MENDARI_DRAIN_S" not in engine["environment"]
+    drain = int(settings.DEFAULT_DRAIN_S)
+    assert engine["stop_grace_period"] == f"${{SITE_ENGINE_STOP_GRACE:-{drain + 10}s}}"
     # A day's jobs that failed turn their container unhealthy until a run passes.
     assert ".jobs-status" in services["jobs"]["healthcheck"]["test"][1]
 

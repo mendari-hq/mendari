@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -27,6 +28,7 @@ from mendari.core.agent import Agent
 from mendari.core.audit import HOLD_TRIES_S, AuditStore
 from mendari.core.db import retried
 from mendari.errors import ReviewError
+from mendari.providers.deadline import within_stop
 from mendari.server.auth import Auth, org_of
 from mendari.server.shared import AgentFilter, acting_as, log_event, operators_hold, principal_of
 
@@ -259,7 +261,9 @@ def add_governance_routes(
                     reason=body.reason,
                     set_by=principal.actor,
                 ),
-                until=time.monotonic() + HOLD_TRIES_S,
+                # A stop ends the tries with its drain: the hold is then a 503 to try again
+                # elsewhere, not a request cut with the server (ADR-0029).
+                until=partial(within_stop, time.monotonic() + HOLD_TRIES_S),
             )
         except ReviewError as error:
             raise HTTPException(422, str(error)) from None

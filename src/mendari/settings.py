@@ -231,6 +231,13 @@ def drain_s() -> float:
     return _wait_s("MENDARI_DRAIN_S", DEFAULT_DRAIN_S)
 
 
+def drain_set() -> bool:
+    """Whether the deployment set its drain ($MENDARI_DRAIN_S), rather than taking the default:
+    `mendari serve` refuses a drain the operator set shorter than the work under way at a stop
+    may take, and only says so of the default, which no release before 0.2.2 could set."""
+    return bool(os.environ.get("MENDARI_DRAIN_S", "").strip())
+
+
 def retention_days() -> int:
     """How long kept inputs and notes are kept ($MENDARI_RETENTION_DAYS; default 30): what the
     scheduled purge (`/api/internal/retention`) and `mendari phi purge` delete after. At least
