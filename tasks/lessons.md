@@ -1,5 +1,32 @@
 # Lessons
 
+## 2026-11-30 - testing
+
+### What happened
+A re-check of the tests' measures found the mutation check counting a mutant mutmut had stopped
+at its time limit as killed, and a crash of mutmut's own runner too: on a busy machine three
+mutants no test kills passed at 100%. The coverage check excused new code as "moved" when the
+same change removed an identical twin elsewhere, and named none of the lines it left out.
+
+### Root cause
+What the harness reported was taken for the verdict of what it measures: a limit reached and a
+crash said something of the machine, not of the tests; a match of text said nothing of where
+the code came from. And the limit was biased: a survivor runs all its tests, a killed mutant
+stops at its first failure, so load stops survivors first.
+
+### Rule
+A check's verdict comes only from what it measures. A limit reached, a crash or a heuristic's
+match is no verdict until measured again where the doubt cannot hold (alone, its limit set from
+the same tests on the code as it is, there and then), and fails if it stays unresolved. A rule
+that excuses something names each thing it excused, in the report a reviewer reads.
+
+### Verification
+`scripts/check_mutants.py` runs every stopped mutant again alone, and fails a crash
+(`tests/test_mutation_score.py`, `test_a_mutant_mutmut_stopped_is_judged_only_by_its_tests_run_again_alone`);
+`scripts/check_coverage.py` takes as moved only whole definitions or bodies, the same on both
+sides, and names each (`tests/test_coverage_floors.py`,
+`test_new_code_is_not_passed_as_moved_by_removing_its_twin`).
+
 ## 2026-11-29 - testing
 
 ### What happened

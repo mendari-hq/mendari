@@ -216,7 +216,7 @@ jobs:
     # about 1.8 times slower (21.6 minutes against 12.0 on one runner, 2026-11-29), so it runs in
     # three parts side by side (`--suite-part`, tests/support/suite_parts.py), and the required
     # job runs as it did, with no tracer. A pull request waits no longer than it did: on CI the
-    # parts took 6.5 to 11.7 minutes, and their combining ended before `test` (11 to 17.6) or
+    # parts took 6.5 to 12.5 minutes, and their combining ended before `test` (11 to 17.6) or
     # within a minute of it. No test holds a bound of time under the tracer
     # (tests/support/timing.py). The browser suite is not measured: it reaches 2 statements and
     # 3 branches the rest does not, for 4.7 minutes more, and its value is the console's
@@ -361,9 +361,9 @@ jobs:
     # survived, and a score under the floor. A mutant whose tests mutmut stopped at its limits is
     # run again alone, and judged by that run (more than 50 stopped fail the run). On a pull
     # request each record it adds is listed in the summary for its reviewer, and fails unless it
-    # rests on code the pull request changed. It took 4 to 6 minutes on CI for 1,305 mutants
-    # (2026-11-29), and 2.7 on a Mac for the 1,578 of 2026-11-30, well inside the job `test` (11 to
-    # 18), so it runs on every change. Not yet a required check: main's protection is to require
+    # rests on code the pull request changed. The 1,578 mutants of 2026-11-30 took 5.4 and 6.8
+    # minutes on CI (pull request #397), well inside the job `test` (13.5 and 11.6 there), so it
+    # runs on every change. Not yet a required check: main's protection is to require
     # it, with `coverage`, once both are merged, and until then a pull request they fail can still
     # merge.
     runs-on: ubuntu-latest
