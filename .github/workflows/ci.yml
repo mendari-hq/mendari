@@ -356,17 +356,22 @@ jobs:
     # no test failed for its time and each mutant's temporary files apart (tests/conftest.py). A
     # mutant that survives and is not recorded as equivalent fails, named by its function and its
     # mutation; so does a record a test kills or that matches nothing, a record whose code changed
-    # since its reason was checked, a function with no mutant and no record, more than five
-    # mutants that hang their tests, a verdict that is not killed or survived, and a score under
-    # the floor. It took 4 to 6 minutes on CI for 1,305 mutants (2026-11-29), and 2.7 on a Mac for
-    # the 1,578 of 2026-11-30, well inside the job `test` (11 to 18), so it runs on every change.
-    # A required check, with `coverage`.
+    # since its reason was checked or that rests on code its function neither reaches nor is
+    # reached by, a function with no mutant and no record, more than five mutants that hang their
+    # tests, a verdict that is not killed or survived, and a score under the floor. On a pull
+    # request each record it adds is listed in the summary for its reviewer, and fails unless it
+    # rests on code the pull request changed. It took 4 to 6 minutes on CI for 1,305 mutants
+    # (2026-11-29), and 2.7 on a Mac for the 1,578 of 2026-11-30, well inside the job `test` (11 to
+    # 18), so it runs on every change. Not yet a required check: main's protection is to require
+    # it, with `coverage`, once both are merged, and until then a pull request they fail can still
+    # merge.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # the merge base, whose records a pull request's are compared with
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           version: "0.13.6"
@@ -376,8 +381,10 @@ jobs:
         env:
           PYTHONHASHSEED: "0"  # the order of tests that took the same time, and of sets they walk
         run: uv run mutmut run
-      - name: Held to the floor, every survivor named
-        run: uv run python scripts/check_mutants.py --summary "$GITHUB_STEP_SUMMARY"
+      - name: Held to the floor, every survivor named, every record a pull request adds listed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: uv run python scripts/check_mutants.py ${BASE:+--base "$BASE"} --summary "$GITHUB_STEP_SUMMARY"
 
   demo-agent:
     # The bundled demo agent's data is reproducible from its script, and the agent validates,

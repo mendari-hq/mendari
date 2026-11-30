@@ -3,7 +3,7 @@
 is killed by a test or recorded as equivalent, and every function with no mutant is recorded.
 
     uv run mutmut run                                    # writes mutants/ ([tool.mutmut])
-    uv run python scripts/check_mutants.py [--summary FILE]
+    uv run python scripts/check_mutants.py [--base origin/main] [--summary FILE]
 
 mutmut (`[tool.mutmut]` in pyproject.toml) makes one small change at a time to the gate code,
 `core/policy.py` and `core/spec.py`: a mutant (`>=` for `>`, `or` for `and`, a constant or a
@@ -37,6 +37,11 @@ holds the function's hash too. Then:
 - a record whose code changed since its hash was taken fails (`stale`), and says the hash the
   code has now: check the reason again, against the code as it is, and record that hash. A
   reason outlives no change to what it rests on;
+- a record that rests on code its function neither reaches nor is reached by fails
+  (`unrelated`): a reason rests on the code it is about, which is what the function names,
+  directly or through what that names (a callee, a table, the class it takes, a class with
+  its methods and validators), or what names it (a caller). A record cannot name other code to
+  look founded;
 - a function with no mutant that is not recorded as unmutated fails, and so does a record of a
   function mutmut mutates or the gate code does not define;
 - a mutant whose tests mutmut stopped for taking too long made them hang (its limits: 15 times
@@ -46,7 +51,11 @@ holds the function's hash too. Then:
   whose run crashed, or gave a verdict this check does not know, fails;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
   fails. The floor only rises, and a record the merge base (with the branch the change merges
-  into) did not hold must rest on code this change made (`tests/test_mutation_score.py`).
+  into) did not hold must rest on code this change made (`unfounded`; in the job `test`,
+  `tests/test_mutation_score.py`). With `--base` (a pull request's run), each record the
+  change adds is listed in the summary, whole, for its reviewer, who checks its reason against
+  the code: no machine can tell that a reason is true, only that it rests on code that changed
+  and that its function reaches.
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
 Hypothesis's examples fixed and no test failed for its time (`tests/conftest.py`). mutmut runs
@@ -68,8 +77,10 @@ from __future__ import annotations
 import argparse
 import ast
 import copy
+import functools
 import hashlib
 import json
+import subprocess
 import sys
 import tomllib
 from collections import Counter
@@ -377,6 +388,81 @@ def code_hash(names: Iterable[str], read: Reader = checkout) -> str | None:
     return digest.hexdigest()[:12]
 
 
+@dataclass
+class Graph:
+    """What the gate code's parts name, as a reason may rest on it: for each function at a
+    module's level, each class (its methods, validators, fields and bases with it), and each
+    name bound at module level, the others its code names, by name, through an import of the
+    other gate module, or as `module.NAME`. A method is its class's: what a method or a
+    validator does is the class's, and a function that takes the class (its annotation names
+    it) reaches all of it."""
+
+    owner: dict[str, str] = field(default_factory=dict)  # a part's node: a method's class
+    names: dict[str, set[str]] = field(default_factory=dict)  # a node, and the nodes it names
+
+    def reached(self, start: str) -> set[str]:
+        """Every node `start` names, and every node those name, and so on; `start` with them."""
+        seen, todo = {start}, [start]
+        while todo:
+            for other in self.names.get(todo.pop(), ()):
+                if other not in seen:
+                    seen.add(other)
+                    todo.append(other)
+        return seen
+
+    def related(self, one: str, other: str) -> bool:
+        """Whether either of two parts reaches the other: the code a function names, directly
+        or through what that names (a callee, a table, the class it takes), and the code that
+        names it (a caller, its class's validators)."""
+        a, b = self.owner.get(one), self.owner.get(other)
+        if a is None or b is None:
+            return False
+        return b in self.reached(a) or a in self.reached(b)
+
+
+def graph_of(files: Iterable[str], read: Reader = checkout) -> Graph:
+    """The gate code's graph (`Graph`), from the modules `files` names."""
+    modules = {module_name(path): read(path) or "" for path in files}
+    parts = {module: parts_of(text, module) for module, text in modules.items()}
+    every = {name for found in parts.values() for name in found}
+    graph = Graph()
+    for module, found in parts.items():
+        for name in found:
+            parent = name.rpartition(".")[0]
+            in_class = parent != module and found.get(parent, ("",))[0] == "class"
+            graph.owner[name] = parent if in_class else name
+    for module, text in modules.items():
+        local = {name.removeprefix(f"{module}."): name for name in parts[module]}
+        aliases: dict[str, str] = {}  # a name bound to another gate module
+        for node in ast.parse(text).body:
+            if isinstance(node, ast.ImportFrom) and node.module:
+                for alias in node.names:
+                    imported = f"{node.module}.{alias.name}"
+                    if imported in every:
+                        local[alias.asname or alias.name] = imported
+                    elif imported in parts:
+                        aliases[alias.asname or alias.name] = imported
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in parts and alias.asname:
+                        aliases[alias.asname] = alias.name
+        for name, (_, held) in parts[module].items():
+            node_of = graph.owner[name]
+            named = graph.names.setdefault(node_of, set())
+            for item in held if isinstance(held, list) else [held]:
+                for inner in ast.walk(item):
+                    target = None
+                    if isinstance(inner, ast.Name):
+                        target = local.get(inner.id)
+                    elif isinstance(inner, ast.Attribute) and isinstance(inner.value, ast.Name):
+                        other = aliases.get(inner.value.id)
+                        target = f"{other}.{inner.attr}" if other else None
+                    if target is not None and target in graph.owner:
+                        named.add(graph.owner[target])
+            named.discard(node_of)
+    return graph
+
+
 # -- the records -----------------------------------------------------------------------------------
 
 
@@ -493,6 +579,66 @@ def unfounded(before: Baseline, now: Baseline, then: Reader, read: Reader = chec
     return said
 
 
+def unrelated(baseline: Baseline, graph: Graph) -> list[str]:
+    """Each name a record rests on that is not code its function reaches or is reached by
+    (`Graph.related`): a reason rests on the code it is about. A record may not name other code
+    to look founded: the re-check added a record for a `_caps` mutant resting on
+    `threshold_reason`, which only the change touched, and `unfounded` took it as new. A name
+    that is not there is `stale`'s to say."""
+    said = []
+    for record in baseline.equivalent:
+        far = [
+            name
+            for name in record.rests_on
+            if name in graph.owner and not graph.related(record.function, name)
+        ]
+        if far:
+            said.append(
+                "recorded as equivalent, and it rests on code its function neither reaches nor "
+                f"is reached by: {record.said()} ({', '.join(far)})"
+            )
+    return said
+
+
+def added_records(before: Baseline | None, now: Baseline) -> list[str]:
+    """Each record `now` holds that `before` (the merge base's) did not, said whole for the
+    reviewer of the change, who checks its reason against the code: its function, its
+    mutation, its reason and what it rests on. Every record, where the merge base has none."""
+    equivalent_then = set() if before is None else {record.key for record in before.equivalent}
+    unmutated_then = set() if before is None else {record.function for record in before.unmutated}
+    said = []
+    for record in now.equivalent:
+        if record.key not in equivalent_then:
+            rests = ", ".join(f"`{name}`" for name in record.rests_on) or "its function alone"
+            said.append(f"equivalent, `{record.said()}`: {record.reason} (rests on {rests})")
+    for unmutated in now.unmutated:
+        if unmutated.function not in unmutated_then:
+            said.append(f"unmutated, `{unmutated.function}`: {unmutated.reason}")
+    return said
+
+
+def pinned_mutmut(pyproject: str) -> list[str]:
+    """The mutmut the development dependencies pin, as pyproject.toml writes it: another
+    version makes other mutants, so a record of a mutant it now makes is not founded on the
+    merge base's."""
+    groups = tomllib.loads(pyproject).get("dependency-groups", {})
+    return [entry for entry in groups.get("dev", []) if entry.startswith("mutmut")]
+
+
+def git(*arguments: str) -> str:
+    return subprocess.run(
+        ["git", *arguments], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def shown(commit: str, path: str) -> str | None:
+    """A file as `commit` holds it, by its path relative to the repository; None if none."""
+    found = subprocess.run(
+        ["git", "show", f"{commit}:{path}"], cwd=ROOT, capture_output=True, text=True
+    )
+    return found.stdout if found.returncode == 0 else None
+
+
 # -- the verdict -----------------------------------------------------------------------------------
 
 
@@ -596,7 +742,12 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
     return verdict
 
 
-def summary(verdict: Verdict, baseline: Baseline, failures: Sequence[str]) -> str:
+def summary(
+    verdict: Verdict,
+    baseline: Baseline,
+    failures: Sequence[str],
+    added: Sequence[str] | None = None,
+) -> str:
     out = [
         "## Mutation score of the gate code",
         "",
@@ -616,6 +767,17 @@ def summary(verdict: Verdict, baseline: Baseline, failures: Sequence[str]) -> st
         out += [f"- {line}" for line in verdict.hung] + [""]
     if failures:
         out += ["### Failed", ""] + [f"- {line}" for line in failures] + [""]
+    if added is not None:
+        out += ["### Records added since the merge base", ""]
+        if added:
+            out += [
+                "Each for the reviewer to check against the code: a record stands for a mutant "
+                "no test can kill.",
+                "",
+            ]
+            out += [f"- {line}" for line in added] + [""]
+        else:
+            out += ["None.", ""]
     return "\n".join(out)
 
 
@@ -623,18 +785,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--baseline", type=Path, default=BASELINE)
     parser.add_argument("--summary", type=Path, help="also write the report here, as Markdown")
+    parser.add_argument(
+        "--base",
+        help="the ref a change is measured against: each record it adds is listed, and must "
+        "rest on code it changed",
+    )
     args = parser.parse_args(argv)
     try:
         baseline = Baseline.read(args.baseline)
         files = mutated_files()
         mutants = read_mutants(files)
         functions = functions_of(files)
+        graph = graph_of(files)
     except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
         print(f"check_mutants: {error}", file=sys.stderr)
         return 2
     verdict = judge(mutants, baseline, functions)
-    failures = verdict.failures(baseline.floor) + stale(baseline)
-    text = summary(verdict, baseline, failures)
+    failures = verdict.failures(baseline.floor) + stale(baseline) + unrelated(baseline, graph)
+    added = None
+    if args.base:
+        try:
+            merge_base = git("merge-base", args.base, "HEAD").strip()
+            held = shown(merge_base, BASELINE.relative_to(ROOT).as_posix())
+            before = None if held is None else Baseline.parse(held, "the merge base's records")
+        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+            print(f"check_mutants: no records can be read at {args.base}: {error}", file=sys.stderr)
+            return 2
+        added = added_records(before, baseline)
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        same_mutmut = pinned_mutmut(shown(merge_base, "pyproject.toml") or "") == pinned_mutmut(
+            pyproject
+        )
+        if before is not None and same_mutmut:
+            failures += unfounded(before, baseline, then=functools.partial(shown, merge_base))
+    text = summary(verdict, baseline, failures, added)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:
             out.write(text)

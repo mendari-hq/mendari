@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tests.support.merge_base import found_merge_base, text_at, text_at_merge_base
 
@@ -423,6 +424,115 @@ def test_the_gate_code_is_where_mutmut_mutates_it_and_both_checks_look() -> None
     ]
 
 
+GRAPHED = {
+    "src/pkg/a.py": (
+        "from pkg.b import B_LIMIT\n"
+        "from pkg import b as other\n"
+        "TABLE = {'x': 1}\n"
+        "def f(x):\n"
+        "    return x < B_LIMIT and other.helper(x)\n"
+        "def g(x):\n"
+        "    return f(x) or TABLE\n"
+        "def h(x):\n"
+        "    return x\n"
+        "class C:\n"
+        "    def validate(self, value):\n"
+        "        return checked(value)\n"
+        "    def size(self):\n"
+        "        return 1\n"
+        "def checked(value):\n"
+        "    return value\n"
+        "def takes(item: C):\n"
+        "    return item.size()\n"
+    ),
+    "src/pkg/b.py": "B_LIMIT = 3\nOTHER = 4\ndef helper(x):\n    return x\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("function", "rests_on", "related"),
+    [
+        ("pkg.a.g", "pkg.a.f", True),  # a callee
+        ("pkg.a.f", "pkg.a.g", True),  # a caller
+        ("pkg.a.g", "pkg.b.B_LIMIT", True),  # what a callee reads, from the other module
+        ("pkg.a.f", "pkg.b.helper", True),  # as `module.name`
+        ("pkg.a.g", "pkg.a.TABLE", True),
+        ("pkg.a.C.size", "pkg.a.C.validate", True),  # the same class
+        ("pkg.a.C.size", "pkg.a.checked", True),  # what its class's validator calls
+        ("pkg.a.takes", "pkg.a.C.validate", True),  # the class it takes, by its annotation
+        ("pkg.a.takes", "pkg.a.checked", True),
+        ("pkg.a.f", "pkg.b.OTHER", False),  # read by nothing it reaches
+        ("pkg.a.h", "pkg.a.f", False),  # neither reaches the other
+        ("pkg.a.h", "pkg.a.checked", False),
+        ("pkg.a.f", "pkg.a.gone", False),  # not there: `stale` says so
+    ],
+)
+def test_a_record_rests_only_on_code_its_function_reaches_or_is_reached_by(
+    function: str, rests_on: str, related: bool
+) -> None:
+    graph = check.graph_of(GRAPHED, reader(GRAPHED))
+    assert graph.related(function, rests_on) is related
+    held = check.Baseline(
+        floor=100.0,
+        equivalent=[check.Equivalent(function, "a", "b", "x" * 30, rests_on=[rests_on])],
+    )
+    said = check.unrelated(held, graph)
+    far = not related and rests_on != "pkg.a.gone"
+    assert said == (
+        [
+            "recorded as equivalent, and it rests on code its function neither reaches nor is "
+            f"reached by: {function}: a -> b ({rests_on})"
+        ]
+        if far
+        else []
+    )
+
+
+def test_a_record_cannot_rest_on_changed_code_its_reason_is_not_about() -> None:
+    """The re-check's reproduction: a change edits `threshold_reason` only, and adds a record
+    for a `_caps` mutant whose code it did not touch, its `rests_on` naming `threshold_reason`;
+    `unfounded` took the record as new, since code it names changed. `_caps` neither reaches
+    `threshold_reason` nor is reached by it, so the record is refused, whatever changed. A
+    record resting on code its function does reach (a caller, `apply_policy`) still needs
+    that code changed (`unfounded`), and is listed for the reviewer (`added_records`)."""
+    graph = check.graph_of(GATE)
+    caps = "mendari.core.policy._caps"
+    record = check.Equivalent(
+        caps,
+        "if level <= MAX_AUTONOMOUS_RISK:",
+        "if level < MAX_AUTONOMOUS_RISK:",
+        "a reason of twenty characters or more, which nothing checks but a reviewer",
+        rests_on=["mendari.core.policy.threshold_reason"],
+    )
+    held = check.Baseline.read(BASELINE)
+    held.equivalent.append(record)
+    assert check.unrelated(held, graph) == [
+        "recorded as equivalent, and it rests on code its function neither reaches nor is "
+        f"reached by: {record.said()} (mendari.core.policy.threshold_reason)"
+    ]
+    assert graph.related(caps, "mendari.core.policy.apply_policy")  # a caller
+
+
+def test_each_record_a_change_adds_is_listed_for_its_reviewer() -> None:
+    record = check.Equivalent("m.f", "a", "b", "the change made it unobservable", rests_on=["m.g"])
+    function = check.Unmutated("m.h", "a decorated function that only hands its value on")
+    before = check.Baseline(floor=100.0, equivalent=[])
+    now = check.Baseline(floor=100.0, equivalent=[record], unmutated=[function])
+    listed = [
+        "equivalent, `m.f: a -> b`: the change made it unobservable (rests on `m.g`)",
+        "unmutated, `m.h`: a decorated function that only hands its value on",
+    ]
+    assert check.added_records(before, now) == listed
+    assert check.added_records(None, now) == listed  # a merge base with no records: all new
+    assert check.added_records(now, now) == []
+    verdict = check.judge([], now)
+    text = check.summary(verdict, now, [], listed)
+    assert "### Records added since the merge base" in text
+    assert "- equivalent, `m.f: a -> b`: the change made it unobservable (rests on `m.g`)" in text
+    assert "None." in check.summary(verdict, now, [], [])
+    assert "Records added" not in check.summary(verdict, now, [])  # no base: nothing to compare
+
+
 def test_a_function_with_no_mutant_fails_unless_it_is_recorded_as_unmutated() -> None:
     mutants = [mutant("m.x_f__mutmut_1", "a", "b", 1)]
     held = check.Baseline(
@@ -517,7 +627,8 @@ def test_no_mutant_of_the_gate_code_is_hidden_from_the_check() -> None:
 def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_is() -> None:
     """Each record names a function of the gate code and code that is there, with a reason of a
     sentence, and its hash is the code's now (`stale`): a change to what a reason rests on fails
-    here, in the job `test`, before the job `mutation` runs."""
+    here, in the job `test`, before the job `mutation` runs. And each name it rests on is code
+    its function reaches or is reached by (`unrelated`)."""
     held = check.Baseline.read(BASELINE)
     functions = check.functions_of(GATE)
     for entry in held.equivalent:
@@ -533,12 +644,7 @@ def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_i
     assert len(named) == len(set(named)), "a function is recorded twice"
     assert 0 < held.floor <= 100
     assert check.stale(held) == []
-
-
-def mutmut_pin(pyproject: str) -> list[str]:
-    """The mutmut the development dependencies pin, as pyproject.toml writes it."""
-    groups = tomllib.loads(pyproject).get("dependency-groups", {})
-    return [entry for entry in groups.get("dev", []) if entry.startswith("mutmut")]
+    assert check.unrelated(held, check.graph_of(GATE)) == []
 
 
 def test_the_floor_is_not_lower_than_the_merge_base_held() -> None:
@@ -559,7 +665,7 @@ def test_no_record_is_new_for_code_the_merge_base_held_as_it_is() -> None:
         pytest.skip("the merge base has no mutation records, or cannot be read here")
     base = found_merge_base()
     then = text_at(base, "pyproject.toml") or ""
-    if mutmut_pin(then) != mutmut_pin((ROOT / "pyproject.toml").read_text()):
+    if check.pinned_mutmut(then) != check.pinned_mutmut((ROOT / "pyproject.toml").read_text()):
         pytest.skip("mutmut's version changed since the merge base: its mutants are new")
     before, now = check.Baseline.parse(text), check.Baseline.read(BASELINE)
     assert check.unfounded(before, now, then=lambda path: text_at(base, path)) == []
@@ -643,3 +749,16 @@ def test_a_session_under_mutation_testing_keeps_its_temporary_files_apart(
         assert not where.parent.exists()  # removed at the session's end
     else:
         assert where.parent.name.startswith("pytest-") and where.exists(), where
+
+
+def test_ci_lists_the_records_a_pull_request_adds_against_its_merge_base() -> None:
+    """The job `mutation` reads the merge base: it fetches the whole history, and gives the
+    check a pull request's base, whose records it lists and holds the added ones to."""
+    job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"][
+        "mutation"
+    ]
+    (checkout,) = [step for step in job["steps"] if "actions/checkout" in step.get("uses", "")]
+    assert checkout["with"]["fetch-depth"] == 0
+    (checked,) = [s for s in job["steps"] if "scripts/check_mutants.py" in s.get("run", "")]
+    assert checked["env"] == {"BASE": "${{ github.event.pull_request.base.sha }}"}
+    assert '${BASE:+--base "$BASE"}' in checked["run"]
