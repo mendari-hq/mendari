@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How long code may take, where a test holds it to a time: `bound(seconds)`.
+"""How long code may take, where a test holds it to a time: `time_bound(seconds)`.
 
 A test that holds code to an upper bound of time (a budget refused in under 6 s, health
 answering in 0.1 s) measures the code as it runs. CI's job `coverage-run` runs the suite under
@@ -25,6 +25,6 @@ def measured() -> bool:
     return coverage is not None and coverage.Coverage.current() is not None
 
 
-def bound(seconds: float) -> float:
+def time_bound(seconds: float) -> float:
     """`seconds` in a process coverage.py does not measure; no bound in one it does."""
     return math.inf if measured() else seconds

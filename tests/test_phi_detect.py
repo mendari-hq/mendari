@@ -15,7 +15,7 @@ from mendari.cli import main
 from mendari.core import phi_detect
 from mendari.core.phi_detect import KINDS, NAME_THRESHOLD, Finding, detect, detect_files, rejects
 from tests.conftest import FIXTURE_AGENTS, ROOT, TRIAGE_DIR, cpu_time
-from tests.support.timing import bound
+from tests.support.timing import time_bound
 
 # One planted line per kind: the value each holds is searched for in everything the detector
 # says. Every value is made up.
@@ -136,7 +136,7 @@ def test_a_long_hostile_line_costs_one_pass() -> None:
     with cpu_time() as spent:
         for line in hostile:
             detect(line)
-    assert spent() < bound(10.0)
+    assert spent() < time_bound(10.0)
 
 
 def test_the_same_bytes_give_the_same_report() -> None:

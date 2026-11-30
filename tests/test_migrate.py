@@ -58,7 +58,7 @@ from tests.support.released import (
     mark_of,
     postgres,
 )
-from tests.support.timing import bound
+from tests.support.timing import time_bound
 
 KINDS = ("engine", "registry")
 AGENT_ROUTE = "/api/agents/mendari-test/triage/decide"
@@ -387,7 +387,7 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
         with pytest.raises(MendariError) as waited:
             opener(db_target, migrate=True)
         took = time.monotonic() - started
-        assert 1.0 <= took < bound(4.0), took
+        assert 1.0 <= took < time_bound(4.0), took
         said = str(waited.value)
         assert f"another transaction holds {CHAIN[kind]}" in said
         assert f"nothing of mendari-{kind} was changed" in said

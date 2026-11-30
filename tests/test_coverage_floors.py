@@ -402,7 +402,7 @@ def test_a_time_bound_holds_untraced_and_not_where_coverage_measures(tmp_path: P
     as written; the job `coverage-run`, whose tracer slows the code it measures, holds none (a
     bound there would fail for the measuring), and its tests still run every line."""
     script = tmp_path / "bound.py"
-    script.write_text("from tests.support.timing import bound\nprint(bound(0.5))\n")
+    script.write_text("from tests.support.timing import time_bound\nprint(time_bound(0.5))\n")
     settings = tmp_path / "coveragerc"  # not the project's: no part of it is measured here
     settings.write_text(f"[run]\ndata_file = {tmp_path / '.coverage'}\n")
     environment = {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE_")}

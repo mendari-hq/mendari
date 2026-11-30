@@ -20,7 +20,7 @@ from mendari.evals import figures, leaderboard, ranking, stats
 from mendari.evals.render import shown
 from tests.conftest import CHART_DIR, CLINICAL_DIR, ROOT, TRIAGE_DIR
 from tests.support.engine import published
-from tests.support.timing import bound
+from tests.support.timing import time_bound
 
 # The test fixtures' agents, each published in a test with its own benchmark (`published`).
 FIXTURES = {"triage": TRIAGE_DIR, "clinical-review": CLINICAL_DIR, "chart-summary": CHART_DIR}
@@ -182,7 +182,7 @@ def test_a_registry_leaderboard_too_large_to_work_out_on_every_read_is_none() ->
     rows = [{**row, "n": i + 1} for i in range(16500)]
     started = time.monotonic()
     served = figures.registry({"leaderboard": {"rows": rows}, "digest": None, "version": "1"})
-    assert served["leaderboard"] is None and time.monotonic() - started < bound(0.2)
+    assert served["leaderboard"] is None and time.monotonic() - started < time_bound(0.2)
     small = figures.board({"rows": rows[:2000]}, None, "1")  # the groups are counted once
     assert len(small["groups"]) == 2000
 
@@ -301,7 +301,7 @@ def test_a_malformed_board_is_refused_and_the_registry_shows_none(rows: list[Any
     with pytest.raises((TypeError, ValueError)):
         figures.board({"rows": rows}, None, None)
     served = figures.registry({"version": "1.0.0", "digest": None, "leaderboard": {"rows": rows}})
-    assert served["leaderboard"] is None and time.monotonic() - started < bound(1.0)
+    assert served["leaderboard"] is None and time.monotonic() - started < time_bound(1.0)
 
 
 def test_an_unknown_cost_or_latency_is_not_malformed() -> None:

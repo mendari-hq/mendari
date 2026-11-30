@@ -39,7 +39,7 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 # three parts side by side, and the job coverage), held to floors that only rise
 # (tests/baselines/coverage.json; --update raises them); --base measures the lines a change
 # touched. With MENDARI_TEST_DATABASE_URL a whole run measures what CI does. --suite-part 2/3: a part.
-# A test's upper bound of time is `bound(seconds)` (tests/support/timing.py): none under the tracer.
+# A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 4 to 6

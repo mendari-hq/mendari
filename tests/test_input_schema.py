@@ -22,7 +22,7 @@ from mendari.core.schema_graph import _graph
 from mendari.errors import AgentValidationError
 from tests.conftest import FIXTURE_AGENTS, ROOT, TRIAGE_DIR, message
 from tests.support.engine import SCHEMA, pulled, sorter
-from tests.support.timing import bound
+from tests.support.timing import time_bound
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 BODY = ("properties", "message", "properties", "body")
@@ -342,7 +342,7 @@ def test_nested_unevaluated_keywords_are_refused_at_load_and_quickly(tmp_path: P
     assert input_schema._nesting(schema) == 29 and counted[:2] == (43, 3)
     started = time.perf_counter()
     assert refused(root) == [f"input schema: #/$defs/d0: {UNEVALUATED_AGAIN}"]
-    assert time.perf_counter() - started < bound(2)
+    assert time.perf_counter() - started < time_bound(2)
 
     def through_a_property(schema: dict[str, Any]) -> None:
         inner: dict[str, Any] = {}

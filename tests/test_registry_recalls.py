@@ -25,7 +25,7 @@ from mendari.hub import yank
 from mendari.hub.client import agents_cache, pull
 from mendari.server.app import create_app
 from mendari.server.recalls import UNSIGNED, RecallWatch, fetch_signs, fetch_yanks
-from tests.support.timing import bound
+from tests.support.timing import time_bound
 from tests.test_hub_client import Hub, copy_agent, hub  # noqa: F401 - the live registry fixture
 from tests.test_registry_engine import BILL, outside_sorter
 
@@ -372,7 +372,7 @@ def test_a_registrys_answer_is_bounded_in_size_time_and_shape(local_registry: st
     started = time.monotonic()
     with pytest.raises(MendariError, match="took too long"):
         fetch_yanks(f"{local_registry}/drip", deadline_s=0.5)
-    assert time.monotonic() - started < bound(1.9)
+    assert time.monotonic() - started < time_bound(1.9)
 
 
 def test_whether_a_registry_has_a_key_is_read_from_its_status_only(local_registry: str) -> None:
