@@ -356,9 +356,10 @@ jobs:
     # recorded as equivalent fails, named by its function and its mutation; so does a record a
     # test kills or that matches nothing, a record whose code changed since its reason was
     # checked, a function with no mutant and no record, more than five mutants that hang their
-    # tests, a verdict that is not killed or survived, and a score under the floor. It takes 4
-    # to 6 minutes, well inside the job `test` (11 to 18), so it runs on every change. A
-    # required check, with `coverage`.
+    # tests, a verdict that is not killed or survived, and a score under the floor. It took 4
+    # to 6 minutes on CI for 1,305 mutants (2026-11-29), and 2.7 on a Mac for the 1,578 of
+    # 2026-11-30, well inside the job `test` (11 to 18), so it runs on every change. A required
+    # check, with `coverage`.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

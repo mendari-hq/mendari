@@ -51,13 +51,21 @@ automated.
     statements under the lock at all 98 places in the required test job.
   - [x] Branch coverage, and a mutation score for the pure gate code, with floors. Branch
     `eng/e0-test-measures` (2026-11-29): its engineer's session ended; taken over, reviewed
-    and finished; not merged yet. `core/` 96.74% of statements and 92.77% of branches, the
-    package 96.31% and 91.95%, measured by the job `coverage-run` in three parts beside `test`,
-    which runs as before, untraced: a pull request waits no longer. A floor for each part; the
-    lines a change touches at 90% (main's last 60 changes: median 95.6%, one in five under
-    90%), the gate code's at 100%. The gate code's mutation score 100%: 1,305 mutants, 1,292
-    killed, 13 equivalent with their reasons; the job `mutation`, 4 to 6 minutes, on every
-    change.
+    and finished; reviewed again (2026-11-30) and its eleven findings fixed; not merged yet.
+    `core/` 96.76% of statements and 92.79% of branches, the package 96.32% and 91.96%,
+    measured by the job `coverage-run` in three parts beside `test`, which runs as before,
+    untraced: a pull request waits no longer. A floor for each part, 0.1 point or two
+    statements or branches under its figure, whichever is more; every file measured; the gate
+    code run whole; the lines a change touches at 90%, by any line of a statement and with no
+    line a move brought (main's last 60 changes: median 95.7%, 11 under 90%). The gate code's
+    mutation score 100%: 1,578 mutants, 1,564 killed, 14 equivalent with their reasons, over
+    the bodies of every function mutmut mutates, the validators' and properties' work
+    included (the review found it covered none of it); 25 functions with no mutant recorded
+    with why; each record tied by a hash to the code its reason rests on; the values at module
+    and class level held by `tests/test_gate_constants.py`. The job `mutation` on every change
+    (4 to 6 minutes on CI for 1,305 mutants; the 1,578 took 2 minutes 44 on a Mac, and CI's
+    time for them is the pull request's run to measure). Still to do: `coverage` and
+    `mutation` made required checks of main once this merges.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
   - [x] The standard as a test: each statement names its checks (#386,

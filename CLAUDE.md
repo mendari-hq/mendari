@@ -42,11 +42,11 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 # A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
-# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 4 to 6
-# minutes): every survivor is killed by a test or recorded as equivalent, and every function
-# with no mutant recorded as unmutated, in tests/baselines/mutation.json; a record holds the
-# hash of the code its reason rests on, and check_mutants.py says the new one when that code
-# changes. mutants/ keeps verdicts between runs: remove it for a fresh one.
+# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation; 2.7
+# minutes on a Mac): every survivor is killed by a test or recorded as equivalent, and every
+# function with no mutant recorded as unmutated, in tests/baselines/mutation.json; a record
+# holds the hash of the code its reason rests on, and check_mutants.py says the new one when
+# that code changes. mutants/ keeps verdicts between runs: remove it for a fresh one.
 rm -rf mutants && PYTHONHASHSEED=0 uv run mutmut run && uv run python scripts/check_mutants.py
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
