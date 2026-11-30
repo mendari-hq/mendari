@@ -41,7 +41,7 @@ import httpx
 
 from mendari.core.https_only import is_local_host
 from mendari.errors import ProviderError
-from mendari.providers.http import Budgeted
+from mendari.providers.http import Budgeted, pool_size
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 # The NAT64 well-known prefix (RFC 6052): its last 32 bits are an IPv4 address.
@@ -215,13 +215,14 @@ class PublicOnly(Budgeted):
 
 class _PublicTransport(httpx.HTTPTransport):
     """httpx's transport over a pool that connects through `PublicOnly`, and never through a
-    proxy: the check is of the address the connection is opened to."""
+    proxy: the check is of the address the connection is opened to. It holds `connections`, a
+    connection for every call the process may make at once (`http.size_pools`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, connections: int) -> None:
         super().__init__(trust_env=False)
         self._pool = httpcore.ConnectionPool(
             ssl_context=httpx.create_ssl_context(),
-            max_connections=32,
+            max_connections=connections,
             max_keepalive_connections=16,
             keepalive_expiry=5.0,
             network_backend=PublicOnly(),
@@ -230,15 +231,20 @@ class _PublicTransport(httpx.HTTPTransport):
 
 _LOCK = threading.Lock()
 _CLIENT: httpx.Client | None = None
+_SIZE = 0  # the connections `_CLIENT` was built to hold
 
 
 def public_client() -> httpx.Client:
     """The one client connections set in the console are called through where the deployment
-    lists no origins: no redirect, no proxy, public addresses only (`PublicOnly`)."""
-    global _CLIENT
+    lists no origins: no redirect, no proxy, public addresses only (`PublicOnly`), holding as
+    many connections as the deployment's own client (`http.pool_size`)."""
+    global _CLIENT, _SIZE
     with _LOCK:
+        if _CLIENT is not None and pool_size() != _SIZE:
+            _CLIENT.close()  # sized for another count of calls: built again
         if _CLIENT is None or _CLIENT.is_closed:
+            _SIZE = pool_size()
             _CLIENT = httpx.Client(
-                transport=_PublicTransport(), follow_redirects=False, trust_env=False
+                transport=_PublicTransport(_SIZE), follow_redirects=False, trust_env=False
             )
         return _CLIENT

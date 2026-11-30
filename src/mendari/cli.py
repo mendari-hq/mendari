@@ -25,6 +25,7 @@ from mendari.core.audit import HOLD_TRIES_S, SYSTEM_ID, AuditStore, break_glass_
 from mendari.core.decision import Decision
 from mendari.core.registry import discover, newest, resolve_agent
 from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
+from mendari.providers import http as provider_http
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
@@ -5444,6 +5445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = build_parser().parse_args(arguments)
         if tenancy.is_blank(getattr(args, "org", None)):
             raise MendariError("--org names an organization: it is never empty")
+        _pools_for(args)
         code = int(args.handler(args))
         sys.stdout.flush()  # here, where a closed pipe is caught, not at interpreter exit
         return code
@@ -5469,6 +5471,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     finally:
         quiet()
+
+
+def _pools_for(args: argparse.Namespace) -> None:
+    """A command that decides on `--workers` threads makes as many remote calls at once: each pool
+    they go out through holds a connection for every one where that is more than it holds by
+    default, so that no call waits for one (ADR-0029, point 4; a server's are its slots')."""
+    workers = getattr(args, "workers", None)
+    if isinstance(workers, int) and workers > provider_http.DEFAULT_POOL_SIZE:
+        provider_http.size_pools(workers)
 
 
 _DEBUG_ON = ("1", "on", "true", "yes")

@@ -16,9 +16,10 @@ an OperationOutcome on FHIR routes (`transient`; `no-store` for a store that wri
 FHIR R4's code for a persistent store that is unavailable; `processing` for `PartlyDone`, which
 is not to be sent again unchanged), else JSON (CDS Hooks give an error no body of their own).
 A wait on the database that ran out (`StoreBusy`, ADR-0029), work that calls a model refused for
-want of a slot (`Overloaded`), and work a stop cut short (`Stopping`), carry a `Retry-After`
-drawn between 1 and 3 s (`retry_after_busy`): a fixed time would bring back together the callers
-that failed together; work a daily count cut short (`Exhausted`) is a `429` until midnight. The
+want of a slot (`Overloaded`), and work a stop cut short (`Stopping`), or a wait for a connection
+to the services the server calls (`ConnectionsFull`), carry a `Retry-After` drawn between 1 and
+3 s (`retry_after_busy`): a fixed time would bring back together the callers that failed
+together; work a daily count cut short (`Exhausted`) is a `429` until midnight. The
 security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a decision
 made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation run and not
 kept (`EvaluationUnrecorded`, `EvaluationCut`).
@@ -51,6 +52,8 @@ from mendari.errors import (
     AuthError,
     CdsHooksError,
     ClientError,
+    ConnectionsFull,
+    Cut,
     DecisionUnrecorded,
     EvaluationCut,
     EvaluationUnrecorded,
@@ -167,7 +170,7 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     code = _ISSUE_TYPE.get(status, "processing")
     if isinstance(error, AgentNotFoundError):
         code = "not-found"
-    if isinstance(error, StoreBusy | Overloaded | Stopping):
+    if isinstance(error, StoreBusy | Overloaded | Stopping | ConnectionsFull):
         code = "transient"
     if isinstance(error, WritesRefused):
         code = "no-store"  # FHIR R4: the persistent store is unavailable (a kind of transient)
@@ -186,15 +189,16 @@ def retry_after_busy() -> int:
 def retry_headers(error: MendariError) -> dict[str, str]:
     """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, for a
     daily budget or quota, which start over at local midnight (and work one cut short,
-    `Exhausted`), and for a busy store, a full process and work a stop cut short (drawn between
-    1 and 3 s: sent again, another instance takes it)."""
+    `Exhausted`), and for a busy store, a full process, work a stop cut short and a wait for a
+    connection to the services the server calls (drawn between 1 and 3 s: sent again, another
+    instance takes it, or this one once a connection is free)."""
     cause = error.cause if isinstance(error, EvaluationCut) else error
     spent = isinstance(error, ProviderError) and error.code in _SPENT
     if isinstance(error, RateLimited):
         seconds = error.retry_after
     elif spent or isinstance(cause, Exhausted):
         seconds = clock.seconds_until_tomorrow()
-    elif isinstance(cause, StoreBusy | Overloaded | Stopping):
+    elif isinstance(cause, StoreBusy | Overloaded | Stopping | ConnectionsFull):
         seconds = retry_after_busy()
     else:
         return {}
@@ -225,8 +229,9 @@ def log_busy(error: StoreBusy) -> None:
 
 def log_cut(error: EvaluationCut) -> None:
     """The security log's line for an evaluation the deployment cut short (ADR-0029, point 4):
-    `eval.unrecorded` with what cut it (`stop`, `budget_exhausted`, `quota_exhausted`) and, as
-    `count`, the remote calls whose usage the ledger could not keep either."""
+    `eval.unrecorded` with what cut it (`stop`, `budget_exhausted`, `quota_exhausted`,
+    `connections`) and, as `count`, the remote calls whose usage the ledger could not keep
+    either."""
     security_log.event(
         "eval.unrecorded", outcome="error", reason=error.reason, count=error.calls_unkept
     )
@@ -234,14 +239,14 @@ def log_cut(error: EvaluationCut) -> None:
 
 def answered(error: Unavailable) -> Unavailable:
     """What a request is answered for work that cannot be done now: `error`, unless it is a
-    busy store, or work the deployment cut short (`Stopping`, `Exhausted`, `EvaluationCut`), met
-    after the request's route kept part of its work (`core/db.py` `kept`), which is answered
-    `PartlyDone` (no `Retry-After`), and said in the security log (`store.partial`, with the
-    wait or the cut's reason). So an answer with a `Retry-After` never answers a request that
-    kept anything."""
+    busy store, or work the deployment cut short (`Cut`, `EvaluationCut`), met after the
+    request's route kept part of its work (`core/db.py` `kept`), which is answered `PartlyDone`
+    (no `Retry-After`), and said in the security log (`store.partial`, with the wait or the
+    cut's reason). So an answer with a `Retry-After` never answers a request that kept
+    anything."""
     if isinstance(error, StoreBusy):
         reason: str = error.wait
-    elif isinstance(error, Stopping | Exhausted | EvaluationCut):
+    elif isinstance(error, Cut | EvaluationCut):
         reason = error.reason
     else:
         return error

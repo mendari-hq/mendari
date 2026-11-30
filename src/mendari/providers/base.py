@@ -115,9 +115,10 @@ class Run:
     calls the deployment, rather than the agent, refused or cut would read safer than the agent
     is. Such a run is marked (`cut`) where the deployment stops the call, makes no call from
     then on (`refuse_if_cut`), and is never kept (`cut_short`). The deployment is Mendari's own
-    state at that moment: its store too busy to say what the call needs (`store_busy`), the
-    process told to stop (`refuse_if_cut`), or a daily count it keeps run out (`count_ran_out`).
-    What a call meets beyond it, as a live decision of the same case would, is the agent's: its
+    state at that moment: its store too busy to say what the call needs (`store_busy`), every
+    connection to the services it calls in use (`not_made`, `providers/http.py`), the process
+    told to stop (`refuse_if_cut`), or a daily count it keeps run out (`count_ran_out`). What a
+    call meets beyond it, as a live decision of the same case would, is the agent's: its
     service's answers and failures, its time under the bounds it is served with (its own
     timeout, the decision's deadline), and how it is set up here."""
 
@@ -160,18 +161,33 @@ def measuring() -> Iterator[Run]:
         RUN.reset(token)
 
 
+def _marked(cause: Unavailable, failure: ProviderError) -> ProviderError:
+    """`failure`, a remote call's failure for a reason of the deployment's own (`cause`), as a
+    live decision records it; the run the call belongs to (`measuring`), if any, is marked with
+    `cause`. Every mark a call's failure makes is made here (`tests/test_cut_evaluations.py`)."""
+    run = RUN.get()
+    if run is not None:
+        run.mark(cause)
+    return failure
+
+
+def not_made(cause: Unavailable, detail: str) -> ProviderError:
+    """The failure of a remote call the deployment did not make (ADR-0029, point 4), because
+    what it needs of Mendari's own could not be had now: its store too busy to say what the
+    call needs (`store_busy`), or a free connection to the service it calls, every one in use
+    (`ConnectionsFull`, `providers/http.py`). Its code is `unavailable`, which nothing else
+    makes but a run's refusal of its later calls (`refuse_if_cut`). A live decision so failed
+    goes to a person, recorded; a run (`measuring`) is marked, makes no other call, and is never
+    kept."""
+    return _marked(cause, ProviderError("unavailable", detail))
+
+
 def store_busy(busy: Unavailable, detail: str) -> ProviderError:
     """The failure of a remote call that a busy store stopped (ADR-0029): what the call needs
     from the store (its daily budget counted, its organization's connection read, the
-    deployment's allow-list) could not be had, so it is not made. Its code is `unavailable`,
-    which nothing else makes but a run's refusal of its later calls (`refuse_if_cut`). A live
-    decision so failed goes to a person, recorded; a run (`measuring`) is marked, makes no
-    other call, and is never kept. Every place a busy store stops a call makes its failure
-    here (`tests/test_unavailable.py`)."""
-    run = RUN.get()
-    if run is not None:
-        run.mark(busy)
-    return ProviderError("unavailable", detail)
+    deployment's allow-list) could not be had, so it is not made (`not_made`). Every place a
+    busy store stops a call makes its failure here (`tests/test_unavailable.py`)."""
+    return not_made(busy, detail)
 
 
 def count_ran_out(refused: ProviderError, metric: str) -> ProviderError:
@@ -181,9 +197,9 @@ def count_ran_out(refused: ProviderError, metric: str) -> ProviderError:
     marked, makes no other call, and is never kept, since the calls it had left would read as
     answers that failed. The budget's count (`CallBudget.acquire`) makes every such failure
     here (`tests/test_cut_evaluations.py`)."""
-    run, code = RUN.get(), refused.code
-    if run is not None and (code == "budget_exhausted" or code == "quota_exhausted"):
-        run.mark(Exhausted(code, metric))
+    code = refused.code
+    if code == "budget_exhausted" or code == "quota_exhausted":
+        return _marked(Exhausted(code, metric), refused)
     return refused
 
 

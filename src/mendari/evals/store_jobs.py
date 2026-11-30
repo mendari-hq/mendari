@@ -316,7 +316,8 @@ class JobStore:
     def _slice(self, org: str, row: Mapping[str, Any], done: int, total: int) -> _Slice:
         """Decide the next cases (one at least) within `SLICE_SECONDS`. A slice the deployment
         cut short (`providers.base.Run`: one of its remote calls not made, or cut, because its
-        store was busy, the process was told to stop, or a daily count it keeps ran out) decides
+        store was busy, every connection to the services it calls was in use, the process was
+        told to stop, or a daily count it keeps ran out) decides
         no case after it and keeps none of its cases, since its figures would count that call as
         an answer that failed: what its calls used is written to the usage ledger, and
         `EvaluationUnrecorded` (a busy store) or `EvaluationCut` is raised (ADR-0029, point 4),

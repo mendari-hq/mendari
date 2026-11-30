@@ -45,6 +45,7 @@ from mendari.providers.agent import ENDPOINT_ENV as AGENT_ENDPOINT_ENV
 from mendari.providers.agent import Connection
 from mendari.server import sessions
 from mendari.server.auth import Auth, AuthSettings, org_of
+from mendari.server.capacity import EVAL_WORKERS
 from mendari.server.recalls import RecallWatch
 from mendari.server.shared import AgentFilter, AgentId, log_event, operators_hold, principal_of
 from mendari.standards import cds_hooks
@@ -60,7 +61,6 @@ class EvalRequest(BaseModel):
 
 # Evaluations that call a metered, network-bound provider must fit one function invocation.
 REMOTE_EVAL_LIMIT = 200
-REMOTE_EVAL_WORKERS = 8
 
 
 def _with_figures(report: dict[str, Any]) -> dict[str, Any]:
@@ -524,7 +524,7 @@ def add_eval_routes(
             dataset = dataset.head(min(request.limit or REMOTE_EVAL_LIMIT, REMOTE_EVAL_LIMIT))
         elif request.limit:
             dataset = dataset.head(request.limit)
-        workers = REMOTE_EVAL_WORKERS if decision.is_remote else 1
+        workers = EVAL_WORKERS if decision.is_remote else 1  # what the outbound pools count
         log_event(http, "eval.run", ids=[agent.id], count=len(dataset.records))
         run = evaluation(decision, dataset, workers=workers, store=store)
         report = run.report

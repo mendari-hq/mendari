@@ -234,9 +234,9 @@ _WAITED = {
 class Unavailable(MendariError):
     """The work cannot be done here now, and nothing of it was done: the store's database is
     busy (`StoreBusy`) or writes nothing (`WritesRefused`), or this process runs as much as it
-    may (`Overloaded`), or the deployment cut short work whose figures are an agent's
-    (`Stopping`, `Exhausted`, `EvaluationCut`). A route answers `503` (`status`; a daily count
-    that ran out, `429`). It is never a failure of the work itself: code
+    may (`Overloaded`), or the deployment cut short work whose figures are an agent's (`Cut`,
+    `EvaluationCut`). A route answers `503` (`status`; a daily count that ran out, or a rate
+    limit, `429`). It is never a failure of the work itself: code
     that catches `MendariError` to make an answer of its own (a 404, a 422, a job failed, a
     provider's error, an agent listed as broken) lets it through first, with `except
     Unavailable: raise` ahead of its own clause, or answers it on purpose
@@ -328,13 +328,27 @@ class PartlyDone(Unavailable):
 
 
 # What cuts short work whose figures are an agent's, other than a busy store (ADR-0029, point 4).
-CutReason = Literal["stop", "budget_exhausted", "quota_exhausted"]
+CutReason = Literal["stop", "budget_exhausted", "quota_exhausted", "connections"]
 # Which setting sets the deployment's daily budget of a provider type's calls
 # (`settings.daily_limits`).
 _BUDGET_SETTING = {"llm": "MENDARI_LLM_DAILY_LIMIT"}
 
 
-class Stopping(Unavailable):
+class Cut(Unavailable):
+    """The deployment, not the agent, cut short work whose figures are an agent's (ADR-0029,
+    point 4: an evaluation, an evaluation job's slice, a connection's check, each a
+    `providers.base.Run`), for a reason of its own that says nothing of the agent: this process
+    was told to stop (`Stopping`), a daily count it keeps ran out (`Exhausted`), or every
+    connection it keeps to the services it calls was in use (`ConnectionsFull`). The calls the
+    work had left were not made, so nothing of it is kept: a missing answer would count as one
+    that failed, and its figures read safer than the agent is. `reason` is the fixed code the
+    security log gives it (`eval.unrecorded`), `advice` what to do, in a person's words."""
+
+    reason: CutReason
+    advice: str
+
+
+class Stopping(Cut):
     """This process was told to stop (ADR-0029, point 8) while work whose figures are an agent's
     ran (an evaluation, a job's slice, a connection's check: `providers.base.Run`): from the
     signal on, the drain refuses or cuts every call, which says nothing of the agent, so such
@@ -356,7 +370,7 @@ class Stopping(Unavailable):
         )
 
 
-class Exhausted(Unavailable):
+class Exhausted(Cut):
     """A daily count this deployment keeps ran out while work whose figures are an agent's ran
     (ADR-0029, point 4): its budget of a provider type's calls (`budget_exhausted`; `metric` is
     the provider type) or an organization's quota (`quota_exhausted`; `metric` is the quota's,
@@ -390,18 +404,41 @@ class Exhausted(Unavailable):
         )
 
 
+class ConnectionsFull(Cut):
+    """Every connection this process keeps to the services it calls was in use, and a remote
+    call of work whose figures are an agent's waited for one until its time ran out (ADR-0029,
+    point 4): the call was not made, which says nothing of the agent its service would have
+    answered for. Each pool holds a connection for every call the process's slots admit at once
+    (`server/capacity.py` `most_calls`), so it is the backstop of a bound that should hold. A
+    route answers `503` with a `Retry-After`."""
+
+    status = 503
+    reason: CutReason = "connections"
+    advice = (
+        "this server's connections to the services it calls were all in use, and a call waited "
+        "for one until its time ran out: send it again in a moment"
+    )
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This server's connections to the services it calls were all in use, so a call "
+            "this needed was not made and nothing of it was kept. Send it again in a moment."
+        )
+
+
 class EvaluationCut(Unavailable):
     """An evaluation, or an evaluation job's slice, that the deployment cut short (ADR-0029,
-    point 4), `cause` saying how: this process was told to stop (`Stopping`), or a daily count it
-    keeps ran out (`Exhausted`). The calls it had left were not made, or were cut, and an
-    evaluation counts a missing answer as wrong and a case that does not automate as no
-    automated miss, so its report would read safer than the agent is: no report is saved and
-    none of its cases kept, a job's slice gives its claim back, and what its remote calls used
-    is in the usage ledger (`calls_unkept` counts the calls whose usage the ledger could not
-    keep either). A route answers as its cause does (`503` at a stop, `429` for a count, each
-    with its `Retry-After`), and the security log says `eval.unrecorded` with the reason."""
+    point 4), `cause` saying how (`Cut`): this process was told to stop, a daily count it keeps
+    ran out, or every connection to the services it calls was in use. The calls it had left
+    were not made, or were cut, and an evaluation counts a missing answer as wrong and a case
+    that does not automate as no automated miss, so its report would read safer than the agent
+    is: no report is saved and none of its cases kept, a job's slice gives its claim back, and
+    what its remote calls used is in the usage ledger (`calls_unkept` counts the calls whose
+    usage the ledger could not keep either). A route answers as its cause does (`503` at a stop
+    or with every connection in use, `429` for a count, each with its `Retry-After`), and the
+    security log says `eval.unrecorded` with the reason."""
 
-    def __init__(self, cause: Stopping | Exhausted, *, calls_unkept: int = 0):
+    def __init__(self, cause: Cut, *, calls_unkept: int = 0):
         self.cause = cause
         self.reason: CutReason = cause.reason
         self.status = cause.status

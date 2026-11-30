@@ -15,6 +15,14 @@ remains of the attempt (`Budgeted`), and on any client a response read in chunks
 end. Not bounded, as before: looking a name up, and a name of the deployment's with several
 addresses, which is tried at each with what remained when connecting began.
 
+Every call of the process goes out through a pool of connections the whole process shares (the
+deployment's client here, and `reach.public_client`). Each holds a connection for every call
+the process may make at once (`size_pools`: a server's slots, `server/capacity.py`
+`most_calls`; a command's workers), so that no call waits for one. A call that waits anyway
+until its time runs out was never sent: it is the deployment's failure, not the agent's
+(ADR-0029, point 4), and fails as one the deployment did not make (`not_made`, `unavailable`),
+which marks the run it belongs to (`ConnectionsFull`).
+
 A deployment may also list the origins its remote providers may be called at
 (`MENDARI_PROVIDER_ALLOWED_ORIGINS`, comma-separated, read as `MENDARI_FHIR_ALLOWED_SERVERS` is).
 Unset, nothing more is checked than before: every endpoint comes only from the deployment's own
@@ -45,9 +53,15 @@ import httpcore
 import httpx
 
 from mendari.core.text import well_formed
-from mendari.errors import MendariError, ProviderError, ProviderErrorCode, Unavailable
+from mendari.errors import (
+    ConnectionsFull,
+    MendariError,
+    ProviderError,
+    ProviderErrorCode,
+    Unavailable,
+)
 from mendari.providers import deadline
-from mendari.providers.base import store_busy
+from mendari.providers.base import not_made, store_busy
 from mendari.standards.fhir_client import allowed_servers, origin_of
 
 MAX_RESPONSE_BYTES = 65_536
@@ -55,9 +69,16 @@ _LOCAL_HOST = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\]|::1)\Z")
 ALLOWED_ORIGINS_ENV = "MENDARI_PROVIDER_ALLOWED_ORIGINS"
 # Why a call was not made when the store was too busy to say where it may go (`store_busy`).
 ALLOW_LIST_BUSY = "the provider allow-list could not be read now: the database was busy"
+# Why a call was not made when every connection of its pool was in use until its time ran out.
+CONNECTIONS_FULL = "every connection to the services this server calls was in use"
+# The connections each pool holds where the process said nothing (`size_pools`): a command's
+# default workers, eight, and room to spare.
+DEFAULT_POOL_SIZE = 64
 _ORIGINAL_CLIENT = httpx.Client
 _POOL_LOCK = threading.Lock()
 _POOLED_CLIENT: httpx.Client | None = None
+_POOL_SIZE = DEFAULT_POOL_SIZE  # what each pool is to hold (`size_pools`)
+_POOLED_SIZE = 0  # what the deployment's client was built with
 # When the attempt under way ends (`time.monotonic`), for the steps of its connection to wait at
 # most until (`Budgeted`); None outside one. Per thread: one attempt per connection at a time.
 _ATTEMPT_ENDS: ContextVar[float | None] = ContextVar("attempt_ends", default=None)
@@ -131,17 +152,38 @@ class _BudgetedStream(httpcore.NetworkStream):
         return self._stream.get_extra_info(info)
 
 
+def pool_size() -> int:
+    """The connections each pool the providers call through holds (`size_pools`)."""
+    return _POOL_SIZE
+
+
+def size_pools(calls: int) -> None:
+    """Give each pool the providers call through (the deployment's client, each proxy's pool
+    beside it, and `reach.public_client`) a connection for every one of `calls` remote calls the
+    process may make at once, so that no call waits for one (ADR-0029, point 4): a server's is
+    what its slots admit (`server/capacity.py` `most_calls`), a command's its workers. Set
+    before the first call; a pool built with another size is built again, empty, at its next
+    use."""
+    global _POOL_SIZE
+    with _POOL_LOCK:
+        _POOL_SIZE = calls
+
+
 def _shared_client() -> httpx.Client:
     """Thread-safe pooled HTTP client for production calls (reuses TCP/TLS sessions). It reads
     a proxy from the environment as httpx does, and every pool it connects through, its own and
-    a proxy's, holds each attempt to its time (`Budgeted`): httpx takes no network backend, so
-    each pool is given one after it is built (`reach` builds its own transport's pool)."""
-    global _POOLED_CLIENT
+    a proxy's, holds `pool_size()` connections and each attempt to its time (`Budgeted`): httpx
+    takes no network backend, so each pool is given one after it is built (`reach` builds its
+    own transport's pool)."""
+    global _POOLED_CLIENT, _POOLED_SIZE
     with _POOL_LOCK:
+        if _POOLED_CLIENT is not None and _POOLED_SIZE != _POOL_SIZE:
+            _POOLED_CLIENT.close()  # sized for another count of calls: built again
         if _POOLED_CLIENT is None or _POOLED_CLIENT.is_closed:
+            _POOLED_SIZE = _POOL_SIZE
             _POOLED_CLIENT = _ORIGINAL_CLIENT(
                 follow_redirects=False,
-                limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
+                limits=httpx.Limits(max_connections=_POOLED_SIZE, max_keepalive_connections=32),
             )
             for transport in (_POOLED_CLIENT._transport, *_POOLED_CLIENT._mounts.values()):
                 pool = getattr(transport, "_pool", None)  # None: a pattern with no proxy
@@ -379,6 +421,10 @@ def _post_once(
                 if size > max_bytes:
                     raise ProviderError("invalid_response", "response too large")
                 chunks.append(chunk)
+    except httpx.PoolTimeout:
+        # Every connection of the process's pool was in use until the attempt's time ran out:
+        # the call was never sent, which says nothing of the service it was for (ADR-0029).
+        raise not_made(ConnectionsFull(), CONNECTIONS_FULL) from None
     except httpx.TimeoutException:
         raise ProviderError("timeout") from None
     except httpx.HTTPError as error:

@@ -48,6 +48,7 @@ from mendari.core.registry import SearchPath
 from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
+from mendari.providers import http as provider_http
 from mendari.providers import provider_allow_list
 from mendari.server import api_docs, security_log, sessions
 from mendari.server.agent_routes import (
@@ -59,7 +60,7 @@ from mendari.server.agent_routes import (
 from mendari.server.audit_routes import add_audit_routes, newest_signed_for
 from mendari.server.auth import Auth, add_auth_routes, auth_settings
 from mendari.server.backend_services import add_backend_routes, backend_settings
-from mendari.server.capacity import ModelWork
+from mendari.server.capacity import ModelWork, most_calls
 from mendari.server.cds_clients import CdsOpenMode, cds_clients, cds_sandbox
 from mendari.server.connection_routes import add_connection_routes
 from mendari.server.cors import Cors
@@ -311,6 +312,9 @@ def create_app(
     threads = settings.threads()
     most_work = settings.max_decisions(threads)
     work_share = settings.max_decisions_per_org(most_work, threads)
+    # Each pool the remote calls go out through holds one connection for every call the slots
+    # admit at once, so that no call waits for one: a wait there is the deployment's (ADR-0029).
+    provider_http.size_pools(most_calls(most_work, threads))
     # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
     stop = Stop(settings.drain_s())  # likewise
     security_log.configure()

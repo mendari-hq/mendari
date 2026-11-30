@@ -24,6 +24,11 @@ draft's tests and the proposed results, and the connection check.
   and one that is set holds all the same. "More than one" is what this process knows: more
   than one organization's record when it started (memberships mode), or work asked for by more
   than one since.
+- **What the slots admit is what the outbound pools hold** (`most_calls`): a piece of work makes
+  one remote call at a time but an evaluation, which makes `EVAL_WORKERS`, so each pool of
+  connections the calls go out through (`providers/http.py` `size_pools`) holds one for every
+  call the slots admit at once, and no call waits for one: a call that did would fail for the
+  deployment's own reason, not its agent's.
 """
 
 from __future__ import annotations
@@ -35,6 +40,10 @@ from typing import Literal
 
 # The slots CDS Hooks keep for themselves, at most.
 CDS_SLOTS = 4
+# The remote calls an evaluation makes at once (`server/agent_routes.py`, its decisions on as
+# many threads): the most of any piece of work. Every other makes one at a time (a job's slice,
+# a hook's orders, a check's variants and a composite's members are asked in turn).
+EVAL_WORKERS = 8
 
 Kind = Literal["work", "cds"]
 # Why a piece of work was refused (`decide.shed`): every slot it may take is taken, or its
@@ -65,6 +74,18 @@ def model_work(method: str, path: str) -> Kind | None:
 def cds_slots(total: int) -> int:
     """The slots kept for CDS Hooks of `total`: four, or a quarter where that is less."""
     return min(CDS_SLOTS, total // 4)
+
+
+def most_calls(total: int, threads: int) -> int:
+    """The most remote calls a process's work makes at once, as its slots admit it (ADR-0029,
+    point 4): each slot every route shares held by an evaluation, with its `EVAL_WORKERS` calls
+    under way, and each slot CDS Hooks keep by a hook, with one; with no bound on the slots
+    (`total` 0), each of the `threads` an evaluation's. Each pool of connections the calls go
+    out through holds this many (`providers/http.py` `size_pools`)."""
+    if total == 0:
+        return threads * EVAL_WORKERS
+    kept = cds_slots(total)
+    return (total - kept) * EVAL_WORKERS + kept
 
 
 @dataclass(frozen=True)
