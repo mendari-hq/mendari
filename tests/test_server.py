@@ -25,6 +25,7 @@ from mendari.core.decision import Decision
 from mendari.core.registry import SearchPath, discover
 from mendari.evals import evaluate, resolve_dataset
 from mendari.providers import slots_without_model
+from mendari.server import app as app_module
 from mendari.server.app import (
     DASHBOARD_DIR,
     DEMO_AGENT,
@@ -435,9 +436,10 @@ def test_a_release_offers_the_demo_agent_first(
 # Decision, records no deployment and waits on no lock, whatever an agent holds or a decision is
 # doing (a signed-in caller's session may be refreshed, as on any route).
 # An agent's deployment is recorded on its first use instead (tests/test_governance.py).
-# Health's own work, in the process's CPU time: milliseconds (re-check 3: 5 ms alone, 18 ms at
-# most at load 135), where a decision on the pathological agent would compute for seconds. Not wall
-# time, which a loaded machine stretches while the work stays the same (0.119 s, at load 80).
+# Health's own work, in the CPU time of the thread that computes its answer: milliseconds, where a
+# decision on the pathological agent would compute for seconds. Not wall time, which a loaded
+# machine stretches while the work stays the same (0.119 s, at load 80), nor the process's CPU,
+# which the worker's other threads add to (0.71 s once, in a whole-suite run).
 HEALTH_CPU_S = 0.25
 BUSY_HEALTH_BOUND_S = 0.5  # beside a decision spending its whole CPU budget in another thread
 # Ten thousand characters (the most a bounded agent reads) on which each of `SLOW` takes about
@@ -521,6 +523,29 @@ def searches_timed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, float]]
 
     monkeypatch.setattr(patterns._Re2Pattern, "finditer", finditer)
     return steps
+
+
+def details_cpu(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The CPU each health answer's details took in the thread that computed them
+    (`time.thread_time`), for the app made next: what health itself does, whatever the process's
+    other threads do meanwhile."""
+    spent: list[float] = []
+    real = app_module.health_details_for
+
+    def made(*args: Any, **kwargs: Any) -> Any:
+        details = real(*args, **kwargs)
+
+        def timed(*inner: Any, **named: Any) -> Any:
+            began = time.thread_time()
+            try:
+                return details(*inner, **named)
+            finally:
+                spent.append(time.thread_time() - began)
+
+        return timed
+
+    monkeypatch.setattr(app_module, "health_details_for", made)
+    return spent
 
 
 def health_span(client: TestClient) -> tuple[float, float]:
@@ -612,18 +637,19 @@ def test_health_answers_within_its_bound_with_a_pathological_agent_loaded(
 ) -> None:
     """An owned agent runs its patterns on `re`, so a decision on this one would hold the
     interpreter for as long as it backtracks (LP-16 conflict 15); loaded, it costs health
-    nothing, from the first call on: no decision built, nothing written, and milliseconds of the
-    process's CPU."""
+    nothing, from the first call on: no decision built, nothing written, and milliseconds of CPU
+    in the thread that computes health's answer. Not the process's CPU, which every other thread
+    of a test worker adds to (0.71 s once, in a whole-suite run at load 38)."""
     nested = [{"name": "nested", "pattern": "(a+)+$", "weight": 8}]
     root = outside_copy(agent_copy, "someone/triage", nested)
     paths = [SearchPath(root.parent, "local"), SearchPath(FIXTURE_AGENTS, "maintained")]
+    spent = details_cpu(monkeypatch)
     client = TestClient(create_app(db_path=tmp_path / "a.db", agents_paths=paths))
     built = decisions_built(monkeypatch)
     writes = exclusive_sessions(monkeypatch)
     for _ in range(3):
-        cpu = time.process_time()
         health_span(client)
-        assert time.process_time() - cpu < HEALTH_CPU_S
+    assert len(spent) == 3 and max(spent) < HEALTH_CPU_S, spent
     health = client.get("/api/health").json()
     assert health["providers"]["someone/triage"] == OFFLINE
     assert health["agents_by_origin"]["local"] == 1
