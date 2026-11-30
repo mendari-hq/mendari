@@ -50,8 +50,11 @@ automated.
     signed-in decision costs 30 round trips, 10 under the chain's lock; a ratchet holds the
     statements under the lock at all 98 places in the required test job.
   - [ ] Branch coverage, and a mutation score for the pure gate code, with floors.
-  - [ ] Images signed, with provenance; the release verifies what it published; the wheel
-    and the sdist rebuild to the same bytes.
+  - [x] Images signed, with provenance; the release verifies what it published; the wheel
+    and the sdist rebuild to the same bytes (#394, merged 2026-11-29): cosign keyless and
+    build provenance on each image by digest, PyPI published last, a job `verify-release`
+    that checks everything with no credential (`scripts/verify_release.py`, which anyone can
+    run for any version). 0.2.2 is the first release signed this way.
   - [x] The standard as a test: each statement names its checks (#386,
     `docs/engineering-standard.md`, `tests/test_engineering_standard.py`).
 - [x] Wave E1's design reviewed before any code (2026-11-28), with the released 0.1.2 and
@@ -98,7 +101,8 @@ automated.
 - [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table. Built on
   branch `eng/e1b-bounds` (2026-11-29): its first engineer's session ended with the second half
   unrun; taken over, reviewed, finished and measured (ADR-0029, "What building it found").
-  Not merged or released yet; the version is bumped with the release.
+  PR #395, draft; the version is 0.2.2 on the branch, and the older-releases job runs the
+  released 0.2.1 too, at this release's mark, both ways (going back to it).
   - [x] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder (`tests/test_bounds.py`).
   - [x] Two pools: four for reads, two for writes.
@@ -117,13 +121,23 @@ automated.
   - [ ] Left for wave E3, measured: counters waiting behind a frozen holder of their row take
     the readers' connections in turn until the database ends the holder (15 s): reads waited
     up to 10 s, readiness failed three times. Bounded, not yet apart.
-  - [ ] Unexplained, seen once: one full Postgres run of four hung at its end in
+  - [x] Unexplained, seen once, not seen again in CI or the reviews: one full Postgres run of
+    four hung at its end in
     `tests/test_two_organizations.py::test_every_route_called_as_two_organizations_shows_neither_the_others_data[memberships-postgres]`
     (its main thread waiting on a request whose thread waited on the database; no lock wait
     in `pg_stat_activity`). It passed in the other three full runs, alone three times and in
-    three rounds of its file under load. Run CI with `-o faulthandler_timeout=600` until a
-    repeat shows its stack, or it is clear none comes.
-  - [ ] Two reviews by engineers who built none of it; merge; release 0.2.2.
+    three rounds of its file under load. The first review found the likely cause in the test
+    container, not the product: started without CI's settings (no `fsync`), it logged
+    checkpoints of 509 and 639 s, which stall commits as the hang was seen.
+  - [x] Two reviews by engineers who built none of it (2026-11-29): no path where a busy store
+    lets a decision automate or a refused decision keeps a text; thirteen and nine defects,
+    each fixed test first (ADR-0029, "What the reviews found"): a busy store taken for a failure
+    of the work at 58 places (`Unavailable`, `tests/test_unavailable.py`); an evaluation a busy
+    store made look safe, now never kept; the open behind one stalled writer; a frozen
+    database (a client-side watchdog); a record past its deadline; the stop; callers retrying a
+    503 with a Retry-After; the shapes and the settings.
+  - [ ] A third engineer re-checks the fixes; merge; release 0.2.2 (the first signed release:
+    the owner approves `ghcr`, then `pypi`).
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
   model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives

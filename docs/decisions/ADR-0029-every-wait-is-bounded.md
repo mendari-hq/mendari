@@ -13,6 +13,8 @@ It changes no decision in normal running. Under overload it refuses work that us
 
 Built on 2026-11-29 (wave E1b), test first. Where building it departed from the text below, or
 said more than it did, the text was changed and "What building it found" says what and why.
+Two engineers who wrote none of it then reviewed what was built, and what they found was fixed
+before the release: "What the reviews found" says what, and what was done.
 
 ## Context
 Read from the code and measured on 2026-11-28:
@@ -308,6 +310,86 @@ five quiet runs of 0.2.2 spread too widely where one caller decides with the dat
 away (15.3 to 20.6 a second, as the delay the proxy really added varied from 1.33 to 1.58 ms),
 and a baseline taken from them would loosen every row's check from 20% to 33%. The round trip
 0.2.2 gains is held exactly by the round trips' own baseline (`tests/test_round_trips.py`).
+
+## What the reviews found
+
+Two engineers who wrote none of the change reviewed it once it was built: one for correctness
+under load and failure, one for what it promises callers, safety and operators, and what it
+costs. Neither found a path where a busy store lets a decision automate, or where a refused
+decision carries or keeps an agent's text. They found thirteen and nine defects, three of them
+the same. Each was fixed test first, and the text above says what the fixes made true.
+
+- **A busy store taken for a failure of the work.** Fifty-eight places caught every Mendari
+  error to make an answer of their own, and so made one of a wait that ran out: an evaluation
+  job failed for good, a promoted store agent a `404` kept five seconds, a draft's tests, a job
+  and a comparison a `422`, the registry a `500`, an agent's connection that could not be read a
+  token that does not open (and the decision recorded so). A busy store, a store that writes
+  nothing and a full process now share one base, `Unavailable` (a `MendariError` still), let
+  through ahead of every such catch or answered on purpose; `tests/test_unavailable.py` holds
+  the package to it.
+- **An evaluation that a busy store made look safe.** A call whose budget could not be counted
+  failed as `unavailable`, and an evaluation counts a case that does not automate as no
+  automated miss: with the store busy, the triage fixture's twelve cases all abstained, its four
+  automated critical misses left the report, and the report was saved as the agent's. An
+  evaluation that cannot count a call's budget now makes no further call and is never kept: its
+  route answers `503` and saves nothing, a job's slice is tried again, and the figures are a free
+  run's. A paid evaluation whose save meets a busy store is tried until its deadline; then its
+  usage is written and the answer says it was not kept (`EvaluationUnrecorded`,
+  `eval.unrecorded`).
+- **The open behind one stalled writer.** `CREATE INDEX IF NOT EXISTS` locks its table before it
+  finds the index, so while one stalled writer held a row of a counter's table every open (a
+  cold start, the break-glass hold) failed at the lock's bound, and queued that table's writers
+  behind it. An open of a current store runs only what its catalog says is missing, and the
+  break-glass hold tries its open again with the hold, for the minute.
+- **A database that stops answering.** Every bound was the server's, and a frozen server
+  enforces none: a read waited 20 s, until the database was unpaused. Every connection now has
+  a connect timeout, keepalives and, on Linux, a user timeout, which end a dead peer in about a
+  minute. A frozen server or pooler still acknowledges TCP, so a watchdog thread shuts the
+  socket of a statement past its bound and 5 s: the work is refused as busy and the pool
+  discards the connection. Refused at 2.01 s (an idle connection) and 7.0 s (a statement in
+  flight), straight and through PgBouncer; twelve reads during a 20 s freeze all answered by
+  4.0 s, liveness answering throughout. A `COMMIT` cut so is the driver's own error, its outcome
+  unknown, and is not tried again. About 0.8 µs a statement, and no round trip.
+- **A record past its deadline.** A record's tries end by the decision's deadline, read again
+  before each, so that a stop's drain moves it, with 2 s at least for the first: a 3 s deadline
+  was answered after 8.0 s, and is now about 3 s.
+- **The stop.** "Not ready while draining" could never be seen: the server takes no new
+  connection from the signal. Point 8 now says so; the Kubernetes example waits 5 s before the
+  signal; `mendari serve` refuses a drain shorter than the longest call an agent served there
+  makes; work cut at the drain's end is logged (`stop.cut`).
+- **Callers.** Nothing told a caller to try a `503` again, and the repository's own callers did
+  not. Each now asks again only a `503` that carries a `Retry-After`, once it has passed, three
+  times in all, and never a request whose answer did not come (wave E4 gives requests a key):
+  the registry's client, the sandbox's worker, the console and the Hub site; the site's daily
+  jobs five times, 3 s apart.
+- **Shapes and settings.** The OAuth token endpoint answers a busy store as OAuth does
+  (`temporarily_unavailable`), the FHIR routes with an OperationOutcome, the sign-in and launch
+  pages with a page; CORS lets a CDS client read `Retry-After`. The work bound turned off with a
+  share set starts; a share that can never be reached is refused at start. The ten settings are
+  in each deployment's files with their defaults.
+- **Smaller.** The command line's probe is bounded and reads `EXISTS`. The organization's quota
+  and the deployment's budget are counted in one transaction, so a refusal counts neither.
+  Store jobs write their remote calls' usage, and `mendari written round create` keeps its paid
+  judge run on a busy store. "Readers never wait behind writers" says what is true: behind the
+  chain's writers.
+
+Left as they are:
+
+- A database wait already under way at a stop keeps its bound (5 s for a lock), which the drain
+  is to cover.
+- A `COMMIT` cut by the watchdog is a `500` whose outcome is unknown, and is not tried again:
+  until wave E4, a caller's retry could repeat the work.
+- A cold start whose database freezes while it reads the schema waits the long bound (10
+  minutes) and 5 s.
+- On Windows the watchdog cannot shut a socket's handle, and does nothing.
+- A hang seen once in four local Postgres runs was not reproduced. A test container started
+  without the settings CI gives it (no `fsync`) logged checkpoints of 509 and 639 s, which stall
+  commits as it was seen.
+
+The numbers after the fixes: a decision's round trips 29, and 10 under the chain's lock, as
+before them; the lock's ratchet over 100 sites, two of them new (a job's slice keeping its
+usage, 3, and giving back its claim, 1); decisions a second within 5.0% below and 1.7% above the
+branch before them; the demo agent at 326 of 600 automated.
 
 ## Not decided here
 
