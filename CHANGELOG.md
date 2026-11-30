@@ -112,6 +112,11 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   many (`stop.cut`). The one-machine install gives its engine 40 s to stop, both set in `.env`
   (`MENDARI_DRAIN_S`, `SITE_ENGINE_STOP_GRACE`); the Kubernetes example waits 5 s before the
   signal (`preStop`), while the pod leaves its Service, and gives it 45 s.
+- **An input's shape is checked in the memory its depth takes.** An agent from a registry or a
+  store refuses an input of more than 10,000 values, or nested more than 32 deep. A list of two
+  million values (a 4 MiB body, the default limit) was copied whole, about 144 MiB, before it was
+  refused; it is now refused once 10,000 were counted, holding one place for each level. Every
+  input is told what it was told before, in the same order.
 - **What to do when you upgrade:** nothing, unless your database or pooler accepts few
   connections: count six for each store an instance opens (twelve with the registry under the
   engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many; or an agent
