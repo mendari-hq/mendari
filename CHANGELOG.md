@@ -106,13 +106,17 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   orders it did not decide; a store's new version (an upload, a copy, an edit, an agent added
   from a registry) and a registry's publish, review, recall and deletion are answered from what
   their transaction wrote; an upload in parts, or a dataset, keeps its parts until it is kept or
-  refused; and a read that answers once the work is kept is tried again for ten seconds.
+  refused; and a read that answers once the work is kept is tried again for ten seconds, its
+  first try given 2 s at least, as the record's is.
 - **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
   no database: the one-machine install, the image's health check and the Kubernetes example ask
   it.
 - **A stop drains:** told to stop, the server takes no new connection, and each decision in
   flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that failed where its time
-  ran out; every wait on the database that begins after the stop ends with the drain too. What
+  ran out; every wait on the database that begins after the stop ends with the drain too, but
+  for the last steps of work kept as it ends (a decision's record, and the read that answers it,
+  such as FHIR `$decide`'s, 2 s at least for their first try, in the five seconds the server
+  waits past the drain: the read was given a millisecond, and answered `503`). What
   is under way keeps its time: a call its own timeout, at most its decision's deadline, and a
   wait on the database its bound (a free connection, a statement: 30 s; a lock: 5 s). So
   `mendari serve` refuses a drain the operator set shorter than the longest of them an agent

@@ -22,7 +22,7 @@ from jsonschema import ValidationError
 from mendari.core import actions, input_schema, tenancy
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
-from mendari.core.db import retried, within
+from mendari.core.db import FIRST_TRY_S, retried, within
 from mendari.core.origin import (
     MAX_BOUNDED_TEXT_CHARS,
     UNAPPROVED,
@@ -252,9 +252,10 @@ class DecisionResult:
 QuotaReached = Callable[[str, str, int], None]
 # What a decision's record is given at the least for its first try, and what it used for its
 # write when it stays unrecorded (ADR-0029): a decision whose remote call was cut at its
-# deadline, or at a stop's drain, reaches its record then, and is still tried. The two are
-# under the five seconds `mendari serve` waits beyond the drain.
-RECORD_FIRST_S = 2.0
+# deadline, or at a stop's drain, reaches its record then, and is still tried. The record and
+# the read that answers it (`db.read_back`) are under the five seconds `mendari serve` waits
+# beyond the drain (`db.FIRST_TRY_S`, each).
+RECORD_FIRST_S = FIRST_TRY_S
 # Why a remote call was not made when the store was too busy to count its budget.
 BUDGET_BUSY = "its daily budget could not be counted: the database was busy"
 # Read once the models have answered, and been paid for (ADR-0029): a hold, or a registry's

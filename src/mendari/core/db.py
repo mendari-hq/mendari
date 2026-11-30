@@ -476,21 +476,30 @@ def retried(
 # How long a read a request makes to answer, once its work was kept, is tried again while the
 # store is busy (`read_back`): the lock's bound twice, by default.
 READ_BACK_S = 10.0
+# What the first try of the last steps of kept work is given at the least, however little is left
+# of its instant (ADR-0029): a decision's record and the write of what an unrecorded one used
+# (`core/decision.py` `RECORD_FIRST_S`), an evaluation's report, and the read that answers kept
+# work (`read_back`). A stop's drain that ended moments before leaves a wait a millisecond, so
+# work cut at the drain's end still reaches these steps in the five seconds `mendari serve` waits
+# past the drain: a record and its read-back, 2 s each, fit in them.
+FIRST_TRY_S = 2.0
 
 
 def read_back(read: Callable[[], _T]) -> _T:
     """A read a request makes to answer once its work was kept (ADR-0029): tried again while the
     store is busy, `READ_BACK_S` at most (a process's stop, when that comes first), each of its
     waits ending by then too (`retried`), so that a store busy for a moment after the commit
-    does not leave kept work unanswered. Still busy, it raises, and the request's answer says
-    that part of its work was done (`server/errors.py` `answered`)."""
+    does not leave kept work unanswered. Its first try is given `FIRST_TRY_S` at least, as the
+    record it answers was: past a stop's drain, a decision recorded in the last seconds is still
+    answered (FHIR `$decide` reads its Provenance back). Still busy, it raises, and the
+    request's answer says that part of its work was done (`server/errors.py` `answered`)."""
     until = time.monotonic() + READ_BACK_S
 
     def instant() -> float:
         stops = stops_at()
         return until if stops is None else min(until, stops)
 
-    return retried(read, until=instant)
+    return retried(read, until=instant, first_s=FIRST_TRY_S)
 
 
 def _roll_back(connection: Any) -> None:

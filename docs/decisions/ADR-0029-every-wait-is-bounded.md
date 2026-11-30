@@ -113,7 +113,8 @@ Read from the code and measured on 2026-11-28:
      decide; a store's new version and a registry's publish, review, recall and deletion are
      answered from what their transaction wrote; an upload in parts, and a dataset, keep their
      parts until the version or the dataset is kept or refused; a read that answers once the
-     work is kept is tried again for ten seconds (`read_back`).
+     work is kept is tried again for ten seconds (`read_back`), its first try given 2 s at least,
+     as the record it answers is (point 8).
 
 4. **A decision that was paid for is not thrown away.**
    - A record that meets a busy store is tried again, with a wait drawn at random, for as
@@ -219,8 +220,9 @@ Read from the code and measured on 2026-11-28:
      is not kept (point 4): its calls cut by the drain are not the agent's failures.
      What starts after the signal waits what is left of the drain at most: a remote call, a
      retry, each step of a connection, each piece of an answer, every wait on the database (a
-     decision's record's first try, and the write of what an unrecorded one used, 2 s at
-     least), a hold's tries. What is under way keeps the time it began with: a call its own
+     decision's record's first try, the write of what an unrecorded one used, and the first try
+     of the read that answers kept work, `read_back`, 2 s at least: the last steps of work kept
+     at the drain's end, which the five seconds below cover), a hold's tries. What is under way keeps the time it began with: a call its own
      timeout (an agent's service 15 s, an LLM 30 s, unless a manifest says more), at most its
      decision's deadline, which every attempt of a call is held to; and a wait on the
      database its bound (on Postgres a free connection's or a statement's, 30 s; a lock's,

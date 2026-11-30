@@ -885,7 +885,8 @@ How to choose them:
   way when the stop comes keeps the time it began with, and neither a wait for a pooled
   connection nor SQLite's wait for its lock can be ended from outside it. Everything that begins
   after the stop ends with the drain: a remote call, a retry, every wait on the database, a
-  decision's record (2 s at least for its first try), a hold's tries. `mendari serve` refuses a
+  decision's record and the read that answers it (2 s at least for each's first try, in the
+  five seconds the server waits past the drain), a hold's tries. `mendari serve` refuses a
   drain you set shorter than the call or the wait, naming it, and says so of the default (30 s,
   unset) with what to set, and starts. A bound that is off (0) is not counted: its wait is the
   database's own. A verification or an export under way keeps its longer bound (10 minutes),
