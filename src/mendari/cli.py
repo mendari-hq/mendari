@@ -269,8 +269,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
     from mendari.core.card import benchmark
     from mendari.evals import compare, confidence, gate, operating_point, resolve_dataset
     from mendari.evals.compare import FROM_REGISTRY, not_compared
-    from mendari.evals.harness import evaluation
+    from mendari.evals.harness import evaluation, keep
     from mendari.evals.render import comparison_text, report_markdown, report_text
+    from mendari.settings import decision_deadline_s
 
     if args.json and args.markdown:
         raise MendariError("choose --json or --markdown, not both")
@@ -347,7 +348,10 @@ def cmd_eval(args: argparse.Namespace) -> int:
             print("note: --out is not a file, so no ledger is written beside it", file=sys.stderr)
         out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if kept is not None:
-        kept.save_report(report, ledger=run.ledger.dumps(), usage=run.usage)
+        # Its calls are paid for: a save that meets a busy store is tried again until the
+        # deployment's decision deadline; still refused, what they used is written and the
+        # command says the run was not kept (ADR-0029), as the evaluation route does.
+        keep(kept, run, deadline_s=decision_deadline_s())
     if publisher_key is not None:
         # Counts only (mendari.publisher-evaluation/1), signed with a namespace key, sent with
         # its publisher token: the registry re-runs a local configuration and refuses counts
