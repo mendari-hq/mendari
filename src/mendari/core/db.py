@@ -76,7 +76,9 @@ errors its bounds would: each blocking call on a connection is ended on the clie
 bound and `CLIENT_MARGIN_S` (`_WATCHDOG`), as `StoreBusy`, but a `COMMIT`, whose outcome is then
 unknown. Work that must end by an instant (`within`: a decision's record, its deadline; a
 hold, its minute) has every wait of its sessions end by then as well, and once the process is
-told to stop, every wait that begins ends with its drain. An open whose schema is current makes
+told to stop, every wait that begins ends with its drain: all but the pool's check of a
+connection it hands out, which is given half a second at least (`CHECK_FLOOR_S`), so that a
+wait begun just before its instant may end that much past it. An open whose schema is current makes
 only what its catalog says it lacks (`_missing`), so it waits for no table.
 
 **What a request kept** (`keeping`, `kept`). Each backend records, for the request whose work
@@ -167,10 +169,12 @@ def within(until: float | Callable[[], float] | None) -> Iterator[None]:
     """Every wait of the sessions opened in the block ends by `until` (an instant of
     `time.monotonic`, or a function that says it when asked; None: no instant), as well as by
     its own bound: a pooled connection, a lock (the chain's included), a statement, on Postgres
-    and on SQLite. What is left is read as each wait begins, so an instant that moves meanwhile
-    holds from the next wait on; a wait already under way keeps the bound it began with. Outside
-    any such block, a process told to stop gives every wait that begins after the stop what is
-    left of its drain (`_left`)."""
+    and on SQLite. The one exception is the pool's check of a connection it hands out, given
+    `CHECK_FLOOR_S` (half a second) at least, so that a connection that answers is never cut: a
+    wait begun just before `until` may end up to that much past it. What is left is read as each
+    wait begins, so an instant that moves meanwhile holds from the next wait on; a wait already
+    under way keeps the bound it began with. Outside any such block, a process told to stop
+    gives every wait that begins after the stop what is left of its drain (`_left`)."""
     instant = until if until is None or callable(until) else (lambda: until)
     token = _UNTIL.set(instant)
     try:
@@ -183,7 +187,8 @@ def _left() -> float | None:
     """The seconds left before the instant this context's waits must end by (`within`), a
     millisecond at least. Outside one, once the process was told to stop with a drain
     (`providers/deadline.py` `stop_by`), the seconds left of the drain: every wait that begins
-    after the stop ends with it (ADR-0029). None otherwise."""
+    after the stop ends with it (ADR-0029), the pool's check of a connection excepted
+    (`CHECK_FLOOR_S`). None otherwise."""
     instant = _UNTIL.get()
     if instant is not None:
         return max(instant() - time.monotonic(), _LEAST_S)
@@ -391,8 +396,9 @@ def repeatable() -> Iterator[None]:
     spends, counted again (a rate's bucket, a daily budget or quota, the usage ledger, a token's
     day of use); what it found to do once, found done (this process's record of an agent it
     serves, a database's marks); a read of what it may read, recorded again as the read it is
-    (`input.read`); where a resumed piece of work stopped, taken up again (a job's claim, a
-    scheduled job's run)."""
+    (`input.read`); where a resumed piece of work stopped, taken up again (an evaluation job's
+    step: its claim, a slice's cases and their usage, its report and its state; a scheduled
+    job's run)."""
     token = _REPEATABLE.set(True)
     try:
         yield
@@ -451,7 +457,8 @@ def retried(
     """`work`, tried again while the store refuses it as busy (`StoreBusy`) and there is time
     before `until` (an instant of `time.monotonic`, or a function that says it, read again before
     each try: a stop that comes meanwhile moves it; None: once). Every wait of a try ends by the
-    instant too (`within`), each its own bound at most, so the last try ends with it; the first
+    instant too (`within`: the pool's check of a connection, half a second at least, excepted),
+    each its own bound at most, so the last try ends with it; the first
     is given `first_s` at least, so that work that reaches its first try at or past the instant
     is still tried once. Each wait between two tries is drawn at random up to a ceiling that
     doubles after each refusal (`RETRY_FIRST_S` to `RETRY_LONGEST_S`), so that work refused

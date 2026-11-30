@@ -371,3 +371,30 @@ def test_mendari_eval_db_that_cannot_save_writes_its_usage_and_says_so(
     with AuditStore(db) as store:
         assert store.reports() == []
         assert [row["calls"] for row in store.usage_ledger()] == [3]
+
+
+def test_mendari_eval_db_that_cannot_save_says_what_its_out_file_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With `--out`, the report file is written before the save is tried: a save the store
+    stays too busy to make leaves it, an accurate run, and the command says so, where it said
+    that nothing of the run was saved (re-check 2, N5)."""
+    gateway(monkeypatch)
+    monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 0.5)
+    db, out = tmp_path / "a.db", tmp_path / "report" / "run.json"
+    AuditStore(db).close()
+
+    def busy(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(AuditStore, "save_report", busy)
+    argv = ["eval", TRIAGE, "--provider", "screen=llm", "--dataset", "test", "--limit", "3",
+            "--baseline", "none", "--db", str(db), "--out", str(out)]  # fmt: skip
+    assert main(argv) == 1
+    said = capsys.readouterr().err
+    assert json.loads(out.read_text())["dataset"]["limit"] == 3  # the run, as it was
+    assert list((out.parent / "ledgers").iterdir())  # and its ledger, beside it
+    assert "nothing of it was saved" not in said, said
+    assert f"written to {out}" in said and "the database did not keep it" in said, said
+    with AuditStore(db) as store:
+        assert store.reports() == []

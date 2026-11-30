@@ -210,10 +210,11 @@ in [Deploying with real patient data](../deploying-with-phi.md).
 
 A `503` with a `Retry-After` (seconds, between 1 and 3) is a deployment that could not take
 your request now: its database was too busy, it runs as much work that calls a model as it
-may at once, or it made a decision it could not record ([Every wait is
-bounded](../decisions/ADR-0029-every-wait-is-bounded.md)). It kept nothing of the request, a
-decision's included (one it made and could not record has no effect: act on none of it), so
-**send it again after those seconds**, a few times. Mendari's own callers do: the console, the
+may at once, it made a decision it could not record, or it was told to stop while it evaluated
+an agent ([Every wait is bounded](../decisions/ADR-0029-every-wait-is-bounded.md)). It kept
+nothing of the request that sending it again would do twice (below), a decision's included (one
+it made and could not record has no effect: act on none of it), so **send it again after those
+seconds**, a few times. Mendari's own callers do: the console, the
 Hub's pages, the command line's commands against a registry or an engine, the sandbox's worker
 and scripts, and the one-machine install's daily jobs, three tries in all (the jobs, five).
 
@@ -224,9 +225,16 @@ Do not send again:
   before the database became busy (`PartlyDone`), and sent again it could do twice what it did:
   look at what it was to change first. Its `detail` says which. A `503` with a `Retry-After` is
   never one of these: the server records what each request commits, and answers so only a
-  request that kept nothing;
+  request that kept nothing but what sending it again repeats harmlessly. That is what it
+  spends (a rate limit's bucket, a daily budget or quota, the usage ledger, a token's day of
+  use), what it records once (this server's record of an agent it serves, a key's pin, the
+  database's protection marks), a read of an input, recorded as the read it is, an evaluation
+  job's step (sent again, the job takes up its next one), a scheduled job's progress and an
+  alert's delivery;
 - **another refusal**: a `429` says when its limit has room again (`Retry-After`, up to the
-  day's end for a daily cap), and a `4xx` will be refused the same way;
+  day's end for a daily cap, a quota or a budget: an evaluation one of those cut short is a
+  `429` too, `EvaluationCut`, whose `detail` says what to raise), and a `4xx` will be refused
+  the same way;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
   can be a second decision.

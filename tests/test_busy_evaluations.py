@@ -142,6 +142,10 @@ def test_an_evaluation_never_saved_is_a_503_its_usage_kept_and_said(
     took = time.monotonic() - started
     assert refused.status_code == 503, refused.text
     assert refused.json()["error"] == "EvaluationUnrecorded"
+    # What it says of its usage is what was counted (re-check 2: it always said "is counted").
+    detail = refused.json()["detail"]
+    assert ("What its model calls used is counted." in detail) is (ledger == "kept"), detail
+    assert ("could not be counted either" in detail) is (ledger != "kept"), detail
     assert len(tried) >= 3, tried  # tried again, with waits between
     assert took < 1.0 + 1.5, took  # until its deadline, no longer
     assert client.get("/api/evals").json() == []

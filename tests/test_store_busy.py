@@ -325,6 +325,10 @@ def test_a_decision_never_recorded_is_a_503_its_usage_kept_and_said(
     body = refused.json()
     assert body["error"] == "DecisionUnrecorded"
     assert "could not be recorded" in body["detail"] and "has no effect" in body["detail"]
+    # What it says of its usage is what was counted (re-check 2: it always said "is counted").
+    counted = "What its model calls used is counted." in body["detail"]
+    assert counted is (ledger == "kept"), body["detail"]
+    assert ("could not be counted either (1 call)" in body["detail"]) is (ledger != "kept")
     assert set(body) == {"error", "detail", "request_id"}  # nothing of the decision
     assert 1 <= int(refused.headers["retry-after"]) <= 3
     assert len(calls) == 1  # paid for once

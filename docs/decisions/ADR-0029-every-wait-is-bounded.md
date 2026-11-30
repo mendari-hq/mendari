@@ -104,8 +104,11 @@ Read from the code and measured on 2026-11-28:
      transaction that wrote: on SQLite the rows it changed, on Postgres its statements' command
      tags, the server's own answers), whatever thread it runs on; a write the request makes
      again harmlessly when it is sent again (a count of what it spends, this process's record
-     of an agent it serves, a job's claim, a scheduled job's progress, a read of an input,
-     recorded as the read it is) is no part of it. A request that kept something and then meets
+     of an agent it serves, an evaluation job's step, a scheduled job's progress, a read of an
+     input, recorded as the read it is, an alert's delivery, a database's marks) is no part of
+     it. A job's step is all it writes (its claim, a slice's cases and their usage, its report
+     and its state): sent again, a job takes up its next step, and nothing it kept is done
+     twice. A request that kept something and then meets
      a busy store is answered `PartlyDone`: a `503` with no `Retry-After`, which says that it
      changed something, and the security log says `store.partial`.
    - A route that can say what it did says it in its own shape: a CDS order hook that recorded
@@ -120,8 +123,10 @@ Read from the code and measured on 2026-11-28:
    - A record that meets a busy store is tried again, with a wait drawn at random, for as
      long as the decision's own deadline allows: its result is in memory, and the model has
      been paid. Every wait of a try ends by that instant too, read again before each try and
-     each wait (a stop's drain, once it comes), and the first try has 2 s at least: a decision
-     whose remote call was cut at its deadline reaches its record then.
+     each wait (a stop's drain, once it comes), but for the pool's check of a connection it
+     hands out, which has half a second at least (point 1), so a try begun just before the
+     instant may end that much past it; and the first try has 2 s at least: a decision whose
+     remote call was cut at its deadline reaches its record then.
    - If it is still refused, what the decision used (calls, tokens, cost) is written to the
      ledgers anyway, the answer is a 503 that says the decision was not recorded, and the
      security log says so (`decide.unrecorded`). The number of those is reported with every
@@ -222,12 +227,13 @@ Read from the code and measured on 2026-11-28:
      retry, each step of a connection, each piece of an answer, every wait on the database (a
      decision's record's first try, the write of what an unrecorded one used, and the first try
      of the read that answers kept work, `read_back`, 2 s at least: the last steps of work kept
-     at the drain's end, which the five seconds below cover), a hold's tries. What is under way keeps the time it began with: a call its own
-     timeout (an agent's service 15 s, an LLM 30 s, unless a manifest says more), at most its
-     decision's deadline, which every attempt of a call is held to; and a wait on the
-     database its bound (on Postgres a free connection's or a statement's, 30 s; a lock's,
-     5 s, SQLite's too). Neither a wait for a pooled connection nor SQLite's wait for its lock
-     can be ended from outside it, and by default the first is as long as the drain, so
+     at the drain's end, which the five seconds below cover; the pool's check of a connection
+     half a second at least, point 1), a hold's tries. What is under way keeps the time it began
+     with: a call its own timeout (an agent's service 15 s, an LLM 30 s, unless a manifest says
+     more), at most its decision's deadline, which every attempt of a call is held to; and a
+     wait on the database its bound (on Postgres a free connection's or a statement's, 30 s; a
+     lock's, 5 s, SQLite's too). Neither a wait for a pooled connection nor SQLite's wait for its
+     lock can be ended from outside it, and by default the first is as long as the drain, so
      ending statements at the stop would not shorten the drain a deployment needs: the drain
      is at least the longest of them. `mendari serve` refuses a drain the operator set
      shorter, naming the call or the wait, and says so of the default (30 s), with what to
@@ -446,8 +452,8 @@ narrow residues, and six defects more, which were fixed test first:
   (`tests/test_kept_work.py` holds every route of the engine and of the registry to it, and that
   nothing else sets the header). A probe over the whole suite (on SQLite) listed every route
   that opens a session after its work wrote: 44. Twelve had written only what a request sent
-  again repeats harmlessly (an agent's deployment record, an input's read, a job's claim, a
-  scheduled job's progress), now marked so; each of the other 32 is answered in its own shape,
+  again repeats harmlessly (an agent's deployment record, an input's read, an evaluation job's
+  step, a scheduled job's progress), now marked so; each of the other 32 is answered in its own shape,
   from what it wrote or from a read tried again, or, where what it used cannot be used twice (a
   sign-in's state, a launch, a token request's assertion), `PartlyDone`.
 - **The drain's check** (R3). It counted each call's own timeout, though every attempt is held

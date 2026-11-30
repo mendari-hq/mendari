@@ -40,7 +40,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.db import PostgresBackend, SqliteBackend, keeping, kept
 from mendari.core.decision import Decision
 from mendari.core.registry import resolve_agent
-from mendari.errors import DecisionUnrecorded, StoreBusy
+from mendari.errors import DecisionUnrecorded, StoreBusy, WriterFenced
 from mendari.hub import archive, yank
 from mendari.hub.registry import REVIEWER, RegistryStore
 from mendari.retrying import Retrying
@@ -168,6 +168,44 @@ def test_an_order_hook_busy_after_recording_an_order_answers_its_cards_and_names
     assert "store.partial" in events
     if busy == "unrecorded":
         assert "decide.unrecorded" in events
+
+
+def test_an_order_hook_fenced_after_recording_an_order_says_so_and_logs_it(
+    orders_app: TestClient,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A newer release migrates the database between the two orders (`WriterFenced`): the hook
+    answers once, `200`, with the first order's card and a card naming the second. A fenced
+    engine is not a busy one: the card says this Mendari may not write to its database, not that
+    it was busy (re-check 2, N3), and the security log says the answer kept part of its work and
+    why (`store.partial`, `fenced`), where it said nothing."""
+    real = Decision.decide_fhir
+    calls: list[int] = []
+
+    def decide_fhir(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 2:
+            raise WriterFenced("engine")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Decision, "decide_fhir", decide_fhir)
+    capsys.readouterr()
+    http, seen = retrying(orders_app)
+    with http:
+        answer = http.post(ORDERS_SERVICE, json=two_orders())
+    assert [status for status, _ in seen.answers] == [200], seen.answers
+    cards = answer.json()["cards"]
+    rest = cards[-1]
+    assert rest["summary"] == cds_hooks.NOT_WRITTEN_SUMMARY != cds_hooks.NOT_DECIDED_SUMMARY
+    assert "busy" not in rest["summary"] + rest["detail"]
+    assert rest["indicator"] == "warning" and "suggestions" not in rest
+    assert "decided 1 of 2" in rest["detail"] and "- ServiceRequest/sr1" in rest["detail"]
+    with AuditStore(db_target) as store:
+        assert len(store.query(limit=10)) == 1
+    said = [line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"]
+    assert ("store.partial", "fenced") in [(line["event"], line["reason"]) for line in said], said
 
 
 def test_an_order_hook_whose_store_turns_busy_after_its_first_record_answers_what_it_made(

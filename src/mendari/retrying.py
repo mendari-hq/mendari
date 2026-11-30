@@ -3,8 +3,10 @@
 
 A Mendari server that cannot take a request now answers `503` with a `Retry-After`: its
 database was too busy (`StoreBusy`), it runs as much work that calls a model as it may
-(`Overloaded`), or a decision it made could not be recorded (`DecisionUnrecorded`). Nothing of
-the request was kept, a decision's included, so asking again is safe, and the server's own
+(`Overloaded`), a decision it made could not be recorded (`DecisionUnrecorded`), or it was told
+to stop while it evaluated an agent (`EvaluationCut`). Nothing of the request was kept that
+asking again would do twice (what it spends is counted again; a job takes up its next step), a
+decision's included, so asking again is safe, and the server's own
 `Retry-After` (1 to 3 s, drawn at random so that callers refused together do not come back
 together) says when. The server holds that to be true: it records what each request's work
 commits, and a request that kept something is never answered so (`core/db.py` `kept`,

@@ -180,9 +180,11 @@ one is a `413`. Every answer carries an `X-Request-Id`, and JSON errors on `/api
 
 **When to try again.** A `503` with a `Retry-After` (1 to 3 s) means the deployment could not
 take the request now (its database busy, as much work that calls a model as it runs at once, a
-decision made and not recorded) and kept nothing of it: send it again after those seconds, a
-few times. A `503` without one is not about load, or its request changed something before the
-database became busy (`PartlyDone`): look before you send it again. A request whose answer
+decision made and not recorded, an evaluation cut short by a stop) and kept nothing of it that
+sending it again would do twice (what it spends is counted again; an evaluation job takes up its
+next step): send it again after those seconds, a few times. A `503` without one is not about
+load, or its request changed something before the database became busy, or before it was cut
+short (`PartlyDone`): look before you send it again. A request whose answer
 never came may have been done: until requests carry an idempotency key, a decision sent again
 then can be a second one.
 

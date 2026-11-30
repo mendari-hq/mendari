@@ -261,6 +261,15 @@ class StoreBusy(Unavailable):
         super().__init__(message or f"{said}. Nothing was changed: try again in a moment.")
 
 
+def usage_said(calls_unkept: int) -> str:
+    """What the refusal of paid work that was not kept says of its remote calls' usage: written
+    to the usage ledger, or how many calls it could not be written for either."""
+    if not calls_unkept:
+        return "What its model calls used is counted."
+    calls = "call" if calls_unkept == 1 else "calls"
+    return f"What its model calls used could not be counted either ({calls_unkept} {calls})."
+
+
 class DecisionUnrecorded(StoreBusy):
     """A decision was made, its model calls paid for, and could not be recorded: its record met a
     busy store and was tried again for as long as the decision's deadline allowed (ADR-0029).
@@ -274,8 +283,8 @@ class DecisionUnrecorded(StoreBusy):
         super().__init__(
             wait,
             message="The decision was made but could not be recorded, so it is kept nowhere "
-            "and has no effect: the database stayed busy. What its model calls used is counted. "
-            "Try again in a moment.",
+            f"and has no effect: the database stayed busy. {usage_said(calls_unkept)} Try again "
+            "in a moment.",
         )
 
 
@@ -294,7 +303,7 @@ class EvaluationUnrecorded(StoreBusy):
         super().__init__(
             wait,
             message="The evaluation ran but could not be kept, so nothing of it was saved: "
-            "the database was busy. What its model calls used is counted. Try again in a moment.",
+            f"the database was busy. {usage_said(calls_unkept)} Try again in a moment.",
         )
 
 
@@ -399,8 +408,8 @@ class EvaluationCut(Unavailable):
         self.calls_unkept = calls_unkept
         super().__init__(
             "The evaluation was cut short, so nothing of it was saved: its report would count the "
-            "calls it had left as answers that failed, which reads safer than the agent is. What "
-            f"its model calls used is counted. {cause.advice[0].upper()}{cause.advice[1:]}."
+            "calls it had left as answers that failed, which reads safer than the agent is. "
+            f"{usage_said(calls_unkept)} {cause.advice[0].upper()}{cause.advice[1:]}."
         )
 
 

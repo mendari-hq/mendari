@@ -213,7 +213,10 @@ def test_mendari_serve_refuses_a_drain_shorter_than_the_longest_call_it_may_make
     longest = "15 s" if provider == "screen=agent" else "30 s"
     assert f"MENDARI_DRAIN_S ({drain} s) is shorter than the longest call" in err, err
     assert f"{longest} (mendari-test/triage, its `screen`" in err, err
-    assert f"Set MENDARI_DRAIN_S to {longest.split()[0]} or more" in err and "or 0" in err, err
+    assert f"Set MENDARI_DRAIN_S to {longest.split()[0]} or more" in err, err
+    assert "or MENDARI_DRAIN_S to 0 to wait as long as the work takes" in err, err
+    seconds = int(longest.split()[0])
+    assert f"give the container {seconds + 10} s to stop ({seconds + 15} s on the Kubernetes" in err
 
 
 def test_the_longest_call_counts_every_variant_in_use_and_what_a_store_agent_may_make(
@@ -481,6 +484,9 @@ def test_an_upgrade_whose_call_is_longer_than_the_default_drain_starts_and_says_
     assert "the drain (MENDARI_DRAIN_S, unset: 30 s) is shorter than" in err, err
     assert "60 s (mendari-test/triage, its `screen` service)" in err, err
     assert "set MENDARI_DRAIN_S to 60 and give the container 70 s to stop" in err, err
+    # The Kubernetes example's wait before the signal (`preStop`, 5 s) is inside its grace period
+    # too: the drain, that wait and ten seconds (re-check 2, N6: it said the drain and ten).
+    assert "75 s on the Kubernetes example, whose preStop waits 5 s first" in err, err
     assert ran[0].config.timeout_graceful_shutdown == 35  # the default drain, as said
 
 

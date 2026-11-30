@@ -267,6 +267,7 @@ def cmd_decide(args: argparse.Namespace) -> int:
 
 def cmd_eval(args: argparse.Namespace) -> int:
     from mendari.core.card import benchmark
+    from mendari.errors import EvaluationUnrecorded, usage_said
     from mendari.evals import compare, confidence, gate, operating_point, resolve_dataset
     from mendari.evals.compare import FROM_REGISTRY, not_compared
     from mendari.evals.harness import evaluation, keep
@@ -350,8 +351,19 @@ def cmd_eval(args: argparse.Namespace) -> int:
     if kept is not None:
         # Its calls are paid for: a save that meets a busy store is tried again until the
         # deployment's decision deadline; still refused, what they used is written and the
-        # command says the run was not kept (ADR-0029), as the evaluation route does.
-        keep(kept, run, deadline_s=decision_deadline_s())
+        # command says the run was not kept (ADR-0029), as the evaluation route does, and what
+        # it wrote with --out, an accurate run, which stays.
+        try:
+            keep(kept, run, deadline_s=decision_deadline_s())
+        except EvaluationUnrecorded as refused:
+            if not args.out:
+                raise
+            raise MendariError(
+                f"The evaluation ran and its report was written to {args.out} (its ledger "
+                "beside it, in ledgers/), but the database did not keep it: it stayed busy until "
+                f"the run's deadline. {usage_said(refused.calls_unkept)} Run it again with --db "
+                "to keep it."
+            ) from None
     if publisher_key is not None:
         # Counts only (mendari.publisher-evaluation/1), signed with a namespace key, sent with
         # its publisher token: the registry re-runs a local configuration and refuses counts
@@ -1242,20 +1254,25 @@ def _check_the_drain(app: Any) -> None:
     if not longer:
         return
     needed, what = max(longer, key=lambda item: item[0].seconds)
+    # The container's grace period: the drain and ten seconds more, and a wait before the stop
+    # signal on top, which counts against it too (the Kubernetes example's `preStop`).
+    grace = (
+        f"give the container {needed.seconds + 10:g} s to stop ({needed.seconds + 15:g} s on the "
+        "Kubernetes example, whose preStop waits 5 s first)"
+    )
     if settings.drain_set():
         raise MendariError(
             f"MENDARI_DRAIN_S ({stop.drain_s:g} s) is shorter than the longest {what}, "
             f"{needed.seconds:g} s ({needed.whose}): a decision under way when the server is "
             "told to stop keeps that time, and would be cut, unrecorded. Set MENDARI_DRAIN_S to "
-            f"{needed.seconds:g} or more (and the container's grace period ten seconds more), "
-            "or 0 to wait as long as the work takes"
+            f"{needed.seconds:g} or more and {grace}, or MENDARI_DRAIN_S to 0 to wait as long "
+            "as the work takes"
         )
     print(
         f"note: the drain (MENDARI_DRAIN_S, unset: {stop.drain_s:g} s) is shorter than the "
         f"longest {what}, {needed.seconds:g} s ({needed.whose}): a decision under way when the "
         "server is told to stop would be cut, unrecorded. To give it that time, set "
-        f"MENDARI_DRAIN_S to {needed.seconds:g} and give the container "
-        f"{needed.seconds + 10:g} s to stop",
+        f"MENDARI_DRAIN_S to {needed.seconds:g} and {grace}",
         file=sys.stderr,
     )
 

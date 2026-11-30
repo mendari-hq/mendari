@@ -100,8 +100,9 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   request's work commits, and one that meets a busy store after it kept something is answered
   so (`PartlyDone`: no `Retry-After`, and the security log says `store.partial`), never "try
   again": sent again, it could do twice what it kept. A count of what a request spends, or a
-  write a request sent again repeats harmlessly (an agent's deployment record, a job's claim, a
-  scheduled job's progress), is no part of it. Where a route can say what it did, it does: a CDS
+  write a request sent again repeats harmlessly (an agent's deployment record, an evaluation
+  job's step, whose claim, cases, report and state a job sent again takes up where it stopped, a
+  scheduled job's progress, an alert's delivery), is no part of it. Where a route can say what it did, it does: a CDS
   order hook that recorded some of its orders answers with their cards and a card naming the
   orders it did not decide; a store's new version (an upload, a copy, an edit, an agent added
   from a registry) and a registry's publish, review, recall and deletion are answered from what
@@ -113,8 +114,9 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   it.
 - **A stop drains:** told to stop, the server takes no new connection, and each decision in
   flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that failed where its time
-  ran out; every wait on the database that begins after the stop ends with the drain too, but
-  for the last steps of work kept as it ends (a decision's record, and the read that answers it,
+  ran out; every wait on the database that begins after the stop ends with the drain too (the
+  pool's check of a connection excepted, which has half a second at least), but for the last
+  steps of work kept as it ends (a decision's record, and the read that answers it,
   such as FHIR `$decide`'s, 2 s at least for their first try, in the five seconds the server
   waits past the drain: the read was given a millisecond, and answered `503`). What
   is under way keeps its time: a call its own timeout, at most its decision's deadline, and a
@@ -136,7 +138,8 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   you serve may call for longer than 30 s (its service's or its LLM's timeout, held to the
   decision's deadline), which `mendari serve` says when it starts: give the drain that time
   (`MENDARI_DRAIN_S`) and the container ten seconds more to stop (on the one-machine install,
-  both in `.env`: `SITE_ENGINE_STOP_GRACE`). Going back to
+  both in `.env`: `SITE_ENGINE_STOP_GRACE`), and on Kubernetes the `preStop` wait on top, which
+  its grace period covers too (the example's: the drain and 15 s). Going back to
   0.2.1 works as before: the one-machine install's checks fall back to `/api/health` for an
   engine without liveness's route; on Kubernetes, take the manifest back with the image (as
   `kubectl rollout undo` does), since 0.2.1 has no `/api/health/live` for the probe. The settings

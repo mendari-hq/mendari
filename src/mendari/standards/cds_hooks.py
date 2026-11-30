@@ -75,6 +75,7 @@ from mendari.errors import (
     PrefetchRequired,
     ReadReason,
     Unavailable,
+    WritesRefused,
 )
 from mendari.standards import fhir_structure
 from mendari.standards.data_coverage import source_type
@@ -137,6 +138,16 @@ NOT_DECIDED_DETAIL = (
     "{decided} of {orders}, and made no recommendation for the orders below, nor recorded "
     "anything about them. A person decides them; asked again, Mendari decides them then. Not "
     "decided:"
+)
+# The same, when the store stopped taking this engine's writes instead (`WritesRefused`: a newer
+# release migrated the database under it, ADR-0028): not a busy store, and not one this engine
+# decides once asked again (another, of the newer release, does).
+NOT_WRITTEN_SUMMARY = "Not decided: Mendari stopped recording decisions"
+NOT_WRITTEN_DETAIL = (
+    "Mendari stopped being able to record decisions while it decided the orders of this "
+    "request (its operator is told why): it decided {decided} of {orders}, and made no "
+    "recommendation for the orders below, nor recorded anything about them. A person decides "
+    "them. Not decided:"
 )
 # A card with suggestions lets the clinician take at most one (CDS Hooks 2.0).
 SELECTION_BEHAVIOR = "at-most-one"
@@ -293,6 +304,7 @@ def invoke(
     templates = hooks.prefetch
     linking = linker(decision, request)
     left: list[dict[str, Any]] = []  # the orders not decided, once the store became busy
+    refused: Unavailable | None = None  # what stopped them
     with linking if linking is not None else nullcontext():
         if hooks.hook in ORDER_HOOKS:
             decided = []
@@ -316,6 +328,7 @@ def invoke(
                     if stopped is not None:
                         stopped(busy)
                     left = orders[place:]
+                    refused = busy
                     break
         else:
             decided = [
@@ -336,15 +349,28 @@ def invoke(
             continue  # decided and audited, but nothing worth interrupting the user for
         cards.append(card(decision.agent, result, task, links))
     if left:
-        cards.append(not_decided_card(decision.agent, left, len(decided), links))
+        written = not isinstance(refused, WritesRefused)
+        cards.append(not_decided_card(decision.agent, left, len(decided), links, busy=written))
     return {"cards": cards}
 
 
 def not_decided_card(
-    agent: Agent, left: list[dict[str, Any]], decided: int, links: CardLinks = NO_LINKS
+    agent: Agent,
+    left: list[dict[str, Any]],
+    decided: int,
+    links: CardLinks = NO_LINKS,
+    *,
+    busy: bool = True,
 ) -> dict[str, Any]:
     """The card for the orders an order hook did not decide (`invoke`): a warning, with no
-    suggestion, naming each order by its type and its id in the request (else its place)."""
+    suggestion, naming each order by its type and its id in the request (else its place). Its
+    words say what stopped them: a busy store (`busy`), or a store that no longer takes this
+    engine's writes (`NOT_WRITTEN_SUMMARY`), which no request sent again here changes."""
+    summary, said = (
+        (NOT_DECIDED_SUMMARY, NOT_DECIDED_DETAIL)
+        if busy
+        else (NOT_WRITTEN_SUMMARY, NOT_WRITTEN_DETAIL)
+    )
     total = decided + len(left)
     named = [
         f"- {order.get('resourceType', 'order')}/{order['id']}"
@@ -356,7 +382,7 @@ def not_decided_card(
         [
             f"*{agent.status_label}* *{notices.NOTICE}*",
             "",
-            NOT_DECIDED_DETAIL.format(decided=decided, orders=total),
+            said.format(decided=decided, orders=total),
             "",
             *named,
         ]
@@ -365,7 +391,7 @@ def not_decided_card(
     if links.public_url:
         source["url"] = f"{links.public_url.rstrip('/')}/?agent={quote(agent.id, safe='/')}#card"
     return {
-        "summary": NOT_DECIDED_SUMMARY[:SUMMARY_CHARS],
+        "summary": summary[:SUMMARY_CHARS],
         "indicator": "warning",
         "detail": detail,
         "source": source,
