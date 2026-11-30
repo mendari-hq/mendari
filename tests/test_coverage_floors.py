@@ -575,6 +575,37 @@ def test_a_reason_an_earlier_change_left_excuses_no_new_lowering() -> None:
     assert check.fallen(before, same, {"hub"}) == []  # nothing lowered: nothing to excuse
 
 
+def test_loosening_slack_or_margin_fails_unless_the_change_says_why() -> None:
+    """`slack` and `margin` decide when a floor far under what the suite runs fails: raising
+    them switches that off without lowering a floor (the re-check: every floor 3 points under,
+    `slack` 50 and `margin` 40, and nothing was refused). Each is held to the merge base as a
+    floor is, and excused only as a floor is, under `lowered`, by a reason of this change's."""
+    before = baseline({"hub": {"lines": 90.0}})
+    before.slack = 0.5
+    before.margin = check.Margin(points=0.1, count=2)
+    looser = baseline({"hub": {"lines": 90.0}})
+    looser.slack = 50.0
+    looser.margin = check.Margin(points=40.0, count=3)
+    assert check.fallen(before, looser, {"hub"}) == [
+        "slack: 0.5 -> 50.0, and `lowered` gives no reason",
+        "margin points: 0.1 -> 40.0, and `lowered` gives no reason",
+        "margin count: 2 -> 3, and `lowered` gives no reason",
+    ]
+    reason = "the suite moved to a slower runner, and its figures to a wider spread"
+    looser.lowered = {"slack": reason, "margin points": reason, "margin count": reason}
+    assert check.fallen(before, looser, {"hub"}) == []
+    before.lowered = dict(looser.lowered)  # an earlier change's reason excuses nothing more
+    assert [line.split(":")[0] for line in check.fallen(before, looser, {"hub"})] == [
+        "slack",
+        "margin points",
+        "margin count",
+    ]
+    tighter = baseline({"hub": {"lines": 90.0}})
+    tighter.slack = 0.25
+    tighter.margin = check.Margin(points=0.05, count=1)
+    assert check.fallen(before, tighter, {"hub"}) == []  # tightening needs no reason
+
+
 # -- the file the repository keeps -----------------------------------------------------------------
 
 

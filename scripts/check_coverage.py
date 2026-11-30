@@ -31,6 +31,8 @@ together. This reads the JSON report of that data and holds it to
   notice and does not fail: main's protection is not strict, so two pull requests measured
   apart, each within `slack`, can together put main over it, and no later pull request is to
   fail for that. A push to main fails, and the floors are raised by a change of their own.
+  Raising `slack` or `margin` would switch that off without lowering a floor, so each is held
+  to the merge base as a floor is.
 - **Every file is measured.** A file of the package the report does not hold fails: a folder
   without `__init__.py` is not walked, and its code would be measured by nothing.
 - **The gate code is complete.** Every statement and branch of the files `changed.complete`
@@ -338,28 +340,40 @@ def updated(figures: Mapping[str, Figure], baseline: Baseline) -> Baseline:
 
 
 def fallen(before: Baseline, now: Baseline, parts_now: set[str]) -> list[str]:
-    """What `now` lowered of what `before` held, with no reason given: a floor (unless `lowered`
-    names it, with a reason of a sentence that `before` did not hold: a reason left there by an
-    earlier change excuses only that change), the threshold for the lines a change touches, a
-    file that must be complete (unless it is gone). A part no longer in the package takes its
-    floors with it."""
+    """What `now` lowered of what `before` held, with no reason given: a floor, or the rule
+    that a floor far under what the suite runs fails, loosened (`slack`, and either side of
+    `margin`, raised), unless `lowered` names it (`<part> <kind>`, `slack`, `margin points`,
+    `margin count`) with a reason of a sentence that `before` did not hold: a reason left there
+    by an earlier change excuses only that change. Then, with no excuse, the threshold for the
+    lines a change touches, and a file that must be complete (unless it is gone). A part no
+    longer in the package takes its floors with it."""
     said = []
+
+    def unexcused(key: str, was: object, held: object) -> None:
+        reason = now.lowered.get(key, "").strip()
+        if len(reason) < 20:
+            said.append(f"{key}: {was} -> {held}, and `lowered` gives no reason")
+        elif reason == before.lowered.get(key, "").strip():
+            said.append(
+                f"{key}: {was} -> {held}, and the reason `lowered` gives is an earlier "
+                "change's, which the merge base held already"
+            )
+
     for part, floors in before.floors.items():
         if part not in parts_now:
             continue
         for kind, floor in floors.items():
             held = now.floors.get(part, {}).get(kind)
-            if held is not None and held >= floor:
-                continue
-            key = f"{part} {kind}"
-            reason = now.lowered.get(key, "").strip()
-            if len(reason) < 20:
-                said.append(f"{key}: {floor} -> {held}, and `lowered` gives no reason")
-            elif reason == before.lowered.get(key, "").strip():
-                said.append(
-                    f"{key}: {floor} -> {held}, and the reason `lowered` gives is an earlier "
-                    "change's, which the merge base held already"
-                )
+            if held is None or held < floor:
+                unexcused(f"{part} {kind}", floor, held)
+    loosened = [
+        ("slack", before.slack, now.slack),
+        ("margin points", before.margin.points, now.margin.points),
+        ("margin count", before.margin.count, now.margin.count),
+    ]
+    for key, was, held in loosened:
+        if held > was:
+            unexcused(key, was, held)
     if now.threshold < before.threshold:
         said.append(f"changed.threshold: {before.threshold} -> {now.threshold}")
     for path in before.complete:
