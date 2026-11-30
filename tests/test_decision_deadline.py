@@ -458,9 +458,8 @@ def test_an_attempt_ends_at_its_time_whatever_the_server_waits_before_each_part(
             session.close()
         http.close_shared_client()
     assert error.value.code == "timeout"
-    assert took < time_bound(
-        1.4
-    )  # its one second, and room for a busy runner; not two waits of 0.9 s
+    # Its one second, and room for a busy runner; not two waits of 0.9 s.
+    assert took < time_bound(1.4)
     assert threading.active_count() == threads
 
 
