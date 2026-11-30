@@ -40,11 +40,14 @@ import httpcore
 import httpx
 
 from mendari.core.https_only import is_local_host
-from mendari.errors import LookupUnavailable, ProviderError
+from mendari.errors import LookupUnavailable, OutboundFailed, ProviderError
+from mendari.providers.base import not_made
 from mendari.providers.http import (
     LOCAL_ERRNOS,
+    OUTBOUND_FAILED,
     Budgeted,
     NoLookup,
+    buildable,
     connect_failure,
     lookup,
     pool_size,
@@ -189,7 +192,9 @@ def check_name(url: str) -> None:
 def check_public(url: str) -> None:
     """`invalid_endpoint` unless `url` leads to the public internet now (`public_addresses`):
     checked when a connection is set. A name this server could not look up now is no verdict on
-    it: `LookupUnavailable`, a `503` to send again."""
+    it: `LookupUnavailable`, a `503` to send again. An address no request can be made to is
+    refused too (`http.buildable`), once it is known to lead to the public internet: this machine
+    written another way is refused as such."""
     host, port = _host_and_port(url)
     try:
         public_addresses(host, port)
@@ -197,6 +202,7 @@ def check_public(url: str) -> None:
         raise LookupUnavailable() from None
     except NotPublic as error:
         raise ProviderError("invalid_endpoint", f"{error.why}: {HOW_TO_ALLOW}") from None
+    buildable(url)
 
 
 class PublicOnly(Budgeted):
@@ -258,14 +264,28 @@ _SIZE = 0  # the connections `_CLIENT` was built to hold
 def public_client() -> httpx.Client:
     """The one client connections set in the console are called through where the deployment
     lists no origins: no redirect, no proxy, public addresses only (`PublicOnly`), holding as
-    many connections as the deployment's own client (`http.pool_size`)."""
+    many connections as the deployment's own client (`http.pool_size`). Built under the guard
+    the deployment's client is (`http._posted`): outbound settings that make no client (a CA
+    bundle that cannot be read, `SSL_CERT_FILE`) are a call not made, the deployment's own
+    (re-check 4, R4-7), never a raw error out of a provider."""
     global _CLIENT, _SIZE
     with _LOCK:
         if _CLIENT is not None and pool_size() != _SIZE:
             _CLIENT.close()  # sized for another count of calls: built again
         if _CLIENT is None or _CLIENT.is_closed:
+            try:
+                transport = _PublicTransport(pool_size())
+            except (ValueError, ImportError, OSError):
+                raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
             _SIZE = pool_size()
-            _CLIENT = httpx.Client(
-                transport=_PublicTransport(_SIZE), follow_redirects=False, trust_env=False
-            )
+            _CLIENT = httpx.Client(transport=transport, follow_redirects=False, trust_env=False)
         return _CLIENT
+
+
+def close_public_client() -> None:
+    """Close the public client (a test, or settings that changed): the next call builds it."""
+    global _CLIENT
+    with _LOCK:
+        if _CLIENT is not None:
+            _CLIENT.close()
+        _CLIENT = None

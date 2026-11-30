@@ -195,7 +195,7 @@ class _Lookup:
 
     def __init__(self) -> None:
         self.done = threading.Event()
-        self.found: list[str] | OSError | None = None
+        self.found: list[str] | Exception | None = None
 
 
 # The lookups under way, by (name, port): at most `pool_size()` names at once.
@@ -231,7 +231,7 @@ def looked_up(host: str, port: int, seconds: float) -> list[str]:
                 try:
                     answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
                     begun.found = list(dict.fromkeys(str(item[4][0]) for item in answers))
-                except OSError as error:
+                except Exception as error:  # whatever the resolver raised reaches its callers
                     begun.found = error
                 finally:
                     with _LOOKUPS_LOCK:
@@ -249,9 +249,10 @@ def looked_up(host: str, port: int, seconds: float) -> list[str]:
     if not lookup.done.wait(max(seconds, 0.0)):
         raise TimeoutError(f"the name was not looked up within {seconds:.1f} s")
     found = lookup.found
-    if isinstance(found, OSError):
-        raise found
-    assert found is not None  # set before `done`
+    if isinstance(found, Exception):
+        raise found  # the resolver's own `OSError`, or a name it cannot encode (`UnicodeError`)
+    if found is None:  # its thread ended with no answer and no error: no lookup was had
+        raise OSError(errno.EAGAIN, "the name's lookup ended with no answer")
     return found
 
 
@@ -320,6 +321,8 @@ class Budgeted(httpcore.SyncBackend):
         try:
             addresses = looked_up(host, port, LOOKUP_S if left is None else left)
         except NoLookup as error:
+            raise httpcore.ConnectError(str(error)) from error
+        except UnicodeError as error:  # a host the resolver cannot encode: no name, as EAI_NONAME
             raise httpcore.ConnectError(str(error)) from error
         except OSError as error:  # as httpcore maps the resolver's own failure
             if unanswered(error):
@@ -567,6 +570,7 @@ def _posted(
     allowed: bool,
 ) -> Any:
     """`post_json`'s call, on any account."""
+    buildable(endpoint)
     if not allowed:
         require_allowed(endpoint, "Provider")
     content = _encoded(body)
@@ -605,6 +609,19 @@ def _posted(
     finally:
         if own:
             session.close()
+
+
+def buildable(url: str) -> None:
+    """`invalid_endpoint` for an address httpx cannot build a request for, before any call
+    (re-check 4, R4-6): a port that is not a number (`httpx.InvalidURL`, no `HTTPError`), a host
+    whose punycode does not decode (the `idna` package's own error, a `UnicodeError`), which
+    httpx would raise raw as it sends. How the agent is set up here: its run is not marked."""
+    try:
+        httpx.URL(url).host  # noqa: B018 - decoding the host is the check
+    except (httpx.InvalidURL, UnicodeError):
+        raise ProviderError(
+            "invalid_endpoint", "its address is not one a request can be made to"
+        ) from None
 
 
 def _encoded(body: Mapping[str, Any]) -> bytes:

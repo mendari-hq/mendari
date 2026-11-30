@@ -1014,6 +1014,91 @@ def suppress_os(looked: Callable[..., Any], *args: Any) -> None:
         looked(*args)
 
 
+# -- names and addresses no request can be made to (re-check 4, R4-5, R4-6) ---------------------
+
+# A host the system's resolver refuses to encode: `socket.getaddrinfo` raises `UnicodeError`, no
+# `OSError`, before any question is asked (no network).
+NOT_NAMES = {
+    "a label of 64 characters": "a" * 64 + ".example.com",
+    "an empty label": "agent..example.com",
+}
+# An address httpx cannot build a request for: a malformed punycode label, a port not a number.
+NOT_ADDRESSES = {
+    "a malformed punycode label": "https://xn--a.example.com/decide",
+    "a port that is not a number": "https://agent.example.com:80a/decide",
+}
+
+
+@pytest.mark.parametrize("name", list(NOT_NAMES))
+def test_a_name_the_resolver_cannot_encode_is_the_agent_s_and_refused_where_set(
+    name: str,
+) -> None:
+    """R4-5. The lookup runs on a thread of its own, which kept only an `OSError`: a host the
+    resolver refuses to encode raised `UnicodeError` there, the thread died, and the caller met
+    an `assert`, a raw error out of the provider (a `500` for a live decision) and where an
+    address is set. Every failure of a lookup reaches its caller now: a name that is not one,
+    the agent's, as `EAI_NONAME` is, and refused in words where it is set."""
+    url = f"https://{NOT_NAMES[name]}/decide"
+    http.close_shared_client()
+    try:
+        for client in (None, reach.public_client()):
+            with measuring() as run, pytest.raises(ProviderError) as failed:
+                http.post_json(client, url, {}, headers={}, timeout_s=3, allowed=client is not None)
+            assert (failed.value.code, run.cut) == ("provider_unavailable", None), client
+    finally:
+        http.close_shared_client()
+    with pytest.raises(ProviderError) as refused:
+        reach.check_public(url)
+    assert refused.value.code == "invalid_endpoint"
+
+
+@pytest.mark.parametrize("address", list(NOT_ADDRESSES))
+def test_an_address_httpx_cannot_build_is_invalid_before_any_call_and_where_set(
+    address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4-6. httpx builds a request's URL as it sends it, and what it cannot build raised a raw
+    error out of `post_json` (`httpx.InvalidURL`, no `HTTPError`; the `idna` package's own, as
+    it decodes the host): a live decision was a `500`, not recorded. It is `invalid_endpoint`
+    now, how the agent is set up here, before any call and with no run marked, and an address
+    that is one is refused where it is set."""
+    url = NOT_ADDRESSES[address]
+    # Under a domain that resolves, publicly (the re-check's): never asked of the resolver here.
+    monkeypatch.setattr(http, "looked_up", lambda host, port, seconds: [V4])
+    for client in (None, reach.public_client()):
+        with measuring() as run, pytest.raises(ProviderError) as failed:
+            http.post_json(client, url, {}, headers={}, timeout_s=3, allowed=client is not None)
+        assert (failed.value.code, run.cut) == ("invalid_endpoint", None), client
+    with pytest.raises(ProviderError) as refused:
+        reach.check_public(url)
+    assert refused.value.code == "invalid_endpoint"
+    with pytest.raises(httpx.InvalidURL):  # what httpx itself raises: no `HTTPError`
+        httpx.URL("https://agent.example.com:80a/decide")
+    assert not issubclass(httpx.InvalidURL, httpx.HTTPError)
+
+
+def test_outbound_settings_that_build_no_client_are_the_deployment_s_through_either_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R4-7. A CA bundle that cannot be read (`SSL_CERT_FILE` naming no file) stops a client
+    being built. The deployment's client was built under a guard that places it as the
+    deployment's own; the one an organization's connection is called with was built outside
+    any, and raised a raw `FileNotFoundError`. Each is a call not made now, its run marked."""
+    monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent/ca.pem")
+    http.close_shared_client()
+    reach.close_public_client()
+    try:
+        with measuring() as run, pytest.raises(ProviderError) as failed:
+            http.post_json(None, "https://agent.example.com/decide", {}, headers={}, timeout_s=3)
+        assert failed.value.code == "unavailable" and isinstance(run.cut, OutboundFailed)
+        with measuring() as run, pytest.raises(ProviderError) as failed:
+            reach.public_client()
+        assert failed.value.code == "unavailable" and isinstance(run.cut, OutboundFailed)
+    finally:
+        monkeypatch.delenv("SSL_CERT_FILE")
+        http.close_shared_client()
+        reach.close_public_client()
+
+
 def test_every_new_kind_of_cut_is_one_the_server_answers() -> None:
     """Each cause has the status, the reason and the words a refusal is made from."""
     for cause in (
