@@ -220,7 +220,8 @@ jobs:
     # within a minute of it. No test holds a bound of time under the tracer
     # (tests/support/timing.py). The browser suite is not measured: it reaches 2 statements and
     # 3 branches the rest does not, for 4.7 minutes more, and its value is the console's
-    # JavaScript, which coverage.py does not see. Not a required check.
+    # JavaScript, which coverage.py does not see. Its parts are held by the job `coverage`,
+    # which fails when one did not succeed.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -292,14 +293,28 @@ jobs:
     # Branch coverage held to floors that only rise, and the lines a pull request touched
     # (scripts/check_coverage.py, tests/baselines/coverage.json): what the parts of the job
     # `coverage-run` ran, the command line and servers their tests start included, put together.
-    # A figure under its floor fails, and so does one far over it, so that a floor is raised with
-    # what it measures; the lines a pull request touched must run at the file's threshold, and
-    # every one in the gate code. The report is the job's summary; the HTML report, file by file,
-    # and the JSON one that `--update` writes floors from are its artifact. Not a required check.
+    # A figure under its floor fails; every file of the package is measured, and every line and
+    # branch of the gate code runs; the lines a pull request touched must run at the threshold,
+    # and every one in the gate code. A floor that could rise more than `slack` fails on main and
+    # is a notice on a pull request (main's protection is not strict: two pull requests measured
+    # apart can together put main over it). The report is the job's summary; the HTML report,
+    # file by file, and the JSON one that `--update` writes floors from are its artifact. A
+    # required check, with `mutation`: so it runs whatever the parts did, since a job skipped
+    # for a part that failed would report success to branch protection, and fails unless every
+    # part succeeded.
     needs: coverage-run
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Every part of the suite ran under coverage.py
+        env:
+          PARTS: ${{ needs.coverage-run.result }}
+        run: |
+          if [ "$PARTS" != success ]; then
+            echo "::error title=coverage::the parts of the suite under coverage.py ended: $PARTS"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -322,7 +337,7 @@ jobs:
       - name: The floors, and the lines this pull request touched
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: uv run python scripts/check_coverage.py ${BASE:+--base "$BASE"} --summary "$GITHUB_STEP_SUMMARY"
+        run: uv run python scripts/check_coverage.py ${BASE:+--base "$BASE" --pull-request} --summary "$GITHUB_STEP_SUMMARY"
       - name: Keep the report, file by file
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -339,9 +354,11 @@ jobs:
     # [tool.mutmut] selects that reach the function it changed, with Hypothesis's examples fixed
     # and no test failed for its time (tests/conftest.py). A mutant that survives and is not
     # recorded as equivalent fails, named by its function and its mutation; so does a record a
-    # test kills or that matches nothing, a verdict that is not killed or survived, and a score
-    # under the floor. It takes 4 to 6 minutes, well inside the job `test` (11 to 18), so it runs
-    # on every change. Not a required check.
+    # test kills or that matches nothing, a record whose code changed since its reason was
+    # checked, a function with no mutant and no record, more than five mutants that hang their
+    # tests, a verdict that is not killed or survived, and a score under the floor. It takes 4
+    # to 6 minutes, well inside the job `test` (11 to 18), so it runs on every change. A
+    # required check, with `coverage`.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
