@@ -597,32 +597,58 @@ def test_the_break_glass_behind_a_table_held_whole_holds_once_it_is_let_go(
         assert [hold["reason"] for hold in store.holds(everyone=True)] == ["x"]
 
 
+def tries_begun(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """When each of the break-glass's tries began (`time.monotonic`): its first step, the probe
+    of what the database holds. A try refused in its open never reaches the hold, so the tries
+    are counted where they begin, not where they hold."""
+    begun: list[float] = []
+    real = cli._servers_database
+
+    def probed(*args: Any, **kwargs: Any) -> Any:
+        begun.append(time.monotonic())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_servers_database", probed)
+    return begun
+
+
 def test_a_break_glass_try_waits_no_longer_than_the_hold_s_time(
     db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Another instance holds the chain's lock, which is the schema's: each try's open waited
     the schema's lock 60 s whatever was left of the hold's minute, so the command ran up to
-    two minutes (re-check, N1). Every wait of a try ends by the hold's time now (1 s here)."""
+    two minutes (re-check, N1). Every wait of a try ends by the hold's time now (1 s here): every
+    try begins inside it, and the command ends with the last try's own work, seconds, never the
+    schema lock's minute (a bound in wall time a loaded machine does not reach, re-check 3)."""
     monkeypatch.setattr(cli, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
     server(db_target, monkeypatch)
+    begun = tries_begun(monkeypatch)
     release = threading.Event()
     with chain_lock_held_until(db_target, release):
         started = time.monotonic()
         said = cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target])
         took = time.monotonic() - started
-    assert said == 1 and took < 1.0 + 2.5, (said, took)
+    assert said == 1 and took < 1.0 + 10.0, (said, took)
+    assert begun and all(at - begun[0] < 1.0 for at in begun), [at - begun[0] for at in begun]
     assert "the database is busy" in capsys.readouterr().err
 
 
 def test_a_break_glass_hold_that_never_holds_says_so_after_its_time(
     db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Every try is refused: it is tried again inside the hold's time (1 s here), at least
+    twice, and then says so. Counted where each try begins, and held to the window by when each
+    began: a loaded machine slows a try's open, which the window clamps, and the last try's own
+    work runs past the window by its own time (re-check 3)."""
     monkeypatch.setattr(cli, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
     server(db_target, monkeypatch)
-    tried = refusing(monkeypatch, "hold_automation")
+    refusing(monkeypatch, "hold_automation")
+    begun = tries_begun(monkeypatch)
     started = time.monotonic()
     assert cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target]) == 1
     took = time.monotonic() - started
-    assert len(tried) >= 3 and took < 1.0 + 1.5, (len(tried), took)
+    assert len(begun) >= 2, begun
+    assert all(at - begun[0] < 1.0 for at in begun), [at - begun[0] for at in begun]
+    assert took < 1.0 + 10.0, took  # a hang, not a bound
     said = capsys.readouterr().err
     assert "trying the hold again for up to 1 s" in said and "the database is busy" in said

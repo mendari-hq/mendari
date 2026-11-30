@@ -49,6 +49,13 @@ HOOK = "/cds-services/mendari-test.triage"
 BOTH_ON_THE_SERVICE = {"screen": "agent", "router": "agent"}
 
 
+# What "at once" is held to here: what is held (the slots, by work its stalled service keeps; the
+# threads) is held until the test lets it go, so an answer that waited behind it would wait that
+# long (30 s and more); a loaded machine takes a second or more for the round trip itself
+# (re-check 3: 1.2 s at load 40), which half a second did not leave.
+AT_ONCE_S = 10.0
+
+
 def hook_request() -> dict[str, Any]:
     refill = {**COMMUNICATION, "payload": [{"contentString": "a refill of my lisinopril"}]}
     return {
@@ -469,7 +476,7 @@ def test_a_33rd_piece_of_work_is_refused_at_once_and_the_rest_still_answers(
         held(app, 28)
         refused, took = timed(lambda: http.post(DECIDE, json=message("one more")))
         assert refused.status_code == 503 and refused.json()["error"] == "Overloaded", refused
-        assert took < 0.5, took
+        assert took < AT_ONCE_S, took
         hooks = [in_background(lambda: http.post(HOOK, json=hook_request())) for _ in range(4)]
         held(app, 32)
         for asked in (
@@ -481,7 +488,7 @@ def test_a_33rd_piece_of_work_is_refused_at_once_and_the_rest_still_answers(
             assert refused.json()["error"] == "Overloaded"
             assert 1 <= int(refused.headers["retry-after"]) <= 3
             assert refused.headers["cache-control"] == "no-store"
-            assert took < 0.5, took
+            assert took < AT_ONCE_S, took
         for asked, status in (
             (lambda: http.get("/api/health/live"), 200),
             (lambda: http.get("/api/review"), 200),
@@ -490,7 +497,7 @@ def test_a_33rd_piece_of_work_is_refused_at_once_and_the_rest_still_answers(
         ):
             answer, took = timed(asked)
             assert answer.status_code == status, answer.text
-            assert took < 1.0, took
+            assert took < AT_ONCE_S, took  # behind the held slots, it would wait for them
         release.set()
         for thread, answers in [*waiting, *hooks]:
             thread.join(30)
@@ -619,7 +626,7 @@ def test_liveness_takes_no_thread_and_answers_while_every_thread_is_held(
             portal.start_task_soon(anyio.to_thread.run_sync, release.wait, 30)
         time.sleep(0.2)
         live, took = timed(lambda: client.get("/api/health/live"))
-        assert live.status_code == 200 and took < 0.5, took
+        assert live.status_code == 200 and took < AT_ONCE_S, took  # a thread: up to 30 s
         assert client.head("/api/health/live").status_code == 200
         blocked, answers = in_background(lambda: client.get("/api/health"))
         blocked.join(0.5)

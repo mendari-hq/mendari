@@ -264,8 +264,11 @@ def test_the_probe_waits_for_a_table_the_lock_s_bound(
 def test_the_probe_asks_whether_a_table_holds_a_row_never_how_many(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A table of three million rows read under a statement bound of 20 ms: counting them runs
-    past it, asking whether one is there does not."""
+    """A table of three million rows read under a statement bound a twentieth of what counting
+    them takes on this machine now: the probe, which asks whether one is there, answers within
+    it, and one that counted would run past it. The bound is measured, not fixed at 20 ms, which
+    a loaded machine (an untuned database's checkpoints among it) did not leave even the
+    question (re-check 3's sweep)."""
     if not postgres(db_target):
         pytest.skip("Postgres's statement bound")
     import psycopg
@@ -273,7 +276,10 @@ def test_the_probe_asks_whether_a_table_holds_a_row_never_how_many(
     AuditStore(db_target).close()
     with psycopg.connect(db_target, autocommit=True) as connection:
         connection.execute("CREATE TABLE big AS SELECT generate_series(1, 3000000) AS n")
-    bounded(monkeypatch, statement_s="0.02")
+        started = time.monotonic()
+        connection.execute("SELECT count(*) FROM big").fetchone()
+        counting = time.monotonic() - started
+    bounded(monkeypatch, statement_s=f"{max(0.02, counting / 20):.3f}")
     assert cli._probe(db_target, also=("big",)) == (True, True)
     assert cli._probe(db_target, also=("absent",)) == (True, False)
 

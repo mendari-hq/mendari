@@ -35,6 +35,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
@@ -46,6 +47,7 @@ from mendari.evals.harness import declared_dataset, evaluation
 from mendari.evals.store_jobs import JobStore
 from mendari.providers.agent import AgentProvider
 from mendari.server import serving
+from mendari.server.app import create_app
 from mendari.server.serving import kept_connections
 from tests.conftest import (
     CALM_ANSWERS,
@@ -62,6 +64,16 @@ from tests.test_store_uploads import ORG_A, Store, store_world
 
 EVALS = "/api/agents/mendari-test/triage/evals"
 DATASET = {"dataset": "examples"}
+
+
+def steady(db_target: str, **options: Any) -> TestClient:
+    """An open-mode server on the triage fixture with the database's own bounds, for what runs
+    on a store nothing holds: an evaluation's eight workers count their calls at once, and on
+    SQLite each waits for the one writer, which the 0.3 s of `server`'s lock bound did not leave
+    a loaded runner (re-check 3, G2: CI's third run of a test answered `503`, reason `lock`. Of
+    a thousand runs probed at load 120 to 145, five did, each with its own eight workers alone
+    behind the lock: no thread, and no count, of the run before it was left)."""
+    return TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR], **options))
 
 
 def figures(report: dict[str, Any]) -> dict[str, Any]:
@@ -84,14 +96,18 @@ def test_an_evaluation_whose_calls_cannot_be_counted_saves_nothing_and_its_figur
     after it, and the route answers `503` with nothing saved. Let go, the same evaluation
     reads as it did on a free store."""
     providers = calm_agent(monkeypatch)
-    client = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    client = steady(db_target, providers=providers, budget_limits={"agent": 1000})
     free = client.post(EVALS, json=DATASET)
     assert free.status_code == 200, free.text
     assert free.json()["errors"] == {}
+    # Another instance, whose waits for the held row end at 0.3 s. The agent's first use in it
+    # records its deployment, a chained write of its own: made here, before the row is held.
+    bounded = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    assert bounded.post(DECIDE, json=message("hello")).status_code == 200
     with AuditStore(db_target) as store:
         counted = store.usage("agent")
         with budget_row_held(store, db_target, "agent"):
-            busy = client.post(EVALS, json=DATASET)
+            busy = bounded.post(EVALS, json=DATASET)
         assert store.usage("agent") == counted + 1  # the helper's own count: no call's
     assert busy.status_code == 503, busy.text
     assert busy.json()["error"] == "EvaluationUnrecorded"
@@ -132,14 +148,12 @@ def test_an_evaluation_never_saved_is_a_503_its_usage_kept_and_said(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     providers = calm_agent(monkeypatch)
-    client = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    client = steady(db_target, providers=providers, budget_limits={"agent": 1000})
     monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 1.0)  # its deadline
     tried = refusing(monkeypatch, "save_report")
     if ledger == "busy too":
         refusing(monkeypatch, "add_usage")
-    started = time.monotonic()
     refused = client.post(EVALS, json=DATASET)
-    took = time.monotonic() - started
     assert refused.status_code == 503, refused.text
     assert refused.json()["error"] == "EvaluationUnrecorded"
     # What it says of its usage is what was counted (re-check 2: it always said "is counted").
@@ -147,7 +161,9 @@ def test_an_evaluation_never_saved_is_a_503_its_usage_kept_and_said(
     assert ("What its model calls used is counted." in detail) is (ledger == "kept"), detail
     assert ("could not be counted either" in detail) is (ledger != "kept"), detail
     assert len(tried) >= 3, tried  # tried again, with waits between
-    assert took < 1.0 + 1.5, took  # until its deadline, no longer
+    # Until its deadline, no longer: every try begins before it (the run's own time, before the
+    # save, is the run's, which a loaded machine stretches).
+    assert tried[-1] - tried[0] < 1.0, [round(at - tried[0], 3) for at in tried]
     assert client.get("/api/evals").json() == []
     with AuditStore(db_target) as store:
         calls = store.usage("agent")  # the budget's count: each call made, once
@@ -318,7 +334,7 @@ def test_an_evaluation_whose_connection_cannot_be_read_saves_nothing_and_its_fig
     in the report. Let go, the same evaluation reads as it did on a free store."""
     providers = calm_agent(monkeypatch)
     monkeypatch.setattr(serving, "HOLD_SECONDS", 0.0)  # every case reads the connection
-    client = server(db_target, monkeypatch, providers=providers, budget_limits={"agent": 1000})
+    client = steady(db_target, providers=providers, budget_limits={"agent": 1000})
     free = client.post(EVALS, json=DATASET)
     assert free.status_code == 200, free.text
     with AuditStore(db_target) as store:

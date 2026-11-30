@@ -435,7 +435,10 @@ def test_a_release_offers_the_demo_agent_first(
 # Decision, records no deployment and waits on no lock, whatever an agent holds or a decision is
 # doing (a signed-in caller's session may be refreshed, as on any route).
 # An agent's deployment is recorded on its first use instead (tests/test_governance.py).
-HEALTH_BOUND_S = 0.1  # health alone takes milliseconds
+# Health's own work, in the process's CPU time: milliseconds (re-check 3: 5 ms alone, 18 ms at
+# most at load 135), where a decision on the pathological agent would compute for seconds. Not wall
+# time, which a loaded machine stretches while the work stays the same (0.119 s, at load 80).
+HEALTH_CPU_S = 0.25
 BUSY_HEALTH_BOUND_S = 0.5  # beside a decision spending its whole CPU budget in another thread
 # Ten thousand characters (the most a bounded agent reads) on which each of `SLOW` takes about
 # half a second: the eight take four times the budget together, and stay within every cap beside
@@ -609,18 +612,22 @@ def test_health_answers_within_its_bound_with_a_pathological_agent_loaded(
 ) -> None:
     """An owned agent runs its patterns on `re`, so a decision on this one would hold the
     interpreter for as long as it backtracks (LP-16 conflict 15); loaded, it costs health
-    nothing, from the first call on."""
+    nothing, from the first call on: no decision built, nothing written, and milliseconds of the
+    process's CPU."""
     nested = [{"name": "nested", "pattern": "(a+)+$", "weight": 8}]
     root = outside_copy(agent_copy, "someone/triage", nested)
     paths = [SearchPath(root.parent, "local"), SearchPath(FIXTURE_AGENTS, "maintained")]
     client = TestClient(create_app(db_path=tmp_path / "a.db", agents_paths=paths))
     built = decisions_built(monkeypatch)
+    writes = exclusive_sessions(monkeypatch)
     for _ in range(3):
-        assert timed_health(client) < HEALTH_BOUND_S
+        cpu = time.process_time()
+        health_span(client)
+        assert time.process_time() - cpu < HEALTH_CPU_S
     health = client.get("/api/health").json()
     assert health["providers"]["someone/triage"] == OFFLINE
     assert health["agents_by_origin"]["local"] == 1
-    assert built == []
+    assert built == [] and writes == []
 
 
 def test_health_answers_within_its_bound_while_a_registry_agents_decision_runs(

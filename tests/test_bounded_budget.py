@@ -31,9 +31,14 @@ from tests.support.engine import SORTER_SCHEMA, pulled, sorter
 EMOJI = "\U0001f600" * 10_000
 # Each takes about half a second on EMOJI and the nine stay within every cap (2,700 of 3,000).
 SLOW = [rf"\W{{1,299}}{i}" for i in range(9)]
-# The budget (1 s of CPU), one step under way (about 2.5 s at worst) and headroom for a busy
-# runner: before the budget these took 5.5 s, 17.5 s and minutes.
-BOUND_S = 6.0
+# The budget (1 s of the decision thread's CPU), one step under way (about 2.5 s at worst) and
+# headroom: before the budget these took 5.5 s, 17.5 s and minutes of CPU. Measured as the budget
+# is, in the decision thread's CPU time (`time.thread_time`), never in wall time, which a loaded
+# machine stretches while the work stays the same (re-check 3: 7.40 s of wall time and 1.71 s of
+# the thread's CPU, at load 135).
+BOUND_S = 4.0
+# The wall time a decision may take however loaded the machine: past it, a hang, not a bound.
+HANG_S = 60.0
 
 
 def long_message(schema: dict[str, Any]) -> None:
@@ -57,9 +62,17 @@ def slow_rules(*, negatable: bool = False) -> Any:
 
 
 def timed(agent: Any, inputs: dict[str, Any]) -> tuple[Any, float]:
-    started = time.monotonic()
-    result = Decision(agent).decide(inputs)
-    return result, time.monotonic() - started
+    """The decision, and the CPU time its thread took to make it: the budget's own clock (the
+    bounded agent's providers run on the calling thread)."""
+    return thread_time(lambda: Decision(agent).decide(inputs))
+
+
+def thread_time(work: Any) -> tuple[Any, float]:
+    started, cpu = time.monotonic(), time.thread_time()
+    done = work()
+    took = time.thread_time() - cpu
+    assert time.monotonic() - started < HANG_S, "a hang, not a bound"
+    return done, took
 
 
 def test_a_bounded_agents_rules_stop_at_the_budget_and_a_person_decides(tmp_path: Path) -> None:
@@ -380,9 +393,9 @@ def test_mendari_validate_checks_test_inputs_within_the_budget(tmp_path: Path) -
         cases.read_text() + '- name: noted\n  input: {message: "my bill", note: x}\n'
         "  expect: {recommendation: billing}\n"
     )
-    started = time.monotonic()
-    found = [str(problem) for problem in input_problems(pulled(root))]
-    assert time.monotonic() - started < BOUND_S
+    agent = pulled(root)
+    found, took = thread_time(lambda: [str(problem) for problem in input_problems(agent)])
+    assert took < BOUND_S
     assert any("checking its input against the schema stopped" in problem for problem in found)
 
 
