@@ -253,8 +253,8 @@ QuotaReached = Callable[[str, str, int], None]
 # What a decision's record is given at the least for its first try, and what it used for its
 # write when it stays unrecorded (ADR-0029): a decision whose remote call was cut at its
 # deadline, or at a stop's drain, reaches its record then, and is still tried. The record and
-# the read that answers it (`db.read_back`) are under the five seconds `mendari serve` waits
-# beyond the drain (`db.FIRST_TRY_S`, each).
+# the read that answers it (`db.read_back`) are under the six seconds `mendari serve` waits
+# beyond the drain (`db.FIRST_TRY_S` each, and the pool's check of a connection at worst).
 RECORD_FIRST_S = FIRST_TRY_S
 # Why a remote call was not made when the store was too busy to count its budget.
 BUDGET_BUSY = "its daily budget could not be counted: the database was busy"

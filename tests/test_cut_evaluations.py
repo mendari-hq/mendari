@@ -38,6 +38,7 @@ import pytest
 
 from mendari import settings
 from mendari.core import tenancy
+from mendari.core.agent_store import StoreError
 from mendari.core.audit import AuditStore
 from mendari.core.db import within
 from mendari.core.decision import CallBudget, Decision
@@ -218,10 +219,15 @@ def test_a_job_slice_a_stop_cut_is_not_kept(world: Store, monkeypatch: pytest.Mo
     claim back, so another instance takes it at once; there, the job's report is the agent's."""
     jobs = jobs_on(world, monkeypatch, CallBudget(world.db, {"agent": 1000}))
     job_id = a_job(jobs, world)
-    deadline.stop_by(time.monotonic() + 0.3)  # told to stop: the drain ends in 0.3 s
+    # Told to stop: from the signal a slice makes no call, whatever is left of the drain; the drain
+    # is long enough for its reads on a loaded machine, which a drain of 0.3 s was not.
+    deadline.stop_by(time.monotonic() + 5.0)
     with tenancy.acting_for(ORG_A), pytest.raises(EvaluationCut) as cut:
         jobs.advance(ORG_A, job_id)
     assert cut.value.reason == "stop"
+    # Another instance, serving, reads what the cut left: here, past the drain, every wait would
+    # be given a millisecond, too little for a read on a loaded machine (re-check 3's sweep).
+    deadline._STOP = None
     with jobs.store._db.session(exclusive=False) as db:
         row = db.one("SELECT state, done, claim, report_id FROM store_jobs WHERE id = ?", (job_id,))
     assert (row["state"], int(row["done"]), row["claim"], row["report_id"]) == (
@@ -230,7 +236,6 @@ def test_a_job_slice_a_stop_cut_is_not_kept(world: Store, monkeypatch: pytest.Mo
         None,
         None,
     )
-    deadline._STOP = None  # another instance, serving
     assert shown(finished(jobs, job_id)) == AGENTS_OWN
 
 
@@ -277,6 +282,53 @@ def test_a_slice_cut_as_the_drain_ends_still_gives_its_claim_back(
     with jobs.store._db.session(exclusive=False) as db:
         row = db.one("SELECT claim, claimed_until FROM store_jobs WHERE id = ?", (job_id,))
     assert (row["claim"], row["claimed_until"]) == (None, None)
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_a_slice_that_fails_as_the_drain_ends_still_writes_its_job_failed(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice that fails for the job's own reason (its agent changed since the job was made) as
+    the drain ends writes the job failed as a last step, as a claim given back is (re-check 3,
+    n4): behind another writer for 0.2 s, it waited a millisecond, the write was refused, and the
+    claim held the slice for its two minutes. It is answered from its write."""
+    jobs = jobs_on(world, monkeypatch, CallBudget(world.db, {"agent": 1000}))
+    job_id = a_job(jobs, world)
+    real_fail = JobStore._fail
+
+    def changed_as_the_drain_ends(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        deadline.stop_by(time.monotonic() - 0.01)  # claimed; then the drain ends
+        raise StoreError("the agent this job runs is no longer the one it was created for")
+
+    def failed_behind_a_writer(self: JobStore, *args: Any) -> Any:
+        held = threading.Event()
+
+        def another_writer() -> None:  # its own waits begun before the drain ended
+            with within(time.monotonic() + 5), self.store._db.session(exclusive=True):
+                held.set()
+                time.sleep(0.2)
+
+        writer = threading.Thread(target=another_writer)
+        writer.start()
+        assert held.wait(5)
+        try:
+            return real_fail(self, *args)
+        finally:
+            writer.join(5)
+
+    monkeypatch.setattr(JobStore, "_slice", changed_as_the_drain_ends)
+    monkeypatch.setattr(JobStore, "_fail", failed_behind_a_writer)
+    with tenancy.acting_for(ORG_A):
+        answered = jobs.advance(ORG_A, job_id)
+    deadline._STOP = None
+    assert (answered["state"], answered["error"]) == (
+        "failed",
+        "the agent this job runs is no longer the one it was created for",
+    )
+    with jobs.store._db.session(exclusive=False) as db:
+        row = db.one("SELECT state, claim, claimed_until FROM store_jobs WHERE id = ?", (job_id,))
+    assert (row["state"], row["claim"], row["claimed_until"]) == ("failed", None, None)
+    assert jobs.job(ORG_A, job_id) == answered  # the answer is what was written
 
 
 # -- a daily count that runs out part-way ------------------------------------------------------

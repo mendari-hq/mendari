@@ -85,10 +85,12 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
 - **Work that cannot be done now is never taken for work that failed.** A busy store, a store
   that writes nothing and a full process share one base, `Unavailable` (a `MendariError` still),
   and wherever Mendari turns an error into an answer of its own it lets them through first, as
-  a `503` with a `Retry-After` in the route's own shape (OAuth's `temporarily_unavailable` at the
-  token endpoint, a page where a person signs in or is launched from an EHR, an OperationOutcome
-  on FHIR routes, `transient`, or `no-store` from an instance that may not write its database,
-  where it said `not-supported`, and a `Retry-After` a CDS client's page may read): a promoted
+  a `503` in the route's own shape (OAuth's `temporarily_unavailable` at the token endpoint, a
+  page where a person signs in or is launched from an EHR, an OperationOutcome on FHIR routes,
+  `transient`, and a `Retry-After` a CDS client's page may read), with a `Retry-After` for a
+  busy store and a full process. A store this instance may not write is a `503` with no
+  `Retry-After` (`no-store` on FHIR routes, where it said `not-supported`): asked again soon it
+  changes nothing, so run the migration, or the release that wrote the database. A promoted
   store agent is
   no longer a `404` for a few seconds, an evaluation job is no longer failed for good, a draft's
   tests, a job and a comparison are no longer a `422`, the registry (on its own and under the

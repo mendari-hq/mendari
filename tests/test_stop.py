@@ -144,7 +144,7 @@ def test_mendari_serve_begins_the_stop_at_the_signal_and_waits_the_drain(
     monkeypatch.setenv("MENDARI_DRAIN_S", "30")
     app = create_app(db_path=tmp_path / "serve.db")
     server = cli._server(app, "127.0.0.1", 0)
-    assert server.config.timeout_graceful_shutdown == 35  # the drain and a few seconds more
+    assert server.config.timeout_graceful_shutdown == 36  # the drain and six seconds more
     assert not app.state.stop.stopping
     server.handle_exit(signal.SIGTERM, None)
     assert app.state.stop.stopping and server.should_exit
@@ -487,7 +487,7 @@ def test_an_upgrade_whose_call_is_longer_than_the_default_drain_starts_and_says_
     # The Kubernetes example's wait before the signal (`preStop`, 5 s) is inside its grace period
     # too: the drain, that wait and ten seconds (re-check 2, N6: it said the drain and ten).
     assert "75 s on the Kubernetes example, whose preStop waits 5 s first" in err, err
-    assert ran[0].config.timeout_graceful_shutdown == 35  # the default drain, as said
+    assert ran[0].config.timeout_graceful_shutdown == 36  # the default drain, as said
 
 
 @pytest.mark.parametrize(("drain", "starts"), [("4", False), ("5", True)])

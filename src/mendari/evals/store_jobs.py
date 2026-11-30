@@ -385,15 +385,22 @@ class JobStore:
         return self.job(org, job_id)
 
     def _fail(self, org: str, job_id: str, claim: str, why: str) -> dict[str, Any]:
-        with self.store._db.session(exclusive=True) as db:
+        """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
+        since it was made), unless another call holds its slice now, and answer from that
+        transaction. A last step (`db.last_step`), as a claim given back is: a slice that fails
+        as a stop's drain ends still writes it, where it was given a millisecond and the claim
+        held the slice for its two minutes."""
+        with last_step(), self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
-            if row["claim"] == claim:
-                db.all(
-                    "UPDATE store_jobs SET state = ?, error = ?, finished_at = ?, claim = NULL, "
-                    "claimed_until = NULL WHERE id = ?",
-                    (FAILED, why[:300], _now(), job_id),
-                )
-        return self.job(org, job_id)
+            if row["claim"] != claim:
+                return self._shown(row)
+            now, error = _now(), why[:300]
+            db.all(
+                "UPDATE store_jobs SET state = ?, error = ?, finished_at = ?, claim = NULL, "
+                "claimed_until = NULL WHERE id = ?",
+                (FAILED, error, now, job_id),
+            )
+        return self._shown({**row, "state": FAILED, "error": error, "finished_at": now})
 
     # -- reads -------------------------------------------------------------------------------
 

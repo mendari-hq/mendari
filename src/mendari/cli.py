@@ -22,6 +22,7 @@ from mendari import __version__
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import HOLD_TRIES_S, SYSTEM_ID, AuditStore, break_glass_reason
+from mendari.core.db import CHECK_FLOOR_S, FIRST_TRY_S
 from mendari.core.decision import Decision
 from mendari.core.registry import discover, newest, resolve_agent
 from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
@@ -341,10 +342,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 comparison = compare(report, baseline, tolerance)
             report["comparison"] = comparison
 
+    ledger_beside = False  # whether a ledger was written beside --out, in ledgers/
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        if not out.exists() or out.is_file():  # a file: its ledger goes beside it, first
+        ledger_beside = not out.exists() or out.is_file()
+        if ledger_beside:  # a file: its ledger goes beside it, first
             _write_ledger(out, run.ledger.dumps(), run.ledger.file_name)
         else:  # a device such as /dev/stdout
             print("note: --out is not a file, so no ledger is written beside it", file=sys.stderr)
@@ -359,11 +362,11 @@ def cmd_eval(args: argparse.Namespace) -> int:
         except EvaluationUnrecorded as refused:
             if not args.out:
                 raise
+            beside = " (its ledger beside it, in ledgers/)" if ledger_beside else ""
             raise MendariError(
-                f"The evaluation ran and its report was written to {args.out} (its ledger "
-                "beside it, in ledgers/), but the database did not keep it: it stayed busy until "
-                f"the run's deadline. {usage_said(refused.calls_unkept)} Run it again with --db "
-                "to keep it."
+                f"The evaluation ran and its report was written to {args.out}{beside}, but the "
+                "database did not keep it: it stayed busy until the run's deadline. "
+                f"{usage_said(refused.calls_unkept)} Run it again with --db to keep it."
             ) from None
     if publisher_key is not None:
         # Counts only (mendari.publisher-evaluation/1), signed with a namespace key, sent with
@@ -1222,8 +1225,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 # How much longer than its drain the server waits for the work in flight at a stop before it
-# cancels what is left: the site's container is given the drain plus ten seconds (ADR-0029).
-DRAIN_MARGIN_S = 5.0
+# cancels what is left (ADR-0029, point 8): the last steps of work kept or cut as the drain ends,
+# two at most for a request (a decision's record and the read that answers it, or the write of
+# what an unrecorded one used; a slice's cases' usage and its claim given back), each given its
+# first try (`FIRST_TRY_S`, 2 s) and the pool's check of a connection half a second more at worst
+# (`CHECK_FLOOR_S`), and a second for the request to answer: six seconds. The site's container
+# is given the drain plus ten.
+DRAIN_MARGIN_S = 2 * (FIRST_TRY_S + CHECK_FLOOR_S) + 1.0
 
 
 def _check_the_drain(app: Any) -> None:
@@ -1247,7 +1255,7 @@ def _check_the_drain(app: Any) -> None:
         print(
             f"note: {setting} is 0 (off): a decision waiting for {what} when the server is told "
             "to stop has no bound of Mendari's, and waits as long as the database lets it: no "
-            "drain covers it, and one still waiting five seconds after the drain is cut, "
+            "drain covers it, and one still waiting six seconds after the drain is cut, "
             f"unrecorded (`stop.cut`). Set {setting} again for the drain to cover it",
             file=sys.stderr,
         )

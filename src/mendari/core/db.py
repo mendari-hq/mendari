@@ -497,8 +497,9 @@ READ_BACK_S = 10.0
 # of its instant (ADR-0029): a decision's record and the write of what an unrecorded one used
 # (`core/decision.py` `RECORD_FIRST_S`), an evaluation's report, and the read that answers kept
 # work (`read_back`). A stop's drain that ended moments before leaves a wait a millisecond, so
-# work cut at the drain's end still reaches these steps in the five seconds `mendari serve` waits
-# past the drain: a record and its read-back, 2 s each, fit in them.
+# work cut at the drain's end still reaches these steps in the six seconds `mendari serve` waits
+# past the drain (`cli.DRAIN_MARGIN_S`): two such steps, each 2 s and the pool's check of a
+# connection half a second more at worst (`CHECK_FLOOR_S`), 5 s, and a second to answer.
 FIRST_TRY_S = 2.0
 
 
@@ -507,7 +508,7 @@ def last_step(seconds: float = FIRST_TRY_S) -> Iterator[None]:
     """The waits of the sessions opened in the block, for a last step of work a stop cut (a
     claim given back, so that another instance takes the work at once): what is left of the
     drain, `seconds` at the least, so that a step that begins as the drain ends still runs in the
-    five seconds `mendari serve` waits past it, where it would be given a millisecond. While the
+    six seconds `mendari serve` waits past it, where it would be given a millisecond. While the
     process serves, each wait keeps its own bound, as outside the block."""
     stops = stops_at()
     if stops is None:

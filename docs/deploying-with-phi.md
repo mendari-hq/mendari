@@ -822,11 +822,13 @@ the same deadline first, and the remote calls get what they leave: set it with b
 **Every wait is bounded**
 ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)). Nothing waits on the database, or on a
 slow model, without a limit. Past one, the answer is a `503` with a `Retry-After` drawn between
-1 and 3 s, in the route's own shape (an OperationOutcome on FHIR routes, `transient`, or
-`no-store` from an instance that may not write its database; OAuth's
+1 and 3 s, in the route's own shape (an OperationOutcome on FHIR routes, `transient`; OAuth's
 `temporarily_unavailable` at the token endpoint; a page where a person signs in or is launched
 from an EHR; a CDS client's page on its registered origin can read the `Retry-After`), and
-nothing was done: try again. Mendari's own callers do, after the `Retry-After`, three tries in
+nothing was done: try again. A store this instance may not write is not a wait: it is a `503`
+with no `Retry-After` (`no-store` on FHIR routes), which asked again soon changes nothing, so
+run the migration, or the release that wrote the database ([Upgrading](operations/upgrades.md)).
+Mendari's own callers try again, after the `Retry-After`, three tries in
 all: the console, the Hub's pages, the command line against a registry, the sandbox's worker
 and scripts, and the one-machine install's daily jobs (five, 3 s apart: busybox's `wget` shows no header of a
 refusal). An integration of yours should too ([Using the API](guides/api.md#when-to-try-again)

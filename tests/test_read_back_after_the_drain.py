@@ -3,13 +3,17 @@
 past a stop's drain too (re-check 2, S2).
 
 Every wait on the database that begins after a stop's drain has ended is given what is left of
-it, a millisecond. `mendari serve` waits five seconds past the drain so that the last steps of
+it, a millisecond. `mendari serve` waits six seconds past the drain so that the last steps of
 work kept then still run: a decision's record is given 2 s for its first try
 (`RECORD_FIRST_S`). The read that answers it (`read_back`: FHIR `$decide` reads its decision
 back to answer with the audit trail's Provenance, a job's creation its job, a registry's write
 what it wrote) was given the millisecond: with the readers' pool lent for a moment, or a
 statement over a millisecond, a decision recorded there was answered `503 PartlyDone`. Its first
 try is given the record's 2 s now.
+
+The margin is the arithmetic of those steps (re-check 3, n2): two at most for a request, each 2 s
+and the pool's check of a connection half a second more at worst (`CHECK_FLOOR_S`), 5 s, and a
+second to answer. It was five seconds, which the two filled with none to answer in.
 
 Each runs on SQLite and Postgres (`db_target`); on SQLite a session opens a connection of its
 own, so its reads wait for no pool."""
@@ -27,14 +31,22 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari.core.audit import AuditStore
-from mendari.core.db import read_back, within
-from mendari.core.decision import Decision
+from mendari.core.db import CHECK_FLOOR_S, FIRST_TRY_S, read_back, within
+from mendari.core.decision import RECORD_FIRST_S, Decision
 from mendari.core.registry import resolve_agent
 from mendari.errors import StoreBusy
 from mendari.providers import deadline
 from mendari.server.app import create_app
 from tests.conftest import TRIAGE_DIR
 from tests.test_decide_op import TRIAGE, load, parameters
+
+
+def test_the_margin_past_the_drain_holds_two_last_steps_at_their_worst_and_an_answer() -> None:
+    from mendari import cli
+
+    two_steps = 2 * (FIRST_TRY_S + CHECK_FLOOR_S)
+    assert two_steps + 1.0 <= cli.DRAIN_MARGIN_S, (cli.DRAIN_MARGIN_S, two_steps)
+    assert RECORD_FIRST_S == FIRST_TRY_S  # a decision's record is one of the two
 
 
 @pytest.fixture(autouse=True)

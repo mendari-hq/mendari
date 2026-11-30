@@ -11,6 +11,8 @@ its slots (`LLM`), share one call a decision (a batch), answered by a fake AI Ga
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -396,5 +398,42 @@ def test_mendari_eval_db_that_cannot_save_says_what_its_out_file_holds(
     assert list((out.parent / "ledgers").iterdir())  # and its ledger, beside it
     assert "nothing of it was saved" not in said, said
     assert f"written to {out}" in said and "the database did not keep it" in said, said
+    assert "its ledger beside it, in ledgers/" in said
     with AuditStore(db) as store:
         assert store.reports() == []
+
+
+def test_mendari_eval_db_that_cannot_save_to_an_out_that_is_no_file_names_no_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--out` a pipe, as `/dev/stdout` is: no ledger is written beside it, and the command says
+    so. Its words when the save is then refused said the ledger was "beside it, in ledgers/"
+    (re-check 3, n1)."""
+    gateway(monkeypatch)
+    monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 0.5)
+    db, fifo = tmp_path / "a.db", tmp_path / "pipe"
+    AuditStore(db).close()
+    os.mkfifo(fifo)
+    drained: list[bytes] = []
+
+    def drain() -> None:  # the pipe's reader, as a shell's would be
+        with open(fifo, "rb") as pipe:
+            drained.append(pipe.read())
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+
+    def busy(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(AuditStore, "save_report", busy)
+    argv = ["eval", TRIAGE, "--provider", "screen=llm", "--dataset", "test", "--limit", "3",
+            "--baseline", "none", "--db", str(db), "--out", str(fifo)]  # fmt: skip
+    assert main(argv) == 1
+    reader.join(10)
+    assert drained and drained[0].startswith(b"{")  # the report went down the pipe
+    said = capsys.readouterr().err
+    assert "no ledger is written beside it" in said
+    assert not (tmp_path / "ledgers").exists()
+    assert f"written to {fifo}, but the database did not keep it" in said, said
+    assert "in ledgers/" not in said, said
