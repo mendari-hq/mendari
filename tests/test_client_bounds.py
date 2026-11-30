@@ -264,22 +264,26 @@ def test_the_probe_waits_for_a_table_the_lock_s_bound(
 def test_the_probe_asks_whether_a_table_holds_a_row_never_how_many(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A table of three million rows read under a statement bound a twentieth of what counting
-    them takes on this machine now: the probe, which asks whether one is there, answers within
-    it, and one that counted would run past it. The bound is measured, not fixed at 20 ms, which
-    a loaded machine (an untuned database's checkpoints among it) did not leave even the
-    question (re-check 3's sweep)."""
+    """A relation of 100,000 rows each of which takes 10 ms to read, under a statement bound of
+    5 s: the probe, which asks whether one is there, reads one and answers within it, and one
+    that counted them would take 1,000 s. The gap is the relation's, not the machine's: a bound
+    of milliseconds over a large table told the two apart only on a quiet machine, and under
+    load (re-check 3's sweep, at a load of 200 on ten cores) the probe's first statement, a read
+    of the catalog, ran past it."""
     if not postgres(db_target):
         pytest.skip("Postgres's statement bound")
     import psycopg
 
     AuditStore(db_target).close()
     with psycopg.connect(db_target, autocommit=True) as connection:
-        connection.execute("CREATE TABLE big AS SELECT generate_series(1, 3000000) AS n")
-        started = time.monotonic()
-        connection.execute("SELECT count(*) FROM big").fetchone()
-        counting = time.monotonic() - started
-    bounded(monkeypatch, statement_s=f"{max(0.02, counting / 20):.3f}")
+        connection.execute(
+            "CREATE FUNCTION slowly(n int) RETURNS boolean LANGUAGE plpgsql VOLATILE AS "
+            "$$ BEGIN PERFORM pg_sleep(0.01); RETURN true; END $$"
+        )
+        connection.execute(
+            "CREATE VIEW big AS SELECT n FROM generate_series(1, 100000) AS n WHERE slowly(n)"
+        )
+    bounded(monkeypatch, statement_s="5")
     assert cli._probe(db_target, also=("big",)) == (True, True)
     assert cli._probe(db_target, also=("absent",)) == (True, False)
 

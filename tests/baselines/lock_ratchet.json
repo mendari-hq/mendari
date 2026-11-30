@@ -74,6 +74,7 @@
     "mendari.core.written:WrittenStore.create_round": 5,
     "mendari.core.written:WrittenStore.next_item": 4,
     "mendari.core.written:WrittenStore.record_grades": 6,
+    "mendari.evals.store_jobs:JobStore._fail": 2,
     "mendari.evals.store_jobs:JobStore._finish": 5,
     "mendari.evals.store_jobs:JobStore._keep": 3,
     "mendari.evals.store_jobs:JobStore._release": 1,
