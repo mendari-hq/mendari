@@ -49,7 +49,15 @@ automated.
     straight and through PgBouncer in transaction mode; today's figures recorded (#390). A
     signed-in decision costs 30 round trips, 10 under the chain's lock; a ratchet holds the
     statements under the lock at all 98 places in the required test job.
-  - [ ] Branch coverage, and a mutation score for the pure gate code, with floors.
+  - [x] Branch coverage, and a mutation score for the pure gate code, with floors. Branch
+    `eng/e0-test-measures` (2026-11-29): its engineer's session ended; taken over, reviewed
+    and finished; not merged yet. `core/` 96.74% of statements and 92.77% of branches, the
+    package 96.31% and 91.95%, measured by the job `coverage-run` in three parts beside `test`,
+    which runs as before, untraced: a pull request waits no longer. A floor for each part; the
+    lines a change touches at 90% (main's last 60 changes: median 95.6%, one in five under
+    90%), the gate code's at 100%. The gate code's mutation score 100%: 1,305 mutants, 1,292
+    killed, 13 equivalent with their reasons; the job `mutation`, under 5 minutes, on every
+    change.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
   - [x] The standard as a test: each statement names its checks (#386,
