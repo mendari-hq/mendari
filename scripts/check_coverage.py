@@ -42,11 +42,13 @@ together. This reads the JSON report of that data and holds it to
   `changed.threshold`, and in the files `changed.complete` names, every one of them must run.
   A change to any line of a statement changes the statement (coverage.py counts it, and the
   branches out of it, by its first line). A file the change touched that the report does not
-  hold fails. Lines a move brought are not counted: a run of lines removed in one place and
-  added in another, unchanged but for their indentation (`moved`, as `git diff --color-moved`
-  finds a moved block), so that splitting a file is not new code. Each line left out is named,
-  and so is each changed line coverage excludes (`# pragma: no cover`, `exclude_also`), which
-  is not counted. The threshold is set from evidence that `--history N` reproduces: what the
+  hold fails. What coverage does not measure of them is named and not counted: a statement it
+  excludes (`# pragma: no cover`, `exclude_also`), whichever of its lines changed, and one
+  marked `# pragma: no branch`, whose branches it does not measure; in the gate code each
+  fails. Lines a move brought are not counted: a run of lines removed in one place and added
+  in another, unchanged but for their indentation (`moved`, as `git diff --color-moved` finds
+  a moved block), so that splitting a file is not new code. The threshold is set from evidence
+  that `--history N` reproduces: what the
   suite runs of the statements and branches each of main's last N changes left standing (`git
   blame`, each line of a statement counted with it). On 2026-11-30, of the last 60 (the newest
   this change's own move of the validators): the median ran 95.74%, a tenth under 86.34%; 11
@@ -543,6 +545,16 @@ def _parsed(source: str) -> Any:
     return parser
 
 
+def no_branch(source: str, lines: Iterable[int]) -> set[int]:
+    """The statements of `lines` (each by its first line) marked `# pragma: no branch` on any of
+    their lines: coverage.py measures none of their branches (its `partial_list`, which
+    `tests/test_coverage_floors.py` holds to coverage.py's own)."""
+    from coverage.config import DEFAULT_PARTIAL
+
+    marked = _parsed(source).lines_matching("|".join(f"(?:{p})" for p in DEFAULT_PARTIAL))
+    return marked & set(lines)
+
+
 @dataclass
 class Touched:
     """What the suite ran of the lines a change touched in one file."""
@@ -551,8 +563,9 @@ class Touched:
     figure: Figure
     missing: list[int]  # statements the change touched that did not run
     partial: list[tuple[int, int]]  # branches it touched that were not taken: (from, to)
-    excluded: list[int] = field(default_factory=list)  # lines it touched that coverage excludes
+    excluded: list[int] = field(default_factory=list)  # statements it touched coverage excludes
     measured: bool = True  # whether the report holds the file at all
+    unbranched: list[int] = field(default_factory=list)  # ones it touched marked `no branch`
 
 
 def touched(
@@ -561,9 +574,12 @@ def touched(
     read: Reader = checkout,
 ) -> list[Touched]:
     """For each file of the package a change touched, the statements it touched (any of their
-    lines: `statements_of`) and the branches out of them, and what of them ran; and the lines
-    it touched that coverage excludes, which are not counted. A line coverage.py does not count
-    (a comment, a blank) is not counted here either. A file the report does not hold is said."""
+    lines: `statements_of`) and the branches out of them, and what of them ran; and what of
+    them coverage does not measure, which is not counted and is named: a statement it excludes
+    (by its first line, whichever of its lines the change touched) and one marked
+    `# pragma: no branch`, whose branches it does not measure. A line coverage.py does not
+    count (a comment, a blank) is not counted here either. A file the report does not hold is
+    said."""
     found = []
     for path in sorted(changed):
         if part_of(path) is None:
@@ -576,12 +592,13 @@ def touched(
         lines = statements_of(source, changed[path]) if source is not None else set(changed[path])
         ran = set(file["executed_lines"]) & lines
         missing = sorted(set(file["missing_lines"]) & lines)
-        excluded = sorted(set(file.get("excluded_lines", [])) & set(changed[path]))
+        excluded = sorted(set(file.get("excluded_lines", [])) & (lines | changed[path]))
+        unbranched = sorted(no_branch(source, ran | set(missing))) if source is not None else []
         taken = [(a, b) for a, b in file.get("executed_branches", []) if a in lines]
         partial = sorted((a, b) for a, b in file.get("missing_branches", []) if a in lines)
         figure = Figure(len(ran) + len(missing), len(ran), len(taken) + len(partial), len(taken))
         if figure.statements or figure.branches or excluded:
-            found.append(Touched(path, figure, missing, partial, excluded))
+            found.append(Touched(path, figure, missing, partial, excluded, True, unbranched))
     return found
 
 
@@ -598,7 +615,8 @@ def judge_touched(found: Sequence[Touched], baseline: Baseline) -> list[str]:
             )
             continue
         whole.add(item.figure)
-        if item.path in baseline.complete and (item.missing or item.partial or item.excluded):
+        unmeasured_here = item.missing or item.partial or item.excluded or item.unbranched
+        if item.path in baseline.complete and unmeasured_here:
             failures.append(
                 f"{item.path}: every line a change touches in the gate code runs, and "
                 f"{describe(item)} did not"
@@ -621,7 +639,20 @@ def describe(item: Touched) -> str:
         )
     if item.excluded:
         said.append("lines coverage excludes " + ", ".join(map(str, item.excluded)))
+    if item.unbranched:
+        said.append("lines marked `no branch` " + ", ".join(map(str, item.unbranched)))
     return " and ".join(said)
+
+
+def unmeasured_of(item: Touched) -> str:
+    """What coverage does not measure of the lines a change touched in one file, as the
+    summary's table names it."""
+    said = []
+    if item.excluded:
+        said.append("excluded " + ", ".join(map(str, item.excluded)))
+    if item.unbranched:
+        said.append("no branch " + ", ".join(map(str, item.unbranched)))
+    return "; ".join(said) or "-"
 
 
 # -- the evidence for the threshold ----------------------------------------------------------------
@@ -750,7 +781,7 @@ def summary(
             f"{whole.branches} branches this change touched ran (threshold "
             f"{baseline.threshold:g}%; every one, in {complete}).",
             "",
-            "| File | Statements | Branches | Not run | Excluded |",
+            "| File | Statements | Branches | Not run | Not measured |",
             "|---|---:|---:|---|---|",
         ]
         for item in found:
@@ -758,10 +789,10 @@ def summary(
                 out.append(f"| `{item.path}` | - | - | not measured | - |")
                 continue
             missed = describe(Touched(item.path, item.figure, item.missing, item.partial))
-            excluded = ", ".join(map(str, item.excluded)) or "-"
             out.append(
                 f"| `{item.path}` | {item.figure.run}/{item.figure.statements} "
-                f"| {item.figure.taken}/{item.figure.branches} | {missed or '-'} | {excluded} |"
+                f"| {item.figure.taken}/{item.figure.branches} | {missed or '-'} "
+                f"| {unmeasured_of(item)} |"
             )
     out += ["", "<details><summary>Each module</summary>", ""]
     out += ["| Module | Lines | Branches |", "|---|---:|---:|"]

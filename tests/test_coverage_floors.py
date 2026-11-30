@@ -318,7 +318,51 @@ def test_a_changed_line_coverage_excludes_is_named_and_not_counted() -> None:
     ]
     files = check.files_of(report({DB: MODULE}))
     text = check.summary(check.parts(files), {}, complete, check.Verdict(), [item], [])
-    assert f"| `{DB}` | 0/0 | 0/0 | - | 10 |" in text
+    assert f"| `{DB}` | 0/0 | 0/0 | - | excluded 10 |" in text
+
+
+# The re-check's probes: an excluded statement on four lines (6-9), of which coverage.py lists
+# only the first, and a condition whose branches a `# pragma: no branch` hides.
+PROBE = (
+    "def f(flag):\n"  # 1
+    "    if flag:  # pragma: no cover\n"  # 2
+    "        x = 1\n"  # 3
+    "        return x\n"  # 4
+    "    total = 0\n"  # 5
+    "    message = (  # pragma: no cover\n"  # 6
+    '        "first part, "\n'  # 7
+    '        "second part"\n'  # 8
+    "    )\n"  # 9
+    "    if total:  # pragma: no branch\n"  # 10
+    "        total = 1\n"  # 11
+    "    return total\n"  # 12
+)
+PROBED = file([1, 5, 10, 11, 12], [], [[10, 11]], []) | {"excluded_lines": [2, 3, 4, 6]}
+
+
+@pytest.mark.parametrize("line", [6, 7, 8, 9])
+def test_an_edit_to_any_line_of_an_excluded_statement_is_named(line: int) -> None:
+    """coverage.py lists an excluded statement by its first line: an edit to its third line was
+    neither counted nor named. It is named by that first line."""
+    (item,) = check.touched({DB: PROBED}, {DB: {line}}, read={DB: PROBE}.get)
+    assert (item.figure.statements, item.excluded) == (0, [6])
+    assert check.unmeasured_of(item) == "excluded 6"
+
+
+def test_a_changed_statement_marked_no_branch_is_named() -> None:
+    """`# pragma: no branch` hides a branch never taken (here `if total:` is never false): the
+    statement is counted, its hidden branch is not, and it is named, in any file; in the gate
+    code, where no line may be marked, it fails."""
+    (item,) = check.touched({DB: PROBED}, {DB: {10}}, read={DB: PROBE}.get)
+    assert (item.figure.statements, item.figure.branches, item.unbranched) == (1, 1, [10])
+    assert check.unmeasured_of(item) == "no branch 10"
+    assert check.judge_touched([item], baseline({}, threshold=90.0, complete=[])) == []
+    assert check.judge_touched([item], baseline({}, threshold=0.0, complete=[DB])) == [
+        f"{DB}: every line a change touches in the gate code runs, and lines marked `no branch` "
+        "10 did not"
+    ]
+    (plain,) = check.touched({DB: PROBED}, {DB: {11}}, read={DB: PROBE}.get)
+    assert plain.unbranched == [] and check.unmeasured_of(plain) == "-"
 
 
 def test_a_changed_file_the_report_does_not_hold_fails() -> None:
