@@ -197,7 +197,12 @@ decision.
   CI: through the HTTP route, signed in, straight to Postgres and through PgBouncer in
   transaction mode, with today's figures recorded as the baseline.
 - *The tests' measures.* Branch coverage and a mutation score for the pure gate code
-  (`core/policy.py`, `core/spec.py`), as baselines with floors.
+  (`core/policy.py`, `core/spec.py`), as baselines with floors. The score covers the body of
+  every function of the two modules that mutmut mutates: mutmut makes no mutant of a decorated
+  function or of code at module or class level, so a validator or property hands its work to a
+  module function, a function with no mutant is recorded with why, and the values at module
+  and class level (each limit, table, field bound and default) are held as written, each bound
+  at its edge, by `tests/test_gate_constants.py`, outside the score.
 - *The artifacts.* Images signed, with provenance; the release verifies what it published, so
   the comparison with PyPI is no longer made by hand; the wheel and the sdist rebuild to the
   same bytes.

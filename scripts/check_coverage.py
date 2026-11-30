@@ -518,9 +518,10 @@ def statements_of(source: str, lines: Iterable[int]) -> set[int]:
     return set(_parsed(source).first_lines(lines))
 
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=1024)
 def _parsed(source: str) -> Any:
-    """coverage.py's own reading of a module's source (`--history` asks of each file often)."""
+    """coverage.py's own reading of a module's source, kept: `--history` asks of every file of
+    the package once for each change."""
     from coverage.parser import PythonParser
 
     parser = PythonParser(text=source)

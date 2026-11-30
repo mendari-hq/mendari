@@ -43,8 +43,10 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 4 to 6
-# minutes): every survivor is killed by a test or recorded as equivalent in
-# tests/baselines/mutation.json. mutants/ keeps verdicts between runs: remove it for a fresh one.
+# minutes): every survivor is killed by a test or recorded as equivalent, and every function
+# with no mutant recorded as unmutated, in tests/baselines/mutation.json; a record holds the
+# hash of the code its reason rests on, and check_mutants.py says the new one when that code
+# changes. mutants/ keeps verdicts between runs: remove it for a fresh one.
 rm -rf mutants && PYTHONHASHSEED=0 uv run mutmut run && uv run python scripts/check_mutants.py
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
@@ -107,6 +109,13 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   `written.jsonl` and `written_grades.jsonl`; edit the script, rerun it and commit the script
   with what it wrote. Its canned agent misses paraphrased urgent messages on purpose: the
   evaluation is meant to catch it.
+- **The gate code is measured by mutation.** mutmut mutates no decorated function and no code
+  at module or class level. So a validator or property in `core/spec.py` or `core/policy.py`
+  only hands its work to a function of the module (`_checked_labels`), which mutmut mutates; a
+  function with no mutant is recorded in `tests/baselines/mutation.json` with why; and each
+  value at module or class level (a limit, a table, a field's bound or default) is pinned by
+  `tests/test_gate_constants.py`, which a change to one updates, each bound checked at its
+  edge.
 - **Policy only lowers automation.** Caps (per-label, provider failure, risk level) may turn
   AUTO into HUMAN_REVIEW, never the reverse. Risk-level limits live in `core/policy.py`, not
   in manifests (ADR-0002).

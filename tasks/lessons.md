@@ -3,6 +3,32 @@
 ## 2026-11-29 - testing
 
 ### What happened
+The gate code's mutation score was reported as 100%, and row 12 of the standard as held. A
+review found the score left out every pydantic validator and property of `core/spec.py` and all
+the code at module and class level: mutmut 3 makes no mutant of a decorated function, nor of
+anything outside a function. Hand-made mutants there survived every test in the suite, one of
+which let an agent naming a deployment secret load. The coverage rule beside it saw only a
+statement's first line.
+
+### Root cause
+A tool's figure was taken for what it claimed to measure. What the tool cannot reach was not
+listed, so nothing failed where it was blind, and a 100% read as complete.
+
+### Rule
+Before a measure is reported, list what its tool cannot see (for mutmut: decorated functions,
+module- and class-level code, `len`/`isinstance` arguments; for coverage.py: a statement's
+continuation lines, exclusions, folders without `__init__.py`), and make the check fail on each
+such place unless it is recorded with why, or held some other way. Say what the figure covers
+in the same sentence as the figure.
+
+### Verification
+`scripts/check_mutants.py` fails on a function with no mutant and no record;
+`tests/test_gate_constants.py` holds what mutmut does not reach; `scripts/check_coverage.py`
+fails on an unmeasured file and maps every changed line to its statement.
+
+## 2026-11-29 - testing
+
+### What happened
 The 0.2.1 release reported "mypy: no issues in 519 source files", and CI's type check then failed
 on two errors in `tests/support/writer_pin.py` (one name held a list and then a set). They
 reproduced locally only with `--no-incremental`: the run that passed had read mypy's cache.

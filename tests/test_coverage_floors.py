@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Branch coverage's floors (`scripts/check_coverage.py`, `tests/baselines/coverage.json`): how a
-report is held to them, how the lines a change touched are found and judged, the file the
-repository keeps, and that no floor it keeps is lower than the merge base with main held. The
-measuring itself is CI's: the job `test` runs the suite under coverage.py on Python 3.12, and
-the job `coverage` puts each process's data together and runs the check."""
+report is held to them, how the lines a change touched are found and judged, coverage.py's own
+settings, the file the repository keeps, and that no floor it keeps is lower than the merge base
+held. The measuring itself is CI's: the job `coverage-run` runs the suite under coverage.py on
+Python 3.12, in parts, and the job `coverage` puts each process's data together and runs the
+check."""
 
 from __future__ import annotations
 
@@ -775,8 +776,9 @@ def test_a_child_given_an_environment_of_its_own_is_measured_too(tmp_path: Path)
     assert measured_files & {"parent.py", "child.py", "bare.py"} == {"parent.py", "child.py"}
 
 
-def test_no_floor_is_lower_than_the_merge_base_with_main_held() -> None:
-    """A floor only rises: one lowered fails here, unless the file names it under `lowered`
+def test_no_floor_is_lower_than_the_merge_base_held() -> None:
+    """A floor only rises: one lowered since the merge base (with the branch this change merges
+    into, `tests/support/merge_base.py`) fails here, unless the file names it under `lowered`
     with a reason; so does the threshold for the lines a change touches lowered, or a gate file
     no longer held complete. A part removed from the package takes its floors with it."""
     text = text_at_merge_base(BASELINE)

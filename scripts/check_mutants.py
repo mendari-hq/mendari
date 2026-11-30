@@ -45,8 +45,8 @@ holds the function's hash too. Then:
   of them fail the run, which says mutmut's limits or the machine are wrong, not the tests. One
   whose run crashed, or gave a verdict this check does not know, fails;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
-  fails. The floor only rises, and a record the merge base with main did not hold must rest on
-  code this change made (`tests/test_mutation_score.py`).
+  fails. The floor only rises, and a record the merge base (with the branch the change merges
+  into) did not hold must rest on code this change made (`tests/test_mutation_score.py`).
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
 Hypothesis's examples fixed and no test failed for its time (`tests/conftest.py`). mutmut runs
