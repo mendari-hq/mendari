@@ -9,8 +9,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -28,7 +28,7 @@ from mendari.core.spec import Outcome, Priority
 from mendari.errors import AgentValidationError, ProviderError
 from mendari.evals import operating_point as op
 from mendari.evals.harness import build_evaluation, evaluation, load_dataset
-from mendari.providers import PROVIDER_CONFIG_MODELS, PROVIDER_TYPES, build_provider
+from mendari.providers import PROVIDER_CONFIG_MODELS, PROVIDER_TYPES, build_provider, deadline
 from mendari.providers.agent import CANNED, ENDPOINT_ENV
 from mendari.providers.agent_calibration import MIN_CASES, changed_reason
 from mendari.providers.check import CheckConfig, CheckProvider, disagree_reason
@@ -231,10 +231,16 @@ def test_the_runs_share_the_decisions_one_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The first run takes the whole deadline: the others are never sent, and a run that was
-    not made is not agreement."""
+    not made is not agreement. The deadline reads a clock of the test's own, which only the
+    first run moves: on the machine's, a pause of 50 ms before the first run (a busy machine)
+    refused that one too, and the test failed for the machine, not for the code. It is one of
+    the tests mutation testing runs, where such a failure read a mutant no test kills as
+    killed."""
+    clock = [0.0]
+    monkeypatch.setattr(deadline, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     def slow(body: dict[str, Any]) -> dict[str, Any]:
-        time.sleep(0.08)
+        clock[0] += 0.08  # the first run takes past the decision's deadline of 0.05 s
         return answer("refill", 0.97)
 
     requests = serve(monkeypatch, slow)
