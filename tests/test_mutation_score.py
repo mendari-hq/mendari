@@ -312,6 +312,117 @@ def test_a_record_is_new_only_for_code_that_changed_since_the_merge_base() -> No
     assert check.unfounded(before, now, then=reader({}), read=read) == []  # all of it is new
 
 
+HIDDEN = (
+    "LIMIT = 3\n"
+    "if True:\n"
+    "    def in_an_if(x):\n"
+    "        return x < LIMIT\n"
+    "    MAX_A, (MAX_B, *REST) = 3, (4, 5)\n"
+    "try:\n"
+    "    def in_a_try(x):\n"
+    "        return x\n"
+    "except ImportError:\n"
+    "    def in_a_handler(x):\n"
+    "        return x\n"
+    "else:\n"
+    "    ORELSE = 1\n"
+    "finally:\n"
+    "    FINALLY = 2\n"
+    "with open(__file__) as handle:\n"
+    "    def in_a_with(x):\n"
+    "        return x\n"
+    "class C:\n"
+    "    if True:\n"
+    "        def method_in_an_if(self):\n"
+    "            return 1\n"
+    "def outer():\n"
+    "    def inner():\n"
+    "        return 2\n"
+    "    LOCAL = 1\n"
+    "    return inner\n"
+)
+
+
+def test_a_function_or_a_value_is_seen_wherever_it_sits_at_its_level() -> None:
+    """mutmut makes no mutant of a function inside a module-level `if`, `try` or `with`, and the
+    check, reading the module's top level only, did not list it either: such a function had no
+    mutant and no record, and nothing failed (the re-check's finding 3). The check now lists
+    every function and class wherever it sits at a module's or a class's level, and every name
+    bound at module level, by an unpacking too; a function's own body is its own (`inner`)."""
+    parts = check.parts_of(HIDDEN, "m")
+    functions = {name for name, (kind, _) in parts.items() if kind == "function"}
+    assert functions == {
+        "m.in_an_if", "m.in_a_try", "m.in_a_handler", "m.in_a_with", "m.C.method_in_an_if",
+        "m.outer",
+    }  # fmt: skip
+    names = {name for name, (kind, _) in parts.items() if kind == "name"}
+    assert names == {
+        "m.LIMIT", "m.MAX_A", "m.MAX_B", "m.REST", "m.ORELSE", "m.FINALLY",
+    }  # fmt: skip
+    # Such a function has no mutant, and now fails unless it is recorded.
+    verdict = check.judge([], check.Baseline(floor=0.0, equivalent=[]), functions)
+    assert "m.in_an_if" in verdict.unrecorded and "m.C.method_in_an_if" in verdict.unrecorded
+    # A name bound twice is held whole: a change to either binding changes its hash.
+    twice = "if True:\n    LIMIT = 3\nelse:\n    LIMIT = 4\n"
+    read = {"src/m.py": twice}.get
+    edited = {"src/m.py": twice.replace("LIMIT = 4", "LIMIT = 5")}.get
+    assert check.code_hash(["m.LIMIT"], read) != check.code_hash(["m.LIMIT"], edited)
+
+
+def outside_the_shape(source: str) -> list[str]:
+    """Each statement of a module that is not where mutmut mutates and both checks look: at the
+    top level, anything but a docstring, an import, an assignment of one name, a function or a
+    class; in a class's body, anything but a docstring, an assignment of one name, a field or a
+    function."""
+    found = []
+
+    def docstring(node: ast.stmt) -> bool:
+        return (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        )
+
+    def plain(node: ast.stmt, in_class: bool) -> bool:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            return True
+        if isinstance(node, ast.Assign):
+            return len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        if isinstance(node, ast.AnnAssign):
+            return isinstance(node.target, ast.Name) and (in_class or node.value is not None)
+        return not in_class and isinstance(node, ast.Import | ast.ImportFrom | ast.ClassDef)
+
+    tree = ast.parse(source)
+    for index, node in enumerate(tree.body):
+        if not (index == 0 and docstring(node)) and not plain(node, in_class=False):
+            found.append(f"line {node.lineno}: {type(node).__name__} at module level")
+        if isinstance(node, ast.ClassDef):
+            for at, item in enumerate(node.body):
+                if not (at == 0 and docstring(item)) and not plain(item, in_class=True):
+                    found.append(f"line {item.lineno}: {type(item).__name__} in {node.name}")
+    return found
+
+
+def test_the_gate_code_is_where_mutmut_mutates_it_and_both_checks_look() -> None:
+    """The gate modules' top level holds only a docstring, imports, assignments of one name,
+    functions and classes, and a class's body only a docstring, assignments of one name, fields
+    and functions: every function is where mutmut makes its mutants, and every value where
+    `tests/test_gate_constants.py` holds it as written. A block at either level (an `if`, a
+    `try`, a `with`), an unpacking, a class in a class, fail here first."""
+    for path in GATE:
+        assert outside_the_shape((ROOT / path).read_text(encoding="utf-8")) == [], path
+    assert outside_the_shape(HIDDEN) == [
+        "line 2: If at module level",
+        "line 6: Try at module level",
+        "line 16: With at module level",
+        "line 20: If in C",
+    ]
+    assert outside_the_shape("A, B = 1, 2\nclass C:\n    class D:\n        pass\n") == [
+        "line 1: Assign at module level",
+        "line 3: ClassDef in C",
+    ]
+
+
 def test_a_function_with_no_mutant_fails_unless_it_is_recorded_as_unmutated() -> None:
     mutants = [mutant("m.x_f__mutmut_1", "a", "b", 1)]
     held = check.Baseline(

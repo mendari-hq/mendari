@@ -660,16 +660,66 @@ def test_a_pattern_holds_at_its_edges() -> None:
 # -- each value at module level, and each enumeration ---------------------------------------------
 
 
+# Scopes of their own: a name bound in them is not the module's.
+OWN_SCOPES = (
+    ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.ListComp, ast.SetComp,
+    ast.DictComp, ast.GeneratorExp,
+)  # fmt: skip
+
+
+def names_bound(source: str) -> set[str]:
+    """Each name a module's own scope binds, wherever the binding sits: inside an `if`, a
+    `try`, a `with` or a loop too, each name an unpacking binds, a loop's or a `with`'s target.
+    Read on its own, not with `scripts/check_mutants.py`'s walk, so that one blind spot is not
+    both checks'."""
+    found = set()
+    stack: list[ast.AST] = list(ast.parse(source).body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, OWN_SCOPES):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            found.add(node.id)
+        stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
 def module_names() -> set[str]:
-    """Each name the gate modules assign at module level, as `module.NAME`."""
+    """Each name the gate modules bind at module level, wherever it sits, as `module.NAME`."""
     found = set()
     for module in MODULES:
-        tree = ast.parse((ROOT / "src" / f"{module.__name__.replace('.', '/')}.py").read_text())
-        for node in tree.body:
-            if isinstance(node, ast.Assign | ast.AnnAssign):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                found |= {f"{module.__name__}.{t.id}" for t in targets if isinstance(t, ast.Name)}
+        source = (ROOT / "src" / f"{module.__name__.replace('.', '/')}.py").read_text()
+        found |= {f"{module.__name__}.{name}" for name in names_bound(source)}
     return found
+
+
+def test_a_value_is_seen_wherever_the_module_binds_it() -> None:
+    """A constant inside a module-level `if`, or bound by an unpacking, was not read, so no
+    table had to hold it (the re-check's finding 3). Every name the module's scope binds is
+    read; a function's, a class's or a comprehension's own are not."""
+    source = (
+        "LIMIT = 3\n"
+        "if True:\n"
+        "    MAX_EXTRA = 3\n"
+        "MAX_A, (MAX_B, *REST) = 3, (4, 5)\n"
+        "try:\n"
+        "    TRIED: int = 1\n"
+        "except ImportError:\n"
+        "    HANDLED = 2\n"
+        "with open(__file__) as HANDLE:\n"
+        "    COUNT = 0\n"
+        "for ITEM in ():\n"
+        "    COUNT += 1\n"
+        "SQUARES = [x * x for x in range(3)]\n"
+        "def f():\n"
+        "    LOCAL = 1\n"
+        "class C:\n"
+        "    FIELD = 2\n"
+    )
+    assert names_bound(source) == {
+        "LIMIT", "MAX_EXTRA", "MAX_A", "MAX_B", "REST", "TRIED", "HANDLED", "HANDLE", "COUNT",
+        "ITEM", "SQUARES",
+    }  # fmt: skip
 
 
 def test_every_value_the_gate_code_names_at_module_level_is_as_written() -> None:

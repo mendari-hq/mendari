@@ -73,7 +73,7 @@ import json
 import sys
 import tomllib
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -236,25 +236,67 @@ def module_name(path: str) -> str:
     return ".".join(Path(path).with_suffix("").parts[1:])
 
 
-def parts_of(text: str, module: str) -> dict[str, tuple[str, ast.AST]]:
-    """What a record may name in a module's source, each with its kind and its node: every
+def at_level(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
+    """The statements at one level of a module or a class, wherever they sit: those of a block
+    at that level too (an `if`, a `try` and its handlers, a `with`, a loop, a `match`), whose
+    definitions and names are as much the module's or the class's as those at its top. Not
+    those of a function's or a class's own body, which is a level of its own."""
+    for node in body:
+        yield node
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        for name in ("body", "orelse", "finalbody"):
+            inner = getattr(node, name, None)
+            if isinstance(inner, list):
+                yield from at_level(inner)
+        for handler in getattr(node, "handlers", ()):
+            yield from at_level(handler.body)
+        for case in getattr(node, "cases", ()):
+            yield from at_level(case.body)
+
+
+def bound(target: ast.expr) -> Iterator[str]:
+    """The names an assignment's target binds: a name, or each name an unpacking binds."""
+    if isinstance(target, ast.Name):
+        yield target.id
+    elif isinstance(target, ast.Tuple | ast.List):
+        for element in target.elts:
+            yield from bound(element)
+    elif isinstance(target, ast.Starred):
+        yield from bound(target.value)
+
+
+Part = tuple[str, ast.AST | list[ast.AST]]
+
+
+def parts_of(text: str, module: str) -> dict[str, Part]:
+    """What a record may name in a module's source, each with its kind and its node (its nodes,
+    for a name bound more than once), wherever it sits at its level (`at_level`): every
     function and method by the name a mutant's function has (`module.function`,
     `module.Class.method`: "function"), every class (`module.Class`: "class"), and every name
-    assigned at module level (`module.NAME`: "name")."""
-    found: dict[str, tuple[str, ast.AST]] = {}
+    bound at module level, by an assignment or an unpacking (`module.NAME`: "name")."""
+    found: dict[str, Part] = {}
+
+    def add(name: str, kind: str, node: ast.AST) -> None:
+        held = found.get(name)
+        if held is None:
+            found[name] = (kind, node)
+        else:
+            nodes = held[1] if isinstance(held[1], list) else [held[1]]
+            found[name] = (held[0], [*nodes, node])
 
     def walk(body: list[ast.stmt], prefix: str) -> None:
-        for node in body:
+        for node in at_level(body):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                found[f"{prefix}.{node.name}"] = ("function", node)
+                add(f"{prefix}.{node.name}", "function", node)
             elif isinstance(node, ast.ClassDef):
-                found[f"{prefix}.{node.name}"] = ("class", node)
+                add(f"{prefix}.{node.name}", "class", node)
                 walk(node.body, f"{prefix}.{node.name}")
-            elif prefix == module and isinstance(node, ast.Assign | ast.AnnAssign):
+            elif prefix == module and isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
-                    if isinstance(target, ast.Name):
-                        found[f"{prefix}.{target.id}"] = ("name", node)
+                    for name in bound(target):
+                        add(f"{prefix}.{name}", "name", node)
 
     walk(ast.parse(text).body, module)
     return found
@@ -312,7 +354,7 @@ def code_hash(names: Iterable[str], read: Reader = checkout) -> str | None:
     docstrings, comments, formatting and positions left out, so that only a change to what the
     code does changes it. None when one of them is not there."""
     digest = hashlib.sha256()
-    sources: dict[str, dict[str, tuple[str, ast.AST]] | None] = {}
+    sources: dict[str, dict[str, Part] | None] = {}
     for name in sorted(set(names)):
         found = None
         module = name
@@ -327,7 +369,10 @@ def code_hash(names: Iterable[str], read: Reader = checkout) -> str | None:
                 break
         if found is None:
             return None
-        shape = _shape(_without_docstrings(found[1]))
+        node = found[1]
+        nodes = node if isinstance(node, list) else [node]
+        shapes = [_shape(_without_docstrings(item)) for item in nodes]
+        shape = shapes[0] if len(shapes) == 1 else shapes  # a name bound once hashes as before
         digest.update(json.dumps([name, shape], separators=(",", ":")).encode())
     return digest.hexdigest()[:12]
 
