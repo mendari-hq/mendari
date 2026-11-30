@@ -461,7 +461,14 @@ Left as they are:
 The numbers after the fixes: a decision's round trips 29, and 10 under the chain's lock, as
 before them; the lock's ratchet over 100 sites, two of them new (a job's slice keeping its
 usage, 3, and giving back its claim, 1); decisions a second within 5.0% below and 1.7% above the
-branch before them; the demo agent at 326 of 600 automated.
+branch before them; the demo agent at 326 of 600 automated. After the re-check's fixes, the same
+on the whole suite on Postgres (9,335 passed): a decision's round trips 29, every scenario's
+as its baseline, straight and through PgBouncer; the ratchet's 100 sites as before, an upload's
+finish at two statements under the chain's lock where it ran four; decisions a second holding
+to the benchmark's baseline (the database 1 ms away: 17.0, 58.2 and 58.6 a second straight,
+15.8, 56.1 and 56.2 through PgBouncer; 5 ms away: 5.2, 14.5 and 14.7, and 5.2, 14.3 and 14.5);
+the demo agent at 326 of 600 automated. Recording what a request committed adds no round trip:
+it reads the server's own answers.
 
 ## Not decided here
 
