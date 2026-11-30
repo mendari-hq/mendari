@@ -401,14 +401,16 @@ def test_a_try_begun_close_to_its_instant_cuts_no_healthy_connection(served: str
         through = served.replace(parts.netloc.split("@")[-1], where, 1)
         through += ("&" if "?" in through else "?") + "sslmode=disable"
         store = AuditStore(through)
+        backend = store._db
+        assert isinstance(backend, PostgresBackend)
         try:
             for _ in range(3):
                 store.holds("default")  # a warm pool, its connections healthy
-            before = store._db._readers.get_stats()
+            before = backend._readers.get_stats()
             for _ in range(10):
                 with suppress(StoreBusy), db_module.within(time.monotonic() + 0.003):
                     store.holds("default")
-            stats = store._db._readers.get_stats()
+            stats = backend._readers.get_stats()
         finally:
             store.close()
     lost = stats.get("connections_lost", 0) - before.get("connections_lost", 0)

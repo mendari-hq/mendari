@@ -54,7 +54,7 @@ from tests.test_store_uploads import ORG_A, Store, agent_dir, store_world
 class Seen(httpx.BaseTransport):
     """A test client's own transport, each answer it gives noted: what a retrying caller saw."""
 
-    def __init__(self, inner: httpx.BaseTransport) -> None:
+    def __init__(self, inner: Any) -> None:  # the test client's (Starlette's own httpx)
         self.inner = inner
         self.answers: list[tuple[int, str]] = []
 
@@ -67,7 +67,7 @@ class Seen(httpx.BaseTransport):
 
 def retrying(client: TestClient, **headers: str) -> tuple[httpx.Client, Seen]:
     """An httpx client on `client`'s app through `Retrying`, as Mendari's own callers are."""
-    seen = Seen(client._transport)  # type: ignore[attr-defined]
+    seen = Seen(client._transport)
     http = httpx.Client(
         base_url=str(client.base_url), transport=Retrying(seen), headers=headers or None
     )

@@ -902,6 +902,8 @@ class Backend(ABC):
     # nothing (a new store, a current one, or another process migrated it first).
     migrated: tuple[int, int] | None = None
     baseline: Baseline
+    # How long its work may wait (ADR-0029): the deployment's, or the open's own.
+    bounds: Bounds
     # Called once with the refusal when the database first fences this process.
     on_fenced: Callable[[WriterFenced], None] | None = None
 
