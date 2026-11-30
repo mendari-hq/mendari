@@ -28,6 +28,12 @@
       "reason": "a question's validators give it levels exactly when its type is score, so the two conditions are always equal and `and` reads as `or`"
     },
     {
+      "function": "mendari.core.spec._labels_in_order",
+      "before": "if question.type == \"score\" and levels:",
+      "after": "if question.type == \"score\" or levels:",
+      "reason": "a question that loads has levels exactly when its type is score (_checked_levels), so the two conditions are always equal and `or` reads as `and`"
+    },
+    {
       "function": "mendari.core.spec._menu",
       "before": "stack: list[tuple[Any, int, bool]] = [(schema, -1, False)]",
       "after": "stack: list[tuple[Any, int, bool]] = [(schema, +1, False)]",

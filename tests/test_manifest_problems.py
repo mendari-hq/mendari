@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from mendari.core import spec
 from mendari.core.spec import (
@@ -25,10 +25,16 @@ from mendari.core.spec import (
     MAX_RUBRICS,
     MAX_VERSION_CHARS,
     SUMMARY_CHARS,
+    ActionSpec,
     AgentManifest,
     CdsCard,
     CdsHooksConfig,
+    Condition,
     Question,
+    Rubric,
+    RubricCriterion,
+    Thresholds,
+    WrittenOutput,
     action_schema_problems,
     card_summary_problems,
     deployment_env_problem,
@@ -614,4 +620,232 @@ def test_a_variant_naming_a_deployment_secret_is_refused_at_load() -> None:
     assert refusal(manifest) == (
         "an agent may not choose the environment variables a provider reads its endpoint, model "
         "or key from; these are the deployment's. Remove: token_env"
+    )
+
+
+# -- each model's own checks (its validators), word for word -------------------------------------
+
+
+def refused(model: type[BaseModel], data: Any) -> list[tuple[tuple[Any, ...], str]]:
+    """Every problem `model` refuses `data` for: where, and what its author reads."""
+    with pytest.raises(ValidationError) as caught:
+        model.model_validate(data)
+    return [
+        (tuple(error["loc"]), str(error["msg"]).removeprefix("Value error, "))
+        for error in caught.value.errors()
+    ]
+
+
+LOW, MEDIUM, HIGH = (
+    {"score": 0, "criterion": "Low."},
+    {"score": 1, "criterion": "Medium."},
+    {"score": 2, "criterion": "High."},
+)
+SECRETS = (
+    "an agent may not choose the environment variables a provider reads its endpoint, model or "
+    "key from; these are the deployment's. Remove: "
+)
+
+
+def test_a_question_has_between_two_and_255_labels() -> None:
+    def labels(count: int) -> dict[str, Any]:
+        return {"instructions": "x", "criteria": {f"l{i}": "x" for i in range(count)}}
+
+    for count in (2, 255):
+        assert len(Question.model_validate(labels(count)).labels) == count
+    for count in (1, 256):
+        assert refused(Question, labels(count)) == [
+            (("criteria",), "a question needs between 2 and 255 labels")
+        ]
+
+
+def test_a_boolean_question_s_labels_are_yes_and_no_with_the_criteria_it_gives() -> None:
+    def criteria(**given: str) -> dict[str, str]:
+        data = {"instructions": "x", "type": "boolean", "criteria": given}
+        return dict(Question.model_validate(data).criteria)
+
+    assert criteria() == {"yes": "Yes.", "no": "No."}
+    assert criteria(yes="It is.") == {"yes": "It is.", "no": "No."}
+    assert criteria(no="It is not.") == {"yes": "Yes.", "no": "It is not."}
+
+
+def test_a_score_question_s_labels_come_from_its_levels_ordered_by_score() -> None:
+    question = Question.model_validate(
+        {
+            "instructions": "x",
+            "type": "score",
+            "levels": {"low": LOW, "high": HIGH, "medium": MEDIUM},
+        }
+    )
+    assert question.criteria == {"low": "Low.", "high": "High.", "medium": "Medium."}
+    assert question.labels == ["low", "medium", "high"]  # by score: not as written, nor by name
+
+
+def test_a_score_level_s_criterion_is_read_only_from_a_level_that_is_a_mapping() -> None:
+    """A level with no criterion, or one that is no mapping, gives its label an empty criterion:
+    each field's own check names what is wrong, and nothing raises past the model."""
+    data = {"instructions": "x", "type": "score", "levels": {"a": {"score": 0}, "b": HIGH}}
+    assert refused(Question, data) == [
+        (("criteria",), "label 'a' needs a non-empty criterion"),
+        (("levels", "a", "criterion"), "Field required"),
+    ]
+    data["levels"] = {"a": "low", "b": HIGH}
+    assert refused(Question, data) == [
+        (("criteria",), "label 'a' needs a non-empty criterion"),
+        (("levels", "a"), "Input should be a valid dictionary or instance of ScoreLevel"),
+    ]
+
+
+def test_a_question_has_levels_exactly_when_it_is_a_score_question() -> None:
+    choice = {"instructions": "x", "criteria": {"low": "Low.", "high": "High."}}
+    assert refused(Question, choice | {"levels": {"low": LOW, "high": HIGH}}) == [
+        ((), "only score questions have `levels`")
+    ]
+    score = choice | {"type": "score", "levels": {"low": LOW}}
+    assert refused(Question, score) == [
+        ((), "a score question needs `levels` for exactly its labels")
+    ]
+
+
+def test_a_condition_names_what_it_matches_and_one_kind_of_confidence() -> None:
+    assert refused(Condition, {"question": "q"}) == [
+        ((), "a condition needs `labels`, `min_score` or `max_score`")
+    ]
+    assert refused(Condition, {"question": "q", "min_score": 1, "min_probability": 0.5}) == [
+        ((), "`min_probability` needs the `labels` it applies to")
+    ]
+    both = {"question": "q", "labels": ["a"], "min_probability": 0.5, "min_confidence": 0.2}
+    assert refused(Condition, both) == [((), "use `min_probability` or `min_confidence`, not both")]
+
+
+def test_a_review_threshold_is_at_most_the_automation_thresholds_and_may_equal_them() -> None:
+    assert refused(Thresholds, {"auto": 0.5, "review": 0.6}) == [
+        ((), "thresholds.review must be <= thresholds.auto")
+    ]
+    assert Thresholds.model_validate({"auto": 0.5, "review": 0.5}).review == 0.5
+    manifest = raw()  # thresholds.review is 0.5
+    manifest["policy"]["labels"] = {"refill": {"auto_threshold": 0.5}}
+    loaded = AgentManifest.model_validate(manifest)
+    assert loaded.policy.labels["refill"].auto_threshold == loaded.policy.thresholds.review
+
+
+def test_a_composite_variant_and_each_of_its_members_are_checked_for_secrets() -> None:
+    """A variant that also carries a `members` key is checked itself, whatever its members, and
+    so is each member that is a mapping. No test held the first until the validator was within
+    mutmut's reach: a mutant that let an `llm` variant naming a secret load, beside an empty
+    `members`, survived every test in the suite."""
+    manifest = raw()
+    variant = manifest["providers"]["reader"]["variants"]["agent"]
+    variant |= {"api_key_env": "AWS_SECRET_ACCESS_KEY", "members": {}}
+    assert refusal(manifest) == SECRETS + "api_key_env"
+    manifest = raw()
+    manifest["providers"]["reader"]["variants"]["checked"] = {
+        "type": "check",
+        "members": {"agent": {"type": "agent", "service_id": "x", "token_env": "T"}},
+    }
+    assert refusal(manifest) == SECRETS + "token_env"
+
+
+def test_an_action_is_refused_word_for_word_for_its_description_and_its_schema() -> None:
+    assert refused(ActionSpec, {"description": "   ", "effect": "read"}) == [
+        (("description",), "an action needs a description a person can read")
+    ]
+    schema = {"type": "object", "additionalProperties": True, "properties": {"a": {"type": "x"}}}
+    assert refused(ActionSpec, {"description": "x", "effect": "read", "schema": schema}) == [
+        (
+            ("schema",),
+            "schema: (root): an object sets `additionalProperties: false`; a: `type` is one of "
+            "object, array, string, integer, number, boolean",
+        )
+    ]
+
+
+def test_a_written_output_is_refused_word_for_word() -> None:
+    assert refused(WrittenOutput, {"description": "  ", "slot": "reader"}) == [
+        ((), "an output needs a description a person can read")
+    ]
+    for both_or_neither in ({"slot": "reader", "input": "draft"}, {}):
+        assert refused(WrittenOutput, {"description": "A reply.", **both_or_neither}) == [
+            ((), "an output names exactly one of `slot` and `input`")
+        ]
+    assert refused(WrittenOutput, {"description": "A reply.", "input": "a..b"}) == [
+        ((), "`input` is a dotted field of the input, such as `draft`")
+    ]
+
+
+def test_a_rubric_criterion_is_refused_word_for_word_and_two_levels_are_enough() -> None:
+    def criterion(**given: Any) -> dict[str, Any]:
+        return {"instructions": "x", **given}
+
+    two = {"low": LOW, "high": HIGH}
+    assert RubricCriterion.model_validate(criterion(type="score", levels=two, pass_from="high"))
+    seven = {f"l{i}": {"score": i, "criterion": "x"} for i in range(7)}
+    assert RubricCriterion.model_validate(criterion(type="score", levels=seven, pass_from="l1"))
+    eight = seven | {"l7": {"score": 7, "criterion": "x"}}
+    said = [
+        (
+            criterion(criteria={"a": "A.", "b": "B."}),
+            "a criterion is `boolean` or `score`, never `choice`",
+        ),
+        (
+            criterion(type="boolean", pass_from="yes"),
+            "a yes/no criterion takes no `pass_from`: `yes` passes",
+        ),
+        (
+            criterion(type="score", levels=eight, pass_from="l1"),
+            "a score criterion has 2 to 7 levels",
+        ),
+        (
+            criterion(type="score", levels={"a": LOW, "b": LOW}, pass_from="a"),
+            "a score criterion's levels have distinct scores",
+        ),
+        (
+            criterion(type="score", levels=two),
+            "a score criterion names `pass_from`, the lowest level that passes",
+        ),
+    ]
+    for data, problem in said:
+        assert refused(RubricCriterion, data) == [((), problem)]
+
+
+def test_a_rubric_s_context_fields_are_refused_word_for_word() -> None:
+    rubric = {"output": "reply", "criteria": {"clear": {"type": "boolean", "instructions": "x"}}}
+    assert refused(Rubric, rubric | {"context_fields": ["a", "a"]}) == [
+        (("context_fields",), "`context_fields` names a field more than once")
+    ]
+    assert refused(Rubric, rubric | {"context_fields": ["a..b"]}) == [
+        (("context_fields",), "`context_fields` are dotted fields of the input")
+    ]
+
+
+def test_an_agent_s_id_version_licence_and_code_systems_are_refused_word_for_word() -> None:
+    said = {
+        "id": ("Mendari/x", "id must look like 'namespace/name' (lowercase, digits, dashes)"),
+        "version": (
+            "1.0",
+            f"version must be semantic (MAJOR.MINOR.PATCH), at most {MAX_VERSION_CHARS} characters",
+        ),
+        "license": (
+            "MIT OR",
+            "license must be an SPDX license expression, e.g. Apache-2.0 or MIT OR Apache-2.0",
+        ),
+        "code_systems": (
+            [{"url": "http://snomed.info/sct", "name": "SNOMED CT"}],
+            "code system http://snomed.info/sct is SNOMED CT (SNOMED International), whose codes "
+            "are licensed: give a licence_note saying the terms the agent uses it under",
+        ),
+    }
+    for key, (value, problem) in said.items():
+        manifest = raw()
+        manifest[key] = value
+        assert refused(AgentManifest, manifest) == [((key,), problem)]
+
+
+def test_every_problem_between_a_manifest_s_parts_is_named_in_its_one_refusal() -> None:
+    manifest = raw()
+    manifest["policy"]["labels"] = {"nope": {}}
+    manifest["evaluation"] = {"benchmark_dataset": "elsewhere"}
+    assert refusal(manifest) == (
+        "policy.labels has unknown label 'nope'; evaluation.benchmark_dataset must name one of "
+        "evaluation.datasets"
     )
