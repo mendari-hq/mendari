@@ -338,8 +338,8 @@ jobs:
     # and no test failed for its time (tests/conftest.py). A mutant that survives and is not
     # recorded as equivalent fails, named by its function and its mutation; so does a record a
     # test kills or that matches nothing, a verdict that is not killed or survived, and a score
-    # under the floor. It takes under 5 minutes, well inside the job `test` (12 to 14), so it
-    # runs on every change. Not a required check.
+    # under the floor. It takes 4 to 6 minutes, well inside the job `test` (11 to 18), so it runs
+    # on every change. Not a required check.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

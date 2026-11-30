@@ -56,7 +56,7 @@ automated.
     which runs as before, untraced: a pull request waits no longer. A floor for each part; the
     lines a change touches at 90% (main's last 60 changes: median 95.6%, one in five under
     90%), the gate code's at 100%. The gate code's mutation score 100%: 1,305 mutants, 1,292
-    killed, 13 equivalent with their reasons; the job `mutation`, under 5 minutes, on every
+    killed, 13 equivalent with their reasons; the job `mutation`, 4 to 6 minutes, on every
     change.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
