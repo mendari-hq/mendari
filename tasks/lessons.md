@@ -1,5 +1,28 @@
 # Lessons
 
+## 2026-11-29 - process
+
+### What happened
+Fixing the re-check of wave E1b, four commits were pushed one after another, each after its own
+tests and a type check of the files it touched (`uv run mypy <those files>`). CI's type check
+(`mypy src tests`, no cache) failed from the third on: `server/app.py`, which the commit had not
+type-checked, read `bounds` from the abstract `Backend`, which only its two subclasses declared,
+and a new test read a Postgres-only pool through the same base. The lead saw it in CI.
+
+### Root cause
+The type check was scoped to the files changed, and a change that adds an attribute a caller
+elsewhere reads is checked where it is read, not where it is written. The 2026-11-29 rule below
+(run it `--no-incremental` before a report) was kept for the report only, while every commit
+was pushed.
+
+### Rule
+Every push is preceded by `uv run mypy src tests --no-incremental` over the whole tree, never a
+list of files: a branch's every pushed commit is one CI checks. The file-scoped run is for the
+edit loop only, as the incremental one is.
+
+### Verification
+The command log shows the whole-tree, `--no-incremental` run before each `git push`.
+
 ## 2026-11-29 - testing
 
 ### What happened

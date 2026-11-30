@@ -8,7 +8,7 @@
     "mendari.core.agent_store:AgentStore.add_part": 4,
     "mendari.core.agent_store:AgentStore.begin_upload": 3,
     "mendari.core.agent_store:AgentStore.decide_proposal": 3,
-    "mendari.core.agent_store:AgentStore.finish_upload": 4,
+    "mendari.core.agent_store:AgentStore.finish_upload": 2,
     "mendari.core.agent_store:AgentStore.promote": 11,
     "mendari.core.agent_store:AgentStore.purge": 16,
     "mendari.core.agent_store:AgentStore.retire": 5,
