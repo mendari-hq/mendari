@@ -266,15 +266,25 @@ class Bounds:
 
     def opening(self, lock_key: int, *, left: float | None = None) -> str:
         """An open's first statement: `BEGIN`, the schema's lock (waited for `schema_lock` at
-        most), then the bounds of what the open runs, a long piece of work: its waits for a
-        table are the lock's bound. With `left`, every wait is at most that (`limits`)."""
+        most), then the ordinary bounds, for its reads of the mark and the catalog: a cold start
+        whose database stops answering there is refused within the statement's bound, not the
+        long read's. What the open changes takes the long bound from there (`changing`). Its
+        waits for a table are the lock's bound. With `left`, every wait is at most that
+        (`limits`)."""
         parts = ["BEGIN ISOLATION LEVEL READ COMMITTED"]
         waits = self.schema_lock(left=left)
         if waits:
             parts.append(f"SET LOCAL lock_timeout = {_ms(waits)}")
         parts.append(f"SELECT pg_advisory_xact_lock({int(lock_key)})")
-        parts += self.limits(long=True, left=left)
+        parts += self.limits(left=left)
         return "; ".join(parts)
+
+    def changing(self, *, left: float | None = None) -> str | None:
+        """What gives the rest of an open's transaction the long read's bounds, for a statement
+        and for idle time (`limits(long=True)`), from where it changes the schema: a migration,
+        or the tables and indexes it makes (an index on a large table takes its time). None
+        when no bound is on."""
+        return "; ".join(self.limits(long=True, left=left)) or None
 
     @property
     def sqlite_busy_s(self) -> float:
@@ -1318,6 +1328,11 @@ class PostgresSession(Session):
         # Whether a statement of it changed the database (its command tag, `_changes`): its
         # transaction, once committed, is part of what the request kept (`kept`).
         self.changed = False
+        # Statements sent with the next one, in its round trip: an open's raise of its bounds
+        # where it starts to change the schema (`Bounds.changing`), which so adds no round trip
+        # under the chain's lock. A statement with parameters cannot carry them (Postgres takes
+        # one statement with parameters at a time): they are sent on their own before it then.
+        self.carry: str | None = None
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         bound = tuple(params)
@@ -1329,9 +1344,17 @@ class PostgresSession(Session):
         comes here as it is."""
         import psycopg
 
+        carried, self.carry = self.carry, None
+        if carried is not None and params:
+            self._execute(carried)
+            carried = None
+        if carried is not None:
+            sql, params = f"{carried}; {sql}", None
         armed = None if self.client_s is None else _WATCHDOG.arm(self.connection, self.client_s)
         try:
             cursor = self.connection.execute(sql, params)
+            while carried is not None and cursor.nextset():
+                pass  # the statement's own result, the last: psycopg begins at the first
         except psycopg.Error as error:
             if armed is not None and _WATCHDOG.disarm(armed):
                 raise StoreBusy("statement") from None  # the server stopped answering
@@ -1442,16 +1465,31 @@ class PostgresBackend(Backend):
                         bounds.opening(lock_key, left=left)
                     )
                     stage[0] = "schema"
-                    client_s = _client_s(bounds.statement(long=True, left=left))
+                    # Its reads of the mark and the catalog: the ordinary statement's bound.
+                    client_s = _client_s(bounds.statement(left=left))
                     try:
                         db = PostgresSession(connection, exclusive=True, client_s=client_s)
+                        changing = [False]
+
+                        def change() -> None:
+                            """From here the open changes the schema: the long read's bounds,
+                            sent with its next statement (`carry`), in the same round trip."""
+                            if changing[0]:
+                                return
+                            changing[0] = True
+                            db.carry = bounds.changing(left=left)
+                            db.client_s = _client_s(bounds.statement(long=True, left=left))
 
                         def run_ddl(statements: Sequence[str]) -> None:
-                            with _watched(connection, client_s):
-                                connection.execute("".join(statements))  # one script, one trip
+                            change()
+                            carried, db.carry = db.carry, None
+                            script = "".join(statements)  # one script, one trip
+                            with _watched(connection, db.client_s):
+                                connection.execute(f"{carried}; {script}" if carried else script)
 
                         def bound_waits() -> None:
                             stage[0] = "migration"
+                            change()
 
                         found, self.refusal = _open_schema(
                             db,
@@ -1463,7 +1501,7 @@ class PostgresBackend(Backend):
                             migrate=migrate,
                             bound_waits=bound_waits,
                         )
-                        with _watched(connection, client_s):
+                        with _watched(connection, db.client_s):
                             connection.commit()
                     except BaseException:
                         _roll_back(connection)

@@ -1028,9 +1028,13 @@ class RegistryStore(
                 _check_token_caps(
                     db, namespace, org, now=created, live_most=live_most, day_most=day_most
                 )
-            db.all(
+            # The answer is the row as this write keeps it: the token is shown this once, so it
+            # is never answered from a read the store could refuse after the write was kept
+            # (ADR-0029; a busy read-back lost it, `PartlyDone`, the token kept unseen).
+            (row,) = db.all(
                 "INSERT INTO hub_publisher_tokens (id, token_sha256, namespace, org, owner, "
-                "name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                f"RETURNING {_TOKEN_FIELDS}",
                 (token_id(token), _sha(token), namespace, org, owner, name, created, expires),
             )
             record_event(
@@ -1048,8 +1052,7 @@ class RegistryStore(
                 },
                 row=("publisher_tokens", "id = ?", (token_id(token),)),
             )
-        (minted,) = read_back(lambda: self.tokens(ids=(token_id(token),)))
-        return {**minted, "token": token}
+        return {**row, "last_used_day": None, "token": token}  # never used: it is new
 
     def tokens(
         self,

@@ -709,11 +709,14 @@ class SiteStore:
             secret = secrets.token_urlsafe(32)
             ticket_id = secrets.token_hex(8)
             created = datetime.now(UTC)
-            db.all(
+            # The answer is the row as this write keeps it, with its secret, shown this once:
+            # never a read the store could refuse after the write was kept (ADR-0029; a busy
+            # read lost the secret, `PartlyDone`, the ticket kept and never usable).
+            (row,) = db.all(
                 "INSERT INTO hub_tickets (id, site, key_id, namespace, name, version, digest, "
                 "configuration, remote_consent, commitment, n, nonce, created_at, expires_at, "
                 "status, submit_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                "'open', ?)",
+                f"'open', ?) RETURNING {_TICKET_FIELDS}",
                 (
                     ticket_id,
                     request.site,
@@ -760,7 +763,7 @@ class SiteStore:
                     {"ticket": ticket_id, "site": request.site, "supersedes": request.supersedes},
                     row=("corrections", "ticket = ?", (ticket_id,)),
                 )
-        return {"ticket": self.ticket(ticket_id), "submit_secret": secret}
+        return {"ticket": _ticket_shown(row), "submit_secret": secret}
 
     def withdraw_ticket(self, ticket_id: str, record: Mapping[str, Any]) -> dict[str, Any]:
         """A site gives up an open ticket with a signed `mendari.site-ticket-withdrawal/1` (any

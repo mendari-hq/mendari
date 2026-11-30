@@ -323,6 +323,68 @@ def test_a_statement_whose_server_stops_answering_ends_on_the_client(
         store.close()
 
 
+def test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon(
+    relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cold start (a store's open, writable) whose server, or pooler, stops answering once the
+    open holds the schema's lock, as it reads the store's mark: the open's reads have the
+    ordinary statement bound, so the client ends the read past it and its margin, and the open
+    is refused (the platform starts it again). The whole open had the long read's bound (10
+    minutes), so it waited 10 minutes and 5 s (re-check 2, A)."""
+    between, url = relay
+    AuditStore(url).close()  # made, through the relay: the reopen finds its schema current
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
+    bounded(monkeypatch, statement_s="1")
+    real = db_module.check_baseline
+
+    def frozen_as_it_reads(db: Any, baseline: Any) -> Any:
+        between.freeze()
+        return real(db, baseline)
+
+    monkeypatch.setattr(db_module, "check_baseline", frozen_as_it_reads)
+    took, outcome = ends_within(lambda: AuditStore(url), 1 + 0.5 + MARGIN_S, between.restore)
+    assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
+    assert took < 1 + 0.5 + MARGIN_S, took
+
+
+def test_a_migration_keeps_the_long_read_s_bound(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an open changes keeps the long bound: a migration whose statement runs longer than
+    the ordinary statement bound (its `ALTER TABLE` waits 1.5 s for the chain's table, which a
+    reader holds, against 1 s here; a lock's bound is 5 s) migrates, where the open's reads of
+    the mark and the catalog, before it, are held to the ordinary bound (above). Nothing is
+    added to the open's own statements: the raise of its bounds rides with its next one."""
+    if not postgres(db_target):
+        pytest.skip("Postgres's statement bound")
+    import psycopg
+
+    from tests.support.released import make_released, mark_of
+
+    make_released(db_target, "engine")  # 0.2.0's store, `/1`
+    bounded(monkeypatch, statement_s="1")
+    held = threading.Event()
+
+    def a_reader_of_the_chain() -> None:
+        with psycopg.connect(db_target, autocommit=True) as holder:
+            holder.execute("BEGIN")
+            holder.execute("LOCK TABLE audit_events IN ACCESS SHARE MODE")
+            held.set()
+            time.sleep(1.5)
+            holder.execute("ROLLBACK")
+
+    reader = threading.Thread(target=a_reader_of_the_chain)
+    reader.start()
+    assert held.wait(10)
+    started = time.monotonic()
+    with AuditStore(db_target, migrate=True) as store:
+        assert store.migrated == (1, ENGINE_SCHEMA.version)
+    took = time.monotonic() - started
+    reader.join(10)
+    assert took > 1.0, took  # it waited for the table past the ordinary statement bound
+    assert mark_of(db_target, "engine") == f"mendari-engine/{ENGINE_SCHEMA.version}"
+
+
 def test_the_pool_s_check_of_a_connection_whose_server_stopped_ends_on_the_client(
     relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -232,12 +232,19 @@ def test_off_sends_no_bound_and_waits_for_a_connection_without_end() -> None:
         "SET LOCAL statement_timeout = 30000; "
         "SET LOCAL idle_in_transaction_session_timeout = 15000; SELECT pg_advisory_xact_lock(7)"
     )
+    # An open reads the mark and the catalog with the ordinary bounds, and takes the long read's
+    # from where it changes the schema (re-check 2's round, A: the whole open had the long one).
     assert on.opening(7) == (
         "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = 60000; "
         "SELECT pg_advisory_xact_lock(7); SET LOCAL lock_timeout = 5000; "
-        "SET LOCAL statement_timeout = 600000; "
+        "SET LOCAL statement_timeout = 30000; "
+        "SET LOCAL idle_in_transaction_session_timeout = 15000"
+    )
+    assert on.changing() == (
+        "SET LOCAL lock_timeout = 5000; SET LOCAL statement_timeout = 600000; "
         "SET LOCAL idle_in_transaction_session_timeout = 600000"
     )
+    assert off.changing() is None
 
 
 def test_sqlite_s_busy_timeout_is_the_lock_s_bound(
