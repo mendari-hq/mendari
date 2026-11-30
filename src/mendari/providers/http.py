@@ -55,6 +55,7 @@ from __future__ import annotations
 import atexit
 import email.utils
 import errno
+import http.cookiejar
 import ipaddress
 import json
 import math
@@ -402,7 +403,7 @@ def _shared_client() -> httpx.Client:
     a proxy from the environment as httpx does, and every pool it connects through, its own and
     a proxy's, holds `pool_size()` connections and each attempt to its time (`Budgeted`): httpx
     takes no network backend, so each pool is given one after it is built (`reach` builds its
-    own transport's pool)."""
+    own transport's pool). It keeps no cookie (`keeps_no_cookie`)."""
     global _POOLED_CLIENT, _POOLED_SIZE
     with _POOL_LOCK:
         if _POOLED_CLIENT is not None and _POOLED_SIZE != _POOL_SIZE:
@@ -418,7 +419,16 @@ def _shared_client() -> httpx.Client:
                 pool = getattr(transport, "_pool", None)  # None: a pattern with no proxy
                 if pool is not None:
                     pool._network_backend = Budgeted(proxy=transport is not direct)
+            keeps_no_cookie(_POOLED_CLIENT)
         return _POOLED_CLIENT
+
+
+def keeps_no_cookie(client: httpx.Client) -> None:
+    """`client`, one the whole process shares, keeps no cookie an answer sets, and so sends none
+    with a later call (re-check 4, R4-8): one organization's session at a service would ride on
+    another's call to it, beside that one's own bearer token. The agent contract is a stateless
+    call with a bearer token; nothing in it asks for cookies."""
+    client.cookies.jar.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
 
 
 def close_shared_client() -> None:
@@ -691,6 +701,7 @@ def _post_once(
     allowed = deadline.clamp(timeout_s)
     timeout = httpx.Timeout(allowed, pool=0.0)
     own = _Attempt(timeout_s)
+    asked = time.monotonic()
     attempt = _ATTEMPT.set(own)
     try:
         with session.stream(
@@ -700,6 +711,11 @@ def _post_once(
             headers={**headers, "content-type": "application/json"},
             timeout=timeout,
         ) as response:
+            if own.began is None:
+                # A client that does not connect through `Budgeted` (one handed to a provider,
+                # as the tests' are) shows no connection to begin the clock at: its attempt is
+                # held to its timeout from the request on, whole (re-check 4, n-b).
+                own.began = asked
             status = response.status_code
             if status in RETRYABLE:
                 error = ProviderError(RETRYABLE[status], f"HTTP {status}")

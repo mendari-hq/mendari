@@ -49,6 +49,7 @@ from mendari.providers.http import (
     NoLookup,
     buildable,
     connect_failure,
+    keeps_no_cookie,
     lookup,
     pool_size,
     unanswered,
@@ -279,6 +280,7 @@ def public_client() -> httpx.Client:
                 raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
             _SIZE = pool_size()
             _CLIENT = httpx.Client(transport=transport, follow_redirects=False, trust_env=False)
+            keeps_no_cookie(_CLIENT)  # one organization's session never rides on another's call
         return _CLIENT
 
 

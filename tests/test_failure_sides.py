@@ -1099,6 +1099,114 @@ def test_outbound_settings_that_build_no_client_are_the_deployment_s_through_eit
         reach.close_public_client()
 
 
+# -- what the shared clients carry from one call to the next (re-check 4, R4-8; n-b) ---------------
+
+
+class Vendor(socketserver.ThreadingTCPServer):
+    """A service on this machine that sets a session cookie in each answer, and keeps the
+    `Cookie` header each request brought."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self) -> None:
+        outer = self
+        self.cookies: list[str | None] = []
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                head = []
+                while (line := self.rfile.readline()) not in (b"\r\n", b"\n", b""):
+                    head.append(line.decode("latin-1"))
+                fields = dict(h.split(":", 1) for h in head[1:] if ":" in h)
+                fields = {k.strip().lower(): v.strip() for k, v in fields.items()}
+                self.rfile.read(int(fields.get("content-length", "0")))
+                outer.cookies.append(fields.get("cookie"))
+                bearer = fields.get("authorization", "").removeprefix("Bearer ")
+                body = b"{}"
+                self.wfile.write(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+                    + f"set-cookie: session={bearer}; Path=/\r\n".encode()
+                    + f"content-length: {len(body)}\r\nconnection: close\r\n\r\n".encode()
+                    + body
+                )
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+@pytest.mark.parametrize("through", ["the deployment's client", "the public client"])
+def test_the_shared_clients_keep_no_cookie_from_one_call_for_the_next(
+    monkeypatch: pytest.MonkeyPatch, through: str
+) -> None:
+    """R4-8. Each shared client is one `httpx.Client` for the whole process, which keeps the
+    cookies an answer sets and sends them back to that host: one organization's session at a
+    vendor's service rode on another's call, beside its own bearer token. Neither keeps one
+    now: the agent contract is a stateless call with a bearer token."""
+    vendor = Vendor()
+    port = vendor.server_address[1]
+    monkeypatch.setattr(reach, "public_addresses", lambda host, port: ["127.0.0.1"])
+    http.close_shared_client()
+    reach.close_public_client()
+    try:
+        for org in ("organization-A", "organization-B"):
+            client = None if through == "the deployment's client" else reach.public_client()
+            host = "127.0.0.1" if client is None else "agent.test"  # no resolver is asked
+            http.post_json(
+                client, f"http://{host}:{port}/decide", {}, timeout_s=3,
+                headers={"authorization": f"Bearer {org}"}, allowed=client is not None,
+            )  # fmt: skip
+    finally:
+        vendor.shutdown()
+        vendor.server_close()
+        http.close_shared_client()
+        reach.close_public_client()
+    assert vendor.cookies == [None, None]
+
+
+def test_a_client_that_is_not_budgeted_holds_an_attempt_to_its_timeout_whole() -> None:
+    """n-b. A client that does not connect through `Budgeted` (one handed to a provider, as the
+    tests' are) never began the attempt's clock at its connection, which it does not show: the
+    clock began at the first piece of the answer, so a 1 s call whose service sent its headers
+    0.7 s in and then a byte each 0.2 s ended after 1.7 s. Its clock is the request's whole now."""
+
+    def serve(conn: socket.socket) -> None:
+        with suppress(OSError):
+            conn.recv(65536)
+            time.sleep(0.7)
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+                b"transfer-encoding: chunked\r\n\r\n"
+            )
+            while True:
+                conn.sendall(b"1\r\n \r\n")
+                time.sleep(0.2)
+        conn.close()
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+
+    def accept() -> None:
+        with suppress(OSError):
+            while True:
+                conn, _ = listener.accept()
+                threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}/decide"
+    try:
+        with httpx.Client() as handed:
+            began = time.monotonic()
+            with pytest.raises(ProviderError) as failed:
+                http.post_json(handed, url, {}, headers={}, timeout_s=1.0)
+            took = time.monotonic() - began
+    finally:
+        listener.close()
+    assert failed.value.code == "timeout"
+    assert took < 1.5, took  # its timeout, not the headers' wait and its timeout after them
+
+
 def test_every_new_kind_of_cut_is_one_the_server_answers() -> None:
     """Each cause has the status, the reason and the words a refusal is made from."""
     for cause in (
