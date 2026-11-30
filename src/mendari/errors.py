@@ -234,11 +234,15 @@ _WAITED = {
 class Unavailable(MendariError):
     """The work cannot be done here now, and nothing of it was done: the store's database is
     busy (`StoreBusy`) or writes nothing (`WritesRefused`), or this process runs as much as it
-    may (`Overloaded`). A route answers `503`. It is never a failure of the work itself: code
+    may (`Overloaded`), or the deployment cut short work whose figures are an agent's
+    (`Stopping`, `Exhausted`, `EvaluationCut`). A route answers `503` (`status`; a daily count
+    that ran out, `429`). It is never a failure of the work itself: code
     that catches `MendariError` to make an answer of its own (a 404, a 422, a job failed, a
     provider's error, an agent listed as broken) lets it through first, with `except
     Unavailable: raise` ahead of its own clause, or answers it on purpose
     (`tests/test_unavailable.py` holds every such `try` in the package to that)."""
+
+    status: int = 503
 
 
 class StoreBusy(Unavailable):
@@ -296,20 +300,107 @@ class EvaluationUnrecorded(StoreBusy):
 
 class PartlyDone(Unavailable):
     """A request whose work met a busy store after it had kept something (ADR-0029, `core/db.py`
-    `kept`): what it kept stays, and the rest of its work, or the read that answers it, was not
-    done. Not a busy store's `503` to send again as it is: it carries no `Retry-After`, since a
-    request sent twice could do twice what was kept, so its caller looks at what it was to
-    change first. `wait` is the busy store's; the security log says `store.partial`. A route
-    that can say what was done says it in its own shape instead (a CDS hook: the cards it
+    `kept`), or that the deployment cut short then (`Stopping`, `Exhausted`): what it kept
+    stays, and the rest of its work, or the read that answers it, was not done. Not a `503` to
+    send again as it is: it carries no `Retry-After`, since a request sent twice could do twice
+    what was kept, so its caller looks at what it was to change first. `reason` is what stopped
+    it (the busy store's wait, or the cut's reason); the security log says `store.partial`. A
+    route that can say what was done says it in its own shape instead (a CDS hook: the cards it
     made), and one that reads to answer tries that read again first (`core/db.py`
     `read_back`)."""
 
-    def __init__(self, wait: StoreWait):
-        self.wait: StoreWait = wait
+    def __init__(self, reason: str, *, busy: bool = True):
+        self.reason = reason
+        stopped = "the database became busy" if busy else "it was cut short"
         super().__init__(
-            "This request changed something before the database became busy: what it changed "
-            "stays, and it may not all be done. Look at what it was to change before you send it "
-            "again."
+            f"This request changed something before {stopped}: what it changed stays, and it "
+            "may not all be done. Look at what it was to change before you send it again."
+        )
+
+
+# What cuts short work whose figures are an agent's, other than a busy store (ADR-0029, point 4).
+CutReason = Literal["stop", "budget_exhausted", "quota_exhausted"]
+# Which setting sets the deployment's daily budget of a provider type's calls
+# (`settings.daily_limits`).
+_BUDGET_SETTING = {"llm": "MENDARI_LLM_DAILY_LIMIT"}
+
+
+class Stopping(Unavailable):
+    """This process was told to stop (ADR-0029, point 8) while work whose figures are an agent's
+    ran (an evaluation, a job's slice, a connection's check: `providers.base.Run`): from the
+    signal on, the drain refuses or cuts every call, which says nothing of the agent, so such
+    work makes no call from then on and nothing of it is kept. A route answers `503` with a
+    `Retry-After`: sent again, another instance takes it, or this one once it is back."""
+
+    status = 503
+    reason: CutReason = "stop"
+    advice = (
+        "this server was told to stop while it ran: send it again, and another instance takes "
+        "it, or this one once it is back"
+    )
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This server was told to stop while this ran, so the calls it had left were not made "
+            "and nothing of it was kept. Send it again: another instance takes it, or this one "
+            "once it is back."
+        )
+
+
+class Exhausted(Unavailable):
+    """A daily count this deployment keeps ran out while work whose figures are an agent's ran
+    (ADR-0029, point 4): its budget of a provider type's calls (`budget_exhausted`; `metric` is
+    the provider type) or an organization's quota (`quota_exhausted`; `metric` is the quota's,
+    `eval_llm` for an evaluation's calls). The calls it had left were not made, which says
+    nothing of the agent, so nothing of it is kept. A route answers `429` with a `Retry-After`
+    until local midnight, when the counts start over."""
+
+    status = 429
+    reason: CutReason
+    advice: str
+
+    def __init__(self, reason: Literal["budget_exhausted", "quota_exhausted"], metric: str):
+        self.reason = reason
+        self.metric = metric
+        if reason == "budget_exhausted":
+            setting = _BUDGET_SETTING.get(metric)
+            raise_it = f"raise the budget ({setting})" if setting else "raise the budget"
+            self.advice = (
+                f"this deployment's daily budget of {metric} calls ran out while it ran: "
+                f"{raise_it}, or send it again tomorrow, when the counts start over"
+            )
+        else:
+            self.advice = (
+                f"this organization's daily {metric} quota ran out while it ran: raise it "
+                f"({metric} in MENDARI_ORG_DAILY_LIMITS), or send it again tomorrow, when the "
+                "counts start over"
+            )
+        said = self.advice[0].upper() + self.advice[1:]
+        super().__init__(
+            f"{said}. The calls it had left were not made, and nothing of it was kept."
+        )
+
+
+class EvaluationCut(Unavailable):
+    """An evaluation, or an evaluation job's slice, that the deployment cut short (ADR-0029,
+    point 4), `cause` saying how: this process was told to stop (`Stopping`), or a daily count it
+    keeps ran out (`Exhausted`). The calls it had left were not made, or were cut, and an
+    evaluation counts a missing answer as wrong and a case that does not automate as no
+    automated miss, so its report would read safer than the agent is: no report is saved and
+    none of its cases kept, a job's slice gives its claim back, and what its remote calls used
+    is in the usage ledger (`calls_unkept` counts the calls whose usage the ledger could not
+    keep either). A route answers as its cause does (`503` at a stop, `429` for a count, each
+    with its `Retry-After`), and the security log says `eval.unrecorded` with the reason."""
+
+    def __init__(self, cause: Stopping | Exhausted, *, calls_unkept: int = 0):
+        self.cause = cause
+        self.reason: CutReason = cause.reason
+        self.status = cause.status
+        self.calls_unkept = calls_unkept
+        super().__init__(
+            "The evaluation was cut short, so nothing of it was saved: its report would count the "
+            "calls it had left as answers that failed, which reads safer than the agent is. What "
+            f"its model calls used is counted. {cause.advice[0].upper()}{cause.advice[1:]}."
         )
 
 

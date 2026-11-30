@@ -778,14 +778,19 @@ def test_the_quota_alert_says_what_an_evaluation_quota_stops(
 def test_an_evaluation_over_its_quota_never_lowers_a_live_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The organization's evaluations use up their LLM quota: the rest of the evaluation's
-    calls fail (`quota_exhausted`), and its live decisions are automated as before."""
+    """The organization's evaluations use up their LLM quota (3 calls, of the 5 the run needs):
+    the calls left are not made, so the run is not kept (ADR-0029, point 4: its report would
+    count them as answers that failed, re-check 2; it was kept, `200`), and its live decisions
+    are automated as before."""
     llm_answers(monkeypatch)
     monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "decisions=10,llm=10,eval_llm=3")
     db = str(tmp_path / "quota.db")
     client = TestClient(create_app(db_path=db, providers=AUTOMATING))
     run = client.post(f"/api/agents/{INBOX}/evals", json={"dataset": "test", "limit": 5})
-    assert run.status_code == 200, run.text
+    assert run.status_code == 429, run.text
+    assert run.json()["error"] == "EvaluationCut" and "retry-after" in run.headers
+    assert "eval_llm in MENDARI_ORG_DAILY_LIMITS" in run.json()["detail"]  # what to raise
+    assert client.get("/api/evals").json() == []  # nothing saved
     with AuditStore(db) as store:
         assert store.org_usage("default") == {"eval_llm": 3}
     outcomes = [client.post(DECIDE, json=message(ROUTINE)).json() for _ in range(2)]

@@ -323,13 +323,23 @@ def test_remote_evaluations_are_capped_and_budgeted(
 
     llm_set_up(monkeypatch)
     monkeypatch.setattr(llm, "post_json", unreachable)
-    app = create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 5})
-    report = TestClient(app).post(f"{AGENT}/evals", json={"dataset": "test"}).json()
+    app = create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 500})
+    client = TestClient(app)
+    report = client.post(f"{AGENT}/evals", json={"dataset": "test"}).json()
     assert report["dataset"]["n"] == 200 and report["dataset"]["limit"] == 200
     assert report["providers"]["router"]["model"] == "test-model"
-    # Five calls fit the budget (and time out); the rest are refused by the budget.
-    assert report["errors"] == {"timeout": 5, "budget_exhausted": 195}
+    assert report["errors"] == {"timeout": 200}  # the model's own failure: kept as it is
     assert report["decisions"]["automation"]["n"] == 0  # nothing automated without the model
+    # The deployment's daily budget runs out part-way (5 calls left of it): the calls left are
+    # not made, so the run is not kept (ADR-0029, point 4; it was kept, its errors
+    # `{"timeout": 5, "budget_exhausted": 195}`). A `429` until midnight that says what to raise.
+    spent = TestClient(
+        create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 205})
+    ).post(f"{AGENT}/evals", json={"dataset": "test"})
+    assert spent.status_code == 429, spent.text
+    assert spent.json()["error"] == "EvaluationCut" and "retry-after" in spent.headers
+    assert "MENDARI_LLM_DAILY_LIMIT" in spent.json()["detail"]
+    assert len(client.get("/api/evals").json()) == 1  # the first run's alone
 
 
 def test_calls_that_cannot_authenticate_use_no_budget(

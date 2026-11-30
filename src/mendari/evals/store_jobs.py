@@ -313,11 +313,13 @@ class JobStore:
             )
 
     def _slice(self, org: str, row: Mapping[str, Any], done: int, total: int) -> _Slice:
-        """Decide the next cases (one at least) within `SLICE_SECONDS`. A slice a busy store
-        stopped (one of its remote calls not made: its daily budget not counted, its
-        organization's connection not read) decides no case after it and keeps none of its
-        cases, since its figures would count that call as an answer that failed: what its calls
-        used is written to the usage ledger, and `EvaluationUnrecorded` is raised (ADR-0029)."""
+        """Decide the next cases (one at least) within `SLICE_SECONDS`. A slice the deployment
+        cut short (`providers.base.Run`: one of its remote calls not made, or cut, because its
+        store was busy, the process was told to stop, or a daily count it keeps ran out) decides
+        no case after it and keeps none of its cases, since its figures would count that call as
+        an answer that failed: what its calls used is written to the usage ledger, and
+        `EvaluationUnrecorded` (a busy store) or `EvaluationCut` is raised (ADR-0029, point 4),
+        and `advance` gives the claim back."""
         named = json.loads(row["target"])
         target, _ = self._target(org, *_named(named))
         if target.digest != named["digest"]:
@@ -330,13 +332,16 @@ class JobStore:
         results: list[DecisionResult] = []
         with measuring() as run:
             for record in data.records[done:total]:
-                if run.stopped is not None or (results and self.clock() - started > SLICE_SECONDS):
+                if run.cut_short() is not None:
+                    break
+                if results and self.clock() - started > SLICE_SECONDS:
                     break
                 results.append(decision.decide(record["input"]))
         usage = usage_of(results)
-        if run.stopped is not None:
+        cut = run.cut_short()
+        if cut is not None:
             with tenancy.acting_for(org):
-                raise unrecorded(self.store, usage, run.stopped)
+                raise unrecorded(self.store, usage, cut)
         part = replace(data, records=data.records[done : done + len(results)])
         built = ledgers.build(decision, part, results)
         ids = [str(record.get("id")) for record in part.records]

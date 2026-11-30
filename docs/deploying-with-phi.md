@@ -770,8 +770,11 @@ count against their own quota, `eval_llm` (`...,eval_llm=20`), never the decisio
 still spend the deployment's daily budget (`MENDARI_LLM_DAILY_LIMIT`), which live decisions
 share: once it runs out, every organization's live decisions go to people (`budget_exhausted`)
 until midnight. So set the evaluation quota well below it (the server warns at startup when it
-is not), and the quotas of all organizations together below it too. Over an evaluation quota the
-evaluation's remote calls fail (`quota_exhausted`) and its report shows it. Over a quota a decision is still
+is not), and the quotas of all organizations together below it too. An evaluation that reaches
+its quota, or the daily budget, part-way is not kept: the calls it had left are not made, and its
+report would count them as answers that failed, which reads safer than the agent is. The answer
+is a `429` until midnight (`EvaluationCut`) that names the quota or the budget to raise. Over a
+quota a decision is still
 made and recorded, but no provider runs and it goes to the review queue (`ABSTAIN` or
 `HUMAN_REVIEW`, with `quota_exhausted` in its errors), as over a daily budget: a quota never
 makes anything more automatic. The first time an organization reaches a quota each day,
@@ -920,13 +923,19 @@ the database is too busy to read once its models have answered. A hold (`POST /a
 `mendari automation hold`) is tried again for a minute: stopping automation is the one write
 that is never shed.
 
-**An evaluation whose calls could not be counted is never kept**: it would count a call not made
-as an answer that failed, and so read safer than the agent is. The evaluation route answers a
-`503` and saves nothing, and a store job's slice keeps none of its cases and is taken again at
-the next call. An evaluation that was paid for is kept as a decision's record is: its report,
-or a slice's cases, tried again until the decision deadline, else what its calls used is in
-the usage ledger, the answer is a `503` (`EvaluationUnrecorded`), and the security log says
-`eval.unrecorded`. Run it again once the database answers.
+**An evaluation the deployment cut short is never kept**: it would count a call not made as an
+answer that failed, and so read safer than the agent is. What cuts it is Mendari's own state: a
+call whose budget could not be counted (a busy store), a stop (from the signal an evaluation
+makes no new call, and one under way then is not kept), or a daily count that ran out part-way
+(above). The evaluation route saves nothing, and a store job's slice keeps none of its cases and
+gives its claim back, so the next call takes it at once. A busy store's answer is a `503`
+(`EvaluationUnrecorded`): run it again once the database answers; a stop's is a `503`
+(`EvaluationCut`): run it again, and another instance, or this one once it is back, takes it.
+What the agent's service does is the agent's, and kept as it is: one that fails, or runs past
+its own timeout or the decision's deadline, would do so for a live decision too. An evaluation
+that was paid for is kept as a decision's record is: its report, or a slice's cases, tried
+again until the decision deadline, else what its calls used is in the usage ledger, the answer
+is a `503` (`EvaluationUnrecorded`), and the security log says `eval.unrecorded`.
 
 **Liveness** is `GET /api/health/live`: answered with no thread, no credential and no database,
 so neither slow models nor a database outage make a liveness probe restart a server that is

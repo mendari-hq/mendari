@@ -76,11 +76,15 @@ in the security log. Count the lines by event and `reason` for the window:
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
   the usage ledger).
-- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept: a busy store
-  stopped one of its remote calls (its budget could not be counted, its agent's connection could
-  not be read), or its report could not be saved before its deadline. Nothing of it was saved
-  and its model calls are in the usage ledger; run it again once the database answers. Like
-  `decide.unrecorded`, it is to be 0.
+- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept. Its `reason` says
+  why: a wait (`lock`, `statement`, `idle`, `connection`) is a busy store, which stopped one of
+  its remote calls (its budget could not be counted, its agent's connection could not be read)
+  or kept its report from being saved before its deadline: run it again once the database
+  answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
+  it ran: it is run again elsewhere. `budget_exhausted` and `quota_exhausted` are a daily count
+  that ran out part-way (the deployment's budget, an organization's `eval_llm` quota): raise it,
+  or run it again tomorrow. Nothing of it was saved either way, and its model calls are in the
+  usage ledger.
 - `store.partial`: a request met a busy store after it had changed something (a CDS order hook
   that recorded some of its orders, a write whose answer could not be read back), and was
   answered so: a `503` with no `Retry-After` (`PartlyDone`), or, for an order hook, the cards of

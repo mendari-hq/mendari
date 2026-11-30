@@ -49,7 +49,9 @@ from mendari.errors import (
     CdsHooksError,
     ClientError,
     DecisionUnrecorded,
+    EvaluationCut,
     EvaluationUnrecorded,
+    Exhausted,
     FhirError,
     FhirStructureError,
     InvitationRefused,
@@ -64,6 +66,7 @@ from mendari.errors import (
     ReviewError,
     ScopeError,
     SmartError,
+    Stopping,
     StoreBusy,
     Unavailable,
     UnknownCard,
@@ -111,6 +114,8 @@ _PROVIDER_STATUS = {
     "invalid_input": 400,
 }
 _PROVIDER_UPSTREAM = 502
+# A provider's failure for a daily count that ran out: it starts over at local midnight.
+_SPENT = ("budget_exhausted", "quota_exhausted")
 # FHIR routes answer errors with an OperationOutcome: its issue type, by HTTP status.
 _FHIR_ROUTE = re.compile(r"^/(fhir/|api/agents/[^/]+/[^/]+/fhir/)")
 
@@ -159,7 +164,7 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     code = _ISSUE_TYPE.get(status, "processing")
     if isinstance(error, AgentNotFoundError):
         code = "not-found"
-    if isinstance(error, StoreBusy | Overloaded):
+    if isinstance(error, StoreBusy | Overloaded | Stopping):
         code = "transient"
     if isinstance(error, PartlyDone):
         code = "processing"  # sent again unchanged, it could do twice what was done
@@ -175,13 +180,16 @@ def retry_after_busy() -> int:
 
 def retry_headers(error: MendariError) -> dict[str, str]:
     """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, for a
-    daily budget or quota, which start over at local midnight, and for a busy store (drawn
-    between 1 and 3 s)."""
+    daily budget or quota, which start over at local midnight (and work one cut short,
+    `Exhausted`), and for a busy store, a full process and work a stop cut short (drawn between
+    1 and 3 s: sent again, another instance takes it)."""
+    cause = error.cause if isinstance(error, EvaluationCut) else error
+    spent = isinstance(error, ProviderError) and error.code in _SPENT
     if isinstance(error, RateLimited):
         seconds = error.retry_after
-    elif isinstance(error, ProviderError) and error.code in ("budget_exhausted", "quota_exhausted"):
+    elif spent or isinstance(cause, Exhausted):
         seconds = clock.seconds_until_tomorrow()
-    elif isinstance(error, StoreBusy | Overloaded):
+    elif isinstance(cause, StoreBusy | Overloaded | Stopping):
         seconds = retry_after_busy()
     else:
         return {}
@@ -210,15 +218,32 @@ def log_busy(error: StoreBusy) -> None:
     security_log.event("store.busy", outcome="error", reason=error.wait)
 
 
+def log_cut(error: EvaluationCut) -> None:
+    """The security log's line for an evaluation the deployment cut short (ADR-0029, point 4):
+    `eval.unrecorded` with what cut it (`stop`, `budget_exhausted`, `quota_exhausted`) and, as
+    `count`, the remote calls whose usage the ledger could not keep either."""
+    security_log.event(
+        "eval.unrecorded", outcome="error", reason=error.reason, count=error.calls_unkept
+    )
+
+
 def answered(error: Unavailable) -> Unavailable:
     """What a request is answered for work that cannot be done now: `error`, unless it is a
-    busy store met after the request's route kept part of its work (`core/db.py` `kept`), which
-    is answered `PartlyDone` (no `Retry-After`), and said in the security log (`store.partial`,
-    with the wait). So a `503` with a `Retry-After` never answers a request that kept anything."""
-    if not isinstance(error, StoreBusy) or not kept():
+    busy store, or work the deployment cut short (`Stopping`, `Exhausted`, `EvaluationCut`), met
+    after the request's route kept part of its work (`core/db.py` `kept`), which is answered
+    `PartlyDone` (no `Retry-After`), and said in the security log (`store.partial`, with the
+    wait or the cut's reason). So an answer with a `Retry-After` never answers a request that
+    kept anything."""
+    if isinstance(error, StoreBusy):
+        reason: str = error.wait
+    elif isinstance(error, Stopping | Exhausted | EvaluationCut):
+        reason = error.reason
+    else:
         return error
-    security_log.event("store.partial", outcome="error", reason=error.wait)
-    return PartlyDone(error.wait)
+    if not kept():
+        return error
+    security_log.event("store.partial", outcome="error", reason=reason)
+    return PartlyDone(reason, busy=isinstance(error, StoreBusy))
 
 
 def page_route(path: str) -> bool:
@@ -248,16 +273,18 @@ def unavailable_response(path: str, error: Unavailable) -> Response:
     `temporarily_unavailable` at the token endpoint, a page for a browser signing in or launched
     from an EHR, an OperationOutcome on FHIR routes, else JSON. With `Retry-After` and
     `no-store` where trying again soon can work (`retry_headers`): never once the request kept
-    part of its work (`answered`). A busy store's is logged (`log_busy`) by whoever met it."""
+    part of its work (`answered`). A busy store's is logged (`log_busy`) by whoever met it.
+    Its status is the refusal's (`Unavailable.status`): `503`, or `429` for work a daily count
+    cut short."""
     error = answered(error)
     if path == TOKEN_PATH:
         seconds = retry_headers(error).get("Retry-After")
         return oauth_error(unavailable(None if seconds is None else int(seconds)))
     if page_route(path):
-        page = error_page(str(error), 503)
+        page = error_page(str(error), error.status)
         page.headers.update(retry_headers(error))
         return page
-    return error_response(path, 503, error)
+    return error_response(path, error.status, error)
 
 
 def operation_outcome(
@@ -290,6 +317,8 @@ def add_error_handlers(app: FastAPI, *, csp: str) -> None:
         if isinstance(error, Unavailable):  # work that cannot be done now: the route's 503
             if isinstance(error, StoreBusy):
                 log_busy(error)
+            elif isinstance(error, EvaluationCut):
+                log_cut(error)
             return unavailable_response(request.url.path, error)
         status = next((code for kind, code in _STATUS.items() if isinstance(error, kind)), 400)
         if isinstance(error, SmartError | AuthError):

@@ -411,12 +411,14 @@ def add_connection_routes(
         if example is None:
             raise HTTPException(409, "this agent carries no synthetic example to check with")
         case, inputs = example
-        # A call a busy store stopped (its connection, or the allow-list, not read) says nothing
-        # of the service: the check is a `503` to try again, never "it could not answer".
+        # A call the deployment stopped (its connection, or the allow-list, not read: a busy
+        # store; a stop; a daily count that ran out) says nothing of the service: the check is
+        # refused, to send again (`Unavailable`), never "it could not answer".
         with measuring() as run:
             checked = [_checked(leaf, inputs) for leaf in leaves]
-        if run.stopped is not None:
-            raise run.stopped
+        cut = run.cut_short()
+        if cut is not None:
+            raise cut
         passed = all(item["ok"] for item in checked)
         security_log.event(
             "admin.connection.checked",

@@ -54,16 +54,25 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   person. A hold is tried again for a minute, from the console and the API and from
   `mendari automation hold`, which reads and opens the database in each try, each of its waits
   ending with the minute.
-- **An evaluation a busy store stopped from making a call is never kept**, whatever stopped it:
-  the call's daily budget that could not be counted, or the organization's connection for the
-  agent that could not be read. It would count a call not made as an answer that failed, and so
-  read safer than the agent is: it makes no call after it, the route answers `503` and saves
-  nothing, and a store job's slice keeps none of its cases and is taken again. The connection
-  check a busy store stops is a `503` too, not "it could not answer". An evaluation that was paid
-  for is kept as a decision's record is: its report, or a slice's cases, tried again until the
-  deadline (`mendari eval --db` too), else what its calls used is in the usage ledger, the
-  answer is a `503` and the security log says `eval.unrecorded`. A job's calls are now in the
-  usage ledger too, each slice's with its cases.
+- **An evaluation the deployment cut short is never kept**, whatever cut it: a busy store (the
+  call's daily budget that could not be counted, the organization's connection for the agent
+  that could not be read), a stop (from the signal it makes no new call, and one under way then
+  is not kept: the drain fails its calls as `timeout`), or a daily count that ran out part-way
+  (the deployment's budget, `MENDARI_LLM_DAILY_LIMIT`, or the organization's evaluation quota,
+  `eval_llm`). It would count each call not made as an answer that failed, and so read safer
+  than the agent is: it makes no call after the cut, the route saves nothing, and a store job's
+  slice keeps none of its cases and gives its claim back, so the next call, another instance's
+  after a stop, takes it at once. The answer says what to do: a busy store's is a `503`
+  (`EvaluationUnrecorded`: run it again in a moment), a stop's a `503` (`EvaluationCut`: run it
+  again), a count's a `429` until midnight (`EvaluationCut`: raise the budget or the quota, or
+  run it again tomorrow), each with its `Retry-After`. An evaluation over its quota used to be
+  kept, its calls left counted as `quota_exhausted` failures. What is the agent's is kept as it
+  is: a service that fails, or runs past its own timeout or the decision's deadline, as it would
+  for a live decision. The connection check is refused the same way, never "it could not
+  answer". An evaluation that was paid for is kept as a decision's record is: its report, or a
+  slice's cases, tried again until the deadline (`mendari eval --db` too), else what its calls
+  used is in the usage ledger, the answer is a `503` and the security log says
+  `eval.unrecorded`. A job's calls are now in the usage ledger too, each slice's with its cases.
 - **Slow models cannot starve the rest:** the thread pool is `MENDARI_THREADS` (40), and at most
   `MENDARI_MAX_DECISIONS` (32) pieces of work that call a model run at once, four of them kept
   for CDS Hooks and, where there is more than one organization, half of them at most for one

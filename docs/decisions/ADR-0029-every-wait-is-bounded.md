@@ -130,18 +130,40 @@ Read from the code and measured on 2026-11-28:
      to a person, where the calls already made for it would otherwise be thrown away. Its
      organization's quota and the deployment's budget are counted in one transaction, so a call
      that either refuses, or a busy store, spends neither.
-   - An evaluation, or an evaluation job's slice, that a busy store stopped from making one of
-     its remote calls (its daily budget not counted, its organization's connection for the
-     agent not read: every such place makes the one failure, `store_busy`, which marks the run)
-     is never kept, and makes no call after it, nor reads its store for one: an evaluation
-     counts a missing answer as wrong, and a case that does not automate as no automated miss,
-     so its report would read safer than the agent is. The route answers `503` and saves nothing, a slice keeps none of its
-     cases and is taken again, and what the calls made used is in the usage ledger. A report
-     that was paid for is kept as a decision's record is (`mendari eval --db`'s too): tried
-     again until the deployment's decision deadline (a slice's cases, while its claim holds),
-     else its usage is written,
-     the answer is a `503` and the security log says `eval.unrecorded`. A job's calls are in
-     the usage ledger, each slice's with its cases.
+   - An evaluation, or an evaluation job's slice, that the deployment cut short is never kept,
+     and makes no call after the cut, nor reads its store for one: an evaluation counts a
+     missing answer as wrong, and a case that does not automate as no automated miss, so its
+     report would read safer than the agent is. The line between the deployment's failure and
+     the agent's is Mendari's own state at that moment. The deployment's: its store too busy to
+     say what a call needs (its daily budget not counted, its organization's connection for the
+     agent or the allow-list not read: `store_busy`); the process told to stop (from the signal
+     a run makes no new call, and a run under way at the signal is not kept, since the drain
+     refuses or cuts its calls as `timeout`, which nothing tells from the agent's own time); a
+     daily count it keeps run out (the deployment's budget, `budget_exhausted`, or the
+     organization's evaluation quota, `quota_exhausted` on `eval_<type>`: `count_ran_out`). Each
+     says nothing of the agent and passes: a later run does not meet it. The agent's: what a
+     live decision of the same case would meet alike, its service's answers and failures
+     (`invalid_response`, `provider_unavailable`, `rate_limited`, and a refusal of the
+     deployment's credential or account, `credential_unavailable`, `insufficient_credit`, which
+     the service's own refusals cannot be told from), its time under the bounds it is served
+     with (its own timeout and the decision's deadline: a service that times out on its own),
+     the case (`invalid_input`), and how it is set up here (`not_configured`,
+     `invalid_endpoint`): a report that counts them says what a person would see live. Every
+     place the deployment stops a call marks the run (`providers.base.Run`, one mark), and a
+     marked run makes no call from then on and is never kept: the route saves nothing, a slice
+     keeps none of its cases and gives its claim back, so the next call (another instance's,
+     after a stop) takes it at once, and what the calls made used is in the usage ledger. The
+     refusal says what to do: a busy store's is a `503` with a `Retry-After`
+     (`EvaluationUnrecorded`: run it again in a moment), a stop's a `503` with one
+     (`EvaluationCut`: run it again, on another instance or once this one is back), a count's a
+     `429` with one until local midnight (`EvaluationCut`: raise the budget or the quota, or run
+     it again tomorrow); the security log says `eval.unrecorded` with the wait or the reason
+     (`stop`, `budget_exhausted`, `quota_exhausted`). The connection check is a run too: a call
+     the deployment stopped is refused the same way, never "it could not answer". A report that
+     was paid for is kept as a decision's record is (`mendari eval --db`'s too): tried again
+     until the deployment's decision deadline (a slice's cases, while its claim holds), else its
+     usage is written, the answer is a `503` and the security log says `eval.unrecorded`. A
+     job's calls are in the usage ledger, each slice's with its cases.
    - What a decision reads once its models have answered, its hold and, for an agent from a
      registry, its organization's approval, is taken as the stricter answer when the store is
      too busy to say (a hold; not approved): the decision, recorded, goes to a person.
@@ -192,7 +214,9 @@ Read from the code and measured on 2026-11-28:
      whatever readiness says; the wait before the signal covers the time that takes to reach
      every node.
    - The deadline of each decision in flight is clamped to what is left of the drain, so that
-     a decision ends as a recorded one with a failed provider and not as a cut connection.
+     a decision ends as a recorded one with a failed provider and not as a cut connection. An
+     evaluation, or a job's slice, makes no new call from the signal, and one under way then
+     is not kept (point 4): its calls cut by the drain are not the agent's failures.
      What starts after the signal waits what is left of the drain at most: a remote call, a
      retry, each step of a connection, each piece of an answer, every wait on the database (a
      decision's record's first try, and the write of what an unrecorded one used, 2 s at

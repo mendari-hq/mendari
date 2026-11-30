@@ -38,7 +38,14 @@ from fastapi.testclient import TestClient
 
 from mendari.core.audit import AuditStore
 from mendari.core.db import keeping, kept, repeatable
-from mendari.errors import PartlyDone, StoreBusy
+from mendari.errors import (
+    EvaluationCut,
+    Exhausted,
+    PartlyDone,
+    Stopping,
+    StoreBusy,
+    Unavailable,
+)
 from mendari.hub import registry as registry_module
 from mendari.hub.registry import create_registry_app
 from mendari.providers.base import Metered
@@ -152,12 +159,22 @@ def test_one_request_s_record_is_its_own_and_its_threads_share_it(store: AuditSt
 # -- every answer to a busy store consults it ------------------------------------------------
 
 
-def busy_answer(path: str, *, wrote: bool) -> Any:
-    """What a route at `path` answers a busy store with, its work having kept something (`wrote`)
-    or not."""
+def busy_answer(path: str, *, wrote: bool, error: Unavailable | None = None) -> Any:
+    """What a route at `path` answers a busy store with (or `error`: work the deployment cut
+    short), its work having kept something (`wrote`) or not."""
     with keeping() as record:
         record.wrote = wrote
-        return unavailable_response(path, StoreBusy("lock"))
+        return unavailable_response(path, StoreBusy("lock") if error is None else error)
+
+
+# Work the deployment cut short, answered with a `Retry-After` too (ADR-0029, point 4): a stop,
+# a daily count that ran out, and an evaluation either cut.
+CUT: list[Unavailable] = [
+    Stopping(),
+    Exhausted("quota_exhausted", "eval_llm"),
+    EvaluationCut(Stopping()),
+    EvaluationCut(Exhausted("budget_exhausted", "llm")),
+]
 
 
 def registry_busy_answer(*, wrote: bool) -> Any:
@@ -177,7 +194,8 @@ def test_every_route_answers_a_busy_store_after_kept_work_with_no_retry_after(
     store met before anything was kept is a `503` with a `Retry-After`, to send again; met after
     its work kept something, a `503` that says part of it was done, with none, in the route's
     own shape (OAuth's at the token endpoint, a page for a browser, an OperationOutcome on FHIR
-    routes, JSON elsewhere)."""
+    routes, JSON elsewhere). So is work the deployment cut short (`CUT`: its `429` for a daily
+    count, before anything was kept)."""
     store_env(monkeypatch)  # memberships mode, with the agent store
     monkeypatch.setenv("MENDARI_REGISTRY", "on")
     engine = create_app(db_path=tmp_path / "engine.db", agents_paths=[TRIAGE_DIR])
@@ -196,6 +214,14 @@ def test_every_route_answers_a_busy_store_after_kept_work_with_no_retry_after(
                 path,
                 said,
             )
+            for error in CUT:
+                refused = busy_answer(path, wrote=False, error=error)
+                assert refused.status_code in (503, 429), (path, error)
+                assert "retry-after" in refused.headers, (path, error)
+                partly = busy_answer(path, wrote=True, error=error)
+                assert partly.status_code == 503 and "retry-after" not in partly.headers, path
+                said = partly.body.decode()
+                assert "before it was cut short" in said or "cannot take" in said, (path, said)
         for _ in routes(hub):
             assert "retry-after" in registry_busy_answer(wrote=False).headers
             partly = registry_busy_answer(wrote=True)

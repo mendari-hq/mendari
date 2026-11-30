@@ -40,10 +40,15 @@ from mendari.core.agent_store import AgentStore
 from mendari.core.connections import ConnectionStore
 from mendari.errors import (
     DecisionUnrecorded,
+    EvaluationCut,
+    EvaluationUnrecorded,
+    Exhausted,
     MendariError,
     NotMigrated,
     Overloaded,
+    PartlyDone,
     ProviderError,
+    Stopping,
     StoreBusy,
     Unavailable,
     WriterFenced,
@@ -191,7 +196,7 @@ def test_a_provider_answers_unavailable_with_its_own_error() -> None:
 def test_the_failure_of_a_call_a_busy_store_stopped_is_made_in_one_place() -> None:
     """`unavailable` is the code of a call a busy store stopped and of nothing else: the one
     place that makes it (`providers/base.py`: `store_busy`, and the refusal of every later
-    call of a run so stopped) is where its run is marked."""
+    call of a run the deployment cut short, `refuse_if_cut`) is where its run is marked."""
     made = []
     for path in sorted(PACKAGE.rglob("*.py")):
         file = path.relative_to(PACKAGE).as_posix()
@@ -212,10 +217,15 @@ def test_each_kind_of_unavailable_is_one_and_still_a_mendari_error() -> None:
     for kind in (
         StoreBusy,
         DecisionUnrecorded,
+        EvaluationUnrecorded,
         WritesRefused,
         NotMigrated,
         WriterFenced,
         Overloaded,
+        Stopping,
+        Exhausted,
+        EvaluationCut,
+        PartlyDone,
     ):
         assert issubclass(kind, Unavailable) and issubclass(kind, MendariError), kind
 

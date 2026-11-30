@@ -63,7 +63,8 @@ from mendari.providers.base import (
     OVER_QUOTA,
     Meter,
     Metered,
-    refuse_if_stopped,
+    count_ran_out,
+    refuse_if_cut,
     store_busy,
 )
 from mendari.providers.batch import batching
@@ -294,9 +295,9 @@ class CallBudget:
         self.evaluation = evaluation  # its calls count against `eval_<type>`, never a decision's
 
     def acquire(self, provider_type: str) -> None:
-        refused = OVER_QUOTA.get()
-        if refused is not None:
-            raise refused
+        over = OVER_QUOTA.get()
+        if over is not None:  # a live decision over its organization's decisions quota
+            raise count_ran_out(over, "decisions")
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
         org = tenancy.current() or tenancy.DEFAULT_ORG
         limit = self.org_limits.get(metric)
@@ -315,6 +316,12 @@ class CallBudget:
             # person, where the calls already made for it would otherwise be thrown away. A
             # run (an evaluation's) is not kept at all: it makes no more calls.
             raise store_busy(busy, BUDGET_BUSY) from None
+        except ProviderError as refused:
+            # A count this deployment keeps ran out (ADR-0029, point 4): the call is not made.
+            # A live decision records the failure and goes to a person; a run (an evaluation's)
+            # is cut, since the calls it had left would read as answers that failed.
+            metric_ran_out = provider_type if refused.code == "budget_exhausted" else metric
+            raise count_ran_out(refused, metric_ran_out) from None
         if reached is not None and reached == limit and self.on_quota_reached is not None:
             self.on_quota_reached(org, metric, limit)
 
@@ -862,9 +869,9 @@ class Decision:
                             try:
                                 if stopped is not None:
                                     raise stopped
-                                # A run a busy store stopped (an evaluation's) asks nothing
-                                # more: not its store, nor a provider.
-                                refuse_if_stopped()
+                                # A run the deployment cut short (an evaluation's) asks
+                                # nothing more: not its store, nor a provider.
+                                refuse_if_cut()
                                 provider.preflight()
                                 output = provider.answer(inputs)
                             except ProviderError as error:

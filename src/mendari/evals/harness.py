@@ -39,7 +39,15 @@ from mendari.core.agent import Agent, not_json
 from mendari.core.db import retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.core.spec import AgentManifest
-from mendari.errors import EvaluationUnrecorded, MendariError, StoreBusy, Unavailable
+from mendari.errors import (
+    EvaluationCut,
+    EvaluationUnrecorded,
+    Exhausted,
+    MendariError,
+    Stopping,
+    StoreBusy,
+    Unavailable,
+)
 from mendari.evals import confidence, metrics, operating_point
 from mendari.evals import ledger as ledgers
 from mendari.evals.ledger import Ledger
@@ -203,12 +211,13 @@ def evaluation(
     targets: Targets | None = None,
     store: AuditStore | None = None,
 ) -> Evaluation:
-    """Run every case (as `evaluate`), keeping the ledger to store beside the report. A run a
-    busy store stopped (one of its remote calls not made: its daily budget not counted, its
-    organization's connection not read; `providers.base.store_busy`) makes no call from then
-    on, and no report is made of it: its figures would count each call not made as an answer
-    that failed, an automated miss read as one that went to a person (ADR-0029). What its calls
-    used is written to `store`'s usage ledger then, and `EvaluationUnrecorded` is raised."""
+    """Run every case (as `evaluate`), keeping the ledger to store beside the report. A run the
+    deployment cut short (`providers.base.Run`: one of its remote calls not made, or cut,
+    because its store was busy, the process was told to stop, or a daily count it keeps ran
+    out) makes no call from then on, and no report is made of it: its figures would count each
+    call not made as an answer that failed, an automated miss read as one that went to a person
+    (ADR-0029, point 4). What its calls used is written to `store`'s usage ledger then, and
+    `EvaluationUnrecorded` (a busy store) or `EvaluationCut` is raised."""
     problems = record_problems(decision.agent.manifest, dataset)
     if problems:
         more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
@@ -217,8 +226,9 @@ def evaluation(
     inputs = [record["input"] for record in dataset.records]
     with measuring() as run:
         results = parallel_map(decision.decide, inputs, workers)
-    if run.stopped is not None:
-        raise unrecorded(store, usage_of(results), run.stopped)
+    cut = run.cut_short()
+    if cut is not None:
+        raise unrecorded(store, usage_of(results), cut)
     return build_evaluation(decision, dataset, results, targets=targets)
 
 
@@ -261,8 +271,9 @@ def unrecorded(
     remote calls used is written to `store`'s usage ledger (None: none to write to), for the
     organization it runs for, its waits ending by `until` and `RECORD_FIRST_S` from now at the
     soonest: the calls were made and are paid for, whatever becomes of the run. It is
-    `EvaluationUnrecorded` for a busy store, whose `calls_unkept` counts the calls the ledger
-    could not keep either, else `refused` itself (a store that writes nothing)."""
+    `EvaluationUnrecorded` for a busy store and `EvaluationCut` for a run the deployment cut
+    short otherwise (a stop, a daily count that ran out), whose `calls_unkept` counts the calls
+    the ledger could not keep either, else `refused` itself (a store that writes nothing)."""
     unkept = sum(metered.calls for metered in usage.values())
     least = time.monotonic() + RECORD_FIRST_S
     if store is not None:
@@ -272,9 +283,11 @@ def unrecorded(
             unkept = 0
         except Unavailable:
             pass
-    if not isinstance(refused, StoreBusy):
-        return refused
-    return EvaluationUnrecorded(refused.wait, calls_unkept=unkept)
+    if isinstance(refused, StoreBusy):
+        return EvaluationUnrecorded(refused.wait, calls_unkept=unkept)
+    if isinstance(refused, Stopping | Exhausted):
+        return EvaluationCut(refused, calls_unkept=unkept)
+    return refused
 
 
 def build_evaluation(

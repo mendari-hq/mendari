@@ -20,7 +20,8 @@ from mendari.core.actions import Proposed
 from mendari.core.agent import Agent
 from mendari.core.spec import Question
 from mendari.core.text import plain
-from mendari.errors import AgentValidationError, ProviderError, Unavailable
+from mendari.errors import AgentValidationError, Exhausted, ProviderError, Stopping, Unavailable
+from mendari.providers.deadline import stopping
 from mendari.providers.signals import Signals
 
 T = TypeVar("T")
@@ -108,27 +109,49 @@ def refuse_if_over_quota() -> None:
 
 @dataclass
 class Run:
-    """A run whose figures are an agent's (ADR-0029): an evaluation, an evaluation job's slice,
-    the check of a connection. Once a busy store stopped one of its remote calls (`stopped`,
-    by `store_busy`), its figures would count that call as an answer that failed, which reads
-    safer than the agent is (a case that does not automate is no automated miss): it is never
-    kept, and makes no call from then on (`refuse_if_stopped`)."""
+    """A run whose figures are an agent's (ADR-0029, point 4): an evaluation, an evaluation job's
+    slice, the check of a connection. Its figures count a call not made, or cut, as an answer
+    that failed, and a case that does not automate as no automated miss, so a run some of whose
+    calls the deployment, rather than the agent, refused or cut would read safer than the agent
+    is. Such a run is marked (`cut`) where the deployment stops the call, makes no call from
+    then on (`refuse_if_cut`), and is never kept (`cut_short`). The deployment is Mendari's own
+    state at that moment: its store too busy to say what the call needs (`store_busy`), the
+    process told to stop (`refuse_if_cut`), or a daily count it keeps run out (`count_ran_out`).
+    What a call meets beyond it, as a live decision of the same case would, is the agent's: its
+    service's answers and failures, its time under the bounds it is served with (its own
+    timeout, the decision's deadline), and how it is set up here."""
 
-    stopped: Unavailable | None = None
+    cut: Unavailable | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def mark(self, cause: Unavailable) -> None:
+        """The deployment cut one of the run's calls: the first cause is kept."""
+        with self._lock:
+            if self.cut is None:
+                self.cut = cause
+
+    def cut_short(self) -> Unavailable | None:
+        """Why the run is not kept, once it ended: what cut one of its calls, else the stop when
+        the process was told to stop before the run ended (a call under way at the signal is
+        cut at the drain's end, which no failure tells from the agent's own time), else None:
+        its figures are the agent's."""
+        if self.cut is None and stopping():
+            self.mark(Stopping())
+        return self.cut
 
 
 # The run the decisions being made belong to (`measuring`), None for a live decision: every
 # thread of the run sees it (`parallel_map` copies the context it is set in).
 RUN: ContextVar[Run | None] = ContextVar("mendari_run", default=None)
-# What each call of a run a busy store stopped fails with, from then on.
-RUN_STOPPED = "an earlier call of this run was stopped by a busy database: it makes no other"
+# What each call of a run the deployment cut fails with, from then on.
+RUN_CUT = "an earlier call of this run was cut short by the deployment: it makes no other"
 
 
 @contextmanager
 def measuring() -> Iterator[Run]:
-    """The decisions made in the block are one run's (`Run`): a call a busy store stops marks
-    it, and from then on none of them makes a call. The caller reads `stopped` once the block
-    ends, and keeps nothing of a run that has it."""
+    """The decisions made in the block are one run's (`Run`): a call the deployment stops marks
+    it, and from then on none of them makes a call. The caller reads `cut_short()` once the
+    block ends, and keeps nothing of a run that has a cause."""
     run = Run()
     token = RUN.set(run)
     try:
@@ -141,23 +164,43 @@ def store_busy(busy: Unavailable, detail: str) -> ProviderError:
     """The failure of a remote call that a busy store stopped (ADR-0029): what the call needs
     from the store (its daily budget counted, its organization's connection read, the
     deployment's allow-list) could not be had, so it is not made. Its code is `unavailable`,
-    which nothing else makes. A live decision so failed goes to a person, recorded; a run
-    (`measuring`) is marked, makes no other call, and is never kept. Every place a busy store
-    stops a call makes its failure here (`tests/test_unavailable.py`)."""
+    which nothing else makes but a run's refusal of its later calls (`refuse_if_cut`). A live
+    decision so failed goes to a person, recorded; a run (`measuring`) is marked, makes no
+    other call, and is never kept. Every place a busy store stops a call makes its failure
+    here (`tests/test_unavailable.py`)."""
     run = RUN.get()
-    if run is not None and run.stopped is None:
-        run.stopped = busy
+    if run is not None:
+        run.mark(busy)
     return ProviderError("unavailable", detail)
 
 
-def refuse_if_stopped() -> None:
-    """Raise when the run the decision belongs to was stopped by a busy store (`store_busy`):
+def count_ran_out(refused: ProviderError, metric: str) -> ProviderError:
+    """`refused`, the failure of a remote call that a daily count this deployment keeps refused
+    (ADR-0029, point 4: `budget_exhausted`, its budget of `metric` calls, or `quota_exhausted`,
+    an organization's `metric` quota), as a live decision records it; a run (`measuring`) is
+    marked, makes no other call, and is never kept, since the calls it had left would read as
+    answers that failed. The budget's count (`CallBudget.acquire`) makes every such failure
+    here (`tests/test_cut_evaluations.py`)."""
+    run, code = RUN.get(), refused.code
+    if run is not None and (code == "budget_exhausted" or code == "quota_exhausted"):
+        run.mark(Exhausted(code, metric))
+    return refused
+
+
+def refuse_if_cut() -> None:
+    """Raise when the run the decision belongs to was cut short by the deployment (`Run.cut`),
+    or the process was told to stop (a stop refuses or cuts every call, so a run marks itself
+    cut and makes none from the signal on; a live decision's calls go on within the drain):
     called before each provider is asked (`Decision.decide`), so that it reads nothing more of
     the store, and before each billable call (`Provider.charge`), so that a case another
     thread had begun makes no call either."""
     run = RUN.get()
-    if run is not None and run.stopped is not None:
-        raise ProviderError("unavailable", RUN_STOPPED)
+    if run is None:
+        return
+    if run.cut is None and stopping():
+        run.mark(Stopping())
+    if run.cut is not None:
+        raise ProviderError("unavailable", RUN_CUT)
 
 
 # The most one call may report (the usage ledger, LP-21g): above, a figure is not believed. A
@@ -292,9 +335,9 @@ class Provider(ABC):
         self._budget = acquire
 
     def charge(self) -> None:
-        """Before each billable call, once it can be made: none in a run a busy store stopped
-        (`refuse_if_stopped`), then the daily budget, which may refuse it."""
-        refuse_if_stopped()
+        """Before each billable call, once it can be made: none in a run the deployment cut
+        short (`refuse_if_cut`), then the daily budget, which may refuse it."""
+        refuse_if_cut()
         if self._budget is not None:
             self._budget(self.info.type)
 
