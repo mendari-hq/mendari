@@ -45,12 +45,22 @@ together. This reads the JSON report of that data and holds it to
   hold fails. What coverage does not measure of them is named and not counted: a statement it
   excludes (`# pragma: no cover`, `exclude_also`), whichever of its lines changed, and one
   marked `# pragma: no branch`, whose branches it does not measure; in the gate code each
-  fails. Lines a move brought are not counted: a run of lines removed in one place and added
-  in another, unchanged but for their indentation (`moved`, as `git diff --color-moved` finds
-  a moved block), so that splitting a file is not new code. The threshold is set from evidence
-  that `--history N` reproduces: what the
-  suite runs of the statements and branches each of main's last N changes left standing (`git
-  blame`, each line of a statement counted with it). On 2026-11-30, of the last 60 (the newest
+  fails. Code a move brought is not counted, and each move is named: a whole definition (a
+  function or a class, its decorators included), or the whole body of one whose header
+  changed, that the change removed in one place and added in another, unchanged but for its
+  indentation, the same whole on both sides (`moves`), so that splitting a file is not new
+  code. Nothing else is a move, so new code cannot pass as moved because the change removed
+  its twin elsewhere (the re-check: an `except ValueError:` and its `return None`). On main's
+  last 60 changes (2026-11-30) this kept the moves of the two refactors that only moved code,
+  4,721 of the 5,489 lines matched by content alone in `core/audit.py`'s split into a package
+  (#387) and 2,524 of 2,910 in `server/app.py`'s into route modules (#388), the rest code at
+  module level, which runs on import, and functions edited as they moved; and of the 614 lines
+  content alone matched in 17 other changes, feature work, it kept 11, the rest lines of
+  functions those changes wrote or edited, matched to lines removed elsewhere (twins, and code
+  reworked as it moved), and code at module level: each now counted where it lands. The
+  threshold is set from evidence that `--history N` reproduces: what the suite runs of the
+  statements and branches each of main's last N changes left standing (`git blame`, each line
+  of a statement counted with it). On 2026-11-30, of the last 60 (the newest
   this change's own move of the validators): the median ran 95.74%, a tenth under 86.34%; 11
   under 90% (most of them feature work of October and early November), 2 under 85%, and each
   of the last 15 at 95.26% or more. 90% holds a change to what the suite does now and fails one
@@ -72,6 +82,7 @@ cannot be read.
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import json
 import math
@@ -100,7 +111,9 @@ ABOUT = (
     "(or branches) more unrun, whichever is more. `--update` writes the floors from CI's "
     "report; `changed` holds the lines a change touches."
 )
-_HUNK = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
+_HUNK = re.compile(
+    r"^@@ -(?P<old_start>\d+)(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@"
+)
 # The fewest letters and digits a run of lines holds to count as moved, as `git diff
 # --color-moved` counts them: fewer (a `return None`, a closing bracket) is no move.
 MOVED_CHARACTERS = 20
@@ -418,11 +431,13 @@ def incomplete(files: Mapping[str, Mapping[str, Any]], complete: Iterable[str]) 
 
 @dataclass
 class Hunk:
-    """What one hunk of a `git diff --unified=0` takes out and puts in: the lines it removes, and
-    the lines it adds with their numbers in the file after the change."""
+    """What one hunk of a `git diff --unified=0` takes out and puts in: the lines it removes,
+    with their numbers in the file before the change, and the lines it adds, with their numbers
+    in the file after it."""
 
     path: str | None  # the file after the change; None for a file the change deletes
-    removed: list[str] = field(default_factory=list)
+    old_path: str | None = None  # the file before it; None for a file the change adds
+    removed: list[tuple[int, str]] = field(default_factory=list)
     added: list[tuple[int, str]] = field(default_factory=list)
 
 
@@ -432,13 +447,15 @@ def hunks_of(diff: str) -> list[Hunk]:
     that begins `++ ` or `-- ` is never taken for a file's header."""
     found: list[Hunk] = []
     path: str | None = None
+    old_path: str | None = None
     current = Hunk(None)
-    removing = adding = number = 0
+    removing = adding = number = old_number = 0
     for line in diff.splitlines():
         if line.startswith("\\"):  # "\ No newline at end of file"
             continue
         if removing and line.startswith("-"):
-            current.removed.append(line[1:])
+            current.removed.append((old_number, line[1:]))
+            old_number += 1
             removing -= 1
         elif adding and line.startswith("+") and not removing:
             current.added.append((number, line[1:]))
@@ -446,6 +463,9 @@ def hunks_of(diff: str) -> list[Hunk]:
             adding -= 1
         elif removing or adding:
             raise ValueError(f"a hunk git did not write: {line!r}")
+        elif line.startswith("--- "):
+            name = line[4:]
+            old_path = None if name == "/dev/null" else name.removeprefix("a/")
         elif line.startswith("+++ "):
             name = line[4:]
             path = None if name == "/dev/null" else name.removeprefix("b/")
@@ -455,20 +475,89 @@ def hunks_of(diff: str) -> list[Hunk]:
                 raise ValueError(f"a hunk header git did not write: {line!r}")
             removing = 1 if hunk["old"] is None else int(hunk["old"])
             adding = 1 if hunk["count"] is None else int(hunk["count"])
+            old_number = int(hunk["old_start"])
             number = int(hunk["start"])
-            current = Hunk(path)
+            current = Hunk(path, old_path)
             found.append(current)
     return found
 
 
-def moved(hunks: Sequence[Hunk]) -> set[tuple[str, int]]:
-    """The added lines a move brought, by file and line: a run of consecutive lines one hunk
-    adds that equals, but for indentation and trailing space, a run of consecutive lines another
-    hunk removes, in any file of the change, and holds `MOVED_CHARACTERS` letters and digits or
-    more (as `git diff --color-moved` finds a moved block). A line re-indented in place is not a
-    move (the same hunk), and a removed line accounts for one added line at most: code moved and
-    also copied is new in one of its places. Longest runs first."""
-    removed = [[line.strip() for line in hunk.removed] for hunk in hunks]
+@dataclass(frozen=True)
+class Suite:
+    """A function's or a class's lines in a file: from its first line (its first decorator's)
+    to its last, and the first line of its body (None where the body shares the header's
+    line)."""
+
+    first: int
+    last: int
+    body: int | None
+
+
+def suites(source: str | None) -> list[Suite]:
+    """Each function and class `source` defines, at any depth, outermost first; none for a
+    source that is not there or does not parse."""
+    if source is None:
+        return []
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    found = []
+    for node in ast.walk(tree):  # breadth first: an outer definition before what it holds
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            first = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+            body = node.body[0].lineno
+            found.append(
+                Suite(first, node.end_lineno or node.lineno, body if body > node.lineno else None)
+            )
+    return found
+
+
+@dataclass(frozen=True)
+class Move:
+    """What a change moved, which is not new code: a whole definition, or the whole body of one
+    whose header changed (a function now registered otherwise, a class given another base),
+    where it is after the change, its first and last line, and where it was before."""
+
+    path: str
+    first: int
+    last: int
+    old_path: str
+    old_first: int
+    old_last: int
+    whole: bool  # the whole definition, decorators and header included; else its body
+
+    def numbers(self) -> range:
+        return range(self.first, self.last + 1)
+
+    def said(self) -> str:
+        what = "" if self.whole else ", a body moved under a header that changed"
+        return (
+            f"`{self.path}` {_span(self.first, self.last)}{what}, from `{self.old_path}` "
+            f"{_span(self.old_first, self.old_last)}"
+        )
+
+
+def _span(first: int, last: int) -> str:
+    return f"line {first}" if first == last else f"lines {first}-{last}"
+
+
+def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move]:
+    """What a change moved: a whole definition (a function or a class, its decorators
+    included), or the whole body of one, that the change removed in one place and added in
+    another, unchanged but for indentation and trailing space. Found as `git diff
+    --color-moved` finds a moved block (a run of consecutive lines one hunk adds that equals a
+    run another hunk removes, in any file of the change, holding `MOVED_CHARACTERS` letters and
+    digits or more), and then held to what the run holds on both sides: a whole definition, or
+    a whole body, of the file after the change (`read`), that is a whole definition, or a whole
+    body, of the file before it (`read_before`). Nothing else a run holds is a move: a statement
+    or a clause equal to one removed elsewhere (an `except ValueError:` and its `return None`),
+    or a function whose one statement is, is new code where it is added, so a change cannot
+    pass new code as moved by removing its twin. A line re-indented in place is not a move (the
+    same hunk), and a removed line accounts for one added line at most: code moved and also
+    copied is new in one of its places. Longest runs first, and in each the outermost
+    definitions. A file that cannot be read, or does not parse, has no move."""
+    removed = [[line.strip() for _, line in hunk.removed] for hunk in hunks]
     where: dict[str, set[int]] = {}
     for index, lines in enumerate(removed):
         for line in lines:
@@ -486,40 +575,88 @@ def moved(hunks: Sequence[Hunk]) -> set[tuple[str, int]]:
                     candidates.append((block.size, index, block.b, source, block.a))
     used_added: set[tuple[int, int]] = set()
     used_removed: set[tuple[int, int]] = set()
-    found: set[tuple[str, int]] = set()
+    found: list[Move] = []
+    after: dict[str, list[Suite]] = {}
+    before: dict[str, list[Suite]] = {}
     for size, index, at, source, start in sorted(candidates, key=lambda c: (-c[0], c[1:])):
-        into = {(index, at + k) for k in range(size)}
-        out = {(source, start + k) for k in range(size)}
-        if into & used_added or out & used_removed:
+        into_lines = {(index, at + k) for k in range(size)}
+        out_lines = {(source, start + k) for k in range(size)}
+        if into_lines & used_added or out_lines & used_removed:
             continue
-        used_added |= into
-        used_removed |= out
-        path = hunks[index].path
-        if path is not None:
-            found |= {(path, hunks[index].added[at + k][0]) for k in range(size)}
-    return found
+        used_added |= into_lines
+        used_removed |= out_lines
+        into, out = hunks[index], hunks[source]
+        if into.path is None or out.old_path is None:
+            continue
+        if into.path not in after:
+            after[into.path] = suites(read(into.path))
+        if out.old_path not in before:
+            before[out.old_path] = suites(read_before(out.old_path))
+        first, last = into.added[at][0], into.added[at + size - 1][0]
+        shift = out.removed[start][0] - first  # a line here, as a line there
+        wholes = {(suite.first, suite.last) for suite in before[out.old_path]}
+        bodies = {(suite.body, suite.last) for suite in before[out.old_path] if suite.body}
+        taken: list[tuple[int, int]] = []
+        for suite in after[into.path]:
+            if any(low <= suite.first and suite.last <= high for low, high in taken):
+                continue  # in a definition or a body already moved
+            inside = first <= suite.first and suite.last <= last
+            if inside and (suite.first + shift, suite.last + shift) in wholes:
+                span, whole = (suite.first, suite.last), True
+            elif (
+                suite.body is not None
+                and first <= suite.body
+                and suite.last <= last
+                and (suite.body + shift, suite.last + shift) in bodies
+            ):
+                span, whole = (suite.body, suite.last), False
+            else:
+                continue
+            taken.append(span)
+            low, high = span
+            found.append(Move(into.path, low, high, out.old_path, low + shift, high + shift, whole))
+    return sorted(found, key=lambda move: (move.path, move.first))
 
 
-def changed_lines(diff: str) -> dict[str, set[int]]:
-    """The lines each file has after a change that the change added or modified, from a
-    `git diff --unified=0` of it; a line a move brought is not one (`moved`)."""
-    hunks = hunks_of(diff)
-    brought = moved(hunks)
-    found: dict[str, set[int]] = {}
+def lines_left(hunks: Sequence[Hunk], found: Iterable[Move]) -> dict[str, set[int]]:
+    """The lines each file has after a change that the change added or modified, but those a
+    move brought (`moves`)."""
+    brought = {(move.path, number) for move in found for number in move.numbers()}
+    lines: dict[str, set[int]] = {}
     for hunk in hunks:
         if hunk.path is None:
             continue
-        lines = {number for number, _ in hunk.added if (hunk.path, number) not in brought}
-        found.setdefault(hunk.path, set()).update(lines)
-    return {name: lines for name, lines in found.items() if lines}
+        added = {number for number, _ in hunk.added if (hunk.path, number) not in brought}
+        lines.setdefault(hunk.path, set()).update(added)
+    return {name: numbers for name, numbers in lines.items() if numbers}
 
 
-def git_diff(base: str) -> str:
-    """The change from the merge base of `base` and HEAD to HEAD, in the package's Python files,
-    with moved files followed (a file moved and not changed adds no line)."""
-    merge_base = subprocess.run(
+def changed_lines(diff: str, read: Reader, read_before: Reader) -> dict[str, set[int]]:
+    """The lines each file has after a change that the change added or modified, from a
+    `git diff --unified=0` of it and the files as it leaves them (`read`) and found them
+    (`read_before`); a line a move brought is not one (`moves`)."""
+    hunks = hunks_of(diff)
+    return lines_left(hunks, moves(hunks, read, read_before))
+
+
+def merge_base_of(base: str) -> str:
+    """The merge base of `base` and HEAD."""
+    return subprocess.run(
         ["git", "merge-base", base, "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.strip()
+
+
+def shown(commit: str, path: str) -> str | None:
+    """A file as `commit` holds it, by its path relative to the repository; None if none."""
+    found = subprocess.run(
+        ["git", "show", f"{commit}:{path}"], cwd=ROOT, capture_output=True, text=True
+    )
+    return found.stdout if found.returncode == 0 else None
+
+
+def git_diff(merge_base: str) -> str:
+    """The change from `merge_base` to HEAD, in the package's Python files, with moved files
+    followed (a file moved and not changed adds no line)."""
     return subprocess.run(
         ["git", "diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", merge_base, "HEAD",
          "--", f"{PACKAGE}/*.py", f"{PACKAGE}/**/*.py"],
@@ -738,6 +875,7 @@ def summary(
     found: Sequence[Touched] | None,
     failures: Sequence[str],
     pull_request: bool = False,
+    found_moves: Sequence[Move] = (),
 ) -> str:
     total = figures[TOTAL]
     out = [
@@ -794,6 +932,14 @@ def summary(
                 f"| {item.figure.taken}/{item.figure.branches} | {missed or '-'} "
                 f"| {unmeasured_of(item)} |"
             )
+    if found_moves:
+        out += [
+            "",
+            "Moved, and not counted: each a whole definition this change removed in one place "
+            "and added in another, unchanged but for its indentation.",
+            "",
+        ]
+        out += [f"- {move.said()}" for move in found_moves]
     out += ["", "<details><summary>Each module</summary>", ""]
     out += ["| Module | Lines | Branches |", "|---|---:|---:|"]
     for path, figure in each.items():
@@ -838,20 +984,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"wrote {args.baseline}")
         return 0
     verdict = judge(figures, baseline)
-    try:
-        found = touched(files, changed_lines(git_diff(args.base))) if args.base else None
-    except subprocess.CalledProcessError as error:
-        print(
-            f"check_coverage: no change can be read against {args.base}: {error.stderr}",
-            file=sys.stderr,
-        )
-        return 2
+    found: list[Touched] | None = None
+    found_moves: list[Move] = []
+    if args.base:
+        try:
+            merge_base = merge_base_of(args.base)
+            hunks = hunks_of(git_diff(merge_base))
+        except subprocess.CalledProcessError as error:
+            print(
+                f"check_coverage: no change can be read against {args.base}: {error.stderr}",
+                file=sys.stderr,
+            )
+            return 2
+        found_moves = moves(hunks, checkout, functools.partial(shown, merge_base))
+        found = touched(files, lines_left(hunks, found_moves))
     failures = [
         *unmeasured(files),
         *incomplete(files, baseline.complete),
         *judge_touched(found or [], baseline),
     ]
-    text = summary(figures, modules(files), baseline, verdict, found, failures, args.pull_request)
+    text = summary(
+        figures,
+        modules(files),
+        baseline,
+        verdict,
+        found,
+        failures,
+        args.pull_request,
+        found_moves,
+    )
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:
             out.write(text)

@@ -236,7 +236,7 @@ def test_the_lines_a_change_touched_are_read_from_its_diff() -> None:
             "+y = 2",
         ]
     )
-    assert check.changed_lines(diff) == {
+    assert check.changed_lines(diff, NO_SOURCE.get, NO_SOURCE.get) == {
         "src/mendari/core/policy.py": {10, 21, 22, 23},
         "src/mendari/new.py": {1, 2},
     }
@@ -416,6 +416,9 @@ FUNCTION = [
     '    """Whether a value is within the bound."""',
     "    return value <= LIMIT",
 ]
+GATES = "src/mendari/core/gates.py"
+# policy.py before the change: nine lines, then FUNCTION at lines 10 to 12.
+POLICY_BEFORE = "\n".join([*(f"A{n} = {n}" for n in range(1, 10)), *FUNCTION]) + "\n"
 
 
 def diff_of(*files: tuple[str, int, list[str], int, list[str]]) -> str:
@@ -429,39 +432,182 @@ def diff_of(*files: tuple[str, int, list[str], int, list[str]]) -> str:
     return "\n".join(out)
 
 
-def test_code_moved_unchanged_is_not_new_and_an_edit_inside_it_is() -> None:
-    """A run of lines removed in one place and added in another, the same but for indentation,
-    holding 20 letters and digits or more, is a move (`git diff --color-moved`): splitting a
-    file adds no line to measure. A line edited inside it is new; a line re-indented in place,
-    a short run, and a second copy are not moves."""
+def text(*lines: str) -> str:
+    return "\n".join(lines) + "\n"
+
+
+def test_a_definition_moved_unchanged_is_not_new_and_one_edited_is() -> None:
+    """A whole definition removed in one place and added in another, the same but for its
+    indentation, is a move (found as `git diff --color-moved` finds a moved block): splitting a
+    file adds no line to measure. A definition edited on the way is new where it lands; a line
+    re-indented in place, a short run, and a second copy are not moves."""
     into_class = ["    " + line for line in FUNCTION]
+    gates = text("import re", "", "", "class Gates:", *into_class)
     moved = diff_of(
         (POLICY, 10, FUNCTION, 9, []),  # out of policy.py
-        ("src/mendari/core/gates.py", 0, [], 1, ["import re", *into_class]),  # into a class there
+        (GATES, 0, [], 1, gates.splitlines()),  # into a class of a new module
     )
-    assert check.changed_lines(moved) == {"src/mendari/core/gates.py": {1}}  # the import only
-    edited = moved.replace("+        return value <= LIMIT", "+        return value < LIMIT")
-    assert check.changed_lines(edited) == {"src/mendari/core/gates.py": {1, 4}}
+    after, before = {GATES: gates}.get, {POLICY: POLICY_BEFORE}.get
+    assert check.changed_lines(moved, after, before) == {GATES: {1, 2, 3, 4}}  # all but the def
+    (move,) = check.moves(check.hunks_of(moved), after, before)
+    assert move.said() == f"`{GATES}` lines 5-7, from `{POLICY}` lines 10-12"
+    edited = gates.replace("return value <= LIMIT", "return value < LIMIT")
+    diff = moved.replace("+        return value <= LIMIT", "+        return value < LIMIT")
+    assert check.changed_lines(diff, {GATES: edited}.get, before) == {GATES: set(range(1, 8))}
     in_place = diff_of((POLICY, 10, FUNCTION, 10, into_class))  # the same hunk: re-indented
-    assert check.changed_lines(in_place) == {POLICY: {10, 11, 12}}
+    assert check.changed_lines(in_place, NO_SOURCE.get, NO_SOURCE.get) == {POLICY: {10, 11, 12}}
     short = diff_of((POLICY, 10, ["return None"], 9, []), (DB, 4, [], 4, ["return None"]))
-    assert check.changed_lines(short) == {DB: {4}}
-    copied = diff_of((POLICY, 10, FUNCTION, 9, []), (DB, 0, [], 1, FUNCTION + FUNCTION))
-    assert check.changed_lines(copied) == {DB: {4, 5, 6}}  # one copy moved, the other new
+    assert check.changed_lines(short, NO_SOURCE.get, NO_SOURCE.get) == {DB: {4}}
+    twice = text(*FUNCTION, *FUNCTION)
+    copied = diff_of((POLICY, 10, FUNCTION, 9, []), (DB, 0, [], 1, twice.splitlines()))
+    assert check.changed_lines(copied, {DB: twice}.get, before) == {DB: {4, 5, 6}}  # one is new
+
+
+def test_a_body_moved_under_a_header_that_changed_is_a_move_of_the_body() -> None:
+    """A route moved out of the function that registered it into a module of its own, its
+    decorator changed (`@app.get` to `@router.get`) and its body not: the body is a move, the
+    header new where it lands (as `server/app.py`'s split into route modules did, #388)."""
+    body = [
+        "def health() -> dict[str, str]:",
+        '    """Whether the service answers."""',
+        '    return {"status": "ok", "service": "mendari"}',
+    ]
+    app = text("def create_app(app):", '    @app.get("/health")', *("    " + b for b in body))
+    app += "    return app\n"
+    routes = text("router = Router()", "", "", '@router.get("/health")', *body)
+    diff = diff_of(
+        ("src/mendari/server/app.py", 2, app.splitlines()[1:5], 1, []),
+        ("src/mendari/server/routes.py", 0, [], 1, routes.splitlines()),
+    )
+    after = {"src/mendari/server/routes.py": routes}.get
+    before = {"src/mendari/server/app.py": app}.get
+    (move,) = check.moves(check.hunks_of(diff), after, before)
+    assert (move.first, move.last, move.whole) == (6, 7, False)
+    assert move.said() == (
+        "`src/mendari/server/routes.py` lines 6-7, a body moved under a header that changed, "
+        "from `src/mendari/server/app.py` lines 4-5"
+    )
+    assert check.changed_lines(diff, after, before) == {
+        "src/mendari/server/routes.py": {1, 2, 3, 4, 5}
+    }
+
+
+def test_new_code_is_not_passed_as_moved_by_removing_its_twin(tmp_path: Path) -> None:
+    """The re-check's reproduction: a change rewrites `parse_dose`, dropping its `except
+    ValueError:` and `return None`, and adds `rates.py`, whose own `except ValueError:` and
+    `return None` no test reaches. Matched by content alone, those two lines passed as moved and
+    the change passed; they are a clause of a new function, no definition and no body moved, so
+    they are new code, counted, and the change fails. So does a new function whose one statement
+    equals one removed from a function that keeps others."""
+
+    def git(*arguments: str) -> str:
+        environment = {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+            "PATH": os.environ["PATH"],
+        }  # fmt: skip
+        done = subprocess.run(
+            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    package = tmp_path / "src" / "mendari"
+    package.mkdir(parents=True)
+    doses = text(
+        "def parse_dose(text: str) -> float | None:",
+        '    """A dose as a number, or None."""',
+        "    try:",
+        "        return float(text)",
+        "    except ValueError:",
+        "        return None",
+        "",
+        "",
+        "def check_bound(value: float) -> None:",
+        "    if value < 0:",
+        '        raise ValueError("the bound is not a number we can hold")',
+        "    print(value)",
+    )
+    (package / "doses.py").write_text(doses)
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD").strip()
+    (package / "doses.py").write_text(
+        text(
+            "import re",
+            "",
+            '_NUMBER = re.compile(r"^\\d+(?:\\.\\d+)?$")',
+            "",
+            "",
+            "def parse_dose(text: str) -> float | None:",
+            '    """A dose as a number, or None."""',
+            "    return float(text) if _NUMBER.match(text) else None",
+            "",
+            "",
+            "def check_bound(value: float) -> None:",
+            "    print(value)",
+        )
+    )
+    rates = text(
+        "def parse_rate(text: str) -> float | None:",
+        '    """A rate per hour as a number, or None: new code, its failure untested."""',
+        "    try:",
+        '        per_hour = float(text.removesuffix("/h"))',
+        "    except ValueError:",
+        "        return None",
+        "    return per_hour",
+        "",
+        "",
+        "def refuse_bound(value: float) -> None:",
+        '    raise ValueError("the bound is not a number we can hold")',
+    )
+    (package / "rates.py").write_text(rates)
+    git("add", ".")
+    git("commit", "-q", "-m", "doses by pattern; rates, new")
+    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", base, "HEAD", "--",
+               "src/mendari/*.py", "src/mendari/**/*.py")  # fmt: skip
+
+    def after(path: str) -> str | None:
+        file = tmp_path / path
+        return file.read_text() if file.is_file() else None
+
+    def before(path: str) -> str | None:
+        shown = subprocess.run(
+            ["git", "show", f"{base}:{path}"], cwd=tmp_path, capture_output=True, text=True
+        )
+        return shown.stdout if shown.returncode == 0 else None
+
+    assert check.moves(check.hunks_of(diff), after, before) == []
+    changed = check.changed_lines(diff, after, before)
+    assert changed["src/mendari/rates.py"] == set(range(1, 12))  # every line of it is new
+    # What the suite runs of rates.py when no test reaches its failure or `refuse_bound`.
+    report = {
+        "src/mendari/rates.py": file([1, 3, 4, 7, 10], [6, 11]),
+        "src/mendari/doses.py": file([1, 3, 6, 8, 11, 12], []),
+    }
+    found = check.touched(report, changed, read=after)
+    rates_item = next(item for item in found if item.path == "src/mendari/rates.py")
+    assert (rates_item.figure.run, rates_item.figure.statements) == (5, 7)
+    assert check.judge_touched(found, baseline({}, complete=[])) == [
+        "the lines this change touched: 80.00% run, under 90%"
+    ]
 
 
 def test_a_line_of_code_that_looks_like_a_header_is_read_as_code() -> None:
     """A hunk is read by its counts: an added line `++ x` (two unary pluses) is code, not the
     header of another file."""
     diff = diff_of((POLICY, 3, ["-- x"], 3, ["++ x", "+++ y"]))
-    assert check.changed_lines(diff) == {POLICY: {3, 4}}
+    assert check.changed_lines(diff, NO_SOURCE.get, NO_SOURCE.get) == {POLICY: {3, 4}}
     with pytest.raises(ValueError, match="a hunk git did not write"):
         check.hunks_of(diff_of((POLICY, 3, [], 3, ["x"])).replace("+x", "x"))
 
 
 def test_a_function_moved_into_a_new_module_with_git_changes_nothing(tmp_path: Path) -> None:
     """The same, from git itself: a function moved from one module to a new one, and the import
-    that now finds it there, is one changed line."""
+    that now finds it there, is one changed line (and the blank lines after it, which no
+    statement holds)."""
 
     def git(*arguments: str) -> str:
         environment = {
@@ -491,7 +637,17 @@ def test_a_function_moved_into_a_new_module_with_git_changes_nothing(tmp_path: P
     git("commit", "-q", "-m", "a function moved")
     diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", base, "HEAD", "--",
                "src/mendari/*.py", "src/mendari/**/*.py")  # fmt: skip
-    assert check.changed_lines(diff) == {"src/mendari/small.py": {1}}
+
+    def after(path: str) -> str | None:
+        return (tmp_path / path).read_text() if (tmp_path / path).is_file() else None
+
+    def before(path: str) -> str | None:
+        shown = subprocess.run(
+            ["git", "show", f"{base}:{path}"], cwd=tmp_path, capture_output=True, text=True
+        )
+        return shown.stdout if shown.returncode == 0 else None
+
+    assert check.changed_lines(diff, after, before) == {"src/mendari/small.py": {1, 2, 3}}
 
 
 # -- a pull request's run --------------------------------------------------------------------------
@@ -648,6 +804,21 @@ def test_loosening_slack_or_margin_fails_unless_the_change_says_why() -> None:
     tighter.slack = 0.25
     tighter.margin = check.Margin(points=0.05, count=1)
     assert check.fallen(before, tighter, {"hub"}) == []  # tightening needs no reason
+
+
+def test_the_summary_names_each_move_it_did_not_count() -> None:
+    files = check.files_of(report(FILES))
+    move = check.Move(GATES, 5, 7, POLICY, 10, 12, True)
+    body = check.Move(GATES, 11, 12, CLI, 3, 4, False)
+    found = check.touched(files, {DB: {3}}, read=NO_SOURCE.get)
+    text = check.summary(
+        check.parts(files), {}, baseline({}), check.Verdict(), found, [], False, [move, body]
+    )
+    assert "Moved, and not counted: each a whole definition" in text
+    assert f"- `{GATES}` lines 5-7, from `{POLICY}` lines 10-12" in text
+    assert (
+        f"- `{GATES}` lines 11-12, a body moved under a header that changed, from `{CLI}` lines 3-4"
+    ) in text
 
 
 # -- the file the repository keeps -----------------------------------------------------------------
