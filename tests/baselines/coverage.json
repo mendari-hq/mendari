@@ -16,7 +16,7 @@
   "lowered": {},
   "floors": {
     "total": {"lines": 96.22, "branches": 91.85},
-    "core": {"lines": 96.66, "branches": 92.69},
+    "core": {"lines": 96.66, "branches": 92.7},
     "evals": {"lines": 96.36, "branches": 91.26},
     "hub": {"lines": 94.21, "branches": 86.63},
     "mendari": {"lines": 95.41, "branches": 91.03},
