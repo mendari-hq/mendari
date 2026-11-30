@@ -44,11 +44,17 @@ holds the function's hash too. Then:
   look founded;
 - a function with no mutant that is not recorded as unmutated fails, and so does a record of a
   function mutmut mutates or the gate code does not define;
-- a mutant whose tests mutmut stopped for taking too long made them hang (its limits: 15 times
-  what they take on the code as it is, plus 15 seconds, of wall-clock time, and twice that of
-  CPU time): it is detected, as PIT and Stryker count it, and named; more than `MOST_TIMED_OUT`
-  of them fail the run, which says mutmut's limits or the machine are wrong, not the tests. One
-  whose run crashed, or gave a verdict this check does not know, fails;
+- a mutant whose tests mutmut stopped at its limits (15 times what they take on the code as it
+  is, plus 15 seconds, of wall-clock time, and twice that of CPU time) has no verdict yet: a
+  busy machine stops a survivor's tests first, since they all run, where a killed mutant's stop
+  at the first that fails (the re-check: three survivors, stopped so, passed at 100%). Each is
+  run again alone, in a session of its own as mutmut runs it, after the same tests on the code
+  as it is, whose time on this machine as it is now sets its limit (`rerun`): what its tests
+  then say is its verdict. Stopped at that limit too, while the tests on the code as it is
+  still end well within it, the mutant hangs: a loop it made endless, detected as PIT and
+  Stryker count a timeout, and named. More than `MOST_TIMED_OUT` stopped in one run fail it,
+  none run again: mutmut's limits or the machine were wrong. A run that crashed (mutmut's own
+  runner, 255), a session that gave no verdict, and any code this check does not know, fail;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
   fails. The floor only rises, and a record the merge base (with the branch the change merges
   into) did not hold must rest on code this change made (`unfounded`; in the job `test`,
@@ -58,16 +64,17 @@ holds the function's hash too. Then:
   and that its function reaches.
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
-Hypothesis's examples fixed and no test failed for its time (`tests/conftest.py`). mutmut runs
-them fastest first, by what each took on the code as it is, and stops at the first that fails
-(`-x`): which test that is can change with the machine, the verdict cannot. A mutant is killed
-when any of its tests fails, whichever ran first, and a hang is detected as a kill is; the tests
-share no state (pytest-xdist runs them in any order). `PYTHONHASHSEED=0` fixes the rest: the
-order of tests that took the same time, and of every set a test walks. Each mutant's session
-keeps its temporary files in a folder of its own (`tests/conftest.py`): hundreds of sessions
-side by side once cleaned pytest's shared folder at once, and a walk of it left unclosed failed a
-session whose tests all passed, so that a mutant no test kills read as killed (2 fresh runs in
-12; none of 4,734 sessions since).
+Hypothesis's examples fixed, no test failed for its time, and none that reads the machine's clock
+(`tests/conftest.py`; the one that did, a decision's deadline, reads a clock of its own). mutmut
+runs them fastest first, by what each took on the code as it is, and stops at the first that
+fails (`-x`): which test that is can change with the machine, the verdict cannot. A mutant is
+killed when any of its tests fails, whichever ran first; the tests share no state (pytest-xdist
+runs them in any order). `PYTHONHASHSEED=0` fixes the rest: the order of tests that took the
+same time, and of every set a test walks. Each mutant's session keeps its temporary files in a
+folder of its own (`tests/conftest.py`): hundreds of sessions side by side once cleaned pytest's
+shared folder at once, and a walk of it left unclosed failed a session whose tests all passed,
+so that a mutant no test kills read as killed (2 fresh runs in 12; none of 4,734 sessions
+since). A session stopped before its end leaves its folder, which the next session removes.
 
 Exit status: 0 when the score holds, 1 when it does not, 2 when mutmut's results cannot be read.
 """
@@ -76,12 +83,17 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import copy
 import functools
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -97,15 +109,27 @@ KILLED = {1, 3}  # the tests failed; 3 is pytest's internal error, which mutmut 
 SURVIVED = {0}
 NO_TESTS = {5, 33}  # no selected test reaches the function: a survivor too
 SKIPPED = {34}
-# Its tests did not finish inside mutmut's limits (15 times what they take on the code as it is,
-# plus 15 seconds, of wall-clock time; twice that of CPU time): the mutant made them hang, which
-# is a change no caller misses either. Detected, as PIT and Stryker count it, and named.
-TIMED_OUT = {36, 24, -24, 152, 255}
-# The most mutants that may hang their tests in one run. A hang counts as a kill: where a few do,
-# each is a loop a mutant made endless, and is named; where many do, mutmut's limits or the
-# machine were wrong, and a score made of them says nothing of the tests. On 2026-11-29 none of
-# the 1,578 did.
-MOST_TIMED_OUT = 5
+# mutmut stopped the mutant's tests at its limits (15 times what they take on the code as it is,
+# plus 15 seconds, of wall-clock time; twice that of CPU time) with SIGXCPU: -24 is what its
+# runner reads, and its table names the forms other runners give it. That is not the tests'
+# verdict: a busy machine stops a survivor's tests first, since they all run while a killed
+# mutant's stop at the first that fails. Each is run again, alone (`rerun`), and judged by that.
+TIMED_OUT = {-24, 24, 36, 152}
+# mutmut's own runner crashed: its fork server turns an exception of its own into this exit,
+# which its table calls a timeout. No verdict of the tests.
+CRASHED = {255}
+# A mutant's tests, run again alone, may take ALONE_TIMES what the same tests took on the code as
+# it is just before, alone too, and ALONE_FLOOR_S seconds at least (a fresh session's start and
+# collection on a busy machine); past that they are stopped. The tests on the code as it is must
+# end in CLEAN_LIMIT_S, or nothing can be judged.
+ALONE_TIMES = 20
+ALONE_FLOOR_S = 60.0
+CLEAN_LIMIT_S = 900.0
+# How many times a mutant is run again while the machine keeps slowing, before it has no verdict.
+ATTEMPTS = 3
+# The most mutants mutmut may stop in one run: more say its limits or the machine were wrong, and
+# none is run again (one at a time, that many take longer than a fresh run on a quieter machine).
+MOST_TIMED_OUT = 50
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
 Key = tuple[str, str, str, int]
@@ -127,6 +151,10 @@ class Mutant:
     # how many there are.
     occurrence: int = 1
     of: int = 1
+    # How its tests ran again alone, after mutmut stopped them at its limits (`rerun`): its code
+    # is then that run's, and `hangs` says they ran past their limit there too.
+    alone: str = ""
+    hangs: bool = False
 
     @property
     def key(self) -> Key:
@@ -134,21 +162,31 @@ class Mutant:
 
     @property
     def verdict(self) -> str:
-        if self.code in KILLED:
-            return "killed"
-        if self.code in SURVIVED:
-            return "survived"
-        if self.code in NO_TESTS:
-            return "no tests"
-        if self.code in SKIPPED:
-            return "skipped"
-        if self.code in TIMED_OUT:
-            return "timed out"
-        return "not run" if self.code is None else f"exit code {self.code}"
+        if self.hangs:
+            return "hangs"
+        return verdict_of(self.code)
 
     def said(self) -> str:
         where = f" ({self.occurrence} of {self.of})" if self.of > 1 else ""
         return f"{self.function}: {one_line(self.before)} -> {one_line(self.after)}{where}"
+
+
+def verdict_of(code: int | None) -> str:
+    """What an exit code of a mutant's run says, as mutmut's table names it (`mutmut/stats.py`),
+    255 apart."""
+    if code in KILLED:
+        return "killed"
+    if code in SURVIVED:
+        return "survived"
+    if code in NO_TESTS:
+        return "no tests"
+    if code in SKIPPED:
+        return "skipped"
+    if code in TIMED_OUT:
+        return "timed out"
+    if code in CRASHED:
+        return "crashed"
+    return "not run" if code is None else f"exit code {code}"
 
 
 def one_line(text: str) -> str:
@@ -639,6 +677,175 @@ def shown(commit: str, path: str) -> str | None:
     return found.stdout if found.returncode == 0 else None
 
 
+# -- a mutant mutmut stopped, run again alone ----------------------------------------------------
+
+# A mutant's tests in a session of their own, as mutmut runs them: from the folder `mutants/`,
+# with mutmut's own pytest arguments (`PytestRunner.run_tests`: `-x`, the tests fastest first), the
+# mutated source first on the path and the source itself off it (`setup_source_paths`); every
+# module imported, and the tests collected, under the code as it is (as mutmut's fork server
+# warms up before it forks a mutant's run), and only then the mutant set. Its verdict is what
+# pytest returns, written to a file: the process's own exit says nothing (an exception in mutmut's
+# runner exits 1, which reads as a kill).
+SESSION = """
+import json, sys
+from mutmut.mutation.trampoline import set_mutant_under_test
+from mutmut.runners.harness import PytestRunner
+from mutmut.utils.file_utils import setup_source_paths
+
+result, name, tests = sys.argv[1], sys.argv[2], sys.argv[3:]
+setup_source_paths()
+set_mutant_under_test("")
+runner = PytestRunner()
+runner.warm_up()
+set_mutant_under_test(name)
+code = runner.run_tests(mutant_name=name or None, tests=tests)
+with open(result, "w") as out:
+    json.dump(int(code), out)
+"""
+
+
+@dataclass(frozen=True)
+class Session:
+    """A mutant's tests run alone: pytest's verdict (None where it gave none), how long they
+    took, and whether they were stopped at their limit."""
+
+    code: int | None
+    seconds: float
+    stopped: bool = False
+
+
+# A run of a mutant's tests alone: the mutant ("" for the code as it is), its tests, a limit.
+Runner = Callable[[str, Sequence[str], float], Session]
+
+
+def session(command: Sequence[str], result: Path, limit: float, cwd: Path = ROOT) -> Session:
+    """`command` run in a process group of its own, stopped (the whole group, what its tests
+    started too) at `limit` seconds; its verdict is the integer it wrote to `result`, None where
+    it wrote none."""
+    environment = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"}
+    environment.setdefault("PYTHONHASHSEED", "0")
+    log = result.with_name("output.log")
+    started = time.monotonic()
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            list(command),
+            cwd=cwd,
+            env=environment,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            process.wait(timeout=limit)
+            stopped = False
+        except subprocess.TimeoutExpired:
+            stopped = True
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)  # what its tests left running, or all of it
+        process.wait()
+    seconds = time.monotonic() - started
+    if stopped:
+        return Session(None, seconds, stopped=True)
+    try:
+        code = json.loads(result.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        code = None
+    if not isinstance(code, int) or isinstance(code, bool):
+        tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
+        print("check_mutants: a session gave no verdict:", *tail, sep="\n  ", file=sys.stderr)
+        return Session(None, seconds)
+    return Session(code, seconds)
+
+
+def run_alone(mutant: str, tests: Sequence[str], limit: float) -> Session:
+    """`mutant`'s tests (`mutant` "" for the code as it is) in a session of their own
+    (`SESSION`), stopped at `limit` seconds."""
+    with tempfile.TemporaryDirectory(prefix="check-mutants-") as folder:
+        result = Path(folder) / "verdict.json"
+        command = [sys.executable, "-c", SESSION, str(result), mutant, *tests]
+        return session(command, result, limit)
+
+
+def tests_of(root: Path = ROOT) -> Callable[[str], list[str]]:
+    """The tests a mutant runs, from mutmut's own record of which reach its function and what
+    each took on the code as it is (`mutants/mutmut-stats.json`): fastest first, as mutmut
+    orders them."""
+    held = json.loads((root / "mutants" / "mutmut-stats.json").read_text(encoding="utf-8"))
+    reaching, took = held["tests_by_mangled_function_name"], held["duration_by_test"]
+
+    def of(name: str) -> list[str]:
+        found = reaching.get(name.partition("__mutmut_")[0], [])
+        return sorted(found, key=lambda test: (took.get(test, 0.0), test))
+
+    return of
+
+
+def rerun(mutant: Mutant, tests: Sequence[str], run: Runner = run_alone) -> Mutant:
+    """`mutant`, which mutmut stopped at its limits, judged by its tests run again alone (`run`).
+    First the same tests on the code as it is, which must pass: what they take sets the
+    mutant's limit, `ALONE_TIMES` that and `ALONE_FLOOR_S` at least, measured on this machine as
+    it is now. Then the mutant's: ended, their verdict is the mutant's. Stopped at that limit,
+    the tests on the code as it is run once more: if `ALONE_TIMES` times what they take still
+    fits the limit, the machine was no slower, and the mutant hangs (a loop it made endless:
+    detected, as a kill, and named); if not, the machine slowed, and the mutant runs again with
+    the limit they now give, `ATTEMPTS` times in all. Anything else gives no verdict, which
+    fails."""
+    if not tests:
+        return replace(mutant, code=None, alone="mutmut records no test that reaches it")
+    clean = run("", tests, CLEAN_LIMIT_S)
+    for _ in range(ATTEMPTS):
+        if clean.stopped or clean.code not in SURVIVED:
+            ended = f"ran past {CLEAN_LIMIT_S:.0f} s" if clean.stopped else verdict_of(clean.code)
+            return replace(
+                mutant,
+                code=None,
+                alone=f"run again alone, its tests on the code as it is {ended}: no verdict",
+            )
+        limit = max(ALONE_FLOOR_S, ALONE_TIMES * clean.seconds)
+        done = run(mutant.name, tests, limit)
+        if not done.stopped:
+            return replace(
+                mutant,
+                code=done.code,
+                alone=(
+                    f"run again alone: {verdict_of(done.code)} in {done.seconds:.1f} s (its "
+                    f"tests on the code as it is: {clean.seconds:.1f} s)"
+                ),
+            )
+        after = run("", tests, CLEAN_LIMIT_S)
+        if not after.stopped and after.code in SURVIVED and ALONE_TIMES * after.seconds <= limit:
+            return replace(
+                mutant,
+                hangs=True,
+                alone=(
+                    f"run again alone, stopped at {limit:.0f} s, {ALONE_TIMES} times what its "
+                    f"tests take on the code as it is ({clean.seconds:.1f} s before, "
+                    f"{after.seconds:.1f} s after)"
+                ),
+            )
+        clean = after
+    return replace(
+        mutant,
+        code=None,
+        alone=f"run again alone {ATTEMPTS} times, each stopped as the machine slowed: no verdict",
+    )
+
+
+def rerun_stopped(
+    mutants: Sequence[Mutant],
+    tests: Callable[[str], Sequence[str]],
+    run: Runner = run_alone,
+) -> list[Mutant]:
+    """The mutants, each that mutmut stopped at its limits run again alone (`rerun`), one after
+    another; none, where more than `MOST_TIMED_OUT` were (`judge` fails on them)."""
+    stopped = [mutant for mutant in mutants if mutant.code in TIMED_OUT]
+    if not stopped or len(stopped) > MOST_TIMED_OUT:
+        return list(mutants)
+    print(f"check_mutants: running again, alone, the {len(stopped)} mutants mutmut stopped")
+    again = {mutant.name: rerun(mutant, tests(mutant.name), run) for mutant in stopped}
+    return [again.get(mutant.name, mutant) for mutant in mutants]
+
+
 # -- the verdict -----------------------------------------------------------------------------------
 
 
@@ -652,8 +859,10 @@ class Verdict:
     survivors: list[str] = field(default_factory=list)  # fail: not recorded as equivalent
     not_equivalent: list[str] = field(default_factory=list)  # fail: recorded, and killed
     unmatched: list[str] = field(default_factory=list)  # fail: a record no mutant matches
-    hung: list[str] = field(default_factory=list)  # detected: the tests hung, said
+    hung: list[str] = field(default_factory=list)  # detected: the tests hung, alone too, said
     unsure: list[str] = field(default_factory=list)  # fail: a crash, an unknown code, not run
+    rerun: list[str] = field(default_factory=list)  # said: each mutant mutmut stopped, run again
+    stopped: list[str] = field(default_factory=list)  # fail: mutmut stopped it, not run again
     unexplained: list[str] = field(default_factory=list)  # fail: a record with no reason, said
     unmutated: list[str] = field(default_factory=list)  # said: a function with no mutant, recorded
     unrecorded: list[str] = field(default_factory=list)  # fail: no mutant, and no record
@@ -672,6 +881,17 @@ class Verdict:
         ]
         said += [f"recorded as equivalent, and no mutant is: {line}" for line in self.unmatched]
         said += [f"no verdict that holds on any machine: {line}" for line in self.unsure]
+        if len(self.stopped) > MOST_TIMED_OUT:
+            said.append(
+                f"{len(self.stopped)} mutants mutmut stopped at its limits, more than "
+                f"{MOST_TIMED_OUT}: its limits or the machine were wrong, and none was run again "
+                "(run mutmut again on a quieter machine)"
+            )
+        else:
+            said += [
+                f"mutmut stopped its tests at its limits, and it was not run again alone: {line}"
+                for line in self.stopped
+            ]
         said += self.unexplained
         said += [
             f"no mutant, and not recorded as unmutated: {line}: move what it does where mutmut "
@@ -684,12 +904,6 @@ class Verdict:
             f"recorded as unmutated, and the gate code defines no such function: {line}"
             for line in self.undefined
         ]
-        if len(self.hung) > MOST_TIMED_OUT:
-            said.append(
-                f"{len(self.hung)} mutants made their tests hang, more than {MOST_TIMED_OUT}: a "
-                "hang counts as a kill where a few do, and this many say mutmut's limits or the "
-                "machine were wrong"
-            )
         if self.score < floor:
             said.append(f"the score, {self.score:.2f}%, is under its floor {floor:.2f}%")
         return said
@@ -705,22 +919,29 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
         record = records.get(mutant.key)
         if record is not None:
             matched[mutant.key] += 1
-        verdict_of = mutant.verdict
-        if verdict_of in ("killed", "timed out"):
+        found = mutant.verdict
+        how = f"{found}; {mutant.alone}" if mutant.alone else found
+        if mutant.alone:
+            verdict.rerun.append(f"{mutant.said()}: {mutant.alone}")
+        if found in ("killed", "hangs"):
             verdict.killed += 1
-            if verdict_of == "timed out":
+            if found == "hangs":
                 verdict.hung.append(mutant.said())
             if record is not None:
-                verdict.not_equivalent.append(mutant.said())
-        elif verdict_of in ("survived", "no tests"):
+                verdict.not_equivalent.append(
+                    f"{mutant.said()} ({how})" if mutant.alone else mutant.said()
+                )
+        elif found in ("survived", "no tests"):
             if record is not None:
                 verdict.equivalent += 1
             else:
-                verdict.survivors.append(f"{mutant.said()} ({verdict_of})")
-        elif verdict_of == "skipped":
+                verdict.survivors.append(f"{mutant.said()} ({how})")
+        elif found == "skipped":
             verdict.skipped += 1
+        elif found == "timed out":
+            verdict.stopped.append(mutant.said())
         else:
-            verdict.unsure.append(f"{mutant.said()} ({verdict_of})")
+            verdict.unsure.append(f"{mutant.said()} ({how})")
     for entry in baseline.equivalent:
         if not matched[entry.key]:
             verdict.unmatched.append(entry.said())
@@ -762,9 +983,14 @@ def summary(
         "at module and class level is held by `tests/test_gate_constants.py`, outside the score.",
         "",
     ]
-    if verdict.hung:
-        out += [f"{len(verdict.hung)} of the killed made the tests hang, and were stopped:", ""]
-        out += [f"- {line}" for line in verdict.hung] + [""]
+    if verdict.rerun:
+        out += [
+            f"{len(verdict.rerun)} mutants mutmut stopped at its limits were run again alone, and "
+            f"are judged by that run; {len(verdict.hung)} of them hang there too, a loop each "
+            "made endless, detected as a kill:",
+            "",
+        ]
+        out += [f"- {line}" for line in verdict.rerun] + [""]
     if failures:
         out += ["### Failed", ""] + [f"- {line}" for line in failures] + [""]
     if added is not None:
@@ -797,6 +1023,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         mutants = read_mutants(files)
         functions = functions_of(files)
         graph = graph_of(files)
+        if any(mutant.code in TIMED_OUT for mutant in mutants):
+            mutants = rerun_stopped(mutants, tests_of())
     except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
         print(f"check_mutants: {error}", file=sys.stderr)
         return 2

@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -159,19 +160,195 @@ def test_a_record_that_a_test_kills_or_that_matches_nothing_fails() -> None:
     assert "recorded as equivalent with no reason: m.f: a > b -> a >= b" in failures
 
 
-def test_a_mutant_that_hangs_the_tests_is_detected_and_named() -> None:
-    """mutmut stops a run that takes 15 times its tests' own time and 15 seconds more: the
-    mutant made them hang (a loop that never ends), so it is detected, and the summary names
-    it."""
+def test_a_mutant_mutmut_stopped_is_judged_only_by_its_tests_run_again_alone() -> None:
+    """mutmut stops a mutant's tests at 15 times what they take plus 15 s, and a busy machine
+    stops a survivor's first: they all run, where a killed mutant's stop at the first failure.
+    Counted as a kill, three real survivors passed at 100% (the re-check's finding 1). A mutant
+    mutmut stopped is now no verdict until its tests run again alone; one not run again fails,
+    and so does a crash of mutmut's own runner (255), whatever mutmut's table calls it."""
     held = check.Baseline(floor=100.0, equivalent=[])
-    for code in (36, 24, -24, 152, 255):
-        hung = [mutant("m.x_f__mutmut_1", "position += 2", "position -= 2", code)]
-        verdict = check.judge(hung, held)
-        assert (verdict.killed, verdict.score, verdict.failures(held.floor)) == (1, 100.0, [])
-        assert verdict.hung == ["m.f: position += 2 -> position -= 2"]
+    for code in (-24, 24, 36, 152):
+        stopped = [mutant("m.x_f__mutmut_1", "position += 2", "position -= 2", code)]
+        assert check.judge(stopped, held).failures(held.floor) == [
+            "mutmut stopped its tests at its limits, and it was not run again alone: "
+            "m.f: position += 2 -> position -= 2",
+            "the score, 0.00%, is under its floor 100.00%",
+        ]
+    crashed = [mutant("m.x_f__mutmut_1", "a", "b", 255)]
+    assert check.judge(crashed, held).failures(held.floor)[0] == (
+        "no verdict that holds on any machine: m.f: a -> b (crashed)"
+    )
+
+
+def scripted(*sessions: Any) -> tuple[Any, list[tuple[str, float]]]:
+    """A runner that gives `sessions` in turn, and what it was asked: each run's mutant ("" for
+    the code as it is) and limit."""
+    asked: list[tuple[str, float]] = []
+    queue = list(sessions)
+
+    def run(name: str, tests: Any, limit: float) -> Any:
+        asked.append((name, limit))
+        return queue.pop(0)
+
+    return run, asked
+
+
+STOPPED = "m.x_f__mutmut_1"
+
+
+def test_a_stopped_survivor_run_again_alone_is_a_survivor() -> None:
+    """The re-check's case: a survivor stopped on a busy machine runs again alone, after the
+    same tests on the code as it is set its limit, and survives: not recorded, it fails as a
+    survivor; recorded as equivalent, it is one."""
+    run, asked = scripted(check.Session(0, 7.5), check.Session(0, 7.9))
+    found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t1", "t2"], run)
+    assert (found.code, found.hangs, found.verdict) == (0, False, "survived")
+    assert found.alone == (
+        "run again alone: survived in 7.9 s (its tests on the code as it is: 7.5 s)"
+    )
+    assert asked == [("", check.CLEAN_LIMIT_S), (STOPPED, 150.0)]  # 20 times 7.5 s
+    unheld = check.Baseline(floor=100.0, equivalent=[])
+    assert check.judge([found], unheld).survivors == [
+        "m.f: a -> b (survived; run again alone: survived in 7.9 s (its tests on the code as it "
+        "is: 7.5 s))"
+    ]
+    recorded = check.Baseline(floor=100.0, equivalent=[equivalent("m.f", "a", "b")])
+    verdict = check.judge([found], recorded)
+    assert (verdict.equivalent, verdict.failures(recorded.floor)) == (1, [])
+    killed = check.rerun(
+        mutant(STOPPED, "a", "b", -24),
+        ["t1"],
+        scripted(check.Session(0, 1.0), check.Session(1, 0.4))[0],
+    )
+    assert (killed.verdict, check.judge([killed], unheld).killed) == ("killed", 1)
+
+
+def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
+    """Stopped at its own limit too, alone, while the same tests on the code as it is still end
+    within a twentieth of it: the machine was no slower, the mutant made a loop endless. It is
+    detected, as PIT and Stryker count a timeout, and named in the summary."""
+    run, asked = scripted(
+        check.Session(0, 2.0), check.Session(None, 60.0, True), check.Session(0, 2.1)
+    )
+    found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
+    assert (found.hangs, found.verdict) == (True, "hangs")
+    assert asked == [("", check.CLEAN_LIMIT_S), (STOPPED, 60.0), ("", check.CLEAN_LIMIT_S)]
+    held = check.Baseline(floor=100.0, equivalent=[])
+    verdict = check.judge([found], held)
+    assert (verdict.killed, verdict.hung, verdict.failures(held.floor)) == (
+        1,
+        ["m.f: position += 2 -> position -= 2"],
+        [],
+    )
     text = check.summary(verdict, held, [])
-    assert "1 of the killed made the tests hang, and were stopped:" in text
-    assert "- m.f: position += 2 -> position -= 2" in text
+    assert "1 mutants mutmut stopped at its limits were run again alone" in text
+    assert "1 of them hang there too" in text
+    assert (
+        "- m.f: position += 2 -> position -= 2: run again alone, stopped at 60 s, 20 times what "
+        "its tests take on the code as it is (2.0 s before, 2.1 s after)"
+    ) in text
+
+
+def test_a_machine_that_slows_runs_the_mutant_again_and_never_makes_a_hang() -> None:
+    """Stopped while the tests on the code as it is then take longer than its limit allows: the
+    machine slowed, so the mutant runs again with the limit they now give; it then ends, and its
+    verdict is the tests'. A machine that keeps slowing gives no verdict, which fails."""
+    run, asked = scripted(
+        check.Session(0, 4.0),
+        check.Session(None, 80.0, True),  # stopped at 80 s
+        check.Session(0, 9.0),  # 20 times 9 s is past 80 s: the machine slowed
+        check.Session(0, 12.0),  # alone again, at 180 s: it survives
+    )
+    found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], run)
+    assert (found.verdict, [limit for _, limit in asked]) == (
+        "survived",
+        [check.CLEAN_LIMIT_S, 80.0, check.CLEAN_LIMIT_S, 180.0],
+    )
+    slowing = [check.Session(0, 4.0)]
+    for n in range(check.ATTEMPTS):
+        slowing += [check.Session(None, 1.0, True), check.Session(0, 10.0 * (n + 1))]
+    found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], scripted(*slowing)[0])
+    assert (found.verdict, found.alone) == (
+        "not run",
+        "run again alone 3 times, each stopped as the machine slowed: no verdict",
+    )
+    assert check.judge([found], check.Baseline(floor=0.0, equivalent=[])).failures(0.0) == [
+        "no verdict that holds on any machine: m.f: a -> b (not run; run again alone 3 times, "
+        "each stopped as the machine slowed: no verdict)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("clean", "said"),
+    [
+        (check.Session(1, 3.0), "killed"),  # the tests fail on the code as it is
+        (check.Session(None, 3.0), "not run"),  # the session gave no verdict
+        (check.Session(None, 900.0, True), "ran past 900 s"),
+    ],
+)
+def test_a_mutant_whose_tests_fail_on_the_code_as_it_is_alone_has_no_verdict(
+    clean: Any, said: str
+) -> None:
+    found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], scripted(clean)[0])
+    assert (found.verdict, found.alone) == (
+        "not run",
+        f"run again alone, its tests on the code as it is {said}: no verdict",
+    )
+    alone = check.rerun(mutant(STOPPED, "a", "b", -24), [], scripted()[0])
+    assert alone.alone == "mutmut records no test that reaches it"
+
+
+def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> None:
+    mutants = [
+        mutant("m.x_f__mutmut_1", "a", "b", 1),
+        mutant("m.x_f__mutmut_2", "c", "d", -24),
+        mutant("m.x_f__mutmut_3", "e", "f", 0),
+    ]
+    run, asked = scripted(check.Session(0, 1.0), check.Session(1, 0.5))
+    found = check.rerun_stopped(mutants, lambda name: [f"{name}::test"], run)
+    assert [m.verdict for m in found] == ["killed", "killed", "survived"]
+    assert [name for name, _ in asked] == ["", "m.x_f__mutmut_2"]
+    many = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", -24) for n in range(1, 52)]
+    assert check.rerun_stopped(many, lambda name: ["t"], scripted()[0]) == many  # none run
+    held = check.Baseline(floor=0.0, equivalent=[])
+    assert check.judge(many, held).failures(0.0) == [
+        "51 mutants mutmut stopped at its limits, more than 50: its limits or the machine were "
+        "wrong, and none was run again (run mutmut again on a quieter machine)"
+    ]
+
+
+def test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started(
+    tmp_path: Path,
+) -> None:
+    """A mutant's tests run alone in a process group of their own: the verdict is the integer
+    the session wrote, never the process's exit (mutmut's runner raising exits 1, a kill); at its
+    limit the whole group is stopped, what its tests started too."""
+    result = tmp_path / "verdict.json"
+    wrote = [sys.executable, "-c", f"open({str(result)!r}, 'w').write('1'); raise SystemExit(0)"]
+    assert check.session(wrote, result, 30.0, cwd=tmp_path).code == 1
+    result.unlink()
+    exited = [sys.executable, "-c", "raise SystemExit(1)"]
+    assert check.session(exited, result, 30.0, cwd=tmp_path).code is None  # wrote nothing
+    child = tmp_path / "child.pid"
+    started = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(child)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n",
+    ]
+    stopped = check.session(started, result, 3.0, cwd=tmp_path)
+    assert (stopped.code, stopped.stopped) == (None, True) and 3.0 <= stopped.seconds < 30
+    pid = int(child.read_text())
+    for _ in range(50):  # the stopped child is reaped by init, a moment after
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail(f"the session's child {pid} was left running")
 
 
 def test_a_verdict_that_could_depend_on_the_machine_fails() -> None:
@@ -558,19 +735,6 @@ def test_a_function_with_no_mutant_fails_unless_it_is_recorded_as_unmutated() ->
     ]
     text = check.summary(verdict, held, [])
     assert "The score covers the 1 functions of the gate code that mutmut mutates. 2 have" in text
-
-
-def test_more_than_a_few_mutants_that_hang_their_tests_fail_the_run() -> None:
-    """A hang counts as a kill (a mutant made a loop endless), up to `MOST_TIMED_OUT`: more say
-    mutmut's limits or the machine were wrong (limits near 0 make every mutant "killed")."""
-    assert check.MOST_TIMED_OUT == 5
-    held = check.Baseline(floor=100.0, equivalent=[])
-    hung = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", 36) for n in range(1, 7)]
-    assert check.judge(hung[:5], held).failures(held.floor) == []
-    assert check.judge(hung, held).failures(held.floor) == [
-        "6 mutants made their tests hang, more than 5: a hang counts as a kill where a few do, "
-        "and this many say mutmut's limits or the machine were wrong"
-    ]
 
 
 # -- mutmut's settings, and the file the repository keeps ------------------------------------------
