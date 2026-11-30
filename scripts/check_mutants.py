@@ -795,7 +795,12 @@ def rerun(mutant: Mutant, tests: Sequence[str], run: Runner = run_alone) -> Muta
     clean = run("", tests, CLEAN_LIMIT_S)
     for _ in range(ATTEMPTS):
         if clean.stopped or clean.code not in SURVIVED:
-            ended = f"ran past {CLEAN_LIMIT_S:.0f} s" if clean.stopped else verdict_of(clean.code)
+            if clean.stopped:
+                ended = f"ran past {CLEAN_LIMIT_S:.0f} s"
+            elif clean.code is None:
+                ended = "gave no verdict"
+            else:
+                ended = f"failed (pytest's exit {clean.code})"
             return replace(
                 mutant,
                 code=None,
@@ -841,7 +846,10 @@ def rerun_stopped(
     stopped = [mutant for mutant in mutants if mutant.code in TIMED_OUT]
     if not stopped or len(stopped) > MOST_TIMED_OUT:
         return list(mutants)
-    print(f"check_mutants: running again, alone, the {len(stopped)} mutants mutmut stopped")
+    print(
+        f"check_mutants: running again, alone, the {len(stopped)} mutants mutmut stopped",
+        file=sys.stderr,
+    )
     again = {mutant.name: rerun(mutant, tests(mutant.name), run) for mutant in stopped}
     return [again.get(mutant.name, mutant) for mutant in mutants]
 

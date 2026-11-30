@@ -281,8 +281,8 @@ def test_a_machine_that_slows_runs_the_mutant_again_and_never_makes_a_hang() -> 
 @pytest.mark.parametrize(
     ("clean", "said"),
     [
-        (check.Session(1, 3.0), "killed"),  # the tests fail on the code as it is
-        (check.Session(None, 3.0), "not run"),  # the session gave no verdict
+        (check.Session(1, 3.0), "failed (pytest's exit 1)"),  # on the code as it is
+        (check.Session(None, 3.0), "gave no verdict"),
         (check.Session(None, 900.0, True), "ran past 900 s"),
     ],
 )
