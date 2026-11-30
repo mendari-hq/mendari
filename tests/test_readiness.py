@@ -27,6 +27,7 @@ from mendari.server import readiness
 from mendari.server.app import create_app
 from mendari.server.readiness import Readiness, agents_state
 from tests.conftest import CLINICAL_DIR, TRIAGE_DIR
+from tests.support.timing import bound
 from tests.test_auth import FakeIdp, signing_in_with
 
 READY = "/api/health/ready"
@@ -251,7 +252,7 @@ def test_a_read_that_never_returns_is_waited_for_once_and_never_twice(
     check = Readiness(black_hole, "ok")
     started = time.monotonic()
     assert check.answer().status_code == 503
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < bound(2)
     assert check.answer().body["checks"]["database"] == "unreachable"
     assert calls == [0.2]  # the stuck read is not joined by another
     released.set()
@@ -282,7 +283,7 @@ def test_callers_during_a_check_get_the_last_answer_at_once(
         time.sleep(0.01)
     started = time.monotonic()
     answers = [check.answer().status_code for _ in range(20)]
-    assert answers == [200] * 20 and time.monotonic() - started < 0.5  # none waited
+    assert answers == [200] * 20 and time.monotonic() - started < bound(0.5)  # none waited
     release.set()
     checking.join(5)
     assert len(calls) == 2  # one read for all of them
@@ -345,7 +346,7 @@ def test_a_flood_of_readiness_during_a_black_hole_never_starves_liveness(
                 thread.start()
             started = time.monotonic()
             assert client.get("/api/health").status_code == 200
-            assert time.monotonic() - started < 2
+            assert time.monotonic() - started < bound(2)
             for thread in flood:
                 thread.join(10)
             assert len(answers) == 60 and set(answers) <= {200, 503}
@@ -372,7 +373,7 @@ def test_a_frozen_postgres_is_unreachable_within_the_bound(
         frozen = client.get(READY)
         assert frozen.status_code == 503
         assert frozen.json()["checks"]["database"] == "unreachable"
-        assert time.monotonic() - started < 3
+        assert time.monotonic() - started < bound(3)
         assert client.get(READY).status_code == 503  # still out: no second read joins it
     finally:
         relay.restore()

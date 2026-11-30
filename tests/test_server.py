@@ -44,6 +44,7 @@ from tests.support.platform import (
     local_site,
     names_its_benchmark,
 )
+from tests.support.timing import bound
 from tests.test_auth import FakeIdp, sign_in, signing_in_with
 
 AGENT = TRIAGE_API
@@ -421,8 +422,9 @@ def test_a_release_offers_the_demo_agent_first(
 # Decision, records no deployment and waits on no lock, whatever an agent holds or a decision is
 # doing (a signed-in caller's session may be refreshed, as on any route).
 # An agent's deployment is recorded on its first use instead (tests/test_governance.py).
-HEALTH_BOUND_S = 0.1  # health alone takes milliseconds
-BUSY_HEALTH_BOUND_S = 0.5  # beside a decision spending its whole CPU budget in another thread
+HEALTH_BOUND_S = bound(0.1)  # health alone takes milliseconds
+# Beside a decision spending its whole CPU budget in another thread.
+BUSY_HEALTH_BOUND_S = bound(0.5)
 # Ten thousand characters (the most a bounded agent reads) on which each of `SLOW` takes about
 # half a second: the eight take four times the budget together, and stay within every cap beside
 # the fixture's own patterns (2,840 of 3,000).

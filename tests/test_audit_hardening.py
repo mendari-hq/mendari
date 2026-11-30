@@ -15,6 +15,7 @@ from mendari.core import origin, phi_detect
 from mendari.errors import MendariError
 from mendari.evals import pooling, result, stats
 from mendari.standards import fhir_structure
+from tests.support.timing import bound
 
 ROOT = Path(__file__).parents[1]
 DASHBOARD = ROOT / "src" / "mendari" / "dashboard"
@@ -53,7 +54,7 @@ def test_fhir_patterns_are_linear_time_and_reject_trailing_newline() -> None:
     started = time.monotonic()
     assert pat.search(bad_long) is None
     elapsed = time.monotonic() - started
-    assert elapsed < 1.0, f"base64Binary match took {elapsed:.2f}s (possible ReDoS)"
+    assert elapsed < bound(1.0), f"base64Binary match took {elapsed:.2f}s (possible ReDoS)"
     assert pat.search("QUFB") is not None
 
     # Trailing newline on an R4 primitive with `$` anchor (e.g. Patient.id, Binary.contentType)
@@ -100,7 +101,7 @@ def test_pooling_homogeneity_handles_large_n_without_oom() -> None:
     started = time.monotonic()
     outcome = pooling.homogeneity(sites)
     elapsed = time.monotonic() - started
-    assert elapsed < 1.0
+    assert elapsed < bound(1.0)
     assert outcome["status"] == "ok"
     assert outcome["method"].startswith("exact")
     assert outcome["differ"] is False

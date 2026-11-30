@@ -37,6 +37,7 @@ from mendari.server.app import create_app
 from mendari.settings import decision_deadline_s
 from tests.conftest import FIXTURE_AGENTS, message
 from tests.support.engine import pulled, sorter
+from tests.support.timing import bound
 
 URL = "https://remote.test/v1"
 # A deadline that has passed before the first remote call (0, not a tiny positive number, so a
@@ -356,7 +357,7 @@ def test_a_slow_response_stops_at_the_deadline() -> None:
         http.post_json(client, URL, {}, headers={}, timeout_s=5)
     took = time.monotonic() - started
     assert error.value.code == "timeout"
-    assert took < 2.5  # the deadline, one chunk, and room for a busy runner; not 5 s
+    assert took < bound(2.5)  # the deadline, one chunk, and room for a busy runner; not 5 s
 
 
 def test_a_slow_response_stops_at_its_own_timeout_outside_a_decision() -> None:
@@ -369,7 +370,7 @@ def test_a_slow_response_stops_at_its_own_timeout_outside_a_decision() -> None:
         http.post_json(client, URL, {}, headers={}, timeout_s=0.3)
     took = time.monotonic() - started
     assert error.value.code == "timeout"
-    assert took < 2.5  # the timeout, one chunk, and room for a busy runner; not 5 s
+    assert took < bound(2.5)  # the timeout, one chunk, and room for a busy runner; not 5 s
 
 
 # Each wait of `pausing`: under the one second an attempt below has, so that no single step of
@@ -457,7 +458,7 @@ def test_an_attempt_ends_at_its_time_whatever_the_server_waits_before_each_part(
             session.close()
         http.close_shared_client()
     assert error.value.code == "timeout"
-    assert took < 1.4  # its one second, and room for a busy runner; not two waits of 0.9 s
+    assert took < bound(1.4)  # its one second, and room for a busy runner; not two waits of 0.9 s
     assert threading.active_count() == threads
 
 

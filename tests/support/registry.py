@@ -21,6 +21,7 @@ from mendari.core.agent import Agent
 from mendari.evals import leaderboard
 from mendari.evals.harness import evaluate, resolve_dataset
 from tests.conftest import TRIAGE_DIR
+from tests.support.timing import bound
 
 TRIAGE = load_agent(TRIAGE_DIR)
 # The engine's public address in the tests that sign people in to it (conftest's `member` and
@@ -48,7 +49,7 @@ EMOJI = "\U0001f600" * 10_000
 SLOW = [rf"\W{{1,299}}{i}" for i in range(8)]
 # The CPU budget of a decision on that engine (1 s), one step under way and headroom for a busy
 # runner: without the budget, the slow rules took 5.5 s and a fanned-out schema minutes.
-BOUND_S = 6.0
+BOUND_S = bound(6.0)
 
 
 def edit_yaml(path: Path, change: Callable[[Any], None]) -> None:

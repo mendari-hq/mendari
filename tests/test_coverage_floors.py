@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -393,6 +395,27 @@ def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> N
     assert combine["needs"] == "coverage-run"
     (fetched,) = [step for step in combine["steps"] if "download-artifact" in step.get("uses", "")]
     assert fetched["with"]["pattern"] == "coverage-data-*" and fetched["with"]["merge-multiple"]
+
+
+def test_a_time_bound_holds_untraced_and_not_where_coverage_measures(tmp_path: Path) -> None:
+    """`tests/support/timing.py`: the job `test` holds every upper bound of time a test sets,
+    as written; the job `coverage-run`, whose tracer slows the code it measures, holds none (a
+    bound there would fail for the measuring), and its tests still run every line."""
+    script = tmp_path / "bound.py"
+    script.write_text("from tests.support.timing import bound\nprint(bound(0.5))\n")
+    settings = tmp_path / "coveragerc"  # not the project's: no part of it is measured here
+    settings.write_text(f"[run]\ndata_file = {tmp_path / '.coverage'}\n")
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE_")}
+    environment["PYTHONPATH"] = str(ROOT)
+    said = []
+    for command in (
+        [sys.executable, str(script)],
+        [sys.executable, "-m", "coverage", "run", f"--rcfile={settings}", str(script)],
+    ):
+        ran = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True)
+        assert ran.returncode == 0, ran.stderr
+        said.append(ran.stdout.strip())
+    assert said == ["0.5", "inf"]
 
 
 def test_no_floor_is_lower_than_the_merge_base_with_main_held() -> None:

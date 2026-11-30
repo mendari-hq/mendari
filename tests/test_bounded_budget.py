@@ -27,13 +27,14 @@ from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError
 from mendari.evals.behaviour_tests import _run
 from tests.support.engine import SORTER_SCHEMA, pulled, sorter
+from tests.support.timing import bound
 
 EMOJI = "\U0001f600" * 10_000
 # Each takes about half a second on EMOJI and the nine stay within every cap (2,700 of 3,000).
 SLOW = [rf"\W{{1,299}}{i}" for i in range(9)]
 # The budget (1 s of CPU), one step under way (about 2.5 s at worst) and headroom for a busy
 # runner: before the budget these took 5.5 s, 17.5 s and minutes.
-BOUND_S = 6.0
+BOUND_S = bound(6.0)
 
 
 def long_message(schema: dict[str, Any]) -> None:

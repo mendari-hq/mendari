@@ -29,6 +29,7 @@ from mendari.errors import AgentValidationError
 from mendari.providers.rules import RulesProvider
 from tests.conftest import DEMO_AGENT_DIR, FIXTURE_AGENTS, FIXTURE_NAMESPACE, ROOT
 from tests.support.engine import RULES, SCHEMA, SORTER_ID, pulled, sorter
+from tests.support.timing import bound
 
 # Patterns that backtrack on `re` (seconds to hours on these texts), with a text that makes
 # them: the classic shapes, the probe's own slow pattern, and the last check's findings.
@@ -61,7 +62,7 @@ IDS = [
 # Each takes milliseconds, but `counts`: RE2's time is the text's length times the pattern's
 # size (`re2_syntax.size`, capped by `core/caps.py`), and 2,700 counted copies take a tenth of a
 # second on 10,000 characters.
-LIMIT_S = 1.0
+LIMIT_S = bound(1.0)
 
 
 def bounded_agent(
