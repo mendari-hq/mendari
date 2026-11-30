@@ -341,7 +341,7 @@ def test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started
     stopped = check.session(started, result, 3.0, cwd=tmp_path)
     assert (stopped.code, stopped.stopped) == (None, True) and 3.0 <= stopped.seconds < 30
     pid = int(child.read_text())
-    for _ in range(50):  # the stopped child is reaped by init, a moment after
+    for _ in range(300):  # the stopped child is reaped by init, a moment after (30 s at most)
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
