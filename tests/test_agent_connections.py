@@ -1036,8 +1036,12 @@ def test_where_a_decisions_call_goes_for_each_organization(
     unread = read(lite)
     assert unread["source"] == "organization"
     assert unread["slots"][0]["problem"] == "credential_unavailable"
-    check = lite.client.post(f"{AT}/check", headers=lite.as_(ORG_A, "admin")).json()
-    assert (check["ok"], check["checked"][0]["problem"]) == (False, "unreadable")
+    # The check is a run: a token this deployment's own keys cannot open is the deployment's
+    # (ADR-0029, point 4), so the check is refused with what to do, not answered for the service.
+    refused = lite.client.post(f"{AT}/check", headers=lite.as_(ORG_A, "admin"))
+    assert (refused.status_code, refused.json()["error"]) == (503, "AccountRefused")
+    assert "retry-after" not in refused.headers  # a person sets the token again first
+    assert "could not be opened with this deployment's keys" in refused.json()["detail"]
 
     assert lite.client.delete(AT, headers=lite.as_(ORG_A, "admin")).status_code == 204
     assert decide(lite)["outcome"] == "AUTO" and len(service.seen) == 3  # the deployment's again

@@ -327,8 +327,24 @@ class PartlyDone(Unavailable):
         )
 
 
-# What cuts short work whose figures are an agent's, other than a busy store (ADR-0029, point 4).
-CutReason = Literal["stop", "budget_exhausted", "quota_exhausted", "connections"]
+# What cuts short work whose figures are an agent's, other than a busy store (ADR-0029, point 4):
+# a failure Mendari knows for certain arose on its own side.
+CutReason = Literal[
+    "stop",
+    "budget_exhausted",
+    "quota_exhausted",
+    "connections",
+    "resources",
+    "outbound",
+    "credential_unavailable",
+    "insufficient_credit",
+    "rate_limited",
+    "unreadable",
+]
+# What a service this deployment calls on its own account refused (`AccountRefused`).
+AccountReason = Literal[
+    "credential_unavailable", "insufficient_credit", "rate_limited", "unreadable"
+]
 # Which setting sets the deployment's daily budget of a provider type's calls
 # (`settings.daily_limits`).
 _BUDGET_SETTING = {"llm": "MENDARI_LLM_DAILY_LIMIT"}
@@ -337,12 +353,15 @@ _BUDGET_SETTING = {"llm": "MENDARI_LLM_DAILY_LIMIT"}
 class Cut(Unavailable):
     """The deployment, not the agent, cut short work whose figures are an agent's (ADR-0029,
     point 4: an evaluation, an evaluation job's slice, a connection's check, each a
-    `providers.base.Run`), for a reason of its own that says nothing of the agent: this process
-    was told to stop (`Stopping`), a daily count it keeps ran out (`Exhausted`), or every
-    connection it keeps to the services it calls was in use (`ConnectionsFull`). The calls the
-    work had left were not made, so nothing of it is kept: a missing answer would count as one
-    that failed, and its figures read safer than the agent is. `reason` is the fixed code the
-    security log gives it (`eval.unrecorded`), `advice` what to do, in a person's words."""
+    `providers.base.Run`), for a reason Mendari knows for certain arose on its own side, which
+    says nothing of the agent: this process was told to stop (`Stopping`), a daily count it keeps
+    ran out (`Exhausted`), every connection it keeps to the services it calls was in use
+    (`ConnectionsFull`), its host refused what a connection needs (`OutOfResources`), its own way
+    out failed (`OutboundFailed`: its egress proxy, its outbound settings), or a service it calls
+    on its own account refused that account (`AccountRefused`). The calls the work had left were
+    not made, so nothing of it is kept: a missing answer would count as one that failed, and its
+    figures read safer than the agent is. `reason` is the fixed code the security log gives it
+    (`eval.unrecorded`), `advice` what to do, in a person's words."""
 
     reason: CutReason
     advice: str
@@ -405,18 +424,18 @@ class Exhausted(Cut):
 
 
 class ConnectionsFull(Cut):
-    """Every connection this process keeps to the services it calls was in use, and a remote
-    call of work whose figures are an agent's waited for one until its time ran out (ADR-0029,
-    point 4): the call was not made, which says nothing of the agent its service would have
-    answered for. Each pool holds a connection for every call the process's slots admit at once
-    (`server/capacity.py` `most_calls`), so it is the backstop of a bound that should hold. A
+    """Every connection this process keeps to the services it calls was in use when a remote
+    call of work whose figures are an agent's asked for one (ADR-0029, point 4): the call was not
+    made, which says nothing of the agent its service would have answered for. A call waits for
+    no connection, since each pool holds one for every call the process's slots admit at once
+    (`server/capacity.py` `most_calls`): this is the backstop of a bound that should hold. A
     route answers `503` with a `Retry-After`."""
 
     status = 503
     reason: CutReason = "connections"
     advice = (
-        "this server's connections to the services it calls were all in use, and a call waited "
-        "for one until its time ran out: send it again in a moment"
+        "this server's connections to the services it calls were all in use when a call asked "
+        "for one: send it again in a moment"
     )
 
     def __init__(self) -> None:
@@ -426,17 +445,115 @@ class ConnectionsFull(Cut):
         )
 
 
+class OutOfResources(Cut):
+    """This process's host refused a remote call of work whose figures are an agent's what a
+    connection needs (ADR-0029, point 4): a file descriptor (`EMFILE`, `ENFILE`), buffer space or
+    memory (`ENOBUFS`, `ENOMEM`), a local port or a thread for its name's lookup
+    (`EADDRNOTAVAIL`, `EAGAIN`). The call was not made, which says nothing of the agent. A route
+    answers `503` with a `Retry-After`."""
+
+    status = 503
+    reason: CutReason = "resources"
+    advice = (
+        "this server's host refused it what a connection needs (open files, buffers, memory or "
+        "a local port): send it again in a moment, and if it recurs, whoever runs this "
+        "deployment raises the host's limits (open files, above all)"
+    )
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This server's host refused it what a connection to the service needs (open files, "
+            "buffers, memory or a local port), so a call this needed was not made and nothing "
+            "of it was kept. Send it again in a moment."
+        )
+
+
+class OutboundFailed(Cut):
+    """This deployment's own way out to the services it calls failed a remote call of work whose
+    figures are an agent's (ADR-0029, point 4): its egress proxy (the deployment's client reads
+    `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`) could not be reached, or refused the call itself
+    (`407`, `403`), or its outbound settings make no call HTTP can carry (a proxy's address of a
+    kind the client does not speak, a CA bundle it cannot read). The call never reached the
+    service. A route answers `503` with no `Retry-After`: asked again soon, it fails the same
+    until whoever runs the deployment sets it right."""
+
+    status = 503
+    reason: CutReason = "outbound"
+    advice = (
+        "this deployment's way out to the services it calls failed: its egress proxy could not "
+        "be reached or refused the call, or its outbound settings make no call (HTTPS_PROXY, "
+        "SSL_CERT_FILE): whoever runs this deployment sets them right, then send it again"
+    )
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This deployment's way out to the services it calls failed (its egress proxy, or "
+            "its outbound settings), so a call this needed never reached the service and nothing "
+            "of it was kept. Whoever runs this deployment sets them right; then send it again."
+        )
+
+
+# What a refusal of the deployment's own account tells a person to do, by what was refused.
+_ACCOUNT_ADVICE: dict[str, str] = {
+    "credential_unavailable": (
+        "a service this deployment calls on its own account refused its key or token for it, or "
+        "it has none that can be sent ({setting}): whoever runs this deployment sets it, then "
+        "send it again"
+    ),
+    "insufficient_credit": (
+        "this deployment's account at a service it calls is out of credit: whoever runs this "
+        "deployment adds to it, then send it again"
+    ),
+    "rate_limited": (
+        "a service this deployment calls on its own account turned its calls away at the "
+        "account's rate limit: send it again in a minute, with the account's limit raised if it "
+        "recurs (an evaluation asks eight cases at once)"
+    ),
+    "unreadable": (
+        "the token this organization saved for the agent's connection could not be opened with "
+        "this deployment's keys: an administrator sets it again (or whoever runs this "
+        "deployment restores the key it was sealed with), then send it again"
+    ),
+}
+
+
+class AccountRefused(Cut):
+    """A service this deployment calls on its own account (an `llm` variant's model endpoint, with
+    the deployment's key; `MENDARI_AGENT_URL`, with `MENDARI_AGENT_TOKEN`) refused that account
+    or its credential, for a remote call of work whose figures are an agent's (ADR-0029, point
+    4): its key or token did not open, or it has none (`credential_unavailable`; `setting` names
+    it), its credit there ran out (`insufficient_credit`), or its rate limit was reached
+    (`rate_limited`), which an evaluation's own eight calls at once are what reach; or this
+    deployment's keys could not open the token an organization saved for the agent's connection
+    (`unreadable`). None says anything of the agent: nothing of the work is kept. A route
+    answers `503` with no `Retry-After` (asked again soon, it fails the same until someone acts:
+    the words say who), or, for a rate limit, `429` with one (a minute: providers count their
+    limits by the minute)."""
+
+    def __init__(self, reason: AccountReason, setting: str | None = None):
+        self.reason = reason
+        self.setting = setting
+        self.status = 429 if reason == "rate_limited" else 503
+        self.advice = _ACCOUNT_ADVICE[reason].format(setting=setting or "its key or token")
+        said = self.advice[0].upper() + self.advice[1:]
+        super().__init__(
+            f"{said}. The calls it had left were not made, and nothing of it was kept."
+        )
+
+
 class EvaluationCut(Unavailable):
     """An evaluation, or an evaluation job's slice, that the deployment cut short (ADR-0029,
     point 4), `cause` saying how (`Cut`): this process was told to stop, a daily count it keeps
-    ran out, or every connection to the services it calls was in use. The calls it had left
-    were not made, or were cut, and an evaluation counts a missing answer as wrong and a case
-    that does not automate as no automated miss, so its report would read safer than the agent
-    is: no report is saved and none of its cases kept, a job's slice gives its claim back, and
-    what its remote calls used is in the usage ledger (`calls_unkept` counts the calls whose
-    usage the ledger could not keep either). A route answers as its cause does (`503` at a stop
-    or with every connection in use, `429` for a count, each with its `Retry-After`), and the
-    security log says `eval.unrecorded` with the reason."""
+    ran out, every connection to the services it calls was in use, its host refused what a
+    connection needs, its own way out failed, or a service it calls on its own account refused
+    that account. The calls it had left were not made, or were cut, and an evaluation counts a
+    missing answer as wrong and a case that does not automate as no automated miss, so its
+    report would read safer than the agent is: no report is saved and none of its cases kept, a
+    job's slice gives its claim back, and what its remote calls used is in the usage ledger
+    (`calls_unkept` counts the calls whose usage the ledger could not keep either). A route
+    answers as its cause does (`503`, or `429` for a count or a rate limit, with a `Retry-After`
+    where asking again can work), and the security log says `eval.unrecorded` with the
+    reason."""
 
     def __init__(self, cause: Cut, *, calls_unkept: int = 0):
         self.cause = cause

@@ -17,14 +17,18 @@ so. Evaluations alone could hold 224 calls at once (28 slots, 8 calls each) agai
   CDS Hooks keep held by a hook, with one; a command's, its workers. The re-check's
   reproduction, kept: other work holds 64 connections, all the pool had, and an evaluation run
   then is the agent's own.
-- **A wait for one that runs out anyway is the deployment's**: the call is not made, and fails
-  as `unavailable` (`providers.base.not_made`, as a busy store's call does). A live decision so
+- **No call waits for one, and no time of Mendari's own is its service's** (the lead's F): a
+  call that waited for a connection and then had one was left its timeout less the wait, and
+  timed out as the agent's. A call now finds a connection or fails at once (`pool=0`), and its
+  own time begins when it has one (`http._Attempt`); the decision's deadline bounds the whole.
+- **A pool found full anyway is the deployment's**: the call is not made, and fails as
+  `unavailable` (`providers.base.not_made`, as a busy store's call does). A live decision so
   failed goes to a person, recorded; a run is marked (`ConnectionsFull`), makes no other call
   and is never kept: a `503` with a `Retry-After`. The route, a job's slice and the connection
   check, on SQLite and Postgres.
 
-The agent's service is real here, a server on this machine that answers at once, and so are the
-pools: nothing is patched but the deadline, and the settings that size the slots."""
+The agent's service is real here, a server on this machine, and so are the pools: nothing is
+patched but the deadline, and the settings that size the slots."""
 
 from __future__ import annotations
 
@@ -32,13 +36,13 @@ import json
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from mendari import cli, settings
 from mendari.core import tenancy
@@ -46,12 +50,13 @@ from mendari.core.decision import CallBudget, Decision
 from mendari.errors import ConnectionsFull, EvaluationCut, ProviderError
 from mendari.evals.store_jobs import JobStore
 from mendari.providers import http, reach
+from mendari.providers.base import measuring
 from mendari.server import agent_routes, capacity, connection_routes
+from mendari.server.app import create_app
 from tests.conftest import CALM_ANSWERS, CALM_VERSION, TRIAGE_DIR, security_lines
 from tests.test_agent_connections import AT, serving_the_agent
 from tests.test_cut_evaluations import AGENTS_OWN, CALM, DATASET, EVALS, finished, shown
 from tests.test_hub_routes import ANSWERS as DEMO_ANSWERS
-from tests.test_store_busy import server
 from tests.test_store_jobs import _copy
 from tests.test_store_uploads import ORG_A, Store, store_world
 
@@ -61,14 +66,24 @@ ONE_SLOT = {"MENDARI_THREADS": "9", "MENDARI_MAX_DECISIONS": "1"}
 EIGHT = 8
 
 
+class Listening(ThreadingHTTPServer):
+    """A server whose listening socket queues as many connections as the tests open at once:
+    socketserver's default backlog of 5 drops the rest on Linux, which the kernel then retries
+    seconds later (CI held 62 of 64 after 10 s)."""
+
+    request_queue_size = 256
+
+
 class Service:
-    """An agent's service on this machine: `/agent` answers each question it is asked at once,
-    as the calm agent does for the triage fixture's and confidently for the bundled agent's, and
-    `/slow` is another service, which holds its caller until `release`."""
+    """An agent's service on this machine: `/agent` answers each question it is asked, after
+    `delay` (at once, unless a test says), as the calm agent does for the triage fixture's and
+    confidently for the bundled agent's, and `/slow` is another service, which holds its caller
+    until `release`."""
 
     def __init__(self) -> None:
         self.asked = 0  # calls `/agent` answered
         self.held = 0  # calls `/slow` holds now
+        self.delay = 0.0  # what `/agent` takes to answer
         self._lock = threading.Lock()
         self._released = threading.Event()
         outer = self
@@ -92,6 +107,7 @@ class Service:
                 else:
                     with outer._lock:
                         outer.asked += 1
+                    time.sleep(outer.delay)
                     answer = outer.answered(body)
                 data = json.dumps(answer).encode()
                 self.send_response(200)
@@ -100,7 +116,7 @@ class Service:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd = Listening(("127.0.0.1", 0), Handler)
         self._httpd.daemon_threads = True
         self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}"
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
@@ -115,19 +131,23 @@ class Service:
 
     def hold(self, calls: int) -> list[threading.Thread]:
         """`calls` remote calls of other work of this process to `/slow`, through the
-        deployment's client: each holds one of its pool's connections until `release`."""
+        deployment's client: each holds one of its pool's connections until `release`. One that
+        fails fails the test, by what it failed with."""
+        failed: list[str] = []
 
         def one() -> None:
-            with suppress(ProviderError):
+            try:
                 http.post_json(None, f"{self.url}/slow", {}, headers={}, timeout_s=60)
+            except ProviderError as error:
+                failed.append(str(error))
 
         threads = [threading.Thread(target=one, daemon=True) for _ in range(calls)]
         for thread in threads:
             thread.start()
-        waited = time.monotonic() + 10
-        while self.held < calls and time.monotonic() < waited:
+        waited = time.monotonic() + 30
+        while self.held < calls and not failed and time.monotonic() < waited:
             time.sleep(0.01)
-        assert self.held == calls, (self.held, calls)
+        assert not failed and self.held == calls, (self.held, calls, failed)
         return threads
 
     def release(self, threads: list[threading.Thread]) -> None:
@@ -163,6 +183,12 @@ def one_slot(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(name, value)
 
 
+def server(db_target: str, **options: Any) -> TestClient:
+    """An open-mode server on the triage fixture, the database's bounds its defaults: these
+    tests are about connections, and a busy store under the load of a whole suite is not."""
+    return TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR], **options))
+
+
 # -- the pools hold what the slots admit ---------------------------------------------------------
 
 
@@ -184,7 +210,6 @@ def test_a_server_sizes_every_pool_a_call_goes_through_to_its_slots(
     """The deployment's client, each proxy's pool beside it, and the client an organization's
     connection is called through: each holds what the server's slots admit, from the settings
     the server starts with."""
-    from mendari.server.app import create_app
 
     def held(client: httpx.Client) -> set[int]:
         transports = [client._transport, *client._mounts.values()]
@@ -227,7 +252,7 @@ def test_other_work_holding_connections_leaves_an_evaluation_the_agent_s_own(
     until their deadline, the agent's service was never asked, and the run was kept, `200`, as
     AUTO 0 with 0 urgent misses where the agent's own are 12 and 4. The pool holds what the
     slots admit now (an evaluation's calls at once among them): the run is the agent's."""
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = server(db_target, providers=CALM, budget_limits={"agent": 1000})
     workers: list[int] = []
     real = agent_routes.evaluation
 
@@ -258,11 +283,11 @@ def test_an_evaluation_whose_calls_waited_for_a_connection_is_refused_and_never_
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Every connection is lent (other work holds the eight the pool has): the evaluation's
-    calls wait for one until their deadline and are not made. It is refused, `503` with a
-    `Retry-After`, nothing saved, and the security log says why; once a connection is free, the
-    same evaluation is the agent's."""
+    calls find none, and are not made. It is refused, `503` with a `Retry-After`, nothing saved,
+    and the security log says why; once a connection is free, the same evaluation is the
+    agent's."""
     one_slot(monkeypatch)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = server(db_target, providers=CALM, budget_limits={"agent": 1000})
     capsys.readouterr()
     others = service.hold(EIGHT)
     try:
@@ -287,13 +312,12 @@ def test_an_evaluation_whose_calls_waited_for_a_connection_is_refused_and_never_
 def test_a_live_decision_whose_call_waited_for_a_connection_goes_to_a_person_as_unavailable(
     db_target: str, monkeypatch: pytest.MonkeyPatch, service: Service
 ) -> None:
-    """The router's call waited for a connection until the decision's deadline: `unavailable`,
-    a call not made, where it said `timeout`, the agent's own time. The screen's call came after
-    the deadline, which the wait had used, and was not made either (`timeout`, as any call past
-    it). The decision is recorded and goes to a person, as one whose budget a busy store could
-    not count."""
+    """Its calls found no connection: `unavailable`, a call not made, where the router's said
+    `timeout`, the agent's own time, once it had waited the decision's deadline (and the
+    screen's call, after the deadline the wait had used, `timeout` too). The decision is
+    recorded and goes to a person, as one whose budget a busy store could not count."""
     one_slot(monkeypatch)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = server(db_target, providers=CALM, budget_limits={"agent": 1000})
     others = service.hold(EIGHT)
     try:
         decided = client.post(
@@ -303,13 +327,59 @@ def test_a_live_decision_whose_call_waited_for_a_connection_goes_to_a_person_as_
     finally:
         service.release(others)
     assert decided.status_code == 200, decided.text
-    assert decided.json()["errors"] == {
-        "destination": "unavailable",  # the router: it waited for a connection
-        "urgency": "timeout",  # the screen: after the deadline
-        "abusive": "timeout",
-    }
+    assert set(decided.json()["errors"].values()) == {"unavailable"}, decided.json()["errors"]
     assert decided.json()["outcome"] != "AUTO"
     assert service.asked == 0
+
+
+def test_a_call_that_finds_its_pool_full_fails_at_once_and_no_service_is_charged_the_wait(
+    service: Service,
+) -> None:
+    """The lead's reproduction (F), on the real pool sized to one connection: A holds it 1.5 s;
+    B's service answers in 1 s, inside B's 2 s. B waited for A's connection, had it with 0.8 s
+    of its 2 s left, and timed out, the agent's: its service had been charged Mendari's queue.
+    B fails at once now, as a call the deployment did not make, its service never asked; alone,
+    it answers."""
+    http.size_pools(1)
+    url = f"{service.url}/agent"
+    asked = {"questions": [{"key": "urgency"}]}
+
+    def call(timeout_s: float) -> tuple[str, float]:
+        began = time.monotonic()
+        try:
+            http.post_json(None, url, asked, headers={}, timeout_s=timeout_s)
+            return "answered", time.monotonic() - began
+        except ProviderError as failed:
+            return failed.code, time.monotonic() - began
+
+    service.delay = 1.0
+    assert call(2.0)[0] == "answered"  # B alone
+    held = service.hold(1)  # A
+    try:
+        with measuring() as run:
+            outcome, took = call(2.0)
+    finally:
+        service.release(held)
+    assert outcome == "unavailable" and took < 1.0, (outcome, took)
+    assert isinstance(run.cut, ConnectionsFull)
+    assert service.asked == 1  # B alone; never again
+
+
+def test_a_call_s_own_time_begins_when_it_has_its_connection(service: Service) -> None:
+    """Mendari's own work before a call is out (here a request hook that takes 0.8 s, standing
+    in for any) is not its service's time: a service that answers in 0.6 s, inside its 1 s, is
+    answered. It timed out, the agent's, when the call's time began as it asked its pool."""
+    service.delay = 0.6
+    client = http._shared_client()
+    client.event_hooks["request"] = [lambda request: time.sleep(0.8)]
+    try:
+        answered = http.post_json(
+            None, f"{service.url}/agent", {"questions": [{"key": "urgency"}]}, headers={},
+            timeout_s=1.0,
+        )  # fmt: skip
+    finally:
+        client.event_hooks["request"] = []
+    assert answered["answers"]["urgency"] == CALM_ANSWERS["urgency"]
 
 
 @pytest.fixture

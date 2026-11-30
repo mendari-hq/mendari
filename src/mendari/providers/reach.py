@@ -30,7 +30,6 @@ no redirect is followed, and an answer is read as the agent contract or not at a
 from __future__ import annotations
 
 import ipaddress
-import socket
 import threading
 from collections.abc import Iterable
 from typing import Any
@@ -41,7 +40,7 @@ import httpx
 
 from mendari.core.https_only import is_local_host
 from mendari.errors import ProviderError
-from mendari.providers.http import Budgeted, pool_size
+from mendari.providers.http import Budgeted, lookup, pool_size
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 # The NAT64 well-known prefix (RFC 6052): its last 32 bits are an IPv4 address.
@@ -117,14 +116,9 @@ def name_problem(host: str) -> str | None:
     return None
 
 
-def _lookup(host: str, port: int) -> list[str]:
-    """Every address `host` resolves to (the system's resolver)."""
-    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return list(dict.fromkeys(str(item[4][0]) for item in found))
-
-
-# What looks a name up: the system's resolver; a test gives its own.
-resolve = _lookup
+# What looks a name up: the system's resolver, its wait held to what remains of the call under
+# way, or to a few seconds outside one (`http.lookup`); a test gives its own.
+resolve = lookup
 
 
 def public_addresses(host: str, port: int) -> list[str]:

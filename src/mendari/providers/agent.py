@@ -58,12 +58,14 @@ from mendari.providers.base import (
     Answer,
     Provider,
     ProviderOutput,
+    account_refused,
     finite_number,
     read_problems,
     refuse_if_over_quota,
     select_fields,
     state_fields_problem,
     store_busy,
+    unreadable_token,
 )
 from mendari.providers.http import (
     ALLOW_LIST_BUSY,
@@ -72,6 +74,7 @@ from mendari.providers.http import (
     require_allowed,
     require_https,
     require_secure,
+    sendable,
 )
 from mendari.providers.repeat import MAX_RUNS, MIN_RUNS, repeated
 from mendari.standards.fhir_client import origin_of
@@ -293,9 +296,9 @@ class AgentProvider(Provider):
                 # budget could not be counted, and nothing says the token is broken.
                 raise store_busy(busy, CONNECTION_BUSY) from None
             except MendariError:
-                raise ProviderError(
-                    "credential_unavailable", "this agent's connection cannot be read"
-                ) from None
+                # Its token does not open with this deployment's own keys: Mendari's own state,
+                # told apart before any call (ADR-0029, point 4), so a run so failed is not kept.
+                raise unreadable_token("this agent's connection cannot be read") from None
             if connection is not None:
                 return Live(
                     connection.endpoint, "organization", connection.token, connection.allowed
@@ -414,9 +417,18 @@ class AgentProvider(Provider):
         deadline.refuse_if_past()
         self.sending()
 
+        # The deployment's own endpoint is called on the deployment's own account, with its
+        # token: that account's refusal is the deployment's (ADR-0029, point 4). An
+        # organization's connection, or an agent's own endpoint, is the agent's service on its
+        # own account: its refusal is the agent's, as a live decision of that case would meet.
+        account = TOKEN_ENV if live.source == "deployment" else None
         headers = {"idempotency-key": str(uuid.uuid4())}
         if live.token:
-            headers["authorization"] = f"Bearer {live.token}"
+            try:
+                token = live.token if account is None else sendable(live.token, account)
+            except ProviderError as unsendable:
+                raise account_refused(unsendable, TOKEN_ENV) from None
+            headers["authorization"] = f"Bearer {token}"
         raw = post_json(
             client,
             live.url,
@@ -428,6 +440,7 @@ class AgentProvider(Provider):
             # Off the deployment's list and allowed by an operator: `_secure` just read the
             # list, checked the host, and gave the client that opens public addresses only.
             allowed=live.source == "organization" and live.allowed,
+            account=account,
         )
         parsed = validate_response(raw, self.questions, actions=self.proposes, outputs=self.outputs)
         usage = parsed["usage"]

@@ -20,7 +20,14 @@ from mendari.core.actions import Proposed
 from mendari.core.agent import Agent
 from mendari.core.spec import Question
 from mendari.core.text import plain
-from mendari.errors import AgentValidationError, Exhausted, ProviderError, Stopping, Unavailable
+from mendari.errors import (
+    AccountRefused,
+    AgentValidationError,
+    Exhausted,
+    ProviderError,
+    Stopping,
+    Unavailable,
+)
 from mendari.providers.deadline import stopping
 from mendari.providers.signals import Signals
 
@@ -114,13 +121,19 @@ class Run:
     that failed, and a case that does not automate as no automated miss, so a run some of whose
     calls the deployment, rather than the agent, refused or cut would read safer than the agent
     is. Such a run is marked (`cut`) where the deployment stops the call, makes no call from
-    then on (`refuse_if_cut`), and is never kept (`cut_short`). The deployment is Mendari's own
-    state at that moment: its store too busy to say what the call needs (`store_busy`), every
-    connection to the services it calls in use (`not_made`, `providers/http.py`), the process
-    told to stop (`refuse_if_cut`), or a daily count it keeps run out (`count_ran_out`). What a
-    call meets beyond it, as a live decision of the same case would, is the agent's: its
-    service's answers and failures, its time under the bounds it is served with (its own
-    timeout, the decision's deadline), and how it is set up here."""
+    then on (`refuse_if_cut`), and is never kept (`cut_short`).
+
+    The line is a rule: a failure Mendari knows for certain arose on its own side marks the
+    run; one it cannot tell from the service's own is the agent's. Its own side is its state at
+    that moment (its store too busy to say what the call needs, `store_busy`; the process told
+    to stop, `refuse_if_cut`; a daily count it keeps run out, `count_ran_out`), what a call goes
+    out through (every connection of its pools in use, its host short of what a connection
+    needs, its own egress proxy or outbound settings: `not_made`, `providers/http.py`), and
+    its own account at a service it calls (`account_refused`, `unreadable_token`). What a call
+    meets beyond it, as a live decision of the same case would, is the agent's: its service's
+    answers and failures, on the service's own account where it is the organization's or the
+    agent's, its time under the bounds it is served with (its own timeout, the decision's
+    deadline), and how it is set up here."""
 
     cut: Unavailable | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
@@ -174,8 +187,9 @@ def _marked(cause: Unavailable, failure: ProviderError) -> ProviderError:
 def not_made(cause: Unavailable, detail: str) -> ProviderError:
     """The failure of a remote call the deployment did not make (ADR-0029, point 4), because
     what it needs of Mendari's own could not be had now: its store too busy to say what the
-    call needs (`store_busy`), or a free connection to the service it calls, every one in use
-    (`ConnectionsFull`, `providers/http.py`). Its code is `unavailable`, which nothing else
+    call needs (`store_busy`), a free connection to the service, every one in use
+    (`ConnectionsFull`), what its host gives a connection (`OutOfResources`), or its own way out
+    (`OutboundFailed`: `providers/http.py`). Its code is `unavailable`, which nothing else
     makes but a run's refusal of its later calls (`refuse_if_cut`). A live decision so failed
     goes to a person, recorded; a run (`measuring`) is marked, makes no other call, and is never
     kept."""
@@ -201,6 +215,28 @@ def count_ran_out(refused: ProviderError, metric: str) -> ProviderError:
     if code == "budget_exhausted" or code == "quota_exhausted":
         return _marked(Exhausted(code, metric), refused)
     return refused
+
+
+def account_refused(refused: ProviderError, setting: str) -> ProviderError:
+    """`refused`, the failure of a remote call this deployment made on its own account, with its
+    own credential (`setting` names it: an `llm` variant's key, `MENDARI_AGENT_TOKEN`), as a live
+    decision records it. Where the service refused that account or its credential
+    (`credential_unavailable`, `insufficient_credit`, `rate_limited`: ADR-0029, point 4), which
+    says nothing of the agent and which an evaluation's own calls at once may be what reached,
+    a run (`measuring`) is marked (`AccountRefused`), makes no other call, and is never kept.
+    Any other failure is returned as it is."""
+    code = refused.code
+    if code == "credential_unavailable" or code == "insufficient_credit" or code == "rate_limited":
+        return _marked(AccountRefused(code, setting), refused)
+    return refused
+
+
+def unreadable_token(detail: str) -> ProviderError:
+    """The failure of a call whose organization's connection holds a token this deployment's own
+    keys cannot open (`credential_unavailable`, as a live decision records it): Mendari's own
+    state, told apart before any call is made, so a run (`measuring`) is marked
+    (`AccountRefused`, `unreadable`) and never kept."""
+    return _marked(AccountRefused("unreadable"), ProviderError("credential_unavailable", detail))
 
 
 def refuse_if_cut() -> None:

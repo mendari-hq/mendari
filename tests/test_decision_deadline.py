@@ -287,9 +287,13 @@ def test_post_json_clamps_its_timeout_to_what_remains() -> None:
     with deadline.decision_deadline(5):
         http.post_json(client, URL, {}, headers={}, timeout_s=30)
         http.post_json(client, URL, {}, headers={}, timeout_s=2)
-    assert set(seen[0].values()) == {30}  # outside a decision, as before
-    assert all(0 < step <= 5 for step in seen[1].values())  # connect, read, write, pool
-    assert set(seen[2].values()) == {2}
+    # Connect, read and write; a pooled connection is never waited for (ADR-0029, point 4: each
+    # pool holds one for every call the process may make at once), so its own wait is none.
+    steps = [{k: v for k, v in timeout.items() if k != "pool"} for timeout in seen]
+    assert {timeout["pool"] for timeout in seen} == {0.0}
+    assert set(steps[0].values()) == {30}  # outside a decision, as before
+    assert all(0 < step <= 5 for step in steps[1].values())
+    assert set(steps[2].values()) == {2}
     with deadline.decision_deadline(EXPIRED), pytest.raises(ProviderError) as error:
         http.post_json(client, URL, {}, headers={}, timeout_s=30)
     assert error.value.code == "timeout" and len(seen) == 3  # no request

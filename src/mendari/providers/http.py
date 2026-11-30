@@ -12,16 +12,30 @@ Inside a decision, every attempt waits at most what remains of its deadline
 at each step's: httpx bounds each step (connecting, the TLS handshake, each write and each read)
 by a timeout of its own, so on the clients Mendari calls with each step waits at most what
 remains of the attempt (`Budgeted`), and on any client a response read in chunks stops at its
-end. Not bounded, as before: looking a name up, and a name of the deployment's with several
-addresses, which is tried at each with what remained when connecting began.
+end. A name is looked up with what remains of it too (`looked_up`: the system's resolver cannot
+be ended from outside, so the lookup runs on a thread of its own, left to end on its own), and
+each address a name has is tried with what remains.
 
 Every call of the process goes out through a pool of connections the whole process shares (the
 deployment's client here, and `reach.public_client`). Each holds a connection for every call
 the process may make at once (`size_pools`: a server's slots, `server/capacity.py`
-`most_calls`; a command's workers), so that no call waits for one. A call that waits anyway
-until its time runs out was never sent: it is the deployment's failure, not the agent's
-(ADR-0029, point 4), and fails as one the deployment did not make (`not_made`, `unavailable`),
-which marks the run it belongs to (`ConnectionsFull`).
+`most_calls`; a command's workers), so no call waits for one, and none does: a call that finds
+every connection lent fails at once (`ConnectionsFull`, the deployment's). Its own time, its
+timeout, begins when it has its connection (`_Attempt`), so no time of Mendari's own is ever its
+service's; the decision's deadline, and a stop's drain, bound the whole.
+
+**Whose failure it is** (ADR-0029, point 4), by a rule: one Mendari knows for certain arose on
+its own side is the deployment's, and marks the run the call belongs to (`providers.base.Run`);
+one it cannot tell from the service's own is the agent's. `_failed` places each exception httpx
+raises, and `post_json` each status: `tests/test_failure_sides.py` holds every one to a table.
+The deployment's: a wait for a connection of its pools that ran out (`ConnectionsFull`), its
+host short of what a connection needs (`OutOfResources`: an errno of `LOCAL_ERRNOS`), its own
+way out (`OutboundFailed`: its egress proxy out of reach or refusing, `407` or `403`; outbound
+settings that make no client; a request that HTTP cannot carry), each a call not made
+(`not_made`, `unavailable`); and, for a call on its own account (`account`: an `llm`'s key,
+`MENDARI_AGENT_TOKEN`), that account's refusal (`account_refused`). The agent's, as a live
+decision of the same case would meet it: every other failure of the connection, every other
+status, the answer, and its time.
 
 A deployment may also list the origins its remote providers may be called at
 (`MENDARI_PROVIDER_ALLOWED_ORIGINS`, comma-separated, read as `MENDARI_FHIR_ALLOWED_SERVERS` is).
@@ -36,10 +50,13 @@ from __future__ import annotations
 
 import atexit
 import email.utils
+import errno
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -56,12 +73,14 @@ from mendari.core.text import well_formed
 from mendari.errors import (
     ConnectionsFull,
     MendariError,
+    OutboundFailed,
+    OutOfResources,
     ProviderError,
     ProviderErrorCode,
     Unavailable,
 )
 from mendari.providers import deadline
-from mendari.providers.base import not_made, store_busy
+from mendari.providers.base import account_refused, not_made, store_busy
 from mendari.standards.fhir_client import allowed_servers, origin_of
 
 MAX_RESPONSE_BYTES = 65_536
@@ -69,8 +88,27 @@ _LOCAL_HOST = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\]|::1)\Z")
 ALLOWED_ORIGINS_ENV = "MENDARI_PROVIDER_ALLOWED_ORIGINS"
 # Why a call was not made when the store was too busy to say where it may go (`store_busy`).
 ALLOW_LIST_BUSY = "the provider allow-list could not be read now: the database was busy"
-# Why a call was not made when every connection of its pool was in use until its time ran out.
+# Why a call was not made, for a reason of the deployment's own (`not_made`).
 CONNECTIONS_FULL = "every connection to the services this server calls was in use"
+OUT_OF_RESOURCES = "this server's host refused it what a connection needs"
+OUTBOUND_FAILED = "this deployment's egress proxy or outbound settings failed the call"
+# The errors a host's kernel gives a connection it has not the resources for: Mendari's own side,
+# never the service's (`_failed`). EAGAIN is Linux's at a connect with no local port left, and a
+# thread's that could not be started for a lookup (`looked_up`).
+LOCAL_ERRNOS = frozenset(
+    {errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM, errno.EADDRNOTAVAIL, errno.EAGAIN}
+)
+# What a proxy answers a call it refuses on its own account with (Proxy Authentication
+# Required; Forbidden, its own policy). Any other answer of a proxy's to a tunnel (a `502`, a
+# `504`) is the service out of its reach, which cannot be told from the service down.
+PROXY_REFUSALS = frozenset({403, 407})
+# What a lookup made outside a call waits at most (a connection's address checked as it is set):
+# within a call, what remains of it.
+LOOKUP_S = 5.0
+# The lookups under way at once: each runs on a thread of its own, which a resolver that does not
+# answer holds for its own time (10 s with glibc's defaults, measured), so this many at most.
+LOOKUPS_AT_ONCE = 32
+_LOOKUPS = threading.BoundedSemaphore(LOOKUPS_AT_ONCE)
 # The connections each pool holds where the process said nothing (`size_pools`): a command's
 # default workers, eight, and room to spare.
 DEFAULT_POOL_SIZE = 64
@@ -79,32 +117,115 @@ _POOL_LOCK = threading.Lock()
 _POOLED_CLIENT: httpx.Client | None = None
 _POOL_SIZE = DEFAULT_POOL_SIZE  # what each pool is to hold (`size_pools`)
 _POOLED_SIZE = 0  # what the deployment's client was built with
-# When the attempt under way ends (`time.monotonic`), for the steps of its connection to wait at
-# most until (`Budgeted`); None outside one. Per thread: one attempt per connection at a time.
-_ATTEMPT_ENDS: ContextVar[float | None] = ContextVar("attempt_ends", default=None)
+
+
+class _Attempt:
+    """One attempt's own time (`_post_once`): its `timeout_s`, from the moment it has its
+    connection, which `Budgeted` sees as the first step after its pool (connecting, or the first
+    write on a connection kept alive): never from when it asked its pool, so that no time of
+    Mendari's own is its service's. The decision's deadline and a stop's drain bound the whole
+    (`_within`)."""
+
+    def __init__(self, timeout_s: float) -> None:
+        self.timeout_s = timeout_s
+        self.began: float | None = None  # when it had its connection (`time.monotonic`)
+
+    def ends(self) -> float:
+        """When its own time is up; it begins at the first time this is asked."""
+        if self.began is None:
+            self.began = time.monotonic()
+        return self.began + self.timeout_s
+
+
+# The attempt under way, whose steps wait at most what remains of it (`Budgeted`); None outside
+# one. Per thread: one attempt per connection at a time.
+_ATTEMPT: ContextVar[_Attempt | None] = ContextVar("attempt", default=None)
 
 
 def _within(timeout: float | None, late: type[Exception]) -> float | None:
-    """`timeout`, or what remains of the attempt under way when that is less; `late` (httpcore's
-    timeout of the step) once nothing remains, so that no step starts after the attempt ends.
-    A process told to stop ends each attempt with its drain (`deadline.within_stop`): a step
-    started after the stop waits what is left of the drain at most."""
-    ends = _ATTEMPT_ENDS.get()
-    if ends is None:
+    """`timeout`, or what remains of the attempt under way when that is less (its own time,
+    begun when it had its connection, and the decision's deadline); `late` (httpcore's timeout of
+    the step) once nothing remains, so that no step starts after the attempt ends. A process
+    told to stop ends each attempt with its drain (`deadline.within_stop`): a step started
+    after the stop waits what is left of the drain at most."""
+    attempt = _ATTEMPT.get()
+    if attempt is None:
         return timeout
-    left = deadline.within_stop(ends) - time.monotonic()
+    left = deadline.within_stop(attempt.ends()) - time.monotonic()
+    remaining = deadline.remaining()  # the decision's deadline (the drain's, past a stop)
+    if remaining is not None:
+        left = min(left, remaining)
     if left <= 0:
         raise late("the attempt's time is up")
     return left if timeout is None else min(timeout, left)
 
 
+def looked_up(host: str, port: int, seconds: float) -> list[str]:
+    """Every address `host` resolves to (the system's resolver), in its order, once `seconds`
+    at most have passed: `TimeoutError` past them, the resolver's own `OSError` when it fails.
+    The resolver cannot be ended from outside, so the lookup runs on a thread of its own, at most
+    `LOOKUPS_AT_ONCE` at once, which is left to end on its own when the time is up (a resolver
+    that does not answer holds it 10 s with glibc's defaults: its `timeout` of 5 s, twice). An
+    IP address is its own, at once."""
+    try:
+        return [str(ipaddress.ip_address(host.strip("[]")))]
+    except ValueError:
+        pass
+    ends = time.monotonic() + seconds
+    slots = _LOOKUPS  # the one this lookup takes a place in, and gives back
+    if not slots.acquire(timeout=max(seconds, 0.0)):
+        raise TimeoutError("every lookup thread waits on a resolver that does not answer")
+    found: list[list[str] | OSError] = []
+    done = threading.Event()
+
+    def look() -> None:
+        try:
+            answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            found.append(list(dict.fromkeys(str(item[4][0]) for item in answers)))
+        except OSError as error:
+            found.append(error)
+        finally:
+            slots.release()
+            done.set()
+
+    try:
+        threading.Thread(target=look, name="mendari-lookup", daemon=True).start()
+    except RuntimeError:  # no thread left: pthread_create's own EAGAIN
+        slots.release()
+        raise OSError(errno.EAGAIN, "no thread could be started to look the name up") from None
+    if not done.wait(max(ends - time.monotonic(), 0.0)):
+        raise TimeoutError(f"the name was not looked up within {seconds:.1f} s")
+    result = found[0]
+    if isinstance(result, OSError):
+        raise result
+    return result
+
+
+def lookup(host: str, port: int) -> list[str]:
+    """Every address `host` resolves to (`looked_up`), the wait held to what remains of the call
+    under way, or to `LOOKUP_S` outside one."""
+    left = _within(None, TimeoutError)
+    return looked_up(host, port, LOOKUP_S if left is None else left)
+
+
+class ProxyUnreachable(httpcore.ConnectError):
+    """A connection to the deployment's own egress proxy that could not be made, or its TLS
+    handshake with the proxy (`Budgeted`, of a proxy's pool): Mendari's own side (`_failed`)."""
+
+
 class Budgeted(httpcore.SyncBackend):
     """httpcore's network backend, each step of a connection held to the attempt under way
-    (`_post_once`): connecting, the TLS handshake, each write and each read wait at most what
-    remains of it, and none starts after it. httpx's timeout bounds each step on its own, so a
-    server that answers a little inside each wait (its headers, then its body) could otherwise
-    hold an attempt for as many timeouts as it takes steps. The clients Mendari calls with
-    connect through it: the shared one (`_shared_client`) and `reach.public_client`."""
+    (`_post_once`): looking its name up (`looked_up`), connecting to each of its addresses in
+    turn, the TLS handshake, each write and each read wait at most what remains of it, and none
+    starts after it. httpx's timeout bounds each step on its own, so a server that answers a
+    little inside each wait (its headers, then its body) could otherwise hold an attempt for as
+    many timeouts as it takes steps. The clients Mendari calls with connect through it: the
+    shared one (`_shared_client`) and `reach.public_client`. A proxy's pool connects through one
+    made with `proxy=True`: what fails before its tunnel is open, connecting to the proxy or its
+    TLS, fails as `ProxyUnreachable`, the deployment's own."""
+
+    def __init__(self, *, proxy: bool = False) -> None:
+        self.proxy = proxy
 
     def connect_tcp(
         self,
@@ -114,21 +235,55 @@ class Budgeted(httpcore.SyncBackend):
         local_address: str | None = None,
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.NetworkStream:
-        stream = super().connect_tcp(
-            host,
-            port,
-            timeout=_within(timeout, httpcore.ConnectTimeout),
-            local_address=local_address,
-            socket_options=socket_options,
-        )
-        return _BudgetedStream(stream)
+        try:
+            stream = self._connected(host, port, timeout, local_address, socket_options)
+        except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+            if self.proxy:
+                raise ProxyUnreachable(str(error)) from error
+            raise
+        return _BudgetedStream(stream, host if self.proxy else None)
+
+    def _connected(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None,
+        local_address: str | None,
+        socket_options: Iterable[Any] | None,
+    ) -> httpcore.NetworkStream:
+        """A connection to the first of `host`'s addresses that takes one, each tried with what
+        remains of the attempt, the lookup too."""
+        left = _within(timeout, httpcore.ConnectTimeout)
+        try:
+            addresses = looked_up(host, port, LOOKUP_S if left is None else left)
+        except TimeoutError as error:
+            raise httpcore.ConnectTimeout(str(error)) from error
+        except OSError as error:  # as httpcore maps the resolver's own failure
+            raise httpcore.ConnectError(str(error)) from error
+        failed: Exception | None = None
+        for address in addresses:
+            try:
+                return super().connect_tcp(
+                    address,
+                    port,
+                    timeout=_within(timeout, httpcore.ConnectTimeout),
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+                failed = error
+        if failed is None:
+            raise httpcore.ConnectError(f"{host} has no address")
+        raise failed
 
 
 class _BudgetedStream(httpcore.NetworkStream):
-    """A connection's stream, each step held to the attempt under way (`Budgeted`)."""
+    """A connection's stream, each step held to the attempt under way (`Budgeted`). `proxy` is
+    the proxy's name on a stream to a proxy, whose TLS handshake with it is the proxy's own."""
 
-    def __init__(self, stream: httpcore.NetworkStream):
+    def __init__(self, stream: httpcore.NetworkStream, proxy: str | None = None):
         self._stream = stream
+        self._proxy = proxy
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
         return self._stream.read(max_bytes, _within(timeout, httpcore.ReadTimeout))
@@ -146,7 +301,12 @@ class _BudgetedStream(httpcore.NetworkStream):
         timeout: float | None = None,
     ) -> httpcore.NetworkStream:
         timeout = _within(timeout, httpcore.ConnectTimeout)
-        return _BudgetedStream(self._stream.start_tls(ssl_context, server_hostname, timeout))
+        try:
+            return _BudgetedStream(self._stream.start_tls(ssl_context, server_hostname, timeout))
+        except (httpcore.ConnectError, httpcore.ConnectTimeout) as error:
+            if self._proxy is not None and server_hostname == self._proxy:  # TLS with the proxy
+                raise ProxyUnreachable(str(error)) from error
+            raise
 
     def get_extra_info(self, info: str) -> Any:
         return self._stream.get_extra_info(info)
@@ -185,10 +345,11 @@ def _shared_client() -> httpx.Client:
                 follow_redirects=False,
                 limits=httpx.Limits(max_connections=_POOLED_SIZE, max_keepalive_connections=32),
             )
-            for transport in (_POOLED_CLIENT._transport, *_POOLED_CLIENT._mounts.values()):
+            direct = _POOLED_CLIENT._transport
+            for transport in (direct, *_POOLED_CLIENT._mounts.values()):
                 pool = getattr(transport, "_pool", None)  # None: a pattern with no proxy
                 if pool is not None:
-                    pool._network_backend = Budgeted()
+                    pool._network_backend = Budgeted(proxy=transport is not direct)
         return _POOLED_CLIENT
 
 
@@ -265,6 +426,22 @@ def require_listed(variable: str, allowed: frozenset[str]) -> None:
         )
 
 
+# A key or token a header carries: visible ASCII, no space, as an organization's token is held to
+# (`core/connections.py`), so that it can never break its header line.
+_SENDABLE = re.compile(r"[\x21-\x7e]+\Z")
+
+
+def sendable(credential: str, setting: str) -> str:
+    """`credential`, a key or token the deployment set (`setting` names where), when a header can
+    carry it; else `credential_unavailable`, before any connection is opened, whose words name the
+    setting and never its value."""
+    if not _SENDABLE.fullmatch(credential):
+        raise ProviderError(
+            "credential_unavailable", f"{setting} holds a character a header cannot carry"
+        )
+    return credential
+
+
 def is_local(endpoint: str) -> bool:
     try:
         return bool(_LOCAL_HOST.fullmatch(urlparse(endpoint).hostname or ""))
@@ -282,6 +459,7 @@ def post_json(
     max_bytes: int = MAX_RESPONSE_BYTES,
     retries: int = 0,
     allowed: bool = False,
+    account: str | None = None,
 ) -> Any:
     """POST `body` and return the parsed JSON response, or raise an audit-safe ProviderError.
 
@@ -295,20 +473,53 @@ def post_json(
     it (`providers/agent.py` `_secure`, which read the list and gives the client that opens
     public addresses only): the list is not asked again here. A `body` JSON cannot carry (NaN
     or an infinity, a string that is not UTF-8) is not sent either (`invalid_input`).
+
+    `account` names the setting that holds the deployment's own credential, for a call made on
+    the deployment's own account (an `llm` variant's key, `MENDARI_AGENT_TOKEN`): that account's
+    refusal (`credential_unavailable`, `insufficient_credit`, `rate_limited`) is then the
+    deployment's, and marks the run the call belongs to (`account_refused`, ADR-0029, point 4).
+    None, for a call on another's account (an organization's connection, an agent's own
+    endpoint), where the service's refusal is the agent's.
     """
+    try:
+        return _posted(client, endpoint, body, headers, timeout_s, max_bytes, retries, allowed)
+    except ProviderError as failed:
+        if account is not None:
+            raise account_refused(failed, account) from None
+        raise
+
+
+def _posted(
+    client: httpx.Client | None,
+    endpoint: str,
+    body: Mapping[str, Any],
+    headers: Mapping[str, str],
+    timeout_s: float,
+    max_bytes: int,
+    retries: int,
+    allowed: bool,
+) -> Any:
+    """`post_json`'s call, on any account."""
     if not allowed:
         require_allowed(endpoint, "Provider")
     content = _encoded(body)
     timeout = httpx.Timeout(deadline.clamp(timeout_s))  # past the deadline: nothing is opened
     use_pool = client is None and httpx.Client is _ORIGINAL_CLIENT
     own = client is None and not use_pool
-    session = (
-        client
-        if client is not None
-        else (
-            _shared_client() if use_pool else httpx.Client(timeout=timeout, follow_redirects=False)
+    try:
+        session = (
+            client
+            if client is not None
+            else (
+                _shared_client()
+                if use_pool
+                else httpx.Client(timeout=timeout, follow_redirects=False)
+            )
         )
-    )
+    except (ValueError, ImportError, OSError):
+        # The client reads the deployment's outbound settings as it is built (a proxy whose
+        # address it does not speak, a CA bundle it cannot read): no call can go out.
+        raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     try:
         for attempt in range(retries + 1):
             try:
@@ -389,11 +600,14 @@ def _post_once(
     httpx's timeout bounds each step on its own, so an answer arriving a little inside each wait
     would otherwise hold the caller as long as the server likes. Each step of a connection the
     attempt makes through `Budgeted` waits at most until its end, and each chunk of the answer
-    is checked against it, on any client."""
+    is checked against it, on any client. Its time begins when it has its connection
+    (`_Attempt`), and it waits for none: a pool with every connection lent fails it at once
+    (`pool=0`, `ConnectionsFull`), since each pool holds one for every call the process may make
+    at once (`size_pools`). A status is placed here, an exception by `_failed`."""
     allowed = deadline.clamp(timeout_s)
-    timeout = httpx.Timeout(allowed)
-    stop_at = time.monotonic() + allowed
-    attempt = _ATTEMPT_ENDS.set(stop_at)
+    timeout = httpx.Timeout(allowed, pool=0.0)
+    own = _Attempt(timeout_s)
+    attempt = _ATTEMPT.set(own)
     try:
         with session.stream(
             "POST",
@@ -410,30 +624,89 @@ def _post_once(
                 raise ProviderError("credential_unavailable", f"HTTP {status}")
             if status == 402:  # e.g. the AI Gateway's credit balance is empty
                 raise ProviderError("insufficient_credit")
+            if status == 407:  # a forward proxy's own refusal: the deployment's egress proxy
+                raise not_made(OutboundFailed(), OUTBOUND_FAILED)
             if not response.is_success:
                 raise ProviderError("provider_unavailable", f"HTTP {status}")
             chunks, size = [], 0
             for chunk in response.iter_bytes():
                 deadline.refuse_if_past()  # a slow answer stops at the decision's deadline
-                if time.monotonic() > stop_at:  # and at its own timeout
+                if time.monotonic() > own.ends():  # and at its own timeout
                     raise ProviderError("timeout", "the answer took longer than its timeout")
                 size += len(chunk)
                 if size > max_bytes:
                     raise ProviderError("invalid_response", "response too large")
                 chunks.append(chunk)
-    except httpx.PoolTimeout:
-        # Every connection of the process's pool was in use until the attempt's time ran out:
-        # the call was never sent, which says nothing of the service it was for (ADR-0029).
-        raise not_made(ConnectionsFull(), CONNECTIONS_FULL) from None
-    except httpx.TimeoutException:
-        raise ProviderError("timeout") from None
     except httpx.HTTPError as error:
-        raise ProviderError("provider_unavailable", type(error).__name__) from None
+        raise _failed(error) from None
+    except UnicodeEncodeError:
+        # A header HTTP cannot carry (a key or token that is not ASCII): every one is checked
+        # where it is read, so it is the request Mendari formed, never the service's answer.
+        raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     finally:
-        _ATTEMPT_ENDS.reset(attempt)
+        _ATTEMPT.reset(attempt)
     try:
         # Half a character in an answer (a text cut mid-emoji) is read as U+FFFD: every
         # provider's answer is text a record can keep and a response can carry.
         return well_formed(json.loads(b"".join(chunks)))
     except (ValueError, RecursionError):
         raise ProviderError("invalid_response", "body is not JSON") from None
+
+
+def _failed(error: httpx.HTTPError) -> ProviderError:
+    """The failure of an attempt that raised `error`, placed on the side it arose on (ADR-0029,
+    point 4; `tests/test_failure_sides.py` places every class httpx defines). The deployment's
+    where Mendari knows for certain it arose on its own side, a call not made (`not_made`,
+    which marks its run): every connection of its pool in use (`ConnectionsFull`); its host
+    short of what a connection needs (`OutOfResources`: an errno of `LOCAL_ERRNOS` behind it);
+    its own way out (`OutboundFailed`): its egress proxy out of reach (`ProxyUnreachable`) or
+    refusing the tunnel on its own account (`PROXY_REFUSALS`), a request HTTP cannot carry or a
+    scheme the client does not speak, which only Mendari's own forming or settings make. Else
+    the agent's, which cannot be told from its service's own: `timeout` for a wait that ran
+    out, `provider_unavailable` for the rest (a connection refused, reset or cut, a name that
+    does not resolve, an answer that breaks HTTP, a proxy that could not reach the service)."""
+    if isinstance(error, httpx.PoolTimeout):
+        # Every connection of the process's pool was in use: the call was never sent, which says
+        # nothing of the service it was for.
+        return not_made(ConnectionsFull(), CONNECTIONS_FULL)
+    if _local_errno(error) is not None:
+        return not_made(OutOfResources(), OUT_OF_RESOURCES)
+    if (
+        _behind(error, ProxyUnreachable)
+        or isinstance(error, httpx.LocalProtocolError | httpx.UnsupportedProtocol)
+        or (isinstance(error, httpx.ProxyError) and _proxy_status(error) in PROXY_REFUSALS)
+    ):
+        return not_made(OutboundFailed(), OUTBOUND_FAILED)
+    if isinstance(error, httpx.TimeoutException):
+        return ProviderError("timeout")
+    return ProviderError("provider_unavailable", type(error).__name__)
+
+
+def _causes(error: BaseException) -> Iterable[BaseException]:
+    """`error` and what it was raised from, or during, in turn (httpx raises its own error from
+    httpcore's, and httpcore its own from the socket's `OSError`)."""
+    seen: set[int] = set()
+    found: BaseException | None = error
+    while found is not None and id(found) not in seen:
+        seen.add(id(found))
+        yield found
+        found = found.__cause__ or found.__context__
+
+
+def _local_errno(error: BaseException) -> int | None:
+    """The errno of `LOCAL_ERRNOS` behind `error`, if one is: the host's own refusal."""
+    for cause in _causes(error):
+        if isinstance(cause, OSError) and cause.errno in LOCAL_ERRNOS:
+            return cause.errno
+    return None
+
+
+def _behind(error: BaseException, kind: type[BaseException]) -> bool:
+    return any(isinstance(cause, kind) for cause in _causes(error))
+
+
+def _proxy_status(error: httpx.ProxyError) -> int | None:
+    """The status a proxy answered the tunnel's `CONNECT` with: httpcore's message begins with
+    it (`407 Proxy Authentication Required`); None where it does not (a SOCKS proxy's)."""
+    found = re.match(r"\s*(\d{3})\b", str(error))
+    return int(found.group(1)) if found else None

@@ -16,10 +16,12 @@ an OperationOutcome on FHIR routes (`transient`; `no-store` for a store that wri
 FHIR R4's code for a persistent store that is unavailable; `processing` for `PartlyDone`, which
 is not to be sent again unchanged), else JSON (CDS Hooks give an error no body of their own).
 A wait on the database that ran out (`StoreBusy`, ADR-0029), work that calls a model refused for
-want of a slot (`Overloaded`), and work a stop cut short (`Stopping`), or a wait for a connection
-to the services the server calls (`ConnectionsFull`), carry a `Retry-After` drawn between 1 and
-3 s (`retry_after_busy`): a fixed time would bring back together the callers that failed
-together; work a daily count cut short (`Exhausted`) is a `429` until midnight. The
+want of a slot (`Overloaded`), and work a stop cut short (`Stopping`), a wait for a connection to
+the services the server calls (`ConnectionsFull`) or a host short of what a connection needs
+(`OutOfResources`), carry a `Retry-After` drawn between 1 and 3 s (`retry_after_busy`): a fixed
+time would bring back together the callers that failed together; work a daily count cut short
+(`Exhausted`) is a `429` until midnight, and one its own account's rate limit cut short
+(`AccountRefused`) a `429` for a minute (`RATE_LIMIT_RETRY_S`). The
 security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a decision
 made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation run and not
 kept (`EvaluationUnrecorded`, `EvaluationCut`).
@@ -47,6 +49,7 @@ from mendari.core import clock
 from mendari.core.db import kept
 from mendari.core.https_only import is_local_host
 from mendari.errors import (
+    AccountRefused,
     AgentNotFoundError,
     AgentValidationError,
     AuthError,
@@ -65,6 +68,7 @@ from mendari.errors import (
     MendariError,
     NoAssignment,
     NoteError,
+    OutOfResources,
     Overloaded,
     PartlyDone,
     PrefetchRequired,
@@ -109,6 +113,9 @@ _STATUS = {
 }
 # The least and the most `Retry-After` a busy store's 503 gives, in whole seconds.
 BUSY_RETRY_S = (1, 3)
+# The `Retry-After` of work that a service's rate limit on this deployment's own account cut short
+# (`AccountRefused`): providers count their limits by the minute (requests and tokens a minute).
+RATE_LIMIT_RETRY_S = 60
 # A provider that cannot answer: not set up here, or the upstream service failed; never a client
 # error.
 _PROVIDER_STATUS = {
@@ -170,7 +177,7 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     code = _ISSUE_TYPE.get(status, "processing")
     if isinstance(error, AgentNotFoundError):
         code = "not-found"
-    if isinstance(error, StoreBusy | Overloaded | Stopping | ConnectionsFull):
+    if isinstance(error, StoreBusy | Overloaded | Stopping | ConnectionsFull | OutOfResources):
         code = "transient"
     if isinstance(error, WritesRefused):
         code = "no-store"  # FHIR R4: the persistent store is unavailable (a kind of transient)
@@ -189,16 +196,21 @@ def retry_after_busy() -> int:
 def retry_headers(error: MendariError) -> dict[str, str]:
     """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, for a
     daily budget or quota, which start over at local midnight (and work one cut short,
-    `Exhausted`), and for a busy store, a full process, work a stop cut short and a wait for a
-    connection to the services the server calls (drawn between 1 and 3 s: sent again, another
-    instance takes it, or this one once a connection is free)."""
+    `Exhausted`), for work a service's rate limit on this deployment's own account cut short (a
+    minute), and for a busy store, a full process, work a stop cut short, a wait for a connection
+    to the services the server calls and a host short of what one needs (drawn between 1 and 3
+    s: sent again, another instance takes it, or this one once it has room). None where asking
+    again soon changes nothing (a store that writes nothing, the deployment's own egress or
+    credentials, which a person sets right)."""
     cause = error.cause if isinstance(error, EvaluationCut) else error
     spent = isinstance(error, ProviderError) and error.code in _SPENT
     if isinstance(error, RateLimited):
         seconds = error.retry_after
     elif spent or isinstance(cause, Exhausted):
         seconds = clock.seconds_until_tomorrow()
-    elif isinstance(cause, StoreBusy | Overloaded | Stopping | ConnectionsFull):
+    elif isinstance(cause, AccountRefused) and cause.reason == "rate_limited":
+        seconds = RATE_LIMIT_RETRY_S
+    elif isinstance(cause, StoreBusy | Overloaded | Stopping | ConnectionsFull | OutOfResources):
         seconds = retry_after_busy()
     else:
         return {}
@@ -229,9 +241,10 @@ def log_busy(error: StoreBusy) -> None:
 
 def log_cut(error: EvaluationCut) -> None:
     """The security log's line for an evaluation the deployment cut short (ADR-0029, point 4):
-    `eval.unrecorded` with what cut it (`stop`, `budget_exhausted`, `quota_exhausted`,
-    `connections`) and, as `count`, the remote calls whose usage the ledger could not keep
-    either."""
+    `eval.unrecorded` with what cut it (`errors.CutReason`: `stop`, `budget_exhausted`,
+    `quota_exhausted`, `connections`, `resources`, `outbound`, or the deployment's own account
+    refused: `credential_unavailable`, `insufficient_credit`, `rate_limited`, `unreadable`) and,
+    as `count`, the remote calls whose usage the ledger could not keep either."""
     security_log.event(
         "eval.unrecorded", outcome="error", reason=error.reason, count=error.calls_unkept
     )

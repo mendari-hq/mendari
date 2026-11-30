@@ -95,9 +95,6 @@ SAID: Mapping[str, str] = {
     ),
     "timeout": "It did not answer in time.",
     "credential_unavailable": "It refused the request: the token is missing, wrong or expired.",
-    "unreadable": (
-        "The saved token could not be opened with this deployment's keys: set the token again."
-    ),
     "provider_unavailable": "It could not be reached, or it answered with an error.",
     "invalid_response": "It answered, but not in the form this agent's questions need.",
     "invalid_endpoint": "Its address is not one this deployment may call.",
@@ -411,9 +408,10 @@ def add_connection_routes(
         if example is None:
             raise HTTPException(409, "this agent carries no synthetic example to check with")
         case, inputs = example
-        # A call the deployment stopped (its connection, or the allow-list, not read: a busy
-        # store; a stop; a daily count that ran out) says nothing of the service: the check is
-        # refused, to send again (`Unavailable`), never "it could not answer".
+        # A call that failed on the deployment's own side (its store too busy to read the
+        # connection or the allow-list, a stop, a daily count, its connections or its host, its
+        # egress, its own account or keys: ADR-0029, point 4) says nothing of the service: the
+        # check is refused with what to do (`Unavailable`), never "it could not answer".
         with measuring() as run:
             checked = [_checked(leaf, inputs) for leaf in leaves]
         cut = run.cut_short()
@@ -457,14 +455,14 @@ def _checked(leaf: AgentProvider, inputs: Mapping[str, Any]) -> dict[str, Any]:
             leaf.preflight()
             output = leaf.answer(inputs)
     except ProviderError as error:
-        unreadable = error.code == "credential_unavailable" and "source" not in answered
-        code = "unreadable" if unreadable else error.code
+        # A token this deployment's keys cannot open, the deployment's own egress, its own account
+        # refused: each marks the check's run, which is refused whole (`check_connection`).
         answered.setdefault("source", "organization")
         return {
             **answered,
             "ok": False,
-            "problem": code,
-            "said": SAID.get(code, OTHER),
+            "problem": error.code,
+            "said": SAID.get(error.code, OTHER),
             "latency_ms": round((time.perf_counter() - started) * 1000),
         }
     latency = round((time.perf_counter() - started) * 1000)

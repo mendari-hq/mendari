@@ -51,6 +51,7 @@ from mendari.providers.base import (
     MAX_CALL_TOKENS,
     Provider,
     ProviderOutput,
+    account_refused,
     batch_state,
     finite_number,
     read_problems,
@@ -60,7 +61,7 @@ from mendari.providers.base import (
 from mendari.providers.batch import batched_answer, unwrap
 from mendari.providers.calibration import rescale
 from mendari.providers.credentials import vercel_oidc_token
-from mendari.providers.http import is_local, post_json, require_secure
+from mendari.providers.http import is_local, post_json, require_secure, sendable
 from mendari.providers.repeat import MAX_RUNS, MIN_RUNS, repeated
 from mendari.providers.signals import Signals
 
@@ -253,7 +254,13 @@ class LlmProvider(Provider):
         require_secure(self.base_url, "LLM")
         refuse_if_over_quota()  # over quota: no credential fetched, no call
         deadline.refuse_if_past()  # past the decision's deadline: likewise
-        token = self._token()
+        # The model is called on the deployment's own account (ADR-0029, point 4): a key it has
+        # not, or one its endpoint refuses, its credit or its rate limit, is the deployment's.
+        account = key_setting(self.base_url)
+        try:
+            token = self._token()
+        except ProviderError as missing:
+            raise account_refused(missing, account) from None
         deadline.refuse_if_past()  # a credential fetch can take the rest of it
         questions = {key: q for provider in batch for key, q in provider.questions.items()}
         state = batch_state(inputs, [provider.settings.state_fields for provider in batch])
@@ -271,6 +278,7 @@ class LlmProvider(Provider):
             headers=headers,
             timeout_s=self.settings.timeout_ms / 1000,
             retries=1,
+            account=account,
         )
         distributions, usage, problems = parse_response(raw, questions)
         self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
@@ -353,18 +361,27 @@ class LlmProvider(Provider):
         return body
 
 
+def key_setting(base_url: str) -> str:
+    """The setting that holds the deployment's key for its model endpoint: the AI Gateway's, or
+    `LLM_API_KEY` for any other."""
+    return API_KEY_ENV if base_url == GATEWAY_URL else LOCAL_KEY_ENV
+
+
 def bearer_token(base_url: str) -> str | None:
     """The key a call to the deployment's model endpoint carries, or None when it needs none:
     the AI Gateway's (`AI_GATEWAY_API_KEY`, then the deployment's Vercel OIDC token), or
-    `LLM_API_KEY` for any other endpoint, which a server on this machine may do without."""
+    `LLM_API_KEY` for any other endpoint, which a server on this machine may do without. One a
+    header cannot carry is `credential_unavailable` (`http.sendable`)."""
     if base_url == GATEWAY_URL:
-        return os.environ.get(API_KEY_ENV, "").strip() or vercel_oidc_token()
+        key = os.environ.get(API_KEY_ENV, "").strip()
+        return sendable(key, API_KEY_ENV) if key else vercel_oidc_token()
     if is_local(base_url):
-        return os.environ.get(LOCAL_KEY_ENV, "").strip() or None
+        key = os.environ.get(LOCAL_KEY_ENV, "").strip()
+        return sendable(key, LOCAL_KEY_ENV) if key else None
     key = os.environ.get(LOCAL_KEY_ENV, "").strip()
     if not key:
         raise ProviderError("credential_unavailable", f"set {LOCAL_KEY_ENV}")
-    return key
+    return sendable(key, LOCAL_KEY_ENV)
 
 
 def can_complete() -> None:
@@ -421,6 +438,7 @@ def complete_json(
         headers=headers,
         timeout_s=timeout_s,
         retries=1,
+        account=key_setting(base_url),
     )
     return _answered(raw), _usage(raw)
 

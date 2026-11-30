@@ -1,0 +1,674 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0029, point 4: whose failure each failure of a remote call is, by a rule (re-check 3: the
+design question, n3, and what the lead added).
+
+**The rule.** A failure Mendari knows for certain arose on its own side is the deployment's: it
+marks the run the call belongs to (`providers.base.Run`: an evaluation, a job's slice, a
+connection's check), which is refused with what to do and never kept. One Mendari cannot tell
+from the service's own is the agent's, as a live decision of the same case would meet it, and a
+run counts it. Each run's figures count a failed call as an answer that failed and a case that
+does not automate as no automated miss, so a failure of the deployment's counted there reads
+safer than the agent is.
+
+- **Every exception httpx raises, and every status, is placed** (`EXCEPTIONS`, `STATUSES`): an
+  httpx that adds a class fails here until someone places it.
+- **The deployment's own account**: a call made with its own credential (an `llm` variant's key;
+  `MENDARI_AGENT_TOKEN` at `MENDARI_AGENT_URL`) whose service refuses it (`401`, `403`), finds
+  its credit spent (`402`) or its rate limit reached (`429`), a key it has not, and an
+  organization's saved token its own keys cannot open (n3).
+- **The agent's own account**: an organization's connection, or an agent's own endpoint: the
+  same refusals are the service's, counted as a live decision would meet them.
+- **The deployment's way out**: its egress proxy, out of reach or refusing the tunnel (`407`,
+  `403`), and its host short of what a connection needs (a real `EMFILE`, in a process of its
+  own).
+- **A name's lookup is held to the call's time**: a resolver that does not answer holds the
+  system's lookup 10 s with glibc's defaults (measured in the release's image), which neither a
+  call's timeout nor a stop's drain ended.
+- **A live decision is unchanged by all of it**: it records the failure and goes to a person.
+
+The route tests run on SQLite and Postgres (`db_target`)."""
+
+from __future__ import annotations
+
+import errno
+import json
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpcore
+import httpx
+import pytest
+
+from mendari.errors import (
+    AccountRefused,
+    ConnectionsFull,
+    EvaluationCut,
+    OutboundFailed,
+    OutOfResources,
+    ProviderError,
+)
+from mendari.providers import deadline, http
+from mendari.providers.agent import AgentProvider
+from mendari.providers.base import measuring
+from tests.conftest import CALM_ANSWERS, CALM_VERSION, ROOT, security_lines
+from tests.test_agent_connections import (  # noqa: F401 - fixtures
+    DEMO,
+    TOKEN,
+    Outside,
+    lite,
+    looked_up,
+    outside,
+    put,
+)
+from tests.test_cut_evaluations import CALM, DATASET, EVALS
+from tests.test_store_busy import server
+from tests.test_store_uploads import ORG_A, Store
+from tests.test_usage_ledger import completion, even, gateway
+
+DEPLOYMENT, AGENT = "deployment", "agent"
+LLM = {"router": "llm", "screen": "llm"}
+
+# Every exception class httpx raises, where `_failed` places it, and why. A `ConnectError`, a
+# `ReadError` or a `WriteError` that the host's own refusal is behind, and a `ProxyError` that is
+# the proxy's own refusal, are the deployment's too (`test_a_connection_s_failure_is_the_...`).
+EXCEPTIONS: dict[type[httpx.HTTPError], tuple[str, str]] = {
+    httpx.PoolTimeout: (DEPLOYMENT, "every connection of the process's own pool was in use"),
+    httpx.LocalProtocolError: (DEPLOYMENT, "the request Mendari formed broke HTTP's rules"),
+    httpx.UnsupportedProtocol: (DEPLOYMENT, "a scheme only the deployment's settings can name"),
+    httpx.ConnectTimeout: (AGENT, "the service, or the way to it, took no connection in time"),
+    httpx.ReadTimeout: (AGENT, "the service's own time"),
+    httpx.WriteTimeout: (AGENT, "the service took no more of the request in time"),
+    httpx.TimeoutException: (AGENT, "as its kinds are"),
+    httpx.ConnectError: (AGENT, "refused, unreachable, its name not found: the service's"),
+    httpx.ReadError: (AGENT, "the service's connection broke"),
+    httpx.WriteError: (AGENT, "the service's connection broke"),
+    httpx.CloseError: (AGENT, "the service's connection broke"),
+    httpx.NetworkError: (AGENT, "as its kinds are"),
+    httpx.RemoteProtocolError: (AGENT, "the service's answer broke HTTP's rules"),
+    httpx.ProtocolError: (AGENT, "as the service's answer"),
+    httpx.ProxyError: (AGENT, "the proxy could not reach the service (a 502, a 504)"),
+    httpx.TransportError: (AGENT, "as its kinds are"),
+    httpx.DecodingError: (AGENT, "the service's answer could not be decoded"),
+    httpx.TooManyRedirects: (AGENT, "the service's redirects (none is followed)"),
+    httpx.RequestError: (AGENT, "as its kinds are"),
+    httpx.HTTPStatusError: (AGENT, "a status (none is raised so: `STATUSES`)"),
+    httpx.HTTPError: (AGENT, "as its kinds are"),
+}
+# Every status `post_json` reads, its code, and its side for a call on the deployment's own
+# account (an `llm`'s key, `MENDARI_AGENT_TOKEN`) and on another's (an organization's connection,
+# an agent's own endpoint). Any status not named is placed as `OTHER` is.
+STATUSES: dict[int, tuple[str, str, str]] = {
+    401: ("credential_unavailable", DEPLOYMENT, AGENT),
+    403: ("credential_unavailable", DEPLOYMENT, AGENT),
+    402: ("insufficient_credit", DEPLOYMENT, AGENT),
+    429: ("rate_limited", DEPLOYMENT, AGENT),
+    407: ("unavailable", DEPLOYMENT, DEPLOYMENT),  # a forward proxy's own refusal
+    529: ("provider_unavailable", AGENT, AGENT),  # the service overloaded, whoever's account
+    500: ("provider_unavailable", AGENT, AGENT),
+    503: ("provider_unavailable", AGENT, AGENT),
+    404: ("provider_unavailable", AGENT, AGENT),
+}
+OTHER = 418
+
+
+def subclasses(kind: type[httpx.HTTPError]) -> set[type[httpx.HTTPError]]:
+    found = {kind}
+    for sub in kind.__subclasses__():
+        found |= subclasses(sub)
+    return found
+
+
+def made(kind: type[httpx.HTTPError], message: str = "zq-the-failure") -> httpx.HTTPError:
+    if issubclass(kind, httpx.HTTPStatusError):
+        request = httpx.Request("POST", "https://agent.test/decide")
+        return kind(message, request=request, response=httpx.Response(500, request=request))
+    return kind(message)
+
+
+def side_of(error: httpx.HTTPError) -> tuple[str, str]:
+    """(side, code) `_failed` gives `error`, in a run."""
+    with measuring() as run:
+        failed = http._failed(error)
+    return (DEPLOYMENT if run.cut is not None else AGENT), failed.code
+
+
+def caused(kind: type[httpx.HTTPError], cause: BaseException) -> httpx.HTTPError:
+    """`kind` as httpx raises it from httpcore's error, raised from `cause` (httpcore maps a
+    socket's `OSError` so)."""
+    core = httpcore.ConnectError(str(cause))
+    core.__cause__ = cause
+    error = made(kind, str(core))
+    error.__cause__ = core
+    return error
+
+
+def test_every_exception_httpx_raises_is_placed_on_one_side() -> None:
+    raised = subclasses(httpx.HTTPError)
+    assert raised == set(EXCEPTIONS), (
+        f"place these in EXCEPTIONS (and in `http._failed`): {raised ^ set(EXCEPTIONS)}"
+    )
+    placed = {kind: side_of(made(kind))[0] for kind in raised}
+    assert placed == {kind: side for kind, (side, _) in EXCEPTIONS.items()}
+    assert side_of(made(httpx.PoolTimeout)) == (DEPLOYMENT, "unavailable")
+    assert side_of(made(httpx.ReadTimeout)) == (AGENT, "timeout")
+    assert side_of(made(httpx.RemoteProtocolError)) == (AGENT, "provider_unavailable")
+
+
+@pytest.mark.parametrize(
+    ("number", "side"),
+    [
+        (errno.EMFILE, DEPLOYMENT),  # this process's descriptors
+        (errno.ENFILE, DEPLOYMENT),  # the host's
+        (errno.ENOBUFS, DEPLOYMENT),
+        (errno.ENOMEM, DEPLOYMENT),
+        (errno.EADDRNOTAVAIL, DEPLOYMENT),  # no local port left
+        (errno.EAGAIN, DEPLOYMENT),  # Linux's word for the same, and a lookup's thread's
+        (errno.ECONNREFUSED, AGENT),
+        (errno.ECONNRESET, AGENT),
+        (errno.EHOSTUNREACH, AGENT),
+        (errno.ENETUNREACH, AGENT),
+        (errno.ETIMEDOUT, AGENT),
+    ],
+)
+def test_a_connection_s_failure_is_the_deployment_s_where_its_own_host_refused_it(
+    number: int, side: str
+) -> None:
+    for kind in (httpx.ConnectError, httpx.ReadError, httpx.WriteError):
+        found, code = side_of(caused(kind, OSError(number, "zq")))
+        assert found == side, (kind, errno.errorcode[number])
+        assert code == ("unavailable" if side == DEPLOYMENT else "provider_unavailable")
+    with measuring() as run:
+        http._failed(caused(httpx.ConnectError, OSError(errno.EMFILE, "zq")))
+    if side == DEPLOYMENT:
+        assert isinstance(run.cut, OutOfResources)
+    found, _ = side_of(caused(httpx.ConnectError, socket.gaierror(socket.EAI_NONAME, "zq")))
+    assert found == AGENT  # a name that does not resolve: the service's, or cannot be told
+
+
+def test_the_deployment_s_proxy_is_the_deployment_s_and_what_it_cannot_reach_the_agent_s() -> None:
+    unreachable = caused(httpx.ConnectError, http.ProxyUnreachable("zq: refused"))
+    assert side_of(unreachable) == (DEPLOYMENT, "unavailable")
+    for said, side in (
+        ("407 Proxy Authentication Required", DEPLOYMENT),
+        ("403 Forbidden", DEPLOYMENT),
+        ("502 Bad Gateway", AGENT),  # the service out of the proxy's reach
+        ("504 Gateway Timeout", AGENT),
+        ("SOCKS handshake failed", AGENT),
+    ):
+        assert side_of(made(httpx.ProxyError, said))[0] == side, said
+    with measuring() as run:
+        http._failed(made(httpx.ProxyError, "407 Proxy Authentication Required"))
+    assert isinstance(run.cut, OutboundFailed)
+
+
+@pytest.mark.parametrize("status", [*STATUSES, OTHER])
+def test_every_status_is_placed_by_whose_account_the_call_is_on(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, deployment_s, another_s = STATUSES.get(status, STATUSES[500])
+    monkeypatch.setattr(http, "_sleep", lambda seconds: None)  # 429 and 529 are tried twice
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status)))
+    for account, side in (("MENDARI_AGENT_TOKEN", deployment_s), (None, another_s)):
+        with measuring() as run, pytest.raises(ProviderError) as failed:
+            http.post_json(
+                client, "https://agent.test/decide", {}, headers={}, timeout_s=5, retries=1,
+                account=account,
+            )  # fmt: skip
+        assert failed.value.code == code, (status, account)
+        assert (DEPLOYMENT if run.cut is not None else AGENT) == side, (status, account)
+        if run.cut is not None and code != "unavailable":
+            assert isinstance(run.cut, AccountRefused) and run.cut.setting == account
+
+
+# -- the deployment's own account, through the evaluation route -------------------------------
+
+
+def answering(statuses: Callable[[int], int]) -> tuple[list[int], Callable[[httpx.Request], Any]]:
+    """A model endpoint that answers its `n`th call (from 1) with `statuses(n)`: a priced answer
+    for 200, an empty refusal otherwise (a rate limit's `Retry-After` too long to wait out)."""
+    calls: list[int] = []
+    lock = threading.Lock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        with lock:
+            calls.append(1)
+            status = statuses(len(calls))
+        if status == 200:
+            return httpx.Response(200, json=completion(even(request)))
+        return httpx.Response(status, headers={"retry-after": "30"})
+
+    return calls, handler
+
+
+def cut_said(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    said = security_lines(capsys.readouterr().out)
+    return [line["reason"] for line in said if line["event"] == "eval.unrecorded"]
+
+
+def test_an_evaluation_its_model_s_rate_limit_cut_is_refused_for_a_minute_and_never_kept(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The deployment's model account answers its first four calls, then turns the rest away
+    (`429`): the evaluation's own eight calls at once are what reach such a limit, and the cases
+    it turned away would read as answers that failed. Refused, a `429` for a minute, nothing
+    kept; no call made after the refusal but those already under way."""
+    calls, handler = answering(lambda n: 200 if n <= 4 else 429)
+    gateway(monkeypatch, handler)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    capsys.readouterr()
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 429, answer.text
+    assert answer.headers["retry-after"] == "60"
+    body = answer.json()
+    assert body["error"] == EvaluationCut.__name__
+    assert "rate limit" in body["detail"] and "send it again in a minute" in body["detail"]
+    assert cut_said(capsys) == ["rate_limited"]
+    assert client.get("/api/evals").json() == []
+    assert len(calls) <= 4 + 8  # those it answered, and at most one under way on each worker
+
+
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [
+        (402, "out of credit"),
+        (401, "AI_GATEWAY_API_KEY"),
+        (403, "AI_GATEWAY_API_KEY"),
+    ],
+)
+def test_an_evaluation_its_model_account_refused_is_refused_with_what_to_do(
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    said: str,
+) -> None:
+    """Out of credit, or its key refused: a `503` with no `Retry-After` (asked again soon, it
+    fails the same), whose words say who acts and on what. Nothing is kept."""
+    _, handler = answering(lambda n: status)
+    gateway(monkeypatch, handler)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    capsys.readouterr()
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 503, answer.text
+    assert "retry-after" not in answer.headers
+    assert answer.json()["error"] == EvaluationCut.__name__
+    assert (
+        said in answer.json()["detail"]
+        and "whoever runs this deployment" in (answer.json()["detail"])
+    )
+    reason = "insufficient_credit" if status == 402 else "credential_unavailable"
+    assert cut_said(capsys) == [reason]
+    assert client.get("/api/evals").json() == []
+
+
+def test_an_evaluation_whose_model_key_is_missing_makes_no_call_and_says_which(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model endpoint of the deployment's own (`LLM_BASE_URL`) and no `LLM_API_KEY`: every
+    case failed as `credential_unavailable`, and the report was kept with no case automated."""
+    calls, handler = answering(lambda n: 200)
+    gateway(monkeypatch, handler)
+    monkeypatch.delenv("AI_GATEWAY_API_KEY")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.test/v1")
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 503, answer.text
+    assert "LLM_API_KEY" in answer.json()["detail"]
+    assert calls == [] and client.get("/api/evals").json() == []
+
+
+def test_a_live_decision_is_unchanged_by_its_model_account_s_refusal(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a run is cut: a live decision records the failure and goes to a person, as before."""
+    _, handler = answering(lambda n: 429)
+    gateway(monkeypatch, handler)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    decided = client.post(
+        "/api/agents/mendari-test/triage/decide",
+        json={"message": {"subject": "refill", "body": "a refill please"}},
+    )
+    assert decided.status_code == 200, decided.text
+    assert set(decided.json()["errors"].values()) == {"rate_limited"}
+    assert decided.json()["outcome"] != "AUTO"
+
+
+def deployment_agent(monkeypatch: pytest.MonkeyPatch, status: int) -> list[str | None]:
+    """The deployment's own agent service (`MENDARI_AGENT_URL`, with `MENDARI_AGENT_TOKEN`),
+    answering `status`: the list gets each call's `Authorization`."""
+    monkeypatch.setenv("MENDARI_AGENT_URL", "https://agent.test/v1/decide")
+    monkeypatch.setenv("MENDARI_AGENT_TOKEN", "zq-deployment-token")
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        if status != 200:
+            return httpx.Response(status, headers={"retry-after": "30"})
+        asked = [question["key"] for question in json.loads(request.content)["questions"]]
+        answers = {key: CALM_ANSWERS[key] for key in asked}
+        body = {"model": "calm-agent", "service_version": CALM_VERSION, "answers": answers}
+        return httpx.Response(200, json=body)
+
+    original = AgentProvider.__init__
+
+    def init(self: AgentProvider, *args: Any, **kwargs: Any) -> None:
+        kwargs["client"] = httpx.Client(transport=httpx.MockTransport(handler))
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentProvider, "__init__", init)
+    return seen
+
+
+@pytest.mark.parametrize(("status", "answered"), [(401, 503), (403, 503), (429, 429)])
+def test_the_deployment_s_own_agent_service_refusing_its_token_is_the_deployment_s(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, status: int, answered: int
+) -> None:
+    """`MENDARI_AGENT_URL` with `MENDARI_AGENT_TOKEN` is the deployment's own connection: its
+    token, its account at the service. A refusal of either says nothing of the agent's answers,
+    and an evaluation's eight calls at once may be what reached a rate limit."""
+    seen = deployment_agent(monkeypatch, status)
+    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == answered, answer.text
+    assert answer.json()["error"] == EvaluationCut.__name__
+    if status != 429:
+        assert "MENDARI_AGENT_TOKEN" in answer.json()["detail"]
+    assert seen and set(seen) == {"Bearer zq-deployment-token"}
+    assert client.get("/api/evals").json() == []
+
+
+def test_a_deployment_token_a_header_cannot_carry_is_refused_before_any_call(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token holding what no header can (a line break, a letter outside ASCII) was sent as it
+    was: httpx refused the request, a raw error, or the service an unreadable one."""
+    seen = deployment_agent(monkeypatch, 200)
+    monkeypatch.setenv("MENDARI_AGENT_TOKEN", "zq-token\nX-Other: 1")
+    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 503, answer.text
+    assert answer.json()["error"] == EvaluationCut.__name__
+    assert "MENDARI_AGENT_TOKEN" in answer.json()["detail"]
+    assert seen == []
+
+
+# -- the agent's own account: an organization's connection ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "code"), [(401, "credential_unavailable"), (429, "rate_limited")]
+)
+def test_an_organization_s_service_refusing_its_own_token_is_the_agent_s(
+    lite: Store,  # noqa: F811
+    outside: Outside,  # noqa: F811
+    looked_up: dict[str, list[str]],  # noqa: F811
+    status: int,
+    code: str,
+) -> None:
+    """The organization's connection is the agent's service as it runs it, on its own account: its
+    refusal is what a live decision of that organization meets, and the run counts it."""
+    assert put(lite, token=TOKEN).status_code == 200
+    outside.status = status
+    answer = lite.client.post(
+        f"/api/agents/{DEMO}/evals",
+        json={"dataset": "examples", "limit": 3},
+        headers=lite.as_(ORG_A, "admin"),
+    )
+    assert answer.status_code == 200, answer.text
+    assert set(answer.json()["errors"]) == {code}
+    assert outside.seen  # asked, and refused
+
+
+def test_a_token_this_deployment_s_keys_cannot_open_is_the_deployment_s(
+    lite: Store,  # noqa: F811
+    outside: Outside,  # noqa: F811
+    looked_up: dict[str, list[str]],  # noqa: F811
+) -> None:
+    """n3: Mendari's own keys cannot open the token an organization saved, which is known before
+    any call. The report was kept with every case failed."""
+    assert put(lite, token=TOKEN).status_code == 200
+    with lite.db._db.session(exclusive=True) as db:
+        row = db.one("SELECT id, org, agent_id FROM agent_connections WHERE org = ?", (ORG_A,))
+        forged = lite.db.phi.seal("connection", TOKEN, "another-row", row["org"], row["agent_id"])
+        db.all("UPDATE agent_connections SET token = ? WHERE id = ?", (forged, row["id"]))
+    answer = lite.client.post(
+        f"/api/agents/{DEMO}/evals",
+        json={"dataset": "examples", "limit": 3},
+        headers=lite.as_(ORG_A, "admin"),
+    )
+    assert answer.status_code == 503, answer.text
+    assert "retry-after" not in answer.headers
+    assert "an administrator sets it again" in answer.json()["detail"]
+    assert lite.client.get("/api/evals", headers=lite.as_(ORG_A, "admin")).json() == []
+    assert outside.seen == []  # known before any call
+
+
+# -- the deployment's way out: its proxy, its host ----------------------------------------------
+
+
+class Proxy(socketserver.ThreadingTCPServer):
+    """An egress proxy on this machine that answers every tunnel with `answer`."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64  # socketserver's 5 drops what is past it on Linux
+
+    def __init__(self, answer: bytes) -> None:
+        outer = self
+        self.asked = 0
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                outer.asked += 1
+                while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                    pass
+                self.wfile.write(answer)
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+
+@pytest.fixture
+def proxied(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
+    """The deployment's client built afresh behind `HTTPS_PROXY` (a URL of the test's)."""
+
+    def behind(url: str) -> None:
+        monkeypatch.setenv("HTTPS_PROXY", url)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        http.close_shared_client()
+
+    yield behind
+    http.close_shared_client()
+
+
+def through_the_proxy() -> tuple[str, str]:
+    """(side, code) of one call through the deployment's client, in a run."""
+    with measuring() as run, pytest.raises(ProviderError) as failed:
+        http.post_json(None, "https://agent.test/decide", {}, headers={}, timeout_s=5)
+    return (DEPLOYMENT if run.cut is not None else AGENT), failed.value.code
+
+
+def test_a_proxy_that_refuses_the_tunnel_on_its_own_account_is_the_deployment_s(
+    proxied: Callable[[str], None],
+) -> None:
+    for status, side in (
+        (b"407 Proxy Authentication Required", DEPLOYMENT),
+        (b"403 Forbidden", DEPLOYMENT),
+        (b"502 Bad Gateway", AGENT),  # it could not reach the service
+    ):
+        proxy = Proxy(b"HTTP/1.1 " + status + b"\r\ncontent-length: 0\r\n\r\n")
+        try:
+            proxied(proxy.url)
+            assert through_the_proxy()[0] == side, status
+            assert proxy.asked == 1
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+
+
+def test_a_proxy_out_of_reach_is_the_deployment_s(proxied: Callable[[str], None]) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]  # nothing listens here once it is closed
+    proxied(f"http://127.0.0.1:{port}")
+    assert through_the_proxy() == (DEPLOYMENT, "unavailable")
+
+
+def test_an_evaluation_whose_proxy_refused_it_is_refused_with_what_to_do(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, proxied: Callable[[str], None]
+) -> None:
+    monkeypatch.setenv("MENDARI_AGENT_URL", "https://agent.test/v1/decide")
+    proxy = Proxy(b"HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n")
+    try:
+        proxied(proxy.url)
+        client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+        answer = client.post(EVALS, json=DATASET)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+    assert answer.status_code == 503, answer.text
+    assert "retry-after" not in answer.headers
+    assert "egress proxy" in answer.json()["detail"]
+    assert client.get("/api/evals").json() == []
+
+
+def test_a_settings_proxy_the_client_cannot_speak_is_the_deployment_s(
+    proxied: Callable[[str], None],
+) -> None:
+    """A proxy whose address is of a kind httpx does not speak stopped the client being built,
+    a raw error out of the provider."""
+    proxied("ftp://proxy.test:21")
+    assert through_the_proxy() == (DEPLOYMENT, "unavailable")
+
+
+# A real `EMFILE`: in a process of its own, whose descriptors are made to run out.
+EMFILE_RUN = """
+import os, resource, errno
+from mendari.errors import ProviderError
+from mendari.providers import http
+from mendari.providers.base import measuring
+http._shared_client()  # built while descriptors are left: it reads its CA bundle
+open_now = len(os.listdir("/dev/fd"))
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (open_now + 8, hard))
+held = []
+try:
+    while True:
+        held.append(os.open(os.devnull, os.O_RDONLY))
+except OSError as error:
+    assert error.errno == errno.EMFILE, error
+with measuring() as run:
+    try:
+        http.post_json(None, "http://127.0.0.1:9/decide", {}, headers={}, timeout_s=2)
+    except ProviderError as failed:
+        print(failed.code, type(run.cut).__name__)
+"""
+
+
+def test_a_host_out_of_descriptors_is_the_deployment_s_for_real() -> None:
+    ran = subprocess.run(
+        [sys.executable, "-c", EMFILE_RUN],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr[-2000:]
+    assert ran.stdout.split() == ["unavailable", OutOfResources.__name__], ran.stdout
+
+
+# -- a name's lookup is held to the call's time ------------------------------------------------
+
+
+@pytest.fixture
+def unanswered(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """The system's resolver never answers for `unanswered.test` (until the test ends); every
+    other name resolves as it does."""
+    released = threading.Event()
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host == "unanswered.test":
+            released.wait(30)
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    http.close_shared_client()
+    yield released
+    released.set()
+    http.close_shared_client()
+
+
+def test_a_lookup_the_resolver_never_answers_ends_with_the_call_s_time(
+    unanswered: threading.Event,
+) -> None:
+    """It waited as long as the resolver did (10 s with glibc's defaults, measured), past the
+    call's own timeout and its decision's deadline."""
+    started = time.monotonic()
+    with pytest.raises(ProviderError) as failed:
+        http.post_json(None, "https://unanswered.test/decide", {}, headers={}, timeout_s=0.5)
+    took = time.monotonic() - started
+    assert failed.value.code == "timeout" and took < 5, took
+
+
+def test_a_lookup_ends_with_a_stop_s_drain(
+    unanswered: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(deadline, "_STOP", None)
+    deadline.stop_by(time.monotonic() + 0.3)
+    try:
+        started = time.monotonic()
+        with pytest.raises(ProviderError):
+            http.post_json(None, "https://unanswered.test/decide", {}, headers={}, timeout_s=20)
+        took = time.monotonic() - started
+    finally:
+        deadline._STOP = None
+    assert took < 5, took
+
+
+def test_lookups_a_resolver_holds_are_few_and_the_rest_wait_their_call_s_time_only(
+    unanswered: threading.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each lookup runs on a thread the resolver may hold for its own time: at most
+    `LOOKUPS_AT_ONCE` at once, and a call that finds none free waits its own time, then fails,
+    with no thread started for it."""
+    monkeypatch.setattr(http, "_LOOKUPS", threading.BoundedSemaphore(1))
+    with pytest.raises(OSError):
+        http.looked_up("unanswered.test", 443, 0.2)  # its thread stays, held by the resolver
+    held = [t for t in threading.enumerate() if t.name == "mendari-lookup"]
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        http.looked_up("unanswered.test", 443, 0.3)
+    assert time.monotonic() - started < 3
+    assert [t for t in threading.enumerate() if t.name == "mendari-lookup"] == held
+    assert http.looked_up("192.0.2.7", 443, 0.0) == ["192.0.2.7"]  # an address is its own
+
+
+def test_every_new_kind_of_cut_is_one_the_server_answers() -> None:
+    """Each cause has the status, the reason and the words a refusal is made from."""
+    for cause in (
+        ConnectionsFull(),
+        OutOfResources(),
+        OutboundFailed(),
+        AccountRefused("rate_limited", "LLM_API_KEY"),
+        AccountRefused("credential_unavailable", "LLM_API_KEY"),
+        AccountRefused("insufficient_credit", "LLM_API_KEY"),
+        AccountRefused("unreadable"),
+    ):
+        refused = EvaluationCut(cause)
+        assert refused.status == (429 if cause.reason == "rate_limited" else 503)
+        assert refused.reason == cause.reason
+        assert cause.advice[1:] in str(refused)  # its words, the first letter a capital

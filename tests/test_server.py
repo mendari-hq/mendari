@@ -345,13 +345,17 @@ def test_remote_evaluations_are_capped_and_budgeted(
 def test_calls_that_cannot_authenticate_use_no_budget(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The deployment's model key is missing: no call is made, and none is counted. An evaluation
+    is refused (ADR-0029, point 4: a key of the deployment's own that does not open says nothing
+    of the agent), where it was kept with every case failed; the refusal names the key to set."""
     llm_set_up(monkeypatch, key=None)
     client = TestClient(
         create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 5})
     )
-    report = client.post(f"{AGENT}/evals", json={"dataset": "critical"}).json()
-    critical = (TRIAGE_DIR / "data" / "critical.jsonl").read_text().splitlines()
-    assert report["errors"] == {"credential_unavailable": len(critical)}
+    refused = client.post(f"{AGENT}/evals", json={"dataset": "critical"})
+    assert refused.status_code == 503, refused.text
+    assert "LLM_API_KEY" in refused.json()["detail"] and "retry-after" not in refused.headers
+    assert client.get("/api/evals").json() == []
     assert client.get("/api/health").json()["llm"]["calls_today"] == 0
 
 
