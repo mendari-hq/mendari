@@ -298,10 +298,11 @@ jobs:
     # and every one in the gate code. A floor that could rise more than `slack` fails on main and
     # is a notice on a pull request (main's protection is not strict: two pull requests measured
     # apart can together put main over it). The report is the job's summary; the HTML report,
-    # file by file, and the JSON one that `--update` writes floors from are its artifact. A
-    # required check, with `mutation`: so it runs whatever the parts did, since a job skipped
-    # for a part that failed would report success to branch protection, and fails unless every
-    # part succeeded.
+    # file by file, and the JSON one that `--update` writes floors from are its artifact. Not
+    # yet a required check: main's protection is to require it, with `mutation`, once both are
+    # merged, and until then a pull request they fail can still merge. A required check that is
+    # skipped passes, so it runs whatever the parts did (a job skipped for a part that failed
+    # would report success) and fails unless every part succeeded.
     needs: coverage-run
     if: always()
     runs-on: ubuntu-latest
