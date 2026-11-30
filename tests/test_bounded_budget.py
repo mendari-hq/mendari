@@ -118,7 +118,8 @@ def test_a_schema_that_fans_out_without_patterns_stops_at_the_budget(tmp_path: P
         } | {"t24": {"minLength": 1}}
 
     agent = pulled(sorter(tmp_path, schema=fan_out))
-    assert timed(agent, {"message": "my bill"})[1] < 1  # without the field, nothing fans out
+    # Without the field, nothing fans out.
+    assert timed(agent, {"message": "my bill"})[1] < time_bound(1)
     result, took = timed(agent, {"message": "my bill", "note": "x"})
     assert took < BOUND_S and stopped_for_a_person(result)
 

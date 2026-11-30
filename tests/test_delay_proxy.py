@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import pytest
 
 from tests.support.delay_proxy import Proxy, proxy
+from tests.support.timing import time_bound
 
 TERMINATE = b"X\x00\x00\x00\x04"
 
@@ -125,4 +126,4 @@ def test_a_turn_held_back_is_never_early(process: bool) -> None:
     assert (seen.round_trips, seen.terminates) == (11, 1)
     # What the proxy really added, turn by turn: the delay, never less, and little more.
     assert seen.added.n == 11 and seen.added.min >= delay
-    assert seen.added.p50 < delay + 0.05
+    assert seen.added.p50 < delay + time_bound(0.05)
