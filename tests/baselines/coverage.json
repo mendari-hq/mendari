@@ -1,6 +1,6 @@
 {
   "format": "mendari-coverage/1",
-  "about": "Branch coverage of the package and of each part of it, as floors that only rise (scripts/check_coverage.py): `lines` is the share of statements the suite runs, `branches` the share of branches it takes, measured on CI's 3.12 job (SQLite and Postgres), the subprocesses its tests start included. `--update` writes the floors; `changed` holds the lines a change touches.",
+  "about": "Branch coverage of the package and of each part of it, as floors that only rise (scripts/check_coverage.py): `lines` is the share of statements the suite runs, `branches` the share of branches it takes, measured in CI's job `coverage-run` (the 3.12 suite on SQLite and Postgres, in parts), the subprocesses its tests start included. `--update` writes the floors from CI's report; `changed` holds the lines a change touches.",
   "margin": 0.1,
   "slack": 0.5,
   "changed": {
@@ -12,8 +12,8 @@
   },
   "lowered": {},
   "floors": {
-    "total": {"lines": 96.19, "branches": 91.79},
-    "core": {"lines": 96.59, "branches": 92.5},
+    "total": {"lines": 96.21, "branches": 91.84},
+    "core": {"lines": 96.64, "branches": 92.66},
     "evals": {"lines": 96.36, "branches": 91.26},
     "hub": {"lines": 94.21, "branches": 86.72},
     "mendari": {"lines": 95.36, "branches": 91.1},

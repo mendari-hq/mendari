@@ -7,8 +7,10 @@
 
 The suite runs under coverage.py with branch measurement (`[tool.coverage.run]` in
 pyproject.toml), its subprocesses too (the command line and the servers tests start), in CI's
-3.12 job, on SQLite and Postgres; the job `coverage` puts each process's data together. This
-reads the JSON report of that data and holds it to `tests/baselines/coverage.json`:
+job `coverage-run`: the 3.12 suite on SQLite and Postgres, in three parts side by side
+(`--suite-part`, tests/support/suite_parts.py); the job `coverage` puts each process's data
+together. This reads the JSON report of that data and holds it to
+`tests/baselines/coverage.json`:
 
 - **Floors.** For the package as a whole and for each part of it (each subpackage of
   `mendari`, `core`, `server` and the rest, and the modules directly under it together, as the
@@ -18,10 +20,11 @@ reads the JSON report of that data and holds it to `tests/baselines/coverage.jso
   what to raise the floor to, so that a floor never sits far under what the suite runs; nearer
   than that it is only said. A part with no floor fails, and so does a floor of a part that is
   gone. Each module's figure is in the report and nowhere else: splitting a module moves no
-  floor. The suite runs the same lines from one run to the next (two runs of it, 2026-11-29:
-  not one line or branch apart), so `margin`, the room a floor leaves under what was measured,
-  is for a change that rightly lowers a figure a little (a well-tested feature removed), not
-  for chance.
+  floor. The suite runs the same lines from one run to the next, on a developer's macOS as on
+  CI's Linux, whole or in parts (2026-11-29: whole on a Mac, whole on CI, and in CI's three
+  parts, not one line or branch apart), so `margin`, the room a floor leaves under what was
+  measured, is for a change that rightly lowers a figure a little (a well-tested feature
+  removed), not for chance.
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`: their share run must reach
   `changed.threshold`, and in the files `changed.complete` names (the gate code), every one of
@@ -69,9 +72,9 @@ KINDS = ("lines", "branches")
 ABOUT = (
     "Branch coverage of the package and of each part of it, as floors that only rise "
     "(scripts/check_coverage.py): `lines` is the share of statements the suite runs, "
-    "`branches` the share of branches it takes, measured on CI's 3.12 job (SQLite and "
-    "Postgres), the subprocesses its tests start included. `--update` writes the floors; "
-    "`changed` holds the lines a change touches."
+    "`branches` the share of branches it takes, measured in CI's job `coverage-run` (the 3.12 "
+    "suite on SQLite and Postgres, in parts), the subprocesses its tests start included. "
+    "`--update` writes the floors from CI's report; `changed` holds the lines a change touches."
 )
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
