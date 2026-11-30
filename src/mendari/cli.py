@@ -1479,10 +1479,16 @@ def _hold_store(target: str | None) -> tuple[AuditStore, str]:
 def _hold_target(target: str | None) -> tuple[str, str]:
     """The deployment's database for the break-glass, as `_hold_store` checks it, without
     opening it: the target, and its name as shown (no password)."""
+    target = _given_target(target)
+    return target, _servers_database(target, used=False)
+
+
+def _given_target(target: str | None) -> str:
+    """The database a break-glass command was given: `--db`, else `DATABASE_URL`."""
     target = target or os.environ.get("DATABASE_URL", "").strip() or None
     if target is None:
         raise MendariError("give --db (the server's database) or set DATABASE_URL")
-    return target, _servers_database(target, used=False)
+    return target
 
 
 def _servers_database(
@@ -1523,14 +1529,19 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
     Running servers see it within a few seconds."""
     if args.digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest):
         raise MendariError("--digest is an agent's digest (sha256:<64 hex>)")
-    target, shown = _hold_target(args.db)
+    target = _given_target(args.db)
+    shown = _shown(target)
     org = None if args.all_orgs else args.org
     refused: list[StoreBusy] = []
 
     def held() -> dict[str, Any]:
-        # Opened in each try, with the hold: an open that meets a busy store (the schema's lock,
-        # which is the chain's) is tried again as the hold is, never the end of the command.
+        # Read, opened and held in each try: a read of what the database holds (`_probe`) or an
+        # open that meets a busy store (a table held whole, the schema's lock, which is the
+        # chain's) is tried again as the hold is, never the end of the command; and each of
+        # their waits ends by the end of the tries (`retried`), so the command takes the hold's
+        # time at most.
         try:
+            _servers_database(target, used=False)
             with AuditStore(target) as store:
                 if args.agent is not None:
                     served = {d["agent_digest"] for d in store.deployments(args.agent, limit=1000)}

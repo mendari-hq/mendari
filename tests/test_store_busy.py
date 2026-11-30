@@ -531,6 +531,85 @@ def test_the_break_glass_open_is_tried_again_with_its_hold(
         assert [hold["reason"] for hold in store.holds(everyone=True)] == ["x"]
 
 
+def test_the_break_glass_probe_is_tried_again_with_its_hold(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The break-glass first reads what the database holds (`_probe`): a busy store there is
+    tried again with the hold, for the same minute, as the comment always said (re-check, N1).
+    It ended the command at once, the hold never tried."""
+    server(db_target, monkeypatch)  # the server's database
+    real = cli._probe
+    probed: list[float] = []
+
+    def busy_once(*args: Any, **kwargs: Any) -> Any:
+        probed.append(time.monotonic())
+        if len(probed) == 1:
+            raise StoreBusy("lock")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_probe", busy_once)
+    assert cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target]) == 0
+    assert len(probed) == 2
+    assert "the database is busy: trying the hold again for up to 60 s" in capsys.readouterr().err
+    with AuditStore(db_target) as store:
+        assert [hold["reason"] for hold in store.holds(everyone=True)] == ["x"]
+
+
+def test_the_break_glass_behind_a_table_held_whole_holds_once_it_is_let_go(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The re-check's reproduction, nothing injected: another transaction holds `decisions`
+    whole (a migration's `ALTER TABLE`, a `VACUUM FULL`) for 2 s, past the lock's bound. The
+    probe reads it, is refused as busy, and is tried again: the hold is written once the table
+    is let go."""
+    if not db_target.startswith("postgres"):
+        pytest.skip("a table held whole by another transaction: Postgres")
+    server(db_target, monkeypatch)  # the server's database
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    import psycopg
+
+    taken, done = threading.Event(), threading.Event()
+
+    def hold_the_table() -> None:
+        with psycopg.connect(db_target) as holder:
+            holder.execute("LOCK TABLE decisions IN ACCESS EXCLUSIVE MODE")
+            taken.set()
+            done.wait(2.0)
+            holder.rollback()
+
+    thread = threading.Thread(target=hold_the_table, daemon=True)
+    thread.start()
+    assert taken.wait(5)
+    try:
+        started = time.monotonic()
+        said = cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target])
+        took = time.monotonic() - started
+    finally:
+        done.set()
+        thread.join(5)
+    assert said == 0 and took >= 1.5, (said, took)
+    assert "trying the hold again" in capsys.readouterr().err
+    with AuditStore(db_target) as store:
+        assert [hold["reason"] for hold in store.holds(everyone=True)] == ["x"]
+
+
+def test_a_break_glass_try_waits_no_longer_than_the_hold_s_time(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Another instance holds the chain's lock, which is the schema's: each try's open waited
+    the schema's lock 60 s whatever was left of the hold's minute, so the command ran up to
+    two minutes (re-check, N1). Every wait of a try ends by the hold's time now (1 s here)."""
+    monkeypatch.setattr(cli, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
+    server(db_target, monkeypatch)
+    release = threading.Event()
+    with chain_lock_held_until(db_target, release):
+        started = time.monotonic()
+        said = cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target])
+        took = time.monotonic() - started
+    assert said == 1 and took < 1.0 + 2.5, (said, took)
+    assert "the database is busy" in capsys.readouterr().err
+
+
 def test_a_break_glass_hold_that_never_holds_says_so_after_its_time(
     db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

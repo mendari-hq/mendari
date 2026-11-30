@@ -235,15 +235,22 @@ class Bounds:
             parts.append(f"SELECT pg_advisory_xact_lock({int(lock_key)})")
         return "; ".join(parts)
 
-    def opening(self, lock_key: int) -> str:
-        """An open's first statement: `BEGIN`, the schema's lock (waited for
-        `SCHEMA_LOCK_WAIT_S` at most), then the bounds of what the open runs, a long piece of
-        work: its waits for a table are the lock's bound."""
+    def schema_lock(self, *, left: float | None = None) -> float:
+        """How long an open waits for the schema's lock (0: as long as it takes):
+        `SCHEMA_LOCK_WAIT_S`, or the lock's bound when that is longer, and with `left`
+        (`within`: the break-glass's tries), at most that, even off."""
+        return _at_most(max(SCHEMA_LOCK_WAIT_S, self.lock_s) if self.lock_s else 0.0, left)
+
+    def opening(self, lock_key: int, *, left: float | None = None) -> str:
+        """An open's first statement: `BEGIN`, the schema's lock (waited for `schema_lock` at
+        most), then the bounds of what the open runs, a long piece of work: its waits for a
+        table are the lock's bound. With `left`, every wait is at most that (`limits`)."""
         parts = ["BEGIN ISOLATION LEVEL READ COMMITTED"]
-        if self.lock_s:
-            parts.append(f"SET LOCAL lock_timeout = {_ms(max(SCHEMA_LOCK_WAIT_S, self.lock_s))}")
+        waits = self.schema_lock(left=left)
+        if waits:
+            parts.append(f"SET LOCAL lock_timeout = {_ms(waits)}")
         parts.append(f"SELECT pg_advisory_xact_lock({int(lock_key)})")
-        parts += self.limits(long=True)
+        parts += self.limits(long=True, left=left)
         return "; ".join(parts)
 
     @property
@@ -280,12 +287,13 @@ TCP_OPTIONS: dict[str, int] = {
 }
 
 
-def client_options(url: str, bounds: Bounds) -> dict[str, Any]:
+def client_options(url: str, bounds: Bounds, *, left: float | None = None) -> dict[str, Any]:
     """What every connection Mendari makes to the Postgres database at `url` is made with,
     beyond the URL's own (ADR-0029): the connection's bound on making it (`connect_timeout`, the
-    connection's bound rounded up; psycopg's floor is 2 s; off: psycopg's own default, 130 s)
-    and `TCP_OPTIONS`. What the URL, or libpq's environment for the connection's bound
-    (`PGCONNECT_TIMEOUT`), sets itself is left as it is."""
+    connection's bound rounded up, and with `left` (`within`), at most that; psycopg's floor is
+    2 s; off: psycopg's own default, 130 s) and `TCP_OPTIONS`. What the URL, or libpq's
+    environment for the connection's bound (`PGCONNECT_TIMEOUT`), sets itself is left as it
+    is."""
     from psycopg.conninfo import conninfo_to_dict
 
     given = conninfo_to_dict(url)
@@ -293,8 +301,9 @@ def client_options(url: str, bounds: Bounds) -> dict[str, Any]:
         name: value for name, value in TCP_OPTIONS.items() if name not in given
     }
     own = "connect_timeout" in given or "PGCONNECT_TIMEOUT" in os.environ
-    if bounds.connect_s and not own:
-        options["connect_timeout"] = math.ceil(bounds.connect_s)
+    connect_s = _at_most(bounds.connect_s, left)
+    if connect_s and not own:
+        options["connect_timeout"] = math.ceil(connect_s)
     return options
 
 
@@ -1243,6 +1252,9 @@ class PostgresBackend(Backend):
             # its mark), and a migration that waits longer for a table another transaction holds
             # is rolled back and the open refused (`migration_waited`).
             stage = ["schema lock"]
+            # An open made `within` an instant (the break-glass's tries) waits for nothing
+            # past it: the schema's lock, the connection, what the open runs.
+            left = _left()
             try:
                 direct = migrate_url or url
                 with psycopg.connect(
@@ -1250,16 +1262,16 @@ class PostgresBackend(Backend):
                     prepare_threshold=None,
                     row_factory=dict_row,
                     autocommit=True,
-                    **client_options(direct, bounds),
+                    **client_options(direct, bounds, left=left),
                 ) as connection:
                     # Ended on the client too (`_WATCHDOG`): the schema's lock past its wait,
                     # and what the open runs past a long read's bound, each with the margin.
-                    waits = max(SCHEMA_LOCK_WAIT_S, bounds.lock_s) if bounds.lock_s else 0.0
+                    waits = bounds.schema_lock(left=left)
                     PostgresSession(connection, client_s=_client_s(waits))._execute(
-                        bounds.opening(lock_key)
+                        bounds.opening(lock_key, left=left)
                     )
                     stage[0] = "schema"
-                    client_s = _client_s(bounds.statement(long=True))
+                    client_s = _client_s(bounds.statement(long=True, left=left))
                     try:
                         db = PostgresSession(connection, exclusive=True, client_s=client_s)
 
@@ -1518,23 +1530,25 @@ def connect(
 def reading(target: str, bounds: Bounds | None = None) -> Iterator[Session]:
     """One read of its own of the Postgres database at `target` (a postgres:// URL): a connection
     that is not pooled, made as every connection is (`client_options`), in one snapshot, READ
-    ONLY, begun with `bounds` (default: the deployment's) and rolled back when the block ends.
-    Nothing is created or written. A wait that runs out is `StoreBusy`."""
+    ONLY, begun with `bounds` (default: the deployment's) and rolled back when the block ends;
+    each wait ending by `within`'s instant too. Nothing is created or written. A wait that runs
+    out is `StoreBusy`."""
     import psycopg
     from psycopg.rows import dict_row
 
     bounds = bounds or _bounds()
+    left = _left()  # `within`'s instant, if any: every wait of the read ends by it
     try:
         with psycopg.connect(
             target,
             prepare_threshold=None,
             row_factory=dict_row,
             autocommit=True,
-            **client_options(target, bounds),
+            **client_options(target, bounds, left=left),
         ) as connection:
-            client_s = _client_s(bounds.statement())
+            client_s = _client_s(bounds.statement(left=left))
             PostgresSession(connection, client_s=client_s)._execute(
-                bounds.begin("REPEATABLE READ, READ ONLY")
+                bounds.begin("REPEATABLE READ, READ ONLY", left=left)
             )
             try:
                 yield PostgresSession(connection, client_s=client_s)
