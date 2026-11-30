@@ -76,10 +76,17 @@ in the security log. Count the lines by event and `reason` for the window:
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
   the usage ledger).
-- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept: a remote call's
-  budget could not be counted while it ran, or its report could not be saved before its
-  deadline. Nothing of it was saved and its model calls are in the usage ledger; run it again
-  once the database answers. Like `decide.unrecorded`, it is to be 0.
+- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept: a busy store
+  stopped one of its remote calls (its budget could not be counted, its agent's connection could
+  not be read), or its report could not be saved before its deadline. Nothing of it was saved
+  and its model calls are in the usage ledger; run it again once the database answers. Like
+  `decide.unrecorded`, it is to be 0.
+- `store.partial`: a request met a busy store after it had changed something (a CDS order hook
+  that recorded some of its orders, a write whose answer could not be read back), and was
+  answered so: a `503` with no `Retry-After` (`PartlyDone`), or, for an order hook, the cards of
+  the orders it decided and one naming the rest. Its caller is not told to send it again, which
+  could do twice what it did. Read the line beside it (`store.busy`, `decide.unrecorded`) for
+  why.
 - `stop.cut`: an instance told to stop still had requests running five seconds after its drain
   (`MENDARI_DRAIN_S`), and cancelled them: their callers got no answer of Mendari's, and a
   decision among them may or may not have been recorded (its id is in the audit trail if it

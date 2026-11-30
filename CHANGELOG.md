@@ -30,8 +30,9 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   on making it (the connection's) and with TCP keepalives, so a database host that is gone is
   given up in about a minute. A statement, `BEGIN` or `COMMIT` whose server, or pooler,
   stopped answering with its connection open (frozen, stuck) is ended past its bound and 5 s
-  more, and the pool's check of a connection when the wait for one ends: refused as busy, or,
-  a `COMMIT`, as a lost connection, its outcome unknown.
+  more, and the pool's check of a connection when the wait for one ends (half a second at
+  least, so that a connection that answers is never cut): refused as busy, or, a `COMMIT`, as a
+  lost connection, its outcome unknown.
   Connection settings your database URL sets itself (`keepalives_idle`, `connect_timeout`) are
   kept.
 - **Readers no longer wait behind the audit chain's writers:** each store has four connections
@@ -51,12 +52,16 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   quota, and a hold or a registry's approval it is too busy to read once the models have
   answered is taken as the stricter answer: either way the decision, recorded, goes to a
   person. A hold is tried again for a minute, from the console and the API and from
-  `mendari automation hold`, which opens the database in each try.
-- **An evaluation whose calls could not be counted is never kept.** It would count a call not
-  made as an answer that failed, and so read safer than the agent is: the route answers `503`
-  and saves nothing, and a store job's slice keeps none of its cases and is taken again. An
-  evaluation that was paid for is kept as a decision's record is: its report, or a slice's
-  cases, tried again until the deadline, else what its calls used is in the usage ledger, the
+  `mendari automation hold`, which reads and opens the database in each try, each of its waits
+  ending with the minute.
+- **An evaluation a busy store stopped from making a call is never kept**, whatever stopped it:
+  the call's daily budget that could not be counted, or the organization's connection for the
+  agent that could not be read. It would count a call not made as an answer that failed, and so
+  read safer than the agent is: it makes no call after it, the route answers `503` and saves
+  nothing, and a store job's slice keeps none of its cases and is taken again. The connection
+  check a busy store stops is a `503` too, not "it could not answer". An evaluation that was paid
+  for is kept as a decision's record is: its report, or a slice's cases, tried again until the
+  deadline (`mendari eval --db` too), else what its calls used is in the usage ledger, the
   answer is a `503` and the security log says `eval.unrecorded`. A job's calls are now in the
   usage ledger too, each slice's with its cases.
 - **Slow models cannot starve the rest:** the thread pool is `MENDARI_THREADS` (40), and at most
@@ -82,19 +87,38 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   the day. None sends again a `503` without a `Retry-After`, nor a request whose answer never
   came: until requests carry an idempotency key, that could be a second decision. [Using the
   API](docs/guides/api.md#when-to-try-again) says the same to every caller.
+- **A `503` with a `Retry-After` kept nothing of its request.** The server records what each
+  request's work commits, and one that meets a busy store after it kept something is answered
+  so (`PartlyDone`: no `Retry-After`, and the security log says `store.partial`), never "try
+  again": sent again, it could do twice what it kept. A count of what a request spends, or a
+  write a request sent again repeats harmlessly (an agent's deployment record, a job's claim, a
+  scheduled job's progress), is no part of it. Where a route can say what it did, it does: a CDS
+  order hook that recorded some of its orders answers with their cards and a card naming the
+  orders it did not decide; a store's new version (an upload, a copy, an edit, an agent added
+  from a registry) and a registry's publish, review, recall and deletion are answered from what
+  their transaction wrote; an upload in parts, or a dataset, keeps its parts until it is kept or
+  refused; and a read that answers once the work is kept is tried again for ten seconds.
 - **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
   no database: the one-machine install, the image's health check and the Kubernetes example ask
   it.
 - **A stop drains:** told to stop, the server takes no new connection, and each decision in
   flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that failed where its time
-  ran out. A call under way keeps its own timeout, so `mendari serve` refuses a drain shorter
-  than the longest call an agent served there may make; what is still running five seconds
-  after the drain is cut, and the security log says how many (`stop.cut`). The one-machine
-  install gives its engine 40 s to stop; the Kubernetes example waits 5 s before the signal
-  (`preStop`), while the pod leaves its Service, and gives it 45 s.
+  ran out; every wait on the database that begins after the stop ends with the drain too. What
+  is under way keeps its time: a call its own timeout, at most its decision's deadline, and a
+  wait on the database its bound (a free connection, a statement: 30 s; a lock: 5 s). So
+  `mendari serve` refuses a drain the operator set shorter than the longest of them an agent
+  served there may have under way, naming it, and says so of the default drain, with what to
+  set; what is still running five seconds after the drain is cut, and the security log says how
+  many (`stop.cut`). The one-machine install gives its engine 40 s to stop, both set in `.env`
+  (`MENDARI_DRAIN_S`, `SITE_ENGINE_STOP_GRACE`); the Kubernetes example waits 5 s before the
+  signal (`preStop`), while the pod leaves its Service, and gives it 45 s.
 - **What to do when you upgrade:** nothing, unless your database or pooler accepts few
   connections: count six for each store an instance opens (twelve with the registry under the
-  engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many. Going back to
+  engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many; or an agent
+  you serve may call for longer than 30 s (its service's or its LLM's timeout, held to the
+  decision's deadline), which `mendari serve` says when it starts: give the drain that time
+  (`MENDARI_DRAIN_S`) and the container ten seconds more to stop (on the one-machine install,
+  both in `.env`: `SITE_ENGINE_STOP_GRACE`). Going back to
   0.2.1 works as before: the one-machine install's checks fall back to `/api/health` for an
   engine without liveness's route; on Kubernetes, take the manifest back with the image (as
   `kubectl rollout undo` does), since 0.2.1 has no `/api/health/live` for the probe. The settings

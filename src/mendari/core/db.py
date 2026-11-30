@@ -75,8 +75,18 @@ answering with its connection open still has its kernel acknowledge, and sends n
 errors its bounds would: each blocking call on a connection is ended on the client past its
 bound and `CLIENT_MARGIN_S` (`_WATCHDOG`), as `StoreBusy`, but a `COMMIT`, whose outcome is then
 unknown. Work that must end by an instant (`within`: a decision's record, its deadline; a
-hold, its minute) has every wait of its sessions end by then as well. An open whose schema is
-current makes only what its catalog says it lacks (`_missing`), so it waits for no table.
+hold, its minute) has every wait of its sessions end by then as well, and once the process is
+told to stop, every wait that begins ends with its drain. An open whose schema is current makes
+only what its catalog says it lacks (`_missing`), so it waits for no table.
+
+**What a request kept** (`keeping`, `kept`). Each backend records, for the request whose work
+runs in the context, that a transaction which wrote has committed: SQLite by the rows the
+session changed, Postgres by its statements' command tags (`_changes`), the server's own
+answers, so no round trip is added. A busy store's `503` with a `Retry-After` tells its caller
+to send the request again, so the server answers so only a request that kept nothing
+(`server/errors.py` `answered`). A write the request makes again, harmlessly, when it is sent
+again is no part of it (`repeatable`), and a read that answers once the work is kept is tried
+again for a while (`read_back`).
 """
 
 from __future__ import annotations

@@ -14,7 +14,8 @@ It changes no decision in normal running. Under overload it refuses work that us
 Built on 2026-11-29 (wave E1b), test first. Where building it departed from the text below, or
 said more than it did, the text was changed and "What building it found" says what and why.
 Two engineers who wrote none of it then reviewed what was built, and what they found was fixed
-before the release: "What the reviews found" says what, and what was done.
+before the release, and a third checked the fixes, whose findings were fixed too: "What the
+reviews found" says what, and what was done.
 
 ## Context
 Read from the code and measured on 2026-11-28:
@@ -72,7 +73,8 @@ Read from the code and measured on 2026-11-28:
      pooler, that stops answering with its connection open (frozen, stuck) still has its kernel
      acknowledge, and sends none of the errors its bounds would: each statement, `BEGIN` and
      `COMMIT` is ended on the client past its bound and 5 s more, and the pool's check of a
-     connection when the wait for one ends, its connection's socket shut down. The work is
+     connection when the wait for one ends (half a second at least, so that a connection that
+     answers is never cut), its connection's socket shut down. The work is
      refused as `StoreBusy`, but a
      `COMMIT` so cut, whose outcome is unknown, which fails as the driver says. Off, a
      statement's bound is off on the client too.
@@ -97,6 +99,21 @@ Read from the code and measured on 2026-11-28:
 3. **A wait that runs out is one error,** `StoreBusy`, which a route answers with 503 and a
    `Retry-After` drawn between 1 and 3 s. A fixed time would bring back together the callers
    that failed together.
+   - A `503` with a `Retry-After` tells its caller to send the request again, so it answers only
+     a request that kept nothing. The backend records what each request's route commits (a
+     transaction that wrote: on SQLite the rows it changed, on Postgres its statements' command
+     tags, the server's own answers), whatever thread it runs on; a write the request makes
+     again harmlessly when it is sent again (a count of what it spends, this process's record
+     of an agent it serves, a job's claim, a scheduled job's progress, a read of an input,
+     recorded as the read it is) is no part of it. A request that kept something and then meets
+     a busy store is answered `PartlyDone`: a `503` with no `Retry-After`, which says that it
+     changed something, and the security log says `store.partial`.
+   - A route that can say what it did says it in its own shape: a CDS order hook that recorded
+     some of its orders answers `200` with their cards and a card naming the orders it did not
+     decide; a store's new version and a registry's publish, review, recall and deletion are
+     answered from what their transaction wrote; an upload in parts, and a dataset, keep their
+     parts until the version or the dataset is kept or refused; a read that answers once the
+     work is kept is tried again for ten seconds (`read_back`).
 
 4. **A decision that was paid for is not thrown away.**
    - A record that meets a busy store is tried again, with a wait drawn at random, for as
@@ -113,13 +130,16 @@ Read from the code and measured on 2026-11-28:
      to a person, where the calls already made for it would otherwise be thrown away. Its
      organization's quota and the deployment's budget are counted in one transaction, so a call
      that either refuses, or a busy store, spends neither.
-   - An evaluation, or an evaluation job's slice, that could not count one of its remote calls
-     is never kept, and makes no call after it: an evaluation counts a missing answer as wrong,
-     and a case that does not automate as no automated miss, so its report would read safer
-     than the agent is. The route answers `503` and saves nothing, a slice keeps none of its
+   - An evaluation, or an evaluation job's slice, that a busy store stopped from making one of
+     its remote calls (its daily budget not counted, its organization's connection for the
+     agent not read: every such place makes the one failure, `store_busy`, which marks the run)
+     is never kept, and makes no call after it, nor reads its store for one: an evaluation
+     counts a missing answer as wrong, and a case that does not automate as no automated miss,
+     so its report would read safer than the agent is. The route answers `503` and saves nothing, a slice keeps none of its
      cases and is taken again, and what the calls made used is in the usage ledger. A report
-     that was paid for is kept as a decision's record is: tried again until the deployment's
-     decision deadline (a slice's cases, while its claim holds), else its usage is written,
+     that was paid for is kept as a decision's record is (`mendari eval --db`'s too): tried
+     again until the deployment's decision deadline (a slice's cases, while its claim holds),
+     else its usage is written,
      the answer is a `503` and the security log says `eval.unrecorded`. A job's calls are in
      the usage ledger, each slice's with its cases.
    - What a decision reads once its models have answered, its hold and, for an agent from a
@@ -129,9 +149,9 @@ Read from the code and measured on 2026-11-28:
 5. **A hold is tried until it holds.** A hold is a chained write and meets the same bounds.
    The route that sets one, and the break-glass `mendari automation hold`, try again for up
    to 60 s before they answer that they could not: stopping automation is the one write that
-   must not be shed. The break-glass opens its store in each try, and reads what the database
-   holds first with the deployment's bounds, asking whether a table holds a row, never how
-   many.
+   must not be shed. The break-glass reads what the database holds (with the deployment's
+   bounds, asking whether a table holds a row, never how many) and opens its store in each try,
+   each of their waits ending with the minute. A stop ends the route's tries with its drain.
 
 6. **Slow model calls cannot starve the rest.**
    - The thread pool's size is set, not inherited (`MENDARI_THREADS`, 40).
@@ -162,9 +182,10 @@ Read from the code and measured on 2026-11-28:
    the new one whether the process is alive; the status checks say that liveness probes do.
 
 8. **A stop.**
-   - The site's compose file gives the container `MENDARI_DRAIN_S` (30 s) plus ten. The
-     Kubernetes example waits five seconds before the signal (a `preStop` hook) and gives the
-     pod those, the drain and ten more.
+   - The site's compose file gives the container the drain plus ten, each from its `.env`
+     where the rest is set (`MENDARI_DRAIN_S`, 30 s, and `SITE_ENGINE_STOP_GRACE`, 40 s, unless
+     set). The Kubernetes example waits five seconds before the signal (a `preStop` hook) and
+     gives the pod those, the drain and ten more.
    - On the stop signal the server takes no new connection: the server library closes its
      listener at once, so readiness cannot be asked either, and an instance is taken out of
      its balancer before it is signalled. Kubernetes does so itself, as it signals the pod,
@@ -173,13 +194,18 @@ Read from the code and measured on 2026-11-28:
    - The deadline of each decision in flight is clamped to what is left of the drain, so that
      a decision ends as a recorded one with a failed provider and not as a cut connection.
      What starts after the signal waits what is left of the drain at most: a remote call, a
-     retry, each step of a connection, each piece of an answer, each wait of a decision's
-     record (its first try, and the write of what an unrecorded one used, 2 s at least). A
-     call already under way keeps the timeout it started with (an agent's service 15 s, an
-     LLM 30 s, unless a manifest says more), and a wait on the database its bound (the
-     lock's, 5 s), so the drain is at least the longest call an agent served there may make,
-     and the lock's bound: `mendari serve` refuses to start with a drain shorter than the
-     call, naming the agent and the call.
+     retry, each step of a connection, each piece of an answer, every wait on the database (a
+     decision's record's first try, and the write of what an unrecorded one used, 2 s at
+     least), a hold's tries. What is under way keeps the time it began with: a call its own
+     timeout (an agent's service 15 s, an LLM 30 s, unless a manifest says more), at most its
+     decision's deadline, which every attempt of a call is held to; and a wait on the
+     database its bound (on Postgres a free connection's or a statement's, 30 s; a lock's,
+     5 s, SQLite's too). Neither a wait for a pooled connection nor SQLite's wait for its lock
+     can be ended from outside it, and by default the first is as long as the drain, so
+     ending statements at the stop would not shorten the drain a deployment needs: the drain
+     is at least the longest of them. `mendari serve` refuses a drain the operator set
+     shorter, naming the call or the wait, and says so of the default (30 s), with what to
+     set, and starts: a deployment that never set a drain starts as it did.
    - `mendari serve` waits for the work in flight the drain and five seconds more, then
      cancels what is left, whose callers get no answer of Mendari's, and the security log says
      how many requests it cut (`stop.cut`); with no drain (0), as long as it takes, as before.
@@ -191,14 +217,17 @@ Read from the code and measured on 2026-11-28:
   so go to a person where it would have automated.
 - **Refusals that were waits:** a request beyond the bound, or one that meets a busy store,
   gets a 503 where it used to wait. A caller has to retry: the 503 says when (`Retry-After`),
-  and nothing of the request was kept, so a retry is safe. Mendari's own callers retry after it,
+  and nothing of the request was kept, so a retry is safe (one that kept something is never
+  answered so: point 3). Mendari's own callers retry after it,
   three tries in all (`mendari/retrying.py`, the console, the Hub, the site's daily jobs). Until wave E4
   gives requests an idempotency key, a retry after a decision was recorded and its answer lost
   is a second decision, as it is today: no caller of Mendari's sends again a request whose
   answer never came.
 - **Round trips:** none added, and one fewer for each exclusive session and snapshot; a
   remote call counted against its organization's quota and a daily budget, one session where
-  there were two. Ending a wait on the client sends nothing.
+  there were two; a store's new version and a registry's publish, review, recall and deletion,
+  one session fewer (answered from their transaction). Ending a wait on the client sends
+  nothing, and neither does recording what a request committed.
 - **Connections:** six for each store in a process, where there were four; twelve where the
   registry is served from the same process.
 - **Settings:** ten, each with a default, in the operations guide with how to choose them, and
@@ -373,10 +402,53 @@ the same. Each was fixed test first, and the text above says what the fixes made
   judge run on a busy store. "Readers never wait behind writers" says what is true: behind the
   chain's writers.
 
+**The re-check.** A third engineer checked the fixes, and found every finding closed but for
+narrow residues, and six defects more, which were fixed test first:
+
+- **Every way a busy store stops an evaluation's call** (R1). An `agent` variant reads its
+  organization's connection before its budget is counted, and a busy store there stopped the
+  call as well, unmarked: the run was kept as the agent's. Every place a busy store stops a
+  call now makes one failure, `store_busy`, which marks the run, and a marked run calls and
+  reads nothing more and is never kept (a rule over the package holds every such place to it).
+  The connection check a busy store stops is a `503`, not "it could not answer".
+- **A `503` with a `Retry-After` after work was kept** (R2). A CDS order hook recorded an order,
+  met a busy store at the next, answered `503`, was sent again by the sandbox's retrying client,
+  and recorded the first order twice; an upload and a registry publish were kept, then read back
+  busy, answered `503`, sent again and told `409`; the registry's review, recall and deletion
+  had the same shape. Point 3 says what holds it now, by a machine: the backend records what
+  each request commits, and no answer with a `Retry-After` follows a kept write
+  (`tests/test_kept_work.py` holds every route of the engine and of the registry to it, and that
+  nothing else sets the header). A probe over the whole suite (on SQLite) listed every route
+  that opens a session after its work wrote: 44. Twelve had written only what a request sent
+  again repeats harmlessly (an agent's deployment record, an input's read, a job's claim, a
+  scheduled job's progress), now marked so; each of the other 32 is answered in its own shape,
+  from what it wrote or from a read tried again, or, where what it used cannot be used twice (a
+  sign-in's state, a launch, a token request's assertion), `PartlyDone`.
+- **The drain's check** (R3). It counted each call's own timeout, though every attempt is held
+  to the decision's deadline, and it stopped a deployment upgraded from 0.2.1 whose agent may
+  call for more than 30 s, which set no drain (none could). It counts what bounds a call now,
+  refuses only a drain the operator set, and says of the default what to set; the one-machine
+  install's drain and grace period are its `.env`'s, no longer fixed in its compose file.
+- **`mendari eval --db`** (R4) saved once: it keeps its run as the route does.
+- **A late try** (R5). The pool's check got only what was left of a try begun close to its
+  instant, and cut healthy connections: with the database 5 ms away and 3 ms left, 10 of 20
+  reads lost one. Measured from 1 to 300 ms away, a floor of half a second loses none, and a
+  frozen server is still given up within it.
+- **Waits under way at a stop** (R6). Measured with a drain of 0.5 s: a lock's wait under way
+  ended 1.7 s after the signal, a free connection's 2.7 s, a statement at its own end, before
+  and after the fix; a wait begun after the signal took its whole bound (2.0 s, 3.0 s) and now
+  ends with the drain (0.5 s), as point 8 says. The first kind cannot be ended from outside
+  psycopg_pool's own wait, nor SQLite's, and by default lasts as long as the drain, so the
+  drain is sized to it: `mendari serve` counts the longest such wait beside the longest call.
+- **The break-glass's probe** (N1) ran once, before the hold's tries: it is tried with them, and
+  each try's waits end with the minute, where an open could wait the schema's lock 60 s.
+
 Left as they are:
 
-- A database wait already under way at a stop keeps its bound (5 s for a lock), which the drain
-  is to cover.
+- A database wait already under way at a stop keeps its bound (a free connection's or a
+  statement's, 30 s; a lock's, 5 s), which the drain covers: `mendari serve` counts it. A
+  statement under way on a database that stops answering altogether is ended 5 s past its bound,
+  which a stop may cut.
 - A `COMMIT` cut by the watchdog is a `500` whose outcome is unknown, and is not tried again:
   until wave E4, a caller's retry could repeat the work.
 - A cold start whose database freezes while it reads the schema waits the long bound (10

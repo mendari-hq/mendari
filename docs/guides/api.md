@@ -220,7 +220,11 @@ and scripts, and the one-machine install's daily jobs, three tries in all (the j
 Do not send again:
 
 - **a `503` without a `Retry-After`**: it is not about load (a provider this deployment has not
-  set up, an instance whose database it may not write to); its `detail` says what;
+  set up, an instance whose database it may not write to), or the request changed something
+  before the database became busy (`PartlyDone`), and sent again it could do twice what it did:
+  look at what it was to change first. Its `detail` says which. A `503` with a `Retry-After` is
+  never one of these: the server records what each request commits, and answers so only a
+  request that kept nothing;
 - **another refusal**: a `429` says when its limit has room again (`Retry-After`, up to the
   day's end for a daily cap), and a `4xx` will be refused the same way;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
