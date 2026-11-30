@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The gate code's mutation score, held to a floor that only rises; every mutant that survives
-is killed by a test or recorded as equivalent.
+is killed by a test or recorded as equivalent, and every function with no mutant is recorded.
 
     uv run mutmut run                                    # writes mutants/ ([tool.mutmut])
     uv run python scripts/check_mutants.py [--summary FILE]
@@ -11,23 +11,42 @@ string changed, an argument dropped). For each it runs the tests that reach the 
 changed. A mutant they fail on is killed; one they pass survives, and is a change to the gate
 code that no test would notice.
 
+**What the score covers.** The body of every function and method of the two modules that mutmut
+mutates. mutmut makes no mutant of a decorated function (but one with a bare `@staticmethod` or
+`@classmethod`), and none of the code at module or class level. So a model's validators and
+properties hand their work to a function of the module that mutmut mutates (`core/spec.py`), and
+a function with no mutant at all must be recorded as `unmutated`, with why: a decorated function
+that only hands what it is given to one mutmut mutates, or one in which none of mutmut's
+operators changes anything. The code at module and class level (each constant and table, each
+field's bounds and default, the enumerations) is outside the score: `tests/test_gate_constants.py`
+holds it, each value as written and each bound at its edge.
+
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
 lines it puts in, so that an edit elsewhere renames nothing. `tests/baselines/mutation.json`
 records the equivalent ones (the change cannot be observed by any caller), each with a
-one-line reason a reviewer checks. Then:
+one-line reason a reviewer checks, the code that reason rests on beyond the mutant's own function
+(`rests_on`), and the hash of all of that code as it was when the reason was checked (`hash`,
+`code_hash`: its syntax, docstrings and positions left out). A record of an unmutated function
+holds the function's hash too. Then:
 
 - a survivor not recorded as equivalent fails, named by its function and its mutation: kill it
   with a test that pins the behaviour, or record it, with its reason;
 - a mutant recorded as equivalent that a test kills fails (it was not equivalent), and so does
   a record that matches no mutant (the code it named changed): remove the record;
+- a record whose code changed since its hash was taken fails (`stale`), and says the hash the
+  code has now: check the reason again, against the code as it is, and record that hash. A
+  reason outlives no change to what it rests on;
+- a function with no mutant that is not recorded as unmutated fails, and so does a record of a
+  function mutmut mutates or the gate code does not define;
 - a mutant whose tests mutmut stopped for taking too long made them hang (its limits: 15 times
   what they take on the code as it is, plus 15 seconds, of wall-clock time, and twice that of
-  CPU time): it is detected, as PIT and Stryker count it, and named; one whose run crashed, or
-  gave a verdict this check does not know, fails;
+  CPU time): it is detected, as PIT and Stryker count it, and named; more than `MOST_TIMED_OUT`
+  of them fail the run, which says mutmut's limits or the machine are wrong, not the tests. One
+  whose run crashed, or gave a verdict this check does not know, fails;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
-  fails. The floor only rises (`tests/test_mutation_score.py` holds it against the merge base
-  with main).
+  fails. The floor only rises, and a record the merge base with main did not hold must rest on
+  code this change made (`tests/test_mutation_score.py`).
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
 Hypothesis's examples fixed and no test failed for its time (`tests/conftest.py`). mutmut runs
@@ -43,13 +62,17 @@ Exit status: 0 when the score holds, 1 when it does not, 2 when mutmut's results
 from __future__ import annotations
 
 import argparse
+import ast
+import copy
+import hashlib
 import json
 import sys
 import tomllib
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
@@ -63,9 +86,16 @@ SKIPPED = {34}
 # plus 15 seconds, of wall-clock time; twice that of CPU time): the mutant made them hang, which
 # is a change no caller misses either. Detected, as PIT and Stryker count it, and named.
 TIMED_OUT = {36, 24, -24, 152, 255}
+# The most mutants that may hang their tests in one run. A hang counts as a kill: where a few do,
+# each is a loop a mutant made endless, and is named; where many do, mutmut's limits or the
+# machine were wrong, and a score made of them says nothing of the tests. On 2026-11-29 none of
+# the 1,578 did.
+MOST_TIMED_OUT = 5
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
 Key = tuple[str, str, str, int]
+# How a record's code is read: a file of the repository, by its path relative to it, or None.
+Reader = Callable[[str], str | None]
 
 
 @dataclass(frozen=True)
@@ -182,19 +212,145 @@ def read_mutants(files: Iterable[str], root: Path = ROOT) -> list[Mutant]:
     return counted(found)
 
 
+# -- the code a record names -----------------------------------------------------------------------
+
+
+def checkout(path: str) -> str | None:
+    """A file of this checkout, by its path relative to the repository; None if there is none."""
+    file = ROOT / path
+    return file.read_text(encoding="utf-8") if file.is_file() else None
+
+
+def module_file(module: str) -> str:
+    """A module's file, relative to the repository: `mendari.core.spec` is
+    `src/mendari/core/spec.py`."""
+    return "src/" + module.replace(".", "/") + ".py"
+
+
+def module_name(path: str) -> str:
+    """A file's module: `src/mendari/core/spec.py` is `mendari.core.spec`."""
+    return ".".join(Path(path).with_suffix("").parts[1:])
+
+
+def parts_of(text: str, module: str) -> dict[str, tuple[str, ast.AST]]:
+    """What a record may name in a module's source, each with its kind and its node: every
+    function and method by the name a mutant's function has (`module.function`,
+    `module.Class.method`: "function"), every class (`module.Class`: "class"), and every name
+    assigned at module level (`module.NAME`: "name")."""
+    found: dict[str, tuple[str, ast.AST]] = {}
+
+    def walk(body: list[ast.stmt], prefix: str) -> None:
+        for node in body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                found[f"{prefix}.{node.name}"] = ("function", node)
+            elif isinstance(node, ast.ClassDef):
+                found[f"{prefix}.{node.name}"] = ("class", node)
+                walk(node.body, f"{prefix}.{node.name}")
+            elif prefix == module and isinstance(node, ast.Assign | ast.AnnAssign):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        found[f"{prefix}.{target.id}"] = ("name", node)
+
+    walk(ast.parse(text).body, module)
+    return found
+
+
+def functions_of(files: Iterable[str], read: Reader = checkout) -> set[str]:
+    """Every function and method the gate modules define, as a mutant's function names it."""
+    found = set()
+    for path in files:
+        text = read(path)
+        if text is None:
+            raise OSError(f"{path} cannot be read")
+        found |= {
+            name
+            for name, (kind, _) in parts_of(text, module_name(path)).items()
+            if kind == "function"
+        }
+    return found
+
+
+def _shape(node: Any) -> Any:
+    """A node as plain data: its type and each field that says something. A field that is None
+    or empty is left out, so that a Python version that adds one (`type_params`) reads the same
+    code the same; positions are not fields, so code moved reads the same too."""
+    if isinstance(node, ast.AST):
+        fields = [
+            [name, _shape(value)]
+            for name, value in ast.iter_fields(node)
+            if value is not None and value != []
+        ]
+        return [type(node).__name__, fields]
+    if isinstance(node, list):
+        return [_shape(item) for item in node]
+    return repr(node)
+
+
+def _without_docstrings(node: ast.AST) -> ast.AST:
+    """A copy of `node` without the docstring of any function, class or module in it."""
+    copied = copy.deepcopy(node)
+    for inner in ast.walk(copied):
+        body = getattr(inner, "body", None)
+        if (
+            isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Module)
+            and body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):
+            inner.body = body[1:] or [ast.Pass()]
+    return copied
+
+
+def code_hash(names: Iterable[str], read: Reader = checkout) -> str | None:
+    """A short hash of the code `names` name (`parts_of`), together, as `ast` reads it: its
+    docstrings, comments, formatting and positions left out, so that only a change to what the
+    code does changes it. None when one of them is not there."""
+    digest = hashlib.sha256()
+    sources: dict[str, dict[str, tuple[str, ast.AST]] | None] = {}
+    for name in sorted(set(names)):
+        found = None
+        module = name
+        while "." in module:
+            module = module.rpartition(".")[0]
+            if module not in sources:
+                text = read(module_file(module))
+                sources[module] = None if text is None else parts_of(text, module)
+            parts = sources[module]
+            if parts is not None:
+                found = parts.get(name)
+                break
+        if found is None:
+            return None
+        shape = _shape(_without_docstrings(found[1]))
+        digest.update(json.dumps([name, shape], separators=(",", ":")).encode())
+    return digest.hexdigest()[:12]
+
+
+# -- the records -----------------------------------------------------------------------------------
+
+
 @dataclass
 class Equivalent:
-    """A mutant a reviewer agreed changes nothing a caller can observe, and why."""
+    """A mutant a reviewer agreed changes nothing a caller can observe, why, the code that rests
+    on beyond the mutant's own function, and the hash of all of it when the reason was checked."""
 
     function: str
     before: str
     after: str
     reason: str
     occurrence: int = 1
+    rests_on: list[str] = field(default_factory=list)
+    hash: str = ""
 
     @property
     def key(self) -> Key:
         return (self.function, self.before, self.after, self.occurrence)
+
+    def names(self) -> list[str]:
+        """The code its reason rests on: its function, and what `rests_on` names."""
+        return sorted({self.function, *self.rests_on})
 
     def said(self) -> str:
         where = f" ({self.occurrence})" if self.occurrence > 1 else ""
@@ -202,9 +358,26 @@ class Equivalent:
 
 
 @dataclass
+class Unmutated:
+    """A function of the gate code mutmut makes no mutant of, why, and its hash when the reason
+    was checked."""
+
+    function: str
+    reason: str
+    hash: str = ""
+
+    def names(self) -> list[str]:
+        return [self.function]
+
+    def said(self) -> str:
+        return self.function
+
+
+@dataclass
 class Baseline:
     floor: float
     equivalent: list[Equivalent]
+    unmutated: list[Unmutated] = field(default_factory=list)
 
     @classmethod
     def read(cls, path: Path) -> Baseline:
@@ -218,7 +391,60 @@ class Baseline:
         return cls(
             floor=float(held["floor"]),
             equivalent=[Equivalent(**entry) for entry in held["equivalent"]],
+            unmutated=[Unmutated(**entry) for entry in held.get("unmutated", [])],
         )
+
+
+def stale(baseline: Baseline, read: Reader = checkout) -> list[str]:
+    """Each record whose code is not what it was when its reason was checked: its hash is not
+    the code's now, or it names code that is not there. Each says the hash the code has now."""
+    said = []
+    records: list[tuple[str, Equivalent | Unmutated]] = [
+        *(("recorded as equivalent", record) for record in baseline.equivalent),
+        *(("recorded as unmutated", record) for record in baseline.unmutated),
+    ]
+    for kind, record in records:
+        now = code_hash(record.names(), read)
+        if now is None:
+            missing = [name for name in record.names() if code_hash([name], read) is None]
+            said.append(
+                f"{kind}, and it rests on code that is not there: {record.said()} "
+                f"({', '.join(missing)})"
+            )
+        elif now != record.hash:
+            said.append(
+                f"{kind}, and the code its reason rests on changed since it was checked: "
+                f"{record.said()} (rests on {', '.join(record.names())}): check the reason "
+                f"against the code as it is, then record its hash, {now}"
+            )
+    return said
+
+
+def unfounded(before: Baseline, now: Baseline, then: Reader, read: Reader = checkout) -> list[str]:
+    """Each record `now` holds that `before` did not, whose code is what it was where `before`
+    was held (`then`, a reader of that tree): a record is new only for code that changed. A
+    mutant of code as it was there was a mutant there too, and there a test killed it or a
+    record held it (the check holds the branch a change merges into to that): a new record for
+    it would stand for a test that got weaker, or for a record dropped. A function with no
+    mutant there had a record there too. (mutmut's own version is the exception: another can
+    make other mutants of the same code, and the caller leaves this out then.)"""
+    said = []
+    equivalent_then = {record.key for record in before.equivalent}
+    unmutated_then = {record.function for record in before.unmutated}
+    added: list[tuple[str, Equivalent | Unmutated]] = [
+        *(("equivalent", r) for r in now.equivalent if r.key not in equivalent_then),
+        *(("unmutated", r) for r in now.unmutated if r.function not in unmutated_then),
+    ]
+    for kind, record in added:
+        if code_hash(record.names(), then) == code_hash(record.names(), read):
+            said.append(
+                f"recorded as {kind} since the merge base, and the code it rests on is as the "
+                f"merge base holds it: {record.said()} (rests on {', '.join(record.names())})"
+            )
+    return said
+
+
+# -- the verdict -----------------------------------------------------------------------------------
 
 
 @dataclass
@@ -227,12 +453,17 @@ class Verdict:
     killed: int = 0
     equivalent: int = 0
     skipped: int = 0
+    functions: int = 0  # the gate code's functions that have a mutant
     survivors: list[str] = field(default_factory=list)  # fail: not recorded as equivalent
     not_equivalent: list[str] = field(default_factory=list)  # fail: recorded, and killed
     unmatched: list[str] = field(default_factory=list)  # fail: a record no mutant matches
     hung: list[str] = field(default_factory=list)  # detected: the tests hung, said
     unsure: list[str] = field(default_factory=list)  # fail: a crash, an unknown code, not run
-    unexplained: list[str] = field(default_factory=list)  # fail: a record with no reason
+    unexplained: list[str] = field(default_factory=list)  # fail: a record with no reason, said
+    unmutated: list[str] = field(default_factory=list)  # said: a function with no mutant, recorded
+    unrecorded: list[str] = field(default_factory=list)  # fail: no mutant, and no record
+    mutated: list[str] = field(default_factory=list)  # fail: recorded as unmutated, and mutated
+    undefined: list[str] = field(default_factory=list)  # fail: recorded, and no such function
 
     @property
     def score(self) -> float:
@@ -246,13 +477,32 @@ class Verdict:
         ]
         said += [f"recorded as equivalent, and no mutant is: {line}" for line in self.unmatched]
         said += [f"no verdict that holds on any machine: {line}" for line in self.unsure]
-        said += [f"recorded as equivalent with no reason: {line}" for line in self.unexplained]
+        said += self.unexplained
+        said += [
+            f"no mutant, and not recorded as unmutated: {line}: move what it does where mutmut "
+            "mutates it (a decorated function hands its work to a function of the module), or "
+            "record it, with why"
+            for line in self.unrecorded
+        ]
+        said += [f"recorded as unmutated, and mutmut mutates it: {line}" for line in self.mutated]
+        said += [
+            f"recorded as unmutated, and the gate code defines no such function: {line}"
+            for line in self.undefined
+        ]
+        if len(self.hung) > MOST_TIMED_OUT:
+            said.append(
+                f"{len(self.hung)} mutants made their tests hang, more than {MOST_TIMED_OUT}: a "
+                "hang counts as a kill where a few do, and this many say mutmut's limits or the "
+                "machine were wrong"
+            )
         if self.score < floor:
             said.append(f"the score, {self.score:.2f}%, is under its floor {floor:.2f}%")
         return said
 
 
-def judge(mutants: Sequence[Mutant], baseline: Baseline) -> Verdict:
+def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str] = ()) -> Verdict:
+    """mutmut's verdicts held to the records; `functions` are the gate code's functions, each
+    of which has a mutant or is recorded as unmutated."""
     records = {entry.key: entry for entry in baseline.equivalent}
     matched: Counter[Key] = Counter()
     verdict = Verdict(mutants=len(mutants))
@@ -279,8 +529,21 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline) -> Verdict:
     for entry in baseline.equivalent:
         if not matched[entry.key]:
             verdict.unmatched.append(entry.said())
-        if len(entry.reason.strip()) < 20:
-            verdict.unexplained.append(entry.said())
+    defined = set(functions)
+    with_mutants = {mutant.function for mutant in mutants}
+    recorded = {entry.function for entry in baseline.unmutated}
+    verdict.functions = len(defined & with_mutants)
+    verdict.unmutated = sorted((defined & recorded) - with_mutants)
+    verdict.unrecorded = sorted(defined - with_mutants - recorded)
+    verdict.mutated = sorted(recorded & with_mutants)
+    verdict.undefined = sorted(recorded - defined)
+    reasons: list[tuple[str, Equivalent | Unmutated]] = [
+        *(("equivalent", held) for held in baseline.equivalent),
+        *(("unmutated", held) for held in baseline.unmutated),
+    ]
+    for kind, held in reasons:
+        if len(held.reason.strip()) < 20:
+            verdict.unexplained.append(f"recorded as {kind} with no reason: {held.said()}")
     return verdict
 
 
@@ -292,6 +555,11 @@ def summary(verdict: Verdict, baseline: Baseline, failures: Sequence[str]) -> st
         f"{verdict.mutants - verdict.equivalent - verdict.skipped} mutants of `core/policy.py` "
         f"and `core/spec.py` not recorded as equivalent are killed; {verdict.equivalent} are "
         f"recorded as equivalent, {verdict.skipped} skipped, of {verdict.mutants} in all.",
+        "",
+        f"The score covers the {verdict.functions} functions of the gate code that mutmut "
+        f"mutates. {len(verdict.unmutated)} have no mutant, each recorded with why (a decorated "
+        "function that only hands its work on, or one no operator of mutmut's changes); the code "
+        "at module and class level is held by `tests/test_gate_constants.py`, outside the score.",
         "",
     ]
     if verdict.hung:
@@ -309,12 +577,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         baseline = Baseline.read(args.baseline)
-        mutants = read_mutants(mutated_files())
-    except (OSError, ValueError, KeyError) as error:
+        files = mutated_files()
+        mutants = read_mutants(files)
+        functions = functions_of(files)
+    except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
         print(f"check_mutants: {error}", file=sys.stderr)
         return 2
-    verdict = judge(mutants, baseline)
-    failures = verdict.failures(baseline.floor)
+    verdict = judge(mutants, baseline, functions)
+    failures = verdict.failures(baseline.floor) + stale(baseline)
     text = summary(verdict, baseline, failures)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:

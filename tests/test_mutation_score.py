@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """The gate code's mutation score (`scripts/check_mutants.py`, `tests/baselines/mutation.json`):
 how a mutant is named so that an edit elsewhere renames nothing, how mutmut's verdicts are held to
-the file, the file the repository keeps, and that its floor is not lower than the merge base
-with main held. mutmut itself runs in CI's job `mutation`."""
+the file, how a record is tied to the code its reason rests on, mutmut's own settings, the file
+the repository keeps, and that its floor is not lower than the merge base held, nor a record
+new for code that did not change. mutmut itself runs in CI's job `mutation`."""
 
 from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -17,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from tests.support.merge_base import text_at_merge_base
+from tests.support.merge_base import found_merge_base, text_at, text_at_merge_base
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
@@ -195,29 +198,198 @@ def test_the_summary_says_the_score_and_what_failed() -> None:
     assert "- survives: m.f: c -> d (survived)" in text
 
 
-# -- the file the repository keeps -----------------------------------------------------------------
+# -- the code a record rests on --------------------------------------------------------------------
 
 
-def defined(path: str) -> set[str]:
-    """Every function and method a gate module defines, as a mutant's function names it."""
-    module = ".".join(Path(path).with_suffix("").parts[1:])
-    found = set()
-    for node in ast.parse((ROOT / path).read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.FunctionDef):
-            found.add(f"{module}.{node.name}")
-        elif isinstance(node, ast.ClassDef):
-            found |= {
-                f"{module}.{node.name}.{item.name}"
-                for item in node.body
-                if isinstance(item, ast.FunctionDef)
-            }
-    return found
+SOURCE = {
+    "src/pkg/mod.py": (
+        '"""A module."""\n'
+        "LIMIT = 3\n"
+        "\n"
+        "def f(x):\n"
+        '    """What f does."""\n'
+        "    return x < LIMIT\n"
+        "\n"
+        "class C:\n"
+        "    def m(self, y):\n"
+        "        return f(y) and y > 0\n"
+    )
+}
+
+
+def reader(files: dict[str, str]) -> Any:
+    return files.get
+
+
+def test_a_record_s_code_is_named_as_a_mutant_s_function_is_and_hashed_together() -> None:
+    parts = check.parts_of(SOURCE["src/pkg/mod.py"], "pkg.mod")
+    assert {name: kind for name, (kind, _) in parts.items()} == {
+        "pkg.mod.LIMIT": "name",
+        "pkg.mod.f": "function",
+        "pkg.mod.C": "class",
+        "pkg.mod.C.m": "function",
+    }
+    assert check.functions_of(["src/pkg/mod.py"], reader(SOURCE)) == {"pkg.mod.f", "pkg.mod.C.m"}
+    read = reader(SOURCE)
+    one = check.code_hash(["pkg.mod.C.m", "pkg.mod.f"], read)
+    assert one is not None and len(one) == 12
+    assert check.code_hash(["pkg.mod.f", "pkg.mod.C.m", "pkg.mod.f"], read) == one  # a set
+    assert check.code_hash(["pkg.mod.f"], read) != one
+    assert check.code_hash(["pkg.mod.g"], read) is None  # not there
+    assert check.code_hash(["other.mod.f"], read) is None  # no such module
+
+
+@pytest.mark.parametrize(
+    ("edit", "same"),
+    [
+        (("What f does.", "What f does, said again."), True),  # a docstring
+        (("    return x < LIMIT\n", "    return x < LIMIT  # a comment\n"), True),
+        (("    return x < LIMIT\n", "    return (x\n            < LIMIT)\n"), True),  # a layout
+        (('"""A module."""\n', '"""A module."""\n\n\n'), True),  # f moved down
+        (("    return x < LIMIT\n", "    return x <= LIMIT\n"), False),  # what f does
+        (("def f(x):", "def f(x, z=1):"), False),
+        (("LIMIT = 3", "LIMIT = 4"), False),  # a name it reads, when the record names it
+    ],
+)
+def test_only_a_change_to_what_the_code_does_changes_its_hash(
+    edit: tuple[str, str], same: bool
+) -> None:
+    names = ["pkg.mod.f", "pkg.mod.LIMIT"]
+    edited = {"src/pkg/mod.py": SOURCE["src/pkg/mod.py"].replace(*edit)}
+    assert edited != SOURCE
+    before = check.code_hash(names, reader(SOURCE))
+    assert (check.code_hash(names, reader(edited)) == before) is same
+
+
+def test_python_versions_read_the_same_code_the_same() -> None:
+    """A field a newer Python adds to a node (3.12's `type_params`), empty in code that does not
+    use it, is not part of what is hashed: 3.11, 3.12 and 3.13 hash the same code the same."""
+    shape = check._shape(ast.parse("def f(x):\n    return x\n"))
+    assert "type_params" not in json.dumps(shape) and "lineno" not in json.dumps(shape)
+
+
+def test_a_record_whose_code_changed_is_reopened_and_says_the_hash_it_has_now() -> None:
+    read = reader(SOURCE)
+    record = check.Equivalent("pkg.mod.C.m", "a", "b", "x" * 30, rests_on=["pkg.mod.f"])
+    record.hash = check.code_hash(record.names(), read) or ""
+    function = check.Unmutated("pkg.mod.f", "x" * 30, check.code_hash(["pkg.mod.f"], read) or "")
+    held = check.Baseline(floor=100.0, equivalent=[record], unmutated=[function])
+    assert check.stale(held, read) == []
+    edited = {"src/pkg/mod.py": SOURCE["src/pkg/mod.py"].replace("x < LIMIT", "x <= LIMIT")}
+    now = check.code_hash(record.names(), reader(edited))
+    said = check.stale(held, reader(edited))
+    assert said[0] == (
+        "recorded as equivalent, and the code its reason rests on changed since it was checked: "
+        "pkg.mod.C.m: a -> b (rests on pkg.mod.C.m, pkg.mod.f): check the reason against the "
+        f"code as it is, then record its hash, {now}"
+    )
+    assert said[1].startswith("recorded as unmutated, and the code its reason rests on changed")
+    record.rests_on = ["pkg.mod.gone"]
+    assert check.stale(held, read)[0] == (
+        "recorded as equivalent, and it rests on code that is not there: pkg.mod.C.m: a -> b "
+        "(pkg.mod.gone)"
+    )
+
+
+def test_a_record_is_new_only_for_code_that_changed_since_the_merge_base() -> None:
+    """A record the merge base did not hold, whose code is as the merge base held it, fails:
+    the mutant was a mutant there too, killed or recorded, so the record would stand for a test
+    that got weaker. One whose code this change made stands."""
+    read = reader(SOURCE)
+    record = check.Equivalent("pkg.mod.C.m", "a", "b", "x" * 30, rests_on=["pkg.mod.f"])
+    function = check.Unmutated("pkg.mod.f", "x" * 30)
+    before = check.Baseline(floor=100.0, equivalent=[])
+    now = check.Baseline(floor=100.0, equivalent=[record], unmutated=[function])
+    assert check.unfounded(before, now, then=read, read=read) == [
+        "recorded as equivalent since the merge base, and the code it rests on is as the merge "
+        "base holds it: pkg.mod.C.m: a -> b (rests on pkg.mod.C.m, pkg.mod.f)",
+        "recorded as unmutated since the merge base, and the code it rests on is as the merge "
+        "base holds it: pkg.mod.f (rests on pkg.mod.f)",
+    ]
+    assert check.unfounded(now, now, then=read, read=read) == []  # held there already
+    changed = {"src/pkg/mod.py": SOURCE["src/pkg/mod.py"].replace("x < LIMIT", "x <= LIMIT")}
+    assert check.unfounded(before, now, then=read, read=reader(changed)) == []
+    assert check.unfounded(before, now, then=reader({}), read=read) == []  # all of it is new
+
+
+def test_a_function_with_no_mutant_fails_unless_it_is_recorded_as_unmutated() -> None:
+    mutants = [mutant("m.x_f__mutmut_1", "a", "b", 1)]
+    held = check.Baseline(
+        floor=100.0,
+        equivalent=[],
+        unmutated=[
+            check.Unmutated("m.g", "a validator that only hands its value on"),
+            check.Unmutated("m.f", "it has a mutant after all, so this is wrong"),
+            check.Unmutated("m.gone", "a function the module no longer defines"),
+            check.Unmutated("m.k", "short"),
+        ],
+    )
+    verdict = check.judge(mutants, held, functions={"m.f", "m.g", "m.h", "m.k"})
+    assert (verdict.functions, verdict.unmutated) == (1, ["m.g", "m.k"])
+    assert verdict.failures(held.floor) == [
+        "recorded as unmutated with no reason: m.k",
+        "no mutant, and not recorded as unmutated: m.h: move what it does where mutmut mutates "
+        "it (a decorated function hands its work to a function of the module), or record it, "
+        "with why",
+        "recorded as unmutated, and mutmut mutates it: m.f",
+        "recorded as unmutated, and the gate code defines no such function: m.gone",
+    ]
+    text = check.summary(verdict, held, [])
+    assert "The score covers the 1 functions of the gate code that mutmut mutates. 2 have" in text
+
+
+def test_more_than_a_few_mutants_that_hang_their_tests_fail_the_run() -> None:
+    """A hang counts as a kill (a mutant made a loop endless), up to `MOST_TIMED_OUT`: more say
+    mutmut's limits or the machine were wrong (limits near 0 make every mutant "killed")."""
+    assert check.MOST_TIMED_OUT == 5
+    held = check.Baseline(floor=100.0, equivalent=[])
+    hung = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", 36) for n in range(1, 7)]
+    assert check.judge(hung[:5], held).failures(held.floor) == []
+    assert check.judge(hung, held).failures(held.floor) == [
+        "6 mutants made their tests hang, more than 5: a hang counts as a kill where a few do, "
+        "and this many say mutmut's limits or the machine were wrong"
+    ]
+
+
+# -- mutmut's settings, and the file the repository keeps ------------------------------------------
 
 
 def test_mutmut_mutates_the_gate_code_and_nothing_else() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["mutmut"]
     assert tuple(config["only_mutate"]) == GATE
     assert check.mutated_files() == list(GATE)
+
+
+def test_mutmut_s_settings_are_pinned_where_they_could_raise_the_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A setting that can make a survivor look killed, or hide a mutant, is set by this table
+    alone: limits of time near 0 (every mutant a "kill" by timeout), `mutate_only_covered_lines`
+    (it honours `# pragma: no cover`), `do_not_mutate` and its patterns, a type checker's
+    verdict, options pytest is given. The test files a mutant runs may grow; each is one."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["mutmut"]
+    selected = config.pop("pytest_add_cli_args_test_selection")
+    assert config == {
+        "source_paths": ["src"],
+        "only_mutate": list(GATE),
+        "also_copy": ["agents", "docs"],
+        "pytest_add_cli_args": ["-p", "no:cacheprovider"],
+    }
+    assert selected and all(
+        re.fullmatch(r"tests/test_\w+\.py", name) and (ROOT / name).is_file() for name in selected
+    ), selected
+    from mutmut.configuration import config as mutmut_config
+    from mutmut.configuration import reset_config
+
+    monkeypatch.chdir(ROOT)  # mutmut reads pyproject.toml from the working directory
+    reset_config()
+    try:
+        held = mutmut_config()
+        assert (held.timeout_multiplier, held.timeout_constant) == (15.0, 1.0)
+        assert held.mutate_only_covered_lines is False and held.type_check_command == []
+        assert held.do_not_mutate == [] and held.do_not_mutate_patterns == []
+    finally:
+        reset_config()
 
 
 def test_no_mutant_of_the_gate_code_is_hidden_from_the_check() -> None:
@@ -231,23 +403,55 @@ def test_no_mutant_of_the_gate_code_is_hidden_from_the_check() -> None:
         assert "no mutate" not in (ROOT / path).read_text(encoding="utf-8"), path
 
 
-def test_every_equivalent_mutant_names_a_function_of_the_gate_code_and_why() -> None:
+def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_is() -> None:
+    """Each record names a function of the gate code and code that is there, with a reason of a
+    sentence, and its hash is the code's now (`stale`): a change to what a reason rests on fails
+    here, in the job `test`, before the job `mutation` runs."""
     held = check.Baseline.read(BASELINE)
-    functions = set().union(*(defined(path) for path in GATE))
+    functions = check.functions_of(GATE)
     for entry in held.equivalent:
         assert entry.function in functions, entry
         assert entry.before != entry.after, entry
         assert len(entry.reason.strip()) >= 20 and "\n" not in entry.reason, entry
+    for record in held.unmutated:
+        assert record.function in functions, record
+        assert len(record.reason.strip()) >= 20 and "\n" not in record.reason, record
     keys = [entry.key for entry in held.equivalent]
     assert len(keys) == len(set(keys)), "a mutant is recorded twice"
+    named = [record.function for record in held.unmutated]
+    assert len(named) == len(set(named)), "a function is recorded twice"
     assert 0 < held.floor <= 100
+    assert check.stale(held) == []
 
 
-def test_the_floor_is_not_lower_than_the_merge_base_with_main_held() -> None:
+def mutmut_pin(pyproject: str) -> list[str]:
+    """The mutmut the development dependencies pin, as pyproject.toml writes it."""
+    groups = tomllib.loads(pyproject).get("dependency-groups", {})
+    return [entry for entry in groups.get("dev", []) if entry.startswith("mutmut")]
+
+
+def test_the_floor_is_not_lower_than_the_merge_base_held() -> None:
     text = text_at_merge_base(BASELINE)
     if text is None:
-        pytest.skip("the merge base with main has no mutation floor, or cannot be read here")
+        pytest.skip("the merge base has no mutation floor, or cannot be read here")
     assert check.Baseline.read(BASELINE).floor >= check.Baseline.parse(text).floor
+
+
+def test_no_record_is_new_for_code_the_merge_base_held_as_it_is() -> None:
+    """A record the merge base did not hold rests on code this change made (`unfounded`): a
+    mutant of code as the merge base holds it was killed there, or recorded, so a new record
+    for it would stand for a weaker test. So the floor's file cannot grow a record for nothing:
+    the floor test sees each record added, not only how many there are. mutmut's own version
+    changed is the exception (another version makes other mutants)."""
+    text = text_at_merge_base(BASELINE)
+    if text is None:
+        pytest.skip("the merge base has no mutation records, or cannot be read here")
+    base = found_merge_base()
+    then = text_at(base, "pyproject.toml") or ""
+    if mutmut_pin(then) != mutmut_pin((ROOT / "pyproject.toml").read_text()):
+        pytest.skip("mutmut's version changed since the merge base: its mutants are new")
+    before, now = check.Baseline.parse(text), check.Baseline.read(BASELINE)
+    assert check.unfounded(before, now, then=lambda path: text_at(base, path)) == []
 
 
 @pytest.mark.parametrize(
