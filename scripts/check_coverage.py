@@ -46,11 +46,11 @@ together. This reads the JSON report of that data and holds it to
   and so is each changed line coverage excludes (`# pragma: no cover`, `exclude_also`), which
   is not counted. The threshold is set from evidence that `--history N` reproduces: what the
   suite runs of the statements and branches each of main's last N changes left standing (`git
-  blame`). On 2026-11-29, of the last 60: the median ran 95.62%, a fifth under 89.51%, a tenth
-  under 85.81%; 12 under 90% (one in five, most of them feature work of October and early
-  November), 2 under 85%, and each of the last 14 at 94.97% or more. 90% holds a change to what
-  the suite does now and fails one that leaves a tenth of its code unrun, as those 12 did; 85%
-  would have failed 2.
+  blame`, each line of a statement counted with it). On 2026-11-30, of the last 60 (the newest
+  this change's own move of the validators): the median ran 95.74%, a tenth under 86.34%; 11
+  under 90% (most of them feature work of October and early November), 2 under 85%, and each
+  of the last 15 at 95.26% or more. 90% holds a change to what the suite does now and fails one
+  that leaves a tenth of its code unrun, as those 11 did; 85% would have failed 2.
 
 `--update` writes the floors from this report: each figure less its margin, rounded down, and
 never under the floor already there. A floor only rises: `tests/test_coverage_floors.py` fails
