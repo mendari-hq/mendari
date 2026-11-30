@@ -8,9 +8,15 @@ at its edge.
   `Literal`), its alias and its default; and each model's settings (`model_config`). Each bound
   is checked at its edge: the value at it (or just inside it) loads, and the next one past it is
   refused, for that bound.
-- Each name `core/spec.py` and `core/policy.py` assign at module level (the limits, the risk
-  levels a governance approval lifts, the judge's floors, each effect's gate, the patterns), and
-  each enumeration's members.
+- Each name `core/spec.py` and `core/policy.py` bind at module level, wherever the binding
+  sits (the limits, the risk levels a governance approval lifts, the judge's floors, each
+  effect's gate, the patterns), and each enumeration's members.
+- Each dataclass's fields, in order, and their defaults, and whether it is frozen (`core/
+  policy.py`'s `PolicyResult` names no rule unless a rule decided: `rule = None`).
+- Each default a function gives a parameter (mutmut changes `True`, `False`, a number or a
+  string there, and leaves `None` and `()` as they are), and each decorator, which says which
+  field a validator holds and when it runs.
+- That every value a class's body binds is in one of these tables.
 
 Each table is read from the code and compared whole: a value changed, or a bound, a field or a
 name added or removed, fails here until this file says the same. A change to what the gate holds
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import dataclasses
 import math
 import re
 import types
@@ -434,6 +441,116 @@ ENUMS: dict[str, dict[str, Any]] = {
     },
     "mendari.core.policy.Gate": {"DECISION": "decision", "AUTO": "auto", "PERSON": "person"},
 }
+# Each dataclass: whether it is frozen, and each field, in order, with its default (REQUIRED for
+# one each instance is given).
+DATACLASSES: dict[str, dict[str, Any]] = {
+    "mendari.core.policy.GovernanceOverride": {
+        "frozen": True,
+        "fields": {"approved_by": REQUIRED, "reference": REQUIRED, "allow_auto": True},
+    },
+    "mendari.core.policy.PolicyResult": {
+        "frozen": True,
+        "fields": {
+            "outcome": REQUIRED,
+            "recommendation": REQUIRED,
+            "priority": REQUIRED,
+            "reasons": REQUIRED,
+            "rule": None,
+        },
+    },
+    "mendari.core.policy.PolicyInputs": {
+        "frozen": True,
+        "fields": {
+            "answers": REQUIRED,
+            "failures": REQUIRED,
+            "governance": None,
+            "variants": None,
+            "hold": None,
+            "blocks_to_person": None,
+            "site_code": (),
+            "not_offered": (),
+            "canned": None,
+            "caps": (),
+            "actions": (),
+        },
+    },
+}
+# Each default a function gives a parameter, as written: mutmut changes `True`, `False`, a
+# number or a string there, never `None` or `()`.
+PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
+    "mendari.core.spec._oid": {"children": "False"},
+    "mendari.core.policy.apply_policy": {
+        "governance": "None",
+        "variants": "None",
+        "hold": "None",
+        "blocks_to_person": "None",
+        "site_code": "()",
+        "not_offered": "()",
+        "canned": "None",
+        "caps": "()",
+        "actions": "()",
+    },
+    "mendari.core.policy.gate_of": {
+        "allow_auto": "True",
+        "vouched": "True",
+        "agreed": "True",
+        "free_text": "False",
+    },
+    "mendari.core.policy.gate_words": {
+        "allow_auto": "True",
+        "vouched": "True",
+        "free_text": "False",
+    },
+    "mendari.core.policy.action_stops": {"vouched": "True"},
+    "mendari.core.policy.disposition": {"automating": "True", "refused_before": "False"},
+    "mendari.core.policy._cap": {
+        "hold": "None",
+        "site_code": "()",
+        "not_offered": "()",
+        "canned": "None",
+    },
+}
+# Each decorator, as written: which field a validator holds, and when it runs.
+DECORATORS: dict[str, list[str]] = {
+    "mendari.core.spec.Question._implied_criteria": [
+        "model_validator(mode='before')",
+        "classmethod",
+    ],
+    "mendari.core.spec.Question._labels": ["field_validator('criteria')", "classmethod"],
+    "mendari.core.spec.Question._named_labels": ["model_validator(mode='after')"],
+    "mendari.core.spec.Question._levels": ["model_validator(mode='after')"],
+    "mendari.core.spec.Question.labels": ["property"],
+    "mendari.core.spec.ProviderVariant._no_deployment_env": ["model_validator(mode='after')"],
+    "mendari.core.spec.ProviderSlot._default_exists": ["model_validator(mode='after')"],
+    "mendari.core.spec.Condition._something_to_match": ["model_validator(mode='after')"],
+    "mendari.core.spec.Thresholds._ordered": ["model_validator(mode='after')"],
+    "mendari.core.spec.Policy._label_thresholds_ordered": ["model_validator(mode='after')"],
+    "mendari.core.spec.ActionSpec._described": ["field_validator('description')", "classmethod"],
+    "mendari.core.spec.ActionSpec._arguments_schema": [
+        "field_validator('json_schema')",
+        "classmethod",
+    ],
+    "mendari.core.spec.ActionSpec.free_text": ["property"],
+    "mendari.core.spec.WrittenOutput._one_source": ["model_validator(mode='after')"],
+    "mendari.core.spec.WrittenOutput.source": ["property"],
+    "mendari.core.spec.RubricCriterion._scale": ["model_validator(mode='after')"],
+    "mendari.core.spec.Rubric._fields": ["field_validator('context_fields')", "classmethod"],
+    "mendari.core.spec.AgentManifest._spec_version": [
+        "field_validator('spec_version', mode='before')",
+        "classmethod",
+    ],
+    "mendari.core.spec.AgentManifest._id": ["field_validator('id')", "classmethod"],
+    "mendari.core.spec.AgentManifest._license": ["field_validator('license')", "classmethod"],
+    "mendari.core.spec.AgentManifest._code_systems": [
+        "field_validator('code_systems')",
+        "classmethod",
+    ],
+    "mendari.core.spec.AgentManifest._version": ["field_validator('version')", "classmethod"],
+    "mendari.core.spec.AgentManifest._cross_references": ["model_validator(mode='after')"],
+    "mendari.core.policy.GovernanceOverride": ["dataclass(frozen=True)"],
+    "mendari.core.policy.PolicyResult": ["dataclass(frozen=True)"],
+    "mendari.core.policy.PolicyInputs": ["dataclass(frozen=True)"],
+}
 
 
 def models() -> list[type[BaseModel]]:
@@ -672,8 +789,13 @@ def names_bound(source: str) -> set[str]:
     `try`, a `with` or a loop too, each name an unpacking binds, a loop's or a `with`'s target.
     Read on its own, not with `scripts/check_mutants.py`'s walk, so that one blind spot is not
     both checks'."""
+    return names_bound_in(ast.parse(source).body)
+
+
+def names_bound_in(body: list[ast.stmt]) -> set[str]:
+    """Each name a scope's body binds (a module's, or a class's), wherever it sits in it."""
     found = set()
-    stack: list[ast.AST] = list(ast.parse(source).body)
+    stack: list[ast.AST] = list(body)
     while stack:
         node = stack.pop()
         if isinstance(node, OWN_SCOPES):
@@ -740,3 +862,108 @@ def test_every_enumeration_of_the_gate_code_is_as_written() -> None:
         and value.__module__ == module.__name__
     }
     assert found == ENUMS
+
+
+# -- each dataclass, each default, each decorator -------------------------------------------------
+
+
+def source_of(module: types.ModuleType) -> str:
+    return (ROOT / "src" / f"{module.__name__.replace('.', '/')}.py").read_text()
+
+
+def definitions() -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
+    """Every function and class the gate modules define, wherever it sits, by its qualified
+    name (`module.Class.method`); a function's own body holds none of them."""
+    found: dict[str, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = {}
+
+    def walk(nodes: list[ast.AST], prefix: str) -> None:
+        for node in nodes:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                found[f"{prefix}.{node.name}"] = node
+                if isinstance(node, ast.ClassDef):
+                    walk(list(node.body), f"{prefix}.{node.name}")
+            elif isinstance(node, ast.stmt):
+                walk(list(ast.iter_child_nodes(node)), prefix)
+
+    for module in MODULES:
+        walk(list(ast.parse(source_of(module)).body), module.__name__)
+    return found
+
+
+def default_of_field(held: dataclasses.Field[Any]) -> Any:
+    if held.default is not dataclasses.MISSING:
+        return held.default
+    if held.default_factory is not dataclasses.MISSING:
+        return held.default_factory()
+    return REQUIRED
+
+
+def test_every_dataclass_field_and_default_is_as_written() -> None:
+    """A dataclass's defaults are class-level values mutmut never mutates, and no test held
+    them: `PolicyResult.rule = None` made `'XXXX'` survived every test it runs and the whole
+    suite (the re-check's finding 4), so a refused input's decision would have named a rule that
+    does not exist. Each field, in order, its default, and the class's being frozen."""
+    found = {
+        f"{module.__name__}.{name}": {
+            "frozen": vars(value)["__dataclass_params__"].frozen,
+            "fields": {held.name: default_of_field(held) for held in dataclasses.fields(value)},
+        }
+        for module in MODULES
+        for name, value in vars(module).items()
+        if isinstance(value, type)
+        and dataclasses.is_dataclass(value)
+        and value.__module__ == module.__name__
+    }
+    assert found == DATACLASSES
+    for name, held in DATACLASSES.items():
+        assert list(found[name]["fields"]) == list(held["fields"]), name  # in order
+
+
+def test_every_default_a_function_gives_a_parameter_is_as_written() -> None:
+    found: dict[str, dict[str, str]] = {}
+    for name, node in definitions().items():
+        if isinstance(node, ast.ClassDef):
+            continue
+        arguments = node.args
+        positional = [*arguments.posonlyargs, *arguments.args]
+        with_default = positional[len(positional) - len(arguments.defaults) :]
+        given = list(zip(with_default, arguments.defaults, strict=True))
+        given += [
+            (argument, default)
+            for argument, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True)
+            if default is not None
+        ]
+        if given:
+            found[name] = {argument.arg: ast.unparse(default) for argument, default in given}
+    assert found == PARAMETER_DEFAULTS
+
+
+def test_every_decorator_is_as_written() -> None:
+    found = {
+        name: [ast.unparse(decorator) for decorator in node.decorator_list]
+        for name, node in definitions().items()
+        if node.decorator_list
+    }
+    assert found == DECORATORS
+
+
+def test_every_value_a_class_binds_is_held_by_a_table() -> None:
+    """What a class's body binds is never mutated: an enumeration's members, a model's fields
+    and settings, a dataclass's fields. Each is in a table here (`ENUMS`; `DEFAULTS`, with
+    `FIELDS`; `STRICT` and `VARIANT`, a model's `model_config`; `DATACLASSES`). A value bound any
+    other way, a constant on a class too, fails here until a table holds it."""
+    unheld = []
+    for name, node in definitions().items():
+        if not isinstance(node, ast.ClassDef):
+            continue
+        value = getattr(next(m for m in MODULES if name.startswith(f"{m.__name__}.")), node.name)
+        for bound in sorted(names_bound_in(node.body)):
+            if isinstance(value, type) and issubclass(value, Enum):
+                held = bound in ENUMS.get(name, {})
+            elif isinstance(value, type) and issubclass(value, BaseModel):
+                held = bound == "model_config" or bound in DEFAULTS.get(node.name, {})
+            else:
+                held = bound in DATACLASSES.get(name, {}).get("fields", {})
+            if not held:
+                unheld.append(f"{name}.{bound}")
+    assert unheld == []
