@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Reversible
 from pathlib import Path
 from typing import Any, Literal
 
@@ -128,25 +128,46 @@ def bounded_reader(origin: Origin) -> str:
     return "an agent from a store" if origin == "store" else "an agent from a registry"
 
 
+_WALKED = object()  # the end of a container's values, in `shape_problem`'s walk
+
+
+def _values_last_first(item: Any) -> Iterator[Any] | None:
+    """A container's values, last first, one at a time; None for a value that holds none."""
+    if isinstance(item, Mapping):
+        values = item.values()
+        return reversed(values) if isinstance(values, Reversible) else reversed(list(values))
+    if isinstance(item, list | tuple):
+        return reversed(item)
+    return None
+
+
 def shape_problem(value: Any, reader: str) -> str | None:
     """Why an input is too large in shape for an agent on the bounded engine (`reader`, from
     `bounded_reader`), or None: more than `MAX_BOUNDED_VALUES` values, or nested deeper than
     `MAX_BOUNDED_DEPTH` (its schema is applied to every value, and jsonschema recurses into
-    every level). Walked without recursion, stopping at the first one past either limit."""
-    stack: list[tuple[Any, int]] = [(value, 1)]
-    count = 0
-    while stack:
-        item, depth = stack.pop()
+    every level). Walked without recursion, one value at a time, stopping at the first one past
+    either limit: the walk keeps one place in each container it is inside, never a list of a
+    container's values, so a list of two million is refused once 10,000 of them were counted,
+    in no more memory than its depth takes. Each container's values are taken last first, the
+    order of a stack's, so that an input past both limits is told the same one either way."""
+    inside: list[Iterator[Any]] = []  # one place in each container the walk is inside
+    count, item = 0, value
+    while True:
         count += 1
         if count > MAX_BOUNDED_VALUES:
             return f"more than {MAX_BOUNDED_VALUES:,} values, the most {reader} reads"
-        if depth > MAX_BOUNDED_DEPTH:
+        if len(inside) + 1 > MAX_BOUNDED_DEPTH:
             return f"nested more than {MAX_BOUNDED_DEPTH} deep, the most {reader} reads"
-        if isinstance(item, Mapping):
-            stack += [(child, depth + 1) for child in item.values()]
-        elif isinstance(item, list | tuple):
-            stack += [(child, depth + 1) for child in item]
-    return None
+        values = _values_last_first(item)
+        if values is not None:
+            inside.append(values)
+        while inside:
+            item = next(inside[-1], _WALKED)
+            if item is not _WALKED:
+                break
+            inside.pop()
+        else:
+            return None
 
 
 _SAFE_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")

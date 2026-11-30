@@ -8,6 +8,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **An input's shape is checked in the memory its depth takes.** An agent from a registry or a
+  store refuses an input of more than 10,000 values, or nested more than 32 deep. A list of two
+  million values (a 4 MiB body, the default limit) was copied whole, about 144 MiB, before it was
+  refused; it is now refused once 10,000 were counted, holding one place for each level. Every
+  input is told what it was told before, in the same order.
 - **A release's images are signed, and say where they came from.** Each image a release pushes,
   and the image of its corresponding source, carries a Sigstore signature and a SLSA build
   provenance attestation, kept in the registry beside it. Both are made for the release
