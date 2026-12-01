@@ -3,7 +3,7 @@
 # Base images are pinned by digest and the Python packages come from uv.lock (every artifact
 # hash-checked), so the image holds what CI tested. To bump a pin, see CONTRIBUTING.md
 # ("Pinned actions and images").
-FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
 
 FROM python:3.12-slim@sha256:dddfd7e07f9d15aeeca61529320492139d21cac7f0070c00609243e51e4e0016 AS build
 COPY --from=uv /uv /usr/local/bin/uv
