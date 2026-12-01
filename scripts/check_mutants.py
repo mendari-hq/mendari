@@ -18,12 +18,15 @@ exits 1, as a failing test does (the second re-check: under a CPU-time limit low
 mutmut asks for, a survivor read as killed with no test run). So each session under a mutant
 writes, as it ends, what pytest says of it (`tests/support/mutant_sessions.py`: its exit status,
 how many tests failed and were collected, how long it ran), and a code mutmut took from a
-session is a verdict only as that report confirms it (`confirms`): the same exit status; a
-session no longer than mutmut timed the process it ran in, so that the report of an earlier run
-of the same mutant confirms nothing; a test failed, for a kill (1, or pytest's internal error,
-3), and none, for a survivor. mutmut's own "no tests" (33, no session) must agree with its own
-record of the tests that reach the function. Anything else is unconfirmed, and is run again
-alone, as a stop is (below), and judged by the report of that run.
+session is a verdict only as that report confirms it (`confirms`): a report of this run of
+mutmut, the same exit status, a test failed for a kill (1, or pytest's internal error, 3), and
+none for a survivor. A report is tied to its run by a name, never by a time: mutmut's
+forced-fail session names the run before mutmut forks a process for any mutant, each such
+process inherits the name, and its report carries it, so that the report of an earlier run of
+the same mutant, left in a `mutants/` mutmut reused, confirms nothing. mutmut's own "no tests"
+(33, no session) must agree with its own record of the tests that reach the function. Anything
+else is unconfirmed, and is run again alone, as a stop is (below), and judged by the report of
+that run. A `mutants/` whose run left no name fails as a whole.
 
 **What the score covers.** The body of every function and method of the two modules that mutmut
 mutates. mutmut makes no mutant of a decorated function (but one with a bare `@staticmethod` or
@@ -138,10 +141,12 @@ SURVIVED = {0}
 NONE_COLLECTED = {5}  # pytest collected no test: a survivor too
 FROM_A_SESSION = KILLED | SURVIVED | NONE_COLLECTED
 NO_TESTS = {33}  # mutmut's own: no selected test reaches the function, and no session ran
-# Where each session under a mutant reports what pytest says of it, in mutmut's folder, and in
-# what form (tests/support/mutant_sessions.py, whose own constants a test holds these to).
+# Where each session under a mutant reports what pytest says of it, in mutmut's folder, in what
+# form, and where the name of the run of mutmut that wrote them is (tests/support/
+# mutant_sessions.py, whose own constants a test holds these to).
 REPORTS = "mendari-sessions"
 REPORT_FORMAT = "mendari-mutant-session/1"
+REPORTS_RUN = "run.json"
 # mutmut's "skipped": mutmut 3.8.1 never gives it (its source holds only a wish to mark a skipped
 # line so), and nothing legitimate makes one, so it fails as every verdict but killed or survived.
 SKIPPED = {34}
@@ -202,16 +207,17 @@ class Report:
     seconds: float
 
 
-def read_report(path: Path, mutant: str) -> Report | None:
-    """The report a session under `mutant` ("" for the code as it is) wrote at `path`; None where
-    there is none, or none of that form, or none of that mutant's."""
+def read_report(path: Path, mutant: str, run: str | None = None) -> Report | None:
+    """The report a session under `mutant` ("" for the code as it is) wrote at `path`, of the run
+    of mutmut named `run` where one is given; None where there is none, or none of that form,
+    that mutant or that run."""
     try:
         held = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(held, dict) or held.get("format") != REPORT_FORMAT:
         return None
-    if held.get("mutant") != mutant:
+    if held.get("mutant") != mutant or (run is not None and held.get("run") != run):
         return None
     counts: list[int] = []
     for key in ("exitstatus", "failed", "collected"):
@@ -226,14 +232,23 @@ def read_report(path: Path, mutant: str) -> Report | None:
     return Report(exitstatus, failed, collected, float(seconds))
 
 
-def confirms(report: Report | None, code: int | None, seconds: float | None) -> bool:
-    """Whether a session's report confirms the exit code taken from the process it ran in: the
-    same exit status; a session no longer than the process lived, as timed from outside it
-    (`seconds`), so that an earlier session's report confirms nothing; and what the code says,
-    a test failed for a kill, none for a survivor (and some ran), none collected for 5."""
-    if report is None or code is None or seconds is None:
-        return False
-    if report.exitstatus != code or report.seconds > seconds:
+def read_run(root: Path = ROOT) -> str | None:
+    """The name of the run of mutmut whose reports `mutants/` holds (`REPORTS_RUN`, which its
+    forced-fail session writes, before it forks a process for any mutant); None where there is
+    none."""
+    try:
+        held = json.loads((root / "mutants" / REPORTS / REPORTS_RUN).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    run = held.get("run") if isinstance(held, dict) else None
+    return run if isinstance(run, str) and run else None
+
+
+def confirms(report: Report | None, code: int | None) -> bool:
+    """Whether a session's report (of the run that gave the code) confirms the exit code taken
+    from the process it ran in: the same exit status, and what the code says, a test failed
+    for a kill, none for a survivor (and some ran), none collected for 5."""
+    if report is None or code is None or report.exitstatus != code:
         return False
     if code in KILLED:
         return report.failed > 0
@@ -257,14 +272,13 @@ class Mutant:
     occurrence: int = 1
     of: int = 1
     # How its tests ran again alone, after mutmut stopped them at its limits or its session's
-    # report did not confirm mutmut's code (`rerun`): `again` says its code, report and seconds
-    # are then that run's, and `hangs` that they ran past their limit there too.
+    # report did not confirm mutmut's code (`rerun`): `again` says its code and report are then
+    # that run's, and `hangs` that they ran past their limit there too.
     alone: str = ""
     hangs: bool = False
-    # The report of the session its code was taken from (None where there is none), and how
-    # long the process that session ran in lived, as mutmut (or the check) timed it.
+    # The report of the session its code was taken from, of the run that gave the code (None
+    # where there is none).
     report: Report | None = None
-    seconds: float | None = None
     # How many tests mutmut's own record says reach its function (None where it was not read).
     tests: int | None = None
     again: bool = False
@@ -279,19 +293,19 @@ class Mutant:
             return "hangs"
         if self.code in NO_TESTS and self.tests:
             return "unconfirmed"  # mutmut's record of tests, read now, lists some
-        return verdict_of(self.code, self.report, self.seconds)
+        return verdict_of(self.code, self.report)
 
     def said(self) -> str:
         where = f" ({self.occurrence} of {self.of})" if self.of > 1 else ""
         return f"{self.function}: {one_line(self.before)} -> {one_line(self.after)}{where}"
 
 
-def verdict_of(code: int | None, report: Report | None = None, seconds: float | None = None) -> str:
+def verdict_of(code: int | None, report: Report | None = None) -> str:
     """What an exit code of a mutant's run says: one taken from a session of pytest's only as the
     session's report confirms it (`confirms`), "unconfirmed" otherwise; mutmut's own as its
     table names them (`mutmut/stats.py`), 255 apart."""
     if code in FROM_A_SESSION:
-        if not confirms(report, code, seconds):
+        if not confirms(report, code):
             return "unconfirmed"
         if code in KILLED:
             return "killed"
@@ -363,28 +377,23 @@ def mutated_files(pyproject: Path = ROOT / "pyproject.toml") -> list[str]:
 
 def read_mutants(files: Iterable[str], root: Path = ROOT) -> list[Mutant]:
     """mutmut's mutants of `files` and their verdicts, from its folder `mutants/`: each with the
-    report its session wrote there (`REPORTS`), and how long mutmut timed the process it ran in.
-    Their diffs are mutmut's own (`mutmut show`), read in this process."""
+    report its session wrote there (`REPORTS`), where that report is of the run named there
+    (`read_run`; no report is, where none is named). Their diffs are mutmut's own (`mutmut
+    show`), read in this process."""
     from mutmut.mutation.diff_apply import get_diff_for_mutant
 
     found = []
+    run = read_run(root)
     here = Path.cwd()
     os.chdir(root)  # mutmut reads its folder relative to the working directory
     try:
         for path in files:
             meta = json.loads((root / "mutants" / f"{path}.meta").read_text(encoding="utf-8"))
-            codes, timed = meta["exit_code_by_key"], meta.get("durations_by_key", {})
-            for name, code in codes.items():
+            for name, code in meta["exit_code_by_key"].items():
                 before, after = mutation_of(get_diff_for_mutant(name, path=path))
-                report = read_report(root / "mutants" / REPORTS / f"{name}.json", name)
-                seconds = timed.get(name)
-                if not isinstance(seconds, int | float) or isinstance(seconds, bool):
-                    seconds = None
-                found.append(
-                    Mutant(
-                        name, function_of(name), before, after, code, report=report, seconds=seconds
-                    )
-                )
+                held = root / "mutants" / REPORTS / f"{name}.json"
+                report = read_report(held, name, run) if run else None
+                found.append(Mutant(name, function_of(name), before, after, code, report=report))
     finally:
         os.chdir(here)
     return counted(found)
@@ -863,7 +872,7 @@ class Session:
     @property
     def passed(self) -> bool:
         """Whether its tests ran, and all passed, as its report confirms."""
-        return not self.stopped and confirms(self.report, 0, self.seconds)
+        return not self.stopped and confirms(self.report, 0)
 
 
 # A run of a mutant's tests alone: the mutant ("" for the code as it is), its tests, a limit.
@@ -1013,12 +1022,11 @@ def _rerun(mutant: Mutant, run: Callable[[str, float], Session]) -> Mutant:
         limit = max(ALONE_FLOOR_S, ALONE_TIMES * clean.seconds)
         done = run(mutant.name, limit)
         if not done.stopped:
-            found = verdict_of(done.code, done.report, done.seconds)
+            found = verdict_of(done.code, done.report)
             return replace(
                 mutant,
                 code=done.code,
                 report=done.report,
-                seconds=done.seconds,
                 again=True,
                 alone=(
                     f"run again alone: {'no report' if done.report is None else found} in "
@@ -1074,15 +1082,11 @@ def unconfirmed(mutant: Mutant) -> str:
     code = f"exit {mutant.code}"
     report = mutant.report
     if report is None:
-        return f"{code}, and no report of its session"
-    said = (
-        f"its session's report says exit {report.exitstatus}, {report.failed} failed of "
-        f"{report.collected}"
+        return f"{code}, and no report of its session from this run of mutmut"
+    return (
+        f"{code}, and its session's report says exit {report.exitstatus}, {report.failed} "
+        f"failed of {report.collected}"
     )
-    if mutant.seconds is not None and report.seconds > mutant.seconds:
-        lived = f"{report.seconds:.1f} s, longer than its process lived ({mutant.seconds:.1f} s)"
-        return f"{code}, and {said}, in {lived}: another session's"
-    return f"{code}, and {said}"
 
 
 # -- the verdict -----------------------------------------------------------------------------------
@@ -1309,6 +1313,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     verdict = judge(mutants, baseline, functions)
     failures = verdict.failures(baseline.floor) + stale(baseline) + unrelated(baseline, graph)
+    if read_run() is None:
+        failures.insert(
+            0,
+            f"mutmut's run left no name of itself (`mutants/{REPORTS}/{REPORTS_RUN}`), so no "
+            "session's report can be tied to it: run mutmut again, on a fresh `mutants/`",
+        )
     added = None
     if args.base:
         try:

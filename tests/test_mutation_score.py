@@ -52,7 +52,7 @@ def mutant(name: str, before: str, after: str, code: int | None) -> Any:
         return check.Mutant(name, function, before, after, code)
     failed = 1 if code in check.KILLED else 0
     report = check.Report(code, failed, 0 if code == 5 else 3, 1.0)
-    return check.Mutant(name, function, before, after, code, report=report, seconds=2.0)
+    return check.Mutant(name, function, before, after, code, report=report)
 
 
 def ran(seconds: float, exitstatus: int = 0) -> Any:
@@ -515,25 +515,22 @@ def test_a_kill_is_counted_only_where_the_session_s_own_report_says_a_test_faile
     its own code raising in that process before any test runs exits 1 too: under a CPU-time
     limit lower than the one mutmut asks for, `resource.setrlimit` raised there, and a survivor
     read as killed with no test run, at 100% (the second re-check's finding 2). Every verdict a
-    session gives is now taken from the session's own report (`tests/support/
-    mutant_sessions.py`: pytest's exit status, how many tests failed and were collected, how long
-    it ran), and only where it confirms mutmut's code: the same exit status; the session no
-    longer than mutmut timed the process it ran in, so that an earlier session's report confirms
-    nothing; a test failed, for a kill, and none, for a survivor. Anything else is unconfirmed,
-    and is run again alone, as a stop is."""
+    session gives is now taken from the session's own report of this run of mutmut (`tests/
+    support/mutant_sessions.py`: pytest's exit status, how many tests failed and were collected,
+    how long it ran), and only where it confirms mutmut's code: the same exit status, a test
+    failed for a kill, and none for a survivor. Anything else is unconfirmed, and is run again
+    alone, as a stop is."""
     held = check.Baseline(floor=100.0, equivalent=[])
     child = check.Mutant("m.x_f__mutmut_1", "m.f", "a", "b", 1)  # exited 1; no session's report
     assert check.judge([child], held).killed == 0
     assert child.verdict == "unconfirmed"
     assert check.judge([child], held).failures(held.floor)[0] == (
         "mutmut's verdict is not confirmed, and it was not run again alone: m.f: a -> b (exit 1, "
-        "and no report of its session)"
+        "and no report of its session from this run of mutmut)"
     )
 
-    def judged(code: int, report: Any, seconds: float | None = 2.5) -> str:
-        return check.Mutant(
-            "m.x_f__mutmut_1", "m.f", "a", "b", code, report=report, seconds=seconds
-        ).verdict
+    def judged(code: int, report: Any) -> str:
+        return check.Mutant("m.x_f__mutmut_1", "m.f", "a", "b", code, report=report).verdict
 
     said = check.Report
     assert judged(1, said(1, 1, 3, 2.0)) == "killed"
@@ -545,8 +542,6 @@ def test_a_kill_is_counted_only_where_the_session_s_own_report_says_a_test_faile
         judged(3, said(3, 0, 3, 2.0)),  # pytest's internal error, no test failed
         judged(1, said(0, 0, 3, 2.0)),  # the session passed, and its process exited 1
         judged(0, said(1, 1, 3, 2.0)),
-        judged(1, said(1, 1, 3, 9.0)),  # longer than mutmut's process lived: another session's
-        judged(1, said(1, 1, 3, 2.0), seconds=None),  # mutmut timed no process
         judged(0, said(0, 0, 0, 2.0)),  # passed, and nothing collected
         judged(5, said(5, 0, 2, 2.0)),
     ]
@@ -555,12 +550,11 @@ def test_a_kill_is_counted_only_where_the_session_s_own_report_says_a_test_faile
 
 def test_an_unconfirmed_verdict_is_run_again_alone_and_judged_by_that_run() -> None:
     """The second re-check's reproduction, as the check now reads it: a survivor whose process
-    exited 1 before its tests ran (mutmut timed it at a hundredth of a second) has its report of
-    the run before, which says it survived, in a longer session. Unconfirmed, it is run again
+    exited 1 before its tests ran has no report of this run of mutmut (the one its folder holds
+    is the run before's, which another name ties to that run). Unconfirmed, it is run again
     alone; it survives there, and fails as a survivor. One run again whose own report still
     confirms nothing gives no verdict, and fails."""
-    earlier = check.Report(0, 0, 77, 67.0)
-    child = check.Mutant("m.x_f__mutmut_3", "m.f", "a", "b", 1, report=earlier, seconds=0.01)
+    child = check.Mutant("m.x_f__mutmut_3", "m.f", "a", "b", 1)
     run, asked = scripted(ran(7.5), ran(7.9))
     (found,) = check.run_again([child], lambda name: ["t1", "t2"], run)
     assert [name for name, _ in asked] == ["", "m.x_f__mutmut_3"]
@@ -631,7 +625,11 @@ def test_a_session_under_a_mutant_reports_what_pytest_says_of_it(tmp_path: Path)
     check's own sessions write where `MENDARI_MUTANT_REPORT` names."""
     from tests.support import mutant_sessions
 
-    assert (check.REPORTS, check.REPORT_FORMAT) == (mutant_sessions.FOLDER, mutant_sessions.FORMAT)
+    assert (check.REPORTS, check.REPORT_FORMAT, check.REPORTS_RUN) == (
+        mutant_sessions.FOLDER,
+        mutant_sessions.FORMAT,
+        mutant_sessions.RUN,
+    )
     mixed = tmp_path / "mixed"
     mixed.mkdir()
     (mixed / "test_mixed.py").write_text(
@@ -670,7 +668,66 @@ def test_a_session_under_a_mutant_reports_what_pytest_says_of_it(tmp_path: Path)
     ran = under_a_mutant(passing, report=report)
     found = check.read_report(report, "m.x_f__mutmut_1")
     assert found is not None and (found.exitstatus, found.failed) == (1, 0) == (ran.returncode, 0)
-    assert not check.confirms(found, 1, found.seconds + 1)  # exit 1, and no test failed
+    assert not check.confirms(found, 1)  # exit 1, and no test failed
+
+
+# mutmut's own run, as its fork runner makes it (mutmut 3.8.1, `workers/isolation.py`): the
+# forced-fail session in mutmut's process, then a process forked from it for a mutant, whose
+# session runs the mutant's tests (`crash` makes it exit 1 before any test, as mutmut's own code
+# raising there did).
+MUTMUT_RUN = """
+import os, sys, pytest
+folder, crash = sys.argv[1], sys.argv[2] == "crash"
+arguments = ["-q", "-p", "no:cacheprovider", "-p", "tests.support.mutant_sessions"]
+arguments += ["--rootdir", folder, folder]
+os.environ["MUTANT_UNDER_TEST"] = "fail"
+pytest.main(arguments)
+os.environ["MUTANT_UNDER_TEST"] = ""
+child = os.fork()
+if child == 0:
+    os.environ["MUTANT_UNDER_TEST"] = "m.x_f__mutmut_1"
+    os._exit(1 if crash else int(pytest.main(arguments)))
+print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+
+
+def test_a_report_is_tied_to_its_run_of_mutmut_by_a_name_not_a_time(tmp_path: Path) -> None:
+    """mutmut keeps `mutants/` from one run to the next, so the report of an earlier run of a
+    mutant is there when the process of a later run exits before any session (the re-check's
+    reproduction ran one mutant again so). A report is tied to its run by a name: mutmut's
+    forced-fail session, run once a run in mutmut's own process before it forks any mutant's,
+    names the run (`run.json`); each process forked after it inherits the name, and its report
+    carries it. A report of another run confirms nothing, whatever it says."""
+    mutants = tmp_path / "mutants"  # mutmut's folder, from which it runs a mutant's tests
+    mutants.mkdir()
+    (mutants / "test_kills.py").write_text("def test_kills():\n    assert False\n")
+    environment = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("MENDARI_", "PYTEST_", "MUTANT_UNDER_TEST"))
+    }
+
+    def mutmut_run(crash: bool) -> int:
+        ran = subprocess.run(
+            [sys.executable, "-c", MUTMUT_RUN, str(mutants), "crash" if crash else "run"],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+        return int(ran.stdout.split()[-1])  # the mutant's process's exit, as mutmut reads it
+
+    assert mutmut_run(crash=False) == 1
+    first = check.read_run(tmp_path)
+    report = mutants / check.REPORTS / "m.x_f__mutmut_1.json"
+    found = check.read_report(report, "m.x_f__mutmut_1", first)
+    assert first is not None and found is not None and (found.exitstatus, found.failed) == (1, 1)
+    assert mutmut_run(crash=True) == 1  # exits 1 too, and no session ran: no report written
+    second = check.read_run(tmp_path)
+    assert second is not None and second != first
+    assert check.read_report(report, "m.x_f__mutmut_1", second) is None  # the first run's
+    assert check.read_report(report, "m.x_f__mutmut_1") is not None  # it is there, of another
 
 
 def test_a_skipped_mutant_fails_as_every_verdict_but_killed_or_survived_does() -> None:
