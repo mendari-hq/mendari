@@ -595,6 +595,214 @@ def test_new_code_is_not_passed_as_moved_by_removing_its_twin(tmp_path: Path) ->
     ]
 
 
+def committed(folder: Path, before: dict[str, str], after: dict[str, str]) -> Any:
+    """A change made for real in a new repository at `folder`, from the package's files
+    `before` to those `after` (a file left out of `after` is deleted): its hunks, as a pull
+    request's are read (`git diff --unified=0 -M`), and readers of its files after and before."""
+
+    def git(*arguments: str) -> str:
+        environment = {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+            "PATH": os.environ["PATH"],
+        }  # fmt: skip
+        done = subprocess.run(
+            ["git", *arguments], cwd=folder, env=environment, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    package = folder / "src" / "mendari"
+    package.mkdir(parents=True)
+    for name, source in before.items():
+        (package / name).write_text(source)
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD").strip()
+    for name in set(before) - set(after):
+        (package / name).unlink()
+    for name, source in after.items():
+        (package / name).write_text(source)
+    git("add", "-A", ".")
+    git("commit", "-q", "-m", "the change")
+    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", base, "HEAD", "--",
+               "src/mendari/*.py", "src/mendari/**/*.py")  # fmt: skip
+
+    def read(path: str) -> str | None:
+        file = folder / path
+        return file.read_text() if file.is_file() else None
+
+    def read_before(path: str) -> str | None:
+        shown = subprocess.run(
+            ["git", "show", f"{base}:{path}"], cwd=folder, capture_output=True, text=True
+        )
+        return shown.stdout if shown.returncode == 0 else None
+
+    return check.hunks_of(diff), read, read_before
+
+
+GATE = text(
+    "def decide(message):",
+    "    held = []",
+    "    if message.urgent:",
+    "        held.append('to a nurse')",
+    "    message.release()",
+    "    return held",
+)
+OUTCOME = text(
+    "def outcome(confident, vouched):",
+    "    if confident:",
+    "        if vouched:",
+    "            return 'AUTO'",
+    "    else:",
+    "        return 'HUMAN_REVIEW'",
+    "    return 'HUMAN_REVIEW'",
+)
+DOSE = text(
+    "def parse_dose(text):",
+    "    try:",
+    "        return float(text)",
+    "    except ValueError:",
+    "        return None",
+)
+LIMITS = "    low = 1\n    high = max(low * 16, 64)\n    names = ('low', 'high')\n"
+# The second re-check's five changes that passed as moves (its `moves/probe_moves.py`), each
+# new code where it lands: the files before, the files after, and the file whose lines count.
+NOT_MOVED = {
+    "a line re-nested on the way": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate."""\n',
+            "routing.py": '"""Routing."""\n\n\n'
+            + GATE.replace("    message.release()", "        message.release()"),
+        },
+        "routing.py",
+    ),
+    "an else now another if's": (
+        {"policy_a.py": OUTCOME},
+        {
+            "policy_a.py": '"""Moved."""\n',
+            "policy_b.py": '"""Outcomes."""\n\n\n'
+            + OUTCOME.replace("    else:\n        return", "        else:\n            return"),
+        },
+        "policy_b.py",
+    ),
+    "a string's text re-indented": (
+        {"a.py": 'def instructions():\n    return """Urgent when:\n    - chest pain\n    """\n'},
+        {
+            "a.py": '"""Moved."""\n',
+            "b.py": '"""Texts."""\n\n\ndef instructions():\n    return """Urgent when:\n'
+            '- chest pain\n    """\n',
+        },
+        "b.py",
+    ),
+    "a class's body under a function's header": (
+        {"limits.py": "class Limits:\n" + LIMITS},
+        {
+            "limits.py": '"""Limits, moved."""\n',
+            "bounds.py": '"""Bounds."""\n\n\ndef limits():\n' + LIMITS,
+        },
+        "bounds.py",
+    ),
+    "a body whose function stays, rewritten": (
+        {"doses.py": DOSE},
+        {
+            "doses.py": 'import re\n\n_NUMBER = re.compile(r"^\\d+$")\n\n\n'
+            "def parse_dose(text):\n    return float(text) if _NUMBER.match(text) else None\n",
+            "rates.py": DOSE.replace("def parse_dose(text):", "def parse_rate(text):"),
+        },
+        "rates.py",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(NOT_MOVED))
+def test_code_changed_on_the_way_or_under_another_header_is_not_moved(
+    tmp_path: Path, case: str
+) -> None:
+    """A move was compared line by line, each line stripped, and a body could go under any
+    header: a line re-indented into an `if` on the way, an `else` re-bound to another `if`, a
+    multi-line string's text re-indented, a class's body made a function's, and a rewritten
+    function's old body given to a new one all passed as moved, and their changes passed at
+    0% run (the second re-check's finding 3). A move is now the same code on both sides as `ast`
+    reads it, and a body one of the same kind of definition whose old one is gone."""
+    before, after, landed = NOT_MOVED[case]
+    hunks, read, read_before = committed(tmp_path, before, after)
+    assert check.moves(hunks, read, read_before) == []
+    path = f"src/mendari/{landed}"
+    code = {number for number, line in enumerate(after[landed].splitlines(), 1) if line.strip()}
+    assert code - {1} <= check.lines_left(hunks, [])[path]  # all of it new, but its docstring
+    assert check.lines_left(hunks, check.moves(hunks, read, read_before))[path] >= code - {1}
+
+
+def test_code_moved_whole_and_re_indented_whole_is_still_moved(tmp_path: Path) -> None:
+    """What the stricter rule keeps: a function moved into a class of another module, every
+    line re-indented alike, its docstring's text with them (as Python 3.13 compiles a
+    docstring, `inspect.cleandoc`), and a route's body moved under a new decorator, its old
+    function gone from where it was (#388's split of `server/app.py`)."""
+    function = text(
+        "def held(value):",
+        '    """Whether a value is held.',
+        "",
+        "    Within its bound, that is.",
+        '    """',
+        "    return value <= 3",
+    )
+    route = "def health():\n    return {'status': 'ok'}\n"
+    app = (
+        "def create_app(app):\n    @app.get('/health')\n"
+        + "".join("    " + line for line in route.splitlines(keepends=True))
+        + "    return app\n"
+    )
+    hunks, read, read_before = committed(
+        tmp_path,
+        {"policy.py": "LIMIT = 3\n\n\n" + function, "app.py": app},
+        {
+            "policy.py": "LIMIT = 3\n",
+            "gates.py": "class Gates:\n"
+            + "".join(
+                "    " + line if line.strip() else line
+                for line in function.splitlines(keepends=True)
+            ),
+            "app.py": "def create_app(app):\n    return app\n",
+            "routes.py": "router = Router()\n\n\n@router.get('/health')\n" + route,
+        },
+    )
+    found = check.moves(hunks, read, read_before)
+    assert [(move.path, move.first, move.last, move.whole) for move in found] == [
+        ("src/mendari/gates.py", 2, 7, True),
+        ("src/mendari/routes.py", 6, 6, False),
+    ]
+
+
+def test_a_body_moved_within_its_file_is_moved_and_one_left_behind_is_not(tmp_path: Path) -> None:
+    """A body moved within its own file, past other code, under a header that changed (a route
+    registered otherwise, as two of #388's were) is moved: its old definition is gone but for
+    the one it became, of the same name. A body whose old function stays in the file,
+    rewritten, is new where it lands."""
+    counts = "        return {'pending': store.count(), 'urgent': store.urgent()}\n"
+    other = (
+        "    @app.get('/other')\n"
+        "    def other():\n"
+        "        found = store.other_things()\n"
+        "        found.update(store.more_things())\n"
+        "        return {'other': found, 'checked': store.checked()}\n"
+    )
+    before = "def create_app(app):\n    @app.get('/counts')\n    def counts():\n" + counts
+    before += "\n" + other + "    return app\n"
+    after = "def create_app(app):\n" + other + "\n    @app.get('/tally')\n    def counts():\n"
+    after += counts + "    return app\n"
+    hunks, read, read_before = committed(tmp_path / "within", {"app.py": before}, {"app.py": after})
+    (move,) = check.moves(hunks, read, read_before)
+    assert (move.path, move.first, move.last, move.whole) == ("src/mendari/app.py", 10, 10, False)
+    stays = "def create_app(app):\n    def counts():\n        return {}\n\n" + other
+    stays += "\n    def tally():\n" + counts + "    return app\n"
+    hunks, read, read_before = committed(tmp_path / "stays", {"app.py": before}, {"app.py": stays})
+    assert check.moves(hunks, read, read_before) == []
+
+
 def test_a_line_of_code_that_looks_like_a_header_is_read_as_code() -> None:
     """A hunk is read by its counts: an added line `++ x` (two unary pluses) is code, not the
     header of another file."""
