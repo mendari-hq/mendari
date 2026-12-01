@@ -455,9 +455,10 @@ def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> No
     assert check.run_again(many, lambda name: ["t"], scripted()[0]) == many  # none run
     held = check.Baseline(floor=0.0, equivalent=[])
     assert check.judge(many, held).failures(0.0) == [
-        "16 mutants to run again alone, more than 15: mutmut's limits or the machine were "
-        "wrong, and none was run again (run mutmut again on a quieter machine, on a fresh "
-        "`mutants/`)",
+        "16 mutants to run again alone, more than 15, and none was run again: 16 mutmut "
+        "stopped at its limits (its limits or the machine were wrong), 0 whose verdict no report "
+        "of this run of mutmut confirms (`mutants/` holds another run's): run mutmut again, on a "
+        "fresh `mutants/` and a quieter machine",
         *(
             "mutmut stopped its tests at its limits, and they were not run again alone: "
             f"m.f: a{n} -> b"

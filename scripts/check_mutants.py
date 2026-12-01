@@ -1137,9 +1137,11 @@ class Verdict:
         doubted = len(self.stopped) + len(self.unconfirmed)
         if doubted > MOST_RUN_AGAIN:
             said.append(
-                f"{doubted} mutants to run again alone, more than {MOST_RUN_AGAIN}: mutmut's "
-                "limits or the machine were wrong, and none was run again (run mutmut again on a "
-                "quieter machine, on a fresh `mutants/`)"
+                f"{doubted} mutants to run again alone, more than {MOST_RUN_AGAIN}, and none was "
+                f"run again: {len(self.stopped)} mutmut stopped at its limits (its limits or the "
+                f"machine were wrong), {len(self.unconfirmed)} whose verdict no report of this run "
+                "of mutmut confirms (`mutants/` holds another run's): run mutmut again, on a fresh "
+                "`mutants/` and a quieter machine"
             )
         said += [
             f"mutmut stopped its tests at its limits, and they were not run again alone: {line}"
