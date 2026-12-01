@@ -3,13 +3,27 @@
 is killed by a test or recorded as equivalent, and every function with no mutant is recorded.
 
     uv run mutmut run                                    # writes mutants/ ([tool.mutmut])
-    uv run python scripts/check_mutants.py [--base origin/main] [--summary FILE]
+    uv run python scripts/check_mutants.py [--base origin/main] [--budget SECONDS]
+        [--summary FILE]
 
 mutmut (`[tool.mutmut]` in pyproject.toml) makes one small change at a time to the gate code,
 `core/policy.py` and `core/spec.py`: a mutant (`>=` for `>`, `or` for `and`, a constant or a
 string changed, an argument dropped). For each it runs the tests that reach the function it
 changed. A mutant they fail on is killed; one they pass survives, and is a change to the gate
 code that no test would notice.
+
+**Where a verdict comes from.** mutmut reads a mutant's verdict from the exit code of the process
+it forks for the mutant's tests, and its own code raising in that process before any test runs
+exits 1, as a failing test does (the second re-check: under a CPU-time limit lower than the one
+mutmut asks for, a survivor read as killed with no test run). So each session under a mutant
+writes, as it ends, what pytest says of it (`tests/support/mutant_sessions.py`: its exit status,
+how many tests failed and were collected, how long it ran), and a code mutmut took from a
+session is a verdict only as that report confirms it (`confirms`): the same exit status; a
+session no longer than mutmut timed the process it ran in, so that the report of an earlier run
+of the same mutant confirms nothing; a test failed, for a kill (1, or pytest's internal error,
+3), and none, for a survivor. mutmut's own "no tests" (33, no session) must agree with its own
+record of the tests that reach the function. Anything else is unconfirmed, and is run again
+alone, as a stop is (below), and judged by the report of that run.
 
 **What the score covers.** The body of every function and method of the two modules that mutmut
 mutates. mutmut makes no mutant of a decorated function (but one with a bare `@staticmethod` or
@@ -47,10 +61,11 @@ holds the function's hash too. Then:
 - a mutant whose tests mutmut stopped at its limits (15 times what they take on the code as it
   is, plus 15 seconds, of wall-clock time, and twice that of CPU time) has no verdict yet: a
   busy machine stops a survivor's tests first, since they all run, where a killed mutant's stop
-  at the first that fails (the re-check: three survivors, stopped so, passed at 100%). Each is
-  run again alone, in a session of its own as mutmut runs it, after the same tests on the code
-  as it is, whose time on this machine as it is now sets its limit, 5 times that (`rerun`):
-  what its tests then say is its verdict. Stopped at that limit too, while the tests on the
+  at the first that fails (the re-check: three survivors, stopped so, passed at 100%). Each,
+  and each unconfirmed one, is run again alone, in a session of its own as mutmut runs it,
+  after the same tests on the code as it is, whose time on this machine as it is now sets its
+  limit, 5 times that (`rerun`): what its session's report then says is its verdict, and one
+  that confirms nothing gives none, which fails. Stopped at that limit too, while the tests on the
   code as it is, run once more, take at most half as much again as before, the mutant hangs: a
   loop it made endless, perhaps, or a machine that stalled that session alone, which no check
   can tell apart. So a hang fails unless `hangs` in the file names it, with the loop it makes
@@ -59,10 +74,11 @@ holds the function's hash too. Then:
   named. No kill rests on time alone, and a record of a hang whose tests end, or that no mutant
   matches, fails. The runs again share a budget of time (`--budget`; CI's job gives what is
   left of its own), and a mutant whose run again it did not hold fails, named, with why; more
-  than `MOST_RUN_AGAIN` stopped in one run fail it, each named and none run again: mutmut's
-  limits or the machine were wrong. A run that crashed (mutmut's own
-  runner, 255), a session that gave no verdict, mutmut's "skipped" (34, which mutmut 3.8.1 never
-  gives), and any code this check does not know, fail, each in the score and not killed;
+  than `MOST_RUN_AGAIN` to run again in one run fail it, each named and none run again:
+  mutmut's limits or the machine were wrong, or `mutants/` holds verdicts no session's report
+  confirms. A run that crashed (mutmut's own runner, 255), a session that gave no verdict,
+  mutmut's "skipped" (34, which mutmut 3.8.1 never gives), a mutant mutmut did not run, and any
+  code this check does not know, fail, each in the score and not killed;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
   fails. The floor only rises, and a record the merge base (with the branch the change merges
   into) did not hold must rest on code this change made (`unfounded`; in the job `test`,
@@ -114,9 +130,18 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
 FORMAT = "mendari-mutation/1"
 # mutmut's exit codes for a mutant's run (mutmut/stats.py), as the verdicts this check knows.
-KILLED = {1, 3}  # the tests failed; 3 is pytest's internal error, which mutmut counts as a kill
+# Those it takes from a session of pytest's, the integer `pytest.main` returned in the process it
+# forked for the mutant, are a verdict only as the session's own report confirms them
+# (`confirms`): its own code raising in that process exits 1 too, with no test run.
+KILLED = {1, 3}  # the tests failed; 3 is pytest's internal error, a kill if a test failed first
 SURVIVED = {0}
-NO_TESTS = {5, 33}  # no selected test reaches the function: a survivor too
+NONE_COLLECTED = {5}  # pytest collected no test: a survivor too
+FROM_A_SESSION = KILLED | SURVIVED | NONE_COLLECTED
+NO_TESTS = {33}  # mutmut's own: no selected test reaches the function, and no session ran
+# Where each session under a mutant reports what pytest says of it, in mutmut's folder, and in
+# what form (tests/support/mutant_sessions.py, whose own constants a test holds these to).
+REPORTS = "mendari-sessions"
+REPORT_FORMAT = "mendari-mutant-session/1"
 # mutmut's "skipped": mutmut 3.8.1 never gives it (its source holds only a wish to mark a skipped
 # line so), and nothing legitimate makes one, so it fails as every verdict but killed or survived.
 SKIPPED = {34}
@@ -165,6 +190,59 @@ Reader = Callable[[str], str | None]
 
 
 @dataclass(frozen=True)
+class Report:
+    """What pytest said of one session of a mutant's tests, as the session wrote it as it ended
+    (`tests/support/mutant_sessions.py`): its exit status, how many of its tests failed (an
+    error in a test's setup or teardown is a failure) and were collected, and how long the
+    session ran, from its start to its end."""
+
+    exitstatus: int
+    failed: int
+    collected: int
+    seconds: float
+
+
+def read_report(path: Path, mutant: str) -> Report | None:
+    """The report a session under `mutant` ("" for the code as it is) wrote at `path`; None where
+    there is none, or none of that form, or none of that mutant's."""
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(held, dict) or held.get("format") != REPORT_FORMAT:
+        return None
+    if held.get("mutant") != mutant:
+        return None
+    counts: list[int] = []
+    for key in ("exitstatus", "failed", "collected"):
+        count = held.get(key)
+        if not isinstance(count, int) or isinstance(count, bool):
+            return None
+        counts.append(count)
+    seconds = held.get("seconds")
+    if not isinstance(seconds, int | float) or isinstance(seconds, bool) or seconds < 0:
+        return None
+    exitstatus, failed, collected = counts
+    return Report(exitstatus, failed, collected, float(seconds))
+
+
+def confirms(report: Report | None, code: int | None, seconds: float | None) -> bool:
+    """Whether a session's report confirms the exit code taken from the process it ran in: the
+    same exit status; a session no longer than the process lived, as timed from outside it
+    (`seconds`), so that an earlier session's report confirms nothing; and what the code says,
+    a test failed for a kill, none for a survivor (and some ran), none collected for 5."""
+    if report is None or code is None or seconds is None:
+        return False
+    if report.exitstatus != code or report.seconds > seconds:
+        return False
+    if code in KILLED:
+        return report.failed > 0
+    if code in SURVIVED:
+        return report.failed == 0 and report.collected > 0
+    return code in NONE_COLLECTED and report.collected == 0
+
+
+@dataclass(frozen=True)
 class Mutant:
     """One of mutmut's mutants, named by what it changes."""
 
@@ -178,10 +256,18 @@ class Mutant:
     # how many there are.
     occurrence: int = 1
     of: int = 1
-    # How its tests ran again alone, after mutmut stopped them at its limits (`rerun`): its code
-    # is then that run's, and `hangs` says they ran past their limit there too.
+    # How its tests ran again alone, after mutmut stopped them at its limits or its session's
+    # report did not confirm mutmut's code (`rerun`): `again` says its code, report and seconds
+    # are then that run's, and `hangs` that they ran past their limit there too.
     alone: str = ""
     hangs: bool = False
+    # The report of the session its code was taken from (None where there is none), and how
+    # long the process that session ran in lived, as mutmut (or the check) timed it.
+    report: Report | None = None
+    seconds: float | None = None
+    # How many tests mutmut's own record says reach its function (None where it was not read).
+    tests: int | None = None
+    again: bool = False
 
     @property
     def key(self) -> Key:
@@ -191,20 +277,25 @@ class Mutant:
     def verdict(self) -> str:
         if self.hangs:
             return "hangs"
-        return verdict_of(self.code)
+        if self.code in NO_TESTS and self.tests:
+            return "unconfirmed"  # mutmut's record of tests, read now, lists some
+        return verdict_of(self.code, self.report, self.seconds)
 
     def said(self) -> str:
         where = f" ({self.occurrence} of {self.of})" if self.of > 1 else ""
         return f"{self.function}: {one_line(self.before)} -> {one_line(self.after)}{where}"
 
 
-def verdict_of(code: int | None) -> str:
-    """What an exit code of a mutant's run says, as mutmut's table names it (`mutmut/stats.py`),
-    255 apart."""
-    if code in KILLED:
-        return "killed"
-    if code in SURVIVED:
-        return "survived"
+def verdict_of(code: int | None, report: Report | None = None, seconds: float | None = None) -> str:
+    """What an exit code of a mutant's run says: one taken from a session of pytest's only as the
+    session's report confirms it (`confirms`), "unconfirmed" otherwise; mutmut's own as its
+    table names them (`mutmut/stats.py`), 255 apart."""
+    if code in FROM_A_SESSION:
+        if not confirms(report, code, seconds):
+            return "unconfirmed"
+        if code in KILLED:
+            return "killed"
+        return "survived" if code in SURVIVED else "no tests"
     if code in NO_TESTS:
         return "no tests"
     if code in SKIPPED:
@@ -271,10 +362,9 @@ def mutated_files(pyproject: Path = ROOT / "pyproject.toml") -> list[str]:
 
 
 def read_mutants(files: Iterable[str], root: Path = ROOT) -> list[Mutant]:
-    """mutmut's mutants of `files` and their verdicts, from its folder `mutants/`. Their diffs
-    are mutmut's own (`mutmut show`), read in this process."""
-    import os
-
+    """mutmut's mutants of `files` and their verdicts, from its folder `mutants/`: each with the
+    report its session wrote there (`REPORTS`), and how long mutmut timed the process it ran in.
+    Their diffs are mutmut's own (`mutmut show`), read in this process."""
     from mutmut.mutation.diff_apply import get_diff_for_mutant
 
     found = []
@@ -282,11 +372,19 @@ def read_mutants(files: Iterable[str], root: Path = ROOT) -> list[Mutant]:
     os.chdir(root)  # mutmut reads its folder relative to the working directory
     try:
         for path in files:
-            meta = root / "mutants" / f"{path}.meta"
-            codes = json.loads(meta.read_text(encoding="utf-8"))["exit_code_by_key"]
+            meta = json.loads((root / "mutants" / f"{path}.meta").read_text(encoding="utf-8"))
+            codes, timed = meta["exit_code_by_key"], meta.get("durations_by_key", {})
             for name, code in codes.items():
                 before, after = mutation_of(get_diff_for_mutant(name, path=path))
-                found.append(Mutant(name, function_of(name), before, after, code))
+                report = read_report(root / "mutants" / REPORTS / f"{name}.json", name)
+                seconds = timed.get(name)
+                if not isinstance(seconds, int | float) or isinstance(seconds, bool):
+                    seconds = None
+                found.append(
+                    Mutant(
+                        name, function_of(name), before, after, code, report=report, seconds=seconds
+                    )
+                )
     finally:
         os.chdir(here)
     return counted(found)
@@ -722,54 +820,66 @@ def shown(commit: str, path: str) -> str | None:
     return found.stdout if found.returncode == 0 else None
 
 
-# -- a mutant mutmut stopped, run again alone ----------------------------------------------------
+# -- a mutant run again alone ---------------------------------------------------------------------
 
 # A mutant's tests in a session of their own, as mutmut runs them: from the folder `mutants/`,
 # with mutmut's own pytest arguments (`PytestRunner.run_tests`: `-x`, the tests fastest first), the
 # mutated source first on the path and the source itself off it (`setup_source_paths`); every
 # module imported, and the tests collected, under the code as it is (as mutmut's fork server
-# warms up before it forks a mutant's run), and only then the mutant set. Its verdict is what
-# pytest returns, written to a file: the process's own exit says nothing (an exception in mutmut's
-# runner exits 1, which reads as a kill).
+# warms up before it forks a mutant's run), and only then the mutant set. Its verdict is the
+# report the session writes as it ends (`MENDARI_MUTANT_REPORT`, tests/support/
+# mutant_sessions.py), never the process's exit: an exception in mutmut's runner exits 1, which
+# reads as a kill.
 SESSION = """
-import json, sys
+import sys
 from mutmut.mutation.trampoline import set_mutant_under_test
 from mutmut.runners.harness import PytestRunner
 from mutmut.utils.file_utils import setup_source_paths
 
-result, name, tests = sys.argv[1], sys.argv[2], sys.argv[3:]
+name, tests = sys.argv[1], sys.argv[2:]
 setup_source_paths()
 set_mutant_under_test("")
 runner = PytestRunner()
 runner.warm_up()
 set_mutant_under_test(name)
-code = runner.run_tests(mutant_name=name or None, tests=tests)
-with open(result, "w") as out:
-    json.dump(int(code), out)
+runner.run_tests(mutant_name=name or None, tests=tests)
 """
 
 
 @dataclass(frozen=True)
 class Session:
-    """A mutant's tests run alone: pytest's verdict (None where it gave none), how long they
-    took, and whether they were stopped at their limit."""
+    """A mutant's tests run alone: the report the session wrote (None where it wrote none), how
+    long its process lived, and whether it was stopped at its limit."""
 
-    code: int | None
+    report: Report | None
     seconds: float
     stopped: bool = False
+
+    @property
+    def code(self) -> int | None:
+        """pytest's exit status, as the session reported it."""
+        return None if self.report is None else self.report.exitstatus
+
+    @property
+    def passed(self) -> bool:
+        """Whether its tests ran, and all passed, as its report confirms."""
+        return not self.stopped and confirms(self.report, 0, self.seconds)
 
 
 # A run of a mutant's tests alone: the mutant ("" for the code as it is), its tests, a limit.
 Runner = Callable[[str, Sequence[str], float], Session]
 
 
-def session(command: Sequence[str], result: Path, limit: float, cwd: Path = ROOT) -> Session:
+def session(
+    command: Sequence[str], report: Path, limit: float, mutant: str = "", cwd: Path = ROOT
+) -> Session:
     """`command` run in a process group of its own, stopped (the whole group, what its tests
-    started too) at `limit` seconds; its verdict is the integer it wrote to `result`, None where
-    it wrote none."""
+    started too) at `limit` seconds; what it says is the report its session wrote to `report`
+    (`MENDARI_MUTANT_REPORT`) under `mutant`, None where it wrote none."""
     environment = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"}
     environment.setdefault("PYTHONHASHSEED", "0")
-    log = result.with_name("output.log")
+    environment["MENDARI_MUTANT_REPORT"] = str(report)
+    log = report.with_name("output.log")
     started = time.monotonic()
     with log.open("wb") as output:
         process = subprocess.Popen(
@@ -791,24 +901,20 @@ def session(command: Sequence[str], result: Path, limit: float, cwd: Path = ROOT
     seconds = time.monotonic() - started
     if stopped:
         return Session(None, seconds, stopped=True)
-    try:
-        code = json.loads(result.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        code = None
-    if not isinstance(code, int) or isinstance(code, bool):
+    said = read_report(report, mutant)
+    if said is None:
         tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-        print("check_mutants: a session gave no verdict:", *tail, sep="\n  ", file=sys.stderr)
-        return Session(None, seconds)
-    return Session(code, seconds)
+        print("check_mutants: a session wrote no report:", *tail, sep="\n  ", file=sys.stderr)
+    return Session(said, seconds)
 
 
 def run_alone(mutant: str, tests: Sequence[str], limit: float) -> Session:
     """`mutant`'s tests (`mutant` "" for the code as it is) in a session of their own
     (`SESSION`), stopped at `limit` seconds."""
     with tempfile.TemporaryDirectory(prefix="check-mutants-") as folder:
-        result = Path(folder) / "verdict.json"
-        command = [sys.executable, "-c", SESSION, str(result), mutant, *tests]
-        return session(command, result, limit)
+        report = Path(folder) / "report.json"
+        command = [sys.executable, "-c", SESSION, mutant, *tests]
+        return session(command, report, limit, mutant)
 
 
 def tests_of(root: Path = ROOT) -> Callable[[str], list[str]]:
@@ -848,8 +954,9 @@ class Budget:
 def rerun(
     mutant: Mutant, tests: Sequence[str], run: Runner = run_alone, budget: Budget | None = None
 ) -> Mutant:
-    """`mutant`, which mutmut stopped at its limits, judged by its tests run again alone (`run`).
-    First the same tests on the code as it is, which must pass: what they take sets the
+    """`mutant`, which mutmut stopped at its limits or whose verdict nothing confirmed, judged by
+    its tests run again alone (`run`), each session by its own report (`Session`). First the
+    same tests on the code as it is, which must pass: what they take sets the
     mutant's limit, `ALONE_TIMES` that and `ALONE_FLOOR_S` at least, measured on this machine as
     it is now. Then the mutant's: ended, their verdict is the mutant's. Stopped at that limit,
     the tests on the code as it is run once more: if they take at most `HANG_TOLERANCE` times
@@ -887,34 +994,42 @@ def _rerun(mutant: Mutant, run: Callable[[str, float], Session]) -> Mutant:
     limit)."""
     clean = run("", CLEAN_LIMIT_S)
     for _ in range(ATTEMPTS):
-        if clean.stopped or clean.code not in SURVIVED:
+        if not clean.passed:
             if clean.stopped:
                 ended = f"ran past {CLEAN_LIMIT_S:.0f} s"
-            elif clean.code is None:
-                ended = "gave no verdict"
+            elif clean.report is None:
+                ended = "wrote no report"
             else:
-                ended = f"failed (pytest's exit {clean.code})"
+                ended = (
+                    f"did not pass (pytest's exit {clean.report.exitstatus}, "
+                    f"{clean.report.failed} failed)"
+                )
             return replace(
                 mutant,
                 code=None,
+                again=True,
                 alone=f"run again alone, its tests on the code as it is {ended}: no verdict",
             )
         limit = max(ALONE_FLOOR_S, ALONE_TIMES * clean.seconds)
         done = run(mutant.name, limit)
         if not done.stopped:
+            found = verdict_of(done.code, done.report, done.seconds)
             return replace(
                 mutant,
                 code=done.code,
+                report=done.report,
+                seconds=done.seconds,
+                again=True,
                 alone=(
-                    f"run again alone: {verdict_of(done.code)} in {done.seconds:.1f} s (its "
-                    f"tests on the code as it is: {clean.seconds:.1f} s)"
+                    f"run again alone: {'no report' if done.report is None else found} in "
+                    f"{done.seconds:.1f} s (its tests on the code as it is: {clean.seconds:.1f} s)"
                 ),
             )
         after = run("", CLEAN_LIMIT_S)
-        no_slower = after.seconds <= HANG_TOLERANCE * clean.seconds
-        if not after.stopped and after.code in SURVIVED and no_slower:
+        if after.passed and after.seconds <= HANG_TOLERANCE * clean.seconds:
             return replace(
                 mutant,
+                again=True,
                 hangs=True,
                 alone=(
                     f"run again alone, stopped at {limit:.0f} s, {ALONE_TIMES} times what its "
@@ -926,6 +1041,7 @@ def _rerun(mutant: Mutant, run: Callable[[str, float], Session]) -> Mutant:
     return replace(
         mutant,
         code=None,
+        again=True,
         alone=f"run again alone {ATTEMPTS} times, each stopped as the machine slowed: no verdict",
     )
 
@@ -936,18 +1052,37 @@ def run_again(
     run: Runner = run_alone,
     budget: Budget | None = None,
 ) -> list[Mutant]:
-    """The mutants, each that mutmut stopped at its limits run again alone (`rerun`), one after
-    another, within one `budget`; none, where more than `MOST_RUN_AGAIN` were (`judge` fails on
-    each, named)."""
-    stopped = [mutant for mutant in mutants if mutant.code in TIMED_OUT]
-    if not stopped or len(stopped) > MOST_RUN_AGAIN:
+    """The mutants, each with no verdict yet run again alone (`rerun`): each mutmut stopped at its
+    limits, and each whose verdict nothing confirmed (`confirms`), one after another, within one
+    `budget`; none, where more than `MOST_RUN_AGAIN` were (`judge` fails on each, named)."""
+    doubted = [m for m in mutants if m.verdict in ("timed out", "unconfirmed") and not m.again]
+    if not doubted or len(doubted) > MOST_RUN_AGAIN:
         return list(mutants)
     print(
-        f"check_mutants: running again, alone, the {len(stopped)} mutants mutmut stopped",
+        f"check_mutants: running again, alone, the {len(doubted)} mutants mutmut stopped or "
+        "whose verdict nothing confirmed",
         file=sys.stderr,
     )
-    again = {mutant.name: rerun(mutant, tests(mutant.name), run, budget) for mutant in stopped}
+    again = {mutant.name: rerun(mutant, tests(mutant.name), run, budget) for mutant in doubted}
     return [again.get(mutant.name, mutant) for mutant in mutants]
+
+
+def unconfirmed(mutant: Mutant) -> str:
+    """Why a mutant's verdict is not confirmed, as its summary says it."""
+    if mutant.code in NO_TESTS:
+        return f"mutmut's own record lists {mutant.tests} tests that reach its function"
+    code = f"exit {mutant.code}"
+    report = mutant.report
+    if report is None:
+        return f"{code}, and no report of its session"
+    said = (
+        f"its session's report says exit {report.exitstatus}, {report.failed} failed of "
+        f"{report.collected}"
+    )
+    if mutant.seconds is not None and report.seconds > mutant.seconds:
+        lived = f"{report.seconds:.1f} s, longer than its process lived ({mutant.seconds:.1f} s)"
+        return f"{code}, and {said}, in {lived}: another session's"
+    return f"{code}, and {said}"
 
 
 # -- the verdict -----------------------------------------------------------------------------------
@@ -969,6 +1104,7 @@ class Verdict:
     unsure: list[str] = field(default_factory=list)  # fail: a crash, an unknown code, not run
     rerun: list[str] = field(default_factory=list)  # said: each mutant mutmut stopped, run again
     stopped: list[str] = field(default_factory=list)  # fail: mutmut stopped it, not run again
+    unconfirmed: list[str] = field(default_factory=list)  # fail: unconfirmed, not run again
     unexplained: list[str] = field(default_factory=list)  # fail: a record with no reason, said
     unmutated: list[str] = field(default_factory=list)  # said: a function with no mutant, recorded
     unrecorded: list[str] = field(default_factory=list)  # fail: no mutant, and no record
@@ -994,15 +1130,20 @@ class Verdict:
         said += [f"recorded as hanging, and its tests end: {line}" for line in self.not_hanging]
         said += [f"recorded as hanging, and no mutant is: {line}" for line in self.hangs_unmatched]
         said += [f"no verdict that holds on any machine: {line}" for line in self.unsure]
-        if len(self.stopped) > MOST_RUN_AGAIN:
+        doubted = len(self.stopped) + len(self.unconfirmed)
+        if doubted > MOST_RUN_AGAIN:
             said.append(
-                f"{len(self.stopped)} mutants mutmut stopped at its limits, more than "
-                f"{MOST_RUN_AGAIN}: its limits or the machine were wrong, and none was run again "
-                "(run mutmut again on a quieter machine)"
+                f"{doubted} mutants to run again alone, more than {MOST_RUN_AGAIN}: mutmut's "
+                "limits or the machine were wrong, and none was run again (run mutmut again on a "
+                "quieter machine, on a fresh `mutants/`)"
             )
         said += [
             f"mutmut stopped its tests at its limits, and they were not run again alone: {line}"
             for line in self.stopped
+        ]
+        said += [
+            f"mutmut's verdict is not confirmed, and it was not run again alone: {line}"
+            for line in self.unconfirmed
         ]
         said += self.unexplained
         said += [
@@ -1062,6 +1203,9 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
             verdict.stopped.append(
                 f"{mutant.said()} ({mutant.alone})" if mutant.alone else mutant.said()
             )
+        elif found == "unconfirmed" and not mutant.again:
+            why = unconfirmed(mutant) + (f"; {mutant.alone}" if mutant.alone else "")
+            verdict.unconfirmed.append(f"{mutant.said()} ({why})")
         else:
             verdict.unsure.append(f"{mutant.said()} ({how})")
     for entry in baseline.equivalent:
@@ -1110,9 +1254,10 @@ def summary(
     ]
     if verdict.rerun:
         out += [
-            f"{len(verdict.rerun)} mutants mutmut stopped at its limits were run again alone, and "
-            f"are judged by that run; {len(verdict.hung)} of them hang there too, each recorded "
-            "with the loop it makes endless (`hangs`), and detected as a kill is:",
+            f"{len(verdict.rerun)} mutants mutmut stopped at its limits, or whose verdict nothing "
+            "confirmed, were to be run again alone, and are judged by that run; "
+            f"{len(verdict.hung)} of them hang there too, each recorded with the loop it makes "
+            "endless (`hangs`), and detected as a kill is:",
             "",
         ]
         out += [f"- {line}" for line in verdict.rerun] + [""]
@@ -1156,8 +1301,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         mutants = read_mutants(files)
         functions = functions_of(files)
         graph = graph_of(files)
-        if any(mutant.code in TIMED_OUT for mutant in mutants):
-            mutants = run_again(mutants, tests_of(), budget=budget)
+        tests = tests_of()
+        mutants = [replace(mutant, tests=len(tests(mutant.name))) for mutant in mutants]
+        mutants = run_again(mutants, tests, budget=budget)
     except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
         print(f"check_mutants: {error}", file=sys.stderr)
         return 2

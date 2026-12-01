@@ -358,8 +358,11 @@ jobs:
     # mutation; so does a record a test kills or that matches nothing, a record whose code changed
     # since its reason was checked or that rests on code its function neither reaches nor is
     # reached by, a function with no mutant and no record, a verdict that is not killed or
-    # survived, and a score under the floor. A mutant whose tests mutmut stopped at its limits is
-    # run again alone, and judged by that run, within what is left of the job's time (more than
+    # survived, and a score under the floor. A verdict is taken from a session only as the
+    # session's own report confirms it (tests/support/mutant_sessions.py: pytest's exit status
+    # and how many tests failed), never from an exit code alone. A mutant whose tests mutmut
+    # stopped at its limits, or whose verdict nothing confirmed, is run again alone, and judged
+    # by that run, within what is left of the job's time (more than
     # 15 stopped fail the run, each named); one that hangs there too fails unless a record names
     # it with the loop it makes endless. On a pull
     # request each record it adds is listed in the summary for its reviewer, and fails unless it

@@ -46,7 +46,20 @@ CLICK = "\N{LATIN LETTER LATERAL CLICK}"  # mutmut's separator of a class and it
 
 
 def mutant(name: str, before: str, after: str, code: int | None) -> Any:
-    return check.Mutant(name, check.function_of(name), before, after, code)
+    """One of mutmut's mutants, with the report a session that gave `code` writes."""
+    function = check.function_of(name)
+    if code not in check.FROM_A_SESSION:
+        return check.Mutant(name, function, before, after, code)
+    failed = 1 if code in check.KILLED else 0
+    report = check.Report(code, failed, 0 if code == 5 else 3, 1.0)
+    return check.Mutant(name, function, before, after, code, report=report, seconds=2.0)
+
+
+def ran(seconds: float, exitstatus: int = 0) -> Any:
+    """A session the check ran alone, `seconds` long, and the report it wrote: its tests passed,
+    or (exit 1 or 3) one failed."""
+    failed = 1 if exitstatus in check.KILLED else 0
+    return check.Session(check.Report(exitstatus, failed, 3, seconds * 0.9), seconds)
 
 
 def equivalent(function: str, before: str, after: str, reason: str = "x" * 30) -> Any:
@@ -90,9 +103,9 @@ def test_identical_mutations_of_one_function_are_told_apart_by_their_order() -> 
     numbers follow (compared as numbers: 2 before 10)."""
     found = check.counted(
         [
-            check.Mutant("m.x_f__mutmut_10", "m.f", "x = 1", "x = None", 0),
-            check.Mutant("m.x_f__mutmut_2", "m.f", "x = 1", "x = None", 1),
-            check.Mutant("m.x_g__mutmut_1", "m.g", "x = 1", "x = None", 1),
+            mutant("m.x_f__mutmut_10", "x = 1", "x = None", 0),
+            mutant("m.x_f__mutmut_2", "x = 1", "x = None", 1),
+            mutant("m.x_g__mutmut_1", "x = 1", "x = None", 1),
         ]
     )
     assert [(m.name, m.occurrence, m.of) for m in found] == [
@@ -199,7 +212,7 @@ def test_a_stopped_survivor_run_again_alone_is_a_survivor() -> None:
     """The re-check's case: a survivor stopped on a busy machine runs again alone, after the
     same tests on the code as it is set its limit, and survives: not recorded, it fails as a
     survivor; recorded as equivalent, it is one."""
-    run, asked = scripted(check.Session(0, 7.5), check.Session(0, 7.9))
+    run, asked = scripted(ran(7.5), ran(7.9))
     found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t1", "t2"], run)
     assert (found.code, found.hangs, found.verdict) == (0, False, "survived")
     assert found.alone == (
@@ -217,7 +230,7 @@ def test_a_stopped_survivor_run_again_alone_is_a_survivor() -> None:
     killed = check.rerun(
         mutant(STOPPED, "a", "b", -24),
         ["t1"],
-        scripted(check.Session(0, 1.0), check.Session(1, 0.4))[0],
+        scripted(ran(1.0), ran(0.4, 1))[0],
     )
     assert (killed.verdict, check.judge([killed], unheld).killed) == ("killed", 1)
 
@@ -228,9 +241,7 @@ def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
     loop endless. Recorded
     as hanging (`hangs`), it is detected, as PIT and Stryker count a timeout, and named in the
     summary."""
-    run, asked = scripted(
-        check.Session(0, 2.0), check.Session(None, 60.0, True), check.Session(0, 2.1)
-    )
+    run, asked = scripted(ran(2.0), check.Session(None, 60.0, True), ran(2.1))
     found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
     assert (found.hangs, found.verdict) == (True, "hangs")
     assert asked == [("", check.CLEAN_LIMIT_S), (STOPPED, 60.0), ("", check.CLEAN_LIMIT_S)]
@@ -247,7 +258,10 @@ def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
         [],
     )
     text = check.summary(verdict, held, [])
-    assert "1 mutants mutmut stopped at its limits were run again alone" in text
+    assert (
+        "1 mutants mutmut stopped at its limits, or whose verdict nothing confirmed, were to be "
+        "run again alone"
+    ) in text
     assert "1 of them hang there too, each recorded with the loop it makes endless" in text
     assert (
         "- m.f: position += 2 -> position -= 2: run again alone, stopped at 60 s, 5 times what "
@@ -262,7 +276,7 @@ def test_a_mutant_that_hangs_fails_unless_a_record_names_it_with_its_loop() -> N
     hangs, so a hang is held as an equivalent is: it fails unless `hangs` in the file names it,
     with its reason (the loop it makes endless), and no kill rests on time. A record of a hang
     whose tests end, or that matches no mutant, fails too."""
-    run, _ = scripted(check.Session(0, 2.0), check.Session(None, 60.0, True), check.Session(0, 2.1))
+    run, _ = scripted(ran(2.0), check.Session(None, 60.0, True), ran(2.1))
     found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
     assert found.verdict == "hangs"
     unheld = check.Baseline(floor=0.0, equivalent=[])
@@ -295,19 +309,19 @@ def test_a_machine_that_slows_runs_the_mutant_again_and_never_makes_a_hang() -> 
     machine slowed, so the mutant runs again with the limit they now give; it then ends, and its
     verdict is the tests'. A machine that keeps slowing gives no verdict, which fails."""
     run, asked = scripted(
-        check.Session(0, 14.0),
+        ran(14.0),
         check.Session(None, 70.0, True),  # stopped at 70 s
-        check.Session(0, 30.0),  # more than half as much again as 14 s: the machine slowed
-        check.Session(0, 12.0),  # alone again, at 150 s: it survives
+        ran(30.0),  # more than half as much again as 14 s: the machine slowed
+        ran(12.0),  # alone again, at 150 s: it survives
     )
     found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], run)
     assert (found.verdict, [limit for _, limit in asked]) == (
         "survived",
         [check.CLEAN_LIMIT_S, 70.0, check.CLEAN_LIMIT_S, 150.0],
     )
-    slowing = [check.Session(0, 4.0)]
+    slowing = [ran(4.0)]
     for after in (10.0, 20.0, 40.0):  # each more than half as much again as the one before
-        slowing += [check.Session(None, 1.0, True), check.Session(0, after)]
+        slowing += [check.Session(None, 1.0, True), ran(after)]
     found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], scripted(*slowing)[0])
     assert (found.verdict, found.alone) == (
         "not run",
@@ -322,8 +336,8 @@ def test_a_machine_that_slows_runs_the_mutant_again_and_never_makes_a_hang() -> 
 @pytest.mark.parametrize(
     ("clean", "said"),
     [
-        (check.Session(1, 3.0), "failed (pytest's exit 1)"),  # on the code as it is
-        (check.Session(None, 3.0), "gave no verdict"),
+        (ran(3.0, 1), "did not pass (pytest's exit 1, 1 failed)"),  # on the code as it is
+        (check.Session(None, 3.0), "wrote no report"),
         (check.Session(None, 900.0, True), "ran past 900 s"),
     ],
 )
@@ -346,9 +360,9 @@ def test_a_hang_is_read_with_a_tolerance_and_a_lower_multiple() -> None:
     re-check's finding 5). The run after may now take half as much again as the run before, and
     a mutant is given 5 times what its tests take on the code as it is, not 20: mutmut has
     already given it 15 times what they take, and a hang is now held only by its record."""
-    sessions = [check.Session(0, 14.0)]
+    sessions = [ran(14.0)]
     for after in (14.2, 14.3, 14.4):
-        sessions += [check.Session(None, 70.0, True), check.Session(0, after)]
+        sessions += [check.Session(None, 70.0, True), ran(after)]
     run, asked = scripted(*sessions)
     found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
     assert (found.verdict, [limit for _, limit in asked]) == (
@@ -359,8 +373,8 @@ def test_a_hang_is_read_with_a_tolerance_and_a_lower_multiple() -> None:
         "run again alone, stopped at 70 s, 5 times what its tests take on the code as it is "
         "(14.0 s before, 14.2 s after)"
     )
-    slowed = [check.Session(0, 14.0), check.Session(None, 70.0, True), check.Session(0, 21.1)]
-    slowed += [check.Session(0, 20.0)]  # half as much again and more: the machine slowed
+    slowed = [ran(14.0), check.Session(None, 70.0, True), ran(21.1)]
+    slowed += [ran(20.0)]  # half as much again and more: the machine slowed
     run, asked = scripted(*slowed)
     found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], run)
     assert (found.verdict, [limit for _, limit in asked]) == (
@@ -402,8 +416,8 @@ def test_the_runs_again_have_a_budget_and_name_each_mutant_they_did_not_run() ->
     stopped = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", -24) for n in (1, 2, 3, 4)]
     run, asked = timed(
         clock,
-        *[check.Session(0, 14.0), check.Session(0, 14.0)] * 2,  # two run again: 56 s
-        check.Session(0, 14.0),  # the third's clean run: 70 s, and 30 s left
+        *[ran(14.0), ran(14.0)] * 2,  # two run again: 56 s
+        ran(14.0),  # the third's clean run: 70 s, and 30 s left
         check.Session(None, 30.0, True),  # stopped at 30 s, the budget's, not its own 70
     )
     found = check.run_again(stopped, lambda name: ["t"], run, budget)
@@ -433,7 +447,7 @@ def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> No
         mutant("m.x_f__mutmut_2", "c", "d", -24),
         mutant("m.x_f__mutmut_3", "e", "f", 0),
     ]
-    run, asked = scripted(check.Session(0, 1.0), check.Session(1, 0.5))
+    run, asked = scripted(ran(1.0), ran(0.5, 1))
     found = check.run_again(mutants, lambda name: [f"{name}::test"], run)
     assert [m.verdict for m in found] == ["killed", "killed", "survived"]
     assert [name for name, _ in asked] == ["", "m.x_f__mutmut_2"]
@@ -441,8 +455,9 @@ def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> No
     assert check.run_again(many, lambda name: ["t"], scripted()[0]) == many  # none run
     held = check.Baseline(floor=0.0, equivalent=[])
     assert check.judge(many, held).failures(0.0) == [
-        "16 mutants mutmut stopped at its limits, more than 15: its limits or the machine were "
-        "wrong, and none was run again (run mutmut again on a quieter machine)",
+        "16 mutants to run again alone, more than 15: mutmut's limits or the machine were "
+        "wrong, and none was run again (run mutmut again on a quieter machine, on a fresh "
+        "`mutants/`)",
         *(
             "mutmut stopped its tests at its limits, and they were not run again alone: "
             f"m.f: a{n} -> b"
@@ -454,12 +469,22 @@ def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> No
 def test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started(
     tmp_path: Path,
 ) -> None:
-    """A mutant's tests run alone in a process group of their own: the verdict is the integer
-    the session wrote, never the process's exit (mutmut's runner raising exits 1, a kill); at its
-    limit the whole group is stopped, what its tests started too."""
-    result = tmp_path / "verdict.json"
-    wrote = [sys.executable, "-c", f"open({str(result)!r}, 'w').write('1'); raise SystemExit(0)"]
-    assert check.session(wrote, result, 30.0, cwd=tmp_path).code == 1
+    """A mutant's tests run alone in a process group of their own: what they say is the report
+    the session wrote where `MENDARI_MUTANT_REPORT` names, for the mutant it was run for, never
+    the process's exit (mutmut's runner raising exits 1, a kill); at its limit the whole group is
+    stopped, what its tests started too."""
+    result = tmp_path / "report.json"
+    said = {"format": check.REPORT_FORMAT, "mutant": "m.x_f__mutmut_1", "exitstatus": 1}
+    said |= {"failed": 2, "collected": 3, "seconds": 0.01}
+    writes = (
+        "import json, os\n"
+        f"open(os.environ['MENDARI_MUTANT_REPORT'], 'w').write(json.dumps({said!r}))\n"
+        "raise SystemExit(0)\n"
+    )
+    wrote = [sys.executable, "-c", writes]
+    found = check.session(wrote, result, 30.0, "m.x_f__mutmut_1", cwd=tmp_path)
+    assert found.report == check.Report(1, 2, 3, 0.01) and found.code == 1
+    assert check.session(wrote, result, 30.0, "m.x_f__mutmut_2", cwd=tmp_path).code is None
     result.unlink()
     exited = [sys.executable, "-c", "raise SystemExit(1)"]
     assert check.session(exited, result, 30.0, cwd=tmp_path).code is None  # wrote nothing
@@ -483,6 +508,169 @@ def test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started
         time.sleep(0.1)
     else:
         pytest.fail(f"the session's child {pid} was left running")
+
+
+def test_a_kill_is_counted_only_where_the_session_s_own_report_says_a_test_failed() -> None:
+    """mutmut reads a kill from the exit code of the process it forks for a mutant, 1 or 3, and
+    its own code raising in that process before any test runs exits 1 too: under a CPU-time
+    limit lower than the one mutmut asks for, `resource.setrlimit` raised there, and a survivor
+    read as killed with no test run, at 100% (the second re-check's finding 2). Every verdict a
+    session gives is now taken from the session's own report (`tests/support/
+    mutant_sessions.py`: pytest's exit status, how many tests failed and were collected, how long
+    it ran), and only where it confirms mutmut's code: the same exit status; the session no
+    longer than mutmut timed the process it ran in, so that an earlier session's report confirms
+    nothing; a test failed, for a kill, and none, for a survivor. Anything else is unconfirmed,
+    and is run again alone, as a stop is."""
+    held = check.Baseline(floor=100.0, equivalent=[])
+    child = check.Mutant("m.x_f__mutmut_1", "m.f", "a", "b", 1)  # exited 1; no session's report
+    assert check.judge([child], held).killed == 0
+    assert child.verdict == "unconfirmed"
+    assert check.judge([child], held).failures(held.floor)[0] == (
+        "mutmut's verdict is not confirmed, and it was not run again alone: m.f: a -> b (exit 1, "
+        "and no report of its session)"
+    )
+
+    def judged(code: int, report: Any, seconds: float | None = 2.5) -> str:
+        return check.Mutant(
+            "m.x_f__mutmut_1", "m.f", "a", "b", code, report=report, seconds=seconds
+        ).verdict
+
+    said = check.Report
+    assert judged(1, said(1, 1, 3, 2.0)) == "killed"
+    assert judged(3, said(3, 1, 3, 2.0)) == "killed"  # a test failed, then pytest's own error
+    assert judged(0, said(0, 0, 3, 2.0)) == "survived"
+    assert judged(5, said(5, 0, 0, 2.0)) == "no tests"
+    unconfirmed = [
+        judged(1, said(1, 0, 3, 2.0)),  # pytest's exit 1, and no test failed (a hook's)
+        judged(3, said(3, 0, 3, 2.0)),  # pytest's internal error, no test failed
+        judged(1, said(0, 0, 3, 2.0)),  # the session passed, and its process exited 1
+        judged(0, said(1, 1, 3, 2.0)),
+        judged(1, said(1, 1, 3, 9.0)),  # longer than mutmut's process lived: another session's
+        judged(1, said(1, 1, 3, 2.0), seconds=None),  # mutmut timed no process
+        judged(0, said(0, 0, 0, 2.0)),  # passed, and nothing collected
+        judged(5, said(5, 0, 2, 2.0)),
+    ]
+    assert unconfirmed == ["unconfirmed"] * len(unconfirmed)
+
+
+def test_an_unconfirmed_verdict_is_run_again_alone_and_judged_by_that_run() -> None:
+    """The second re-check's reproduction, as the check now reads it: a survivor whose process
+    exited 1 before its tests ran (mutmut timed it at a hundredth of a second) has its report of
+    the run before, which says it survived, in a longer session. Unconfirmed, it is run again
+    alone; it survives there, and fails as a survivor. One run again whose own report still
+    confirms nothing gives no verdict, and fails."""
+    earlier = check.Report(0, 0, 77, 67.0)
+    child = check.Mutant("m.x_f__mutmut_3", "m.f", "a", "b", 1, report=earlier, seconds=0.01)
+    run, asked = scripted(ran(7.5), ran(7.9))
+    (found,) = check.run_again([child], lambda name: ["t1", "t2"], run)
+    assert [name for name, _ in asked] == ["", "m.x_f__mutmut_3"]
+    assert (found.verdict, found.again) == ("survived", True)
+    held = check.Baseline(floor=100.0, equivalent=[])
+    assert (
+        check.judge([found], held)
+        .failures(held.floor)[0]
+        .startswith("survives: m.f: a -> b (survived; run again alone: survived in 7.9 s")
+    )
+    hooked = check.Session(check.Report(1, 0, 2, 1.0), 1.5)  # exit 1, and no test failed
+    run, _ = scripted(ran(7.5), hooked)
+    (found,) = check.run_again([child], lambda name: ["t1"], run)
+    assert check.judge([found], held).failures(held.floor)[0] == (
+        "no verdict that holds on any machine: m.f: a -> b (unconfirmed; run again alone: "
+        "unconfirmed in 1.5 s (its tests on the code as it is: 7.5 s))"
+    )
+
+
+def test_mutmut_s_no_tests_is_confirmed_by_its_own_record_of_tests() -> None:
+    """mutmut's "no tests" (33) comes from no session: its record of which tests reach a
+    function lists none. A cached 33 that the record, read now, contradicts (it lists tests, as
+    after new tests reached the function) is unconfirmed, and run again alone."""
+    unreached = check.Mutant("m.x_f__mutmut_1", "m.f", "a", "b", 33, tests=0)
+    assert unreached.verdict == "no tests"
+    reached = check.Mutant("m.x_f__mutmut_1", "m.f", "a", "b", 33, tests=2)
+    assert reached.verdict == "unconfirmed"
+    held = check.Baseline(floor=0.0, equivalent=[])
+    assert check.judge([reached], held).failures(0.0) == [
+        "mutmut's verdict is not confirmed, and it was not run again alone: m.f: a -> b "
+        "(mutmut's own record lists 2 tests that reach its function)"
+    ]
+    run, asked = scripted(ran(3.0), ran(1.0, 1))
+    (found,) = check.run_again([reached], lambda name: ["t1", "t2"], run)
+    assert (found.verdict, len(asked)) == ("killed", 2)
+
+
+def under_a_mutant(
+    folder: Path, *arguments: str, mutant: str = "m.x_f__mutmut_1", report: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """pytest run on `folder` (its root folder) under `mutant`, as mutmut runs a mutant's tests,
+    with only the plugin that writes a session's report: where `report` names, or mutmut's."""
+    environment = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("MENDARI_", "PYTEST_", "MUTANT_UNDER_TEST"))
+    }
+    environment["MUTANT_UNDER_TEST"] = mutant
+    if report is not None:
+        environment["MENDARI_MUTANT_REPORT"] = str(report)
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    plugin = ["-p", "tests.support.mutant_sessions", "--rootdir", str(folder)]
+    return subprocess.run(
+        [*command, *plugin, *arguments, str(folder)],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_a_session_under_a_mutant_reports_what_pytest_says_of_it(tmp_path: Path) -> None:
+    """Under mutmut, each session of a mutant's tests writes, as it ends, pytest's own word on
+    it to `mendari-sessions/<mutant>.json` in its root folder (mutmut's `mutants/`): the exit
+    status pytest returns (after every other hook of the session's end, one of which may set
+    it), how many tests failed (an error in a fixture is a failure) and were collected, and how
+    long it ran. A session that only collects, or that is not a mutant's, writes nothing; the
+    check's own sessions write where `MENDARI_MUTANT_REPORT` names."""
+    from tests.support import mutant_sessions
+
+    assert (check.REPORTS, check.REPORT_FORMAT) == (mutant_sessions.FOLDER, mutant_sessions.FORMAT)
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    (mixed / "test_mixed.py").write_text(
+        "import pytest\n"
+        "def test_passes():\n    pass\n"
+        "def test_fails():\n    assert False\n"
+        "@pytest.fixture\n"
+        "def broken():\n    raise RuntimeError('in its setup')\n"
+        "def test_errors(broken):\n    pass\n"
+    )
+    ran = under_a_mutant(mixed)
+    path = mixed / "mendari-sessions" / "m.x_f__mutmut_1.json"
+    found = check.read_report(path, "m.x_f__mutmut_1")
+    assert found is not None and ran.returncode == 1, ran.stdout + ran.stderr
+    assert (found.exitstatus, found.failed, found.collected) == (1, 2, 3)
+    assert 0 < found.seconds < 60
+    assert check.read_report(path, "m.x_f__mutmut_2") is None  # another mutant's: none
+    passing = tmp_path / "passing"
+    passing.mkdir()
+    (passing / "test_passing.py").write_text("def test_passes():\n    pass\n")
+    report = tmp_path / "report.json"
+    ran = under_a_mutant(passing, "--collect-only", report=report)
+    assert ran.returncode == 0 and not report.exists()  # it tested nothing
+    ran = under_a_mutant(passing, report=report)
+    found = check.read_report(report, "m.x_f__mutmut_1")
+    assert found is not None and (found.exitstatus, found.failed, found.collected) == (0, 0, 1)
+    assert ran.returncode == 0 and not (passing / "mendari-sessions").exists()
+    ran = under_a_mutant(passing, mutant="stats")  # mutmut's own session, not a mutant's
+    assert ran.returncode == 0 and not (passing / "mendari-sessions").exists()
+    (passing / "conftest.py").write_text(  # as the pin of what a writer writes can
+        "import pytest\n"
+        "@pytest.hookimpl(tryfirst=True)\n"
+        "def pytest_sessionfinish(session):\n"
+        "    session.exitstatus = pytest.ExitCode.TESTS_FAILED\n"
+    )
+    ran = under_a_mutant(passing, report=report)
+    found = check.read_report(report, "m.x_f__mutmut_1")
+    assert found is not None and (found.exitstatus, found.failed) == (1, 0) == (ran.returncode, 0)
+    assert not check.confirms(found, 1, found.seconds + 1)  # exit 1, and no test failed
 
 
 def test_a_skipped_mutant_fails_as_every_verdict_but_killed_or_survived_does() -> None:
