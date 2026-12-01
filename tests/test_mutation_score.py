@@ -224,15 +224,21 @@ def test_a_stopped_survivor_run_again_alone_is_a_survivor() -> None:
 
 def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
     """Stopped at its own limit too, alone, while the same tests on the code as it is still end
-    within a twentieth of it: the machine was no slower, the mutant made a loop endless. It is
-    detected, as PIT and Stryker count a timeout, and named in the summary."""
+    within a twentieth of it: the machine was no slower, the mutant made a loop endless. Recorded
+    as hanging (`hangs`), it is detected, as PIT and Stryker count a timeout, and named in the
+    summary."""
     run, asked = scripted(
         check.Session(0, 2.0), check.Session(None, 60.0, True), check.Session(0, 2.1)
     )
     found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
     assert (found.hangs, found.verdict) == (True, "hangs")
     assert asked == [("", check.CLEAN_LIMIT_S), (STOPPED, 60.0), ("", check.CLEAN_LIMIT_S)]
-    held = check.Baseline(floor=100.0, equivalent=[])
+    loop = "the loop over the tokens never advances: position only falls"
+    held = check.Baseline(
+        floor=100.0,
+        equivalent=[],
+        hangs=[check.Hang("m.f", "position += 2", "position -= 2", loop)],
+    )
     verdict = check.judge([found], held)
     assert (verdict.killed, verdict.hung, verdict.failures(held.floor)) == (
         1,
@@ -241,11 +247,46 @@ def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
     )
     text = check.summary(verdict, held, [])
     assert "1 mutants mutmut stopped at its limits were run again alone" in text
-    assert "1 of them hang there too" in text
+    assert "1 of them hang there too, each recorded with the loop it makes endless" in text
     assert (
         "- m.f: position += 2 -> position -= 2: run again alone, stopped at 60 s, 20 times what "
         "its tests take on the code as it is (2.0 s before, 2.1 s after)"
     ) in text
+
+
+def test_a_mutant_that_hangs_fails_unless_a_record_names_it_with_its_loop() -> None:
+    """A mutant whose tests ran past their limit alone too, the machine no slower, was counted a
+    kill on timing alone, no test having failed: a session given no time at all read as a hang,
+    and so as killed, at 100% (the second re-check's finding 4). None of the 1,578 mutants
+    hangs, so a hang is held as an equivalent is: it fails unless `hangs` in the file names it,
+    with its reason (the loop it makes endless), and no kill rests on time. A record of a hang
+    whose tests end, or that matches no mutant, fails too."""
+    run, _ = scripted(check.Session(0, 2.0), check.Session(None, 60.0, True), check.Session(0, 2.1))
+    found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
+    assert found.verdict == "hangs"
+    unheld = check.Baseline(floor=0.0, equivalent=[])
+    verdict = check.judge([found], unheld)
+    assert verdict.killed == 0
+    assert verdict.failures(unheld.floor) == [
+        f"hangs, and no record names it: m.f: position += 2 -> position -= 2 ({found.alone}): "
+        "record it under `hangs`, with the loop it makes endless, or make its tests end"
+    ]
+    loop = "the loop over the tokens never advances: position only falls"
+    hang = check.Hang("m.f", "position += 2", "position -= 2", loop)
+    held = check.Baseline(floor=100.0, equivalent=[], hangs=[hang])
+    verdict = check.judge([found], held)
+    assert (verdict.killed, verdict.hung, verdict.failures(held.floor)) == (
+        1,
+        ["m.f: position += 2 -> position -= 2"],
+        [],
+    )
+    ends = mutant(STOPPED, "position += 2", "position -= 2", 1)  # killed by a test, at once
+    gone = check.Hang("m.f", "gone", "since", loop)
+    held = check.Baseline(floor=0.0, equivalent=[], hangs=[hang, gone])
+    assert check.judge([ends], held).failures(0.0) == [
+        "recorded as hanging, and its tests end: m.f: position += 2 -> position -= 2 (killed)",
+        "recorded as hanging, and no mutant is: m.f: gone -> since",
+    ]
 
 
 def test_a_machine_that_slows_runs_the_mutant_again_and_never_makes_a_hang() -> None:
@@ -703,6 +744,48 @@ def test_a_record_cannot_rest_on_changed_code_its_reason_is_not_about() -> None:
     assert graph.related(caps, "mendari.core.policy.apply_policy")  # a caller
 
 
+@pytest.mark.parametrize("kind", ["equivalent", "hanging"])
+def test_a_hang_s_record_is_held_to_its_code_as_an_equivalent_s_is(kind: str) -> None:
+    """A record of a hang stands for a mutant no test can fail, as an equivalent's does: its
+    reason is tied by a hash to the code it rests on (`stale`), rests only on code its function
+    reaches (`unrelated`), is new only for code the change made (`unfounded`), and is listed
+    for the reviewer of the change that adds it (`added_records`)."""
+    read = reader(SOURCE)
+    record = (check.Equivalent if kind == "equivalent" else check.Hang)(
+        "pkg.mod.C.m", "a", "b", "x" * 30, rests_on=["pkg.mod.f"]
+    )
+    record.hash = check.code_hash(record.names(), read) or ""
+    lists = {"equivalent": [record]} if kind == "equivalent" else {"hangs": [record]}
+    held = check.Baseline(floor=100.0, **{"equivalent": [], **lists})
+    assert check.stale(held, read) == []
+    edited = reader({"src/pkg/mod.py": SOURCE["src/pkg/mod.py"].replace("x < LIMIT", "x <= LIMIT")})
+    assert check.stale(held, edited)[0].startswith(
+        f"recorded as {kind}, and the code its reason rests on changed since it was checked"
+    )
+    before = check.Baseline(floor=100.0, equivalent=[])
+    assert check.unfounded(before, held, then=read, read=read) == [
+        f"recorded as {kind} since the merge base, and the code it rests on is as the merge base "
+        "holds it: pkg.mod.C.m: a -> b (rests on pkg.mod.C.m, pkg.mod.f)"
+    ]
+    assert check.unfounded(before, held, then=read, read=edited) == []
+    assert check.added_records(before, held) == [
+        f"{kind}, `pkg.mod.C.m: a -> b`: {'x' * 30} (rests on `pkg.mod.f`)"
+    ]
+    graph = check.graph_of(GRAPHED, reader(GRAPHED))
+    far = (check.Equivalent if kind == "equivalent" else check.Hang)(
+        "pkg.a.f", "a", "b", "x" * 30, rests_on=["pkg.b.OTHER"]
+    )
+    held = check.Baseline(
+        floor=100.0,
+        equivalent=[far] if kind == "equivalent" else [],
+        hangs=[far] if kind != "equivalent" else [],
+    )
+    assert check.unrelated(held, graph) == [
+        f"recorded as {kind}, and it rests on code its function neither reaches nor is reached "
+        "by: pkg.a.f: a -> b (pkg.b.OTHER)"
+    ]
+
+
 def test_each_record_a_change_adds_is_listed_for_its_reviewer() -> None:
     record = check.Equivalent("m.f", "a", "b", "the change made it unobservable", rests_on=["m.g"])
     function = check.Unmutated("m.h", "a decorated function that only hands its value on")
@@ -808,14 +891,14 @@ def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_i
     its function reaches or is reached by (`unrelated`)."""
     held = check.Baseline.read(BASELINE)
     functions = check.functions_of(GATE)
-    for entry in held.equivalent:
+    for _, entry in held.records():
         assert entry.function in functions, entry
         assert entry.before != entry.after, entry
         assert len(entry.reason.strip()) >= 20 and "\n" not in entry.reason, entry
     for record in held.unmutated:
         assert record.function in functions, record
         assert len(record.reason.strip()) >= 20 and "\n" not in record.reason, record
-    keys = [entry.key for entry in held.equivalent]
+    keys = [entry.key for _, entry in held.records()]
     assert len(keys) == len(set(keys)), "a mutant is recorded twice"
     named = [record.function for record in held.unmutated]
     assert len(named) == len(set(named)), "a function is recorded twice"

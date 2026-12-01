@@ -51,8 +51,13 @@ holds the function's hash too. Then:
   run again alone, in a session of its own as mutmut runs it, after the same tests on the code
   as it is, whose time on this machine as it is now sets its limit (`rerun`): what its tests
   then say is its verdict. Stopped at that limit too, while the tests on the code as it is
-  still end well within it, the mutant hangs: a loop it made endless, detected as PIT and
-  Stryker count a timeout, and named. More than `MOST_TIMED_OUT` stopped in one run fail it,
+  still end well within it, the mutant hangs: a loop it made endless, perhaps, or a machine
+  that stalled that session alone, which no check can tell apart. So a hang fails unless
+  `hangs` in the file names it, with the loop it makes endless (none of today's mutants
+  hangs), as an equivalent is recorded, its record tied to its code the same way; so recorded,
+  it is detected, as PIT and Stryker count a timeout, and named. No kill rests on time alone,
+  and a record of a hang whose tests end, or that no mutant matches, fails. More than
+  `MOST_TIMED_OUT` stopped in one run fail it,
   none run again: mutmut's limits or the machine were wrong. A run that crashed (mutmut's own
   runner, 255), a session that gave no verdict, mutmut's "skipped" (34, which mutmut 3.8.1 never
   gives), and any code this check does not know, fail, each in the score and not killed;
@@ -508,9 +513,9 @@ def graph_of(files: Iterable[str], read: Reader = checkout) -> Graph:
 
 
 @dataclass
-class Equivalent:
-    """A mutant a reviewer agreed changes nothing a caller can observe, why, the code that rests
-    on beyond the mutant's own function, and the hash of all of it when the reason was checked."""
+class Recorded:
+    """A mutant a reviewer agreed to record, why, the code that reason rests on beyond the
+    mutant's own function, and the hash of all of it when the reason was checked."""
 
     function: str
     before: str
@@ -531,6 +536,15 @@ class Equivalent:
     def said(self) -> str:
         where = f" ({self.occurrence})" if self.occurrence > 1 else ""
         return f"{self.function}: {one_line(self.before)} -> {one_line(self.after)}{where}"
+
+
+class Equivalent(Recorded):
+    """A mutant that changes nothing a caller can observe: no test can kill it."""
+
+
+class Hang(Recorded):
+    """A mutant whose tests never end, alone, on a machine no slower: its reason names the loop
+    it makes endless. Detected, as a kill is, but on its record, never on timing alone."""
 
 
 @dataclass
@@ -554,6 +568,14 @@ class Baseline:
     floor: float
     equivalent: list[Equivalent]
     unmutated: list[Unmutated] = field(default_factory=list)
+    hangs: list[Hang] = field(default_factory=list)
+
+    def records(self) -> list[tuple[str, Recorded]]:
+        """Each record of a mutant, with what it records: `equivalent`, or `hanging`."""
+        return [
+            *(("equivalent", record) for record in self.equivalent),
+            *(("hanging", record) for record in self.hangs),
+        ]
 
     @classmethod
     def read(cls, path: Path) -> Baseline:
@@ -568,6 +590,7 @@ class Baseline:
             floor=float(held["floor"]),
             equivalent=[Equivalent(**entry) for entry in held["equivalent"]],
             unmutated=[Unmutated(**entry) for entry in held.get("unmutated", [])],
+            hangs=[Hang(**entry) for entry in held.get("hangs", [])],
         )
 
 
@@ -575,8 +598,8 @@ def stale(baseline: Baseline, read: Reader = checkout) -> list[str]:
     """Each record whose code is not what it was when its reason was checked: its hash is not
     the code's now, or it names code that is not there. Each says the hash the code has now."""
     said = []
-    records: list[tuple[str, Equivalent | Unmutated]] = [
-        *(("recorded as equivalent", record) for record in baseline.equivalent),
+    records: list[tuple[str, Recorded | Unmutated]] = [
+        *((f"recorded as {kind}", record) for kind, record in baseline.records()),
         *(("recorded as unmutated", record) for record in baseline.unmutated),
     ]
     for kind, record in records:
@@ -605,10 +628,10 @@ def unfounded(before: Baseline, now: Baseline, then: Reader, read: Reader = chec
     mutant there had a record there too. (mutmut's own version is the exception: another can
     make other mutants of the same code, and the caller leaves this out then.)"""
     said = []
-    equivalent_then = {record.key for record in before.equivalent}
+    held = {(kind, record.key) for kind, record in before.records()}
     unmutated_then = {record.function for record in before.unmutated}
-    added: list[tuple[str, Equivalent | Unmutated]] = [
-        *(("equivalent", r) for r in now.equivalent if r.key not in equivalent_then),
+    added: list[tuple[str, Recorded | Unmutated]] = [
+        *((kind, r) for kind, r in now.records() if (kind, r.key) not in held),
         *(("unmutated", r) for r in now.unmutated if r.function not in unmutated_then),
     ]
     for kind, record in added:
@@ -627,7 +650,7 @@ def unrelated(baseline: Baseline, graph: Graph) -> list[str]:
     `threshold_reason`, which only the change touched, and `unfounded` took it as new. A name
     that is not there is `stale`'s to say."""
     said = []
-    for record in baseline.equivalent:
+    for kind, record in baseline.records():
         far = [
             name
             for name in record.rests_on
@@ -635,7 +658,7 @@ def unrelated(baseline: Baseline, graph: Graph) -> list[str]:
         ]
         if far:
             said.append(
-                "recorded as equivalent, and it rests on code its function neither reaches nor "
+                f"recorded as {kind}, and it rests on code its function neither reaches nor "
                 f"is reached by: {record.said()} ({', '.join(far)})"
             )
     return said
@@ -645,13 +668,13 @@ def added_records(before: Baseline | None, now: Baseline) -> list[str]:
     """Each record `now` holds that `before` (the merge base's) did not, said whole for the
     reviewer of the change, who checks its reason against the code: its function, its
     mutation, its reason and what it rests on. Every record, where the merge base has none."""
-    equivalent_then = set() if before is None else {record.key for record in before.equivalent}
+    then = set() if before is None else {(kind, record.key) for kind, record in before.records()}
     unmutated_then = set() if before is None else {record.function for record in before.unmutated}
     said = []
-    for record in now.equivalent:
-        if record.key not in equivalent_then:
+    for kind, record in now.records():
+        if (kind, record.key) not in then:
             rests = ", ".join(f"`{name}`" for name in record.rests_on) or "its function alone"
-            said.append(f"equivalent, `{record.said()}`: {record.reason} (rests on {rests})")
+            said.append(f"{kind}, `{record.said()}`: {record.reason} (rests on {rests})")
     for unmutated in now.unmutated:
         if unmutated.function not in unmutated_then:
             said.append(f"unmutated, `{unmutated.function}`: {unmutated.reason}")
@@ -869,7 +892,10 @@ class Verdict:
     survivors: list[str] = field(default_factory=list)  # fail: not recorded as equivalent
     not_equivalent: list[str] = field(default_factory=list)  # fail: recorded, and killed
     unmatched: list[str] = field(default_factory=list)  # fail: a record no mutant matches
-    hung: list[str] = field(default_factory=list)  # detected: the tests hung, alone too, said
+    hung: list[str] = field(default_factory=list)  # detected: hangs alone too, and recorded
+    hanging: list[str] = field(default_factory=list)  # fail: hangs, and no record names it
+    not_hanging: list[str] = field(default_factory=list)  # fail: recorded as hanging, and ends
+    hangs_unmatched: list[str] = field(default_factory=list)  # fail: a hang no mutant matches
     unsure: list[str] = field(default_factory=list)  # fail: a crash, an unknown code, not run
     rerun: list[str] = field(default_factory=list)  # said: each mutant mutmut stopped, run again
     stopped: list[str] = field(default_factory=list)  # fail: mutmut stopped it, not run again
@@ -890,6 +916,13 @@ class Verdict:
             f"recorded as equivalent, and a test kills it: {line}" for line in self.not_equivalent
         ]
         said += [f"recorded as equivalent, and no mutant is: {line}" for line in self.unmatched]
+        said += [
+            f"hangs, and no record names it: {line}: record it under `hangs`, with the loop it "
+            "makes endless, or make its tests end"
+            for line in self.hanging
+        ]
+        said += [f"recorded as hanging, and its tests end: {line}" for line in self.not_hanging]
+        said += [f"recorded as hanging, and no mutant is: {line}" for line in self.hangs_unmatched]
         said += [f"no verdict that holds on any machine: {line}" for line in self.unsure]
         if len(self.stopped) > MOST_TIMED_OUT:
             said.append(
@@ -923,7 +956,9 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
     """mutmut's verdicts held to the records; `functions` are the gate code's functions, each
     of which has a mutant or is recorded as unmutated."""
     records = {entry.key: entry for entry in baseline.equivalent}
+    hangs = {entry.key for entry in baseline.hangs}
     matched: Counter[Key] = Counter()
+    hangs_matched: Counter[Key] = Counter()
     verdict = Verdict(mutants=len(mutants))
     for mutant in mutants:
         record = records.get(mutant.key)
@@ -933,10 +968,18 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
         how = f"{found}; {mutant.alone}" if mutant.alone else found
         if mutant.alone:
             verdict.rerun.append(f"{mutant.said()}: {mutant.alone}")
-        if found in ("killed", "hangs"):
-            verdict.killed += 1
-            if found == "hangs":
+        if mutant.key in hangs:
+            hangs_matched[mutant.key] += 1
+            if found != "hangs":
+                verdict.not_hanging.append(f"{mutant.said()} ({how})")
+        if found == "hangs":
+            if mutant.key in hangs:
+                verdict.killed += 1
                 verdict.hung.append(mutant.said())
+            else:
+                verdict.hanging.append(f"{mutant.said()} ({mutant.alone})")
+        elif found == "killed":
+            verdict.killed += 1
             if record is not None:
                 verdict.not_equivalent.append(
                     f"{mutant.said()} ({how})" if mutant.alone else mutant.said()
@@ -953,6 +996,9 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
     for entry in baseline.equivalent:
         if not matched[entry.key]:
             verdict.unmatched.append(entry.said())
+    for hang in baseline.hangs:
+        if not hangs_matched[hang.key]:
+            verdict.hangs_unmatched.append(hang.said())
     defined = set(functions)
     with_mutants = {mutant.function for mutant in mutants}
     recorded = {entry.function for entry in baseline.unmutated}
@@ -961,8 +1007,8 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
     verdict.unrecorded = sorted(defined - with_mutants - recorded)
     verdict.mutated = sorted(recorded & with_mutants)
     verdict.undefined = sorted(recorded - defined)
-    reasons: list[tuple[str, Equivalent | Unmutated]] = [
-        *(("equivalent", held) for held in baseline.equivalent),
+    reasons: list[tuple[str, Recorded | Unmutated]] = [
+        *baseline.records(),
         *(("unmutated", held) for held in baseline.unmutated),
     ]
     for kind, held in reasons:
@@ -994,8 +1040,8 @@ def summary(
     if verdict.rerun:
         out += [
             f"{len(verdict.rerun)} mutants mutmut stopped at its limits were run again alone, and "
-            f"are judged by that run; {len(verdict.hung)} of them hang there too, a loop each "
-            "made endless, detected as a kill:",
+            f"are judged by that run; {len(verdict.hung)} of them hang there too, each recorded "
+            "with the loop it makes endless (`hangs`), and detected as a kill is:",
             "",
         ]
         out += [f"- {line}" for line in verdict.rerun] + [""]
