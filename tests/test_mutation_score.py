@@ -113,7 +113,6 @@ def test_each_verdict_is_counted_and_only_killed_or_survived_holds() -> None:
         mutant("m.x_f__mutmut_2", "a and b", "a or b", 3),  # pytest's internal error: killed
         mutant("m.x_f__mutmut_3", "x = 1", "x = 2", 0),  # survived, recorded
         mutant("m.x_g__mutmut_1", "return 1", "return 2", 33),  # no test reaches it, recorded
-        mutant("m.x_g__mutmut_2", "y", "z", 34),  # skipped
     ]
     held = check.Baseline(
         floor=100.0,
@@ -123,7 +122,7 @@ def test_each_verdict_is_counted_and_only_killed_or_survived_holds() -> None:
         ],
     )
     verdict = check.judge(mutants, held)
-    assert (verdict.mutants, verdict.killed, verdict.equivalent, verdict.skipped) == (5, 2, 2, 1)
+    assert (verdict.mutants, verdict.killed, verdict.equivalent) == (4, 2, 2)
     assert verdict.score == 100.0
     assert verdict.failures(held.floor) == []
 
@@ -349,6 +348,19 @@ def test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started
         time.sleep(0.1)
     else:
         pytest.fail(f"the session's child {pid} was left running")
+
+
+def test_a_skipped_mutant_fails_as_every_verdict_but_killed_or_survived_does() -> None:
+    """mutmut's "skipped" (34) was counted out of the score and failed nothing (the second
+    re-check's finding 8). mutmut 3.8.1 never gives it (its source holds only a wish to mark a
+    skipped line so), and nothing legitimate makes one, so it fails as every verdict that is not
+    killed or survived does, and stays in the score, not killed."""
+    held = check.Baseline(floor=0.0, equivalent=[])
+    verdict = check.judge([mutant("m.x_g__mutmut_2", "y", "z", 34)], held)
+    assert verdict.failures(held.floor) == [
+        "no verdict that holds on any machine: m.g: y -> z (skipped)"
+    ]
+    assert (verdict.mutants, verdict.killed, verdict.score) == (1, 0, 0.0)
 
 
 def test_a_verdict_that_could_depend_on_the_machine_fails() -> None:

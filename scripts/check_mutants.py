@@ -54,7 +54,8 @@ holds the function's hash too. Then:
   still end well within it, the mutant hangs: a loop it made endless, detected as PIT and
   Stryker count a timeout, and named. More than `MOST_TIMED_OUT` stopped in one run fail it,
   none run again: mutmut's limits or the machine were wrong. A run that crashed (mutmut's own
-  runner, 255), a session that gave no verdict, and any code this check does not know, fail;
+  runner, 255), a session that gave no verdict, mutmut's "skipped" (34, which mutmut 3.8.1 never
+  gives), and any code this check does not know, fail, each in the score and not killed;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
   fails. The floor only rises, and a record the merge base (with the branch the change merges
   into) did not hold must rest on code this change made (`unfounded`; in the job `test`,
@@ -108,6 +109,8 @@ FORMAT = "mendari-mutation/1"
 KILLED = {1, 3}  # the tests failed; 3 is pytest's internal error, which mutmut counts as a kill
 SURVIVED = {0}
 NO_TESTS = {5, 33}  # no selected test reaches the function: a survivor too
+# mutmut's "skipped": mutmut 3.8.1 never gives it (its source holds only a wish to mark a skipped
+# line so), and nothing legitimate makes one, so it fails as every verdict but killed or survived.
 SKIPPED = {34}
 # mutmut stopped the mutant's tests at its limits (15 times what they take on the code as it is,
 # plus 15 seconds, of wall-clock time; twice that of CPU time) with SIGXCPU: -24 is what its
@@ -862,7 +865,6 @@ class Verdict:
     mutants: int = 0
     killed: int = 0
     equivalent: int = 0
-    skipped: int = 0
     functions: int = 0  # the gate code's functions that have a mutant
     survivors: list[str] = field(default_factory=list)  # fail: not recorded as equivalent
     not_equivalent: list[str] = field(default_factory=list)  # fail: recorded, and killed
@@ -879,7 +881,7 @@ class Verdict:
 
     @property
     def score(self) -> float:
-        considered = self.mutants - self.equivalent - self.skipped
+        considered = self.mutants - self.equivalent
         return 100.0 * self.killed / considered if considered else 100.0
 
     def failures(self, floor: float) -> list[str]:
@@ -944,8 +946,6 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
                 verdict.equivalent += 1
             else:
                 verdict.survivors.append(f"{mutant.said()} ({how})")
-        elif found == "skipped":
-            verdict.skipped += 1
         elif found == "timed out":
             verdict.stopped.append(mutant.said())
         else:
@@ -981,9 +981,9 @@ def summary(
         "## Mutation score of the gate code",
         "",
         f"**{verdict.score:.2f}%** (floor {baseline.floor:.2f}%): {verdict.killed} of the "
-        f"{verdict.mutants - verdict.equivalent - verdict.skipped} mutants of `core/policy.py` "
-        f"and `core/spec.py` not recorded as equivalent are killed; {verdict.equivalent} are "
-        f"recorded as equivalent, {verdict.skipped} skipped, of {verdict.mutants} in all.",
+        f"{verdict.mutants - verdict.equivalent} mutants of `core/policy.py` and `core/spec.py` "
+        f"not recorded as equivalent are killed; {verdict.equivalent} are recorded as "
+        f"equivalent, of {verdict.mutants} in all.",
         "",
         f"The score covers the {verdict.functions} functions of the gate code that mutmut "
         f"mutates. {len(verdict.unmutated)} have no mutant, each recorded with why (a decorated "
