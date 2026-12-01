@@ -169,7 +169,7 @@ def test_a_mutant_mutmut_stopped_is_judged_only_by_its_tests_run_again_alone() -
     for code in (-24, 24, 36, 152):
         stopped = [mutant("m.x_f__mutmut_1", "position += 2", "position -= 2", code)]
         assert check.judge(stopped, held).failures(held.floor) == [
-            "mutmut stopped its tests at its limits, and it was not run again alone: "
+            "mutmut stopped its tests at its limits, and they were not run again alone: "
             "m.f: position += 2 -> position -= 2",
             "the score, 0.00%, is under its floor 100.00%",
         ]
@@ -205,7 +205,7 @@ def test_a_stopped_survivor_run_again_alone_is_a_survivor() -> None:
     assert found.alone == (
         "run again alone: survived in 7.9 s (its tests on the code as it is: 7.5 s)"
     )
-    assert asked == [("", check.CLEAN_LIMIT_S), (STOPPED, 150.0)]  # 20 times 7.5 s
+    assert asked == [("", check.CLEAN_LIMIT_S), (STOPPED, 60.0)]  # 5 times 7.5 s: the floor
     unheld = check.Baseline(floor=100.0, equivalent=[])
     assert check.judge([found], unheld).survivors == [
         "m.f: a -> b (survived; run again alone: survived in 7.9 s (its tests on the code as it "
@@ -223,8 +223,9 @@ def test_a_stopped_survivor_run_again_alone_is_a_survivor() -> None:
 
 
 def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
-    """Stopped at its own limit too, alone, while the same tests on the code as it is still end
-    within a twentieth of it: the machine was no slower, the mutant made a loop endless. Recorded
+    """Stopped at its own limit too, alone, while the same tests on the code as it is, run once
+    more, end within half as much again as before: the machine was no slower, the mutant made a
+    loop endless. Recorded
     as hanging (`hangs`), it is detected, as PIT and Stryker count a timeout, and named in the
     summary."""
     run, asked = scripted(
@@ -249,7 +250,7 @@ def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
     assert "1 mutants mutmut stopped at its limits were run again alone" in text
     assert "1 of them hang there too, each recorded with the loop it makes endless" in text
     assert (
-        "- m.f: position += 2 -> position -= 2: run again alone, stopped at 60 s, 20 times what "
+        "- m.f: position += 2 -> position -= 2: run again alone, stopped at 60 s, 5 times what "
         "its tests take on the code as it is (2.0 s before, 2.1 s after)"
     ) in text
 
@@ -294,19 +295,19 @@ def test_a_machine_that_slows_runs_the_mutant_again_and_never_makes_a_hang() -> 
     machine slowed, so the mutant runs again with the limit they now give; it then ends, and its
     verdict is the tests'. A machine that keeps slowing gives no verdict, which fails."""
     run, asked = scripted(
-        check.Session(0, 4.0),
-        check.Session(None, 80.0, True),  # stopped at 80 s
-        check.Session(0, 9.0),  # 20 times 9 s is past 80 s: the machine slowed
-        check.Session(0, 12.0),  # alone again, at 180 s: it survives
+        check.Session(0, 14.0),
+        check.Session(None, 70.0, True),  # stopped at 70 s
+        check.Session(0, 30.0),  # more than half as much again as 14 s: the machine slowed
+        check.Session(0, 12.0),  # alone again, at 150 s: it survives
     )
     found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], run)
     assert (found.verdict, [limit for _, limit in asked]) == (
         "survived",
-        [check.CLEAN_LIMIT_S, 80.0, check.CLEAN_LIMIT_S, 180.0],
+        [check.CLEAN_LIMIT_S, 70.0, check.CLEAN_LIMIT_S, 150.0],
     )
     slowing = [check.Session(0, 4.0)]
-    for n in range(check.ATTEMPTS):
-        slowing += [check.Session(None, 1.0, True), check.Session(0, 10.0 * (n + 1))]
+    for after in (10.0, 20.0, 40.0):  # each more than half as much again as the one before
+        slowing += [check.Session(None, 1.0, True), check.Session(0, after)]
     found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], scripted(*slowing)[0])
     assert (found.verdict, found.alone) == (
         "not run",
@@ -338,6 +339,94 @@ def test_a_mutant_whose_tests_fail_on_the_code_as_it_is_alone_has_no_verdict(
     assert alone.alone == "mutmut records no test that reaches it"
 
 
+def test_a_hang_is_read_with_a_tolerance_and_a_lower_multiple() -> None:
+    """The run after a stopped mutant had to be no slower at all than the run before, so a
+    clean run a fiftieth slower sent a mutant that truly hangs round again, and three in a row
+    left it with no verdict (4.3% of the time, 8.5 minutes each on CI's scale: the second
+    re-check's finding 5). The run after may now take half as much again as the run before, and
+    a mutant is given 5 times what its tests take on the code as it is, not 20: mutmut has
+    already given it 15 times what they take, and a hang is now held only by its record."""
+    sessions = [check.Session(0, 14.0)]
+    for after in (14.2, 14.3, 14.4):
+        sessions += [check.Session(None, 70.0, True), check.Session(0, after)]
+    run, asked = scripted(*sessions)
+    found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
+    assert (found.verdict, [limit for _, limit in asked]) == (
+        "hangs",
+        [check.CLEAN_LIMIT_S, 70.0, check.CLEAN_LIMIT_S],
+    )
+    assert found.alone == (
+        "run again alone, stopped at 70 s, 5 times what its tests take on the code as it is "
+        "(14.0 s before, 14.2 s after)"
+    )
+    slowed = [check.Session(0, 14.0), check.Session(None, 70.0, True), check.Session(0, 21.1)]
+    slowed += [check.Session(0, 20.0)]  # half as much again and more: the machine slowed
+    run, asked = scripted(*slowed)
+    found = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], run)
+    assert (found.verdict, [limit for _, limit in asked]) == (
+        "survived",
+        [check.CLEAN_LIMIT_S, 70.0, check.CLEAN_LIMIT_S, 105.5],
+    )
+
+
+class Clock:
+    """A clock a scripted runner moves on by each session's seconds."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def timed(clock: Clock, *sessions: Any) -> tuple[Any, list[tuple[str, float]]]:
+    """`scripted`, each session moving `clock` on by its seconds."""
+    run, asked = scripted(*sessions)
+
+    def moving(name: str, tests: Any, limit: float) -> Any:
+        done = run(name, tests, limit)
+        clock.now += done.seconds
+        return done
+
+    return moving, asked
+
+
+def test_the_runs_again_have_a_budget_and_name_each_mutant_they_did_not_run() -> None:
+    """Nothing bounded the time the runs again took, and the job's 30 minutes ended them
+    without a word: three mutants that hang took 25 minutes (the second re-check's finding 5).
+    They now share a budget (CI's job gives what is left of its own time, `--budget`): a
+    session's limit is cut to what is left of it, and a mutant whose run again the budget did
+    not hold is not run again, and fails, named, with why."""
+    clock = Clock()
+    budget = check.Budget(100.0, clock=clock)
+    stopped = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", -24) for n in (1, 2, 3, 4)]
+    run, asked = timed(
+        clock,
+        *[check.Session(0, 14.0), check.Session(0, 14.0)] * 2,  # two run again: 56 s
+        check.Session(0, 14.0),  # the third's clean run: 70 s, and 30 s left
+        check.Session(None, 30.0, True),  # stopped at 30 s, the budget's, not its own 70
+    )
+    found = check.run_again(stopped, lambda name: ["t"], run, budget)
+    assert [limit for _, limit in asked][-1] == 30.0
+    assert [m.verdict for m in found] == ["survived", "survived", "timed out", "timed out"]
+    said = "not run again in full: the budget for running again, 100 s, was spent"
+    assert [m.alone for m in found[2:]] == [
+        said,
+        "not run again: the budget for running again, 100 s, was spent",
+    ]
+    failures = check.judge(found, check.Baseline(floor=0.0, equivalent=[])).failures(0.0)
+    assert failures == [
+        "survives: m.f: a1 -> b (survived; run again alone: survived in 14.0 s (its tests on the "
+        "code as it is: 14.0 s))",
+        "survives: m.f: a2 -> b (survived; run again alone: survived in 14.0 s (its tests on the "
+        "code as it is: 14.0 s))",
+        "mutmut stopped its tests at its limits, and they were not run again alone: m.f: a3 -> b "
+        f"({said})",
+        "mutmut stopped its tests at its limits, and they were not run again alone: m.f: a4 -> b "
+        "(not run again: the budget for running again, 100 s, was spent)",
+    ]
+
+
 def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> None:
     mutants = [
         mutant("m.x_f__mutmut_1", "a", "b", 1),
@@ -345,15 +434,20 @@ def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> No
         mutant("m.x_f__mutmut_3", "e", "f", 0),
     ]
     run, asked = scripted(check.Session(0, 1.0), check.Session(1, 0.5))
-    found = check.rerun_stopped(mutants, lambda name: [f"{name}::test"], run)
+    found = check.run_again(mutants, lambda name: [f"{name}::test"], run)
     assert [m.verdict for m in found] == ["killed", "killed", "survived"]
     assert [name for name, _ in asked] == ["", "m.x_f__mutmut_2"]
-    many = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", -24) for n in range(1, 52)]
-    assert check.rerun_stopped(many, lambda name: ["t"], scripted()[0]) == many  # none run
+    many = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", -24) for n in range(1, 17)]
+    assert check.run_again(many, lambda name: ["t"], scripted()[0]) == many  # none run
     held = check.Baseline(floor=0.0, equivalent=[])
     assert check.judge(many, held).failures(0.0) == [
-        "51 mutants mutmut stopped at its limits, more than 50: its limits or the machine were "
-        "wrong, and none was run again (run mutmut again on a quieter machine)"
+        "16 mutants mutmut stopped at its limits, more than 15: its limits or the machine were "
+        "wrong, and none was run again (run mutmut again on a quieter machine)",
+        *(
+            "mutmut stopped its tests at its limits, and they were not run again alone: "
+            f"m.f: a{n} -> b"
+            for n in range(1, 17)
+        ),
     ]
 
 
@@ -1022,6 +1116,26 @@ def test_ci_lists_the_records_a_pull_request_adds_against_its_merge_base() -> No
     (checked,) = [s for s in job["steps"] if "scripts/check_mutants.py" in s.get("run", "")]
     assert checked["env"] == {"BASE": "${{ github.event.pull_request.base.sha }}"}
     assert '${BASE:+--base "$BASE"}' in checked["run"]
+
+
+def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_is_left() -> None:
+    """A job cancelled at its limit names nothing (the second re-check's finding 5). So the job
+    `mutation` shares its time: mutmut's step is stopped before the job's limit, the check runs
+    even then (naming each mutant mutmut did not run), and it is given as its budget what is
+    left until a margin before the job's limit, from the job's own start."""
+    job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"][
+        "mutation"
+    ]
+    steps = job["steps"]
+    assert steps[0]["run"] == 'echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"'
+    (mutating,) = [step for step in steps if step.get("run") == "uv run mutmut run"]
+    (checking,) = [s for s in steps if "scripts/check_mutants.py" in s.get("run", "")]
+    budget = re.search(
+        r"budget=\$\(\( STARTED \+ (\d+) \* 60 - \$\(date \+%s\) \)\)", checking["run"]
+    )
+    assert budget is not None and '--budget "$budget"' in checking["run"]
+    assert mutating["timeout-minutes"] < int(budget[1]) < job["timeout-minutes"]
+    assert checking["if"] == "${{ !cancelled() }}"
 
 
 def test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts(

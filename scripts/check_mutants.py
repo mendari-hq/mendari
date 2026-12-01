@@ -49,16 +49,18 @@ holds the function's hash too. Then:
   busy machine stops a survivor's tests first, since they all run, where a killed mutant's stop
   at the first that fails (the re-check: three survivors, stopped so, passed at 100%). Each is
   run again alone, in a session of its own as mutmut runs it, after the same tests on the code
-  as it is, whose time on this machine as it is now sets its limit (`rerun`): what its tests
-  then say is its verdict. Stopped at that limit too, while the tests on the code as it is
-  still end well within it, the mutant hangs: a loop it made endless, perhaps, or a machine
-  that stalled that session alone, which no check can tell apart. So a hang fails unless
-  `hangs` in the file names it, with the loop it makes endless (none of today's mutants
-  hangs), as an equivalent is recorded, its record tied to its code the same way; so recorded,
-  it is detected, as PIT and Stryker count a timeout, and named. No kill rests on time alone,
-  and a record of a hang whose tests end, or that no mutant matches, fails. More than
-  `MOST_TIMED_OUT` stopped in one run fail it,
-  none run again: mutmut's limits or the machine were wrong. A run that crashed (mutmut's own
+  as it is, whose time on this machine as it is now sets its limit, 5 times that (`rerun`):
+  what its tests then say is its verdict. Stopped at that limit too, while the tests on the
+  code as it is, run once more, take at most half as much again as before, the mutant hangs: a
+  loop it made endless, perhaps, or a machine that stalled that session alone, which no check
+  can tell apart. So a hang fails unless `hangs` in the file names it, with the loop it makes
+  endless (none of today's mutants hangs), as an equivalent is recorded, its record tied to its
+  code the same way; so recorded, it is detected, as PIT and Stryker count a timeout, and
+  named. No kill rests on time alone, and a record of a hang whose tests end, or that no mutant
+  matches, fails. The runs again share a budget of time (`--budget`; CI's job gives what is
+  left of its own), and a mutant whose run again it did not hold fails, named, with why; more
+  than `MOST_RUN_AGAIN` stopped in one run fail it, each named and none run again: mutmut's
+  limits or the machine were wrong. A run that crashed (mutmut's own
   runner, 255), a session that gave no verdict, mutmut's "skipped" (34, which mutmut 3.8.1 never
   gives), and any code this check does not know, fail, each in the score and not killed;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
@@ -94,6 +96,7 @@ import copy
 import functools
 import hashlib
 import json
+import math
 import os
 import signal
 import subprocess
@@ -128,16 +131,32 @@ TIMED_OUT = {-24, 24, 36, 152}
 CRASHED = {255}
 # A mutant's tests, run again alone, may take ALONE_TIMES what the same tests took on the code as
 # it is just before, alone too, and ALONE_FLOOR_S seconds at least (a fresh session's start and
-# collection on a busy machine); past that they are stopped. The tests on the code as it is must
-# end in CLEAN_LIMIT_S, or nothing can be judged.
-ALONE_TIMES = 20
+# collection on a busy machine); past that they are stopped. mutmut has already given them 15
+# times what they take: still stopped alone at 5 times, their mutant hangs, or slows its tests
+# five times over, and either is held only by a record (`hangs`). The tests on the code as it is
+# must end in CLEAN_LIMIT_S, or nothing can be judged.
+ALONE_TIMES = 5
 ALONE_FLOOR_S = 60.0
 CLEAN_LIMIT_S = 900.0
+# After a mutant stopped alone, the same tests on the code as it is run once more: taking at most
+# HANG_TOLERANCE times what they took just before it, the machine is taken as no slower. Two runs
+# of the same tests one after the other differ by a tenth or so (14 s, give or take a tenth, on CI:
+# the second re-check), and with no tolerance a run a fiftieth slower sent a mutant that hangs
+# round again, and three in a row left it with no verdict.
+HANG_TOLERANCE = 1.5
 # How many times a mutant is run again while the machine keeps slowing, before it has no verdict.
 ATTEMPTS = 3
-# The most mutants mutmut may stop in one run: more say its limits or the machine were wrong, and
-# none is run again (one at a time, that many take longer than a fresh run on a quieter machine).
-MOST_TIMED_OUT = 50
+# The time all the runs again of one check may take: ten minutes, by hand; CI's job `mutation`
+# gives what is left of its own 30 (`--budget`), so that what was not run again is named before
+# the job is cancelled without a word. On CI a mutant's tests take about 14 s alone (the second
+# re-check), so a mutant run again takes about 28 s, and one that hangs about 100 (14, then 70
+# stopped, then 14).
+RERUN_BUDGET_S = 600.0
+# The most mutants one check runs again; more, and it runs none: mutmut's limits or the machine
+# were wrong. On CI each mutant mutmut stops holds one of its four workers for about 165 s first,
+# so N of them make the job about 0.7 N minutes longer before the check, and about 0.5 N more in
+# it: with the job's 4.4 to 7.4 minutes when none stops, more than 15 do not all fit in its 30.
+MOST_RUN_AGAIN = 15
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
 Key = tuple[str, str, str, int]
@@ -806,19 +825,67 @@ def tests_of(root: Path = ROOT) -> Callable[[str], list[str]]:
     return of
 
 
-def rerun(mutant: Mutant, tests: Sequence[str], run: Runner = run_alone) -> Mutant:
+class Spent(Exception):
+    """The budget for running again ran out before a mutant's run again ended."""
+
+
+@dataclass
+class Budget:
+    """The time all the runs again of one check may take (`RERUN_BUDGET_S`), from when it is
+    made, read on `clock`."""
+
+    seconds: float
+    clock: Callable[[], float] = time.monotonic
+    until: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.until = self.clock() + self.seconds
+
+    def left(self) -> float:
+        return self.until - self.clock()
+
+
+def rerun(
+    mutant: Mutant, tests: Sequence[str], run: Runner = run_alone, budget: Budget | None = None
+) -> Mutant:
     """`mutant`, which mutmut stopped at its limits, judged by its tests run again alone (`run`).
     First the same tests on the code as it is, which must pass: what they take sets the
     mutant's limit, `ALONE_TIMES` that and `ALONE_FLOOR_S` at least, measured on this machine as
     it is now. Then the mutant's: ended, their verdict is the mutant's. Stopped at that limit,
-    the tests on the code as it is run once more: if `ALONE_TIMES` times what they take still
-    fits the limit, the machine was no slower, and the mutant hangs (a loop it made endless:
-    detected, as a kill, and named); if not, the machine slowed, and the mutant runs again with
-    the limit they now give, `ATTEMPTS` times in all. Anything else gives no verdict, which
-    fails."""
+    the tests on the code as it is run once more: if they take at most `HANG_TOLERANCE` times
+    what they took before, the machine was no slower, and the mutant hangs (a loop it made
+    endless, held only by its record); if not, the machine slowed, and the mutant runs again
+    with the limit they now give, `ATTEMPTS` times in all. Anything else gives no verdict, which
+    fails. Each session's limit is cut to what `budget` has left: a run again the budget does not
+    hold leaves the mutant as mutmut left it, saying so."""
     if not tests:
         return replace(mutant, code=None, alone="mutmut records no test that reaches it")
-    clean = run("", tests, CLEAN_LIMIT_S)
+    ran: list[Session] = []
+
+    def within(name: str, limit: float) -> Session:
+        left = math.inf if budget is None else budget.left()
+        if left <= 0:
+            raise Spent("not run again in full" if ran else "not run again")
+        done = run(name, tests, min(limit, left))
+        ran.append(done)
+        if done.stopped and left < limit:
+            raise Spent("not run again in full")
+        return done
+
+    try:
+        return _rerun(mutant, within)
+    except Spent as spent:
+        assert budget is not None
+        return replace(
+            mutant,
+            alone=f"{spent}: the budget for running again, {budget.seconds:.0f} s, was spent",
+        )
+
+
+def _rerun(mutant: Mutant, run: Callable[[str, float], Session]) -> Mutant:
+    """`rerun`'s sessions, each through `run` (a mutant, "" for the code as it is, and a
+    limit)."""
+    clean = run("", CLEAN_LIMIT_S)
     for _ in range(ATTEMPTS):
         if clean.stopped or clean.code not in SURVIVED:
             if clean.stopped:
@@ -833,7 +900,7 @@ def rerun(mutant: Mutant, tests: Sequence[str], run: Runner = run_alone) -> Muta
                 alone=f"run again alone, its tests on the code as it is {ended}: no verdict",
             )
         limit = max(ALONE_FLOOR_S, ALONE_TIMES * clean.seconds)
-        done = run(mutant.name, tests, limit)
+        done = run(mutant.name, limit)
         if not done.stopped:
             return replace(
                 mutant,
@@ -843,8 +910,9 @@ def rerun(mutant: Mutant, tests: Sequence[str], run: Runner = run_alone) -> Muta
                     f"tests on the code as it is: {clean.seconds:.1f} s)"
                 ),
             )
-        after = run("", tests, CLEAN_LIMIT_S)
-        if not after.stopped and after.code in SURVIVED and ALONE_TIMES * after.seconds <= limit:
+        after = run("", CLEAN_LIMIT_S)
+        no_slower = after.seconds <= HANG_TOLERANCE * clean.seconds
+        if not after.stopped and after.code in SURVIVED and no_slower:
             return replace(
                 mutant,
                 hangs=True,
@@ -862,21 +930,23 @@ def rerun(mutant: Mutant, tests: Sequence[str], run: Runner = run_alone) -> Muta
     )
 
 
-def rerun_stopped(
+def run_again(
     mutants: Sequence[Mutant],
     tests: Callable[[str], Sequence[str]],
     run: Runner = run_alone,
+    budget: Budget | None = None,
 ) -> list[Mutant]:
     """The mutants, each that mutmut stopped at its limits run again alone (`rerun`), one after
-    another; none, where more than `MOST_TIMED_OUT` were (`judge` fails on them)."""
+    another, within one `budget`; none, where more than `MOST_RUN_AGAIN` were (`judge` fails on
+    each, named)."""
     stopped = [mutant for mutant in mutants if mutant.code in TIMED_OUT]
-    if not stopped or len(stopped) > MOST_TIMED_OUT:
+    if not stopped or len(stopped) > MOST_RUN_AGAIN:
         return list(mutants)
     print(
         f"check_mutants: running again, alone, the {len(stopped)} mutants mutmut stopped",
         file=sys.stderr,
     )
-    again = {mutant.name: rerun(mutant, tests(mutant.name), run) for mutant in stopped}
+    again = {mutant.name: rerun(mutant, tests(mutant.name), run, budget) for mutant in stopped}
     return [again.get(mutant.name, mutant) for mutant in mutants]
 
 
@@ -924,17 +994,16 @@ class Verdict:
         said += [f"recorded as hanging, and its tests end: {line}" for line in self.not_hanging]
         said += [f"recorded as hanging, and no mutant is: {line}" for line in self.hangs_unmatched]
         said += [f"no verdict that holds on any machine: {line}" for line in self.unsure]
-        if len(self.stopped) > MOST_TIMED_OUT:
+        if len(self.stopped) > MOST_RUN_AGAIN:
             said.append(
                 f"{len(self.stopped)} mutants mutmut stopped at its limits, more than "
-                f"{MOST_TIMED_OUT}: its limits or the machine were wrong, and none was run again "
+                f"{MOST_RUN_AGAIN}: its limits or the machine were wrong, and none was run again "
                 "(run mutmut again on a quieter machine)"
             )
-        else:
-            said += [
-                f"mutmut stopped its tests at its limits, and it was not run again alone: {line}"
-                for line in self.stopped
-            ]
+        said += [
+            f"mutmut stopped its tests at its limits, and they were not run again alone: {line}"
+            for line in self.stopped
+        ]
         said += self.unexplained
         said += [
             f"no mutant, and not recorded as unmutated: {line}: move what it does where mutmut "
@@ -990,7 +1059,9 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
             else:
                 verdict.survivors.append(f"{mutant.said()} ({how})")
         elif found == "timed out":
-            verdict.stopped.append(mutant.said())
+            verdict.stopped.append(
+                f"{mutant.said()} ({mutant.alone})" if mutant.alone else mutant.said()
+            )
         else:
             verdict.unsure.append(f"{mutant.said()} ({how})")
     for entry in baseline.equivalent:
@@ -1066,11 +1137,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--baseline", type=Path, default=BASELINE)
     parser.add_argument("--summary", type=Path, help="also write the report here, as Markdown")
     parser.add_argument(
+        "--budget",
+        type=float,
+        default=RERUN_BUDGET_S,
+        metavar="SECONDS",
+        help="the time the mutants mutmut stopped may take to run again alone, in all",
+    )
+    parser.add_argument(
         "--base",
         help="the ref a change is measured against: each record it adds is listed, and must "
         "rest on code it changed",
     )
     args = parser.parse_args(argv)
+    budget = Budget(max(0.0, args.budget))  # from the check's start: its reading counts too
     try:
         baseline = Baseline.read(args.baseline)
         files = mutated_files()
@@ -1078,7 +1157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         functions = functions_of(files)
         graph = graph_of(files)
         if any(mutant.code in TIMED_OUT for mutant in mutants):
-            mutants = rerun_stopped(mutants, tests_of())
+            mutants = run_again(mutants, tests_of(), budget=budget)
     except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
         print(f"check_mutants: {error}", file=sys.stderr)
         return 2
