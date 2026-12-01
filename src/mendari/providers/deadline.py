@@ -35,6 +35,21 @@ its container is cut (`stop_by`): from then on every deadline, those of the deci
 included, falls at the end of the drain at the latest, so a decision ends as a recorded one
 with a provider that failed (`timeout`), not as a cut connection; and the tries of its record
 end then too (`within_stop`).
+
+**The agent's side only** (ADR-0029, point 4). A live decision's deadline is one clock: its
+caller, and its platform, wait on the whole of it. A run's figures are an agent's
+(`providers.base.Run`: an evaluation, a job's slice), nobody waits on one of its cases, and a
+run counts a call the deadline refused or cut as an answer that failed: there, a wait of
+Mendari's own that the deadline counted (its store asked for the organization's connection or
+the budget's count, the time its own model account says to wait) would be taken from the
+service's time, and a call never made would read as the agent's `timeout`. So in a run that
+waits (`agents_side_only`, which `providers.base.measuring` opens), each such wait is a block
+of Mendari's own (`ours`) and the deadline's instant moves by what the block took
+(`not_the_agents`): the service has the time a live decision gives it on a free store, and a
+`timeout` in a kept run is the service's own. Nothing says how long such a wait may be before it
+counts: the block is timed, and that time is not the deadline's. Each wait keeps a bound of its
+own (the store's, which run out as `store_busy`; the account's, `providers/pace.py`), and a
+stop's drain is never moved.
 """
 
 from __future__ import annotations
@@ -48,6 +63,8 @@ from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)
 PASSED = "the decision's deadline passed"
+# The clock the deadlines are read on (replaced in tests).
+_now = time.monotonic
 # When this process stops (`stop_by`), an instant of `time.monotonic`; None while it serves.
 _STOP: float | None = None
 
@@ -78,7 +95,7 @@ def within_stop(instant: float) -> float:
 
 def due(seconds: float | None) -> float | None:
     """The instant (`time.monotonic`) `seconds` from now; None for no deadline."""
-    return None if seconds is None else time.monotonic() + seconds
+    return None if seconds is None else _now() + seconds
 
 
 @contextmanager
@@ -90,11 +107,15 @@ def deadline_until(instant: float | None) -> Iterator[None]:
         yield
         return
     outer = _DEADLINE.get()
-    token = _DEADLINE.set(instant if outer is None else min(instant, outer))
+    began = instant if outer is None else min(instant, outer)
+    token = _DEADLINE.set(began)
     try:
         yield
     finally:
+        moved = (_DEADLINE.get() or began) - began  # by its blocks of Mendari's own (`ours`)
         _DEADLINE.reset(token)
+        if moved and outer is not None:
+            _DEADLINE.set(outer + moved)  # which the deadline around it did not count either
 
 
 @contextmanager
@@ -109,7 +130,7 @@ def remaining() -> float | None:
     """Seconds left before the deadline (0 or less once it has passed), or None outside one: the
     process's stop when that comes first."""
     deadline = _DEADLINE.get()
-    return None if deadline is None else within_stop(deadline) - time.monotonic()
+    return None if deadline is None else within_stop(deadline) - _now()
 
 
 def past() -> bool:
@@ -133,3 +154,52 @@ def clamp(timeout_s: float) -> float:
     if left <= 0:
         raise ProviderError("timeout", PASSED)
     return min(timeout_s, left)
+
+
+# Whether the decisions being made count only the agent's side of their deadline
+# (`agents_side_only`): a run's that waits. Each thread of the run sees it (`parallel_map` copies
+# the context it is set in).
+_AGENTS_SIDE: ContextVar[bool] = ContextVar("deadline_agents_side_only", default=False)
+# Inside a block of Mendari's own (`ours`): a block inside another is the outer one's.
+_OURS: ContextVar[bool] = ContextVar("deadline_block_of_ours", default=False)
+
+
+@contextmanager
+def agents_side_only() -> Iterator[None]:
+    """The deadlines of the decisions made in the block count the agent's side only: a block of
+    Mendari's own inside one (`ours`) moves its instant by what the block took. For a run nobody
+    waits on (`providers.base.measuring`), never for a live decision."""
+    token = _AGENTS_SIDE.set(True)
+    try:
+        yield
+    finally:
+        _AGENTS_SIDE.reset(token)
+
+
+@contextmanager
+def ours() -> Iterator[None]:
+    """A wait of Mendari's own before a call or between its tries: its store asked what the call
+    needs, the time its own model account says to wait, a turn at that account. Where only the
+    agent's side counts (`agents_side_only`), what the block took is not the deadline's
+    (`not_the_agents`), however it ends; elsewhere the block changes nothing, and the deadline
+    is one clock."""
+    if not _AGENTS_SIDE.get() or _OURS.get():
+        yield
+        return
+    token = _OURS.set(True)
+    began = _now()
+    try:
+        yield
+    finally:
+        _OURS.reset(token)
+        not_the_agents(_now() - began)
+
+
+def not_the_agents(seconds: float) -> None:
+    """`seconds` that just passed were Mendari's own, not the agent's: where only the agent's
+    side counts, the deadline's instant moves by them. For a span known for Mendari's own only
+    once it ends (a try its own account turned away); a wait known beforehand is a block
+    (`ours`), and inside one nothing is taken off twice."""
+    instant = _DEADLINE.get()
+    if _AGENTS_SIDE.get() and not _OURS.get() and instant is not None and seconds > 0:
+        _DEADLINE.set(instant + seconds)

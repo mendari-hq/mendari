@@ -542,12 +542,13 @@ def require_allowed(url: str, service: str) -> None:
     """Nothing when the deployment lists no origins, or lists `url`'s; `invalid_endpoint`
     otherwise, before any credential is read or connection opened. A malformed list, which
     stops a server at start-up, refuses every call (a command reads it only when it calls)."""
-    try:
-        allowed = allowed_origins()
-    except Unavailable as busy:
-        raise store_busy(busy, ALLOW_LIST_BUSY) from None
-    except MendariError:
-        raise ProviderError("invalid_endpoint", f"{ALLOWED_ORIGINS_ENV} is malformed") from None
+    with deadline.ours():  # the deployment's own list, read
+        try:
+            allowed = allowed_origins()
+        except Unavailable as busy:
+            raise store_busy(busy, ALLOW_LIST_BUSY) from None
+        except MendariError:
+            raise ProviderError("invalid_endpoint", f"{ALLOWED_ORIGINS_ENV} is malformed") from None
     if allowed is not None and origin_of(url) not in allowed:
         problem = f"{service} endpoint is not on this deployment's provider allow-list"
         raise ProviderError("invalid_endpoint", problem)

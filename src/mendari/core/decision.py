@@ -56,7 +56,7 @@ from mendari.errors import (
     ProviderError,
     StoreBusy,
 )
-from mendari.providers import Answer, Provider, ProviderInfo, build_provider
+from mendari.providers import Answer, Provider, ProviderInfo, build_provider, deadline
 from mendari.providers.agent import AgentProvider, ConnectionSource
 from mendari.providers.base import (
     METER,
@@ -302,27 +302,33 @@ class CallBudget:
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
         org = tenancy.current() or tenancy.DEFAULT_ORG
         limit = self.org_limits.get(metric)
-        try:
-            # The organization's quota and the deployment's budget in one transaction: a call
-            # either refuses, or a busy store, is counted by neither, since it is never made.
-            reached = self.store.consume_call(
-                provider_type,
-                budget=provider_type in self.limits,
-                daily_limit=self.limits.get(provider_type),
-                quota=None if limit is None else (org, metric, limit),
-            )
-        except StoreBusy as busy:
-            # A call whose budget could not be counted is not made (ADR-0029): the provider
-            # fails as one that cannot answer does, and the decision, recorded, goes to a
-            # person, where the calls already made for it would otherwise be thrown away. A
-            # run (an evaluation's) is not kept at all: it makes no more calls.
-            raise store_busy(busy, BUDGET_BUSY) from None
-        except ProviderError as refused:
-            # A count this deployment keeps ran out (ADR-0029, point 4): the call is not made.
-            # A live decision records the failure and goes to a person; a run (an evaluation's)
-            # is cut, since the calls it had left would read as answers that failed.
-            metric_ran_out = provider_type if refused.code == "budget_exhausted" else metric
-            raise count_ran_out(refused, metric_ran_out) from None
+        # The store's own time, which in a run that waits is never the service's (ADR-0029,
+        # point 4: `deadline.ours`): a count that is slow and not refused takes nothing from
+        # the call it is for.
+        with deadline.ours():
+            try:
+                # The organization's quota and the deployment's budget in one transaction: a
+                # call either refuses, or a busy store, is counted by neither, since it is
+                # never made.
+                reached = self.store.consume_call(
+                    provider_type,
+                    budget=provider_type in self.limits,
+                    daily_limit=self.limits.get(provider_type),
+                    quota=None if limit is None else (org, metric, limit),
+                )
+            except StoreBusy as busy:
+                # A call whose budget could not be counted is not made (ADR-0029): the provider
+                # fails as one that cannot answer does, and the decision, recorded, goes to a
+                # person, where the calls already made for it would otherwise be thrown away. A
+                # run (an evaluation's) is not kept at all: it makes no more calls.
+                raise store_busy(busy, BUDGET_BUSY) from None
+            except ProviderError as refused:
+                # A count this deployment keeps ran out (ADR-0029, point 4): the call is not
+                # made. A live decision records the failure and goes to a person; a run (an
+                # evaluation's) is cut, since the calls it had left would read as answers that
+                # failed.
+                metric_ran_out = provider_type if refused.code == "budget_exhausted" else metric
+                raise count_ran_out(refused, metric_ran_out) from None
         if reached is not None and reached == limit and self.on_quota_reached is not None:
             self.on_quota_reached(org, metric, limit)
 

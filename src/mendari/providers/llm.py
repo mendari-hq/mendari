@@ -257,10 +257,11 @@ class LlmProvider(Provider):
         # The model is called on the deployment's own account (ADR-0029, point 4): a key it has
         # not, or one its endpoint refuses, its credit or its rate limit, is the deployment's.
         account = key_setting(self.base_url)
-        try:
-            token = self._token()
-        except ProviderError as missing:
-            raise account_refused(missing, account) from None
+        with deadline.ours():  # the deployment's own key, read: never the model's time in a run
+            try:
+                token = self._token()
+            except ProviderError as missing:
+                raise account_refused(missing, account) from None
         deadline.refuse_if_past()  # a credential fetch can take the rest of it
         questions = {key: q for provider in batch for key, q in provider.questions.items()}
         state = batch_state(inputs, [provider.settings.state_fields for provider in batch])

@@ -224,7 +224,7 @@ def evaluation(
         raise MendariError(f"{problems[0]}{more}")
     operating_point.check(decision.agent.manifest, targets)  # before a provider is asked
     inputs = [record["input"] for record in dataset.records]
-    with measuring() as run:
+    with measuring(waits=True) as run:
         results = parallel_map(decision.decide, inputs, workers)
     cut = run.cut_short()
     if cut is not None:

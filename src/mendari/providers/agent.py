@@ -287,18 +287,23 @@ class AgentProvider(Provider):
         A token goes only to the endpoint it was set with: an organization's to its own
         connection, `MENDARI_AGENT_TOKEN` to `MENDARI_AGENT_URL`, none to a manifest's."""
         if self._connection is not None:
-            try:
-                connection = self._connection(self.agent.id)
-            except ProviderError:
-                raise
-            except Unavailable as busy:
-                # The store could not be read now (ADR-0029): the call is not made, as one whose
-                # budget could not be counted, and nothing says the token is broken.
-                raise store_busy(busy, CONNECTION_BUSY) from None
-            except MendariError:
-                # Its token does not open with this deployment's own keys: Mendari's own state,
-                # told apart before any call (ADR-0029, point 4), so a run so failed is not kept.
-                raise unreadable_token("this agent's connection cannot be read") from None
+            # The store's own time, which in a run that waits is never the service's (ADR-0029,
+            # point 4: `deadline.ours`): a read that is slow and not refused takes nothing from
+            # the call.
+            with deadline.ours():
+                try:
+                    connection = self._connection(self.agent.id)
+                except ProviderError:
+                    raise
+                except Unavailable as busy:
+                    # The store could not be read now (ADR-0029): the call is not made, as one
+                    # whose budget could not be counted, and nothing says the token is broken.
+                    raise store_busy(busy, CONNECTION_BUSY) from None
+                except MendariError:
+                    # Its token does not open with this deployment's own keys: Mendari's own
+                    # state, told apart before any call (ADR-0029, point 4), so a run so failed
+                    # is not kept.
+                    raise unreadable_token("this agent's connection cannot be read") from None
             if connection is not None:
                 return Live(
                     connection.endpoint, "organization", connection.token, connection.allowed
@@ -328,13 +333,14 @@ class AgentProvider(Provider):
             require_secure(live.url, "Agent")
             return self._client
         require_https(live.url, "Agent")
-        try:
-            listed = allowed_origins()
-        except Unavailable as busy:
-            raise store_busy(busy, ALLOW_LIST_BUSY) from None
-        except MendariError:
-            require_allowed(live.url, "Agent")  # a list that cannot be read refuses every call
-            raise
+        with deadline.ours():  # the deployment's own list, read
+            try:
+                listed = allowed_origins()
+            except Unavailable as busy:
+                raise store_busy(busy, ALLOW_LIST_BUSY) from None
+            except MendariError:
+                require_allowed(live.url, "Agent")  # a list that cannot be read refuses every call
+                raise
         if listed is not None and origin_of(live.url) in listed:
             return self._client
         if listed is not None and not live.allowed:

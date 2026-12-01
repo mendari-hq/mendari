@@ -340,7 +340,9 @@ def test_an_evaluation_whose_budget_runs_out_part_way_is_not_kept(
 ) -> None:
     """The deployment's daily budget for the agent's calls (5) runs out at the third case: the
     calls left are not made, so the run is not kept. A `429` until midnight, which says what to
-    raise; the calls it made are counted, and none is made after the refusal."""
+    raise; the calls it made are counted, and none is made after the refusal: not even one whose
+    own count had passed while another thread's was refused, since a marked run makes no call
+    from then on (it would be billed for a run that is thrown away)."""
     calls = slow_calm_agent(monkeypatch, 0.0)
     client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 5})
     capsys.readouterr()
@@ -354,9 +356,9 @@ def test_an_evaluation_whose_budget_runs_out_part_way_is_not_kept(
     cut = [line for line in said if line["event"] == "eval.unrecorded"]
     assert [line["reason"] for line in cut] == ["budget_exhausted"], said
     assert client.get("/api/evals").json() == []
-    assert len(calls) == 5  # each call the budget allowed, and none after its refusal
+    assert 0 < len(calls) <= 5  # no more than the budget allowed, and none after its refusal
     with AuditStore(db_target) as store:
-        assert usage(store) == 5
+        assert usage(store) == len(calls)  # each call made, counted once
 
 
 @pytest.mark.usefixtures("no_stop")

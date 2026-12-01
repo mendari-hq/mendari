@@ -332,7 +332,7 @@ class JobStore:
         decision = self.decision_for(target, json.loads(row["config"])["variants"])
         started = self.clock()
         results: list[DecisionResult] = []
-        with measuring() as run:
+        with measuring(waits=True) as run:
             for record in data.records[done:total]:
                 if run.cut_short() is not None:
                     break

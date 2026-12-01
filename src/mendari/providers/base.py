@@ -28,6 +28,7 @@ from mendari.errors import (
     Stopping,
     Unavailable,
 )
+from mendari.providers import deadline
 from mendari.providers.deadline import stopping
 from mendari.providers.signals import Signals
 
@@ -135,9 +136,25 @@ class Run:
     answer of the agent's own service, whatever its status and whoever holds its token (else a
     service could void the runs it does badly in), every other failure of reaching it, its time
     under the bounds it is served with (its own timeout, the decision's deadline), and how it is
-    set up here."""
+    set up here.
+
+    **A run that waits** (`waits`: an evaluation, a job's slice; never the check of a
+    connection, which a person waits on). Nobody waits on one of its cases, so what is Mendari's
+    own to wait for, it waits for, and none of that time is the service's: the deadline of each
+    of its decisions counts the agent's side only (`deadline.agents_side_only`: a slow store
+    before a call takes nothing from the call), and a call its own model account turns away at
+    the rate limit waits the account's own time out and asks again, in turn
+    (`providers/pace.py`), where a live decision waits 2 s once. `patience_s` is how long such an
+    account may be closed to the run in all (None: as long as it takes; a request's run has a
+    bound, since a platform may end the request), and `fits` a job's slice's own word on one
+    wait (the seconds, and whether the case being decided has had a call sent before it:
+    `paid_before`). `paces` holds each account's pace in this run, and in no other."""
 
     cut: Unavailable | None = None
+    waits: bool = False
+    patience_s: float | None = None
+    fits: Callable[[float, bool], bool] | None = None
+    paces: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def mark(self, cause: Unavailable) -> None:
@@ -164,16 +181,33 @@ RUN_CUT = "an earlier call of this run was cut short by the deployment: it makes
 
 
 @contextmanager
-def measuring() -> Iterator[Run]:
+def measuring(
+    *,
+    waits: bool = False,
+    patience_s: float | None = None,
+    fits: Callable[[float, bool], bool] | None = None,
+) -> Iterator[Run]:
     """The decisions made in the block are one run's (`Run`): a call the deployment stops marks
     it, and from then on none of them makes a call. The caller reads `cut_short()` once the
-    block ends, and keeps nothing of a run that has a cause."""
-    run = Run()
+    block ends, and keeps nothing of a run that has a cause. `waits`: nobody waits on one of its
+    cases (`Run`: its deadlines count the agent's side only, and it waits its model account's
+    rate limit out, within `patience_s` and as `fits` says)."""
+    run = Run(waits=waits, patience_s=patience_s, fits=fits)
     token = RUN.set(run)
     try:
-        yield run
+        if waits:
+            with deadline.agents_side_only():
+                yield run
+        else:
+            yield run
     finally:
         RUN.reset(token)
+
+
+def waiting_run() -> Run | None:
+    """The run the decision being made belongs to, when it is one that waits (`Run.waits`)."""
+    run = RUN.get()
+    return run if run is not None and run.waits else None
 
 
 def _marked(cause: Unavailable, failure: ProviderError) -> ProviderError:
@@ -393,10 +427,13 @@ class Provider(ABC):
 
     def charge(self) -> None:
         """Before each billable call, once it can be made: none in a run the deployment cut
-        short (`refuse_if_cut`), then the daily budget, which may refuse it."""
+        short (`refuse_if_cut`), then the daily budget, which may refuse it; and none in a run
+        cut, or told to stop, while its budget was counted: a run makes no new call from the
+        signal, and the count is a wait of its own, during which the signal may come."""
         refuse_if_cut()
         if self._budget is not None:
             self._budget(self.info.type)
+            refuse_if_cut()
 
     def sending(self) -> None:
         """Right before a charged call is sent: the decision's meter counts it. A call refused
