@@ -356,6 +356,11 @@ def nested(depth: int) -> dict[str, Any]:
         ({**OBJECT, "properties": {"a": {"type": "string", "const": [1]}}}, "`const` is no object"),
         ({**OBJECT, "properties": {"a": {"type": "string", "minLength": -1}}}, "whole number"),
         ({**OBJECT, "properties": {"a": {"type": "string", "maxLength": "9"}}}, "whole number"),
+        # A truth value is an integer to Python, and no count (the third re-check's finding 3:
+        # with `isinstance(count, bool)` made `isinstance(None, bool)` this loaded, and no test
+        # of the whole suite noticed, in arguments mutmut 3.8.1 never mutated).
+        ({**OBJECT, "properties": {"a": {"type": "string", "maxLength": True}}}, "whole number"),
+        ({**OBJECT, "properties": {"a": {"type": "array", "minItems": False}}}, "whole number"),
         ({**OBJECT, "properties": {"a": {"type": "integer", "minimum": "1"}}}, "is a number"),
         ({**OBJECT, "properties": {"a": {"type": "integer", "maximum": True}}}, "is a number"),
         ({**OBJECT, "properties": {"a": {"type": "string", "items": {}}}}, "only an array"),
