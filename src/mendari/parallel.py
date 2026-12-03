@@ -29,9 +29,9 @@ def parallel_map(
     """`[fn(item) for item in items]`, on up to `workers` threads, results in input order. An
     error or Ctrl-C while waiting cancels what has not started (a remote provider is not called
     for the rest of a dataset) and waits only for what is running. `cancelled` is called then,
-    before that wait: what tells the tasks under way to end what they wait for (a run's waits
-    for its model account end at its mark, `providers/pace.py`), so that a command told to stop
-    does not sit out a minute's wait on each thread."""
+    before that wait: what tells the tasks under way to end what they wait for (a run given up
+    ends its waits for its model account, `providers.base.Run.abandon`), so that a command told
+    to stop does not sit out a minute's wait on each thread."""
     items = list(items)
     if workers <= 1 or len(items) <= 1:
         return [fn(item) for item in items]

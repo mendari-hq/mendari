@@ -313,7 +313,7 @@ def unrecorded(
     `calls_unkept` counts the calls the ledger could not keep either. `road` is said of a run
     that waited for its model account and gave a wait up, by the road that asked for it
     (`STARTS_OVER` where it has no more to say); `work` names any other figure of an agent's
-    that is a run too (`refuse_if_cut`)."""
+    that is a run too (`not_cut_short`)."""
     unkept = counted(store, usage, until)
     return cut_refusal(refused, calls_unkept=unkept, road=road or STARTS_OVER, work=work)
 

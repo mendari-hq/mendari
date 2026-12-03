@@ -795,7 +795,8 @@ class JobCaseUnfinished(Unavailable):
             )
         elif why == "claim":
             waits = (
-                "the slice could not hold its claim on the job for the wait (the database was busy)"
+                "the slice could not hold its claim on the job for the wait (the database was "
+                "busy, or another call has the slice)"
             )
             to_do = "Advance it again in a moment."
         else:
