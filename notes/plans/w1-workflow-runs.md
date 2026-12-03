@@ -24,7 +24,7 @@ dashboard (no build step), pytest with Playwright for the browser suite, mutmut.
 
 **Review:** an independent design review of this plan's first draft found 29 points (2 High, 10
 Medium, 11 Low, 6 Nit), all taken here. Its report:
-`/Users/marcsaint-jour/mendari-worktrees/handoff/w1-plan-review/REPORT.md`; its finding ids (H1,
+`handoff/w1-plan-review/REPORT.md` in the lead's working notes, outside the repository; its finding ids (H1,
 M4, L7...) are cited where a step answers one.
 
 ## Global Constraints

@@ -553,7 +553,7 @@ Each wave is a release the owner approves. The engineering program's waves E2 to
 ## Refined in W1's plan (2026-12-03, after its design review)
 
 An independent design review of W1's plan (2 High, 10 Medium, 11 Low, 6 Nit:
-`/Users/marcsaint-jour/mendari-worktrees/handoff/w1-plan-review/REPORT.md`) refined this design.
+`handoff/w1-plan-review/REPORT.md` in the lead's working notes, outside the repository) refined this design.
 Where the following differ from the sections above, they hold for W1.
 
 - **Nothing is dropped silently.** Every route that decides either takes `after` and shadow mode
