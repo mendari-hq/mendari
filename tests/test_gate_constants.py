@@ -33,7 +33,7 @@ action a manifest never automates, however it writes false (`tests/test_policy.p
 bounds holding as the numbers they are written as (`tests/test_policy.py`); a value of another
 kind anywhere in any agent's manifest, refused, or loaded, its providers checked and decided,
 never a crash, and a word a field of choices does not list, refused there
-(`tests/test_manifest_hostile.py`). Each field a decision, an action's gate, a held text, a
+(`tests/test_manifest_kinds.py`). Each field a decision, an action's gate, a held text, a
 judge's figure or the evaluation reads was tried with its type loosened (to `Any`, or a choice
 to `str`), alone, against the tests that read it: each that changed an outcome is held by one
 of those tests, and the two no test holds, `Policy.labels`'s keys and an action's `schema`, let
@@ -1325,7 +1325,7 @@ def test_every_statement_of_a_class_s_body_is_as_written() -> None:
     1). Each class is held whole, as written: its bases, and every statement of its body but its
     docstring and its methods, each field's annotation and `Field(...)` call among them. What a
     type decides is held by behaviour too (`tests/test_policy.py`,
-    `tests/test_action_decisions.py`, `tests/test_manifest_hostile.py`)."""
+    `tests/test_action_decisions.py`, `tests/test_manifest_kinds.py`)."""
     assert class_bodies() == CLASS_BODIES
 
 
