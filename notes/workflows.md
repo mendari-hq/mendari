@@ -550,32 +550,42 @@ Each wave is a release the owner approves. The engineering program's waves E2 to
 13. Waves E2 to E7 wait until W4 is done.
 14. The demo agent stays a one-decision agent.
 
-## Refined in W1's plan (2026-12-03, after its design review)
+## Refined in W1's plan (2026-12-03, after two design reviews)
 
-An independent design review of W1's plan (2 High, 10 Medium, 11 Low, 6 Nit:
-`handoff/w1-plan-review/REPORT.md` in the lead's working notes, outside the repository) refined this design.
-Where the following differ from the sections above, they hold for W1.
+Two independent design reviews of W1's plan refined this design. The first found 2 High, 10
+Medium, 11 Low and 6 Nit; the second found 3 Medium, 11 Low and 5 Nit. Both reports are kept in
+the lead's working notes, outside the repository (`handoff/w1-plan-review/` and
+`handoff/w1-plan-recheck/`). Where the following differ from the sections above, they hold for W1.
 
+- **Words.** It is a "workflow run" everywhere: in reasons, names, keys, routes and the console.
+  "Run" alone already means ADR-0024's repeated runs and the scheduled jobs' runs. So the record
+  says `workflow_run`, the read is `GET /api/workflow-runs/{id}`, and the console's page is
+  `#workflow-run/<id>`.
 - **Nothing is dropped silently.** Every route that decides either takes `after` and shadow mode
   or refuses them with a `422`.
   - The decide routes, `/fhir/decide` and `$decide` take them. Until now `$decide` ignored the
     shadow header.
   - CDS Hooks calls and the SMART launch refuse them.
   - An empty or malformed `after` is refused, never read as no link.
-- **The columns** are `run_id`, `after_ids` (`AFTER` is an SQL keyword), `agent_digest` and
-  `held_from`, with a partial index on `run_id`. A run is read from them, not from records. A
-  shadow decision's record says `shadow: {held_from}`, the outcome shadow mode held it from.
-- **A run's order** is never `created_at` alone, which is each instance's own clock. No decision
-  comes before one it follows; the rest are ordered by `(created_at, id)`. `verify` orders by the
-  chain.
-- **Reasons** say "workflow run" in full, since "runs" already means ADR-0024's repeated runs. Each
-  names at most three earlier decisions of each kind, then says how many more.
-- **`GET /api/runs/{id}`** takes the id of any decision in the run. A run's first decision links to
-  the run too (`followed_by`).
-- **FHIR searches a run** with `Task?group-identifier=`. A scoped credential reads runs there,
-  since ADR-0004 closes the audit to it.
+  - A shadow value that is neither a yes nor a no is refused, where until now it was read as live.
+- **Links stay inside an organization.** A link is held to the organization its decision will be
+  recorded for. This matters where no organization is set (open mode, `mendari mcp`), and not only
+  where one is.
+- **The columns** are `workflow_run_id`, `after_ids` (`AFTER` is an SQL keyword), `agent_digest`
+  and `held_from`, with a partial index on `workflow_run_id`. A run is read from them, not from
+  records. A shadow decision's record says `shadow: {held_from}`, the outcome shadow mode held it
+  from.
+- **A workflow run's order** is never `created_at` alone, which is each instance's own clock. No
+  decision comes before one it follows; the rest are ordered by `(created_at, id)`. `verify`
+  orders by the chain.
+- **Reasons** name at most three earlier decisions of each kind, then say how many more.
+- **`GET /api/workflow-runs/{id}`** takes the id of any decision in the run. It says `truncated`
+  past 400 rows. A run's first decision links to the run too (`followed_by`).
+- **FHIR searches a workflow run** with `Task?group-identifier=<its id>`: the run's id, which every
+  Task of the run carries. A scoped credential reads runs there, since ADR-0004 closes the audit
+  to it.
 - **A shadow pilot's hold is not shadow mode.** Under a pilot every step is held, so each later step
   waits behind the one before. A whole workflow is tried with shadow mode (`?shadow=true`). A pilot
-  that reads runs belongs to W3.
+  that reads workflow runs belongs to W3.
 - **W1's database change** is mark 3 with those four columns. W2's columns come with W2's own mark,
   as "Each wave raises the engine's mark for what it stores" says.
