@@ -294,6 +294,10 @@ async function evaluate(digest, name) {
     });
     return null;
   }
+  // The job this dialog made, kept while it is open. A job's refusal says to advance it again,
+  // and it keeps every case it decided: pressed again, the dialog's action advances that job,
+  // where it made another, which started over and paid for every case again.
+  let job = null;
   return actionDialog({
     title: `Evaluate ${name}?`,
     body: `<p>The agent decides every case of the dataset here, on this server, and the figures are kept for your organization.
@@ -302,9 +306,13 @@ async function evaluate(digest, name) {
       <select id="evaluate-dataset" name="labelled">${datasets.map((d) => `<option>${esc(d)}</option>`).join("")}</select></div>
       <p class="muted" data-progress aria-live="polite"></p>`,
     action: "Evaluate",
-    run: async (form) => {
+    run: async (form, relabel) => {
       const progress = form.querySelector("[data-progress]");
-      let job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
+      if (!job) {
+        job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
+        form.labelled.disabled = true; // the job's dataset now: advanced again, it evaluates no other
+        relabel("Advance again");
+      }
       for (let i = 0; i < 2000 && (job.state === "queued" || job.state === "running"); i += 1) {
         const decided = `${job.done} of ${job.total} cases decided`;
         progress.textContent = `${decided}…`;
@@ -313,7 +321,14 @@ async function evaluate(digest, name) {
           progress.textContent = `${decided}. Waiting ${seconds} s for the model account's rate limit…`;
         });
       }
-      if (job.state !== "done") throw new Error(`The evaluation stopped: ${job.error ?? job.state}.`);
+      if (job.state !== "done") {
+        // A job that ended otherwise is over: the next press makes a new one.
+        const stopped = `The evaluation stopped: ${job.error ?? job.state}.`;
+        job = null;
+        form.labelled.disabled = false;
+        relabel("Evaluate");
+        throw new Error(stopped);
+      }
       toast("Evaluated: its report is kept");
       return job;
     },

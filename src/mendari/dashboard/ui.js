@@ -557,10 +557,12 @@ export async function whileBusy(button, busyText, task) {
 
 // A change asked about first, in a modal: `title` (text), `body` (trusted HTML: escape what it
 // holds), Cancel (first, focused) and the `action` button (`danger` for what takes something
-// away). The action runs `run(form)`: its result closes the dialog and is what the promise gives
-// (true for an answer without a body); a refusal is said inside the dialog (nothing under a
-// modal is heard) and leaves it open. Cancel or Escape gives null. Leaving the view closes it,
-// unless its request is running (`data-busy`): then it closes with the answer.
+// away). The action runs `run(form, relabel)`: its result closes the dialog and is what the
+// promise gives (true for an answer without a body); a refusal is said inside the dialog (nothing
+// under a modal is heard) and leaves it open. `relabel(text)` names the action anew from then on,
+// for a dialog whose first press made something and whose next one goes on with it. Cancel or
+// Escape gives null. Leaving the view closes it, unless its request is running (`data-busy`):
+// then it closes with the answer.
 let dialogs = 0;
 
 export function actionDialog({ title, body, action, danger = false, run }) {
@@ -586,6 +588,8 @@ export function actionDialog({ title, body, action, danger = false, run }) {
     const cancel = dialog.querySelector('button[value="cancel"]');
     let busy = false;
     let result = null;
+    let label = action;
+    const relabel = (text) => { label = text; };
     cancel.addEventListener("click", () => { if (!busy) dialog.close("cancel"); });
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); }); // not mid-request
     dialog.addEventListener("close", () => {
@@ -603,13 +607,14 @@ export function actionDialog({ title, body, action, danger = false, run }) {
       dialog.dataset.busy = "";
       cancel.disabled = true;
       try {
-        const answer = await whileBusy(act, `${action}…`, () => run(form));
+        const answer = await whileBusy(act, `${label}…`, () => run(form, relabel));
         result = answer ?? true;
         dialog.close();
       } catch (failure) {
         error.textContent = failure.message;
         error.hidden = false;
       } finally {
+        act.textContent = label; // what the action does now, if its run said otherwise
         busy = false;
         delete dialog.dataset.busy;
         cancel.disabled = false;

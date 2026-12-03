@@ -26,7 +26,7 @@ from playwright.sync_api import Browser, Page, expect
 from mendari.core.agent import load_agent
 from mendari.core.registry import resolve_agent
 from mendari.hub import archive
-from tests.browser.access_site import Site, memberships, person, running
+from tests.browser.access_site import Site, dialog, memberships, person, running
 from tests.browser.conftest import TRIAGE
 from tests.browser.test_accessibility import violations
 from tests.conftest import TRIAGE_DIR
@@ -263,6 +263,73 @@ def test_a_job_s_refusal_that_is_a_person_s_to_decide_is_not_advanced_past(
     page.wait_for_timeout(1500)  # long enough for a loop that went on to have asked again
     assert len(sent) == 1
     expect(page.locator("button[data-advance]")).to_have_count(1)  # still there, for a person
+
+
+CASE_UNFINISHED = {
+    "error": "JobCaseUnfinished",
+    "detail": (
+        "This job could not finish a case at this deployment's model account's rate limit: the "
+        "provider turned a call away part-way through it. The case is not kept. Advanced again, "
+        "the job decides that case again from its first call and pays for those calls again, so "
+        "nothing advances it by itself. The job keeps the 7 of 12 cases it has decided. Advance "
+        "it again once the account's limit allows, or raise the limit."
+    ),
+}
+
+
+def test_evaluate_pressed_again_after_a_job_s_refusal_goes_on_with_that_job(site: Site) -> None:
+    """Re-check 5's reproduction, kept (R5-5). The Agents view's "Evaluate" dialog is where a
+    person who added an agent is sent to evaluate it. It made a new job each time its button was
+    pressed: after a refusal the job says to advance from ("the job keeps the 7 of 12 cases it
+    has decided ... advance it again once the account's limit allows"), pressing the dialog's
+    one action started another job from its first case, every case the first had kept was
+    decided and paid for again, and the first job was left running with nothing in the view to
+    advance it. The dialog keeps the job it made: its action reads as what it does, and
+    advances that job."""
+    roles = ["agent_author", "viewer"]  # an author who reads the Agents view
+    page = site.window(
+        person(site, sub="aria", email="aria@example.org", org=CLINIC_B, roles=roles)
+    )
+    digest = copy(page)
+    made: list[str] = []  # each job the console made
+    advanced: list[str] = []  # each advance it sent, by the job's id
+
+    def a_job_made(route: Any) -> None:
+        if route.request.method == "POST":
+            made.append(route.request.url)
+        route.continue_()
+
+    def refused_once(route: Any) -> None:
+        advanced.append(route.request.url.split("/jobs/")[1].split("/")[0])
+        if len(advanced) > 1:
+            route.continue_()
+            return
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=429, headers=headers, body=json.dumps(CASE_UNFINISHED))
+
+    page.route("**/api/store/jobs", a_job_made)
+    page.route("**/api/store/jobs/*/advance", refused_once)
+    page.goto("about:blank")
+    page.goto("/#agents")
+    expect(page.locator("#agents-body")).not_to_have_attribute("aria-busy", "true")
+    card = page.locator(f'article[data-waiting="{digest}"]')
+    card.get_by_role("button", name="Evaluate…").click()
+    asked = dialog(page)
+    asked.get_by_label("Dataset").select_option("test")
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    # The job's refusal, in the server's words, and the dialog still open on it.
+    expect(asked.locator(".error")).to_contain_text("The job keeps the 7 of 12 cases")
+    assert len(made) == 1 and len(advanced) == 1
+    # Its one action says what it does now, on the dataset the job was made for.
+    again = asked.get_by_role("button", name="Advance again", exact=True)
+    expect(again).to_be_visible()
+    expect(asked.get_by_role("button", name="Evaluate", exact=True)).to_have_count(0)
+    expect(asked.get_by_label("Dataset")).to_be_disabled()
+    again.click()
+    expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
+    expect(dialog(page)).to_have_count(0)
+    assert len(made) == 1, "pressed again, the dialog made a second job, which starts over"
+    assert len(set(advanced)) == 1 and len(advanced) >= 2  # the one job, advanced again
 
 
 def test_the_author_sees_no_promote_control_and_why(site: Site) -> None:
