@@ -55,12 +55,13 @@ automated.
     (2026-11-30) and those eleven fixed too; re-checked again (2026-11-30) and its nine
     findings fixed (2026-12-01 to 12-03, a session lost to an outage in between); draft pull
     request #397, not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
-    package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763,
-    46561890822 and 47154763880), measured by the job `coverage-run` in three parts beside
-    `test`, which runs as before, untraced: in the six runs of #397 whose jobs all ended
-    (46405077805 to 47154763880) the parts took 7.1 to 12.5 minutes and `test (3.12)` 11.1 to
-    17.4, and `coverage` ended from 303 s before `test (3.12)` to 96 s after it, so a pull
-    request waits a minute and a half longer at most. A floor for each part, 0.1 point or two
+    package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
+    47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as
+    before, untraced: in the eight runs of #397 whose jobs all ended (46405077805 to 47168921960,
+    as `.github/workflows/ci.yml` names them) the parts took 7.1 to 12.5 minutes and `test
+    (3.12)` 11.0 to 17.4, and `coverage` ended from 303 s before `test (3.12)` to 111 s after
+    it: in five of those runs a pull request waited no longer for it, in three up to 111 s
+    longer. A floor for each part, 0.1 point or two
     statements or branches under its figure, whichever is more, and `slack` and `margin` held
     as floors are; every file measured; the gate code run whole; the lines a change touches at
     90%, by any line of a statement, what coverage does not measure named, and with no whole
@@ -79,7 +80,8 @@ automated.
     level held by `tests/test_gate_constants.py`, each class whole as written (each field's
     type and constraints among it) and each value at module level as plain data, no lambda
     outside a function's body, and what a field's type decides held by behaviour too. The job
-    `mutation` on every change: 4.2 to 7.4 minutes in the same six runs. Still to do:
+    `mutation` on every change: 4.2 to 7.4 minutes in seven of those runs, and 9.2 in one whose
+    new tests mutmut then ran (it no longer does). Still to do:
     `coverage` and `mutation` made required checks of main once this merges.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.

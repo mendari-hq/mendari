@@ -44,7 +44,8 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 4.2 to 7.4
-# minutes in six runs of #397, 2026-11-30 to 12-03; a Mac at load 2 about 2, 2026-11-30): every
+# minutes in seven runs of #397, 2026-11-30 to 12-03, ci.yml names them; a Mac at load 2 about 2,
+# 2026-11-30): every
 # survivor is killed by a test or recorded as equivalent, and every function with no mutant
 # recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code
 # its reason rests on, and check_mutants.py says the new one when that code changes. A verdict
