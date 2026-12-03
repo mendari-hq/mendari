@@ -31,11 +31,15 @@ test. Where a type decides an outcome, a test of the behaviour holds it too: a l
 action a manifest never automates, however it writes false (`tests/test_policy.py`,
 `tests/test_action_decisions.py`); a risk level outside the five, refused, and a rule's score
 bounds holding as the numbers they are written as (`tests/test_policy.py`); a value of another
-kind anywhere in any agent's manifest, refused, or loaded and decided, never a crash
-(`tests/test_manifest_hostile.py`). A type no behaviour holds decides no outcome (each was
-tried: what it lets in, the type as written lets in too, or nothing reads it to decide). A
-lambda anywhere but in a function's body, which nothing would mutate, is refused by the shape
-rule (`tests/test_mutation_score.py`)."""
+kind anywhere in any agent's manifest, refused, or loaded, its providers checked and decided,
+never a crash, and a word a field of choices does not list, refused there
+(`tests/test_manifest_hostile.py`). Each field a decision, an action's gate, a held text, a
+judge's figure or the evaluation reads was tried with its type loosened (to `Any`, or a choice
+to `str`), alone, against the tests that read it: each that changed an outcome is held by one
+of those tests, and the two no test holds, `Policy.labels`'s keys and an action's `schema`, let
+in nothing the type as written refuses. The rest of a manifest, its words and its files' paths,
+is held by `CLASS_BODIES` alone. A lambda anywhere but in a function's body, which nothing would
+mutate, is refused by the shape rule (`tests/test_mutation_score.py`)."""
 
 from __future__ import annotations
 
