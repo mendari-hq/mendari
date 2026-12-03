@@ -56,7 +56,7 @@ uv run python scripts/check_coverage.py --base origin/main
 # report confirms a verdict a reused one kept: remove it for a fresh one.
 # run_mutmut.py is `mutmut run` making what mutmut skips in the arguments of `len` and
 # `isinstance`, and an f-string's words (2,129 mutants on 2026-12-03, not 1,578); the check
-# fails a mutants/ made otherwise.
+# fails a mutants/ made otherwise, or before the code or the tests changed.
 rm -rf mutants && PYTHONHASHSEED=0 uv run python scripts/run_mutmut.py && uv run python scripts/check_mutants.py --base origin/main
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests

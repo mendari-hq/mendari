@@ -8,6 +8,7 @@ new for code that did not change. mutmut itself runs in CI's job `mutation`."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import importlib.metadata
 import importlib.util
@@ -1455,6 +1456,11 @@ def test_mutmut_s_settings_are_pinned_where_they_could_raise_the_score(
         assert (held.timeout_multiplier, held.timeout_constant) == (15.0, 1.0)
         assert held.mutate_only_covered_lines is False and held.type_check_command == []
         assert held.do_not_mutate == [] and held.do_not_mutate_patterns == []
+        # What mutmut copies to `mutants/` beside the mutated files, which `made_otherwise`
+        # compares with the checkout: [tool.mutmut]'s `also_copy`, then mutmut's own.
+        named = [Path(name) for name in config["also_copy"]]
+        own = [Path(name) for name in check.MUTMUT_COPIES] + sorted(ROOT.glob("test*.py"))
+        assert held.also_copy == named + own
     finally:
         reset_config()
 
@@ -1729,44 +1735,112 @@ def test_the_gate_code_s_formats_are_ones_whose_letters_upper_case_leaves_alike(
     assert found == {".2f", ","}
 
 
-def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) -> None:
-    """A `mutants/` made by `mutmut run` alone counts none of the mutants it skips in the
-    arguments of `len` and `isinstance`, and one made of other code counts that code's: either
-    fails, whatever its verdicts (`made_otherwise`), by mutmut's own names for the mutants and
-    its own hash of each function it mutates."""
+OTHER_CODE = (
+    "import functools\n"
+    "LIMIT = 3\n"
+    "class Model:\n"
+    "    allow_auto: bool = True\n"
+    "@functools.cache\n"
+    "def decorated(x):\n"
+    "    return x + 1\n"
+    "def f(x):\n"
+    "    return isinstance(x, bool) or len(x) > LIMIT\n"
+)
+MOD = "src/m/mod.py"
+SETTINGS = '[tool.mutmut]\nsource_paths = ["src"]\nonly_mutate = ["src/m/mod.py"]\n'
+SETTINGS += 'also_copy = ["agents"]\n'
+
+
+def checked_out(root: Path, source: str = OTHER_CODE, alone: bool = False) -> None:
+    """A checkout at `root`: its gate file `MOD` (`source`), another module, a test, an agent's
+    file, its settings and lock; and a `mutants/` the job's mutmut made of it (with `alone`, one
+    `mutmut run` alone made): the mutated file, its record (each mutant killed), and mutmut's
+    copies of the rest, and of Python's caches beside them, which no comparison reads."""
     from mutmut.mutation import file_mutation
 
-    path = "src/m/mod.py"
-    (tmp_path / "src" / "m").mkdir(parents=True)
-    (tmp_path / path).write_text(SKIPPING)
-    meta = tmp_path / "mutants" / f"{path}.meta"
-    meta.parent.mkdir(parents=True)
+    files = {
+        MOD: source,
+        "src/m/other.py": "VALUE = 1\n",
+        "tests/test_mod.py": "def test_mod():\n    assert True\n",
+        "agents/a/agent.yaml": "id: mendari-test/a\n",
+        "pyproject.toml": SETTINGS,
+        "uv.lock": "version = 1\n",
+        "tests/__pycache__/test_mod.cpython-312.pyc": "compiled",
+    }
+    for name, text in files.items():
+        for where in (root, root / "mutants"):
+            (where / name).parent.mkdir(parents=True, exist_ok=True)
+            (where / name).write_text(text)
+    with contextlib.nullcontext() if alone else check.unskipped():
+        mutated = file_mutation.mutate_file_contents(MOD, source)
+    (root / "mutants" / MOD).write_text(mutated.code)
+    names = [f"m.mod.{name}" for name in mutated.mutant_names]
+    held = {"exit_code_by_key": dict.fromkeys(names, 1)}
+    hashes = {"hash_by_function_name": mutated.hash_by_function_name}
+    (root / "mutants" / f"{MOD}.meta").write_text(json.dumps({**held, **hashes}))
+    (root / "mutants" / f"{MOD}.spans").write_text("{}")  # mutmut's own, as its run leaves it
+    (root / "mutants" / "tests" / "__pycache__" / "conftest.cpython-312.pyc").write_text("x")
 
-    def written(mutated: Any) -> None:
-        names = [f"m.mod.{name}" for name in mutated.mutant_names]
-        held = {"exit_code_by_key": dict.fromkeys(names, 1)}
-        hashes = {"hash_by_function_name": mutated.hash_by_function_name}
-        meta.write_text(json.dumps({**held, **hashes}))
 
-    with check.unskipped():
-        written(file_mutation.mutate_file_contents(path, SKIPPING))
-    assert check.made_otherwise([path], tmp_path) == []  # as the job's mutmut makes it
-    written(file_mutation.mutate_file_contents(path, SKIPPING))  # as `mutmut run` alone does
-    assert check.made_otherwise([path], tmp_path) == [
-        "`mutants/` holds what mutmut makes of src/m/mod.py otherwise than the job's mutmut "
+AFRESH = (
+    ": make `mutants/` afresh with it (`mutmut run` alone skips the arguments of `len` and "
+    "`isinstance`, and an f-string's words)"
+)
+
+
+def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) -> None:
+    """A `mutants/` made by `mutmut run` alone counts none of the mutants it skips (the
+    arguments of `len` and `isinstance`, an f-string's words), and one made of other code
+    counts that code's: either fails, whatever its verdicts (`made_otherwise`). Other code is
+    any of what mutmut runs the tests on there: the mutated file, compared whole with what the
+    job's mutmut makes of the file now (it was compared by the functions mutmut mutates alone, so
+    a change at module or class level, or to a decorated function, passed: the fourth re-check's
+    finding 3), and every file mutmut copies beside it (the rest of `src/`, the tests, and what
+    `also_copy` names), compared byte for byte with the checkout's, so that verdicts of tests
+    since changed fail too."""
+    checked_out(tmp_path / "fresh")
+    assert check.made_otherwise([MOD], tmp_path / "fresh") == []  # as the job's mutmut makes it
+    checked_out(tmp_path / "alone", alone=True)
+    assert check.made_otherwise([MOD], tmp_path / "alone") == [
+        f"`mutants/` holds what mutmut makes of {MOD} otherwise than the job's mutmut "
         "(`scripts/run_mutmut.py`) makes of it as it is: 5 of its mutants are not there and 0 "
-        "there it does not make: make `mutants/` afresh with it (`mutmut run` alone skips the "
-        "arguments of `len` and `isinstance`, and an f-string's words)"
+        f"there it does not make, and its mutated text is not what it makes now{AFRESH}"
     ]
-    with check.unskipped():
-        written(file_mutation.mutate_file_contents(path, SKIPPING))
-    (tmp_path / path).write_text(SKIPPING.replace("> 3", "> 4"))  # the code, since mutmut ran
-    (said,) = check.made_otherwise([path], tmp_path)
-    assert said.endswith(
-        "0 of its mutants are not there and 0 there it does not make; the code of 1 functions "
-        "is not what was mutated: make `mutants/` afresh with it (`mutmut run` alone skips the "
-        "arguments of `len` and `isinstance`, and an f-string's words)"
-    )
+    # Changed since mutmut ran: the mutated function, a value at module level, a field's type at
+    # class level, a decorated function (the last three passed before).
+    for old, new, functions in (
+        ("> LIMIT", ">= LIMIT", "; the code of 1 functions is not what was mutated"),
+        ("LIMIT = 3", "LIMIT = 4", ""),
+        ("allow_auto: bool", "allow_auto: object", ""),
+        ("x + 1", "x + 2", ""),
+    ):
+        root = tmp_path / f"changed-{old}"
+        checked_out(root)
+        (root / MOD).write_text(OTHER_CODE.replace(old, new))
+        assert check.made_otherwise([MOD], root) == [
+            f"`mutants/` holds what mutmut makes of {MOD} otherwise than the job's mutmut "
+            "(`scripts/run_mutmut.py`) makes of it as it is: 0 of its mutants are not there and "
+            f"0 there it does not make{functions}, and its mutated text is not what it makes "
+            f"now{AFRESH}"
+        ], old
+    # A copy beside it, since changed, removed or added: a test, another module, an agent's file.
+    root = tmp_path / "copies"
+    checked_out(root)
+    (root / "tests" / "test_mod.py").write_text("def test_mod():\n    assert False\n")
+    (root / "src" / "m" / "other.py").unlink()
+    (root / "agents" / "a" / "new.yaml").write_text("x: 1\n")
+    (root / "src" / "m" / "__pycache__").mkdir()
+    (root / "src" / "m" / "__pycache__" / "other.cpython-312.pyc").write_text("y")  # a cache
+    assert check.made_otherwise([MOD], root) == [
+        "`mutants/` holds a copy of the code and the tests mutmut ran that is not this "
+        "checkout's (files that differ: tests/test_mod.py; not there: agents/a/new.yaml; there, "
+        "and not in this checkout: src/m/other.py): make `mutants/` afresh"
+    ]
+    names = [f"tests/test_{n}.py" for n in range(7)]
+    for name in names:
+        (root / name).write_text("def test_x():\n    pass\n")
+    (said,) = check.made_otherwise([MOD], root)
+    assert f"not there: agents/a/new.yaml, {', '.join(names[:4])}, and 3 more;" in said
 
 
 def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_is() -> None:

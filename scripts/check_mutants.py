@@ -62,8 +62,9 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   answer is refused, `providers/agent.py` and `softmax`, and a manifest allows no NaN);
 - the job's mutmut makes both: `scripts/run_mutmut.py` runs `mutmut run` with that set emptied
   and an operator for an f-string's words added (`unskipped`, `fstring_words`; on 2026-12-03
-  2,129 mutants where `mutmut run` alone made 1,578), and a `mutants/` whose mutants are not
-  what it makes of the gate code as it is now fails (`made_otherwise`);
+  2,129 mutants where `mutmut run` alone made 1,578), and a `mutants/` that is not what it
+  makes of this checkout as it is now fails (`made_otherwise`: each mutated file whole, and each
+  file mutmut copies beside it, the tests among them, byte for byte);
 - a triple-quoted string, which mutmut takes for a docstring (its operator returns at once):
   the shape rule refuses one in a function, in its body or its signature, that is not its
   docstring (none is in the gate code); at module and class level it is held as written;
@@ -567,11 +568,14 @@ def unskipped() -> Iterator[None]:
 @dataclass(frozen=True)
 class Made:
     """What mutmut makes of one file: its mutants, by mutmut's own names (`module.x_f__mutmut_3`:
-    a function's mutants numbered in order), and the hash of each function it mutates, of its
-    code as `ast` reads it, by which mutmut itself tells that a function changed."""
+    a function's mutants numbered in order), the hash of each function it mutates, of its code
+    as `ast` reads it, by which mutmut itself tells that a function changed, and the mutated
+    file's text, which mutmut writes to `mutants/` (all of the file's code, its mutants with
+    it)."""
 
     names: frozenset[str]
     hashes: dict[str, str]
+    code: str = ""
 
 
 def made_now(files: Iterable[str], root: Path = ROOT) -> dict[str, Made]:
@@ -588,18 +592,23 @@ def made_now(files: Iterable[str], root: Path = ROOT) -> dict[str, Made]:
             for path in files:
                 made = mutate_file_contents(path, (root / path).read_text(encoding="utf-8"))
                 names = frozenset(get_mutant_name(Path(path), name) for name in made.mutant_names)
-                found[path] = Made(names, dict(made.hash_by_function_name))
+                found[path] = Made(names, dict(made.hash_by_function_name), made.code)
     finally:
         os.chdir(here)
     return found
 
 
 def made_otherwise(files: Iterable[str], root: Path = ROOT) -> list[str]:
-    """Each file whose mutants in `mutants/` are not those mutmut, run as the job runs it, makes
-    of the gate code as it is now (`made_now`), by mutmut's own names and its hash of each
-    function it mutates: a `mutants/` made by `mutmut run` alone lacks the mutants it skips in the
-    arguments of `len` and `isinstance`, and one made of other code holds other functions'
-    hashes. Either fails, whatever its verdicts: its score counts other mutants than the code's."""
+    """What in `mutants/` is not what the job's mutmut makes of this checkout as it is now, each
+    said. A mutated file whose mutants (by mutmut's own names), functions (by mutmut's hash of
+    each it mutates) or text are not what it makes of the file now (`made_now`): a `mutants/`
+    made by `mutmut run` alone lacks the mutants it skips (the arguments of `len` and
+    `isinstance`, an f-string's words), and one made before the code changed holds the code it
+    was, wherever it changed (the text is all of it: comparing the functions mutmut mutates alone
+    let a change at module or class level, or to a decorated function, pass, the fourth
+    re-check's finding 3). And each file mutmut copies there beside them (`copied_otherwise`): one
+    made before a test changed ran that test as it was. Either fails, whatever its verdicts: its
+    score is not this checkout's."""
     said = []
     now = made_now(files, root)
     for path in files:
@@ -607,17 +616,25 @@ def made_otherwise(files: Iterable[str], root: Path = ROOT) -> list[str]:
         names = frozenset(meta["exit_code_by_key"])
         hashes = meta.get("hash_by_function_name", {})
         made = now[path]
+        try:
+            text: str | None = (root / "mutants" / path).read_text(encoding="utf-8")
+        except OSError:
+            text = None
         changed = sorted(
             name
             for name in made.hashes.keys() | hashes.keys()
             if made.hashes.get(name) != hashes.get(name)
         )
-        if names == made.names and not changed:
+        if names == made.names and not changed and text == made.code:
             continue
         missing, extra = len(made.names - names), len(names - made.names)
         functions = ""
         if changed:
             functions = f"; the code of {len(changed)} functions is not what was mutated"
+        if text is None:
+            functions += ", and it holds no mutated file"
+        elif text != made.code:
+            functions += ", and its mutated text is not what it makes now"
         said.append(
             f"`mutants/` holds what mutmut makes of {path} otherwise than the job's mutmut "
             f"(`scripts/run_mutmut.py`) makes of it as it is: {missing} of its mutants are not "
@@ -625,7 +642,87 @@ def made_otherwise(files: Iterable[str], root: Path = ROOT) -> list[str]:
             "(`mutmut run` alone skips the arguments of `len` and `isinstance`, and an "
             "f-string's words)"
         )
-    return said
+    copies = copied_otherwise(files, root)
+    return [*said, copies] if copies else said
+
+
+# What mutmut 3.8.1 copies to `mutants/` beside what `[tool.mutmut]` names in its `source_paths`
+# and `also_copy` (`mutmut/configuration.py`, `Config.also_copy`): the tests, and the files that
+# say how the package is installed and run, and `test*.py` beside them. A test holds this to
+# mutmut's own list.
+MUTMUT_COPIES = (
+    "tests",
+    "test",
+    "setup.cfg",
+    "pyproject.toml",
+    "uv.lock",
+    "poetry.lock",
+    "Pipfile.lock",
+    "pdm.lock",
+)
+# Python's caches of compiled code, which an import writes into a folder of this name on either
+# side: no copy is compared by them.
+CACHES = "__pycache__"
+
+
+def copied(root: Path, places: Iterable[str], left_out: set[str]) -> dict[str, Path]:
+    """Each file under `root` at one of `places` (a file, or a folder and all it holds), by its
+    path relative to `root`; Python's caches (`CACHES`) and the paths `left_out` apart."""
+    found = {}
+    for place in places:
+        start = root / place
+        if start.is_file():
+            found[start.relative_to(root).as_posix()] = start
+            continue
+        for folder, folders, names in os.walk(start):
+            folders[:] = sorted(name for name in folders if name != CACHES)
+            for name in names:
+                file = Path(folder) / name
+                found[file.relative_to(root).as_posix()] = file
+    return {name: file for name, file in found.items() if name not in left_out}
+
+
+def copied_otherwise(files: Iterable[str], root: Path = ROOT) -> str | None:
+    """Where mutmut's copy in `mutants/` of what it runs the tests on, beside the mutated
+    `files`, is not this checkout's: each file of `[tool.mutmut]`'s `source_paths` and
+    `also_copy` and of mutmut's own (`MUTMUT_COPIES`), compared byte for byte on both sides, one
+    that differs, one not there and one there that the checkout does not hold each named (five of
+    each at most). The mutated files and mutmut's records of them (`made_otherwise` reads those)
+    and Python's caches apart. None where all is the checkout's. A checkout with no
+    `pyproject.toml` names nothing, and mutmut's own copies alone are compared."""
+    settings = root / "pyproject.toml"  # with none, mutmut's own copies alone
+    held = tomllib.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
+    config = held.get("tool", {}).get("mutmut", {})
+    places = [*config.get("source_paths", []), *config.get("also_copy", []), *MUTMUT_COPIES]
+    places += sorted(
+        {path.name for base in (root, root / "mutants") for path in base.glob("test*.py")}
+    )
+    left_out = {name for path in files for name in (path, f"{path}.meta", f"{path}.spans")}
+    here = copied(root, places, left_out)
+    there = copied(root / "mutants", places, left_out)
+    kinds = (
+        (
+            "files that differ",
+            sorted(
+                n
+                for n in here.keys() & there.keys()
+                if here[n].read_bytes() != there[n].read_bytes()
+            ),
+        ),
+        ("not there", sorted(here.keys() - there.keys())),
+        ("there, and not in this checkout", sorted(there.keys() - here.keys())),
+    )
+    said = []
+    for kind, names in kinds:
+        if names:
+            more = f", and {len(names) - 5} more" if len(names) > 5 else ""
+            said.append(f"{kind}: {', '.join(names[:5])}{more}")
+    if not said:
+        return None
+    return (
+        "`mutants/` holds a copy of the code and the tests mutmut ran that is not this "
+        f"checkout's ({'; '.join(said)}): make `mutants/` afresh"
+    )
 
 
 # -- the code a record names -----------------------------------------------------------------------
