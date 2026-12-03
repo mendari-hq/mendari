@@ -66,7 +66,8 @@ dev = [
     "import-linter>=2.17",
     # Branch coverage, the subprocesses tests start included ([tool.coverage.run]: `patch`).
     "coverage>=7.10",
-    # The gate code's mutation score ([tool.mutmut]). Which mutants there are is its version's,
+    # The gate code's mutation score ([tool.mutmut]), run through scripts/run_mutmut.py. Which
+    # mutants there are is its version's and the wrapper's (which makes what mutmut alone skips),
     # and tests/baselines/mutation.json names them: it moves only on purpose.
     "mutmut==3.8.1",
 ]
@@ -146,9 +147,11 @@ output = "var/coverage/coverage.json"
 directory = "var/coverage/html"
 
 # Mutation testing of the gate code (CI's job `mutation`; scripts/check_mutants.py holds it to
-# tests/baselines/mutation.json). mutmut copies src/ and the files the tests read to mutants/,
-# changes the two modules one mutant at a time, and runs the tests below that reach the function
-# it changed: the gate code's own tests, which must notice every change a caller could.
+# tests/baselines/mutation.json). mutmut runs through scripts/run_mutmut.py, which makes what
+# mutmut alone skips (the arguments of `len` and `isinstance`, an f-string's words). It copies
+# src/ and the files the tests read to mutants/, changes the two modules one mutant at a time,
+# and runs the tests below that reach the function it changed: the gate code's own tests, which
+# must notice every change a caller could.
 [tool.mutmut]
 source_paths = ["src"]
 only_mutate = ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]

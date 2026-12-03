@@ -283,10 +283,11 @@ def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
 def test_a_mutant_that_hangs_fails_unless_a_record_names_it_with_its_loop() -> None:
     """A mutant whose tests ran past their limit alone too, the machine no slower, was counted a
     kill on timing alone, no test having failed: a session given no time at all read as a hang,
-    and so as killed, at 100% (the second re-check's finding 4). None of the 1,578 mutants
-    hangs, so a hang is held as an equivalent is: it fails unless `hangs` in the file names it,
-    with its reason (the loop it makes endless), and no kill rests on time. A record of a hang
-    whose tests end, or that matches no mutant, fails too."""
+    and so as killed, at 100% (the second re-check's finding 4). None of the gate code's
+    mutants hangs (2,129 on 2026-12-03, `hangs` empty), so a hang is held as an equivalent is:
+    it fails unless `hangs` in the file names it, with its reason (the loop it makes endless),
+    and no kill rests on time. A record of a hang whose tests end, or that matches no mutant,
+    fails too."""
     run, _ = scripted(ran(2.0), check.Session(None, 60.0, True), ran(2.1))
     found = check.rerun(mutant(STOPPED, "position += 2", "position -= 2", -24), ["t"], run)
     assert found.verdict == "hangs"
@@ -2121,6 +2122,57 @@ def test_a_session_under_mutation_testing_keeps_its_temporary_files_apart(
         assert not where.parent.exists()  # removed at the session's end
     else:
         assert where.parent.name.startswith("pytest-") and where.exists(), where
+
+
+# A command that runs mutmut's own `mutmut run`: through uv or python, or at the start of a line.
+RUNS_MUTMUT = re.compile(
+    r"(?:\buv\s+run|\bpython3?\s+-m)\s+mutmut\s+run\b|^\s*\$?\s*mutmut\s+run\b", re.M
+)
+
+
+def test_no_record_says_to_make_the_mutants_with_mutmut_run_alone() -> None:
+    """`mutmut run` alone makes a `mutants/` the check refuses (`made_otherwise`): the job's
+    mutmut is `scripts/run_mutmut.py`, and five records still described the other (the fourth
+    re-check's finding 5): two said to run it through uv, `pyproject.toml` named mutmut's
+    version alone for which mutants there are and never the wrapper, and a test counted "the
+    1,578 mutants", undated. No tracked file holds a command that runs `mutmut run` (`notes/` and
+    `tasks/` apart: what was, kept as it was), and each comment of `pyproject.toml` on mutmut
+    names the wrapper. `ci.yml`'s steps are held to it by the test of its job."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    said = []
+    for name in listed.stdout.split("\0"):
+        if not name or name.startswith(("notes/", "tasks/")) or not (ROOT / name).is_file():
+            continue
+        try:
+            text = (ROOT / name).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue  # not text
+        said += [f"{name}: {match.group().strip()}" for match in RUNS_MUTMUT.finditer(text)]
+    assert said == []
+    run = "mutmut" + " run"  # spelled apart, so that this file holds no such command
+    assert RUNS_MUTMUT.findall(f"after `uv run {run}`\n$ {run} --max-children 4\n") == [
+        f"uv run {run}",
+        f"$ {run}",
+    ]
+    assert not RUNS_MUTMUT.findall("`mutmut run` alone skips; this runs `mutmut run` itself")
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    for marker in ('"mutmut==', "[tool.mutmut]"):  # the pin, and mutmut's settings
+        comment = comment_above(pyproject, marker)
+        assert comment and "scripts/run_mutmut.py" in " ".join(comment.split()), marker
+
+
+def comment_above(text: str, marker: str) -> str:
+    """The comment lines just above the first line of `text` that begins with `marker`."""
+    lines = text.splitlines()
+    at = next(index for index, line in enumerate(lines) if line.lstrip().startswith(marker))
+    held: list[str] = []
+    for line in reversed(lines[:at]):
+        if not line.strip().startswith("#"):
+            break
+        held.append(line)
+    return "\n".join(reversed(held))
 
 
 def test_ci_lists_the_records_a_pull_request_adds_against_its_merge_base() -> None:

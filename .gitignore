@@ -10,7 +10,7 @@ build/
 .import_linter_cache/
 .coverage
 htmlcov/
-# mutmut's working folder (`uv run mutmut run`): a copy of the source with its mutants
+# mutmut's working folder, which scripts/run_mutmut.py writes: a copy of the source with its mutants
 /mutants/
 .env
 *.db
