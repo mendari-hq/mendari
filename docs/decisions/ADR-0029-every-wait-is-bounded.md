@@ -855,7 +855,18 @@ baseline, straight and through PgBouncer; decisions a second holding to the benc
 baseline (the database 1 ms away: 17.0, 55.5 and 57.6 a second straight, 16.6, 54.0 and 54.9
 through PgBouncer; 5 ms away: 5.4, 15.1 and 15.4, and 5.3, 14.7 and 14.9); the demo agent at 326
 of 600 automated. A secret's answer from its write (`RETURNING`) adds no statement: it drops the
-read that followed.
+read that followed. After the fourth re-check's fixes, on the same machine: the whole suite on
+Postgres as CI runs it (9,663 passed) and on SQLite (8,279 passed), each beside the other at
+the machine's load up to 135; the lock's ratchet holding over 102 sites, two more than before (a
+job written failed, 2 statements under the lock, and a slice's claim renewed before a wait, 1);
+a decision's round trips 29, and 10 under the chain's lock, every scenario's as its baseline,
+straight and through PgBouncer; decisions a second holding to the benchmark's baseline in three
+runs at a quiet moment (the database 1 ms away: 17.0, 56.9 and 56.8 a second straight, 17.8,
+54.7 and 54.4 through PgBouncer; 5 ms away: 5.3, 14.9 and 15.1, and 5.3, 14.7 and 14.8), and
+straight to Postgres within 2.0% below and 1.7% above the commit before these fixes, the two
+measured one after the other; the demo agent at 326 of 600 automated. A run's waiting adds
+nothing to a live decision but two reads of the time that was Mendari's own, which its latency
+leaves out.
 
 ## Not decided here
 

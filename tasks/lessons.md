@@ -1,5 +1,62 @@
 # Lessons
 
+## 2026-12-03 - testing
+
+### What happened
+Finishing wave E1b (R4-3: a run waits its model account out, in turn), four weaknesses of the
+tests showed under load, none in what a test was for. (1) On the clock the tests replace time
+with, a thread that sleeps moved the time for every thread at once, so a minute passed inside a
+call another thread had sent: with calls held in flight, eight workers' calls were turned away
+three times in 6 runs of 180. (2) The lookup tests released their blocked resolvers at teardown
+and did not wait for the lookups to end, so the next test found its table full of another
+test's. (3) The tests' server gave a wait for the chain's lock a third of a second, which is
+for a test of a busy store, and tests of other things used it: at a load of 60 to 98 one budget
+count was refused, and an evaluation with it. (4) The Hub's fixture runs the registry's re-run
+in the test process, where the product runs it in a child: one full garbage collection inside
+a bounded decision took its second of CPU, and the registry refused its own fixture, once in
+CI.
+
+### Root cause
+Each test shared something with its process or its machine that the product does not share:
+one clock for all threads, a module's table between tests, a bound set for another kind of
+test, a heap grown by thousands of tests. None showed on a quiet machine.
+
+### Rule
+A test clock that threads share passes only while each of them waits (`Steady`,
+`tests/test_account_pace.py`). A fixture that leaves a thread to end waits for it, before and
+after (`no_lookup_left`). A helper's short bound is for the tests of that bound: any other
+test takes the unhurried one (`unhurried`, `tests/test_store_busy.py`). What the product runs
+in a child is not run in the test process without saying what the process adds. And a wait for
+something to be under way is a wait for it, never a sleep.
+
+### Verification
+The whole suite on SQLite and on Postgres, each beside the other, on a machine at a load over
+100 (`sweeps/` of the hand-over): no test fails. With calls held in flight
+(`prove/clock_probe_*.py`) the plain clock fails and the steady one does not.
+
+## 2026-12-03 - process
+
+### What happened
+A stress script was run for 25 rounds and reported as 4,000 runs passed. One round's line said
+"1 failed, 159 passed": the count was of lines that hold "passed", and the loop kept only each
+round's last line, so the failure's output was gone. Explaining it took an afternoon, and
+found a real gap in the code and a weakness of the tests' clock, neither provably the one that
+had failed. Later the same day a second run of the whole suite was started under the label of
+the first, and its script wrote over the first run's log.
+
+### Root cause
+A loop of runs was judged by a pattern in its output, not by each run's exit status, and kept
+nothing of a run that failed. A script wrote its log without looking for one.
+
+### Rule
+A loop of runs counts failures by exit status and keeps the whole output of every run that
+fails. A script that writes a log refuses to write over one. A figure given to the lead is read
+from the log's lines themselves, not from a count of them.
+
+### Verification
+`prove/stress.sh` and `sweeps/full-pg.sh` of the hand-over: a failed round's output is kept
+beside the log, and a label already used is refused.
+
 ## 2026-11-29 - process
 
 ### What happened
