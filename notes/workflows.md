@@ -549,3 +549,33 @@ Each wave is a release the owner approves. The engineering program's waves E2 to
     owner's go.
 13. Waves E2 to E7 wait until W4 is done.
 14. The demo agent stays a one-decision agent.
+
+## Refined in W1's plan (2026-12-03, after its design review)
+
+An independent design review of W1's plan (2 High, 10 Medium, 11 Low, 6 Nit:
+`/Users/marcsaint-jour/mendari-worktrees/handoff/w1-plan-review/REPORT.md`) refined this design.
+Where the following differ from the sections above, they hold for W1.
+
+- **Nothing is dropped silently.** Every route that decides either takes `after` and shadow mode
+  or refuses them with a `422`.
+  - The decide routes, `/fhir/decide` and `$decide` take them. Until now `$decide` ignored the
+    shadow header.
+  - CDS Hooks calls and the SMART launch refuse them.
+  - An empty or malformed `after` is refused, never read as no link.
+- **The columns** are `run_id`, `after_ids` (`AFTER` is an SQL keyword), `agent_digest` and
+  `held_from`, with a partial index on `run_id`. A run is read from them, not from records. A
+  shadow decision's record says `shadow: {held_from}`, the outcome shadow mode held it from.
+- **A run's order** is never `created_at` alone, which is each instance's own clock. No decision
+  comes before one it follows; the rest are ordered by `(created_at, id)`. `verify` orders by the
+  chain.
+- **Reasons** say "workflow run" in full, since "runs" already means ADR-0024's repeated runs. Each
+  names at most three earlier decisions of each kind, then says how many more.
+- **`GET /api/runs/{id}`** takes the id of any decision in the run. A run's first decision links to
+  the run too (`followed_by`).
+- **FHIR searches a run** with `Task?group-identifier=`. A scoped credential reads runs there,
+  since ADR-0004 closes the audit to it.
+- **A shadow pilot's hold is not shadow mode.** Under a pilot every step is held, so each later step
+  waits behind the one before. A whole workflow is tried with shadow mode (`?shadow=true`). A pilot
+  that reads runs belongs to W3.
+- **W1's database change** is mark 3 with those four columns. W2's columns come with W2's own mark,
+  as "Each wave raises the engine's mark for what it stores" says.
