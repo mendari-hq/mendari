@@ -77,7 +77,8 @@ in the security log. Count the lines by event and `reason` for the window:
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
   the usage ledger).
 - `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept (or a draft's tests
-  in the agent store, which are refused the same way). Its `reason` says why: a wait (`lock`, `statement`, `idle`, `connection`) is a busy store, which stopped one of
+  in the agent store, which are refused the same way). Its `reason` says why: a wait (`lock`,
+  `statement`, `idle`, `connection`) is a busy store, which stopped one of
   its remote calls (its budget could not be counted, its agent's connection could not be read)
   or kept its report from being saved before its deadline: run it again once the database
   answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
@@ -99,15 +100,18 @@ in the security log. Count the lines by event and `reason` for the window:
   evaluation route, more than about two minutes of waiting in all (run it as a job, or with
   fewer cases). For a job's slice it is a case dropped part-way (`JobCaseUnfinished`): one
   case makes more calls than the account answers in the time a slice may wait.
-- `eval.waiting`: an evaluation job's slice ended at the model account's rate limit with
-  nothing paid for, and goes on once the provider's time has passed (`count`: those seconds).
-  Not a fault: the job is going at the account's pace. Many of them while live decisions go to
-  people with `rate_limited` say the evaluation and the live traffic share one account's limit:
-  give evaluations a key of their own.
   `unreadable` is an organization's saved token for the agent's connection that the deployment's
   keys cannot open: its administrator sets it again, or the key it was sealed with is restored.
   A refusal of the agent's own service is never one of these: it is the agent's, and kept.
-  Nothing of it was saved either way, and its model calls are in the usage ledger.
+  Nothing of the run was saved either way (a job keeps the cases its earlier slices decided,
+  and is advanced again from them), and its model calls are in the usage ledger.
+- `eval.waiting`: an evaluation job's slice ended at the model account's rate limit, at a
+  case's first call, with nothing paid for that case, and the job goes on once the provider's
+  time has passed (`count`: those seconds). The slice's answer says that time: beside the job's
+  progress where it kept cases, as `JobWaiting` where it kept none. Not a fault: the job is
+  going at the account's pace, and it keeps what it decided. Many of them while live decisions
+  go to people with `rate_limited` say the evaluation and the live traffic share one account's
+  limit: give evaluations a key of their own.
 - `store.partial`: a request met a busy store after it had changed something (a CDS order hook
   that recorded some of its orders, a write whose answer could not be read back), and was
   answered so: a `503` with no `Retry-After` (`PartlyDone`), or, for an order hook, the cards of
