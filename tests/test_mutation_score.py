@@ -314,6 +314,40 @@ def test_a_mutant_that_hangs_fails_unless_a_record_names_it_with_its_loop() -> N
     ]
 
 
+def test_a_recorded_hang_is_said_to_end_only_where_its_tests_ran_to_a_verdict() -> None:
+    """ "Recorded as hanging, and its tests end" was said of every mutant under `hangs` whose
+    verdict was not a hang: of one mutmut stopped that was not run again too (the budget spent,
+    or more than `MOST_RUN_AGAIN` to run again), where nothing ran (the third re-check's finding
+    5). It is said only where a run ended with a verdict (killed, survived, no tests); a mutant
+    not run again, or whose run again gave no verdict, fails as that, and only as that."""
+    loop = "the loop over the tokens never advances: position only falls"
+    held = check.Baseline(floor=100.0, equivalent=[], hangs=[check.Hang("m.f", "a", "b", loop)])
+    clock = Clock()
+    spent = check.Budget(0.0, clock=clock)
+    (not_run,) = check.run_again(
+        [mutant(STOPPED, "a", "b", -24)], lambda name: ["t"], scripted()[0], spent
+    )
+    assert check.judge([not_run], held).failures(held.floor) == [
+        "mutmut stopped its tests at its limits, and they were not run again alone: m.f: a -> b "
+        "(not run again: the budget for running again, 0 s, was spent)",
+        "the score, 0.00%, is under its floor 100.00%",
+    ]
+    many = [
+        mutant(f"m.x_f__mutmut_{n}", "a" if n == 1 else f"a{n}", "b", -24) for n in range(1, 18)
+    ]
+    failures = check.judge(check.run_again(many, lambda name: ["t"]), held).failures(0.0)
+    assert not [line for line in failures if line.startswith("recorded as hanging")]
+    assert failures[0].startswith("17 mutants to run again alone, more than 15")
+    no_verdict = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], scripted(ran(3.0, 1))[0])
+    assert check.judge([no_verdict], held).failures(0.0) == [
+        "no verdict that holds on any machine: m.f: a -> b (not run; run again alone, its tests "
+        "on the code as it is did not pass (pytest's exit 1, 1 failed): no verdict)"
+    ]
+    for code, said in ((1, "killed"), (0, "survived"), (5, "no tests")):
+        ended = check.judge([mutant(STOPPED, "a", "b", code)], held).failures(0.0)
+        assert f"recorded as hanging, and its tests end: m.f: a -> b ({said})" in ended, code
+
+
 def test_a_machine_that_slows_runs_the_mutant_again_and_never_makes_a_hang() -> None:
     """Stopped while the tests on the code as it is then take longer than its limit allows: the
     machine slowed, so the mutant runs again with the limit they now give; it then ends, and its

@@ -166,6 +166,9 @@ TIMED_OUT = {-24, 24, 36, 152}
 # mutmut's own runner crashed: its fork server turns an exception of its own into this exit,
 # which its table calls a timeout. No verdict of the tests.
 CRASHED = {255}
+# The verdicts of a run that ended: only of such a mutant can it be said that its tests end. One
+# mutmut stopped and not run again, or whose run again gave no verdict, ran to no end at all.
+ENDED = ("killed", "survived", "no tests")
 # A mutant's tests, run again alone, may take ALONE_TIMES what the same tests took on the code as
 # it is just before, alone too, and ALONE_FLOOR_S seconds at least (a fresh session's start and
 # collection on a busy machine); past that they are stopped. mutmut has already given them 15
@@ -1219,7 +1222,7 @@ def judge(mutants: Sequence[Mutant], baseline: Baseline, functions: Iterable[str
             verdict.rerun.append(f"{mutant.said()}: {mutant.alone}")
         if mutant.key in hangs:
             hangs_matched[mutant.key] += 1
-            if found != "hangs":
+            if found in ENDED:  # its tests ran to a verdict; any other fails as what it is
                 verdict.not_hanging.append(f"{mutant.said()} ({how})")
         if found == "hangs":
             if mutant.key in hangs:
