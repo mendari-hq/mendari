@@ -38,56 +38,62 @@ together. This reads the JSON report of that data and holds it to
 - **The gate code is complete.** Every statement and branch of the files `changed.complete`
   names (`core/policy.py`, `core/spec.py`) runs, and coverage excludes none of their lines.
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
-  modifies, against its merge base with `--base`: their share run must reach
-  `changed.threshold`, and in the files `changed.complete` names, every one of them must run.
-  Given more than one base (CI gives a pull request's base and main, since a pull request
-  retargeted runs nothing again: GitHub's documented behaviour, not tried), the change must hold
-  against each. A change to any line of a statement changes the statement (coverage.py counts
-  it, and the branches out of it, by its first line). A file the change touched that the report
-  does not hold fails. What coverage does not measure of them is named and not counted: a
-  statement it excludes (`# pragma: no cover`, `exclude_also`), whichever of its lines changed,
-  and one marked `# pragma: no branch`, whose branches it does not measure; in the gate code
-  each fails. Code a move brought is not counted, and each move is named: a whole definition (a
-  function or a class, its decorators included), or the whole body of one whose header changed,
-  that the change removed in one place and added in another, the same code on both sides as
-  `ast` reads it (re-indented whole, its docstrings as Python 3.13 compiles them), a body under
-  a header of the same kind of definition; either only where its old definition is gone from its
-  file, and where it sits in no block it did not sit in (an `if`'s body or its `else`, under its
-  own condition; a loop, over what it loops over; a handler, for its exception; a `with`, a
-  `case`, a `try`'s parts) and in no more functions than it did, since code moved under a new
-  `def` or `if` runs later, or never; into a class, or out of a function or a block, it runs as
-  soon as it did (`moves`), so that splitting a file is not new code. A function counts by its
-  kind, not its name: a definition moved from one function's body into another's stays a move,
-  though nothing may call the new function (its own lines are counted, and the module's floors
-  measure the rest), since #388's split of `server/app.py` moved its handlers so, from
-  `create_app` into the `add_*_routes` it calls: held to the function's name, 2,064 of the 7,473
-  lines below would have counted as new. Nothing else is a move, so new code cannot pass as
-  moved because the change removed its twin elsewhere (the re-check: an `except ValueError:` and
-  its `return None`), nor because its lines, each stripped, are an old definition's (the second
-  re-check: a line re-nested into an `if` on the way, a string's text re-indented, a class's
-  body under a function's header, a rewritten function's old body given to a new one), nor
-  because a definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or with its
-  old definition left in its file, rewritten (the third re-check: a class moved into a function,
-  a function under a false `if`, a rewritten function's old definition added whole elsewhere, a
-  body under a nested function's header). On main's last 60 changes (2026-11-30) this kept the
-  moves of the two refactors that only moved code, 4,721 of the 5,489 lines matched by content
-  alone in `core/audit.py`'s split into a package (#387) and 2,524 of 2,910 in `server/app.py`'s
-  into route modules (#388), the rest code at module level, which runs on import, and functions
-  edited as they moved; and of the 614 lines content alone matched in 17 other changes, feature
-  work, it kept 11, the rest lines of functions those changes wrote or edited, matched to lines
-  removed elsewhere (twins, and code reworked as it moved), and code at module level: each now
-  counted where it lands. Held to the same code on both sides (the second re-check's finding 3),
-  it excuses the same 7,473 of the 76,090 lines those 60 changes added, and the same 11 of them
-  fail; and held to where the code sits, each block by its header, and to its old definition
-  being gone (the third re-check's finding 1), the same again, 342 whole definitions and 16
-  bodies moved, none of them deeper, under another block or left behind (2026-12-03, the third
-  re-check's `cost_whole_rule.py`). The threshold is set from evidence that `--history N`
-  reproduces: what the suite runs of the statements and branches each of main's last N changes
-  left standing (`git blame`, each line of a statement counted with it). On 2026-11-30, of the
-  last 60 (the newest this change's own move of the validators): the median ran 95.74%, a tenth
-  under 86.34%; 11 under 90% (most of them feature work of October and early November), 2 under
-  85%, and each of the last 15 at 95.26% or more. 90% holds a change to what the suite does now
-  and fails one that leaves a tenth of its code unrun, as those 11 did; 85% would have failed 2.
+  modifies, against its merge base with `--base`: their share run must reach `changed.threshold`,
+  and in the files `changed.complete` names, every one of them must run. Given more than one base
+  (CI gives a pull request's base and main, since a pull request retargeted runs nothing again:
+  GitHub's documented behaviour, not tried), the change must hold against each. A change to any line
+  of a statement changes the statement (coverage.py counts it, and the branches out of it, by its
+  first line). A file the change touched that the report does not hold fails. What coverage does not
+  measure of them is named and not counted: a statement it excludes (`# pragma: no cover`,
+  `exclude_also`), whichever of its lines changed, and one marked `# pragma: no branch`, whose
+  branches it does not measure; in the gate code each fails. Code a move brought is not counted, and
+  each move is named: a whole definition (a function or a class, its decorators included), or the
+  whole body of one whose header changed, that the change removed in one place and added in another,
+  the same code on both sides as `ast` reads it (re-indented whole, its docstrings as Python 3.13
+  compiles them), a body under a header of the same kind of definition; either only where its old
+  definition is gone (no definition of its name stands after the change in the file the old one
+  became, by its new name where the change renames it, nor anywhere the change writes one, so that a
+  definition added twice is new in both places), and where it sits in no block it did not sit in (an
+  `if`'s body or its `else`, under its own condition; a loop, over what it loops over; a handler,
+  for its exception; a `with`, a `case`, a `try`'s parts) and in no more functions than it did,
+  since code moved under a new `def` or `if` runs later, or never; into a class, or out of a
+  function or a block, it runs as soon as it did (`moves`), so that splitting a file is not new
+  code. A function counts by its kind, not its name: a definition moved from one function's body
+  into another's stays a move, though nothing may call the new function (its own lines are counted,
+  and the module's floors measure the rest), since #388's split of `server/app.py` moved its
+  handlers so, from `create_app` into the `add_*_routes` it calls: held to the function's name,
+  2,064 of the 7,473 lines below would have counted as new. Nothing else is a move, so new code
+  cannot pass as moved because the change removed its twin elsewhere (the re-check: an `except
+  ValueError:` and its `return None`), nor because its lines, each stripped, are an old definition's
+  (the second re-check: a line re-nested into an `if` on the way, a string's text re-indented, a
+  class's body under a function's header, a rewritten function's old body given to a new one), nor
+  because a definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or with its old
+  definition left in its file, rewritten (the third re-check: a class moved into a function, a
+  function under a false `if`, a rewritten function's old definition added whole elsewhere, a body
+  under a nested function's header), nor because the one that took its place is in its file under
+  the file's new name (the fourth re-check: the file renamed in the same change), in a file renamed
+  past what git reads as a rename (to git, one removed and another added), or in another file the
+  change writes it in. On main's last 60 changes (2026-11-30) this kept the moves of the two
+  refactors that only moved code, 4,721 of the 5,489 lines matched by content alone in
+  `core/audit.py`'s split into a package (#387) and 2,524 of 2,910 in `server/app.py`'s into route
+  modules (#388), the rest code at module level, which runs on import, and functions edited as they
+  moved; and of the 614 lines content alone matched in 17 other changes, feature work, it kept 11,
+  the rest lines of functions those changes wrote or edited, matched to lines removed elsewhere
+  (twins, and code reworked as it moved), and code at module level: each now counted where it lands.
+  Held to the same code on both sides (the second re-check's finding 3), it excuses the same 7,473
+  of the 76,090 lines those 60 changes added, and the same 11 of them fail; and held to where the
+  code sits, each block by its header, and to its old definition being gone (the third re-check's
+  finding 1), the same again, 342 whole definitions and 16 bodies moved, none of them deeper, under
+  another block or left behind (2026-12-03, the third re-check's `cost_whole_rule.py`); and with
+  what is left behind looked for in the file the old one became and in all that the change writes
+  (the fourth re-check's finding 1), the same again on main's last 60 changes of 2026-12-03 (74,194
+  lines added; the same script). The threshold is set from evidence that `--history N` reproduces:
+  what the suite runs of the statements and branches each of main's last N changes left standing
+  (`git blame`, each line of a statement counted with it). On 2026-11-30, of the last 60 (the newest
+  this change's own move of the validators): the median ran 95.74%, a tenth under 86.34%; 11 under
+  90% (most of them feature work of October and early November), 2 under 85%, and each of the last
+  15 at 95.26% or more. 90% holds a change to what the suite does now and fails one that leaves a
+  tenth of its code unrun, as those 11 did; 85% would have failed 2.
 
 `--update` writes the floors from this report: each figure less its margin, rounded down, and
 never under the floor already there. A floor only rises: `tests/test_coverage_floors.py` fails
@@ -106,6 +112,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import functools
 import inspect
 import json
@@ -675,16 +682,19 @@ def _span(first: int, last: int) -> str:
     return f"line {first}" if first == last else f"lines {first}-{last}"
 
 
-def _where_moved(suite: Suite, was: Suite, path: str, old_path: str, left: Sequence[Suite]) -> bool:
-    """Whether `suite` (in `path` after the change), which was `was` (in `old_path` before it,
-    which now defines `left`), is where a move leaves it: its old definition gone from its file
-    (one rewritten in place, its old code now another's, is not moved; the one it became, in its
-    own file, is not its old one), and in no function or block more than it was, kind by kind
-    (one moved under a new `def` or `if` runs later, or never)."""
+def _where_moved(
+    suite: Suite, was: Suite, path: str, standing: Sequence[tuple[str, Suite]]
+) -> bool:
+    """Whether `suite` (in `path` after the change), which was `was` before it, is where a move
+    leaves it: its old definition gone, no definition of its name among those that could stand
+    in its place after the change (`standing`, each with its file: `_standing`) but `suite`
+    itself (one rewritten in place, its old code now another's, is not moved), and in no
+    function or block more than it was, kind by kind (one moved under a new `def` or `if` runs
+    later, or never)."""
     stays = [
         held
-        for held in left
-        if held.name == was.name and not (path == old_path and held.first == suite.first)
+        for where, held in standing
+        if held.name == was.name and (where, held.first) != (path, suite.first)
     ]
     return not stays and not _deeper(suite.within, was.within)
 
@@ -702,15 +712,21 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     another `if`, an `else` now another `if`'s, a string's text changed, it is not. A body moved
     is one of the same kind of definition (a class's body under a function's header runs on a
     call, not on import). Either, a whole definition or a body, is moved only where its old
-    definition is gone from its file (a function rewritten in place, its old code now another's,
-    is not moved), and where it sits in no block it did not sit in, each by its header, and in
+    definition is gone (`_where_moved`): no definition of its name stands after the change in the
+    file the old one became (the removed lines' file: renamed, by its new name; none where the
+    change deletes it), nor anywhere the change writes one (a function rewritten in place, its old
+    code now another's, is not moved, whether the file keeps its name, is renamed, is renamed
+    past what git reads as a rename, or the rewritten one is written in another file), and where
+    it sits in no block it did not sit in, each by its header, and in
     no more functions than it did (`Suite.within`, `_deeper`): a class moved into a function, or
     a function under another `if`, runs later, or never, and is new code there. Nothing else a
     run holds is a move: a statement or a clause equal to one removed elsewhere (an `except
     ValueError:` and its `return None`), or a function whose one statement is, is new code where
     it is added, so a change cannot pass new code as moved by removing its twin. A line
     re-indented in place is not a move (the same hunk), and a removed line accounts for one
-    added line at most: code moved and also copied is new in one of its places. Longest runs
+    added line at most: code moved and also copied is new in each of its places, since either
+    could stand in the old one's place, and the one taken as moved could be the one nothing runs
+    (each is a definition of its name the change writes). Longest runs
     first, and in each the outermost definitions. A file that cannot be read, or does not parse,
     has no move."""
     removed = [[line.strip() for _, line in hunk.removed] for hunk in hunks]
@@ -740,6 +756,20 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
             after[path] = suites(read(path))
         return after[path]
 
+    written: dict[str, list[int]] = {}  # each file the change writes in, and the lines it adds
+    for hunk in hunks:
+        if hunk.path is not None and hunk.added:
+            written.setdefault(hunk.path, []).extend(number for number, _ in hunk.added)
+    # Each definition, in any file, of which the change writes a line: one may stand in the
+    # place of a definition the change removed, under its name (`_where_moved`).
+    wrote = []
+    for path, numbers in sorted(written.items()):
+        numbers.sort()
+        for suite in suites_after(path):
+            at = bisect.bisect_left(numbers, suite.first)
+            if at < len(numbers) and numbers[at] <= suite.last:
+                wrote.append((path, suite))
+
     for size, index, at, source, start in sorted(candidates, key=lambda c: (-c[0], c[1:])):
         into_lines = {(index, at + k) for k in range(size)}
         out_lines = {(source, start + k) for k in range(size)}
@@ -757,7 +787,11 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
         shift = out.removed[start][0] - first  # a line here, as a line there
         wholes = {(suite.first, suite.last): suite for suite in before[old_path]}
         bodies = {(suite.body, suite.last): suite for suite in before[old_path] if suite.body}
-        left = suites_after(old_path)  # what the old file defines after the change
+        # What could stand in the place of what the change removed from the old file: each
+        # definition of the file it became (the removed lines' file after the change: renamed,
+        # by its new name; none where the change deletes it), and each the change writes.
+        became = [] if out.path is None else [(out.path, held) for held in suites_after(out.path)]
+        standing = [*became, *wrote]
         taken: list[tuple[int, int]] = []
         for suite in suites_after(into.path):
             if any(low <= suite.first and suite.last <= high for low, high in taken):
@@ -767,7 +801,7 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
             if (
                 was is not None
                 and was.whole == suite.whole
-                and _where_moved(suite, was, into.path, old_path, left)
+                and _where_moved(suite, was, into.path, standing)
             ):
                 span = (suite.first, suite.last)
             elif suite.body is None or not (first <= suite.body and suite.last <= last):
@@ -777,7 +811,7 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
                 was = bodies.get((suite.body + shift, suite.last + shift))
                 if was is None or was.kind != suite.kind or was.inner != suite.inner:
                     continue
-                if not _where_moved(suite, was, into.path, old_path, left):
+                if not _where_moved(suite, was, into.path, standing):
                     continue
                 span = (suite.body, suite.last)
             taken.append(span)

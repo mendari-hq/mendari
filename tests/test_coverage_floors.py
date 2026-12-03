@@ -440,7 +440,9 @@ def test_a_definition_moved_unchanged_is_not_new_and_one_edited_is() -> None:
     """A whole definition removed in one place and added in another, the same but for its
     indentation, is a move (found as `git diff --color-moved` finds a moved block): splitting a
     file adds no line to measure. A definition edited on the way is new where it lands; a line
-    re-indented in place, a short run, and a second copy are not moves."""
+    re-indented in place and a short run are not moves, and a definition added twice is new in
+    both places: either could stand in the old one's place, and the one taken as moved could be
+    the one nothing runs."""
     into_class = ["    " + line for line in FUNCTION]
     gates = text("import re", "", "", "class Gates:", *into_class)
     moved = diff_of(
@@ -460,7 +462,7 @@ def test_a_definition_moved_unchanged_is_not_new_and_one_edited_is() -> None:
     assert check.changed_lines(short, NO_SOURCE.get, NO_SOURCE.get) == {DB: {4}}
     twice = text(*FUNCTION, *FUNCTION)
     copied = diff_of((POLICY, 10, FUNCTION, 9, []), (DB, 0, [], 1, twice.splitlines()))
-    assert check.changed_lines(copied, {DB: twice}.get, before) == {DB: {4, 5, 6}}  # one is new
+    assert check.changed_lines(copied, {DB: twice}.get, before) == {DB: {1, 2, 3, 4, 5, 6}}
 
 
 def test_a_body_moved_under_a_header_that_changed_is_a_move_of_the_body() -> None:
@@ -646,6 +648,18 @@ DOSE = text(
     "        return None",
 )
 LIMITS = "    low = 1\n    high = max(low * 16, 64)\n    names = ('low', 'high')\n"
+NUMBER = 'import re\n\n_NUMBER = re.compile(r"^\\d+$")\n\n\n'
+REWRITTEN = (
+    "def parse_dose(text, strict=True):\n    return float(text) if _NUMBER.match(text) else None\n"
+)
+# Eight functions a change leaves as they are, so that git reads a file renamed with them as
+# renamed (`-M`: at least half of it the same), as in the fourth re-check's `moves/repro_rename.py`.
+UNITS = "".join(
+    f"\n\ndef unit_{n}(value):\n    scaled = value * {n}\n    return scaled + {n}\n"
+    for n in range(1, 9)
+)
+WRAPPER = '"""The gate."""\nfrom mendari.routing import decide as _moved\n\n\n'
+WRAPPER += "def decide(*arguments):\n    return _moved(*arguments)\n"
 
 
 def indented(source: str) -> str:
@@ -813,11 +827,63 @@ NOT_MOVED = {
     "a whole function moved, another of its name left in its place": (
         {"gate.py": GATE},
         {
-            "gate.py": '"""The gate."""\nfrom mendari.routing import decide as _moved\n\n\n'
-            "def decide(*arguments):\n    return _moved(*arguments)\n",
+            "gate.py": WRAPPER,
             "routing.py": '"""Routing."""\n\n\n' + GATE,
         },
         "routing.py",
+    ),
+    # The fourth re-check's (its `moves/repro_rename.py`): what a move leaves behind was looked
+    # for under its file's old name, which a file renamed in the same change no longer has. The
+    # three, each in a file git reads as renamed (`RENAMED`).
+    "a rewritten function's old definition added elsewhere, its file renamed": (
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {"dosing.py": NUMBER + REWRITTEN + UNITS, "rates.py": DOSE},
+        "rates.py",
+    ),
+    "a rewritten function's old body given to a new one, its file renamed": (
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {
+            "dosing.py": NUMBER + REWRITTEN.replace(", strict=True", "") + UNITS,
+            "rates.py": DOSE.replace("def parse_dose(text):", "def parse_rate(text, unit='mg'):"),
+        },
+        "rates.py",
+    ),
+    "a whole function moved, another of its name left in its place, its file renamed": (
+        {"gate.py": '"""The gate."""\n\n\n' + GATE + UNITS},
+        {"gates.py": WRAPPER + UNITS, "routing.py": '"""Routing."""\n\n\n' + GATE},
+        "routing.py",
+    ),
+    # More of the family: the definition that takes the old one's place is where no file's old
+    # name finds it. In a file renamed past what git reads as a rename (to git, a file removed
+    # and another added), and in another file the change writes it into.
+    "a rewritten function's old definition added elsewhere, its file renamed past git's reading": (
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {"dosing.py": NUMBER + REWRITTEN, "rates.py": DOSE},
+        "rates.py",
+    ),
+    "a rewritten function's old definition added elsewhere, the rewritten one in another file": (
+        {"doses.py": NUMBER + DOSE + UNITS, "dosing.py": '"""Doses."""\n'},
+        {
+            "doses.py": NUMBER + UNITS.lstrip("\n"),
+            "dosing.py": '"""Doses."""\n' + NUMBER + REWRITTEN,
+            "rates.py": DOSE,
+        },
+        "rates.py",
+    ),
+}
+# The cases above whose file git reads as renamed: from its old name to its new one.
+RENAMED = {
+    "a rewritten function's old definition added elsewhere, its file renamed": (
+        "doses.py",
+        "dosing.py",
+    ),
+    "a rewritten function's old body given to a new one, its file renamed": (
+        "doses.py",
+        "dosing.py",
+    ),
+    "a whole function moved, another of its name left in its place, its file renamed": (
+        "gate.py",
+        "gates.py",
     ),
 }
 
@@ -831,9 +897,18 @@ def test_code_changed_on_the_way_or_under_another_header_is_not_moved(
     multi-line string's text re-indented, a class's body made a function's, and a rewritten
     function's old body given to a new one all passed as moved, and their changes passed at
     0% run (the second re-check's finding 3). A move is now the same code on both sides as `ast`
-    reads it, and a body one of the same kind of definition whose old one is gone."""
+    reads it, and a body one of the same kind of definition whose old one is gone: from the file
+    the old one became, whatever its name now (the fourth re-check's finding 1), and from every
+    file the change writes a definition of its name in."""
     before, after, landed = NOT_MOVED[case]
     hunks, read, read_before = committed(tmp_path, before, after)
+    renamed = {
+        (hunk.old_path, hunk.path)
+        for hunk in hunks
+        if None not in (hunk.old_path, hunk.path) and hunk.old_path != hunk.path
+    }
+    old_new = RENAMED.get(case)
+    assert renamed == ({tuple(f"src/mendari/{name}" for name in old_new)} if old_new else set())
     assert check.moves(hunks, read, read_before) == []
     path = f"src/mendari/{landed}"
     code = {number for number, line in enumerate(after[landed].splitlines(), 1) if line.strip()}
@@ -908,6 +983,52 @@ def test_code_moved_whole_and_re_indented_whole_is_still_moved(tmp_path: Path) -
     assert [(move.path, move.whole) for move in check.moves(hunks, read, read_before)] == [
         ("src/mendari/b.py", True),
         ("src/mendari/routes.py", True),
+    ]
+
+
+def test_a_definition_moved_out_of_or_within_a_renamed_file_is_still_moved(tmp_path: Path) -> None:
+    """What the rule of the fourth re-check's finding 1 keeps: a function moved out of a file the
+    same change renames, or within it, is moved; what the old file holds is read under its new
+    name, and only a definition of the moved one's name there, or one the change writes, stands
+    in its place. A definition of its name that the change leaves as it is, in another file the
+    change edits, does not."""
+    hunks, read, read_before = committed(
+        tmp_path / "out",
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {"dosing.py": NUMBER + UNITS.lstrip("\n"), "rates.py": DOSE},
+    )
+    assert {(hunk.old_path, hunk.path) for hunk in hunks if hunk.old_path and hunk.path} == {
+        ("src/mendari/doses.py", "src/mendari/dosing.py")
+    }
+    assert [(m.path, m.old_path, m.whole) for m in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/rates.py", "src/mendari/doses.py", True)
+    ]
+    hunks, read, read_before = committed(
+        tmp_path / "within",
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {"dosing.py": NUMBER + UNITS.lstrip("\n") + "\n\n" + DOSE},
+    )
+    assert {(hunk.old_path, hunk.path) for hunk in hunks} == {
+        ("src/mendari/doses.py", "src/mendari/dosing.py")
+    }
+    (move,) = check.moves(hunks, read, read_before)
+    assert (move.path, move.old_path, move.whole) == (
+        "src/mendari/dosing.py",
+        "src/mendari/doses.py",
+        True,
+    )
+    elsewhere = "def parse_dose(value):\n    return value\n\n\nLIMIT = 3\n"
+    hunks, read, read_before = committed(
+        tmp_path / "beside",
+        {"doses.py": NUMBER + DOSE + UNITS, "other.py": elsewhere},
+        {
+            "doses.py": NUMBER + UNITS.lstrip("\n"),
+            "rates.py": DOSE,
+            "other.py": elsewhere.replace("LIMIT = 3", "LIMIT = 4"),
+        },
+    )
+    assert [(m.path, m.whole) for m in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/rates.py", True)
     ]
 
 
