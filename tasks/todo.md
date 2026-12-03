@@ -67,8 +67,8 @@ automated.
     as floors are; every file measured; the gate code run whole; the lines a change touches at
     90%, by any line of a statement, what coverage does not measure named, and with no whole
     definition or body a move brought (the same code on both sides as `ast` reads it, a body
-    under the same kind of definition, either's old one gone and either in no function or block
-    more than it was), each move named (main's last 60
+    under the same kind of definition, either's old one gone, under no block it was not under,
+    each by its header, and in no more functions), each move named (main's last 60
     changes: median 95.7%, 11 under 90%); floors, threshold and records held against a pull
     request's base and against main. The gate code's mutation score 100%: 1,754 mutants, 1,739
     killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,

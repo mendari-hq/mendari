@@ -794,6 +794,22 @@ NOT_MOVED = {
         },
         "routing.py",
     ),
+    "a whole function moved from under one condition to under another": (
+        {"gate.py": "URGENT = True\nif URGENT:\n" + indented(GATE)},
+        {
+            "gate.py": "URGENT = True\n",
+            "routing.py": '"""Routing."""\n\nLEGACY = False\nif LEGACY:\n' + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved from one loop into a loop over something else": (
+        {"gate.py": "for _ in range(1):\n" + indented(GATE)},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\nfor _ in ():\n' + indented(GATE),
+        },
+        "routing.py",
+    ),
     "a whole function moved, another of its name left in its place": (
         {"gate.py": GATE},
         {
@@ -875,6 +891,24 @@ def test_code_moved_whole_and_re_indented_whole_is_still_moved(tmp_path: Path) -
     )
     (move,) = check.moves(hunks, read, read_before)
     assert (move.path, move.first, move.last, move.whole) == ("src/mendari/counts.py", 1, 3, True)
+    # Under the same condition elsewhere, and from one function's body into another's (#388's
+    # handlers, from `create_app` into the `add_*_routes` it calls): a function counts by its
+    # kind, a block by its header.
+    checking = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n"
+    hunks, read, read_before = committed(
+        tmp_path / "same-condition-another-function",
+        {"a.py": checking + indented(GATE), "app.py": nested},
+        {
+            "a.py": checking + "    pass\n",
+            "b.py": checking + indented(GATE),
+            "app.py": "def create_app(app):\n    return app\n",
+            "routes.py": "def add_counts(app):\n" + indented(helper) + "    return app\n",
+        },
+    )
+    assert [(move.path, move.whole) for move in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/b.py", True),
+        ("src/mendari/routes.py", True),
+    ]
 
 
 def test_a_body_moved_within_its_file_is_moved_and_one_left_behind_is_not(tmp_path: Path) -> None:
