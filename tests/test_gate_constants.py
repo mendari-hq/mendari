@@ -22,9 +22,10 @@ at its edge.
   false only while the field is a `bool`.
 - That every value a class's body binds is in one of these tables, and that every value at
   module level is plain data (`plain_data`), compared by what it holds: a function, a lambda or
-  a `functools.partial` compares by identity, so a table naming it would hold nothing; and each
-  of exactly its kind, since a subclass may hold what `==` never compares (a `defaultdict`'s
-  function).
+  a `functools.partial` compares by identity, so a table naming it would hold nothing; each of
+  exactly its kind, since a subclass may hold what `==` never compares (a `defaultdict`'s
+  function); and each compared with the kind of everything in it (`typed`), since `==` takes a
+  `StrEnum`'s member for its text, and the gate code tells them apart.
 
 Each table is read from the code and compared whole: a value changed, or a bound, a field or a
 name added or removed, fails here until this file says the same. A change to what the gate holds
@@ -1230,13 +1231,51 @@ def test_a_value_held_by_identity_holds_nothing_and_is_refused() -> None:
     assert not any(plain_data(value) for value in subclasses)
 
 
+def typed(value: Any) -> Any:
+    """`value` as plain data with the exact kind of each thing in it, so that comparing two of
+    them compares kinds as well as what `==` compares: a `StrEnum`'s member equals its text,
+    `True` equals `1`, and `1` equals `1.0`, though the gate code tells each from the other
+    (`gate is Gate.AUTO`). A mapping or a set is compared whatever its order."""
+    kind = type(value)
+    if kind in (tuple, list):
+        return (kind.__name__, [typed(item) for item in value])
+    if kind in (set, frozenset):
+        return (kind.__name__, sorted((typed(item) for item in value), key=repr))
+    if kind is dict:
+        return ("dict", sorted(((typed(k), typed(v)) for k, v in value.items()), key=repr))
+    if get_origin(value) is Literal:
+        return ("Literal", [typed(choice) for choice in get_args(value)])
+    if isinstance(value, Enum):
+        return (f"{kind.__module__}.{kind.__qualname__}", value.name)
+    if kind is re.Pattern:
+        return ("Pattern", value.pattern, value.flags)
+    return (kind.__name__, value)
+
+
+def test_a_value_of_another_kind_inside_a_table_is_not_as_written() -> None:
+    """`==` compares what a value holds, not always its kind: `EFFECT_GATES` written with each
+    gate's text in place of its member passed the table here (plain data, a `dict` equal to the
+    one written), and `gate_of` then left an action whose arguments hold free text at `auto`,
+    since it tells a gate by identity (`gate is Gate.AUTO`; fix 5, the third re-check's finding
+    4's family). The tables compare each value's kind too, at every depth (`typed`)."""
+    as_written = dict(policy.EFFECT_GATES)
+    strings = {effect: gate.value for effect, gate in as_written.items()}
+    assert strings == as_written  # what `==` misses
+    assert typed(strings) != typed(as_written)
+    same = [((1, "x"), (1, "x")), ({"a": frozenset({2, 1})}, {"a": frozenset({1, 2})})]
+    assert all(typed(one) == typed(other) for one, other in same)
+    other_kinds: list[tuple[Any, Any]] = [((1, True), (1.0, 1)), ({"a": 0}, {"a": False})]
+    other_kinds += [(RiskLevel.CLINICAL_SUPPORT, int(RiskLevel.CLINICAL_SUPPORT))]
+    assert all(one == other and typed(one) != typed(other) for one, other in other_kinds)
+
+
 def test_every_value_the_gate_code_names_at_module_level_is_as_written() -> None:
     assert module_names() == set(CONSTANTS)
     for name, expected in CONSTANTS.items():
         module, _, short = name.rpartition(".")
         held = getattr(next(m for m in MODULES if m.__name__ == module), short)
         assert plain_data(held), f"{name} is held by identity, which holds nothing"
-        assert type(held) is type(expected) and held == expected, name
+        assert typed(held) == typed(expected), name
 
 
 def test_every_enumeration_of_the_gate_code_is_as_written() -> None:
