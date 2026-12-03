@@ -29,10 +29,13 @@ name added or removed, fails here until this file says the same. A change to wha
 an agent to is so made on purpose and seen in review, as a mutant of a function is killed by a
 test. Where a type decides an outcome, a test of the behaviour holds it too: a label or an
 action a manifest never automates, however it writes false (`tests/test_policy.py`,
-`tests/test_action_decisions.py`); a risk level outside the five, refused
-(`tests/test_policy.py`); a value of another kind anywhere in a manifest, refused and never a
-crash (`tests/test_manifest_hostile.py`). A lambda anywhere but in a function's body, which
-nothing would mutate, is refused by the shape rule (`tests/test_mutation_score.py`)."""
+`tests/test_action_decisions.py`); a risk level outside the five, refused, and a rule's score
+bounds holding as the numbers they are written as (`tests/test_policy.py`); a value of another
+kind anywhere in any agent's manifest, refused, or loaded and decided, never a crash
+(`tests/test_manifest_hostile.py`). A type no behaviour holds decides no outcome (each was
+tried: what it lets in, the type as written lets in too, or nothing reads it to decide). A
+lambda anywhere but in a function's body, which nothing would mutate, is refused by the shape
+rule (`tests/test_mutation_score.py`)."""
 
 from __future__ import annotations
 
@@ -1317,8 +1320,8 @@ def test_every_statement_of_a_class_s_body_is_as_written() -> None:
     manifest's `allow_auto: "false"` then automated that label (the second re-check's finding
     1). Each class is held whole, as written: its bases, and every statement of its body but its
     docstring and its methods, each field's annotation and `Field(...)` call among them. What a
-    type decides is held by behaviour too (`tests/test_policy.py`, `tests/test_actions.py`,
-    `tests/test_manifest_hostile.py`)."""
+    type decides is held by behaviour too (`tests/test_policy.py`,
+    `tests/test_action_decisions.py`, `tests/test_manifest_hostile.py`)."""
     assert class_bodies() == CLASS_BODIES
 
 

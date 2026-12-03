@@ -16,8 +16,10 @@ from pydantic import ValidationError
 
 from mendari import load_agent
 from mendari.core import patterns, re2_syntax
+from mendari.core.policy import apply_policy, gate_words, matches
 from mendari.core.spec import AgentManifest
 from mendari.errors import AgentValidationError
+from mendari.providers import Answer, ProviderInfo
 from tests.conftest import ROOT, TRIAGE_DIR
 
 SCHEMA_LINE = "schema: schemas/input.schema.json"
@@ -57,7 +59,15 @@ OTHER_KINDS: list[Any] = [
     None, True, False, 0, -1, 1.5, "x", "0.5", "false", [], ["x"], [1], {}, {"x": "y"}, [{}],
     {"x": {}},
 ]  # fmt: skip
-ACTIONS_MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
+AGENTS = {
+    "triage": TRIAGE_DIR,
+    "clinical-review": ROOT / "tests" / "fixtures" / "agents" / "clinical-review",
+    "chart-summary": ROOT / "tests" / "fixtures" / "agents" / "chart-summary",
+    "actions-mini": ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini",
+    "written-mini": ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini",
+    "portal-message-agent": ROOT / "agents" / "portal-message-agent",
+}
+INFO = ProviderInfo(slot="test", variant="test", type="test")
 
 
 def _every_path(node: Any, at: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
@@ -73,15 +83,38 @@ def _every_path(node: Any, at: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
     return found
 
 
-@pytest.mark.parametrize("folder", [TRIAGE_DIR, ACTIONS_MINI], ids=["triage", "actions-mini"])
-def test_a_value_of_another_kind_anywhere_is_refused_never_a_crash(folder: Path) -> None:
-    """A manifest is another party's file: whatever kind of value stands anywhere in it, it
-    loads or it is refused, as a validation error that names where, and nothing else is raised.
-    A field's type holds this wherever code reads the value: typed `Any`, a threshold written
-    `"0.5"` raised a TypeError, and a list for `policy.primary` or a rule's recommendation an
-    unhashable one (the second re-check's finding 1)."""
-    raw = yaml.safe_load((folder / "agent.yaml").read_text())
-    AgentManifest.model_validate(raw)
+def _decided(manifest: AgentManifest) -> None:
+    """`manifest`'s policy, applied to a sure answer to each of its questions (its first label,
+    and a score question's level's score as its value), every rule's condition matched, and each
+    action's gate said: what a decision reads of the manifest, read."""
+    answers = {}
+    for name, question in manifest.questions.items():
+        label = question.labels[0]
+        value = question.levels[label].score if question.levels else None
+        answers[name] = Answer(name, label, 0.95, {label: 0.95}, INFO, value=value)
+    running = {name: slot.use for name, slot in manifest.providers.items()}
+    apply_policy(manifest, answers, {}, None, running)
+    for rule in manifest.policy.rules:
+        matches(rule.when, answers.get(rule.when.question))
+    for spec in manifest.actions.values():
+        gate_words(spec.effect, allow_auto=spec.allow_auto, free_text=spec.free_text)
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_value_of_another_kind_anywhere_is_refused_or_decided_never_a_crash(agent: str) -> None:
+    """A manifest is another party's file: whatever kind of value stands anywhere in it, it is
+    refused, as a validation error that names where, or it loads and a decision reads it; nothing
+    else is raised, as it loads or as it decides. A field's type holds this wherever code reads
+    the value: typed `Any`, a threshold written `"0.5"` raised a TypeError as the manifest
+    loaded, a list for `policy.primary` or a rule's recommendation an unhashable one, and a score
+    bound written as a word loaded and then raised in every decision of its rule (the second
+    re-check's finding 1). Every agent the tests and the product hold, and the clinical-review
+    fixture's rule given its upper score bound too, so that each field a condition holds is
+    there to replace."""
+    raw = yaml.safe_load((AGENTS[agent] / "agent.yaml").read_text())
+    if agent == "clinical-review":
+        raw["policy"]["rules"][0]["when"]["max_score"] = 3.0  # the highest level's score
+    _decided(AgentManifest.model_validate(raw))
     crashed = []
     for path in _every_path(raw):
         for value in OTHER_KINDS:
@@ -91,11 +124,20 @@ def test_a_value_of_another_kind_anywhere_is_refused_never_a_crash(folder: Path)
                 node = node[key]
             node[path[-1]] = value
             try:
-                AgentManifest.model_validate(edited)
+                manifest = AgentManifest.model_validate(edited)
             except ValidationError:
                 continue
             except Exception as error:  # anything but a refusal is what fails
-                crashed.append(f"{'.'.join(map(str, path))} = {value!r}: {type(error).__name__}")
+                crashed.append(
+                    f"{'.'.join(map(str, path))} = {value!r}, as it loads: {error!r}"[:200]
+                )
+                continue
+            try:
+                _decided(manifest)
+            except Exception as error:  # a manifest that loads is decided by
+                crashed.append(
+                    f"{'.'.join(map(str, path))} = {value!r}, as it decides: {error!r}"[:200]
+                )
     assert crashed == []
 
 

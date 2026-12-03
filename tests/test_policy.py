@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import yaml
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
@@ -12,7 +13,7 @@ from mendari import Agent, GovernanceOverride, Outcome, Priority, RiskLevel, loa
 from mendari.core.policy import PolicyInputs, apply_policy, threshold_reason
 from mendari.core.spec import AgentManifest, Risk
 from mendari.providers import Answer, ProviderInfo
-from tests.conftest import TRIAGE_DIR
+from tests.conftest import CLINICAL_DIR, TRIAGE_DIR
 
 INFO = ProviderInfo(slot="test", variant="test", type="test")
 # The variants running: the triage fixture's policy automates only while its screen runs an
@@ -253,6 +254,31 @@ def test_a_risk_level_outside_the_five_is_refused(triage_agent: Agent, level: An
     with pytest.raises(ValidationError) as refused:
         AgentManifest.model_validate(raw)
     assert [error["loc"] for error in refused.value.errors()] == [("risk", "level")]
+
+
+@pytest.mark.parametrize("bounds", [(1.5, 2.5), ("1.5", "2.5")], ids=["numbers", "quoted"])
+def test_a_rule_s_score_bounds_hold_as_the_numbers_they_are_written_as(bounds: Any) -> None:
+    """A rule's score bounds are compared with the expected score (`matches`), so what makes
+    `"2.5"` a bound is the field's type, `float`: typed `Any`, a bound written as a word loaded,
+    and every decision the rule read then raised (the second re-check's finding 1, probed over
+    every field a decision reads). Written as a number or quoted, each bound holds as that
+    number: the clinical-review fixture's severity rule matches from one to the other, both
+    included, and nowhere else."""
+    raw = yaml.safe_load((CLINICAL_DIR / "agent.yaml").read_text())
+    when = raw["policy"]["rules"][0]["when"]
+    when["min_score"], when["max_score"] = bounds
+    manifest = AgentManifest.model_validate(raw)
+    assert (manifest.policy.rules[0].when.min_score, manifest.policy.rules[0].when.max_score) == (
+        1.5,
+        2.5,
+    )
+
+    def severity(value: float) -> dict[str, Answer]:
+        expected = Answer("severity", "moderate", 0.9, {"moderate": 0.9}, INFO, value=value)
+        return {"disposition": answer("disposition", "self_care", 0.95), "severity": expected}
+
+    rules = [apply_policy(manifest, severity(v), {}).rule for v in (1.4, 1.5, 2.0, 2.5, 2.6)]
+    assert rules == [None, "moderate-or-worse", "moderate-or-worse", "moderate-or-worse", None]
 
 
 def test_risk_level_4_is_never_autonomous(triage_agent: Agent) -> None:
