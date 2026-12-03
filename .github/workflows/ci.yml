@@ -221,10 +221,10 @@ jobs:
     # `test (3.12)` 11.0 to 17.4, and their combining ended from 303 s before `test (3.12)` to
     # 111 s after it: in five of those runs a pull request waited no longer for it, in three up
     # to 111 s longer. No test holds a bound of time under the tracer (tests/support/timing.py).
-    # The browser suite is not measured: it reaches 2
-    # statements and 3 branches the rest does not, for 4.7 minutes more, and its value is the
-    # console's JavaScript, which coverage.py does not see. Its parts are held by the job
-    # `coverage`, which fails when one did not succeed.
+    # The browser suite is not measured: it reaches 2 statements and 3 branches the rest does
+    # not, for 4.7 minutes more, and its value is the console's JavaScript, which coverage.py
+    # does not see. Its parts are held by the job `coverage`, which fails when one did not
+    # succeed.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
