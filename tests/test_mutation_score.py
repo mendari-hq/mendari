@@ -974,7 +974,28 @@ def outside_the_shape(source: str) -> list[str]:
             for at, item in enumerate(node.body):
                 if not (at == 0 and docstring(item)) and not plain(item, in_class=True):
                     found.append(f"line {item.lineno}: {type(item).__name__} in {node.name}")
+    found += [f"line {line}: a lambda outside a function's body" for line in lambdas(tree)]
     return found
+
+
+def lambdas(tree: ast.AST) -> list[int]:
+    """The line of each lambda that is not in a function's body: in a value at module or class
+    level, a decorator, a parameter's default or a class's bases. mutmut mutates a function's
+    body only, and a table holds a function by identity, so the code of such a lambda was
+    mutated by nothing and held by nothing (the second re-check's finding 7: a rule of `gate_of`
+    moved into a table of lambdas dropped four of its mutants, and every check passed)."""
+    found = []
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Lambda):
+            found.append(node.lineno)
+        for name, value in ast.iter_fields(node):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and name == "body":
+                continue  # mutmut's: a lambda there is mutated
+            items = value if isinstance(value, list) else [value]
+            todo += [item for item in items if isinstance(item, ast.AST)]
+    return sorted(found)
 
 
 def test_the_gate_code_is_where_mutmut_mutates_it_and_both_checks_look() -> None:
@@ -982,7 +1003,8 @@ def test_the_gate_code_is_where_mutmut_mutates_it_and_both_checks_look() -> None
     functions and classes, and a class's body only a docstring, assignments of one name, fields
     and functions: every function is where mutmut makes its mutants, and every value where
     `tests/test_gate_constants.py` holds it as written. A block at either level (an `if`, a
-    `try`, a `with`), an unpacking, a class in a class, fail here first."""
+    `try`, a `with`), an unpacking, a class in a class, and a lambda anywhere but in a
+    function's body (its code would be mutated by nothing), fail here first."""
     for path in GATE:
         assert outside_the_shape((ROOT / path).read_text(encoding="utf-8")) == [], path
     assert outside_the_shape(HIDDEN) == [
@@ -995,6 +1017,25 @@ def test_the_gate_code_is_where_mutmut_mutates_it_and_both_checks_look() -> None
         "line 1: Assign at module level",
         "line 3: ClassDef in C",
     ]
+    # The re-check's table of lambdas, and a lambda in each other place code runs at import.
+    tables = (
+        "_UNVOUCHED = {True: lambda gate: gate, False: lambda gate: max(gate, 1)}\n"
+        "class C:\n"
+        "    n: int = Field(default_factory=lambda: 3)\n"
+        "@decorated(lambda: 1)\n"
+        "def f(key=lambda value: value):\n"
+        "    return sorted([2, 1], key=lambda value: -value)\n"
+        "class D(base(lambda: 1)):\n"
+        "    x: int\n"
+    )
+    assert outside_the_shape(tables) == [
+        "line 1: a lambda outside a function's body",
+        "line 1: a lambda outside a function's body",
+        "line 3: a lambda outside a function's body",
+        "line 4: a lambda outside a function's body",
+        "line 5: a lambda outside a function's body",
+        "line 7: a lambda outside a function's body",
+    ]  # not line 6's, in `f`'s body, which mutmut mutates
 
 
 GRAPHED = {

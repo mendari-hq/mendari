@@ -16,7 +16,9 @@ at its edge.
 - Each default a function gives a parameter (mutmut changes `True`, `False`, a number or a
   string there, and leaves `None` and `()` as they are), and each decorator, which says which
   field a validator holds and when it runs.
-- That every value a class's body binds is in one of these tables.
+- That every value a class's body binds is in one of these tables, and that every value at
+  module level is plain data (`plain_data`), compared by what it holds: a function, a lambda or
+  a `functools.partial` compares by identity, so a table naming it would hold nothing.
 
 Each table is read from the code and compared whole: a value changed, or a bound, a field or a
 name added or removed, fails here until this file says the same. A change to what the gate holds
@@ -844,11 +846,44 @@ def test_a_value_is_seen_wherever_the_module_binds_it() -> None:
     }  # fmt: skip
 
 
+def plain_data(value: Any) -> bool:
+    """Whether `value` is compared by what it holds, never by what it is: text, a number, a
+    truth value, None, an enumeration's member, a compiled pattern, a `Literal` of such, or a
+    tuple, list, set or mapping of such. A function, a lambda, a `functools.partial` or another
+    object compares by identity, so a table that names it holds nothing of what it does."""
+    if value is None or isinstance(value, str | bytes | int | float | Enum | re.Pattern):
+        return True
+    if get_origin(value) is Literal:
+        return all(plain_data(choice) for choice in get_args(value))
+    if isinstance(value, tuple | list | frozenset | set):
+        return all(plain_data(item) for item in value)
+    if isinstance(value, dict):
+        return all(plain_data(key) and plain_data(item) for key, item in value.items())
+    return False
+
+
+def test_a_value_held_by_identity_holds_nothing_and_is_refused() -> None:
+    """The second re-check's finding 7: a rule of `gate_of` moved into a table of lambdas at
+    module level (`{True: lambda ..., False: lambda ...}`) was mutated by nothing, and held by
+    nothing: `==` on a function is identity, so `CONSTANTS` naming the table itself passed. A
+    value at module level is plain data (`plain_data`), and the shape rule refuses a lambda
+    anywhere but in a function's body (`tests/test_mutation_score.py`)."""
+    import functools
+
+    held = [3, "x", b"x", 0.5, True, None, RiskLevel.CLINICAL_SUPPORT, re.compile("x")]
+    held += [Literal["a", "b"], (1, "x"), frozenset({"a"}), {"a": (1, re.compile("y"))}]
+    assert all(plain_data(value) for value in held)
+    by_identity = [lambda: 1, max, functools.partial(max, 1), object(), {True: lambda: 1}]
+    by_identity += [(1, max), {"a": {"b": print}}, int]
+    assert not any(plain_data(value) for value in by_identity)
+
+
 def test_every_value_the_gate_code_names_at_module_level_is_as_written() -> None:
     assert module_names() == set(CONSTANTS)
     for name, expected in CONSTANTS.items():
         module, _, short = name.rpartition(".")
         held = getattr(next(m for m in MODULES if m.__name__ == module), short)
+        assert plain_data(held), f"{name} is held by identity, which holds nothing"
         assert type(held) is type(expected) and held == expected, name
 
 
