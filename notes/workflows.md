@@ -1,9 +1,10 @@
 # Workflows: an agent with several decisions, and the runs that link them
 
-Status: design, for the owner's approval (2026-12-03). Nothing in it is built before the owner
-approves it. Then comes a plan (`notes/plans/`). Each wave then gets its own design review before
-any code, its own decision record and its own pull request, as the engineering program's waves
-do (`notes/engineering.md`, "How each wave is built"). A builder check (a reader who wrote none
+Status: approved by the owner on 2026-12-03 ("approve"). W1's plan is
+`notes/plans/w1-workflow-runs.md`; each later wave gets its own plan when its turn comes. Each
+wave then gets its own design review before any code, its own decision record and its own pull
+request, as the engineering program's waves do (`notes/engineering.md`, "How each wave is
+built"). A builder check (a reader who wrote none
 of it, asked what they would have to guess) read the first draft; its questions are settled
 below and marked as the lead's calls.
 
