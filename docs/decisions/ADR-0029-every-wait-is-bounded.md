@@ -827,12 +827,12 @@ Left as they are:
   before the job waits: one call a window more than the account's pace needs.
 - While a run waits at its account's limit, live decisions on the same key are turned away
   ("What it costs"). Nothing but asking in turn leaves them room.
-- A hang seen once in four local Postgres runs was not reproduced in six whole runs since, five
-  of them with every thread set to be dumped once a test passed 300 s: none did. Three ran on a
-  test container started without the settings CI gives it (14, 18 and 44 minutes, checkpoints up
-  to 429 s; the first such container logged 509 and 639 s), three with them (9, 11 and 28
-  minutes, the last with the machine's load up to 139; their longest checkpoints, 67 and 183 s,
-  are writes Postgres spreads over its interval on purpose, with their sync at milliseconds).
+- A hang seen once in four local Postgres runs was not reproduced in nine whole runs since,
+  eight of them with every thread set to be dumped once a test passed 300 s: none did. Three ran
+  on a test container started without the settings CI gives it (14, 18 and 44 minutes,
+  checkpoints up to 429 s; the first such container logged 509 and 639 s), six with them (9 to
+  28 minutes, at the machine's load up to 139; their longest checkpoints, 67 to 273 s, are
+  writes Postgres spreads over its interval on purpose, with their sync at milliseconds).
   What was seen fits a container that syncs to disk: there a commit waits for its log's `fsync`,
   and a checkpoint that cannot keep up holds every commit for minutes. CI's container does not
   sync, and no run on one like it stopped. Not proven: the hang itself was never caught.
