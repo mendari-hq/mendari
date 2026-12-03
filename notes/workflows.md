@@ -567,7 +567,9 @@ the lead's working notes, outside the repository (`handoff/w1-plan-review/` and
     shadow header.
   - CDS Hooks calls and the SMART launch refuse them.
   - An empty or malformed `after` is refused, never read as no link.
-  - A shadow value that is neither a yes nor a no is refused, where until now it was read as live.
+  - Shadow mode is read from every value sent, by query and header, and any yes wins.
+  - A shadow header value that is neither a yes nor a no is refused, where until now the
+    header read it as live. The query's words are kept, in any case.
 - **Links stay inside an organization.** A link is held to the organization its decision will be
   recorded for. This matters where no organization is set (open mode, `mendari mcp`), and not only
   where one is.
