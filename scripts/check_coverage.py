@@ -51,12 +51,20 @@ together. This reads the JSON report of that data and holds it to
   function or a class, its decorators included), or the whole body of one whose header
   changed, that the change removed in one place and added in another, the same code on both
   sides as `ast` reads it (re-indented whole, its docstrings as Python 3.13 compiles them), a
-  body under a header of the same kind of definition whose old one is gone (`moves`), so that
-  splitting a file is not new code. Nothing else is a move, so new code cannot pass as moved
+  body under a header of the same kind of definition; either only where its old definition is
+  gone from its file, and where it sits in no function and no block (an `if` or its `else`, a
+  `try`'s parts, a handler, a `with`, a loop, a `case`) more than it did, kind by kind, since
+  code moved under a new `def` or `if` runs later, or never; into a class, or out of a
+  function, it runs as soon as it did (`moves`), so that splitting a file is not new code.
+  Nothing else is a move, so new code cannot pass as moved
   because the change removed its twin elsewhere (the re-check: an `except ValueError:` and its
   `return None`), nor because its lines, each stripped, are an old definition's (the second
   re-check: a line re-nested into an `if` on the way, a string's text re-indented, a class's
-  body under a function's header, a rewritten function's old body given to a new one). On main's
+  body under a function's header, a rewritten function's old body given to a new one), nor
+  because a definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or with its
+  old definition left in its file, rewritten (the third re-check: a class moved into a
+  function, a function under a false `if`, a rewritten function's old definition added whole
+  elsewhere, a body under a nested function's header). On main's
   last 60 changes (2026-11-30) this kept the moves of the two refactors that only moved code,
   4,721 of the 5,489 lines matched by content alone in `core/audit.py`'s split into a package
   (#387) and 2,524 of 2,910 in `server/app.py`'s into route modules (#388), the rest code at
@@ -65,7 +73,10 @@ together. This reads the JSON report of that data and holds it to
   functions those changes wrote or edited, matched to lines removed elsewhere (twins, and code
   reworked as it moved), and code at module level: each now counted where it lands. Held to
   the same code on both sides (the second re-check's finding 3), it excuses the same 7,473 of
-  the 76,090 lines those 60 changes added, and the same 11 of them fail. The
+  the 76,090 lines those 60 changes added, and the same 11 of them fail; and held to where the
+  code sits and to its old definition being gone (the third re-check's finding 1), the same
+  again, 342 whole definitions and 16 bodies moved, none of them deeper or left behind
+  (2026-12-03, the third re-check's `cost_whole_rule.py`). The
   threshold is set from evidence that `--history N` reproduces: what the suite runs of the
   statements and branches each of main's last N changes left standing (`git blame`, each line
   of a statement counted with it). On 2026-11-30, of the last 60 (the newest
@@ -98,6 +109,7 @@ import math
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -497,8 +509,8 @@ class Suite:
     """A function's or a class's lines in a file: from its first line (its first decorator's)
     to its last, and the first line of its body (None where the body shares the header's
     line); what kind of definition it is (`FunctionDef`, `AsyncFunctionDef`, `ClassDef`), its
-    name in the file (`create_app.health`, `Gates.held`), and what it and its body are
-    (`_meaning`)."""
+    name in the file (`create_app.health`, `Gates.held`), what it and its body are
+    (`_meaning`), and what it sits in (`within`)."""
 
     first: int
     last: int
@@ -507,6 +519,23 @@ class Suite:
     name: str = ""
     whole: str = ""
     inner: str = ""
+    # The functions and blocks it sits in, outermost first: `function` for each function, and
+    # each block by its kind and its part (`If.body`, `If.orelse`, `Try.handlers`,
+    # `ExceptHandler.body`, `Try.finalbody`, `For.body`, `With.body`, `match_case.body`...). A
+    # class is none of them: a class's body runs where the class statement does.
+    within: tuple[str, ...] = ()
+
+
+# The parts of a statement whose code runs only on a condition, in a loop, under a handler or a
+# context: code moved into one runs later than it did, or never.
+_BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
+
+
+def _deeper(now: Sequence[str], was: Sequence[str]) -> list[str]:
+    """What `now` sits in that `was` did not, kind by kind: each function or block more of a
+    kind than before. None for code moved into a class, or out of a function or a block, which
+    runs as soon as it did."""
+    return sorted((Counter(now) - Counter(was)).elements())
 
 
 def _meaning(node: ast.AST | list[ast.stmt]) -> str:
@@ -534,8 +563,9 @@ def _docstrings_cleaned(tree: ast.Module) -> ast.Module:
 
 
 def suites(source: str | None) -> list[Suite]:
-    """Each function and class `source` defines, at any depth, each before what it holds; none
-    for a source that is not there or does not parse."""
+    """Each function and class `source` defines, at any depth, each before what it holds, with
+    the functions and blocks it sits in; none for a source that is not there or does not
+    parse."""
     if source is None:
         return []
     try:
@@ -544,27 +574,38 @@ def suites(source: str | None) -> list[Suite]:
         return []
     found = []
 
-    def walk(node: ast.AST, prefix: str) -> None:
-        for child in ast.iter_child_nodes(node):
-            if not isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                walk(child, prefix)
-                continue
-            first = min([child.lineno, *(item.lineno for item in child.decorator_list)])
-            body = child.body[0].lineno
-            found.append(
-                Suite(
-                    first,
-                    child.end_lineno or child.lineno,
-                    body if body > child.lineno else None,
-                    type(child).__name__,
-                    f"{prefix}{child.name}",
-                    _meaning(child),
-                    _meaning(child.body),
-                )
-            )
-            walk(child, f"{prefix}{child.name}.")
+    def walk(node: ast.AST, prefix: str, within: tuple[str, ...]) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            within = (*within, "function")
+        block = isinstance(node, ast.stmt | ast.ExceptHandler | ast.match_case) and not isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+        )
+        for field_name, value in ast.iter_fields(node):
+            part = (*within, f"{type(node).__name__}.{field_name}")
+            inside = part if block and field_name in _BLOCKS else within
+            for child in value if isinstance(value, list) else [value]:
+                if not isinstance(child, ast.AST):
+                    continue
+                if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                    first = min([child.lineno, *(item.lineno for item in child.decorator_list)])
+                    body = child.body[0].lineno
+                    found.append(
+                        Suite(
+                            first,
+                            child.end_lineno or child.lineno,
+                            body if body > child.lineno else None,
+                            type(child).__name__,
+                            f"{prefix}{child.name}",
+                            _meaning(child),
+                            _meaning(child.body),
+                            inside,
+                        )
+                    )
+                    walk(child, f"{prefix}{child.name}.", inside)
+                else:
+                    walk(child, prefix, inside)
 
-    walk(tree, "")
+    walk(tree, "", ())
     return sorted(found, key=lambda suite: (suite.first, -suite.last))
 
 
@@ -597,6 +638,20 @@ def _span(first: int, last: int) -> str:
     return f"line {first}" if first == last else f"lines {first}-{last}"
 
 
+def _where_moved(suite: Suite, was: Suite, path: str, old_path: str, left: Sequence[Suite]) -> bool:
+    """Whether `suite` (in `path` after the change), which was `was` (in `old_path` before it,
+    which now defines `left`), is where a move leaves it: its old definition gone from its file
+    (one rewritten in place, its old code now another's, is not moved; the one it became, in its
+    own file, is not its old one), and in no function or block more than it was, kind by kind
+    (one moved under a new `def` or `if` runs later, or never)."""
+    stays = [
+        held
+        for held in left
+        if held.name == was.name and not (path == old_path and held.first == suite.first)
+    ]
+    return not stays and not _deeper(suite.within, was.within)
+
+
 def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move]:
     """What a change moved: a whole definition (a function or a class, its decorators
     included), or the whole body of one whose header changed, that the change removed in one
@@ -609,8 +664,11 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     as `ast` reads it (`_meaning`): re-indented whole, it is the same; with a line now under
     another `if`, an `else` now another `if`'s, a string's text changed, it is not. A body moved
     is one of the same kind of definition (a class's body under a function's header runs on a
-    call, not on import), whose old definition is gone from its file (a function rewritten in
-    place, its old body now another's, is not moved). Nothing else a run holds is a move: a
+    call, not on import). Either, a whole definition or a body, is moved only where its old
+    definition is gone from its file (a function rewritten in place, its old code now
+    another's, is not moved), and where it sits in no function and no block more than it did,
+    kind by kind (`Suite.within`, `_deeper`): a class moved into a function, or a function under
+    an `if`, runs later, or never, and is new code there. Nothing else a run holds is a move: a
     statement or a clause equal to one removed elsewhere (an `except ValueError:` and its
     `return None`), or a function whose one statement is, is new code where it is added, so a
     change cannot pass new code as moved by removing its twin. A line re-indented in place is
@@ -654,19 +712,25 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
         into, out = hunks[index], hunks[source]
         if into.path is None or out.old_path is None:
             continue
-        if out.old_path not in before:
-            before[out.old_path] = suites(read_before(out.old_path))
+        old_path = out.old_path
+        if old_path not in before:
+            before[old_path] = suites(read_before(old_path))
         first, last = into.added[at][0], into.added[at + size - 1][0]
         shift = out.removed[start][0] - first  # a line here, as a line there
-        wholes = {(suite.first, suite.last): suite for suite in before[out.old_path]}
-        bodies = {(suite.body, suite.last): suite for suite in before[out.old_path] if suite.body}
+        wholes = {(suite.first, suite.last): suite for suite in before[old_path]}
+        bodies = {(suite.body, suite.last): suite for suite in before[old_path] if suite.body}
+        left = suites_after(old_path)  # what the old file defines after the change
         taken: list[tuple[int, int]] = []
         for suite in suites_after(into.path):
             if any(low <= suite.first and suite.last <= high for low, high in taken):
                 continue  # in a definition or a body already moved
             whole = first <= suite.first and suite.last <= last
             was = wholes.get((suite.first + shift, suite.last + shift)) if whole else None
-            if was is not None and was.whole == suite.whole:
+            if (
+                was is not None
+                and was.whole == suite.whole
+                and _where_moved(suite, was, into.path, old_path, left)
+            ):
                 span = (suite.first, suite.last)
             elif suite.body is None or not (first <= suite.body and suite.last <= last):
                 continue
@@ -675,18 +739,12 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
                 was = bodies.get((suite.body + shift, suite.last + shift))
                 if was is None or was.kind != suite.kind or was.inner != suite.inner:
                     continue
-                stays = [  # the old definition, still in its file: not this one, which it became
-                    held
-                    for held in suites_after(out.old_path)
-                    if held.name == was.name
-                    and not (into.path == out.old_path and held.first == suite.first)
-                ]
-                if stays:
+                if not _where_moved(suite, was, into.path, old_path, left):
                     continue
                 span = (suite.body, suite.last)
             taken.append(span)
             low, high = span
-            found.append(Move(into.path, low, high, out.old_path, low + shift, high + shift, whole))
+            found.append(Move(into.path, low, high, old_path, low + shift, high + shift, whole))
     return sorted(found, key=lambda move: (move.path, move.first))
 
 
@@ -1060,7 +1118,8 @@ def _touched_lines(
         out += [
             "",
             "Moved, and not counted: each a whole definition, or a body under a header that "
-            "changed, this change removed in one place and added in another, the same code there.",
+            "changed, this change removed in one place and added in another, the same code there, "
+            "its old definition gone, and in no function or block it was not in before.",
             "",
         ]
         out += [f"- {move.said()}" for move in found_moves]

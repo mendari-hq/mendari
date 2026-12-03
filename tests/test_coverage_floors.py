@@ -646,6 +646,13 @@ DOSE = text(
     "        return None",
 )
 LIMITS = "    low = 1\n    high = max(low * 16, 64)\n    names = ('low', 'high')\n"
+
+
+def indented(source: str) -> str:
+    """`source`, each line that holds code four spaces further in."""
+    return "".join("    " + line if line.strip() else line for line in source.splitlines(True))
+
+
 # The second re-check's five changes that passed as moves (its `moves/probe_moves.py`), each
 # new code where it lands: the files before, the files after, and the file whose lines count.
 NOT_MOVED = {
@@ -693,6 +700,109 @@ NOT_MOVED = {
         },
         "rates.py",
     ),
+    # The third re-check's (its `moves/probe_moves3.py`, cases A, B, C and E): a whole definition
+    # was held to less than a body (its old one could stay), and neither to where it now sits.
+    "a whole class moved under a new def": (
+        {"limits.py": "class Limits:\n" + LIMITS},
+        {
+            "limits.py": '"""Limits, moved."""\n',
+            "bounds.py": '"""Bounds."""\n\n\ndef limits():\n'
+            + indented("class Limits:\n" + LIMITS),
+        },
+        "bounds.py",
+    ),
+    "a whole function moved under an if": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\nLEGACY = False\n\nif LEGACY:\n' + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a rewritten function's old definition, whole, added elsewhere": (
+        {"doses.py": DOSE},
+        {
+            "doses.py": 'import re\n\n_NUMBER = re.compile(r"^\\d+$")\n\n\n'
+            "def parse_dose(text, strict=True):\n"
+            "    return float(text) if _NUMBER.match(text) else None\n",
+            "rates.py": DOSE,
+        },
+        "rates.py",
+    ),
+    "a body moved under a nested function's header": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\n\ndef make():\n    def inner(message):\n'
+            + indented(GATE.split("\n", 1)[1])
+            + "    return inner\n",
+        },
+        "routing.py",
+    ),
+    # More of the family: into each kind of block, a method into a function's body, an `if`'s
+    # body into an `else`; and a whole definition left standing where it was, in its own file.
+    "a whole function moved into a try": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\ntry:\n' + indented(GATE) + "except ImportError:\n"
+            "    pass\n",
+        },
+        "routing.py",
+    ),
+    "a whole function moved into a handler": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\ntry:\n    import nothing\nexcept ImportError:\n'
+            + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved into a with": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\nwith open(__file__):\n' + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved into a loop": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\nfor _ in ():\n' + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a method moved into a function's body": (
+        {"gate.py": "class Gate:\n" + indented(GATE)},
+        {
+            "gate.py": '"""The gate, moved."""\n',
+            "routing.py": '"""Routing."""\n\n\ndef make():\n'
+            + indented(GATE)
+            + "    return decide\n",
+        },
+        "routing.py",
+    ),
+    "an if's body moved into an else": (
+        {"gate.py": "URGENT = True\nif URGENT:\n" + indented(GATE)},
+        {
+            "gate.py": "URGENT = True\n",
+            "routing.py": '"""Routing."""\n\nURGENT = True\nif URGENT:\n    pass\nelse:\n'
+            + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved, another of its name left in its place": (
+        {"gate.py": GATE},
+        {
+            "gate.py": '"""The gate."""\nfrom mendari.routing import decide as _moved\n\n\n'
+            "def decide(*arguments):\n    return _moved(*arguments)\n",
+            "routing.py": '"""Routing."""\n\n\n' + GATE,
+        },
+        "routing.py",
+    ),
 }
 
 
@@ -719,7 +829,9 @@ def test_code_moved_whole_and_re_indented_whole_is_still_moved(tmp_path: Path) -
     """What the stricter rule keeps: a function moved into a class of another module, every
     line re-indented alike, its docstring's text with them (as Python 3.13 compiles a
     docstring, `inspect.cleandoc`), and a route's body moved under a new decorator, its old
-    function gone from where it was (#388's split of `server/app.py`)."""
+    function gone from where it was (#388's split of `server/app.py`). Into a class, or out
+    of a function, code runs as soon as it did: no function and no block holds it that did
+    not before. So is a whole function moved out of the one that defined it."""
     function = text(
         "def held(value):",
         '    """Whether a value is held.',
@@ -753,6 +865,16 @@ def test_code_moved_whole_and_re_indented_whole_is_still_moved(tmp_path: Path) -
         ("src/mendari/gates.py", 2, 7, True),
         ("src/mendari/routes.py", 6, 6, False),
     ]
+    helper = "def counted(items):\n    found = [item for item in items if item]\n"
+    helper += "    return {'count': len(found), 'first': found[:1]}\n"
+    nested = "def create_app(app):\n" + indented(helper) + "    return app\n"
+    hunks, read, read_before = committed(
+        tmp_path / "out-of-a-function",
+        {"app.py": nested},
+        {"app.py": "def create_app(app):\n    return app\n", "counts.py": helper},
+    )
+    (move,) = check.moves(hunks, read, read_before)
+    assert (move.path, move.first, move.last, move.whole) == ("src/mendari/counts.py", 1, 3, True)
 
 
 def test_a_body_moved_within_its_file_is_moved_and_one_left_behind_is_not(tmp_path: Path) -> None:
