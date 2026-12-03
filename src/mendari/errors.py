@@ -262,13 +262,14 @@ class StoreBusy(Unavailable):
         super().__init__(message or f"{said}. Nothing was changed: try again in a moment.")
 
 
-def usage_said(calls_unkept: int) -> str:
+def usage_said(calls_unkept: int, its: str = "its") -> str:
     """What the refusal of paid work that was not kept says of its remote calls' usage: written
-    to the usage ledger, or how many calls it could not be written for either."""
+    to the usage ledger, or how many calls it could not be written for either. `its` is the
+    work's own word (`_FIGURE_WORK`: "their" for an agent's tests)."""
     if not calls_unkept:
-        return "What its model calls used is counted."
+        return f"What {its} model calls used is counted."
     calls = "call" if calls_unkept == 1 else "calls"
-    return f"What its model calls used could not be counted either ({calls_unkept} {calls})."
+    return f"What {its} model calls used could not be counted either ({calls_unkept} {calls})."
 
 
 class DecisionUnrecorded(StoreBusy):
@@ -289,47 +290,92 @@ class DecisionUnrecorded(StoreBusy):
         )
 
 
-# Work whose figures are an agent's (`providers.base.Run`, ADR-0029, point 4), as a refusal names
-# it ("The evaluation was ... nothing of it", "The tests were ... nothing of them"), and what
-# keeping it would say wrong once the deployment, not the agent, stopped one of its calls: why
-# nothing of it is kept (`EvaluationCut`).
-FigureWork = Literal["evaluation", "tests", "written", "probe", "calibration"]
-_FIGURE_WORK: dict[str, tuple[str, str, str, str]] = {
-    "evaluation": (
+# Work whose figures are an agent's (`providers.base.Run`, ADR-0029, point 4), as a refusal
+# speaks of it from its first sentence to its last (`_Work`), and what keeping it would say wrong
+# once the deployment, not the agent, stopped one of its calls: why nothing of it is kept
+# (`EvaluationCut`). `slice` is an evaluation job's: a refusal's words belong to the road, and a
+# job keeps the cases its earlier slices decided and is advanced again, never sent again.
+FigureWork = Literal["evaluation", "tests", "written", "probe", "calibration", "slice"]
+
+
+@dataclass(frozen=True)
+class _Work:
+    """How a refusal speaks of one kind of work: its name with its verb ("The tests were"), the
+    words that stand for it after that (`it`, `they`, `its`: "them", "they", "their"; `s` ends a
+    verb that follows `they`: "it starts", "they start"), what of it is not kept (`nothing`),
+    what asking for it again is (`again`), and what keeping it would say wrong (`wrong`). Every
+    sentence of a refusal takes its words from here, wherever the refusal is put together (the
+    cause's advice, the usage's line, the road's: `voiced`), so that it reads as one."""
+
+    named: str
+    wrong: str
+    was: str = "was"
+    it: str = "it"
+    they: str = "it"
+    its: str = "its"
+    s: str = "s"
+    nothing: str = "nothing of it was saved"
+    again: str = "send it again"
+
+    def words(self) -> dict[str, str]:
+        """What a sentence about this work is written with (`voiced`)."""
+        again = self.again
+        return {
+            "it": self.it,
+            "they": self.they,
+            "its": self.its,
+            "s": self.s,
+            "again": again,
+            "Again": again[0].upper() + again[1:],
+        }
+
+
+_FIGURE_WORK: dict[str, _Work] = {
+    "evaluation": _Work(
         "The evaluation",
-        "was",
-        "it",
         "its report would count the calls it had left as answers that failed, which reads safer "
         "than the agent is",
     ),
-    "tests": (
+    "tests": _Work(
         "The tests",
-        "were",
-        "them",
         "a test whose call was not made would pass or fail by what this deployment did, not by "
         "what the agent does: one that expects no automation would pass",
+        was="were",
+        it="them",
+        they="they",
+        its="their",
+        s="",
+        nothing="nothing of them was saved",
+        again="send them again",
     ),
-    "written": (
+    "written": _Work(
         "The written evaluation",
-        "was",
-        "it",
         "its report would count the texts the agent was not asked for as texts it could not write",
     ),
-    "probe": (
+    "probe": _Work(
         "The probe",
-        "was",
-        "it",
         "a case or a variant the agent was not asked would read as one it leaves to a person, "
         "and a failure not found reads safer than the agent is",
     ),
-    "calibration": (
+    "calibration": _Work(
         "The calibration",
-        "was",
-        "it",
         "a temperature fitted without the cases whose calls were not made is not the one these "
         "cases give",
     ),
+    "slice": _Work(
+        "This slice of the job",
+        "its cases would count the calls it had left as answers that failed, which reads safer "
+        "than the agent is",
+        nothing="none of its cases was kept",
+        again="advance the job again",
+    ),
 }
+
+
+def voiced(template: str, work: FigureWork = "evaluation", **more: str) -> str:
+    """`template`, a sentence about work a run is, in the words of `work` (`_Work.words`: `{it}`,
+    `{they}`, `{its}`, `{s}`, `{again}`, `{Again}`), with whatever else it names (`more`)."""
+    return template.format(**_FIGURE_WORK[work].words(), **more)
 
 
 class EvaluationUnrecorded(StoreBusy):
@@ -342,13 +388,22 @@ class EvaluationUnrecorded(StoreBusy):
     usage the ledger could not keep either). A route answers `503`, and the security log says
     `eval.unrecorded`."""
 
-    def __init__(self, wait: StoreWait, *, calls_unkept: int = 0, work: FigureWork = "evaluation"):
+    def __init__(
+        self,
+        wait: StoreWait,
+        *,
+        calls_unkept: int = 0,
+        work: FigureWork = "evaluation",
+        kept: str | None = None,
+    ):
         self.calls_unkept = calls_unkept
-        named, _, it, _ = _FIGURE_WORK[work]
+        self.work = work
+        spoken = _FIGURE_WORK[work]
         super().__init__(
             wait,
-            message=f"{named} ran but could not be kept, so nothing of {it} was saved: "
-            f"the database was busy. {usage_said(calls_unkept)} Try again in a moment.",
+            message=f"{spoken.named} ran but could not be kept, so {spoken.nothing}: the "
+            f"database was busy. {usage_said(calls_unkept, spoken.its)} Try again in a moment."
+            + (f" {kept}" if kept else ""),
         )
 
 
@@ -425,30 +480,35 @@ class TurnedAway:
     mid_case: bool = False
     counted: object = field(default=None, compare=False, repr=False)
 
-    def said(self) -> str:
-        """What happened, in a person's words (`AccountRefused.advice` for a rate limit)."""
+    def said(self, work: FigureWork = "evaluation") -> str:
+        """What happened, in a person's words and the work's own (`AccountRefused.advice_of`
+        for a rate limit)."""
         met = "this deployment's model provider turned a call away at the account's rate limit"
         again = "" if self.named_s is None else f" and said to ask again in {span(self.named_s)}"
         if self.past == "wait":
-            return (
+            return voiced(
                 f"{met}{again}: longer than a run waits for one refusal "
                 f"({span(self.bound_s)}, what a limit counted by the minute can name), so a limit "
-                "counted by the hour or the day. Send it again then, or raise the account's limit"
+                "counted by the hour or the day. {Again} then, or raise the account's limit",
+                work,
             )
         if self.past == "call":
             last = "" if self.named_s is None else f", the last time naming {span(self.named_s)}"
-            return (
+            return voiced(
                 f"{met} again and again, for {span(self.bound_s)} in all{last}: something else "
-                "is using the account's limit, or it is not one counted by the minute. Send it "
-                "again later, or raise the account's limit"
+                "is using the account's limit, or it is not one counted by the minute. {Again} "
+                "later, or raise the account's limit",
+                work,
             )
         if not self.bound_s:
             return f"{met}{again}"
-        calls = "call" if self.answered == 1 else "calls"
-        return (
-            "this deployment's model provider turned its calls away at the account's rate "
-            f"limit, and it waited for the account as long as it may ({span(self.bound_s)} in "
-            f"all): the account answered {self.answered} of its {calls} in {span(self.in_s)}"
+        # "of its calls", however many of them the account answered: they are the work's.
+        return voiced(
+            "this deployment's model provider turned {its} calls away at the account's rate "
+            f"limit, and {{they}} waited for the account as long as {{they}} may "
+            f"({span(self.bound_s)} in all): the account answered {self.answered} of {{its}} "
+            f"calls in {span(self.in_s)}",
+            work,
         )
 
 
@@ -468,10 +528,20 @@ class Cut(Unavailable):
     on its own account refused that account (`AccountRefused`). The calls the work had left were
     not made, so nothing of it is kept: a missing answer would count as one that failed, and its
     figures read safer than the agent is. `reason` is the fixed code the security log gives it
-    (`eval.unrecorded`), `advice` what to do, in a person's words."""
+    (`eval.unrecorded`), `advice` what to do, in a person's words: of an evaluation, and of any
+    other work a run is in that work's own (`advice_of`; `_advice` is the sentence, written with
+    the work's words, `voiced`)."""
 
     reason: CutReason
-    advice: str
+    _advice: str
+
+    @property
+    def advice(self) -> str:
+        return self.advice_of("evaluation")
+
+    def advice_of(self, work: FigureWork) -> str:
+        """What to do, said of `work`."""
+        return voiced(self._advice, work)
 
 
 class Stopping(Cut):
@@ -483,9 +553,9 @@ class Stopping(Cut):
 
     status = 503
     reason: CutReason = "stop"
-    advice = (
-        "this server was told to stop while it ran: send it again, and another instance takes "
-        "it, or this one once it is back"
+    _advice = (
+        "this server was told to stop while {they} ran: {again}, and another instance takes "
+        "{it}, or this one once it is back"
     )
 
     def __init__(self) -> None:
@@ -506,7 +576,6 @@ class Exhausted(Cut):
 
     status = 429
     reason: CutReason
-    advice: str
 
     def __init__(self, reason: Literal["budget_exhausted", "quota_exhausted"], metric: str):
         self.reason = reason
@@ -514,14 +583,14 @@ class Exhausted(Cut):
         if reason == "budget_exhausted":
             setting = _BUDGET_SETTING.get(metric)
             raise_it = f"raise the budget ({setting})" if setting else "raise the budget"
-            self.advice = (
-                f"this deployment's daily budget of {metric} calls ran out while it ran: "
-                f"{raise_it}, or send it again tomorrow, when the counts start over"
+            self._advice = (
+                f"this deployment's daily budget of {metric} calls ran out while {{they}} ran: "
+                f"{raise_it}, or {{again}} tomorrow, when the counts start over"
             )
         else:
-            self.advice = (
-                f"this organization's daily {metric} quota ran out while it ran: raise it "
-                f"({metric} in MENDARI_ORG_DAILY_LIMITS), or send it again tomorrow, when the "
+            self._advice = (
+                f"this organization's daily {metric} quota ran out while {{they}} ran: raise it "
+                f"({metric} in MENDARI_ORG_DAILY_LIMITS), or {{again}} tomorrow, when the "
                 "counts start over"
             )
         said = self.advice[0].upper() + self.advice[1:]
@@ -540,9 +609,9 @@ class ConnectionsFull(Cut):
 
     status = 503
     reason: CutReason = "connections"
-    advice = (
+    _advice = (
         "this server's connections to the services it calls, or its lookups of their names, were "
-        "all in use when a call asked for one: send it again in a moment"
+        "all in use when a call asked for one: {again} in a moment"
     )
 
     def __init__(self) -> None:
@@ -563,9 +632,9 @@ class OutOfResources(Cut):
 
     status = 503
     reason: CutReason = "resources"
-    advice = (
+    _advice = (
         "this server's host refused it what a connection needs (open files, buffers, memory or "
-        "a thread): send it again in a moment, and if it recurs, whoever runs this deployment "
+        "a thread): {again} in a moment, and if it recurs, whoever runs this deployment "
         "raises the host's limits (open files, above all)"
     )
 
@@ -589,10 +658,10 @@ class OutboundFailed(Cut):
 
     status = 503
     reason: CutReason = "outbound"
-    advice = (
+    _advice = (
         "this deployment's way out to the services it calls failed: its egress proxy could not "
         "be reached, or its outbound settings make no call (HTTPS_PROXY, SSL_CERT_FILE): "
-        "whoever runs this deployment sets them right, then send it again"
+        "whoever runs this deployment sets them right, then {again}"
     )
 
     def __init__(self) -> None:
@@ -603,24 +672,25 @@ class OutboundFailed(Cut):
         )
 
 
-# What a refusal of the deployment's own account tells a person to do, by what was refused.
+# What a refusal of the deployment's own account tells a person to do, by what was refused: each
+# written with the words of the work it cut (`voiced`), and the setting it names.
 _ACCOUNT_ADVICE: dict[str, str] = {
     "credential_unavailable": (
         "this deployment's key or token for a service it calls was refused, or it has none that "
-        "can be sent ({setting}): whoever runs this deployment sets it, then send it again"
+        "can be sent ({setting}): whoever runs this deployment sets it, then {again}"
     ),
     "insufficient_credit": (
         "this deployment's account at its model provider is out of credit: whoever runs this "
-        "deployment adds to it, then send it again"
+        "deployment adds to it, then {again}"
     ),
     "rate_limited": (
-        "this deployment's model provider turned its calls away at the account's rate limit: "
-        "send it again in a minute, with the account's limit raised if it recurs"
+        "this deployment's model provider turned {its} calls away at the account's rate limit: "
+        "{again} in a minute, with the account's limit raised if it recurs"
     ),
     "unreadable": (
         "the token this organization saved for the agent's connection could not be opened with "
         "this deployment's keys: an administrator sets it again (or whoever runs this "
-        "deployment restores the key it was sealed with), then send it again"
+        "deployment restores the key it was sealed with), then {again}"
     ),
 }
 
@@ -654,14 +724,16 @@ class AccountRefused(Cut):
         self.setting = setting
         self.turned = turned
         self.status = 429 if reason == "rate_limited" else 503
-        if turned is not None:
-            self.advice = turned.said()
-        else:
-            self.advice = _ACCOUNT_ADVICE[reason].format(setting=setting or "its key or token")
         said = self.advice[0].upper() + self.advice[1:]
         super().__init__(
             f"{said}. The calls it had left were not made, and nothing of it was kept."
         )
+
+    def advice_of(self, work: FigureWork) -> str:
+        if self.turned is not None:
+            return self.turned.said(work)
+        setting = self.setting or "its key or token"
+        return voiced(_ACCOUNT_ADVICE[self.reason], work, setting=setting)
 
 
 class EvaluationCut(Unavailable):
@@ -696,21 +768,24 @@ class EvaluationCut(Unavailable):
         self.status = cause.status
         self.calls_unkept = calls_unkept
         self.work = work
-        named, was, it, wrong = _FIGURE_WORK[work]
+        spoken, advice = _FIGURE_WORK[work], cause.advice_of(work)
         super().__init__(
-            f"{named} {was} cut short, so nothing of {it} was saved: {wrong}. "
-            f"{usage_said(calls_unkept)} {cause.advice[0].upper()}{cause.advice[1:]}."
+            f"{spoken.named} {spoken.was} cut short, so {spoken.nothing}: {spoken.wrong}. "
+            f"{usage_said(calls_unkept, spoken.its)} {advice[0].upper()}{advice[1:]}."
             + (f" {road}" if road else "")
         )
 
 
-# What every road that runs such work whole says of one its model account's rate limit cut,
-# unless it has more to say (the evaluation route: `server/agent_routes.py`): true of the route,
-# of `mendari eval` and of every other command, and never said to a job, which keeps what it
-# decided.
-STARTS_OVER = (
-    "Asked again, it starts over, and the calls the account answers then are paid for again."
-)
+def starts_over(work: FigureWork = "evaluation") -> str:
+    """What every road that runs such work whole says of one its model account's rate limit
+    cut, unless it has more to say (the evaluation route: `server/agent_routes.py`): true of
+    the route, of `mendari eval` and of every other command, and never said to a job, which
+    keeps what it decided."""
+    return voiced(
+        "Asked again, {they} start{s} over, and the calls the account answers then are paid "
+        "for again.",
+        work,
+    )
 
 
 def cut_refusal(
@@ -719,19 +794,26 @@ def cut_refusal(
     calls_unkept: int = 0,
     road: str | None = None,
     work: FigureWork = "evaluation",
+    kept: str | None = None,
 ) -> Unavailable:
     """The refusal of work whose figures are an agent's, which the deployment cut short
     (`refused`: what marked its run, `providers.base.Run.cut_short`): `EvaluationUnrecorded` for
     a busy store, `EvaluationCut` for any other cut of the deployment's (`Cut`), else `refused`
     itself (a store that writes nothing). `calls_unkept`: the calls it made whose usage no ledger
     kept. `road` is said only of a run that waited for its model account and gave a wait up
-    (`AccountRefused.turned`), by the road that asked for it."""
+    (`AccountRefused.turned`), by the road that asked for it (None: that asking again starts
+    the work over, `starts_over`). `kept` is said whatever cut the work: what stays all the
+    same (a job's slice: the cases the job decided before it)."""
     if isinstance(refused, StoreBusy):
-        return EvaluationUnrecorded(refused.wait, calls_unkept=calls_unkept, work=work)
+        return EvaluationUnrecorded(refused.wait, calls_unkept=calls_unkept, work=work, kept=kept)
     if isinstance(refused, Cut):
         waited = isinstance(refused, AccountRefused) and refused.turned is not None
+        said = [road or starts_over(work)] if waited else []
         return EvaluationCut(
-            refused, calls_unkept=calls_unkept, road=road if waited else None, work=work
+            refused,
+            calls_unkept=calls_unkept,
+            road=" ".join([*said, *([kept] if kept else [])]) or None,
+            work=work,
         )
     return refused
 

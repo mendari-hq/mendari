@@ -40,7 +40,6 @@ from mendari.core.db import retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.core.spec import AgentManifest
 from mendari.errors import (
-    STARTS_OVER,
     FigureWork,
     MendariError,
     StoreBusy,
@@ -234,8 +233,9 @@ def evaluation(
     count the agent's side only, and it waits its model account's rate limit out, in turn
     (`providers/pace.py`), for `patience_s` in all at most (None: as long as a limit counted by
     the minute takes; a request passes `REQUEST_PATIENCE_S`). `road` is what the road that asked
-    says of a run its account's rate limit cut (`EvaluationCut`; `STARTS_OVER` unless it has
-    more to say): how many cases it asked at once, and what asking again does there. An error or
+    says of a run its account's rate limit cut (`EvaluationCut`; that asking again starts it
+    over, unless it has more to say): how many cases it asked at once, and what asking again
+    does there. An error or
     Ctrl-C ends the waits of the cases under way at once."""
     problems = record_problems(decision.agent.manifest, dataset)
     if problems:
@@ -307,15 +307,17 @@ def unrecorded(
     *,
     road: str | None = None,
     work: FigureWork = "evaluation",
+    kept: str | None = None,
 ) -> Unavailable:
     """The refusal of an evaluation that was run and is not kept (ADR-0029), once what its
     remote calls used is written to the usage ledger (`counted`): `errors.cut_refusal`, whose
     `calls_unkept` counts the calls the ledger could not keep either. `road` is said of a run
-    that waited for its model account and gave a wait up, by the road that asked for it
-    (`STARTS_OVER` where it has no more to say); `work` names any other figure of an agent's
-    that is a run too (`not_cut_short`)."""
+    that waited for its model account and gave a wait up, by the road that asked for it (None:
+    that asking again starts it over, `errors.starts_over`); `work` names any other figure of
+    an agent's that is a run too (`not_cut_short`), or a job's slice, which says what the job
+    keeps all the same (`kept`)."""
     unkept = counted(store, usage, until)
-    return cut_refusal(refused, calls_unkept=unkept, road=road or STARTS_OVER, work=work)
+    return cut_refusal(refused, calls_unkept=unkept, road=road, work=work, kept=kept)
 
 
 def not_cut_short(
@@ -337,7 +339,7 @@ def not_cut_short(
     cut = run.cut_short()
     if cut is not None:
         unkept = counted(store, usage) + more_calls
-        raise cut_refusal(cut, calls_unkept=unkept, road=road or STARTS_OVER, work=work)
+        raise cut_refusal(cut, calls_unkept=unkept, road=road, work=work)
 
 
 def build_evaluation(

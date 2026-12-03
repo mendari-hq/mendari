@@ -25,8 +25,9 @@ else sets it: of those two clients one waits any time it is told and the other u
 minutes, and neither is a run. A call's waits in all: `TOLD_WAITS_S`, three such windows: asked
 in its turn (below), a call is turned away once by an honest window and admitted at its opening,
 so a second and a third window are for an account something else is using too. Past either, past
-a run's own bound on its waiting in all (`Run.patience_s`: a request's run, which a platform may
-end), or where a job's slice says a wait does not fit (`Run.fits`), the call fails as
+a run's own bound on its waiting in all (`Run.patience`: a request's, which a platform may end,
+one for all its runs), or where a job's slice says a wait does not fit (`Run.fits`), the call
+fails as
 `rate_limited`, the deployment's: the run is marked with the provider's own time and what the
 account had answered (`account_refused`, `TurnedAway`), makes no other call, and is never kept.
 Never `timeout`.
@@ -206,8 +207,8 @@ class Asking:
             if past is None:
                 opens = max(pace.opens, now + wait)
                 more = opens - max(pace.opens, now)  # how much longer it is closed to the run
-                if run.patience_s is not None and pace.closed_s + more > run.patience_s:
-                    past = ("run", run.patience_s)
+                if run.patience is not None and not run.patience.take(more):
+                    past = ("run", run.patience.total_s)
                 else:
                     pace.opens = opens
                     pace.closed_s += more

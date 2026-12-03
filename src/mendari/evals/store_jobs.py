@@ -341,8 +341,11 @@ class JobStore:
                 )
             except StoreBusy as busy:
                 self._release(org, job_id, claim)
+                said = _keeps(done, total)
                 with tenancy.acting_for(org):
-                    raise unrecorded(self.store, part.usage, busy, instant) from None
+                    raise unrecorded(
+                        self.store, part.usage, busy, instant, work="slice", kept=said
+                    ) from None
             if outlived is not None:  # this slice outlived its claim: the next call has it
                 return outlived
         else:
@@ -460,6 +463,7 @@ class JobStore:
         no case after it and keeps none of its cases, since its figures would count that call as
         an answer that failed: what its calls used is written to the usage ledger, and
         `EvaluationUnrecorded` (a busy store) or `EvaluationCut` is raised (ADR-0029, point 4),
+        in the job's own words (a slice's: what the job keeps, and that it is advanced again),
         and `advance` gives the claim back.
 
         Its model account's rate limit is another matter (the module's docstring): the slice
@@ -506,7 +510,7 @@ class JobStore:
         limited = cut if isinstance(cut, AccountRefused) and cut.turned is not None else None
         if cut is not None and limited is None:
             with tenancy.acting_for(org):
-                raise unrecorded(self.store, usage, cut)
+                raise unrecorded(self.store, usage, cut, work="slice", kept=_keeps(done, total))
         # The case under way when the account's limit ended the slice is its last, and is not
         # kept: one case after another, each before it was decided whole.
         decided = results if limited is None else results[:-1]
@@ -642,6 +646,16 @@ class JobStore:
                 "SELECT * FROM store_jobs WHERE org = ? ORDER BY created_at DESC, id", (org,)
             )
         return [self._shown(row) for row in rows]
+
+
+def _keeps(done: int, total: int) -> str:
+    """What a job keeps when one of its slices is not kept, as that slice's refusal says it: a
+    refusal's words belong to the road, and a job is advanced again from what it decided, where
+    an evaluation by any other road starts over (re-check 5, n4)."""
+    return (
+        f"The job keeps the {done} of {total} cases it has decided: advanced again, it goes on "
+        "from them."
+    )
 
 
 def _named(target: Mapping[str, Any]) -> tuple[str | None, str | None]:

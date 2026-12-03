@@ -13,7 +13,7 @@ from mendari.core.origin import bounded_reader
 from mendari.core.patterns import BOUNDED_TIME_BUDGET_S
 from mendari.core.spec import AgentManifest, Outcome, Priority
 from mendari.errors import AgentValidationError
-from mendari.providers.base import measuring
+from mendari.providers.base import Patience, measuring
 
 # What a behaviour test may say (spec §10): a case is these keys, and its `expect` at least one of
 # EXPECT_KEYS and nothing else, so a typo or an empty expectation cannot pass by accident (LP-15).
@@ -183,20 +183,21 @@ def _value_problem(manifest: AgentManifest, expect: dict[str, Any]) -> str | Non
 
 
 def run_behaviour_tests(
-    decision: Decision, *, patience_s: float | None = None
+    decision: Decision, *, patience: Patience | None = None
 ) -> list[CaseOutcome]:
     """Decide each of the agent's behaviour tests and say whether it passed. A run
     (`providers.base.Run`, ADR-0029, point 4): a test's verdict is a figure about the agent, and
     a call the deployment stopped would make one that expects no automation pass, and one that
     expects an answer fail, by nothing the agent did. So a run the deployment cut short is
     refused (`EvaluationCut`), and nobody waiting on one of its cases, it waits its model
-    account's rate limit out (`providers/pace.py`), for `patience_s` in all at most (None: as
-    long as it takes; a request passes `harness.REQUEST_PATIENCE_S`)."""
+    account's rate limit out (`providers/pace.py`), within `patience` (None: as long as it
+    takes; a request passes its own, of `harness.REQUEST_PATIENCE_S`, which its other runs
+    share)."""
     from mendari.evals.harness import not_cut_short, usage_of
 
     cases = [case for _, _, case in every_case(decision.agent)]
     results: list[DecisionResult] = []
-    with measuring(waits=True, patience_s=patience_s) as run:
+    with measuring(waits=True, patience=patience) as run:
         for case in cases:
             if run.cut_short() is not None:
                 break

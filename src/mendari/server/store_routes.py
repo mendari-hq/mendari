@@ -36,7 +36,7 @@ from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
 from mendari.errors import HubError, JobWaiting, MendariError, Unavailable
 from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
-from mendari.providers.base import measuring
+from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
 from mendari.server.errors import log_waiting, provider_s
@@ -459,10 +459,11 @@ def add_store_routes(
             if len(cases) > MAX_TEST_CASES:
                 raise HTTPException(422, f"a version has at most {MAX_TEST_CASES} tests here")
             # A request, which a platform may end: it waits for its model account about two
-            # windows in all (`harness.REQUEST_PATIENCE_S`), as an evaluation's does.
+            # windows in all (`harness.REQUEST_PATIENCE_S`), as an evaluation's does. In all:
+            # one patience for its behaviour tests and for each run of its accepted proposals.
+            patience = Patience(REQUEST_PATIENCE_S)
             outcomes = run_behaviour_tests(
-                Decision(agent, origin_cap=False, deadline_s=deadline_s),
-                patience_s=REQUEST_PATIENCE_S,
+                Decision(agent, origin_cap=False, deadline_s=deadline_s), patience=patience
             )
         except (StoreError, HubError) as error:
             raise _refused(error) from None
@@ -477,7 +478,7 @@ def add_store_routes(
                 item
                 for dataset_id in {d for d, _ in store.proposals(org, digest)}
                 for item in proposed_results(
-                    org, digest, dataset_id, reader=reader, only_accepted=True
+                    org, digest, dataset_id, reader=reader, only_accepted=True, patience=patience
                 )
             ]
         )
@@ -712,13 +713,20 @@ def add_store_routes(
             return False  # the job's own lookup refuses it, with why
 
     def proposed_results(
-        org: str, digest: str, dataset_id: str, *, reader: str, only_accepted: bool = False
+        org: str,
+        digest: str,
+        dataset_id: str,
+        *,
+        reader: str,
+        only_accepted: bool = False,
+        patience: Patience | None = None,
     ) -> list[dict[str, Any]]:
         """Each case of an improvement dataset as a behaviour test of the version: its case id,
         what it expects (the reviewer's label of the primary question), whether the version
         decides it, and what the authors decided of it. Never its input, though what the version
         decides of it is read from it: each case decided is chained as `reader`'s read of that
-        decision's input."""
+        decision's input. `patience` is the request's, when this run is one of several it
+        makes (a draft's tests); alone, the request's whole patience is this run's."""
         agent = store.load(org, digest)
         decision = Decision(agent, origin_cap=False, deadline_s=deadline_s)
         decided = store.proposals(org, digest)
@@ -729,7 +737,7 @@ def add_store_routes(
         # about the version, and a call the deployment stopped would fail it, or pass it, by
         # nothing the version did. Cut short, nothing is answered of it; nobody waits on one of
         # its cases, so it waits its model account out as an evaluation's request does.
-        with measuring(waits=True, patience_s=REQUEST_PATIENCE_S) as run:
+        with measuring(waits=True, patience=patience or Patience(REQUEST_PATIENCE_S)) as run:
             for record in store.dataset_records(org, dataset_id):
                 case = str(record.get("id"))
                 state = decided.get((dataset_id, case), "proposed")

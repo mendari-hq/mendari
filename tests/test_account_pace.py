@@ -55,7 +55,7 @@ from mendari.core.agent import Agent
 from mendari.core.decision import Decision
 from mendari.errors import AccountRefused, ConnectionsFull, ProviderError, Stopping
 from mendari.providers import deadline, http, pace
-from mendari.providers.base import Run, measuring
+from mendari.providers.base import Patience, Run, measuring
 from tests.conftest import message
 from tests.test_usage_ledger import completion, even, gateway
 
@@ -360,6 +360,62 @@ def test_a_run_s_own_bound_on_its_waiting_in_all_marks_it_with_what_the_account_
     turned = run.cut.turned
     assert (turned.past, turned.bound_s, turned.answered) == ("run", 130, 5)
     assert turned.in_s == pytest.approx(120, abs=0.3)
+
+
+def test_calls_turned_away_together_close_the_account_to_the_run_once(steady: Steady) -> None:
+    """Re-check 5's check, kept (n7: the line was right, and no test held it). Eight calls of a
+    request's run are in flight together and seven are turned away at once, for a minute each.
+    How long the account was closed to the run is that one minute, not seven: counted once for
+    each refusal, one window spent the run's whole patience and cut it. Each call that waits
+    is answered at the opening."""
+    inside = threading.Barrier(8, timeout=30)
+    lock = threading.Lock()
+    had: list[int] = []
+
+    def account(request: httpx.Request) -> httpx.Response:
+        with lock:
+            had.append(1)
+            n = len(had)
+        if n <= 8:
+            inside.wait()  # all eight in flight before any is answered
+            if n > 1:
+                return httpx.Response(429, headers={"retry-after": "60"}, json={})
+        return httpx.Response(200, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(account))
+    with measuring(waits=True, patience_s=130) as run:
+        at_once(steady.working(lambda worker: ask(client, n=worker)), 8)
+    assert run.cut is None and len(had) == 15  # eight, and the seven turned away, once more
+    assert run.paces[ACCOUNT].closed_s == pytest.approx(60, abs=0.5)
+    assert run.patience is not None and run.patience.used_s == pytest.approx(60, abs=0.5)
+
+
+def test_a_request_that_is_several_runs_waits_two_windows_in_all_not_for_each(
+    clock: Clock,
+) -> None:
+    """Re-check 5, n5. A request has one patience (`Patience`), whichever of its runs waits: a
+    draft's tests are a run for its behaviour tests and one more for each dataset of accepted
+    proposals, and each had the whole 130 s, 260 s for one dataset where a request waits 130.
+    Here the first run waits a minute and the second a minute; a third minute is not waited,
+    and the refusal says the request's bound."""
+    patience = Patience(130)
+    had, client = answering(turned_away(60), 200, turned_away(60), 200, turned_away(60), 200)
+    began = clock()
+    with measuring(waits=True, patience=patience) as first:
+        assert ask(client) == {}
+    with measuring(waits=True, patience=patience) as second:
+        assert ask(client, n=1) == {}
+        with pytest.raises(ProviderError) as refused:
+            ask(client, n=2)
+    assert first.cut is None and refused.value.code == "rate_limited"
+    assert isinstance(second.cut, AccountRefused) and second.cut.turned is not None
+    assert (second.cut.turned.past, second.cut.turned.bound_s) == ("run", 130)
+    assert clock.since(began) == pytest.approx(120, abs=0.3) and len(had) == 5
+    assert patience.used_s == pytest.approx(120, abs=0.3)
+    # A run with a patience of its own has the whole of it, as before.
+    with measuring(waits=True, patience_s=130) as alone:
+        assert ask(client, n=3) == {}
+    assert alone.cut is None and alone.patience is not patience
 
 
 def test_no_call_is_made_once_the_run_is_marked(clock: Clock) -> None:

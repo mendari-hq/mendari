@@ -25,6 +25,7 @@ Each runs on SQLite and Postgres (`db_target`)."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -35,10 +36,11 @@ import pytest
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision
-from mendari.errors import EvaluationUnrecorded, StoreBusy, Unavailable
+from mendari.errors import EvaluationCut, EvaluationUnrecorded, StoreBusy, Unavailable
 from mendari.evals import store_jobs
 from mendari.evals.ledger import Ledger
 from mendari.evals.store_jobs import JobStore
+from mendari.providers import deadline
 from tests.test_store_jobs import _author, _copy, _dataset, _job, _ledger
 from tests.test_store_uploads import ORG_A, Store, store_world
 
@@ -360,6 +362,55 @@ def test_whichever_session_a_busy_store_refuses_the_job_reaches_its_one_report(
         assert made.reports() == reports + 1, nth  # and written once
     busy.begin()
     assert world.db.verify()["ok"]
+
+
+# -- a slice the deployment cut short speaks the job's words (re-check 5, n4) ----------------------
+
+
+def test_a_slice_cut_short_says_what_the_job_keeps_never_that_nothing_was_saved(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal's words belong to the road. A job's slice that the deployment cut short (a
+    stop here; a quota, a full pool the same) was refused in the evaluation route's words: "The
+    evaluation was cut short, so nothing of it was saved", and to "send it again". The job
+    keeps every case its earlier slices decided, and advanced again it goes on from them: the
+    slice says so, and what to do is to advance the job."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    assert made.advance(job_id)["done"] == 1
+    monkeypatch.setattr(deadline, "_STOP", time.monotonic() + 30)  # told to stop
+    with pytest.raises(EvaluationCut) as refused:
+        made.advance(job_id)
+    monkeypatch.setattr(deadline, "_STOP", None)
+    assert made.row(job_id)["done"] == 1
+    assert str(refused.value) == (
+        "This slice of the job was cut short, so none of its cases was kept: its cases would "
+        "count the calls it had left as answers that failed, which reads safer than the agent "
+        "is. What its model calls used is counted. This server was told to stop while it ran: "
+        "advance the job again, and another instance takes it, or this one once it is back. "
+        "The job keeps the 1 of 2 cases it has decided: advanced again, it goes on from them."
+    )
+    assert (refused.value.work, refused.value.reason, refused.value.status) == (
+        "slice",
+        "stop",
+        503,
+    )
+
+
+def test_a_slice_a_busy_store_would_not_keep_says_what_the_job_keeps_too(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    assert made.advance(job_id)["done"] == 1
+    monkeypatch.setattr(JobStore, "_keep", always_busy)
+    with pytest.raises(EvaluationUnrecorded) as refused:
+        made.advance(job_id)
+    assert str(refused.value) == (
+        "This slice of the job ran but could not be kept, so none of its cases was kept: the "
+        "database was busy. What its model calls used is counted. Try again in a moment. The "
+        "job keeps the 1 of 2 cases it has decided: advanced again, it goes on from them."
+    )
 
 
 # -- an `advance` with nothing to decide -----------------------------------------------------------

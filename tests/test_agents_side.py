@@ -42,7 +42,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.decision import CallBudget, Decision
 from mendari.errors import EvaluationCut
 from mendari.evals.harness import evaluation, resolve_dataset
-from mendari.providers import deadline
+from mendari.providers import deadline, llm
 from mendari.providers.agent import AgentProvider, Connection
 from mendari.providers.base import measuring
 from mendari.server import app as app_module
@@ -55,6 +55,12 @@ PACKAGE = ROOT / "src" / "mendari"
 # How long each wait of Mendari's own "takes" here: past the longest deadline a deployment may
 # set (270 s), so that a deadline that counted one such wait has passed, whatever it is.
 SLOW_S = 500.0
+# The calm agent's 12 cases make 24 calls (two a case), and the fixture's `llm` variants 12 (its
+# two slots share a call): an organization that may make just as many a day reaches its quota at
+# the run's last call, which is made, and no call is refused after it.
+CALLS = 24
+LLM = {"router": "llm", "screen": "llm"}
+LLM_CALLS = 12
 # What the test's clock has been moved forward by, for the decision under way alone: each case
 # of a run decides in a context of its own (`parallel_map`).
 SKEW: ContextVar[float] = ContextVar("the_tests_clock_moved_by", default=0.0)
@@ -224,6 +230,40 @@ def test_a_slow_read_of_the_connection_takes_none_of_the_service_s_time(
 
 
 @pytest.mark.usefixtures("no_stop")
+def test_a_slow_read_of_the_deployment_s_own_key_takes_none_of_the_model_s_time(
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, took: Callable[[float], None]
+) -> None:
+    """The deployment's own key for its model endpoint is read before each call (a credential
+    fetch, on some platforms: a token asked of the platform). That read is Mendari's own: one
+    that takes longer than the deadline, and succeeds, left the call unmade and the case the
+    agent's `timeout` (re-check 5, n7: the block was there, and no test held it)."""
+    calls: list[int] = []
+
+    def model(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json=completion(even(request)))
+
+    gateway(monkeypatch, model)
+    read = llm.bearer_token
+    reads: list[str] = []
+
+    def slow_key(base_url: str) -> str | None:
+        reads.append(base_url)
+        took(SLOW_S)
+        return read(base_url)
+
+    monkeypatch.setattr(llm, "bearer_token", slow_key)
+    decision = Decision(triage_agent, providers=LLM, deadline_s=20)
+    run = evaluation(decision, resolve_dataset(triage_agent, "examples"), workers=8)
+    assert len(reads) == len(calls) == LLM_CALLS, "a call was not made: the key's read was counted"
+    assert run.report["errors"] == {}
+    assert 0 <= run.report["run"]["latency_ms"]["max"] < 60_000
+    # A live decision keeps one clock: the same read leaves its call unmade.
+    live = decision.decide(resolve_dataset(triage_agent, "examples").records[0]["input"])
+    assert set(live.errors.values()) == {"timeout"} and len(calls) == LLM_CALLS
+
+
+@pytest.mark.usefixtures("no_stop")
 def test_a_case_that_waited_whose_service_then_ran_past_its_own_timeout_is_the_agent_s_timeout(
     store: AuditStore,
     triage_agent: Agent,
@@ -286,13 +326,6 @@ def test_a_live_decision_whose_store_is_slow_still_ends_at_its_deadline(
 
 
 # -- the alert a reached quota sends (re-check 5, R5-2) --------------------------------------------
-
-# The calm agent's 12 cases make 24 calls (two a case), and the fixture's `llm` variants 12 (its
-# two slots share a call): an organization that may make just as many a day reaches its quota at
-# the run's last call, which is made, and no call is refused after it.
-CALLS = 24
-LLM = {"router": "llm", "screen": "llm"}
-LLM_CALLS = 12
 
 
 class Webhook:

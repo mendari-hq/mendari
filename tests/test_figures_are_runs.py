@@ -32,26 +32,40 @@ from __future__ import annotations
 
 import ast
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import pytest
 
-from mendari import Decision, load_agent
+from mendari import Decision, load_agent, parallel
 from mendari.core.agent import Agent
 from mendari.core.spec import Outcome
-from mendari.errors import ConnectionsFull, EvaluationCut, EvaluationUnrecorded
+from mendari.errors import (
+    AccountRefused,
+    ConnectionsFull,
+    EvaluationCut,
+    EvaluationUnrecorded,
+    Exhausted,
+    FigureWork,
+    Stopping,
+    StoreBusy,
+    TurnedAway,
+    cut_refusal,
+)
 from mendari.evals import probe, resolve_dataset, written
 from mendari.evals.behaviour_tests import _outcome, run_behaviour_tests
 from mendari.evals.probe import Options
-from mendari.providers import agent_calibration, build_provider, http
+from mendari.evals.probe_model import Writer
+from mendari.providers import agent_calibration, base, build_provider, http
 from mendari.providers.agent import AgentProvider
-from mendari.providers.base import Run, not_made
+from mendari.providers.base import METER, Run, fitted_from, not_made, paid_before
 from mendari.providers.judge import Judge
 from mendari.providers.llm import fit_calibration
 from tests.conftest import ROOT, message
+from tests.probe_agents import build_agent
 from tests.support.confidence_agents import Simulated, scaffold, serve
 from tests.test_llm import DESTINATIONS, REFILL, STATE_FIELDS, agent_with_llm, install, router
 from tests.test_usage_ledger import completion, even, gateway
@@ -122,6 +136,11 @@ def said_of(work: str) -> str:
     return f"{NAMED[work]} was cut short, so nothing of it was saved: "
 
 
+def test_every_kind_of_work_a_refusal_names_is_held_here() -> None:
+    """A job's slice is refused in the job's own words (`tests/test_job_steps.py`)."""
+    assert set(get_args(FigureWork)) == {*NAMED, "slice"}
+
+
 @pytest.mark.parametrize("work", sorted(NAMED))
 def test_a_refusal_names_its_work_in_a_sentence_that_reads(work: str) -> None:
     """Each kind of work a run is, cut short or run and not kept: its refusal is a sentence,
@@ -134,6 +153,96 @@ def test_a_refusal_names_its_work_in_a_sentence_that_reads(work: str) -> None:
     assert str(busy).startswith(
         f"{NAMED[work]} ran but could not be kept, so nothing of {it} was saved: the database "
     )
+
+
+TESTS_CUT = (
+    "The tests were cut short, so nothing of them was saved: a test whose call was not made "
+    "would pass or fail by what this deployment did, not by what the agent does: one that "
+    "expects no automation would pass. What their model calls used is counted. "
+)
+
+
+@pytest.mark.parametrize(
+    "cause, advice",
+    [
+        (
+            Stopping(),
+            "This server was told to stop while they ran: send them again, and another instance "
+            "takes them, or this one once it is back.",
+        ),
+        (
+            Exhausted("quota_exhausted", "eval_llm"),
+            "This organization's daily eval_llm quota ran out while they ran: raise it (eval_llm "
+            "in MENDARI_ORG_DAILY_LIMITS), or send them again tomorrow, when the counts start "
+            "over.",
+        ),
+        (
+            ConnectionsFull(),
+            "This server's connections to the services it calls, or its lookups of their names, "
+            "were all in use when a call asked for one: send them again in a moment.",
+        ),
+        (
+            AccountRefused("insufficient_credit", "LLM_API_KEY"),
+            "This deployment's account at its model provider is out of credit: whoever runs this "
+            "deployment adds to it, then send them again.",
+        ),
+        (
+            AccountRefused(
+                "rate_limited",
+                "LLM_API_KEY",
+                turned=TurnedAway(past="run", bound_s=130, named_s=60, answered=1, in_s=120),
+            ),
+            "This deployment's model provider turned their calls away at the account's rate "
+            "limit, and they waited for the account as long as they may (2 min in all): the "
+            "account answered 1 of their calls in 2 min. Asked again, they start over, and the "
+            "calls the account answers then are paid for again.",
+        ),
+    ],
+    ids=["a stop", "a quota", "connections", "credit", "a rate limit waited out"],
+)
+def test_a_refusal_of_tests_reads_from_its_first_sentence_to_its_last(
+    cause: Any, advice: str
+) -> None:
+    """Re-check 5, n2. The first sentence agreed with its work ("The tests were ... nothing of
+    them") and the ones after it still spoke of one thing: "What its model calls used", "while
+    it ran: send it again", "Asked again, it starts over". Every pronoun of a refusal comes from
+    the work's own table, wherever the refusal is put together: read whole here."""
+    assert str(cut_refusal(cause, work="tests")) == TESTS_CUT + advice
+    busy = cut_refusal(StoreBusy("lock"), calls_unkept=2, work="tests")
+    assert str(busy) == (
+        "The tests ran but could not be kept, so nothing of them was saved: the database was "
+        "busy. What their model calls used could not be counted either (2 calls). Try again in "
+        "a moment."
+    )
+
+
+def test_an_evaluation_s_refusal_reads_as_it_did() -> None:
+    """One thing is still spoken of as one thing: an evaluation's refusal, word for word."""
+    turned = TurnedAway(past="run", bound_s=130, named_s=60, answered=3, in_s=120)
+    cause = AccountRefused("rate_limited", "LLM_API_KEY", turned=turned)
+    assert str(cut_refusal(cause)) == (
+        "The evaluation was cut short, so nothing of it was saved: its report would count the "
+        "calls it had left as answers that failed, which reads safer than the agent is. What its "
+        "model calls used is counted. This deployment's model provider turned its calls away at "
+        "the account's rate limit, and it waited for the account as long as it may (2 min in "
+        "all): the account answered 3 of its calls in 2 min. Asked again, it starts over, and "
+        "the calls the account answers then are paid for again."
+    )
+    assert str(cut_refusal(Stopping(), road="said only of a run that waited")) == (
+        "The evaluation was cut short, so nothing of it was saved: its report would count the "
+        "calls it had left as answers that failed, which reads safer than the agent is. What its "
+        "model calls used is counted. This server was told to stop while it ran: send it again, "
+        "and another instance takes it, or this one once it is back."
+    )
+
+
+def test_one_call_answered_is_said_in_a_sentence_that_reads() -> None:
+    """Re-check 5, n1: "the account answered 1 of its call in 2 min". The noun after "of its"
+    is the run's calls, however many of them were answered."""
+    said = TurnedAway(past="run", bound_s=130, named_s=60, answered=1, in_s=120).said()
+    assert "the account answered 1 of its calls in 2 min" in said
+    none = TurnedAway(past="run", bound_s=130, named_s=60, answered=0, in_s=120).said()
+    assert "the account answered 0 of its calls in 2 min" in none
 
 
 # -- behaviour tests ---------------------------------------------------------------------------
@@ -353,6 +462,154 @@ def test_an_agent_variant_s_temperature_was_fitted_on_the_cases_the_deployment_l
     assert kept["fitted_on"]["cases"] == 400  # which the file says it was fitted on
     assert all(found["cases"] <= 300 for found in kept["questions"].values())
     assert agent_calibration.MIN_CASES <= 300
+
+
+# -- Ctrl-C, or an error, ends every such run's waits (re-check 5, n7) ---------------------------
+
+# What a wait ended by the run being given up may take on a loaded machine: far under the
+# minute each waiting thread was told.
+ENDED_WITHIN_S = 20.0
+
+
+class ByHand:
+    """A command stopped by hand while its run waits for its model account. The account turns
+    every call away for a minute (once it has answered `answered` calls), so each thread that
+    asked waits the minute; and Ctrl-C lands, as `KeyboardInterrupt` on the first item of the
+    run's `nth` map over its threads (`parallel_map`), once another item's call has been turned
+    away. The record promises of each command that the others' waits end then (`cancelled=`,
+    `Run.abandon`), where each thread sat its minute out before the command ended."""
+
+    def __init__(self, answered: int = 0, answer: Callable[[httpx.Request], Any] | None = None):
+        self.answered, self.answer = answered, answer or even
+        self.calls = 0
+        self.waiting = threading.Event()  # a call was turned away: its thread waits the minute
+        self.lock = threading.Lock()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        with self.lock:
+            self.calls += 1
+            let_through = self.calls <= self.answered
+        if let_through:
+            return httpx.Response(200, json=completion(self.answer(request)))
+        self.waiting.set()
+        return httpx.Response(429, headers={"retry-after": "60"})
+
+    def lands_on(self, monkeypatch: pytest.MonkeyPatch, module: Any, nth: int = 1) -> None:
+        """Ctrl-C lands on the first item of `module`'s `nth` map (its future is the one the
+        command's own thread waits on first)."""
+        real = module.parallel_map
+        maps: list[int] = []
+
+        def mapped(fn: Any, items: Any, workers: int, **kwargs: Any) -> Any:
+            items = list(items)
+            maps.append(1)
+            if len(maps) != nth:
+                return real(fn, items, workers, **kwargs)
+            assert workers > 1 and len(items) > 1, "nothing runs beside the first item"
+
+            def first_stopped(item: Any) -> Any:
+                if item is items[0]:
+                    assert self.waiting.wait(60), "no other call was turned away"
+                    raise KeyboardInterrupt
+                return fn(item)
+
+            return real(first_stopped, items, workers, **kwargs)
+
+        monkeypatch.setattr(module, "parallel_map", mapped)
+
+    def stops(self, work: Callable[[], Any]) -> None:
+        """`work` ends with the signal, not with the minute."""
+        began = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            work()
+        assert self.waiting.is_set()
+        assert time.monotonic() - began < ENDED_WITHIN_S, "its threads sat their minute out"
+
+
+def test_a_calibration_s_fit_stopped_by_hand_ends_its_waits_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mendari calibrate`: the fit's calls (`providers.base.fitted_from`)."""
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "k")
+    monkeypatch.setenv("LLM_MODEL", "provider/model-1")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    records = [{"input": message(REFILL), "labels": {"destination": "pharmacy"}} for _ in range(4)]
+    agent = agent_with_llm(tmp_path)
+    by_hand = ByHand()
+    install(monkeypatch, by_hand)
+    by_hand.lands_on(monkeypatch, base)
+    fit = router(agent, state_fields=STATE_FIELDS)
+    by_hand.stops(lambda: fit_calibration(fit, records, workers=4))
+
+
+def test_a_written_evaluation_stopped_by_hand_ends_its_waits_at_once(
+    mini: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mendari written eval`: the agent's texts are canned here, and a model judges them."""
+    by_hand = ByHand()
+    gateway(monkeypatch, by_hand)
+    by_hand.lands_on(monkeypatch, parallel)  # `written.run` reads it there as it runs
+    decision, judge = Decision(mini, origin_cap=False), Judge(mini, "reply_quality")
+    dataset = resolve_dataset(mini, "written")
+    by_hand.stops(lambda: written.run(decision, dataset, "reply_quality", judge=judge, workers=4))
+
+
+@pytest.mark.parametrize("stopped_at", ["the cases as written", "their variants"])
+def test_a_probe_stopped_by_hand_ends_its_waits_at_once(
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, stopped_at: str
+) -> None:
+    """`mendari probe`: its decisions of the cases as written (its first map), and of their
+    variants (its second, where no model writes any)."""
+    variants = stopped_at == "their variants"
+    by_hand = ByHand(answered=4 if variants else 0)
+    gateway(monkeypatch, by_hand)
+    decision = Decision(triage_agent, providers=LLM, origin_cap=False)
+    chosen = Options(transformations=("typos",), limit=4, workers=4)
+    plan = probe.plan(decision, probe.source(triage_agent), chosen)
+    assert len(plan.cases) == 4 and len(plan.variants) > 1
+    by_hand.lands_on(monkeypatch, probe, nth=2 if variants else 1)
+    by_hand.stops(lambda: probe.run(plan))
+
+
+def test_a_probe_s_writer_stopped_by_hand_ends_its_waits_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mendari probe --model`: the calls of the model that writes its variants (`_written`,
+    the probe's second map: the cases as written are decided by rules, one at a time)."""
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "gw-test-key")
+    monkeypatch.setenv("LLM_MODEL", "a-lab/a-model")
+    by_hand = ByHand()
+    writer = Writer(client=httpx.Client(transport=httpx.MockTransport(by_hand)))
+    agent = load_agent(build_agent(tmp_path / "agent"))
+    chosen = Options(transformations=("paraphrase",))
+    decision = Decision(agent, origin_cap=False)
+    plan = probe.plan(decision, probe.source(agent), chosen, writer=writer)
+    assert len(plan.jobs) > 1
+    by_hand.lands_on(monkeypatch, probe, nth=2)
+    by_hand.stops(lambda: probe.run(plan))
+
+
+def test_each_record_of_a_fit_is_a_case_with_no_call_paid_before_its_own() -> None:
+    """Re-check 5, n6. `paid_before` says whether the case being decided had a call sent before
+    the one under way. A calibration's fit asks its provider outside any decision, and counted
+    every record's call on one meter: from its second record on, each call was "a case that had
+    a call sent before it" (`TurnedAway.mid_case` in a fit's refusal). Each record has a meter
+    of its own, as a decision has one for its case, and the fit still counts every call."""
+    seen: list[bool] = []
+    meters: list[Any] = []
+
+    def ask(record: int) -> None:
+        meter = METER.get()
+        assert meter is not None
+        meters.append(meter)
+        for _ in range(record):  # as `Provider.sending` counts each call of the record
+            meter.call("llm")
+            seen.append(paid_before())
+
+    fitted_from(ask, [1, 1, 2], workers=1)
+    assert seen == [False, False, False, True]  # only a record's own second call
+    assert len({id(meter) for meter in meters}) == 3
+    assert not paid_before()  # outside a decision and a fit, never
 
 
 # -- the rule ------------------------------------------------------------------------------------

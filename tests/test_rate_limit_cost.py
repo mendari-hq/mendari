@@ -231,10 +231,13 @@ def test_the_route_waits_about_two_windows_in_all_then_says_what_the_account_ans
     assert priced == account.answered and sent >= priced  # what was billed, counted once
 
 
-@pytest.mark.parametrize("named", [3600, 86_400])
+@pytest.mark.parametrize("named", [3600, 86_400, 10 * 86_400])
 def test_a_limit_counted_by_the_hour_or_the_day_is_not_waited_for_by_the_route(
     db_target: str, monkeypatch: pytest.MonkeyPatch, named: int
 ) -> None:
+    """The refusal carries the provider's own time: in its words as the provider named it, and
+    as its `Retry-After` for a day at the most, however long the provider named (ten days here:
+    a caller that sleeps a header's seconds is not told to sleep ten days)."""
     account = InAll(4, after=named)
     gateway(monkeypatch, account)
     client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
@@ -242,10 +245,11 @@ def test_a_limit_counted_by_the_hour_or_the_day_is_not_waited_for_by_the_route(
     answer = client.post(EVALS, json=DATASET)
     assert time.monotonic() - began < ENDED_WITHIN_S  # no hour was waited for
     assert answer.status_code == 429, answer.text
-    assert answer.headers["retry-after"] == str(named)  # the provider's own time
+    assert answer.headers["retry-after"] == str(min(named, 86_400))  # the provider's own time
     detail = answer.json()["detail"]
     assert "a limit counted by the hour or the day" in detail
-    assert f"ask again in {'60 min' if named == 3600 else '24 h'}" in detail
+    said = {3600: "60 min", 86_400: "24 h", 10 * 86_400: "240 h"}[named]
+    assert f"ask again in {said}" in detail
     assert account.answered == 4 and client.get("/api/evals").json() == []
 
 
@@ -639,6 +643,45 @@ def test_a_slice_waits_part_way_through_a_case_no_longer_than_a_request_may(
         assert "one case of this job makes more calls than the account answers" in words
         assert "Raise the account's limit" in words
     assert "`mendari eval`" in said[True] and "mendari eval" not in said[False]
+
+
+def test_a_slice_s_cases_are_saved_while_its_renewed_claim_holds(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """A slice that waited part-way through a case renewed its claim by the wait, and the wait
+    was real time. Its cases are paid for: their save, where it meets a busy store, is tried
+    again while the claim holds, which is the claim as renewed, never the two minutes it was
+    first taken for, which the wait may already have used up (re-check 5, n7: the sum was
+    there, and no test held it). One call a minute and two calls a case, on the test's clock:
+    one wait of a minute."""
+    account = ByTheMinute(minute, 1)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=2, clock=minute)
+    decision_for = jobs.decision_for
+
+    def no_deadline_in_the_way(agent: Agent, variants: Any) -> Decision:
+        decision = decision_for(agent, variants)
+        decision.deadline_s = 100_000.0  # far off: the save is tried while the claim holds
+        return decision
+
+    jobs.decision_for = no_deadline_in_the_way
+    job_id = a_job(jobs, world)
+    retried = store_jobs.retried
+    saved_until: list[float] = []
+
+    def watched(work: Any, *, until: Any, first_s: float = 0.0) -> Any:
+        saved_until.append(until())
+        return retried(work, until=until, first_s=first_s)
+
+    monkeypatch.setattr(store_jobs, "retried", watched)
+    began = time.monotonic()
+    with tenancy.acting_for(ORG_A):
+        state = jobs.advance(ORG_A, job_id)
+    ended = time.monotonic()
+    assert state["done"] == 1 and account.answered == 2
+    (until,) = saved_until  # the one save of its case
+    renewed = store_jobs.CLAIM_SECONDS + 60  # the claim, and the minute it was held for
+    assert began + renewed <= until <= ended + renewed
 
 
 def test_a_slice_that_cannot_renew_its_claim_does_not_wait(

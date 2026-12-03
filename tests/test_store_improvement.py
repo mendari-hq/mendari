@@ -15,7 +15,9 @@ from typing import Any
 import pytest
 
 from mendari.core.agent_store import AgentStore
-from mendari.providers import deadline
+from mendari.evals.harness import REQUEST_PATIENCE_S
+from mendari.providers import base, deadline
+from mendari.providers.base import Patience
 from tests.conftest import member
 from tests.support.registry import TRIAGE
 from tests.test_store_uploads import ORG_A, ORG_B, Store, store_world
@@ -303,6 +305,54 @@ def test_an_accepted_proposal_runs_with_the_drafts_tests(world: Store) -> None:
     tested = world.client.post(f"/api/store/versions/{digest}/tests", headers=reader).json()
     assert [c["case"] for c in tested["proposed"]["cases"]] == [first]
     assert tested["proposed"]["passed"] + tested["proposed"]["failed"] == 1
+
+
+def test_a_draft_s_tests_are_one_request_with_one_patience_for_its_model_account(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-check 5, n5. A draft's tests are one request and several runs: its behaviour tests,
+    then one run for each improvement dataset with accepted proposals. A request waits for its
+    model account about two windows in all (`REQUEST_PATIENCE_S`), so its runs share one
+    patience, where each was opened with the whole of it."""
+    _corrected(world)
+    reader = _author_reader(world)
+    digest = _draft(world, reader)
+    made = _build(world, reader, digest).json()
+    shown = world.client.get(
+        f"/api/store/versions/{digest}/proposed-tests",
+        params={"dataset": made["id"]},
+        headers=reader,
+    ).json()
+    accepted = world.client.post(
+        f"/api/store/versions/{digest}/proposed-tests/{made['id']}/{shown['cases'][0]['case']}",
+        json={"accept": True},
+        headers=reader,
+    )
+    assert accepted.status_code == 200, accepted.text
+    opened: list[Patience | None] = []
+
+    class Recorded(base.Run):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            opened.append(self.patience)
+
+    monkeypatch.setattr(base, "Run", Recorded)
+    tested = world.client.post(f"/api/store/versions/{digest}/tests", headers=reader)
+    assert tested.status_code == 200, tested.text
+    assert len(opened) == 2  # its behaviour tests, and its one dataset of accepted proposals
+    (shared,) = {id(patience) for patience in opened}
+    assert opened[0] is not None and id(opened[0]) == shared
+    assert opened[0].total_s == REQUEST_PATIENCE_S
+    # The proposed tests asked for alone are a request of their own, with a patience of its own.
+    opened.clear()
+    alone = world.client.get(
+        f"/api/store/versions/{digest}/proposed-tests",
+        params={"dataset": made["id"]},
+        headers=reader,
+    )
+    assert alone.status_code == 200, alone.text
+    (own,) = opened
+    assert own is not None and own.total_s == REQUEST_PATIENCE_S and id(own) != shared
 
 
 def test_no_chained_event_or_log_holds_an_input(

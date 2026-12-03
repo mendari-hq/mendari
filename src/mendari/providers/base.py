@@ -21,7 +21,6 @@ from mendari.core.agent import Agent
 from mendari.core.spec import Question
 from mendari.core.text import plain
 from mendari.errors import (
-    STARTS_OVER,
     AccountRefused,
     AgentValidationError,
     Exhausted,
@@ -120,6 +119,28 @@ def refuse_if_over_quota() -> None:
 
 
 @dataclass
+class Patience:
+    """How long a model account may be closed, in all, to work that waits for it (`total_s`), and
+    how long it has been (`used_s`): a request's, which a platform may end
+    (`harness.REQUEST_PATIENCE_S`). One for the whole of the work, whichever of its runs waits:
+    a request that is several runs (a draft's tests: its behaviour tests, then one run for each
+    dataset of accepted proposals) waits that long once, where each run had the whole of it
+    (re-check 5, n5)."""
+
+    total_s: float
+    used_s: float = 0.0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def take(self, seconds: float) -> bool:
+        """Whether `seconds` more of waiting fit what is left; counted when they do."""
+        with self._lock:
+            if self.used_s + seconds > self.total_s:
+                return False
+            self.used_s += seconds
+            return True
+
+
+@dataclass
 class Run:
     """A run whose figures are an agent's (ADR-0029, point 4): an evaluation, an evaluation job's
     slice, the check of a connection. Its figures count a call not made, or cut, as an answer
@@ -148,15 +169,16 @@ class Run:
     of its decisions counts the agent's side only (`deadline.agents_side_only`: a slow store
     before a call takes nothing from the call), and a call its own model account turns away at
     the rate limit waits the account's own time out and asks again, in turn
-    (`providers/pace.py`), where a live decision waits 2 s once. `patience_s` is how long such an
+    (`providers/pace.py`), where a live decision waits 2 s once. `patience` is how long such an
     account may be closed to the run in all (None: as long as it takes; a request's run has a
-    bound, since a platform may end the request), and `fits` a job's slice's own word on one
+    bound, since a platform may end the request, which it shares with the request's other
+    runs: `Patience`), and `fits` a job's slice's own word on one
     wait (the seconds, and whether the case being decided has had a call sent before it:
     `paid_before`). `paces` holds each account's pace in this run, and in no other."""
 
     cut: Unavailable | None = None
     waits: bool = False
-    patience_s: float | None = None
+    patience: Patience | None = None
     fits: Callable[[float, bool], bool] | None = None
     paces: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     abandoned: bool = False  # given up from outside (`abandon`): its waits end, no call is made
@@ -207,14 +229,18 @@ def measuring(
     *,
     waits: bool = False,
     patience_s: float | None = None,
+    patience: Patience | None = None,
     fits: Callable[[float, bool], bool] | None = None,
 ) -> Iterator[Run]:
     """The decisions made in the block are one run's (`Run`): a call the deployment stops marks
     it, and from then on none of them makes a call. The caller reads `cut_short()` once the
     block ends, and keeps nothing of a run that has a cause. `waits`: nobody waits on one of its
     cases (`Run`: its deadlines count the agent's side only, and it waits its model account's
-    rate limit out, within `patience_s` and as `fits` says)."""
-    run = Run(waits=waits, patience_s=patience_s, fits=fits)
+    rate limit out, as `fits` says and within a patience: its own, of `patience_s` seconds, or
+    one it shares with the other runs of its request, `patience`)."""
+    if patience is None and patience_s is not None:
+        patience = Patience(patience_s)
+    run = Run(waits=waits, patience=patience, fits=fits)
     token = RUN.set(run)
     try:
         if waits:
@@ -311,18 +337,26 @@ def fitted_from(ask: Callable[[T], Any], records: list[T], workers: int) -> list
     of other cases than these, and nothing tells which way it moves a confidence: so a run the
     deployment cut short is refused (`errors.cut_refusal`, with the calls it made), and nobody
     waiting on one of its cases, it waits its model account's rate limit out
-    (`providers/pace.py`)."""
-    meter = Meter()
-    metering = METER.set(meter)
-    try:
-        with measuring(waits=True) as run:
-            answers = parallel_map(ask, records, workers, cancelled=run.abandon)
-    finally:
-        METER.reset(metering)
+    (`providers/pace.py`). Each record is a case with a meter of its own, as a decision has one:
+    what `paid_before` says of a record's call is whether that record had one sent before it,
+    never whether the fit had (re-check 5, n6)."""
+    spent = Meter()  # every call of the fit, for its refusal
+
+    def a_case(record: T) -> Any:
+        meter = Meter()
+        metering = METER.set(meter)
+        try:
+            return ask(record)
+        finally:
+            METER.reset(metering)
+            spent.add(meter)
+
+    with measuring(waits=True) as run:
+        answers = parallel_map(a_case, records, workers, cancelled=run.abandon)
     cut = run.cut_short()
     if cut is not None:
-        calls = sum(metered.calls for metered in meter.totals().values())
-        raise cut_refusal(cut, calls_unkept=calls, road=STARTS_OVER, work="calibration")
+        calls = sum(metered.calls for metered in spent.totals().values())
+        raise cut_refusal(cut, calls_unkept=calls, work="calibration")
     return answers
 
 
@@ -406,6 +440,12 @@ class Meter:
         with self._lock:
             return sum(metered.calls for metered in self._types.values())
 
+    def add(self, other: Meter) -> None:
+        """Count what `other` counted, too (a fit's whole, of each record's own meter)."""
+        for kind, metered in other.totals().items():
+            with self._lock:
+                self._types.setdefault(kind, Metered()).add(metered)
+
     def answered(
         self, provider_type: str, input_tokens: int, output_tokens: int, cost_usd: float | None
     ) -> None:
@@ -428,8 +468,8 @@ class Meter:
             return {kind: Metered(**asdict(m)) for kind, m in sorted(self._types.items())}
 
 
-# The decision being made's meter (`Decision.__call__`): None outside one, where calls (a
-# calibration's, say) are counted nowhere.
+# The meter of the case being decided (`Decision.decide`; a record of a calibration's fit,
+# `fitted_from`): None outside one, where calls are counted nowhere.
 METER: ContextVar[Meter | None] = ContextVar("meter", default=None)
 
 
@@ -437,7 +477,8 @@ def paid_before() -> bool:
     """Whether the case being decided had a remote call sent before the one under way (which its
     meter counted as it was sent, `Provider.sending`): calls that are paid for, or may be, so a
     case dropped now and decided again later would pay for them twice (a job's slice,
-    `evals/store_jobs.py`). Outside a decision, never."""
+    `evals/store_jobs.py`). A case is a decision, or a record a fit asks about
+    (`fitted_from`); outside one, never."""
     meter = METER.get()
     return meter is not None and meter.calls() > 1
 
