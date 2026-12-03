@@ -244,11 +244,13 @@ Do not send again:
   limit counted by the hour or the day), the `429` carries the provider's own time, and sent
   again the evaluation starts over and pays again for the calls the account answers: its
   `detail` says how many it answered, so ask for fewer cases (`limit`), or run it as a job. An
-  evaluation job's `advance` answers `429` `JobWaiting` when the provider turned away a case's
-  first call: nothing was paid for, the job keeps what it decided, and its `Retry-After` (and
-  `retry_after` in the body) says when to advance it again. `429` `JobCaseUnfinished` has no
-  `Retry-After`: the job dropped a case it had paid calls for, and advancing it pays for them
-  again, so do it only when you mean to;
+  evaluation job's `advance` says when to advance it again where the provider turned away a
+  case's first call: nothing was paid for that case, the job keeps what it decided, and
+  `retry_after` in the body is the seconds to wait (`detail` says it in words). Where the slice
+  kept cases that is a `200` with the job's progress; where it kept none, `429` `JobWaiting`,
+  with a `Retry-After` too. Advance it sooner and the job's next call is turned away again,
+  unbilled. `429` `JobCaseUnfinished` has no `Retry-After`: the job dropped a case it had paid
+  calls for, and advancing it pays for them again, so do it only when you mean to;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
   can be a second decision.

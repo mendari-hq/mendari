@@ -99,20 +99,26 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   not: then the answer is a `429` with the provider's own time. `mendari eval` waits as long as
   the account's pace takes, and Ctrl-C ends it at once. The evaluation route waits about two
   minutes in all, then answers `429` and says how many calls the account answered, so that
-  fewer cases can be asked for (`limit`). An evaluation job goes at the account's pace: a slice
-  that meets the limit keeps the cases it decided and answers `429` `JobWaiting` with the
-  provider's time, which the console waits out; one that could not finish a case it had paid
+  fewer cases can be asked for (`limit`); a draft's tests in the agent store, one request,
+  wait that long in all too. An evaluation job goes at the account's pace: a slice that meets
+  the limit keeps the cases it decided and says when to advance the job again, the provider's
+  time, which the console waits out: beside the job's progress (`retry_after`, in a `200`), or
+  as `429` `JobWaiting` where it kept no case. One that could not finish a case it had paid
   calls for answers `429` `JobCaseUnfinished` with no `Retry-After`, and nothing advances the
-  job again by itself, so no call is paid for twice unasked. While it waits, an evaluation uses
-  its account's whole pace, and live decisions on the same key are turned away and go to a
-  person: give evaluations a key of their own where that matters, or run them when live traffic
-  is low. A live decision is unchanged (one more try, after 2 s at most), and so is every answer
-  of the agent's own service, its `429` too.
+  job again by itself, so no call is paid for twice unasked. A job counts each of its calls once
+  against the daily budget and its organization's `eval_llm` quota, however its slices fall: a
+  quota sized to a job's own calls carries it through a rate limit. While it waits, an
+  evaluation uses its account's whole pace, and live decisions on the same key are turned away
+  and go to a person: give evaluations a key of their own where that matters, or run them when
+  live traffic is low. A live decision is unchanged (one more try, after 2 s at most), and so is
+  every answer of the agent's own service, its `429` too.
 - **In an evaluation, a decision's deadline and its latency count the agent's side only.** A
   slow store before a call (its budget's count, its organization's connection) used up the
   decision's deadline, and the call that was never made was counted as the agent's `timeout` in
   a report that was kept. An evaluation's waits on Mendari's own side no longer take from the
-  service's time, and a report's latency says how long the agent took. A live decision's
+  service's time (the alert a reached quota sends among them), and a report's latency says how
+  long the agent took. Nor do they take from the second of CPU an agent from a registry or the
+  agent store has for its patterns, in an evaluation or in a live decision. A live decision's
   deadline is one clock, as before. An evaluation the deployment cut short may have counted
   against the daily budget, and the organization's quota, one call for each of its workers that
   it never made; the usage ledger counts only calls made.

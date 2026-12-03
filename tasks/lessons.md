@@ -1,5 +1,58 @@
 # Lessons
 
+## 2026-12-03 - architecture
+
+### What happened
+An evaluation job keeps a slice's cases and writes its report in two transactions. The
+report's question order was read from the header of the slice that had just run. A rewrite of
+the slice (for the rate limit) let a slice that decided no case return no header, which was
+right for the case it was written for. But the call that finds every case kept and no report,
+after a busy store refused the report once, runs such a slice too: it asked the empty header
+for its questions, and every later call was a `500`. The job's paid cases never became a report
+(re-check 5, R5-1). No test refused the report's write and then advanced the job again.
+
+### Root cause
+One step took what it needed from what the step before it happened to produce, not from where
+that thing comes from (the job's own agent). And work done in several transactions was tested
+with each transaction succeeding, or one named one failing, never each in turn.
+
+### Rule
+A step reads what it needs from its source, never from a by-product of the step before it; a
+value that is sometimes absent is a type that says so (`_Slice.whole`), so the type checker
+finds every reader. Work that commits in several transactions has one test that refuses each of
+them in turn, by counting the sessions it opens, and asks for the same end each time.
+
+### Verification
+`tests/test_job_steps.py::test_whichever_session_a_busy_store_refuses_the_job_reaches_its_one_report`
+refuses every session of a job's calls (once, twice running, and with every session after it
+until the call ends) and expects the report of a job nothing refused, byte for byte, once.
+
+## 2026-12-03 - process
+
+### What happened
+The lesson below this one ends "a wait for something to be under way is a wait for it, never a
+sleep". It was written the same day as the tests it came from were fixed, and two timers and
+three sleeps of exactly that kind were left in the suite, one of them in the file the lesson
+names: a relay frozen 0.1 s after a read began, a stop 0.3 s after a call, and three
+"the other call has queued by now" after 0.2 s. The first failed one run in ten on a loaded
+machine (re-check 5, R5-6), for a wait the test does not test.
+
+### Root cause
+The rule was applied to the tests that had failed and not searched for. A lesson that names a
+kind of defect describes more places than the ones that showed it.
+
+### Rule
+When a lesson names a kind of defect, search for the kind the same day (here: every
+`threading.Timer` and every `time.sleep` in the tests) and fix each, or say beside it why it is
+not one (a duration that is the thing tested, a poll inside a wait). What stands for "it has
+happened by now" becomes a wait for it to be seen, or an order made by construction: the relay
+freezes as the statement's own bytes pass, a stop comes once the run's pace is closed.
+
+### Verification
+`grep -rn "threading.Timer(" tests` finds none outside the browser's own. In
+`tests/test_account_pace.py` each sleep left is a call held in flight on purpose or a poll
+inside a wait for a state (`once_it_waits`, `waits_for_its_turn`).
+
 ## 2026-12-03 - testing
 
 ### What happened

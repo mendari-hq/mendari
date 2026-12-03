@@ -136,8 +136,20 @@ automated.
     store made look safe, now never kept; the open behind one stalled writer; a frozen
     database (a client-side watchdog); a record past its deadline; the stop; callers retrying a
     503 with a Retry-After; the shapes and the settings.
-  - [ ] A third engineer re-checks the fixes; merge; release 0.2.2 (the first signed release:
-    the owner approves `ghcr`, then `pypi`).
+  - [x] Five re-checks by engineers who built none of it, each round's defects fixed test first
+    (ADR-0029, "What the reviews found"). The fifth (2026-12-03) read the waits themselves: one
+    regression of the round before it (a job whose report met a busy store could never be
+    finished) and five lesser defects around the waits (a quota's alert inside a call's
+    deadline, the waits' steps in a bounded agent's second, a job's counts spent on calls never
+    answered, a dialog that started a job over, a test that lost a race under load), and seven
+    nits, ten parts no test held among them. Fixed in the eighth round, each with the test that
+    fails without it (81 parts taken out one at a time, each caught).
+  - [ ] An independent re-check of the eighth round; merge; release 0.2.2 (the first signed
+    release: the owner approves `ghcr`, then `pypi`).
+  - [ ] After 0.2.2, a decision of the owner's: whether a garbage collection that falls on the
+    deciding thread of a bounded agent's decision counts in its second for its patterns (it
+    does today; about a hundredth of the second on a server; taking it off changes which
+    decisions automate). `core/patterns.py` and ADR-0029, point 4, say where it stands.
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
   model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives

@@ -773,13 +773,21 @@ until midnight. So set the evaluation quota well below it (the server warns at s
 is not), and the quotas of all organizations together below it too. An evaluation that reaches
 its quota, or the daily budget, part-way is not kept: the calls it had left are not made, and its
 report would count them as answers that failed, which reads safer than the agent is. The answer
-is a `429` until midnight (`EvaluationCut`) that names the quota or the budget to raise. Over a
+is a `429` until midnight (`EvaluationCut`) that names the quota or the budget to raise. To size
+an evaluation quota, count the calls: each call an evaluation makes counts once, however often
+your model account turned it away before it answered, and that holds for a job too, whose
+slices may each meet the account's rate limit (the count of a call a slice gave up there is
+given back, and the job counts it when it makes it). A run that is refused at its account's
+limit (the evaluation route past its two minutes of waiting, a limit counted by the hour) has
+counted the one call it gave up beside the calls it made. Over a
 quota a decision is still
 made and recorded, but no provider runs and it goes to the review queue (`ABSTAIN` or
 `HUMAN_REVIEW`, with `quota_exhausted` in its errors), as over a daily budget: a quota never
-makes anything more automatic. The first time an organization reaches a quota each day,
+makes anything more automatic. When the call that reaches an organization's quota is counted,
 Mendari logs it and posts one alert to `MENDARI_ALERT_WEBHOOK` (the organization, the quota and
-its limit; no case data). Quotas start over at local midnight (`MENDARI_TIMEZONE`).
+its limit; no case data): once a day, and a second time only where a job at its model
+account's rate limit gave that very call up and reached the quota again when it made it. Quotas
+start over at local midnight (`MENDARI_TIMEZONE`).
 
 **A daily cap per principal.** `MENDARI_PRINCIPAL_DAILY_LIMIT=1000` caps the decisions each
 principal asks for a day: a person, an API key, a Backend Services client, an EHR launch. Each
@@ -968,8 +976,9 @@ account answers a minute, in minutes, and it prints nothing until its report, as
 evaluation route waits about two minutes in all, then answers `429` with the provider's time and
 says how many calls the account answered: ask for fewer cases, or run it as a job in the agent
 store, which keeps the cases it decides and goes on at the account's pace (the console waits
-when the job says `JobWaiting`). A job stops, with a refusal you must act on
-(`JobCaseUnfinished`), where it dropped a case it had paid calls for: most often because one
+the time the job says, beside its progress or as `JobWaiting`; a caller of your own that
+advances it sooner has that call turned away, unbilled). A job stops, with a refusal you must
+act on (`JobCaseUnfinished`), where it dropped a case it had paid calls for: most often because one
 case makes more calls than your account answers in the two minutes a slice may wait part-way
 through it (raise the limit), or because the limit is one counted by the hour or the day
 (advance the job again once it allows).
