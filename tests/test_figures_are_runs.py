@@ -483,12 +483,13 @@ class ByHand:
         self.answered, self.answer = answered, answer or even
         self.calls = 0
         self.waiting = threading.Event()  # a call was turned away: its thread waits the minute
+        self.landed = False  # Ctrl-C has landed: a call that sat its minute out is answered
         self.lock = threading.Lock()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         with self.lock:
             self.calls += 1
-            let_through = self.calls <= self.answered
+            let_through = self.calls <= self.answered or self.landed
         if let_through:
             return httpx.Response(200, json=completion(self.answer(request)))
         self.waiting.set()
@@ -510,6 +511,7 @@ class ByHand:
             def first_stopped(item: Any) -> Any:
                 if item is items[0]:
                     assert self.waiting.wait(60), "no other call was turned away"
+                    self.landed = True
                     raise KeyboardInterrupt
                 return fn(item)
 

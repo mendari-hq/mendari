@@ -475,3 +475,17 @@ def test_a_job_whose_agent_is_gone_before_its_report_is_failed_and_says_why(
     assert failed["state"] == "failed" and "withdrawn" in failed["error"], failed
     assert failed["report_id"] is None and made.reports() == reports
     assert made.advance(job_id) == failed  # and it stays so
+
+
+def test_a_job_another_call_ended_meanwhile_is_not_written_failed_over_it(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report's step holds no claim, so what keeps its failure from being written over a
+    job another call ended meanwhile is the job's own state: one instance finds the job's agent
+    gone while another, which still serves it, writes the report. A job that is done stays
+    done, its report named."""
+    made = Counted(world, monkeypatch)
+    done = made.to_its_end(made.a_job())
+    assert done["state"] == "done" and done["report_id"]
+    shown = made.jobs._fail(ORG_A, str(done["id"]), None, "its agent is gone")
+    assert shown == done and made.row(str(done["id"]))["state"] == "done"
