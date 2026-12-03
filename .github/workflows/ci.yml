@@ -298,15 +298,17 @@ jobs:
     # `coverage-run` ran, the command line and servers their tests start included, put together.
     # A figure under its floor fails; every file of the package is measured, and every line and
     # branch of the gate code runs; the lines a pull request touched, read against its base and
-    # against main (a pull request retargeted runs nothing again), must run at the threshold,
-    # and every one in the gate code. A floor that could rise more than `slack` fails on main and
-    # is a notice on a pull request (main's protection is not strict: two pull requests measured
-    # apart can together put main over it). The report is the job's summary; the HTML report,
+    # against main (a pull request retargeted runs nothing again: GitHub's documented behaviour,
+    # not tried), must run at the threshold, and every one in the gate code. A floor that could
+    # rise more than `slack` fails on main and is a notice on a pull request (main's protection
+    # is not strict, as its ruleset said on 2026-12-03: two pull requests measured apart can
+    # together put main over it). The report is the job's summary; the HTML report,
     # file by file, and the JSON one that `--update` writes floors from are its artifact. Not
     # yet a required check: main's protection is to require it, with `mutation`, once both are
     # merged, and until then a pull request they fail can still merge. A required check that is
-    # skipped passes, so it runs whatever the parts did (a job skipped for a part that failed
-    # would report success) and fails unless every part succeeded.
+    # skipped passes (GitHub's documented behaviour, not tried), so it runs whatever the parts
+    # did (a job skipped for a part that failed would report success) and fails unless every
+    # part succeeded.
     needs: coverage-run
     if: always()
     runs-on: ubuntu-latest
@@ -372,7 +374,8 @@ jobs:
     # by that run, within what is left of the job's time (more than 15 stopped fail the run,
     # each named); one that hangs there too fails unless a record names it with the loop it
     # makes endless. On a pull request each record it adds, against its base or against main (a
-    # pull request retargeted runs nothing again), is listed in the summary for its reviewer, and
+    # pull request retargeted runs nothing again: GitHub's documented behaviour, not tried), is
+    # listed in the summary for its reviewer, and
     # fails unless it rests on code changed since that base. For the 1,578 mutants it took 4.2 to
     # 7.4 minutes in seven of the eight runs of pull request #397 the job `coverage-run` names,
     # and 9.2 in 47165065389, whose new tests mutmut then ran (it no longer does:

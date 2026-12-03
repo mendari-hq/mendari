@@ -109,17 +109,17 @@ holds the function's hash too. Then:
   confirms. A run that crashed (mutmut's own runner, 255), a session that gave no verdict,
   mutmut's "skipped" (34, which mutmut 3.8.1 never gives), a mutant mutmut did not run, and any
   code this check does not know, fail, each in the score and not killed;
-- the score, killed over the mutants not recorded as equivalent, under the file's `floor`
-  fails. The floor only rises, and a record the merge base (with the branch the change merges
-  into) did not hold must rest on code this change made (`unfounded`; in the job `test`,
-  `tests/test_mutation_score.py`). With `--base` (a pull request's run, given its base and
-  main: a pull request retargeted runs nothing again), each record the change adds against any
-  of them is listed in the summary, whole, for its reviewer, who checks its reason against the
-  code, and each must rest on code changed since each: no machine can tell that a reason is
-  true, only that it rests on code that changed and that its function reaches. Unless the
-  mutmut `uv.lock` holds is another there, read as a version, never as the pin is spelled:
-  another makes other mutants, so the records added are then not held to their code, and the
-  summary says so, against which merge base, and why.
+- the score, killed over the mutants not recorded as equivalent, under the file's `floor` fails.
+  The floor only rises, and a record the merge base (with the branch the change merges into) did
+  not hold must rest on code this change made (`unfounded`; in the job `test`,
+  `tests/test_mutation_score.py`). With `--base` (a pull request's run, given its base and main:
+  a pull request retargeted runs nothing again, as GitHub documents it, not tried), each record
+  the change adds against any of them is listed in the summary, whole, for its reviewer, who
+  checks its reason against the code, and each must rest on code changed since each: no machine
+  can tell that a reason is true, only that it rests on code that changed and that its function
+  reaches. Unless the mutmut `uv.lock` holds is another there, read as a version, never as the
+  pin is spelled: another makes other mutants, so the records added are then not held to their
+  code, and the summary says so, against which merge base, and why.
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
 Hypothesis's examples fixed, no test failed for its time, and none that reads the machine's clock

@@ -26,13 +26,13 @@ together. This reads the JSON report of that data and holds it to
   left unrun, whichever is more room, so that a small part's floor leaves room for a statement
   or two and a large one's for a tenth of a point.
 - **A floor that could rise.** A floor more than `slack` points under the one `--update` would
-  write fails, and says what to raise it to, so that a floor never sits far under what the
-  suite runs; nearer than that it is only said. On a pull request (`--pull-request`) it is a
-  notice and does not fail: main's protection is not strict, so two pull requests measured
-  apart, each within `slack`, can together put main over it, and no later pull request is to
-  fail for that. A push to main fails, and the floors are raised by a change of their own.
-  Raising `slack` or `margin` would switch that off without lowering a floor, so each is held
-  to the merge base as a floor is.
+  write fails, and says what to raise it to, so that a floor never sits far under what the suite
+  runs; nearer than that it is only said. On a pull request (`--pull-request`) it is a notice
+  and does not fail: main's protection is not strict (its ruleset, read 2026-12-03), so two pull
+  requests measured apart, each within `slack`, can together put main over it, and no later pull
+  request is to fail for that. A push to main fails, and the floors are raised by a change of
+  their own. Raising `slack` or `margin` would switch that off without lowering a floor, so each
+  is held to the merge base as a floor is.
 - **Every file is measured.** A file of the package the report does not hold fails: a folder
   without `__init__.py` is not walked, and its code would be measured by nothing.
 - **The gate code is complete.** Every statement and branch of the files `changed.complete`
@@ -41,7 +41,8 @@ together. This reads the JSON report of that data and holds it to
   modifies, against its merge base with `--base`: their share run must reach
   `changed.threshold`, and in the files `changed.complete` names, every one of them must run.
   Given more than one base (CI gives a pull request's base and main, since a pull request
-  retargeted runs nothing again), the change must hold against each.
+  retargeted runs nothing again: GitHub's documented behaviour, not tried), the change must hold
+  against each.
   A change to any line of a statement changes the statement (coverage.py counts it, and the
   branches out of it, by its first line). A file the change touched that the report does not
   hold fails. What coverage does not measure of them is named and not counted: a statement it

@@ -8,19 +8,21 @@ them alone: what this module gives is every merge base, or none.
 On CI, for a pull request, those are its own base (`GITHUB_BASE_REF`) and main. One stacked on
 another pull request is compared with that one, which may already have raised a floor main has
 not; and with main, since GitHub runs no check again when a pull request is retargeted (the
-workflow's trigger leaves `edited` out): one opened against a branch that had lowered a floor,
-and then retargeted to main, kept the checks that passed against that branch (the second
-re-check of the tests' measures). Anywhere else, main alone. The scripts the jobs `coverage` and
-`mutation` run are given the same two (`--base`, once for each). CI's checkouts hold the whole
-history (`fetch-depth: 0`), every branch included, so there each merge base is found, and one
-that is not fails the run; elsewhere (no git, no main, a shallow clone) a comparison that cannot
-be made is skipped.
+workflow's trigger leaves `edited` out; GitHub's documented behaviour, not tried: #397 was not
+to be retargeted): one opened against a branch that had lowered a floor, and then retargeted to
+main, kept the checks that passed against that branch (the second re-check of the tests'
+measures). Anywhere else, main alone. The scripts the jobs `coverage` and `mutation` run are
+given the same two (`--base`, once for each). CI's checkouts hold the whole history
+(`fetch-depth: 0`), every branch included, so there each merge base is found, and one that is
+not fails the run; elsewhere (no git, no main, a shallow clone) a comparison that cannot be made
+is skipped.
 
 A base branch can be gone by the time a run reads it: the repository deletes a pull request's
-branch once it merges, and "Re-run jobs" runs a stacked pull request's checks with the event
-they first ran for, whose `GITHUB_BASE_REF` still names it. Its base is then the commit that
+branch once it merges (its setting `delete_branch_on_merge`, read 2026-12-03), and "Re-run jobs"
+runs a stacked pull request's checks with the event they first ran for, whose `GITHUB_BASE_REF`
+still names it (GitHub's documented behaviour, not tried). Its base is then the commit that
 event names (`pull_request.base.sha`): it outlives its branch, and the checkout holds it, as the
-first parent of the merge commit CI tests.
+first parent of the merge commit CI tests (documented, and so for #397's run 47201670173).
 
 What this does not do: a pull request retargeted to a branch other than main is held to its
 first base and to main, not to the new one, until a push runs its checks again; merged there, it
