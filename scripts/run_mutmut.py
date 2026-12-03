@@ -8,13 +8,13 @@ mutmut 3.8.1 makes no mutant of anything in the arguments of a call to `len` or 
 (`NEVER_MUTATE_FUNCTION_CALLS`): 176 mutants of the gate code, one of them a survivor that no
 test of the whole suite noticed (the third re-check's finding 3). This runs `mutmut run`, with
 any arguments given here, in this process, with that set emptied (`check_mutants.unskipped`),
-and so in the processes mutmut forks from it to make the mutants: mutmut makes them in a pool
-of processes it forks, its start method set to "fork" as it is imported. With the set as
-mutmut ships it, mutmut makes 1,578 mutants of the gate code; this, 1,754.
+and so in the processes mutmut forks from it to make the mutants: mutmut makes them in a pool of
+processes it forks, its start method set to "fork" as it is imported. With the set as mutmut
+ships it, mutmut made 1,578 mutants of the gate code on 2026-12-03; this, 1,754.
 `scripts/check_mutants.py` refuses a `mutants/` made otherwise (`made_otherwise`), so a run by
-`mutmut run` alone fails the check, and `tests/test_mutation_score.py` holds that CI's job
-runs this. mutmut's version is pinned (`pyproject.toml`, `uv.lock`): another may skip other
-code, and `unskipped` refuses a set other than 3.8.1's.
+`mutmut run` alone fails the check, and `tests/test_mutation_score.py` holds that CI's job runs
+this. mutmut's version is pinned (`pyproject.toml`, `uv.lock`): another may skip other code, and
+`unskipped` refuses a set other than 3.8.1's.
 """
 
 from __future__ import annotations

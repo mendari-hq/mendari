@@ -44,18 +44,19 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 4.2 to 7.4
-# minutes in seven runs of #397, 2026-11-30 to 12-03, ci.yml names them; a Mac at load 2 about 2,
-# 2026-11-30): every
+# minutes in seven runs of #397, 2026-11-30 to 12-03, with 1,578 mutants, and 5.8 in one with the
+# 1,754 run_mutmut.py makes, ci.yml names them; a Mac at load 2 to 3 about 2, 2026-12-03): every
 # survivor is killed by a test or recorded as equivalent, and every function with no mutant
-# recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code
-# its reason rests on, and check_mutants.py says the new one when that code changes. A verdict
-# counts only as the session's own report confirms it; a mutant mutmut stopped at its limits (a
-# busy machine), or whose verdict nothing confirms, is run again alone by check_mutants.py
-# (--budget), and one that hangs fails unless recorded under `hangs`. --base, once for each
-# branch a change merges into, lists the records it adds. mutants/ keeps verdicts between runs,
-# and no session's report confirms a verdict a reused one kept: remove it for a fresh one.
+# recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its
+# reason rests on, and check_mutants.py says the new one when that code changes. A verdict counts
+# only as the session's own report confirms it; a mutant mutmut stopped at its limits (a busy
+# machine), or whose verdict nothing confirms, is run again alone by check_mutants.py (--budget),
+# and one that hangs fails unless recorded under `hangs`. --base, once for each branch a change
+# merges into, lists the records it adds. mutants/ keeps verdicts between runs, and no session's
+# report confirms a verdict a reused one kept: remove it for a fresh one.
 # run_mutmut.py is `mutmut run` making what mutmut skips in the arguments of `len` and
-# `isinstance` (1,754 mutants, not 1,578); the check fails a mutants/ made otherwise.
+# `isinstance` (1,754 mutants on 2026-12-03, not 1,578); the check fails a mutants/ made
+# otherwise.
 rm -rf mutants && PYTHONHASHSEED=0 uv run python scripts/run_mutmut.py && uv run python scripts/check_mutants.py --base origin/main
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests

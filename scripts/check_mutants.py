@@ -51,9 +51,9 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
 - in a function's body, anything in the arguments of `len(...)` and `isinstance(...)`: 176
   mutants of the gate code, one a survivor no test of the whole suite noticed (the third
   re-check's finding 3). The job's mutmut makes them: `scripts/run_mutmut.py` runs `mutmut run`
-  with that set emptied (`unskipped`), 1,754 mutants where `mutmut run` alone makes 1,578, and
-  a `mutants/` whose mutants are not what it makes of the gate code as it is now fails
-  (`made_otherwise`);
+  with that set emptied (`unskipped`; on 2026-12-03 1,754 mutants where `mutmut run` alone made
+  1,578), and a `mutants/` whose mutants are not what it makes of the gate code as it is now
+  fails (`made_otherwise`);
 - in a function's body, a function or a class defined there (a decorated one, its decorators,
   its defaults) and a lambda's default: the shape rule refuses each, so a function's body holds
   none (none does today);

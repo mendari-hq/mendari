@@ -42,47 +42,44 @@ together. This reads the JSON report of that data and holds it to
   `changed.threshold`, and in the files `changed.complete` names, every one of them must run.
   Given more than one base (CI gives a pull request's base and main, since a pull request
   retargeted runs nothing again: GitHub's documented behaviour, not tried), the change must hold
-  against each.
-  A change to any line of a statement changes the statement (coverage.py counts it, and the
-  branches out of it, by its first line). A file the change touched that the report does not
-  hold fails. What coverage does not measure of them is named and not counted: a statement it
-  excludes (`# pragma: no cover`, `exclude_also`), whichever of its lines changed, and one
-  marked `# pragma: no branch`, whose branches it does not measure; in the gate code each
-  fails. Code a move brought is not counted, and each move is named: a whole definition (a
-  function or a class, its decorators included), or the whole body of one whose header
-  changed, that the change removed in one place and added in another, the same code on both
-  sides as `ast` reads it (re-indented whole, its docstrings as Python 3.13 compiles them), a
-  body under a header of the same kind of definition; either only where its old definition is
-  gone from its file, and where it sits in no function and no block (an `if` or its `else`, a
-  `try`'s parts, a handler, a `with`, a loop, a `case`) more than it did, kind by kind, since
-  code moved under a new `def` or `if` runs later, or never; into a class, or out of a
-  function, it runs as soon as it did (`moves`), so that splitting a file is not new code.
-  Nothing else is a move, so new code cannot pass as moved
-  because the change removed its twin elsewhere (the re-check: an `except ValueError:` and its
-  `return None`), nor because its lines, each stripped, are an old definition's (the second
-  re-check: a line re-nested into an `if` on the way, a string's text re-indented, a class's
-  body under a function's header, a rewritten function's old body given to a new one), nor
-  because a definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or with its
-  old definition left in its file, rewritten (the third re-check: a class moved into a
-  function, a function under a false `if`, a rewritten function's old definition added whole
-  elsewhere, a body under a nested function's header). On main's
-  last 60 changes (2026-11-30) this kept the moves of the two refactors that only moved code,
-  4,721 of the 5,489 lines matched by content alone in `core/audit.py`'s split into a package
-  (#387) and 2,524 of 2,910 in `server/app.py`'s into route modules (#388), the rest code at
-  module level, which runs on import, and functions edited as they moved; and of the 614 lines
-  content alone matched in 17 other changes, feature work, it kept 11, the rest lines of
-  functions those changes wrote or edited, matched to lines removed elsewhere (twins, and code
-  reworked as it moved), and code at module level: each now counted where it lands. Held to
-  the same code on both sides (the second re-check's finding 3), it excuses the same 7,473 of
-  the 76,090 lines those 60 changes added, and the same 11 of them fail; and held to where the
-  code sits and to its old definition being gone (the third re-check's finding 1), the same
-  again, 342 whole definitions and 16 bodies moved, none of them deeper or left behind
-  (2026-12-03, the third re-check's `cost_whole_rule.py`). The
-  threshold is set from evidence that `--history N` reproduces: what the suite runs of the
-  statements and branches each of main's last N changes left standing (`git blame`, each line
-  of a statement counted with it). On 2026-11-30, of the last 60 (the newest
-  this change's own move of the validators): the median ran 95.74%, a tenth under 86.34%; 11
-  under 90% (most of them feature work of October and early November), 2 under 85%, and each
+  against each. A change to any line of a statement changes the statement (coverage.py counts
+  it, and the branches out of it, by its first line). A file the change touched that the report
+  does not hold fails. What coverage does not measure of them is named and not counted: a
+  statement it excludes (`# pragma: no cover`, `exclude_also`), whichever of its lines changed,
+  and one marked `# pragma: no branch`, whose branches it does not measure; in the gate code
+  each fails. Code a move brought is not counted, and each move is named: a whole definition (a
+  function or a class, its decorators included), or the whole body of one whose header changed,
+  that the change removed in one place and added in another, the same code on both sides as
+  `ast` reads it (re-indented whole, its docstrings as Python 3.13 compiles them), a body under
+  a header of the same kind of definition; either only where its old definition is gone from its
+  file, and where it sits in no function and no block (an `if` or its `else`, a `try`'s parts, a
+  handler, a `with`, a loop, a `case`) more than it did, kind by kind, since code moved under a
+  new `def` or `if` runs later, or never; into a class, or out of a function, it runs as soon as
+  it did (`moves`), so that splitting a file is not new code. Nothing else is a move, so new
+  code cannot pass as moved because the change removed its twin elsewhere (the re-check: an
+  `except ValueError:` and its `return None`), nor because its lines, each stripped, are an old
+  definition's (the second re-check: a line re-nested into an `if` on the way, a string's text
+  re-indented, a class's body under a function's header, a rewritten function's old body given
+  to a new one), nor because a definition moved whole, under a new `def`, `if`, `try`, `with` or
+  loop, or with its old definition left in its file, rewritten (the third re-check: a class
+  moved into a function, a function under a false `if`, a rewritten function's old definition
+  added whole elsewhere, a body under a nested function's header). On main's last 60 changes
+  (2026-11-30) this kept the moves of the two refactors that only moved code, 4,721 of the 5,489
+  lines matched by content alone in `core/audit.py`'s split into a package (#387) and 2,524 of
+  2,910 in `server/app.py`'s into route modules (#388), the rest code at module level, which
+  runs on import, and functions edited as they moved; and of the 614 lines content alone matched
+  in 17 other changes, feature work, it kept 11, the rest lines of functions those changes wrote
+  or edited, matched to lines removed elsewhere (twins, and code reworked as it moved), and code
+  at module level: each now counted where it lands. Held to the same code on both sides (the
+  second re-check's finding 3), it excuses the same 7,473 of the 76,090 lines those 60 changes
+  added, and the same 11 of them fail; and held to where the code sits and to its old definition
+  being gone (the third re-check's finding 1), the same again, 342 whole definitions and 16
+  bodies moved, none of them deeper or left behind (2026-12-03, the third re-check's
+  `cost_whole_rule.py`). The threshold is set from evidence that `--history N` reproduces: what
+  the suite runs of the statements and branches each of main's last N changes left standing
+  (`git blame`, each line of a statement counted with it). On 2026-11-30, of the last 60 (the
+  newest this change's own move of the validators): the median ran 95.74%, a tenth under 86.34%;
+  11 under 90% (most of them feature work of October and early November), 2 under 85%, and each
   of the last 15 at 95.26% or more. 90% holds a change to what the suite does now and fails one
   that leaves a tenth of its code unrun, as those 11 did; 85% would have failed 2.
 
@@ -534,8 +531,8 @@ _BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
 
 def _deeper(now: Sequence[str], was: Sequence[str]) -> list[str]:
     """What `now` sits in that `was` did not, kind by kind: each function or block more of a
-    kind than before. None for code moved into a class, or out of a function or a block, which
-    runs as soon as it did."""
+    kind than before. Nothing for code moved into a class, or out of a function or a block,
+    which runs as soon as it did."""
     return sorted((Counter(now) - Counter(was)).elements())
 
 
@@ -582,8 +579,9 @@ def suites(source: str | None) -> list[Suite]:
             node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
         )
         for field_name, value in ast.iter_fields(node):
-            part = (*within, f"{type(node).__name__}.{field_name}")
-            inside = part if block and field_name in _BLOCKS else within
+            inside = within
+            if block and field_name in _BLOCKS:  # its body, its `else`, its handlers...
+                inside = (*within, f"{type(node).__name__}.{field_name}")
             for child in value if isinstance(value, list) else [value]:
                 if not isinstance(child, ast.AST):
                     continue
