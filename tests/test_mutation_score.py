@@ -8,6 +8,7 @@ new for code that did not change. mutmut itself runs in CI's job `mutation`."""
 from __future__ import annotations
 
 import ast
+import functools
 import importlib.util
 import json
 import os
@@ -23,7 +24,8 @@ from typing import Any
 import pytest
 import yaml
 
-from tests.support.merge_base import found_merge_base, text_at, text_at_merge_base
+from tests.support.git_repo import git_in
+from tests.support.merge_base import merge_bases, text_at, texts_at_merge_bases
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
@@ -1248,10 +1250,13 @@ def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_i
 
 
 def test_the_floor_is_not_lower_than_the_merge_base_held() -> None:
-    text = text_at_merge_base(BASELINE)
-    if text is None:
-        pytest.skip("the merge base has no mutation floor, or cannot be read here")
-    assert check.Baseline.read(BASELINE).floor >= check.Baseline.parse(text).floor
+    """Against each branch the change is to merge into: its own base, and main
+    (`tests/support/merge_base.py`)."""
+    texts = [text for text in texts_at_merge_bases(BASELINE) if text is not None]
+    if not texts:
+        pytest.skip("no merge base has a mutation floor")
+    for text in texts:
+        assert check.Baseline.read(BASELINE).floor >= check.Baseline.parse(text).floor
 
 
 def test_no_record_is_new_for_code_the_merge_base_held_as_it_is() -> None:
@@ -1259,16 +1264,82 @@ def test_no_record_is_new_for_code_the_merge_base_held_as_it_is() -> None:
     mutant of code as the merge base holds it was killed there, or recorded, so a new record
     for it would stand for a weaker test. So the floor's file cannot grow a record for nothing:
     the floor test sees each record added, not only how many there are. mutmut's own version
-    changed is the exception (another version makes other mutants)."""
-    text = text_at_merge_base(BASELINE)
-    if text is None:
-        pytest.skip("the merge base has no mutation records, or cannot be read here")
-    base = found_merge_base()
-    then = text_at(base, "pyproject.toml") or ""
-    if check.pinned_mutmut(then) != check.pinned_mutmut((ROOT / "pyproject.toml").read_text()):
-        pytest.skip("mutmut's version changed since the merge base: its mutants are new")
-    before, now = check.Baseline.parse(text), check.Baseline.read(BASELINE)
-    assert check.unfounded(before, now, then=lambda path: text_at(base, path)) == []
+    changed is the exception (another version makes other mutants). Against each branch the
+    change is to merge into: its own base, and main."""
+    now = check.Baseline.read(BASELINE)
+    pinned = check.pinned_mutmut((ROOT / "pyproject.toml").read_text())
+    compared = 0
+    for base in merge_bases():
+        text = text_at(base, BASELINE.relative_to(ROOT).as_posix())
+        if text is None or check.pinned_mutmut(text_at(base, "pyproject.toml") or "") != pinned:
+            continue  # no records there; or another mutmut, whose mutants are other ones
+        compared += 1
+        before = check.Baseline.parse(text)
+        assert check.unfounded(before, now, then=functools.partial(text_at, base)) == [], base
+    if not compared:
+        pytest.skip("no merge base has mutation records made by this mutmut")
+
+
+def test_a_record_a_change_adds_is_held_against_each_base_it_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second re-check's finding 6, for the records: a pull request opened against W, a
+    branch that records a mutant of code main holds as it is (a test weakened, a record in its
+    place), was compared with W alone, which holds the record, and passed; retargeted to main,
+    nothing runs again. `--base` given more than once (CI: a pull request's base, and main) now
+    holds the change against each, in any order: a record main does not hold must rest on code
+    changed since main, and is listed for the reviewer. One merge base is read once."""
+    git = git_in(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[dependency-groups]\ndev = ["mutmut==3.8.1"]\n')
+    module = tmp_path / "src" / "m" / "mod.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("def f(x):\n    return x < 3\n")
+    records = tmp_path / check.BASELINE_FILE
+    records.parent.mkdir(parents=True)
+    record = {
+        "function": "m.mod.f",
+        "before": "return x < 3",
+        "after": "return x <= 3",
+        "reason": "a reason of a sentence, which no machine can check",
+    }
+
+    def held(*equivalent: dict[str, str]) -> None:
+        said = {"format": check.FORMAT, "floor": 100.0, "equivalent": list(equivalent)}
+        records.write_text(json.dumps(said))
+
+    held()
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "main: no record")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    held(record)
+    git("commit", "-q", "-am", "W: a record for code main holds as it is")
+    weak = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/weak", weak)
+    (tmp_path / "notes.txt").write_text("B: a change of its own, on W\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "B")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    now = check.Baseline.read(records)
+    listed = [
+        f"equivalent, `m.mod.f: return x < 3 -> return x <= 3`: {record['reason']} (rests on "
+        "its function alone)"
+    ]
+    assert check.held_against(["origin/weak"], now) == ([], [])  # as CI's run saw it, W alone
+    assert check.held_against(["origin/weak", weak], now) == ([], [])  # one merge base
+    merge = git("merge-base", "origin/main", "HEAD")[:8]
+    for order in (["origin/weak", "origin/main"], ["origin/main", "origin/weak"]):
+        assert check.held_against(order, now) == (
+            listed,
+            [
+                f"against origin/main (merge base {merge}): recorded as equivalent since the "
+                "merge base, and the code it rests on is as the merge base holds it: m.mod.f: "
+                "return x < 3 -> return x <= 3 (rests on m.mod.f)"
+            ],
+        ), order
+    module.write_text("def f(x):\n    return x < 4\n")  # had the change made f, it would stand
+    git("commit", "-q", "-am", "B': f changed")
+    assert check.held_against(["origin/weak", "origin/main"], now) == (listed, [])
 
 
 @pytest.mark.parametrize(
@@ -1361,7 +1432,7 @@ def test_ci_lists_the_records_a_pull_request_adds_against_its_merge_base() -> No
     assert checkout["with"]["fetch-depth"] == 0
     (checked,) = [s for s in job["steps"] if "scripts/check_mutants.py" in s.get("run", "")]
     assert checked["env"] == {"BASE": "${{ github.event.pull_request.base.sha }}"}
-    assert '${BASE:+--base "$BASE"}' in checked["run"]
+    assert '${BASE:+--base "$BASE" --base origin/main}' in checked["run"]  # and main's
 
 
 def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_is_left() -> None:

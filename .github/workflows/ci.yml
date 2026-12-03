@@ -294,7 +294,8 @@ jobs:
     # (scripts/check_coverage.py, tests/baselines/coverage.json): what the parts of the job
     # `coverage-run` ran, the command line and servers their tests start included, put together.
     # A figure under its floor fails; every file of the package is measured, and every line and
-    # branch of the gate code runs; the lines a pull request touched must run at the threshold,
+    # branch of the gate code runs; the lines a pull request touched, read against its base and
+    # against main (a pull request retargeted runs nothing again), must run at the threshold,
     # and every one in the gate code. A floor that could rise more than `slack` fails on main and
     # is a notice on a pull request (main's protection is not strict: two pull requests measured
     # apart can together put main over it). The report is the job's summary; the HTML report,
@@ -338,7 +339,7 @@ jobs:
       - name: The floors, and the lines this pull request touched
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: uv run python scripts/check_coverage.py ${BASE:+--base "$BASE" --pull-request} --summary "$GITHUB_STEP_SUMMARY"
+        run: uv run python scripts/check_coverage.py ${BASE:+--base "$BASE" --base origin/main --pull-request} --summary "$GITHUB_STEP_SUMMARY"
       - name: Keep the report, file by file
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -362,15 +363,15 @@ jobs:
     # session's own report confirms it (tests/support/mutant_sessions.py: pytest's exit status
     # and how many tests failed), never from an exit code alone. A mutant whose tests mutmut
     # stopped at its limits, or whose verdict nothing confirmed, is run again alone, and judged
-    # by that run, within what is left of the job's time (more than
-    # 15 stopped fail the run, each named); one that hangs there too fails unless a record names
-    # it with the loop it makes endless. On a pull
-    # request each record it adds is listed in the summary for its reviewer, and fails unless it
-    # rests on code the pull request changed. The 1,578 mutants of 2026-11-30 took 5.4 and 6.8
-    # minutes on CI (pull request #397), well inside the job `test` (13.5 and 11.6 there), so it
-    # runs on every change. Not yet a required check: main's protection is to require
-    # it, with `coverage`, once both are merged, and until then a pull request they fail can still
-    # merge.
+    # by that run, within what is left of the job's time (more than 15 stopped fail the run,
+    # each named); one that hangs there too fails unless a record names it with the loop it
+    # makes endless. On a pull request each record it adds, against its base or against main (a
+    # pull request retargeted runs nothing again), is listed in the summary for its reviewer, and
+    # fails unless it rests on code changed since that base. The 1,578 mutants of 2026-11-30 took
+    # 5.4 and 6.8 minutes on CI (pull request #397), well inside the job `test` (13.5 and 11.6
+    # there), so it runs on every change. Not yet a required check: main's protection is to
+    # require it, with `coverage`, once both are merged, and until then a pull request they fail
+    # can still merge.
     # The job's 30 minutes are shared so that it always ends in words: mutmut's run is stopped at
     # 20, and the check, which runs even then (naming each mutant mutmut did not run), may run
     # stopped mutants again alone only in what is left until 28 (`--budget`): a job cancelled at
@@ -400,7 +401,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           budget=$(( STARTED + 28 * 60 - $(date +%s) ))
-          uv run python scripts/check_mutants.py --budget "$budget" ${BASE:+--base "$BASE"} --summary "$GITHUB_STEP_SUMMARY"
+          uv run python scripts/check_mutants.py --budget "$budget" ${BASE:+--base "$BASE" --base origin/main} --summary "$GITHUB_STEP_SUMMARY"
 
   demo-agent:
     # The bundled demo agent's data is reproducible from its script, and the agent validates,

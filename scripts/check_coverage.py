@@ -3,7 +3,7 @@
 
     uv run coverage combine && uv run coverage json      # the run's data, as one report
     uv run python scripts/check_coverage.py [--report var/coverage/coverage.json]
-        [--base origin/main] [--pull-request] [--summary FILE] [--update] [--history N]
+        [--base REF ...] [--pull-request] [--summary FILE] [--update] [--history N]
 
 The suite runs under coverage.py with branch measurement (`[tool.coverage.run]` in
 pyproject.toml), its subprocesses too (the command line and the servers tests start), in CI's
@@ -40,6 +40,8 @@ together. This reads the JSON report of that data and holds it to
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`: their share run must reach
   `changed.threshold`, and in the files `changed.complete` names, every one of them must run.
+  Given more than one base (CI gives a pull request's base and main, since a pull request
+  retargeted runs nothing again), the change must hold against each.
   A change to any line of a statement changes the statement (coverage.py counts it, and the
   branches out of it, by its first line). A file the change touched that the report does not
   hold fails. What coverage does not measure of them is named and not counted: a statement it
@@ -217,10 +219,11 @@ def modules(files: Mapping[str, Mapping[str, Any]]) -> dict[str, Figure]:
     return {path: figure_of(file) for path, file in sorted(files.items())}
 
 
-def unmeasured(files: Mapping[str, Mapping[str, Any]], root: Path = ROOT) -> list[str]:
-    """Each Python file of the package in the checkout that the report does not hold: coverage
-    walks a package's folders for files no process imported, but not a folder without
-    `__init__.py`, whose code nothing would then measure."""
+def unmeasured(files: Mapping[str, Mapping[str, Any]], root: Path | None = None) -> list[str]:
+    """Each Python file of the package in the checkout (`root`, the repository's by default)
+    that the report does not hold: coverage walks a package's folders for files no process
+    imported, but not a folder without `__init__.py`, whose code nothing would then measure."""
+    root = ROOT if root is None else root
     on_disk = sorted(path.relative_to(root).as_posix() for path in (root / PACKAGE).rglob("*.py"))
     return [
         f"{path}: a file of the package that coverage did not measure (a folder without "
@@ -861,6 +864,34 @@ def unmeasured_of(item: Touched) -> str:
     return "; ".join(said) or "-"
 
 
+@dataclass
+class Against:
+    """The lines a change touched, read against one of the branches it is to merge into: the
+    refs given for it, their merge base with HEAD, what the change moved and what it touched
+    from there."""
+
+    refs: list[str]
+    merge_base: str
+    moves: list[Move]
+    touched: list[Touched]
+
+    def said(self) -> str:
+        return f"{', '.join(self.refs)} (merge base {self.merge_base[:8]})"
+
+
+def against(refs: Sequence[str], files: Mapping[str, Mapping[str, Any]]) -> list[Against]:
+    """The change read against each of `refs` (`--base`), once for each merge base they give."""
+    by_merge: dict[str, list[str]] = {}
+    for ref in refs:
+        by_merge.setdefault(merge_base_of(ref), []).append(ref)
+    found = []
+    for merge, named in by_merge.items():
+        hunks = hunks_of(git_diff(merge))
+        moved = moves(hunks, checkout, functools.partial(shown, merge))
+        found.append(Against(named, merge, moved, touched(files, lines_left(hunks, moved))))
+    return found
+
+
 # -- the evidence for the threshold ----------------------------------------------------------------
 
 _BLAME = re.compile(r"^(?P<commit>[0-9a-f]{40}) \d+ (?P<line>\d+)")
@@ -945,7 +976,11 @@ def summary(
     failures: Sequence[str],
     pull_request: bool = False,
     found_moves: Sequence[Move] = (),
+    others: Sequence[Against] = (),
+    first: str = "",
 ) -> str:
+    """The report, as Markdown: the lines this change touched as `found` and `found_moves` say,
+    read against `first` where `others` holds the same read against each other base."""
     total = figures[TOTAL]
     out = [
         "## Coverage",
@@ -973,7 +1008,27 @@ def summary(
     if verdict.raisable:
         out += ["", "Floors that could rise (`--update` raises them):", ""]
         out += [f"- {line}" for line in verdict.raisable]
-    out += ["", "### The lines this change touched", ""]
+    sections = [(first, found, found_moves)]
+    sections += [(other.said(), other.touched, other.moves) for other in others]
+    for name, its_found, its_moves in sections:
+        heading = f", against {name}" if others else ""
+        out += ["", f"### The lines this change touched{heading}", ""]
+        out += _touched_lines(its_found, its_moves, baseline)
+    out += ["", "<details><summary>Each module</summary>", ""]
+    out += ["| Module | Lines | Branches |", "|---|---:|---:|"]
+    for path, figure in each.items():
+        out.append(
+            f"| `{path}` | {_pc(figure.percent('lines'))} | {_pc(figure.percent('branches'))} |"
+        )
+    out += ["", "</details>", ""]
+    return "\n".join(out)
+
+
+def _touched_lines(
+    found: Sequence[Touched] | None, found_moves: Sequence[Move], baseline: Baseline
+) -> list[str]:
+    """The report's part on the lines a change touched, read against one base."""
+    out: list[str] = []
     if found is None:
         out.append("Not measured: no base to compare with.")
     elif not found:
@@ -1009,21 +1064,20 @@ def summary(
             "",
         ]
         out += [f"- {move.said()}" for move in found_moves]
-    out += ["", "<details><summary>Each module</summary>", ""]
-    out += ["| Module | Lines | Branches |", "|---|---:|---:|"]
-    for path, figure in each.items():
-        out.append(
-            f"| `{path}` | {_pc(figure.percent('lines'))} | {_pc(figure.percent('branches'))} |"
-        )
-    out += ["", "</details>", ""]
-    return "\n".join(out)
+    return out
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--report", type=Path, default=REPORT, help="coverage.py's JSON report")
     parser.add_argument("--baseline", type=Path, default=BASELINE)
-    parser.add_argument("--base", help="the ref a change is measured against (its merge base)")
+    parser.add_argument(
+        "--base",
+        action="append",
+        default=[],
+        help="a ref a change is measured against (its merge base with it); given more than once "
+        "(a pull request's base, and main), the change must hold against each",
+    )
     parser.add_argument(
         "--pull-request",
         action="store_true",
@@ -1053,34 +1107,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"wrote {args.baseline}")
         return 0
     verdict = judge(figures, baseline)
-    found: list[Touched] | None = None
-    found_moves: list[Move] = []
+    measured: list[Against] = []
     if args.base:
         try:
-            merge_base = merge_base_of(args.base)
-            hunks = hunks_of(git_diff(merge_base))
+            measured = against(args.base, files)
         except subprocess.CalledProcessError as error:
             print(
-                f"check_coverage: no change can be read against {args.base}: {error.stderr}",
+                f"check_coverage: no change can be read against {', '.join(args.base)}: "
+                f"{error.stderr}",
                 file=sys.stderr,
             )
             return 2
-        found_moves = moves(hunks, checkout, functools.partial(shown, merge_base))
-        found = touched(files, lines_left(hunks, found_moves))
-    failures = [
-        *unmeasured(files),
-        *incomplete(files, baseline.complete),
-        *judge_touched(found or [], baseline),
-    ]
+    failures = [*unmeasured(files), *incomplete(files, baseline.complete)]
+    for each in measured:
+        said = judge_touched(each.touched, baseline)
+        failures += [f"against {each.said()}: {line}" for line in said] if measured[1:] else said
+    head = measured[0] if measured else None
     text = summary(
         figures,
         modules(files),
         baseline,
         verdict,
-        found,
+        None if head is None else head.touched,
         failures,
         args.pull_request,
-        found_moves,
+        [] if head is None else head.moves,
+        measured[1:],
+        "" if head is None else head.said(),
     )
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:

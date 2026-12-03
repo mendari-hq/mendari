@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 from tests.support import merge_base
-from tests.support.merge_base import text_at_merge_base
+from tests.support.git_repo import git_in
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "coverage.json"
@@ -500,18 +500,7 @@ def test_new_code_is_not_passed_as_moved_by_removing_its_twin(tmp_path: Path) ->
     they are new code, counted, and the change fails. So does a new function whose one statement
     equals one removed from a function that keeps others."""
 
-    def git(*arguments: str) -> str:
-        environment = {
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
-            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-            "PATH": os.environ["PATH"],
-        }  # fmt: skip
-        done = subprocess.run(
-            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout
+    git = git_in(tmp_path)
 
     package = tmp_path / "src" / "mendari"
     package.mkdir(parents=True)
@@ -600,18 +589,7 @@ def committed(folder: Path, before: dict[str, str], after: dict[str, str]) -> An
     `before` to those `after` (a file left out of `after` is deleted): its hunks, as a pull
     request's are read (`git diff --unified=0 -M`), and readers of its files after and before."""
 
-    def git(*arguments: str) -> str:
-        environment = {
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
-            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-            "PATH": os.environ["PATH"],
-        }  # fmt: skip
-        done = subprocess.run(
-            ["git", *arguments], cwd=folder, env=environment, capture_output=True, text=True
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout
+    git = git_in(folder)
 
     package = folder / "src" / "mendari"
     package.mkdir(parents=True)
@@ -817,18 +795,7 @@ def test_a_function_moved_into_a_new_module_with_git_changes_nothing(tmp_path: P
     that now finds it there, is one changed line (and the blank lines after it, which no
     statement holds)."""
 
-    def git(*arguments: str) -> str:
-        environment = {
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
-            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-            "PATH": os.environ["PATH"],
-        }  # fmt: skip
-        done = subprocess.run(
-            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout
+    git = git_in(tmp_path)
 
     package = tmp_path / "src" / "mendari"
     package.mkdir(parents=True)
@@ -1204,7 +1171,8 @@ def test_the_coverage_check_fails_unless_every_part_ran_and_on_a_pull_request_no
     assert 'if [ "$PARTS" != success ]; then' in first["run"] and "exit 1" in first["run"]
     (checked,) = [s for s in combine["steps"] if "scripts/check_coverage.py" in s.get("run", "")]
     assert checked["env"] == {"BASE": "${{ github.event.pull_request.base.sha }}"}
-    assert '${BASE:+--base "$BASE" --pull-request}' in checked["run"]  # a base: a pull request
+    # A pull request's lines, against its base and against main (retargeted, it runs nothing).
+    assert '${BASE:+--base "$BASE" --base origin/main --pull-request}' in checked["run"]
     assert "needs" not in jobs["mutation"] and "if" not in jobs["mutation"]
 
 
@@ -1265,23 +1233,11 @@ def test_a_stacked_pull_request_is_held_to_the_floors_its_own_base_raised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On CI a pull request is compared with the merge base of its own base branch
-    (`GITHUB_BASE_REF`), not with main: B, stacked on A, which raised a floor, and lowering it
-    back to main's figure, is compared with A's floor and caught; compared with main, as before,
-    it passed. Anywhere else (no `GITHUB_BASE_REF`), main."""
-
-    def git(*arguments: str) -> str:
-        environment = {
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
-            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-            "PATH": os.environ["PATH"],
-        }  # fmt: skip
-        done = subprocess.run(
-            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout.strip()
-
+    (`GITHUB_BASE_REF`), and not with main alone: B, stacked on A, which raised a floor, and
+    lowering it back to main's figure, is compared with A's floor and caught; compared with main
+    alone, as it was before the first review, it passed. Anywhere else (no `GITHUB_BASE_REF`),
+    main."""
+    git = git_in(tmp_path)
     floors = tmp_path / "floors.json"
 
     def commit(figure: int) -> str:
@@ -1300,10 +1256,11 @@ def test_a_stacked_pull_request_is_held_to_the_floors_its_own_base_raised(
     monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
     monkeypatch.setenv("GITHUB_BASE_REF", "a")
     assert merge_base.bases() == ("origin/a", "origin/main", "main")
-    assert text_at_merge_base(floors) == '{"core": 95}\n'  # A's: B's 90 is lower, and fails
+    # A's, under which B's 90 falls, and fails; and main's.
+    assert merge_base.texts_at_merge_bases(floors) == ['{"core": 95}\n', '{"core": 90}\n']
     monkeypatch.delenv("GITHUB_BASE_REF")
     assert merge_base.bases() == ("origin/main", "main")
-    assert text_at_merge_base(floors) == '{"core": 90}\n'  # main's: as before, B passed
+    assert merge_base.texts_at_merge_bases(floors) == ['{"core": 90}\n']  # main's alone
 
 
 def test_a_stacked_pull_request_whose_base_branch_is_gone_is_compared_with_its_base_commit(
@@ -1313,21 +1270,10 @@ def test_a_stacked_pull_request_whose_base_branch_is_gone_is_compared_with_its_b
     the event a stacked pull request's checks first ran for, `GITHUB_BASE_REF` still naming the
     branch that is gone: in CI that failed every required job `test` ("no merge base"). The base
     is then the commit the event names (`pull_request.base.sha`), so B is still held to A's
-    floor; with no event to read (a run by hand), main, never a failure."""
-
-    def git(*arguments: str) -> str:
-        environment = {
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
-            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-            "PATH": os.environ["PATH"],
-        }  # fmt: skip
-        done = subprocess.run(
-            ["git", *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True
-        )
-        assert done.returncode == 0, done.stderr
-        return done.stdout.strip()
-
+    floor, and to main's. Where neither the branch nor the event can be read, a comparison that
+    cannot be made fails on CI, whose checkout holds the whole history, and is skipped anywhere
+    else (a run by hand), where main's is still made."""
+    git = git_in(tmp_path)
     floors = tmp_path / "floors.json"
 
     def commit(figure: int) -> str:
@@ -1347,22 +1293,130 @@ def test_a_stacked_pull_request_whose_base_branch_is_gone_is_compared_with_its_b
     monkeypatch.setenv("GITHUB_BASE_REF", "a")  # no `origin/a`: the branch is gone
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     assert merge_base.bases() == ("origin/a", a, "origin/main", "main")
-    assert text_at_merge_base(floors) == '{"core": 95}\n'  # A's, from the event: B fails
+    # A's, from the event, under which B falls; and main's.
+    assert merge_base.texts_at_merge_bases(floors) == ['{"core": 95}\n', '{"core": 90}\n']
     monkeypatch.delenv("GITHUB_EVENT_PATH")
-    assert text_at_merge_base(floors) == '{"core": 90}\n'  # main's, as once retargeted
+    with pytest.raises(pytest.fail.Exception, match="no merge base with any of origin/a: CI's"):
+        merge_base.texts_at_merge_bases(floors)
+    monkeypatch.delenv("CI")
+    assert merge_base.texts_at_merge_bases(floors) == ['{"core": 90}\n']  # main's, by hand
     for unreadable in ("not json", "[]", '{"pull_request": {"base": {"sha": ""}}}'):
         event.write_text(unreadable)
         monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
         assert merge_base.event_base() is None
 
 
+def test_a_pull_request_is_held_to_main_as_well_as_to_its_own_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second re-check's reproduction (its `base/repro_base.sh`, case 4): a pull request
+    opened against W, a branch that already holds a floor lowered with no reason, passed its
+    checks, compared with W alone; retargeted to main, nothing runs again (CI's trigger leaves
+    `edited` out), and the checks that passed stood. A change is now compared with every branch
+    it is to merge into, main among them, and must hold against each: B fails against main."""
+    git = git_in(tmp_path)
+    floors = tmp_path / "coverage.json"
+
+    def commit(figure: float, subject: str) -> str:
+        baseline({"total": {"lines": figure}}, complete=[]).write(floors)
+        git("add", ".")
+        git("commit", "-q", "-m", subject)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    git("update-ref", "refs/remotes/origin/main", commit(90.0, "main holds the floor"))
+    git("update-ref", "refs/remotes/origin/weak", commit(89.0, "W lowers it, with no reason"))
+    (tmp_path / "change.txt").write_text("B, a change of its own, on W\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "B")
+    monkeypatch.setattr(merge_base, "ROOT", tmp_path)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.setenv("GITHUB_BASE_REF", "weak")
+    now = check.Baseline.read(floors)
+
+    def fallen_against_each() -> list[list[str]]:
+        texts = merge_base.texts_at_merge_bases(floors)
+        return [check.fallen(check.Baseline.parse(text or ""), now, {"total"}) for text in texts]
+
+    # Against W, as its checks ran before (nothing fell), and against main: B fails.
+    lowered = ["total lines: 90.0 -> 89.0, and `lowered` gives no reason"]
+    assert fallen_against_each() == [[], lowered]
+    monkeypatch.setenv("GITHUB_BASE_REF", "main")  # a pull request into main: main's, once
+    assert fallen_against_each() == [lowered]
+    monkeypatch.delenv("GITHUB_BASE_REF")  # a push, or a run by hand: main's
+    monkeypatch.delenv("CI")
+    assert fallen_against_each() == [lowered]
+
+
+def test_the_lines_a_change_touched_are_held_against_each_base_it_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--base` given more than once (CI: a pull request's base, and main) reads the change
+    against each, once for each merge base they give, and it must hold against each, in any
+    order: B, on W, which added a function no test runs, touched nothing against W, and fails
+    against main, naming main. One `--base` read once, as before."""
+    git = git_in(tmp_path)
+    module = tmp_path / "src" / "mendari" / "a.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("def f(x):\n    return x + 1\n")
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "main")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    module.write_text(
+        "def f(x):\n    return x + 1\n\n\ndef g(x):\n    if x:\n        return 1\n    return 2\n"
+    )
+    git("commit", "-q", "-am", "W: g, which no test runs")
+    weak = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/weak", weak)
+    (tmp_path / "notes.txt").write_text("B: a change of its own, on W\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "B")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    measured = report({"src/mendari/a.py": file([1, 2, 5], [6, 7, 8], [], [[6, 7], [6, 8]])})
+    files = check.files_of(measured)
+    against_weak, against_main = check.against(["origin/weak", "origin/main"], files)
+    assert (against_weak.refs, against_weak.touched) == (["origin/weak"], [])
+    assert against_main.refs == ["origin/main"]
+    assert check.judge_touched(against_weak.touched, baseline({}, complete=[])) == []
+    assert check.judge_touched(against_main.touched, baseline({}, complete=[])) == [
+        "the lines this change touched: 16.67% run, under 90%"
+    ]
+    (same,) = check.against(["origin/weak", weak], files)  # one merge base: read once
+    assert same.refs == ["origin/weak", weak]
+    (tmp_path / "report.json").write_text(json.dumps(measured))
+    held = baseline({"total": {"lines": 0.0}, "mendari": {"lines": 0.0}}, complete=[])
+    held.write(tmp_path / "floors.json")
+    common = [
+        "--report",
+        str(tmp_path / "report.json"),
+        "--baseline",
+        str(tmp_path / "floors.json"),
+    ]
+    assert check.main([*common, "--base", "origin/weak", "--pull-request"]) == 0
+    capsys.readouterr()
+    for order in (["origin/weak", "origin/main"], ["origin/main", "origin/weak"]):
+        bases = [argument for ref in order for argument in ("--base", ref)]
+        assert check.main([*common, *bases, "--pull-request"]) == 1, order
+        said = capsys.readouterr().out
+        merge = git("merge-base", "origin/main", "HEAD")[:8]
+        assert (
+            f"- against origin/main (merge base {merge}): the lines this change touched: "
+            "16.67% run, under 90%"
+        ) in said, said
+        assert "### The lines this change touched, against origin/weak (merge base" in said
+
+
 def test_no_floor_is_lower_than_the_merge_base_held() -> None:
-    """A floor only rises: one lowered since the merge base (with the branch this change merges
-    into, `tests/support/merge_base.py`) fails here, unless the file names it under `lowered`
-    with a reason; so does the threshold for the lines a change touches lowered, or a gate file
-    no longer held complete. A part removed from the package takes its floors with it."""
-    text = text_at_merge_base(BASELINE)
-    if text is None:
-        pytest.skip("the merge base with main has no coverage floors (they are new)")
-    before, now = check.Baseline.parse(text), check.Baseline.read(BASELINE)
-    assert check.fallen(before, now, package_parts() | {"total"}) == []
+    """A floor only rises: one lowered since the merge base (with each branch this change is to
+    merge into: its own base, and main; `tests/support/merge_base.py`) fails here, unless the
+    file names it under `lowered` with a reason; so does the threshold for the lines a change
+    touches lowered, or a gate file no longer held complete. A part removed from the package
+    takes its floors with it."""
+    texts = [text for text in merge_base.texts_at_merge_bases(BASELINE) if text is not None]
+    if not texts:
+        pytest.skip("no merge base has coverage floors (they are new)")
+    now = check.Baseline.read(BASELINE)
+    for text in texts:
+        assert check.fallen(check.Baseline.parse(text), now, package_parts() | {"total"}) == []

@@ -3,7 +3,7 @@
 is killed by a test or recorded as equivalent, and every function with no mutant is recorded.
 
     uv run mutmut run                                    # writes mutants/ ([tool.mutmut])
-    uv run python scripts/check_mutants.py [--base origin/main] [--budget SECONDS]
+    uv run python scripts/check_mutants.py [--base origin/main ...] [--budget SECONDS]
         [--summary FILE]
 
 mutmut (`[tool.mutmut]` in pyproject.toml) makes one small change at a time to the gate code,
@@ -85,10 +85,11 @@ holds the function's hash too. Then:
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor`
   fails. The floor only rises, and a record the merge base (with the branch the change merges
   into) did not hold must rest on code this change made (`unfounded`; in the job `test`,
-  `tests/test_mutation_score.py`). With `--base` (a pull request's run), each record the
-  change adds is listed in the summary, whole, for its reviewer, who checks its reason against
-  the code: no machine can tell that a reason is true, only that it rests on code that changed
-  and that its function reaches.
+  `tests/test_mutation_score.py`). With `--base` (a pull request's run, given its base and
+  main: a pull request retargeted runs nothing again), each record the change adds against any
+  of them is listed in the summary, whole, for its reviewer, who checks its reason against the
+  code, and each must rest on code changed since each: no machine can tell that a reason is
+  true, only that it rests on code that changed and that its function reaches.
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
 Hypothesis's examples fixed, no test failed for its time, and none that reads the machine's clock
@@ -130,7 +131,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
+BASELINE_FILE = "tests/baselines/mutation.json"  # in the repository, at any commit of it
+BASELINE = ROOT / BASELINE_FILE
 FORMAT = "mendari-mutation/1"
 # mutmut's exit codes for a mutant's run (mutmut/stats.py), as the verdicts this check knows.
 # Those it takes from a session of pytest's, the integer `pytest.main` returned in the process it
@@ -829,6 +831,32 @@ def shown(commit: str, path: str) -> str | None:
     return found.stdout if found.returncode == 0 else None
 
 
+def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], list[str]]:
+    """`baseline` against each of `refs` (`--base`), once for each merge base they give: the
+    records it adds against any of them, each listed once (`added_records`), and those that do
+    not rest on code changed since each (`unfounded`; not where mutmut's version changed, whose
+    mutants are other ones). Raises what git, or reading a merge base's records, raises."""
+    merges: dict[str, list[str]] = {}
+    for ref in refs:
+        merges.setdefault(git("merge-base", ref, "HEAD").strip(), []).append(ref)
+    pinned = pinned_mutmut((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    befores = []
+    for merge, named in merges.items():
+        held = shown(merge, BASELINE_FILE)
+        before = None if held is None else Baseline.parse(held, "the merge base's records")
+        befores.append((merge, named, before))
+    added: list[str] = []
+    failures: list[str] = []
+    for merge, named, before in befores:
+        added += [line for line in added_records(before, baseline) if line not in added]
+        if before is None or pinned_mutmut(shown(merge, "pyproject.toml") or "") != pinned:
+            continue
+        said = unfounded(before, baseline, then=functools.partial(shown, merge))
+        where = f"against {', '.join(named)} (merge base {merge[:8]}): " if len(merges) > 1 else ""
+        failures += [where + line for line in said]
+    return added, failures
+
+
 # -- a mutant run again alone ---------------------------------------------------------------------
 
 # A mutant's tests in a session of their own, as mutmut runs them: from the folder `mutants/`,
@@ -1296,8 +1324,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--base",
-        help="the ref a change is measured against: each record it adds is listed, and must "
-        "rest on code it changed",
+        action="append",
+        default=[],
+        help="a ref a change is measured against: each record it adds is listed, and must rest "
+        "on code it changed; given more than once (a pull request's base, and main), against each",
     )
     args = parser.parse_args(argv)
     budget = Budget(max(0.0, args.budget))  # from the check's start: its reading counts too
@@ -1321,22 +1351,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"mutmut's run left no name of itself (`mutants/{REPORTS}/{REPORTS_RUN}`), so no "
             "session's report can be tied to it: run mutmut again, on a fresh `mutants/`",
         )
-    added = None
+    added: list[str] | None = None
     if args.base:
         try:
-            merge_base = git("merge-base", args.base, "HEAD").strip()
-            held = shown(merge_base, BASELINE.relative_to(ROOT).as_posix())
-            before = None if held is None else Baseline.parse(held, "the merge base's records")
+            added, unfounded_here = held_against(args.base, baseline)
         except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
-            print(f"check_mutants: no records can be read at {args.base}: {error}", file=sys.stderr)
+            print(
+                f"check_mutants: no records can be read at {', '.join(args.base)}: {error}",
+                file=sys.stderr,
+            )
             return 2
-        added = added_records(before, baseline)
-        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        same_mutmut = pinned_mutmut(shown(merge_base, "pyproject.toml") or "") == pinned_mutmut(
-            pyproject
-        )
-        if before is not None and same_mutmut:
-            failures += unfounded(before, baseline, then=functools.partial(shown, merge_base))
+        failures += unfounded_here
     text = summary(verdict, baseline, failures, added)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:

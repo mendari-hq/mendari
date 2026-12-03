@@ -1,22 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What a file held where this change began: the merge base of HEAD and the branch the change is
-to merge into. A floor that only rises is compared with it, so that a change cannot lower one
-(`tests/test_coverage_floors.py`, `tests/test_mutation_score.py`).
+"""What a file held where this change began: the merge base of HEAD with each branch the change
+is to merge into. A floor that only rises, the threshold for the lines a change touches, and a
+record new only for code a change made, are compared with each (`tests/test_coverage_floors.py`,
+`tests/test_mutation_score.py`), and must hold against each. There is no comparison with one of
+them alone: what this module gives is every merge base, or none.
 
-On CI, for a pull request, that branch is the pull request's own base (`GITHUB_BASE_REF`): one
-stacked on another pull request is compared with that one, which may already have raised a
-floor main has not, and not with main. Anywhere else it is main. CI's job `test` checks out the
-whole history (`fetch-depth: 0`), every branch included, so there a merge base is always found;
-elsewhere (no git, no main, a shallow clone) the comparison is skipped.
+On CI, for a pull request, those are its own base (`GITHUB_BASE_REF`) and main. One stacked on
+another pull request is compared with that one, which may already have raised a floor main has
+not; and with main, since GitHub runs no check again when a pull request is retargeted (the
+workflow's trigger leaves `edited` out): one opened against a branch that had lowered a floor,
+and then retargeted to main, kept the checks that passed against that branch (the second
+re-check of the tests' measures). Anywhere else, main alone. The scripts the jobs `coverage` and
+`mutation` run are given the same two (`--base`, once for each). CI's checkouts hold the whole
+history (`fetch-depth: 0`), every branch included, so there each merge base is found, and one
+that is not fails the run; elsewhere (no git, no main, a shallow clone) a comparison that cannot
+be made is skipped.
 
 A base branch can be gone by the time a run reads it: the repository deletes a pull request's
 branch once it merges, and "Re-run jobs" runs a stacked pull request's checks with the event
-they first ran for, whose `GITHUB_BASE_REF` still names it. The base is then the commit that
+they first ran for, whose `GITHUB_BASE_REF` still names it. Its base is then the commit that
 event names (`pull_request.base.sha`): it outlives its branch, and the checkout holds it, as the
-first parent of the merge commit CI tests. Only where neither is there is the pull request
-compared with main, as it is once GitHub retargets it there. What that loses: a floor its base
-raised that main does not hold (a base closed without merging) is not held against it, which is
-right for a pull request now to merge into main.
+first parent of the merge commit CI tests.
+
+What this does not do: a pull request retargeted to a branch other than main is held to its
+first base and to main, not to the new one, until a push runs its checks again; merged there, it
+reaches main only through that branch's own pull request, whose checks hold it to main.
 """
 
 from __future__ import annotations
@@ -48,29 +56,65 @@ def event_base() -> str | None:
     return sha if isinstance(sha, str) and sha.strip() else None
 
 
-def bases() -> tuple[str, ...]:
-    """The refs this change is to merge into, in order, the first with a merge base used: on CI
-    for a pull request, its base branch (`GITHUB_BASE_REF`, set only for a pull request), then
-    the base commit its event names, which outlives the branch; then main."""
+def targets() -> list[tuple[str, ...]]:
+    """The branches this change is to merge into, each as the refs that can name it, the first
+    that resolves to be used: on CI for a pull request, its base (its branch, `GITHUB_BASE_REF`,
+    set only for a pull request; or, where that is gone, the commit its event names), then
+    main; anywhere else main."""
     branch = os.environ.get("GITHUB_BASE_REF", "").strip()
-    pull = (f"origin/{branch}", event_base()) if branch else ()
+    found: list[tuple[str, ...]] = []
+    if branch:
+        found.append(tuple(ref for ref in (f"origin/{branch}", event_base()) if ref))
+    found.append(MAIN)
+    return found
+
+
+def bases() -> tuple[str, ...]:
+    """Every ref `targets` names, in order, each once."""
     found: list[str] = []
-    for ref in (*pull, *MAIN):
-        if ref and ref not in found:
-            found.append(ref)
+    for refs in targets():
+        for ref in refs:
+            if ref not in found:
+                found.append(ref)
     return tuple(found)
 
 
-def merge_base() -> str | None:
-    """The merge base of HEAD and the branch this change is to merge into (`bases`, the first
-    there), or None where none can be read."""
-    for ref in bases():
-        found = subprocess.run(
-            ["git", "merge-base", "HEAD", ref], cwd=ROOT, capture_output=True, text=True
-        )
-        if found.returncode == 0:
-            return found.stdout.strip()
-    return None
+def resolved() -> list[tuple[tuple[str, ...], str | None]]:
+    """Each branch this change is to merge into (`targets`), with the merge base of HEAD and the
+    first of its refs that resolves; None where none does."""
+    found: list[tuple[tuple[str, ...], str | None]] = []
+    for refs in targets():
+        commit = None
+        for ref in refs:
+            done = subprocess.run(
+                ["git", "merge-base", "HEAD", ref], cwd=ROOT, capture_output=True, text=True
+            )
+            if done.returncode == 0:
+                commit = done.stdout.strip()
+                break
+        found.append((refs, commit))
+    return found
+
+
+def merge_bases() -> list[str]:
+    """The merge base of HEAD with each branch this change is to merge into (`resolved`), each
+    commit once, in order. Fails a run on CI where one of them cannot be read (CI's checkout
+    holds the whole history), and skips it elsewhere where none can be."""
+    found: list[str] = []
+    for refs, commit in resolved():
+        if commit is None:
+            if os.environ.get("CI"):
+                pytest.fail(
+                    f"no merge base with any of {', '.join(refs)}: CI's checkout must fetch "
+                    "the history"
+                )
+            continue
+        if commit not in found:
+            found.append(commit)
+    if not found:
+        tried = ", ".join(bases())
+        pytest.skip(f"no merge base with any of {tried} here (no git, or a shallow clone)")
+    return found
 
 
 def text_at(base: str, path: str) -> str | None:
@@ -82,19 +126,8 @@ def text_at(base: str, path: str) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
-def found_merge_base() -> str:
-    """The merge base (`merge_base`). Fails a run in CI where none can be read, and skips it
-    elsewhere."""
-    base = merge_base()
-    if base is None:
-        tried = ", ".join(bases())
-        if os.environ.get("CI"):
-            pytest.fail(f"no merge base with any of {tried}: CI's checkout must fetch the history")
-        pytest.skip(f"no merge base with any of {tried} here (no git, or a shallow clone)")
-    return base
-
-
-def text_at_merge_base(path: Path) -> str | None:
-    """`path` as the merge base holds it; None where the merge base has no such file (it is
-    new). Fails a run in CI where no merge base can be read, and skips it elsewhere."""
-    return text_at(found_merge_base(), path.relative_to(ROOT).as_posix())
+def texts_at_merge_bases(path: Path) -> list[str | None]:
+    """`path` as each merge base holds it (`merge_bases`), in order; None for one that has no
+    such file (it is new there)."""
+    relative = path.relative_to(ROOT).as_posix()
+    return [text_at(base, relative) for base in merge_bases()]
