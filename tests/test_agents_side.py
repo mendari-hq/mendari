@@ -29,11 +29,14 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import httpx
 import pytest
 
+from mendari import alerts
+from mendari.core import tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import CallBudget, Decision
@@ -42,9 +45,11 @@ from mendari.evals.harness import evaluation, resolve_dataset
 from mendari.providers import deadline
 from mendari.providers.agent import AgentProvider, Connection
 from mendari.providers.base import measuring
+from mendari.server import app as app_module
 from tests.conftest import CALM_ANSWERS, CALM_URL, CALM_VERSION, ROOT, message
 from tests.test_cut_evaluations import AGENTS_OWN, CALM, DATASET, EVALS, shown, slow_calm_agent
 from tests.test_store_busy import unhurried
+from tests.test_usage_ledger import completion, even, gateway
 
 PACKAGE = ROOT / "src" / "mendari"
 # How long each wait of Mendari's own "takes" here: past the longest deadline a deployment may
@@ -280,6 +285,141 @@ def test_a_live_decision_whose_store_is_slow_still_ends_at_its_deadline(
     assert decided.json()["outcome"] != "AUTO" and calls == []
 
 
+# -- the alert a reached quota sends (re-check 5, R5-2) --------------------------------------------
+
+# The calm agent's 12 cases make 24 calls (two a case), and the fixture's `llm` variants 12 (its
+# two slots share a call): an organization that may make just as many a day reaches its quota at
+# the run's last call, which is made, and no call is refused after it.
+CALLS = 24
+LLM = {"router": "llm", "screen": "llm"}
+LLM_CALLS = 12
+
+
+class Webhook:
+    """The deployment's own alert webhook, on this machine: it answers `200` at once, or reads
+    the alert and says nothing (the client's own timeout ends the post)."""
+
+    def __init__(self, answers: bool) -> None:
+        self.answers, self.had = answers, 0
+        self.release = threading.Event()
+        hook = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                hook.had += 1
+                if not hook.answers:
+                    hook.release.wait(30)
+                    return
+                self.send_response(200)
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = False  # joined at the end, so no socket is left open
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/alerts"
+
+
+@pytest.fixture(params=[True, False], ids=["webhook-answers", "webhook-says-nothing"])
+def webhook(request: pytest.FixtureRequest) -> Iterator[Webhook]:
+    made = Webhook(request.param)
+    yield made
+    made.release.set()
+    made.server.shutdown()
+    made.server.server_close()
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_the_alert_of_a_quota_reached_takes_none_of_the_service_s_time(
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    took: Callable[[float], None],
+    webhook: Webhook,
+) -> None:
+    """Re-check 5's reproduction, kept. The call that reaches an organization's quota is made,
+    and what the deployment does on reaching it is done on that call's path, before it is sent:
+    the alert is posted to its webhook and recorded in the store (`server/app.py`
+    `quota_alert`). That is Mendari's own, as the count is. It was done after the count's block
+    and counted by the deadline: with a webhook slow or silent, the call that reached the quota
+    was cut as the agent's `timeout`, in a run that was kept (its last call reaches the quota
+    exactly, so none is refused). Here the organization may make 12 evaluation calls of a model
+    a day (`eval_llm`, the quota a job on a model needs set) and the fixture's 12 cases make 12;
+    the post takes 500 s, on the deadlines' clock, to a webhook that answers or says nothing.
+    The model is asked every call, and no case of the report fails."""
+    calls: list[int] = []
+
+    def model(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json=completion(even(request)))
+
+    gateway(monkeypatch, model)
+    monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", f"eval_llm={LLM_CALLS}")
+    monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", webhook.url)
+    # A webhook that says nothing is given up at the post's own timeout: a moment, here.
+    monkeypatch.setattr(app_module, "QUOTA_ALERT_TIMEOUT_S", 0.3)
+    post = alerts._post
+    posted: list[Any] = []
+
+    def slow_post(*args: Any, **kwargs: Any) -> Any:
+        try:
+            posted.append(post(*args, **kwargs))
+        finally:
+            took(SLOW_S)
+        return posted[-1]
+
+    monkeypatch.setattr(alerts, "_post", slow_post)
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 200, answer.text
+    assert webhook.had == 1 and len(posted) == 1  # the quota was reached, and said once
+    assert (posted[0][1] is None) is webhook.answers  # delivered, or not: the run is the same
+    assert len(calls) == LLM_CALLS, "a call was not made: the deadline counted the quota's alert"
+    report = answer.json()
+    assert report["errors"] == {}
+    assert sum(report["decisions"]["outcome_counts"].values()) == LLM_CALLS
+    assert 0 <= report["run"]["latency_ms"]["max"] < 60_000  # nor is it the case's latency
+    assert len(client.get("/api/evals").json()) == 1
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_whatever_a_reached_quota_s_hook_does_is_mendari_s_own_in_a_run_and_one_clock_live(
+    store: AuditStore,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    took: Callable[[float], None],
+) -> None:
+    """The budget's whole hook is a block of Mendari's own, where a provider calls it
+    (`Provider.charge`): the count, and whatever a reached quota's hook does. In a run that
+    waits it takes nothing from the call it is for. A live decision keeps one clock: its caller
+    waits on the whole, so a hook that outlasts the deadline leaves the call unmade (`timeout`),
+    as before."""
+    calls = slow_calm_agent(monkeypatch, 0.0)
+    told: list[tuple[str, str, int]] = []
+
+    def slow_hook(org: str, metric: str, limit: int) -> None:
+        told.append((org, metric, limit))
+        took(SLOW_S)
+
+    limits = {"eval_agent": CALLS, "agent": 2}
+    budget = CallBudget(store, {"agent": 1000}, org_limits=limits, on_quota_reached=slow_hook)
+    examples = resolve_dataset(triage_agent, "examples")
+    in_a_run = Decision(triage_agent, providers=CALM, budget=budget.for_evaluation(), deadline_s=20)
+    run = evaluation(in_a_run, examples, workers=8)
+    assert told == [(tenancy.DEFAULT_ORG, "eval_agent", CALLS)]
+    assert len(calls) == CALLS and run.report["errors"] == {}
+    assert shown(run.report) == AGENTS_OWN
+    assert 0 <= run.report["run"]["latency_ms"]["max"] < 60_000
+    # Live: its second call reaches the organization's own quota of two, and is not made.
+    live = Decision(triage_agent, providers=CALM, budget=budget, deadline_s=20)
+    decided = live.decide(examples.records[0]["input"])
+    assert told[-1] == (tenancy.DEFAULT_ORG, "agent", 2) and len(calls) == CALLS + 1
+    assert "timeout" in decided.errors.values() and decided.outcome.value != "AUTO"
+
+
 # -- a case's latency ------------------------------------------------------------------------------
 
 
@@ -391,4 +531,33 @@ def test_every_wait_a_busy_store_can_end_is_a_block_of_mendari_s_own() -> None:
     assert not outside, (
         "a busy store stops a call here outside a block of Mendari's own, so a store that is "
         f"only slow there is counted as the service's time: {outside}"
+    )
+
+
+def test_the_budget_s_hook_runs_inside_a_block_of_mendari_s_own() -> None:
+    """Everything a provider does for the deployment between "the call can be made" and "the
+    call is sent" is Mendari's own. The budget's hook is all of it that is not a read of the
+    store (`Provider._budget`: the count, the alert a quota it reaches sends, whatever the hook
+    does later), so every place the package calls that hook is inside a block of Mendari's own
+    (`deadline.ours`): covered by construction, whatever the hook comes to do (re-check 5,
+    R5-2: the alert was sent after the count's own block, inside the call's deadline)."""
+    outside = []
+    found = 0
+    for path in sorted(PACKAGE.rglob("*.py")):
+        file = path.relative_to(PACKAGE).as_posix()
+        tree = ast.parse(path.read_text(), filename=str(path))
+        inside = _inside_a_block_of_mendari_s_own(tree)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "_budget"
+            ):
+                found += 1
+                if id(node) not in inside:
+                    outside.append(f"src/mendari/{file}:{node.lineno}")
+    assert found >= 1, "the rule no longer sees where a provider calls its budget's hook"
+    assert not outside, (
+        "a provider calls its budget's hook here outside a block of Mendari's own, so what the "
+        f"hook does (a count, a quota's alert) is counted as the service's time: {outside}"
     )
