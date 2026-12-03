@@ -77,6 +77,28 @@ def test_emergency_rule_wins_over_confident_routing(triage_agent: Agent) -> None
     assert result.rule == "possible-emergency"
 
 
+# Each way a manifest may write false that a `bool` reads as False: YAML's own `false`, and a word
+# or a number in its place (`allow_auto: "false"`, `allow_auto: no` quoted, `allow_auto: 0`).
+FALSE: list[Any] = [False, 0, "false", "False", "no", "off", "0", "f", "n"]
+
+
+@pytest.mark.parametrize("never", FALSE, ids=repr)
+def test_a_label_the_manifest_never_automates_never_is_however_false_is_written(
+    triage_agent: Agent, never: Any
+) -> None:
+    """`allow_auto` is read as a truth value (`_caps`), so what makes the word `"false"` false is
+    the field's type, `bool`: typed `Any`, it stayed a word, which is true, and a confident
+    billing message automated (the second re-check's finding 1). However a manifest writes
+    false, the label is never automated."""
+    raw = triage_agent.manifest.model_dump(by_alias=True)
+    raw["policy"]["labels"]["billing"]["allow_auto"] = never
+    manifest = AgentManifest.model_validate(raw)
+    assert manifest.policy.labels["billing"].allow_auto is False
+    result = apply_policy(manifest, routine("billing", 0.99), {}, None, SCREENED)
+    assert result.outcome is Outcome.HUMAN_REVIEW
+    assert result.reasons[-1] == "policy never automates 'billing'"
+
+
 def test_emergency_rule_respects_its_confidence_floor(triage_agent: Agent) -> None:
     assert apply_policy(triage_agent.manifest, emergency(0.30), {}).rule is None
 
@@ -216,6 +238,21 @@ def test_risk_levels_2_and_3_require_review_unless_governance_allows(
     result = apply_policy(manifest, routine("nurse", 0.99), {}, governance, SCREENED)
     assert result.outcome is Outcome.AUTO
     assert any("governance override" in reason for reason in result.reasons)
+
+
+@pytest.mark.parametrize("level", [-1, 5, 9, 1.5, "administrative"], ids=repr)
+def test_a_risk_level_outside_the_five_is_refused(triage_agent: Agent, level: Any) -> None:
+    """A risk level is one of the five (`RiskLevel`), each of which loads. Typed `int`, -1
+    loaded and automated as an administrative agent does, and 9 loaded (the second re-check's
+    finding 1): a manifest names its own risk, and one outside the scale is refused."""
+    raw = triage_agent.manifest.model_dump(by_alias=True)
+    for known in RiskLevel:
+        raw["risk"]["level"] = int(known)
+        assert AgentManifest.model_validate(raw).risk.level is known
+    raw["risk"]["level"] = level
+    with pytest.raises(ValidationError) as refused:
+        AgentManifest.model_validate(raw)
+    assert [error["loc"] for error in refused.value.errors()] == [("risk", "level")]
 
 
 def test_risk_level_4_is_never_autonomous(triage_agent: Agent) -> None:

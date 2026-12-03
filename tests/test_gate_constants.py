@@ -16,6 +16,10 @@ at its edge.
 - Each default a function gives a parameter (mutmut changes `True`, `False`, a number or a
   string there, and leaves `None` and `()` as they are), and each decorator, which says which
   field a validator holds and when it runs.
+- Each class whole, as written (`CLASS_BODIES`): its bases, and every statement of its body but
+  its docstring and its methods, so each field's type and its `Field(...)` call, whatever kind
+  of constraint it holds. A type decides what a manifest's word means: `allow_auto: "false"` is
+  false only while the field is a `bool`.
 - That every value a class's body binds is in one of these tables, and that every value at
   module level is plain data (`plain_data`), compared by what it holds: a function, a lambda or
   a `functools.partial` compares by identity, so a table naming it would hold nothing.
@@ -23,7 +27,12 @@ at its edge.
 Each table is read from the code and compared whole: a value changed, or a bound, a field or a
 name added or removed, fails here until this file says the same. A change to what the gate holds
 an agent to is so made on purpose and seen in review, as a mutant of a function is killed by a
-test."""
+test. Where a type decides an outcome, a test of the behaviour holds it too: a label or an
+action a manifest never automates, however it writes false (`tests/test_policy.py`,
+`tests/test_action_decisions.py`); a risk level outside the five, refused
+(`tests/test_policy.py`); a value of another kind anywhere in a manifest, refused and never a
+crash (`tests/test_manifest_hostile.py`). A lambda anywhere but in a function's body, which
+nothing would mutate, is refused by the shape rule (`tests/test_mutation_score.py`)."""
 
 from __future__ import annotations
 
@@ -554,6 +563,298 @@ DECORATORS: dict[str, list[str]] = {
     "mendari.core.policy.PolicyInputs": ["dataclass(frozen=True)"],
 }
 
+# Each class of the gate code as written (`ast.unparse`), its methods' bodies aside: its name
+# and bases, then each statement of its body but its docstring and its methods. So each field's
+# type and its `Field(...)` call, each model's settings, each enumeration's member and each
+# dataclass's field, whatever its kind: a type mutmut never mutates decides what a manifest's
+# word means (`allow_auto: "false"` is false only while the field is a `bool`; the second
+# re-check's finding 1). A method's decorators and its parameters' defaults are `DECORATORS`'
+# and `PARAMETER_DEFAULTS`'; its body is mutmut's.
+CLASS_BODIES: dict[str, list[str]] = {
+    "mendari.core.spec.Outcome": [
+        "class Outcome(StrEnum)",
+        "AUTO = 'AUTO'",
+        "HUMAN_REVIEW = 'HUMAN_REVIEW'",
+        "ABSTAIN = 'ABSTAIN'",
+        "BLOCK = 'BLOCK'",
+    ],
+    "mendari.core.spec.RiskLevel": [
+        "class RiskLevel(IntEnum)",
+        "ADMINISTRATIVE = 0",
+        "CLINICAL_INFORMATION = 1",
+        "CLINICAL_SUPPORT = 2",
+        "PATIENT_PREDICTION = 3",
+        "TIME_CRITICAL = 4",
+    ],
+    "mendari.core.spec.Priority": [
+        "class Priority(StrEnum)",
+        "ROUTINE = 'routine'",
+        "URGENT = 'urgent'",
+        "ASAP = 'asap'",
+        "STAT = 'stat'",
+    ],
+    "mendari.core.spec.Effect": [
+        "class Effect(StrEnum)",
+        "READ = 'read'",
+        "DRAFT = 'draft'",
+        "WRITE = 'write'",
+        "CONTACT = 'contact'",
+        "ORDER = 'order'",
+    ],
+    "mendari.core.spec._Strict": [
+        "class _Strict(BaseModel)",
+        "model_config = ConfigDict(extra='forbid', frozen=True, populate_by_name=True, "
+        "allow_inf_nan=False)",
+    ],
+    "mendari.core.spec.Publisher": [
+        "class Publisher(_Strict)",
+        "name: str",
+        "type: Literal['community', 'verified', 'institutional'] = 'community'",
+        "url: str | None = None",
+    ],
+    "mendari.core.spec.Risk": [
+        "class Risk(_Strict)",
+        "level: RiskLevel",
+        "category: str",
+        "rationale: str",
+    ],
+    "mendari.core.spec.Evidence": [
+        "class Evidence(_Strict)",
+        "title: str",
+        "url: str | None = None",
+        "note: str | None = None",
+    ],
+    "mendari.core.spec.CodeSystemUse": [
+        "class CodeSystemUse(_Strict)",
+        "url: str = Field(min_length=1, max_length=500, pattern='^(?:https?://|urn:)\\\\S+$')",
+        "name: str = Field(min_length=1, max_length=200)",
+        "licence_note: str | None = Field(default=None, min_length=1, max_length=1000)",
+    ],
+    "mendari.core.spec.Card": [
+        "class Card(_Strict)",
+        "intended_use: str",
+        "intended_users: list[str] = Field(min_length=1)",
+        "patient_population: str",
+        "out_of_scope: list[str] = []",
+        "known_failure_modes: list[str] = []",
+        "evidence: list[Evidence] = []",
+        "provenance: Provenance | None = None",
+    ],
+    "mendari.core.spec.Inputs": [
+        "class Inputs(_Strict)",
+        "json_schema: str = Field(alias='schema')",
+        "fhir: str | None = None",
+    ],
+    "mendari.core.spec.ScoreLevel": [
+        "class ScoreLevel(_Strict)",
+        "score: float",
+        "criterion: str = Field(min_length=1)",
+    ],
+    "mendari.core.spec.Question": [
+        "class Question(_Strict)",
+        "type: Literal['choice', 'boolean', 'score'] = 'choice'",
+        "instructions: str = Field(min_length=1)",
+        "criteria: dict[str, str]",
+        "levels: dict[str, ScoreLevel] | None = None",
+        "display: str | None = Field(default=None, min_length=1, max_length=80)",
+        "names: dict[str, Annotated[str, Field(min_length=1, max_length=80)]] = {}",
+    ],
+    "mendari.core.spec.ProviderVariant": [
+        "class ProviderVariant(BaseModel)",
+        "model_config = ConfigDict(extra='allow', frozen=True)",
+        "type: str",
+    ],
+    "mendari.core.spec.ProviderSlot": [
+        "class ProviderSlot(_Strict)",
+        "answers: list[str] = Field(min_length=1)",
+        "use: str",
+        "variants: dict[str, ProviderVariant] = Field(min_length=1)",
+    ],
+    "mendari.core.spec.Condition": [
+        "class Condition(_Strict)",
+        "question: str",
+        "labels: list[str] = []",
+        "min_confidence: float = Field(default=0.0, ge=0.0, le=1.0)",
+        "min_probability: float | None = Field(default=None, gt=0.0, le=1.0)",
+        "min_score: float | None = None",
+        "max_score: float | None = None",
+    ],
+    "mendari.core.spec.PolicyRule": [
+        "class PolicyRule(_Strict)",
+        "name: str",
+        "when: Condition",
+        "outcome: Outcome",
+        "recommendation: str | None = None",
+        "priority: Priority | None = None",
+        "reason: str",
+    ],
+    "mendari.core.spec.Thresholds": [
+        "class Thresholds(_Strict)",
+        "auto: float = Field(ge=0.0, le=1.0)",
+        "review: float = Field(ge=0.0, le=1.0)",
+    ],
+    "mendari.core.spec.LabelPolicy": [
+        "class LabelPolicy(_Strict)",
+        "allow_auto: bool = True",
+        "auto_threshold: float | None = Field(default=None, ge=0.0, le=1.0)",
+    ],
+    "mendari.core.spec.Policy": [
+        "class Policy(_Strict)",
+        "primary: str",
+        "thresholds: Thresholds",
+        "rules: list[PolicyRule] = []",
+        "labels: dict[str, LabelPolicy] = {}",
+        "automation_requires: dict[str, list[str]] = {}",
+        "fallback: str",
+        "default_priority: Priority = Priority.ROUTINE",
+    ],
+    "mendari.core.spec.CriticalLabel": [
+        "class CriticalLabel(_Strict)",
+        "question: str",
+        "label: str",
+    ],
+    "mendari.core.spec.RubricGrades": [
+        "class RubricGrades(_Strict)",
+        "dataset: str",
+        "file: str = Field(min_length=1, max_length=500)",
+    ],
+    "mendari.core.spec.Evaluation": [
+        "class Evaluation(_Strict)",
+        "datasets: dict[str, str] = {}",
+        "benchmark: str | None = None",
+        "benchmark_dataset: str | None = None",
+        "critical: list[CriticalLabel] = []",
+        "subgroups: list[str] = []",
+        "degradation_tolerance: float = Field(default=0.03, gt=0.0, lt=1.0)",
+        "grades: dict[str, RubricGrades] = {}",
+    ],
+    "mendari.core.spec.AuditConfig": [
+        "class AuditConfig(_Strict)",
+        "store_input: Literal['full', 'hash'] = 'full'",
+    ],
+    "mendari.core.spec.ActionSpec": [
+        "class ActionSpec(_Strict)",
+        "description: str = Field(min_length=1, max_length=MAX_ACTION_DESCRIPTION)",
+        "effect: Effect",
+        "allow_auto: bool = True",
+        "json_schema: dict[str, Any] | None = Field(default=None, alias='schema')",
+    ],
+    "mendari.core.spec.WrittenOutput": [
+        "class WrittenOutput(_Strict)",
+        "description: str = Field(min_length=1, max_length=MAX_OUTPUT_DESCRIPTION)",
+        "slot: str | None = None",
+        "input: str | None = None",
+        "max_chars: int = Field(default=DEFAULT_OUTPUT_CHARS, ge=1, le=MAX_OUTPUT_CHARS)",
+    ],
+    "mendari.core.spec.RubricCriterion": [
+        "class RubricCriterion(Question)",
+        "must_pass: bool = False",
+        "pass_from: str | None = None",
+    ],
+    "mendari.core.spec.JudgeConfig": [
+        "class JudgeConfig(_Strict)",
+        "model: str | None = Field(default=None, pattern=JUDGE_MODEL_PATTERN)",
+        "timeout_ms: int = Field(default=30000, ge=1000, le=120000)",
+        "max_tokens: int = Field(default=4096, ge=64, le=32000)",
+        "temperature: float | None = Field(default=None, ge=0.0, le=2.0)",
+        "reasoning_effort: Literal['none', 'low', 'medium', 'high'] | None = None",
+        "mock_file: str | None = Field(default=None, min_length=1, max_length=500)",
+    ],
+    "mendari.core.spec.RubricFloors": [
+        "class RubricFloors(_Strict)",
+        "agreement: float | None = Field(default=None, ge=0.0, lt=1.0)",
+        "must_pass_recall: float | None = Field(default=None, ge=0.0, lt=1.0)",
+        "max_judge_errors: float | None = Field(default=None, ge=0.0, le=1.0)",
+    ],
+    "mendari.core.spec.Rubric": [
+        "class Rubric(_Strict)",
+        "output: str",
+        "context_fields: list[str] = Field(default=[], max_length=MAX_CONTEXT_FIELDS)",
+        "criteria: dict[str, RubricCriterion] = Field(min_length=1, max_length=MAX_CRITERIA)",
+        "judge: JudgeConfig = JudgeConfig()",
+        "floors: RubricFloors = RubricFloors()",
+    ],
+    "mendari.core.spec.RuleCard": [
+        "class RuleCard(_Strict)",
+        "summary: str = Field(min_length=1)",
+        "indicator: Literal['info', 'warning', 'critical'] = 'warning'",
+    ],
+    "mendari.core.spec.CdsCard": [
+        "class CdsCard(_Strict)",
+        "summaries: dict[str, str] = Field(min_length=1)",
+        "indicators: dict[str, Literal['info', 'warning', 'critical']] = {}",
+        "show: list[str] | None = None",
+        "also_show: dict[str, RuleCard] = {}",
+        "suggestion: str = 'Create a task'",
+    ],
+    "mendari.core.spec.CdsHooksConfig": [
+        "class CdsHooksConfig(_Strict)",
+        "hook: str",
+        "title: str",
+        "description: str",
+        "prefetch: dict[str, str] = {}",
+        "card: CdsCard | None = None",
+    ],
+    "mendari.core.spec.AgentManifest": [
+        "class AgentManifest(_Strict)",
+        "spec_version: Literal['0.4']",
+        "id: str",
+        "version: str",
+        "name: str",
+        "summary: str",
+        "publisher: Publisher",
+        "license: str = Field(max_length=MAX_LICENSE_CHARS)",
+        "risk: Risk",
+        "card: Card",
+        "inputs: Inputs",
+        "code_systems: list[CodeSystemUse] = []",
+        "questions: dict[str, Question] = Field(min_length=1)",
+        "providers: dict[str, ProviderSlot] = Field(min_length=1)",
+        "policy: Policy",
+        "evaluation: Evaluation = Evaluation()",
+        "tests: str | None = None",
+        "audit: AuditConfig = AuditConfig()",
+        "cds_hooks: CdsHooksConfig | None = None",
+        "actions: dict[str, ActionSpec] = {}",
+        "outputs: dict[str, WrittenOutput] = {}",
+        "rubrics: dict[str, Rubric] = {}",
+    ],
+    "mendari.core.policy.GovernanceOverride": [
+        "class GovernanceOverride",
+        "approved_by: str",
+        "reference: str",
+        "allow_auto: bool = True",
+    ],
+    "mendari.core.policy.PolicyResult": [
+        "class PolicyResult",
+        "outcome: Outcome",
+        "recommendation: str | None",
+        "priority: Priority",
+        "reasons: tuple[str, ...]",
+        "rule: str | None = None",
+    ],
+    "mendari.core.policy.PolicyInputs": [
+        "class PolicyInputs",
+        "answers: Mapping[str, Answer]",
+        "failures: Mapping[str, str]",
+        "governance: GovernanceOverride | None = None",
+        "variants: Mapping[str, str] | None = None",
+        "hold: str | None = None",
+        "blocks_to_person: str | None = None",
+        "site_code: Sequence[str] = ()",
+        "not_offered: Sequence[str] = ()",
+        "canned: str | None = None",
+        "caps: Sequence[str] = ()",
+        "actions: Sequence[str] = ()",
+    ],
+    "mendari.core.policy.Gate": [
+        "class Gate(StrEnum)",
+        "DECISION = 'decision'",
+        "AUTO = 'auto'",
+        "PERSON = 'person'",
+    ],
+}
+
 
 def models() -> list[type[BaseModel]]:
     """The models `core/spec.py` defines (not its private base)."""
@@ -980,6 +1281,45 @@ def test_every_decorator_is_as_written() -> None:
         if node.decorator_list
     }
     assert found == DECORATORS
+
+
+def class_bodies() -> dict[str, list[str]]:
+    """Each class the gate modules define, wherever it sits, as written: `class Name(bases)`,
+    then each statement of its body but its docstring and its methods."""
+    found: dict[str, list[str]] = {}
+    for name, node in definitions().items():
+        if not isinstance(node, ast.ClassDef):
+            continue
+        head = [*map(ast.unparse, node.bases), *map(ast.unparse, node.keywords)]
+        body = node.body[1:] if docstring(node.body[0]) else node.body
+        found[name] = [
+            f"class {node.name}" + (f"({', '.join(head)})" if head else ""),
+            *(
+                ast.unparse(statement)
+                for statement in body
+                if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
+            ),
+        ]
+    return found
+
+
+def docstring(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def test_every_statement_of_a_class_s_body_is_as_written() -> None:
+    """A field's type is code at class level, which mutmut never mutates, and no table held it:
+    `LabelPolicy.allow_auto: Any` passed every table and every test of the whole suite, and a
+    manifest's `allow_auto: "false"` then automated that label (the second re-check's finding
+    1). Each class is held whole, as written: its bases, and every statement of its body but its
+    docstring and its methods, each field's annotation and `Field(...)` call among them. What a
+    type decides is held by behaviour too (`tests/test_policy.py`, `tests/test_actions.py`,
+    `tests/test_manifest_hostile.py`)."""
+    assert class_bodies() == CLASS_BODIES
 
 
 def test_every_value_a_class_binds_is_held_by_a_table() -> None:

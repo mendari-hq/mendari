@@ -4,6 +4,7 @@ never with a raw error or a stall (`core/agent.py`, `core/spec.py`, `core/patter
 
 from __future__ import annotations
 
+import copy
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -11,11 +12,13 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from mendari import load_agent
 from mendari.core import patterns, re2_syntax
+from mendari.core.spec import AgentManifest
 from mendari.errors import AgentValidationError
-from tests.conftest import TRIAGE_DIR
+from tests.conftest import ROOT, TRIAGE_DIR
 
 SCHEMA_LINE = "schema: schemas/input.schema.json"
 
@@ -44,6 +47,56 @@ def _refused(root: Path) -> list[str]:
     with pytest.raises(AgentValidationError) as caught:
         load_agent(root)
     return caught.value.problems
+
+
+# -- a value of another kind, anywhere -------------------------------------------------------------
+
+# A value of each kind JSON and YAML can give, and the words and numbers a field may be handed in
+# place of another kind.
+OTHER_KINDS: list[Any] = [
+    None, True, False, 0, -1, 1.5, "x", "0.5", "false", [], ["x"], [1], {}, {"x": "y"}, [{}],
+    {"x": {}},
+]  # fmt: skip
+ACTIONS_MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "actions-mini"
+
+
+def _every_path(node: Any, at: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+    """The path of each value a manifest holds, at any depth: each key of a mapping, each item
+    of a list."""
+    found = [at] if at else []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            found += _every_path(value, (*at, key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            found += _every_path(value, (*at, index))
+    return found
+
+
+@pytest.mark.parametrize("folder", [TRIAGE_DIR, ACTIONS_MINI], ids=["triage", "actions-mini"])
+def test_a_value_of_another_kind_anywhere_is_refused_never_a_crash(folder: Path) -> None:
+    """A manifest is another party's file: whatever kind of value stands anywhere in it, it
+    loads or it is refused, as a validation error that names where, and nothing else is raised.
+    A field's type holds this wherever code reads the value: typed `Any`, a threshold written
+    `"0.5"` raised a TypeError, and a list for `policy.primary` or a rule's recommendation an
+    unhashable one (the second re-check's finding 1)."""
+    raw = yaml.safe_load((folder / "agent.yaml").read_text())
+    AgentManifest.model_validate(raw)
+    crashed = []
+    for path in _every_path(raw):
+        for value in OTHER_KINDS:
+            edited = copy.deepcopy(raw)
+            node = edited
+            for key in path[:-1]:
+                node = node[key]
+            node[path[-1]] = value
+            try:
+                AgentManifest.model_validate(edited)
+            except ValidationError:
+                continue
+            except Exception as error:  # anything but a refusal is what fails
+                crashed.append(f"{'.'.join(map(str, path))} = {value!r}: {type(error).__name__}")
+    assert crashed == []
 
 
 # -- paths a file cannot have -----------------------------------------------------------------

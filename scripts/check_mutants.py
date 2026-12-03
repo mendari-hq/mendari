@@ -35,8 +35,10 @@ properties hand their work to a function of the module that mutmut mutates (`cor
 a function with no mutant at all must be recorded as `unmutated`, with why: a decorated function
 that only hands what it is given to one mutmut mutates, or one in which none of mutmut's
 operators changes anything. The code at module and class level (each constant and table, each
-field's bounds and default, the enumerations) is outside the score: `tests/test_gate_constants.py`
-holds it, each value as written and each bound at its edge.
+class whole: each field's type, bounds and default, a model's settings, the enumerations) is
+outside the score: `tests/test_gate_constants.py` holds it, each value as written (each value at
+module level as plain data, compared by what it holds) and each bound at its edge, and a lambda
+there, which nothing would mutate, is refused (`tests/test_mutation_score.py`).
 
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
