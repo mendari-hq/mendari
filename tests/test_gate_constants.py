@@ -22,7 +22,9 @@ at its edge.
   false only while the field is a `bool`.
 - That every value a class's body binds is in one of these tables, and that every value at
   module level is plain data (`plain_data`), compared by what it holds: a function, a lambda or
-  a `functools.partial` compares by identity, so a table naming it would hold nothing.
+  a `functools.partial` compares by identity, so a table naming it would hold nothing; and each
+  of exactly its kind, since a subclass may hold what `==` never compares (a `defaultdict`'s
+  function).
 
 Each table is read from the code and compared whole: a value changed, or a bound, a field or a
 name added or removed, fails here until this file says the same. A change to what the gate holds
@@ -1154,18 +1156,28 @@ def test_a_value_is_seen_wherever_the_module_binds_it() -> None:
     }  # fmt: skip
 
 
+# The kinds `==` compares by what they hold, each exactly: a subclass of one may hold more than
+# `==` compares (a `defaultdict`'s function), or compare otherwise.
+PLAIN_KINDS = (str, bytes, int, float, bool)
+PLAIN_COLLECTIONS = (tuple, list, frozenset, set)
+
+
 def plain_data(value: Any) -> bool:
     """Whether `value` is compared by what it holds, never by what it is: text, a number, a
     truth value, None, an enumeration's member, a compiled pattern, a `Literal` of such, or a
-    tuple, list, set or mapping of such. A function, a lambda, a `functools.partial` or another
-    object compares by identity, so a table that names it holds nothing of what it does."""
-    if value is None or isinstance(value, str | bytes | int | float | Enum | re.Pattern):
+    tuple, list, set or mapping of such, each of exactly that kind. A function, a lambda, a
+    `functools.partial` or another object compares by identity, so a table that names it holds
+    nothing of what it does; and a subclass of a plain kind may hold what `==` does not compare
+    (a `defaultdict` gives a key it does not list a value, by a function `==` never reads)."""
+    if value is None or type(value) in PLAIN_KINDS or type(value) is re.Pattern:
+        return True
+    if isinstance(value, Enum):  # a member: its enumeration is held whole (`CLASS_BODIES`)
         return True
     if get_origin(value) is Literal:
         return all(plain_data(choice) for choice in get_args(value))
-    if isinstance(value, tuple | list | frozenset | set):
+    if type(value) in PLAIN_COLLECTIONS:
         return all(plain_data(item) for item in value)
-    if isinstance(value, dict):
+    if type(value) is dict:
         return all(plain_data(key) and plain_data(item) for key, item in value.items())
     return False
 
@@ -1176,6 +1188,7 @@ def test_a_value_held_by_identity_holds_nothing_and_is_refused() -> None:
     nothing: `==` on a function is identity, so `CONSTANTS` naming the table itself passed. A
     value at module level is plain data (`plain_data`), and the shape rule refuses a lambda
     anywhere but in a function's body (`tests/test_mutation_score.py`)."""
+    import collections
     import functools
 
     held = [3, "x", b"x", 0.5, True, None, RiskLevel.CLINICAL_SUPPORT, re.compile("x")]
@@ -1184,6 +1197,37 @@ def test_a_value_held_by_identity_holds_nothing_and_is_refused() -> None:
     by_identity = [lambda: 1, max, functools.partial(max, 1), object(), {True: lambda: 1}]
     by_identity += [(1, max), {"a": {"b": print}}, int]
     assert not any(plain_data(value) for value in by_identity)
+    # A kind of its own holds what `==` does not compare (the third re-check's finding 4): a
+    # `defaultdict` is a `dict` whose function gives a key it does not list a value, and `==`
+    # never compares that function, so `EFFECT_GATES` written as one that gives an unlisted
+    # effect a person's gate equals the same table giving it a decision's. A subclass of any
+    # kind may compare otherwise. Each is refused: the exact kinds alone, never a subclass.
+
+    def strictest() -> Gate:
+        return Gate.PERSON
+
+    def loosest() -> Gate:
+        return Gate.DECISION
+
+    listed = dict(policy.EFFECT_GATES)
+    del listed[Effect.ORDER]
+    one = collections.defaultdict(strictest, listed)
+    other = collections.defaultdict(loosest, listed)
+    assert one == other and one[Effect.ORDER] != other[Effect.ORDER]  # what `==` misses
+
+    class Text(str):
+        def __eq__(self, other: object) -> bool:
+            return True
+
+        __hash__ = str.__hash__
+
+    class Number(int):
+        pass
+
+    Pair = collections.namedtuple("Pair", "a b")
+    subclasses = [one, collections.OrderedDict(a=1), collections.Counter("ab"), Text("x")]
+    subclasses += [Number(3), Pair(1, 2), {"a": [Text("y")]}, (Number(1),), frozenset({Text("z")})]
+    assert not any(plain_data(value) for value in subclasses)
 
 
 def test_every_value_the_gate_code_names_at_module_level_is_as_written() -> None:
