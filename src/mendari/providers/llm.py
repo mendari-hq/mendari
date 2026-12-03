@@ -269,7 +269,7 @@ class LlmProvider(Provider):
         body = self.request_body(questions, state)
         if len(json.dumps(body)) > MAX_REQUEST_CHARS:
             raise ProviderError("invalid_input", "request exceeds the size limit")
-        self.charge()  # once it can be made: a call that cannot uses no budget
+        counted = self.charge()  # once it can be made: a call that cannot uses no budget
         deadline.refuse_if_past()  # the budget's count can take the rest of it
         self.sending()
         headers = {"authorization": f"Bearer {token}"} if token else {}
@@ -281,6 +281,7 @@ class LlmProvider(Provider):
             timeout_s=self.settings.timeout_ms / 1000,
             retries=1,
             account=account,
+            counted=counted,
         )
         distributions, usage, problems = parse_response(raw, questions)
         self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])

@@ -16,7 +16,9 @@ tries in five, with 30 and 55 calls billed for nothing kept; only at 12 did anyt
 road finishes now, at 1 call a window as at 11, and the account answers 12 calls: none is billed
 twice for a case that is kept. Then what bounds the waiting: a request's run waits about two
 windows in all and says what the account answered; a job goes at the account's pace, pays for no
-call twice unasked, and holds its claim for a wait part-way through a case.
+call twice unasked, and holds its claim for a wait part-way through a case. And what a job at
+its account's limit costs the day's budget and its organization's quota (re-check 5, R5-4): each
+of its calls one count, as one run's, however its slices fall.
 
 Nothing asserted here depends on the machine's speed: a slower machine meets fewer refusals, and
 finishes the same; where a test needs a call turned away, the account does not open again
@@ -45,6 +47,7 @@ from mendari.errors import (
     EvaluationCut,
     JobCaseUnfinished,
     JobWaiting,
+    TurnedAway,
     Unavailable,
 )
 from mendari.evals import store_jobs
@@ -53,6 +56,7 @@ from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline, http, pace
 from mendari.providers.llm import LlmProvider
 from mendari.server import agent_routes
+from tests.conftest import security_lines
 from tests.test_account_pace import Clock, steadied
 from tests.test_store_busy import unhurried
 from tests.test_store_jobs import _copy
@@ -334,11 +338,13 @@ def jobs_on(
     calls_a_case: int = 1,
     served: Agent | None = None,
     clock: Any = time.monotonic,
+    quota: int = 100_000,
 ) -> JobStore:
     """Jobs whose decisions ask the model account: one call a case, or `calls_a_case` (the
     router asked that many times less one, `repeat`, and the screen once). `served`: an agent
-    this deployment serves from disk, which a job may run by its id."""
-    budget = CallBudget(world.db, {"llm": 100_000}, org_limits={"eval_llm": 100_000})
+    this deployment serves from disk, which a job may run by its id. `quota`: the evaluation
+    calls of a model its organization may make a day (`eval_llm`)."""
+    budget = CallBudget(world.db, {"llm": 100_000}, org_limits={"eval_llm": quota})
 
     def decision_for(agent: Agent, variants: Any) -> Decision:
         decision = Decision(
@@ -377,11 +383,20 @@ def a_job(jobs: JobStore, world: Store, *, served: Agent | None = None) -> str:
 
 
 def advanced(
-    jobs: JobStore, job_id: str, *, tries: int = 400, sleep: Callable[[float], None] = time.sleep
+    jobs: JobStore,
+    job_id: str,
+    *,
+    tries: int = 400,
+    sleep: Callable[[float], None] = time.sleep,
+    at_once: bool = False,
+    waited: list[TurnedAway] | None = None,
 ) -> tuple[dict[str, Any], list[Any]]:
     """The job advanced as the console advances it: again at once while it runs, again after the
-    provider's own time where it is told to wait (`JobWaiting`), and no further at any other
-    refusal. The job as it is then, and each refusal met."""
+    provider's own time where the job says to wait it out (a slice its account's limit ended
+    with cases kept says so beside its progress, `turned`; one that kept none answers
+    `JobWaiting`), and no further at any other refusal. The job as it is then, and each refusal
+    met. `at_once`: as a caller that does not read the time beside the progress advances it;
+    `waited` gets each such time."""
     refusals: list[Any] = []
     with tenancy.acting_for(ORG_A):
         for _ in range(tries):
@@ -396,7 +411,19 @@ def advanced(
                 break
             if state["state"] in ("done", "failed"):
                 break
+            turned = state.get("turned")
+            if turned is not None:
+                if waited is not None:
+                    waited.append(turned)
+                if not at_once:
+                    sleep(turned.named_s or 0.0)
         return jobs.job(ORG_A, job_id), refusals
+
+
+def counts(world: Store) -> tuple[int, int]:
+    """What is counted today: of the deployment's `llm` budget, and of clinic-a's `eval_llm`
+    quota."""
+    return world.db.usage("llm"), world.db.org_usage(ORG_A).get("eval_llm", 0)
 
 
 def report_of(jobs: JobStore, job: dict[str, Any]) -> dict[str, Any]:
@@ -660,6 +687,9 @@ def test_a_job_advances_or_refuses_and_never_pays_twice_unasked(
     stopped = [refused for refused in refusals if not isinstance(refused, JobWaiting)]
     sent, priced = ledger(world.db)
     assert priced == account.answered and sent >= priced  # each call billed, counted once
+    # And the day's budget and the organization's quota count the calls the account answered:
+    # none is spent on a call it turned away and the job did not wait for (re-check 5, R5-4).
+    assert counts(world) == (account.answered, account.answered)
     if not stopped:
         assert (job["state"], job["done"]) == ("done", CASES)
         assert account.answered == CASES * calls_a_case  # and paid for once
@@ -703,6 +733,134 @@ def test_a_case_dropped_after_cases_kept_still_stops_the_job_there(
     assert (job["state"], job["done"]) == ("running", 2)
     assert account.answered == 5
     assert ledger(world.db) == (6, 5)
+
+
+# -- what a job at its account's limit costs the budget and the quota (re-check 5, R5-4) ---------
+
+
+@pytest.mark.parametrize(
+    "at_once", [False, True], ids=["as-the-console", "a-caller-that-does-not-wait"]
+)
+def test_a_quota_sized_to_a_job_s_calls_carries_it_through_its_account_s_rate_limit(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock, at_once: bool
+) -> None:
+    """Re-check 5's reproduction, kept. The fixture's 12 cases make 12 calls, its organization
+    may make 12 evaluation calls of a model a day, and the account answers 5 a minute. A run
+    that waits keeps a call's one count however often the account turns it away, and finishes
+    on that quota. A job's slice that met the limit at a case's first call ended there with the
+    count spent, and the next slice counted the same call again and was turned away again: two
+    counts a window on calls never answered, so the quota ran out with 5 of 12 cases kept, and
+    it took 16 to finish.
+
+    A job counts each of its calls once now: the count of the call its account turned away,
+    which the slice does not wait for, is given back, and the slice says when to advance again
+    beside its progress, so the console waits that out and no call is turned away twice. A
+    caller that does not wait costs itself a refused call each time, and no count."""
+    account = ByTheMinute(minute, 5)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, clock=minute, quota=CASES)
+    waited: list[TurnedAway] = []
+    job, refusals = advanced(
+        jobs, a_job(jobs, world), sleep=minute.sleep, at_once=at_once, waited=waited
+    )
+    assert (job["state"], job["done"]) == ("done", CASES), refusals
+    assert account.answered == CASES and counts(world) == (CASES, CASES)
+    assert report_of(jobs, job)["errors"] == {}
+    # Two windows met the limit: each time the slice said so beside the cases it kept.
+    assert [turned.named_s for turned in waited] == [60, 60]
+    assert all(isinstance(refusal, JobWaiting) for refusal in refusals)
+    assert len(refusals) == (2 if at_once else 0)  # waited out, the next call is answered
+    sent, priced = ledger(world.db)
+    assert priced == CASES and sent == CASES + len(waited) + len(refusals)  # what was sent
+
+
+def test_a_slice_its_account_s_limit_ended_says_when_to_advance_again_beside_its_progress(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """The account answers five calls and turns the sixth away naming 30 s, more than the slice
+    has left: the slice keeps its five cases and ends there, waiting nothing itself, and says
+    the provider's own time beside the job's progress. The call it gave up is counted nowhere.
+    Advanced again before that time, the job is turned away again (`JobWaiting`), and that call
+    is counted nowhere either."""
+    account = InAll(5, after=30)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, clock=minute)
+    job_id = a_job(jobs, world)
+    began = minute()
+    with tenancy.acting_for(ORG_A):
+        first = jobs.advance(ORG_A, job_id)
+        assert (first["state"], first["done"]) == ("running", 5)
+        turned = first["turned"]
+        assert isinstance(turned, TurnedAway) and (turned.named_s, turned.mid_case) == (30, False)
+        assert minute.since(began) == 0 and account.refused == 1
+        assert counts(world) == (5, 5)  # the five answered: the sixth's count was given back
+        assert "turned" not in jobs.job(ORG_A, job_id)  # said by the slice, not kept with the job
+        with pytest.raises(JobWaiting) as waiting:
+            jobs.advance(ORG_A, job_id)
+    assert waiting.value.turned.named_s == 30 and account.refused == 2
+    assert counts(world) == (5, 5) and account.answered == 5
+    assert ledger(world.db) == (7, 5)  # what was sent is in the usage ledger: 5 answered, 2 not
+
+
+def test_a_case_dropped_part_way_keeps_the_counts_of_the_calls_the_account_answered(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case dropped part-way through had calls answered, which are paid for and stay counted;
+    the call the account turned away, which ended it, is given back like any other."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    account = InAll(1, after=3600)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=2)
+    _, refusals = advanced(jobs, a_job(jobs, world))
+    (refused,) = refusals
+    assert isinstance(refused, JobCaseUnfinished) and account.answered == 1
+    assert counts(world) == (1, 1)
+
+
+@pytest.fixture
+def model_world(db_target: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+    """A server whose organizations may run jobs on a model: 100 evaluation calls a day."""
+    monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "eval_llm=100")
+    yield from store_world(db_target, tmp_path, monkeypatch)
+
+
+def test_the_route_answers_such_a_slice_with_its_progress_and_the_seconds_to_wait(
+    model_world: Store, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Through the route: `200` with the job's progress and `retry_after`, the provider's own
+    time in whole seconds, as `JobWaiting`'s body carries it; the security log says the job
+    waits (`eval.waiting`), as it does for a slice that kept nothing. Advanced again at once,
+    `429 JobWaiting` with the same seconds. The quota counts the five calls answered."""
+    world = model_world
+    account = InAll(5, after=30)
+    gateway(monkeypatch, account)
+    author = world.as_(ORG_A, "agent_author")
+    made = world.client.post(
+        "/api/store/jobs",
+        json={"version": _copy(world), "dataset": {"name": "examples"}, "variants": LLM},
+        headers=author,
+    )
+    assert made.status_code == 201, made.text
+    advance = f"/api/store/jobs/{made.json()['id']}/advance"
+    capsys.readouterr()
+    first = world.client.post(advance, headers=author)
+    assert first.status_code == 200, first.text
+    job = first.json()
+    assert (job["state"], job["done"], job["total"]) == ("running", 5, CASES)
+    assert job["retry_after"] == 30 and "turned" not in job
+    assert "keeps the 5 of 12 cases" in job["detail"]  # as `JobWaiting` says it
+    assert "Advance it again in 30 s" in job["detail"]
+    waits = [
+        line for line in security_lines(capsys.readouterr().out) if line["event"] == "eval.waiting"
+    ]
+    assert [(line["reason"], line["count"]) for line in waits] == [("rate_limited", 30)]
+    again = world.client.post(advance, headers=author)
+    assert again.status_code == 429 and again.json()["error"] == JobWaiting.__name__
+    assert again.json()["retry_after"] == 30 and again.headers["retry-after"] == "30"
+    assert again.json()["detail"] == job["detail"]  # one sentence, by either road
+    assert world.db.org_usage(ORG_A).get("eval_llm") == 5 == account.answered
+    shown = world.client.get(advance.removesuffix("/advance"), headers=author).json()
+    assert "retry_after" not in shown and "detail" not in shown  # said by the slice alone
 
 
 # -- a stop -------------------------------------------------------------------------------------

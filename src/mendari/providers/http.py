@@ -599,6 +599,7 @@ def post_json(
     retries: int = 0,
     allowed: bool = False,
     account: str | None = None,
+    counted: object = None,
 ) -> Any:
     """POST `body` and return the parsed JSON response, or raise an audit-safe ProviderError.
 
@@ -620,11 +621,22 @@ def post_json(
     belongs to (`account_refused`, ADR-0029, point 4). None for a call to the agent's own
     service, whoever holds its token (an organization's connection, its own endpoint,
     `MENDARI_AGENT_URL`): every answer of the agent's service is the agent's, else the service
-    could void the runs it does badly in.
+    could void the runs it does badly in. `counted` is what the deployment's budget counted for
+    the call (`Provider.charge`), which a run that gives the call up at that account's rate
+    limit says with its refusal (`TurnedAway.counted`).
     """
     try:
         return _posted(
-            client, endpoint, body, headers, timeout_s, max_bytes, retries, allowed, account
+            client,
+            endpoint,
+            body,
+            headers,
+            timeout_s,
+            max_bytes,
+            retries,
+            allowed,
+            account,
+            counted,
         )
     except ProviderError as failed:
         if account is not None:
@@ -642,6 +654,7 @@ def _posted(
     retries: int,
     allowed: bool,
     account: str | None,
+    counted: object,
 ) -> Any:
     """`post_json`'s call, on any account. In a run that waits (`providers.base.Run.waits`), a
     call on the deployment's own account (`account`) that the account's rate limit turns away
@@ -671,7 +684,7 @@ def _posted(
         # address it does not speak, a CA bundle it cannot read): no call can go out.
         raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     try:
-        with pace.asking(account) or nullcontext() as asking:
+        with pace.asking(account, counted) or nullcontext() as asking:
             tried = 0  # the tries asked again that were not the account's to wait out
             while True:
                 if asking is not None:

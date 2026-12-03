@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 # Every code a provider error may carry: a closed set, held by its type (mypy refuses any other
@@ -411,9 +411,11 @@ class TurnedAway:
     a job's slice lets a wait take) and that bound in seconds (`bound_s`; 0 for a slice's); the
     time the provider's last refusal named (`named_s`; None: it named none), which the refusal
     carries; how many of the run's calls the account had answered, and in how long (`answered`,
-    `in_s`), so that a person can size what to ask for; and whether the case under way had a
-    call sent before the one turned away (`mid_case`: a job's slice drops such a case with what
-    it paid counted)."""
+    `in_s`), so that a person can size what to ask for; whether the case under way had a call
+    sent before the one turned away (`mid_case`: a job's slice drops such a case with what it
+    paid counted); and what the deployment's budget counted for the call given up (`counted`,
+    as `CallBudget.acquire` answered it; None: nothing did), which a job's slice gives back,
+    since it makes the call again."""
 
     past: Literal["wait", "call", "run"]
     bound_s: float
@@ -421,6 +423,7 @@ class TurnedAway:
     answered: int
     in_s: float
     mid_case: bool = False
+    counted: object = field(default=None, compare=False, repr=False)
 
     def said(self) -> str:
         """What happened, in a person's words (`AccountRefused.advice` for a rate limit)."""

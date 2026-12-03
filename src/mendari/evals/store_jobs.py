@@ -17,9 +17,11 @@ request an author (or the command line) makes, and nothing runs when nobody asks
 - **At its model account's rate limit** (ADR-0029, point 4; `providers/pace.py`) a slice goes at
   the account's pace and pays for no call twice unasked. A wait the provider asks for that ends
   inside the slice's own time is waited. One that does not, at the **first** call of a case,
-  ends the slice there: nothing of that case is paid for, the cases before it are kept, and a
-  slice that kept none answers `JobWaiting` (a `429` with the provider's own time, after which
-  the job goes on). One **part-way through** a case, which has calls paid for, is waited out
+  ends the slice there: nothing of that case is paid for, the cases before it are kept, and
+  the slice says the provider's own time: beside the job's progress where it kept cases
+  (`turned` in what `advance` answers), as `JobWaiting` where it kept none (a `429`). Either
+  way the job goes on after that time, and a caller that waits it out has its next call
+  answered. One **part-way through** a case, which has calls paid for, is waited out
   under a run's bounds and `REQUEST_PATIENCE_S` in all for the slice (a slice is a request, which
   a platform may end), the claim renewed for the wait first (`_hold`: it ends that much later,
   so no wait is spent from the claim, a slice outlives its claim no sooner for having waited,
@@ -27,6 +29,13 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   dropped with what it paid counted, the cases before it kept, and the answer is
   `JobCaseUnfinished`, which nothing advances the job from by itself: decided again, the case's
   calls are paid for again.
+- **A job counts each of its calls once**, as one run does, however its slices fall. A call is
+  counted against the day's budget and its organization's quota before it is sent. The one the
+  account turned away, which ended the slice and which the slice did not wait for, was never
+  answered, and the job makes it again in a later slice, counted then: so its count is given
+  back when the slice ends (`_give_back`). A quota sized to the job's own calls carries it
+  through a rate limit (re-check 5, R5-4: it spent two counts a window on calls never
+  answered).
 - **Finished**, the job writes one `eval_reports` row with its ledger through `save_report`
   (chained `eval.recorded`), and names it.
 - **The comparison** is `paired.compare` over two finished jobs on the same dataset SHA-256, with
@@ -49,8 +58,8 @@ from typing import Any, Literal
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
-from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
-from mendari.core.db import last_step, read_back, retried
+from mendari.core.audit import AuditStore, Counted, _add_usage, _canonical, _now
+from mendari.core.db import FIRST_TRY_S, last_step, read_back, retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.errors import (
     AccountRefused,
@@ -277,7 +286,12 @@ class JobStore:
 
         A job with every case kept and no report (the call that kept its last cases met a busy
         store at the report, or ended before it) has nothing to decide: its step is the report,
-        with no slice claimed or run (`_report`)."""
+        with no slice claimed or run (`_report`).
+
+        Answers the job as it is then. A slice its model account's rate limit ended at a case's
+        first call, with cases kept, adds what it met there (`turned`, a `TurnedAway`: the
+        provider's own time among it): the job goes on after that time, and advanced before it,
+        its next call is turned away again."""
         claim, now, claimed = uuid.uuid4().hex, datetime.now(UTC), time.monotonic()
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
@@ -303,6 +317,7 @@ class JobStore:
             raise
         except (MendariError, StoreError) as error:
             return self._fail(org, job_id, claim, str(error))
+        self._give_back(part)
         # Its cases are paid for: what is written of them meets a busy store and is tried again
         # while the claim holds (renewed by each wait it was held for), and the deadline its
         # decisions ran under allows (ADR-0029).
@@ -353,9 +368,27 @@ class JobStore:
                 )
             if whole is None:  # nothing was paid for: after the provider's time, it goes on
                 raise JobWaiting(turned, done=kept, total=total)
+            # It kept cases: the same time, said beside the job's progress.
+            return {**self.job(org, job_id), "turned": turned}
         if kept >= total:
             return self._report(org, job_id)
         return self.job(org, job_id)
+
+    def _give_back(self, part: _Slice) -> None:
+        """Give back the count of the call a slice's model account turned away and the slice
+        did not wait for (`_Slice.limited`): counted before it was sent, as every call is, and
+        never answered, and the job makes it again in a later slice, counted then (the module's
+        docstring). In a transaction of its own, outside the chain's lock, as it was counted
+        (`AuditStore.give_back_call`), before the slice's cases are saved: once the slice's
+        run has ended that count is no call's, whatever becomes of the slice. Its waits end as
+        a first try's do (`FIRST_TRY_S`), so it takes next to nothing of the time the cases'
+        save has; a store too busy for it leaves the count spent."""
+        turned = None if part.limited is None else part.limited.turned
+        counted = None if turned is None else turned.counted
+        if not isinstance(counted, Counted):
+            return
+        with suppress(Unavailable), within(time.monotonic() + FIRST_TRY_S):
+            self.store.give_back_call(counted)
 
     def _keep(
         self,

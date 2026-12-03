@@ -219,26 +219,44 @@ export async function api(path, options = {}, asked = false) {
 }
 
 // An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this
-// deployment's model account's rate limit the server may answer 429 `JobWaiting` with the
-// seconds the provider asks for (`retry_after`): nothing was paid for and the job keeps what it
-// decided, so those seconds are waited here and the job advanced again, `waiting(seconds)`
-// saying so meanwhile. Only a wait a limit counted by the minute can ask for, and JOB_WAITS in a
-// row at most: a longer one (a limit by the hour or the day), and every other refusal, is the
-// caller's to show. A case the job had paid for and dropped (`JobCaseUnfinished`) is one of
-// those: advanced again the job pays for its calls again, so nothing here does that unasked.
+// deployment's model account's rate limit the server says the seconds the provider asks for
+// (`retry_after`): nothing was paid for the case turned away and the job keeps what it decided.
+// A slice that kept nothing answers 429 `JobWaiting`; one that kept cases answers its progress,
+// with the same seconds and the same words (`detail`). Either way those seconds are waited here,
+// `waiting(seconds)` saying so meanwhile, so that the next advance is answered and no call is
+// turned away for nothing: then the job is advanced again (after a `JobWaiting`), or handed back
+// with its progress. Only a wait a limit counted by the minute can ask for, and JOB_WAITS
+// `JobWaiting` in a row at most: a longer one (a limit by the hour or the day), and every other
+// refusal, is the caller's to show. A case the job had paid for and dropped (`JobCaseUnfinished`)
+// is one of those: advanced again the job pays for its calls again, so nothing here does that
+// unasked.
 const JOB_WAIT_MOST_S = 70;
 const JOB_WAITS = 10;
 
+const jobWait = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+const waitedHere = (seconds) => seconds > 0 && seconds <= JOB_WAIT_MOST_S;
+
 export async function advanceJob(id, waiting = () => {}) {
   for (let waited = 0; ; waited += 1) {
+    let job;
     try {
-      return await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, { method: "POST", body: "{}" });
+      job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, { method: "POST", body: "{}" });
     } catch (error) {
       const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
-      if (!(seconds > 0 && seconds <= JOB_WAIT_MOST_S) || waited >= JOB_WAITS) throw error;
+      if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;
       waiting(seconds);
-      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      await jobWait(seconds);
+      continue;
     }
+    const seconds = Number(job?.retry_after);
+    if (!(seconds > 0) || (job.state !== "queued" && job.state !== "running")) return job;
+    // Its slice kept cases and then met the limit. A wait this loop does not make is a person's:
+    // the job's own words, as its `JobWaiting` says them, where advancing at once would be turned
+    // away again.
+    if (!waitedHere(seconds)) throw Object.assign(new Error(job.detail), { status: 429, code: "JobWaiting", body: job });
+    waiting(seconds);
+    await jobWait(seconds);
+    return job;
   }
 }
 

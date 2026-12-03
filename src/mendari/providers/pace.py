@@ -121,16 +121,17 @@ class Pace:
         return deadline.now() < self.in_turn_until
 
 
-def asking(account: str | None) -> Asking | None:
+def asking(account: str | None, counted: object = None) -> Asking | None:
     """The place of the call being made in its run's pace on `account`, or None for a call that
     does not wait: one that is not on the deployment's own account (`account` is None: the
     agent's own service, whatever the run, since a service that could start a wait would choose
     how long its run takes), or one outside a run that waits (a live decision, the check of a
-    connection: `providers.base.waiting_run`)."""
+    connection: `providers.base.waiting_run`). `counted` is what the deployment's budget
+    counted for the call (`Provider.charge`; None: nothing did)."""
     if account is None:
         return None
     run = waiting_run()
-    return None if run is None else Asking(run, account)
+    return None if run is None else Asking(run, account, counted)
 
 
 class Asking:
@@ -138,8 +139,8 @@ class Asking:
     `_posted`): `wait` before each of its tries, `turned_away` when the account's rate limit
     refuses one, `answered` when the account answers. Leaving it gives the turn back."""
 
-    def __init__(self, run: Run, account: str) -> None:
-        self.run, self.account = run, account
+    def __init__(self, run: Run, account: str, counted: object = None) -> None:
+        self.run, self.account, self.counted = run, account, counted
         self.pace: Pace = run.pace(account, Pace)
         self.holds = False  # the account's turn
         self.told_s = 0.0  # the waits this call was told, in all
@@ -220,6 +221,7 @@ class Asking:
                 answered=answered,
                 in_s=in_s,
                 mid_case=mid_case,
+                counted=self.counted,
             )
             raise account_refused(
                 ProviderError("rate_limited", "HTTP 429"), self.account, turned=turned

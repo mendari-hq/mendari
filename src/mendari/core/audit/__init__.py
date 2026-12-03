@@ -159,7 +159,7 @@ from mendari.core.audit._sessions import (
     _Sessions,
 )
 from mendari.core.audit._statistics import _DAILY_REVIEWS, _percentile, _Statistics, truth_label
-from mendari.core.audit._usage import _add_usage, _Usage, usage_totals
+from mendari.core.audit._usage import Counted, _add_usage, _Usage, usage_totals
 from mendari.core.audit._verify import (
     _DECISION_CHAINED,
     _DECISION_STATES,

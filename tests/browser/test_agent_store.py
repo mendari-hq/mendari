@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -163,24 +164,40 @@ def a_job_to_run(site: Site) -> Page:
     return page
 
 
-def refusing_the_first_advance(page: Page, body: dict[str, object]) -> list[str]:
-    """The job's first `advance` is answered `429` with `body` (its `Retry-After` the body's
-    `retry_after`, when it has one), as the server answers at the model account's rate limit;
-    every later one reaches the server. The list gets each `advance` the console sent."""
-    sent: list[str] = []
+def refusing_the_first_advance(
+    page: Page, body: dict[str, object], *, status: int = 429
+) -> list[float]:
+    """The job's first `advance` is answered `status` with `body`, as the server answers at the
+    model account's rate limit: `429` (its `Retry-After` the body's `retry_after`, when it has
+    one), or `200` for a slice that kept cases and says the seconds beside its progress. Every
+    later one reaches the server. The list gets the time of each `advance` the console sent."""
+    sent: list[float] = []
 
     def answer(route: Any) -> None:
-        sent.append(route.request.url)
+        sent.append(time.monotonic())
         if len(sent) > 1:
             route.continue_()
             return
         headers = {"content-type": "application/json", "cache-control": "no-store"}
-        if "retry_after" in body:
+        if status == 429 and "retry_after" in body:
             headers["retry-after"] = str(body["retry_after"])
-        route.fulfill(status=429, headers=headers, body=json.dumps(body))
+        route.fulfill(status=status, headers=headers, body=json.dumps(body))
 
     page.route("**/api/store/jobs/*/advance", answer)
     return sent
+
+
+def kept_and_waiting(page: Page, seconds: int) -> dict[str, object]:
+    """What `advance` answers for a slice that kept cases and then met the limit: the job's
+    progress, the seconds to wait, and the words `JobWaiting` says."""
+    return {
+        "id": page.locator("button[data-advance]").get_attribute("data-advance"),
+        "state": "running",
+        "done": 3,
+        "total": 12,
+        "retry_after": seconds,
+        "detail": "This job is waiting: it keeps the 3 of 12 cases it has decided.",
+    }
 
 
 def test_a_job_waiting_at_the_model_account_s_rate_limit_is_waited_out_and_goes_on(
@@ -202,23 +219,44 @@ def test_a_job_waiting_at_the_model_account_s_rate_limit_is_waited_out_and_goes_
     assert len(sent) >= 2  # refused once, then advanced again with nobody asking
 
 
+def test_a_slice_that_kept_cases_and_met_the_limit_is_waited_out_before_the_next_advance(
+    site: Site,
+) -> None:
+    """Re-check 5, R5-4. A slice that kept cases and then met the limit answers its progress
+    with the seconds the provider asks for. The console says it is waiting and waits them
+    before it advances the job again, where it advanced at once, and the job's next call was
+    turned away again for nothing."""
+    page = a_job_to_run(site)
+    sent = refusing_the_first_advance(page, kept_and_waiting(page, 2), status=200)
+    page.locator("button[data-advance]").click()
+    expect(page.locator("#toast")).to_contain_text(
+        "Waiting 2 s for the model account's rate limit: the job goes on after"
+    )
+    expect(page.locator("button[data-advance]")).to_have_count(0, timeout=120_000)
+    expect(page.locator('[data-table="store-jobs"]')).to_contain_text("done")
+    assert len(sent) >= 2 and sent[1] - sent[0] >= 2  # the seconds it was told, and no sooner
+
+
 @pytest.mark.parametrize(
-    "refusal",
+    "status, refusal",
     [
         # A case the job paid calls for and dropped: advanced again, it pays for them again.
-        {"error": "JobCaseUnfinished", "detail": "This job could not finish a case."},
+        (429, {"error": "JobCaseUnfinished", "detail": "This job could not finish a case."}),
         # A wait no limit counted by the minute asks for: a person's to decide.
-        {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 3600},
+        (429, {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 3600}),
+        # The same wait, said beside the progress of a slice that kept cases.
+        (200, None),
     ],
-    ids=["a case it paid for", "an hour's wait"],
+    ids=["a case it paid for", "an hour's wait", "an hour's wait after cases kept"],
 )
 def test_a_job_s_refusal_that_is_a_person_s_to_decide_is_not_advanced_past(
-    site: Site, refusal: dict[str, object]
+    site: Site, status: int, refusal: dict[str, object] | None
 ) -> None:
     """Nothing advances the job again by itself: the console shows the server's words and stops,
     the job still to run when someone decides to."""
     page = a_job_to_run(site)
-    sent = refusing_the_first_advance(page, refusal)
+    refusal = refusal or kept_and_waiting(page, 3600)
+    sent = refusing_the_first_advance(page, refusal, status=status)
     page.locator("button[data-advance]").click()
     expect(page.locator("#toast")).to_contain_text(str(refusal["detail"]))
     expect(page.locator("#toast")).to_have_class(re.compile(r"\berror\b"))

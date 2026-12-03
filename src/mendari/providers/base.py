@@ -460,7 +460,7 @@ class Provider(ABC):
         self.info = info
         self.questions = dict(questions)
         self.config = dict(config)
-        self._budget: Callable[[str], None] | None = None
+        self._budget: Callable[[str], object] | None = None
 
     @classmethod
     def config_problems(
@@ -483,12 +483,12 @@ class Provider(ABC):
         before (an owned agent's unread key only warns, so it still serves)."""
         return []
 
-    def use_budget(self, acquire: Callable[[str], None]) -> None:
+    def use_budget(self, acquire: Callable[[str], object]) -> None:
         """Metered providers call `charge()` before each billable call; the runtime wires the
-        daily budget in here."""
+        daily budget in here (`CallBudget.acquire`, which answers what it counted)."""
         self._budget = acquire
 
-    def charge(self) -> None:
+    def charge(self) -> object:
         """Before each billable call, once it can be made: none in a run the deployment cut
         short (`refuse_if_cut`), then the daily budget, which may refuse it; and none in a run
         cut, or told to stop, while its budget was counted: a run makes no new call from the
@@ -499,12 +499,19 @@ class Provider(ABC):
         and a record in the store: `server/app.py` `quota_alert`), and whatever the hook comes
         to do. So in a run that waits none of it is taken from the call it is for, by
         construction (ADR-0029, point 4; re-check 5, R5-2: the alert was sent after the
-        count's own block, inside the deadline of the call that reached the quota)."""
+        count's own block, inside the deadline of the call that reached the quota).
+
+        Answers what the budget counted for the call (None: nothing counts it), which a call
+        on the deployment's own account hands on with it (`http.post_json`'s `counted`): a
+        job's slice that gives the call up at the account's rate limit gives that count back
+        (`evals/store_jobs.py`)."""
         refuse_if_cut()
-        if self._budget is not None:
-            with deadline.ours():
-                self._budget(self.info.type)
-            refuse_if_cut()
+        if self._budget is None:
+            return None
+        with deadline.ours():
+            counted = self._budget(self.info.type)
+        refuse_if_cut()
+        return counted
 
     def sending(self) -> None:
         """Right before a charged call is sent: the decision's meter counts it. A call refused

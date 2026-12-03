@@ -273,16 +273,22 @@ def log_cut(error: EvaluationCut) -> None:
     )
 
 
+def log_waiting(seconds: int) -> None:
+    """The security log's line for an evaluation job that waits at this deployment's own model
+    account's rate limit (ADR-0029, point 4): `eval.waiting`, with the provider's own time
+    (`seconds`, as `count`), after which the job goes on."""
+    security_log.event("eval.waiting", reason="rate_limited", count=seconds)
+
+
 def log_job(error: JobWaiting | JobCaseUnfinished) -> None:
     """The security log's line for an evaluation job's slice that ended at this deployment's own
-    model account's rate limit (ADR-0029, point 4): `eval.waiting` for one that paid for nothing
-    and goes on after the provider's own time (as `count`, those seconds), `eval.unrecorded` for
-    a case it had paid calls for and dropped (`rate_limited`; as `count`, the remote calls whose
-    usage the ledger could not keep either)."""
+    model account's rate limit (ADR-0029, point 4): `eval.waiting` for one that goes on after
+    the provider's own time (`log_waiting`; a slice that kept cases says the same from its
+    route, `server/store_routes.py`), `eval.unrecorded` for a case it had paid calls for and
+    dropped (`rate_limited`; as `count`, the remote calls whose usage the ledger could not keep
+    either)."""
     if isinstance(error, JobWaiting):
-        security_log.event(
-            "eval.waiting", reason="rate_limited", count=provider_s(error.turned.named_s)
-        )
+        log_waiting(provider_s(error.turned.named_s))
         return
     security_log.event(
         "eval.unrecorded", outcome="error", reason="rate_limited", count=error.calls_unkept

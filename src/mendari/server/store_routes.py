@@ -34,11 +34,12 @@ from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import HubError, MendariError, Unavailable
+from mendari.errors import HubError, JobWaiting, MendariError, Unavailable
 from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
 from mendari.providers.base import measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
+from mendari.server.errors import log_waiting, provider_s
 
 TAG = "Agent store"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -632,11 +633,14 @@ def add_store_routes(
         with its ledger (chained `eval.recorded`). On the improvement dataset it needs the
         permission to read inputs, and each case decided is chained as your read of its
         decision's input. At this deployment's model account's rate limit the job goes at the
-        account's pace: `429` `JobWaiting` when the provider turned a case's first call away
-        (nothing was paid for; advance it again after its `Retry-After`, also `retry_after` in
-        the body), and `429` `JobCaseUnfinished`, with no `Retry-After`, when the job dropped a
-        case it had paid calls for: advanced again it pays for them again, so do it only when
-        you mean to (ADR-0029)."""
+        account's pace. When the provider turned a case's first call away, nothing was paid for
+        that case and the answer says the seconds to wait before advancing again
+        (`retry_after`, with the words for a person in `detail`): beside the job's progress, a
+        `200`, where this slice kept cases; `429` `JobWaiting`, with a `Retry-After` too, where
+        it kept none. Advanced before that time, the job's next call is turned away again.
+        `429` `JobCaseUnfinished`, with no `Retry-After`, when the job dropped a case it had
+        paid calls for: advanced again it pays for them again, so do it only when you mean to
+        (ADR-0029)."""
         _, org = person(request)
         try:
             reader = None
@@ -646,9 +650,19 @@ def add_store_routes(
             # slice's cases, its report): sent again, it takes up the next step, so what it
             # writes is no part of what a busy store's answer says was kept (ADR-0029).
             with repeatable():
-                return dict(with_jobs().advance(org, job_id, reader=reader))
+                job = dict(with_jobs().advance(org, job_id, reader=reader))
         except StoreError as error:
             raise _refused(error) from None
+        # A slice its model account's rate limit ended, with cases kept: the provider's own
+        # time beside the job's progress, in whole seconds and in `JobWaiting`'s own words, as
+        # that refusal's body carries them, so that a caller waits it out and its next advance
+        # is not turned away for nothing.
+        turned = job.pop("turned", None)
+        if turned is not None:
+            job["retry_after"] = provider_s(turned.named_s)
+            job["detail"] = str(JobWaiting(turned, done=job["done"], total=job["total"]))
+            log_waiting(job["retry_after"])
+        return job
 
     @app.get("/api/store/comparisons", tags=[TAG], summary="Draft against current")
     def store_comparison(request: Request, draft: str, current: str) -> dict[str, Any]:

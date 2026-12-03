@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from jsonschema import ValidationError
 
-from mendari.core import actions, input_schema, tenancy
+from mendari.core import actions, clock, input_schema, tenancy
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
+from mendari.core.audit import Counted
 from mendari.core.db import FIRST_TRY_S, retried, within
 from mendari.core.origin import (
     MAX_BOUNDED_TEXT_CHARS,
@@ -276,8 +277,10 @@ class CallBudget:
     A provider over budget fails like any other provider (`budget_exhausted`). A decision over
     its organization's quota fails its remote calls (`quota_exhausted`, `providers/base.py`
     `OVER_QUOTA`): local providers still answer, and the policy holds the decision for a
-    person. `on_quota_reached` hears of each quota once a day per organization: when the call
-    that reaches it is counted.
+    person. `on_quota_reached` hears of each quota when the call that reaches it is counted:
+    once a day per organization, and once more only where that call's count was given back and
+    the quota reached again (an evaluation job at its model account's rate limit, at the
+    quota's last call: `AuditStore.give_back_call`).
     """
 
     def __init__(
@@ -295,13 +298,18 @@ class CallBudget:
         self.on_quota_reached = on_quota_reached
         self.evaluation = evaluation  # its calls count against `eval_<type>`, never a decision's
 
-    def acquire(self, provider_type: str) -> None:
+    def acquire(self, provider_type: str) -> Counted | None:
+        """Count one call of `provider_type` before it is made, or refuse it. What it counted
+        (None: nothing counts this type's calls here), for whoever gives that count back
+        (`AuditStore.give_back_call`)."""
         over = OVER_QUOTA.get()
         if over is not None:  # a live decision over its organization's decisions quota
             raise count_ran_out(over, "decisions")
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
         org = tenancy.current() or tenancy.DEFAULT_ORG
         limit = self.org_limits.get(metric)
+        budget = provider_type in self.limits
+        day = clock.today().isoformat()
         # The store's own time, which in a run that waits is never the service's (ADR-0029,
         # point 4: `deadline.ours`): a count that is slow and not refused takes nothing from
         # the call it is for.
@@ -312,9 +320,10 @@ class CallBudget:
                 # never made.
                 reached = self.store.consume_call(
                     provider_type,
-                    budget=provider_type in self.limits,
+                    budget=budget,
                     daily_limit=self.limits.get(provider_type),
                     quota=None if limit is None else (org, metric, limit),
+                    day=day,
                 )
             except StoreBusy as busy:
                 # A call whose budget could not be counted is not made (ADR-0029): the provider
@@ -331,6 +340,8 @@ class CallBudget:
                 raise count_ran_out(refused, metric_ran_out) from None
         if reached is not None and reached == limit and self.on_quota_reached is not None:
             self.on_quota_reached(org, metric, limit)
+        quota = None if limit is None else (org, metric)
+        return Counted(day, provider_type if budget else None, quota)
 
     def admit_decision(self) -> None:
         """Count one decision against its organization's quota (`quota_exhausted` over it).

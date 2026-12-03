@@ -26,7 +26,7 @@ from mendari import alerts as alerts_module
 from mendari import cli, settings
 from mendari.alerts import AlertSettings
 from mendari.core import clock, tenancy
-from mendari.core.audit import AuditStore
+from mendari.core.audit import AuditStore, Counted
 from mendari.core.decision import CallBudget, Decision
 from mendari.errors import MendariError, ProviderError
 from mendari.providers import llm
@@ -705,6 +705,65 @@ def test_each_organization_has_its_own_quota_and_evaluations_spend_their_own(
         ("north", "eval_llm", 1),
         ("south", "eval_llm", 1),
     ]  # once each, when reached
+
+
+def test_a_count_given_back_is_taken_off_the_quota_and_the_budget_together(
+    store: AuditStore,
+) -> None:
+    """The budget's count says what it counted (`Counted`): the day, the deployment's budget
+    and the organization's quota. A call counted, as every call is before it is sent, and then
+    given up at the deployment's own model account's rate limit by work that makes it again (an
+    evaluation job's slice) gives that count back, from both in one transaction, so the call
+    is counted once when it is made (re-check 5, R5-4)."""
+    reached: list[tuple[str, str, int]] = []
+    budget = CallBudget(
+        store,
+        {"llm": 10},
+        org_limits={"eval_llm": 3},
+        on_quota_reached=lambda *args: reached.append(args),
+    ).for_evaluation()
+    day = clock.today().isoformat()
+    with tenancy.acting_for("north"):
+        mine = Counted(day, "llm", ("north", "eval_llm"))
+        assert [budget.acquire("llm") for _ in range(3)] == [mine] * 3
+        with pytest.raises(ProviderError, match="quota_exhausted"):
+            budget.acquire("llm")
+        store.give_back_call(mine)
+        assert store.org_usage("north") == {"eval_llm": 2} and store.usage("llm") == 2
+        assert budget.acquire("llm") == mine  # the call, made: counted once
+        assert store.org_usage("north") == {"eval_llm": 3} and store.usage("llm") == 3
+        assert budget.acquire("agent") == Counted(day, None, None)  # no budget, no quota
+    # The quota's hook hears each time the count reaches it: again once a count was given back.
+    assert reached == [("north", "eval_llm", 3)] * 2
+    # Another organization's count, and another day's, are not this one's to give back.
+    store.give_back_call(Counted(day, None, ("south", "eval_llm")))
+    store.give_back_call(Counted("2026-01-01", "llm", ("north", "eval_llm")))
+    assert store.org_usage("north") == {"eval_llm": 3} and store.usage("llm") == 3
+    assert store.org_usage("south") == {}
+    # Nor below nothing: a count is given back once, by whoever holds it.
+    for _ in range(5):
+        store.give_back_call(mine)
+    assert store.org_usage("north") == {"eval_llm": 0} and store.usage("llm") == 0
+
+
+def test_a_count_made_just_before_midnight_is_given_back_on_its_own_day(
+    store: AuditStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count is made on one local day and given back on the next: it is taken off the day
+    it was counted on, and the new day's counts stand."""
+    from datetime import date
+
+    budget = CallBudget(store, {"llm": 10}, org_limits={"llm": 5})
+    with tenancy.acting_for("north"):
+        monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 3))
+        late = budget.acquire("llm")
+        monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 4))
+        budget.acquire("llm")
+        assert late is not None and late.day == "2026-12-03"
+        store.give_back_call(late)
+        assert store.org_usage("north") == {"llm": 1} and store.usage("llm") == 1
+        monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 3))
+        assert store.org_usage("north") == {"llm": 0} and store.usage("llm") == 0
 
 
 def test_a_call_the_budget_refuses_spends_no_quota(store: AuditStore) -> None:

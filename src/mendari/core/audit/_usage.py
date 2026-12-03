@@ -5,6 +5,7 @@ daily counts a deployment's limits read: per provider, organization and principa
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from mendari.core import clock, tenancy
@@ -16,6 +17,18 @@ from mendari.errors import ProviderError
 
 if TYPE_CHECKING:
     from mendari.providers.base import Metered
+
+
+@dataclass(frozen=True)
+class Counted:
+    """One remote call's count, as it was made before the call (`consume_call`,
+    `CallBudget.acquire`): the local day it was counted on, the provider type whose daily
+    budget counted it (None: none did), and the organization and metric of the quota that did
+    (None: none did). What `give_back_call` takes back."""
+
+    day: str
+    provider: str | None = None
+    quota: tuple[str, str] | None = None
 
 
 def usage_totals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -159,6 +172,7 @@ class _Usage(_Base):
         budget: bool,
         daily_limit: int | None = None,
         quota: tuple[str, str, int] | None = None,
+        day: str | None = None,
     ) -> int | None:
         """Count one remote call before it is made, against its organization's daily quota
         (`quota`: the organization, the metric, its limit) and, with `budget`, the deployment's
@@ -166,14 +180,15 @@ class _Usage(_Base):
         transaction (ADR-0029): both are counted, or neither. Raises `quota_exhausted` or
         `budget_exhausted` with nothing counted, and `StoreBusy` likewise. Returns the count the
         organization reached, None without a quota. Each count is one statement, so instances
-        never count past a limit together."""
+        never count past a limit together. `day` is the local day to count on (None: today),
+        for a caller that keeps what it counted (`Counted`)."""
         if quota is not None and quota[2] < 1:  # admits nothing, and writes nothing
             raise ProviderError("quota_exhausted", f"this organization's daily {quota[1]} quota")
         if budget and daily_limit is not None and daily_limit < 1:
             raise ProviderError("budget_exhausted", f"daily {provider} limit of {daily_limit}")
         if not budget and quota is None:
             return None
-        day = clock.today().isoformat()
+        day = day or clock.today().isoformat()
         reached = None
         with repeatable(), self._db.atomic() as db:
             if quota is not None:
@@ -187,6 +202,31 @@ class _Usage(_Base):
                 # Raised in the transaction: the organization's count is undone with it.
                 raise ProviderError("budget_exhausted", f"daily {provider} limit of {daily_limit}")
         return reached
+
+    def give_back_call(self, counted: Counted) -> None:
+        """Take one remote call's count back, as it was made (`counted`): from its
+        organization's quota and from the deployment's daily budget, in one transaction, both
+        or neither, on the day it was counted, and never below nothing. For a call that was
+        counted, as every call is before it is sent, and then never answered: the work it was
+        for gave it up at this deployment's own model account's rate limit and makes it again
+        later, counted then (an evaluation job's slice, `evals/store_jobs.py`; re-check 5,
+        R5-4). Counted twice, such a call spent the day's budget and the quota on nothing."""
+        if counted.provider is None and counted.quota is None:
+            return
+        with repeatable(), self._db.atomic() as db:
+            if counted.quota is not None:
+                org, metric = counted.quota
+                db.all(
+                    "UPDATE org_usage SET count = count - 1 "
+                    "WHERE day = ? AND org = ? AND metric = ? AND count > 0",
+                    (counted.day, org, metric),
+                )
+            if counted.provider is not None:
+                db.all(
+                    "UPDATE provider_usage SET calls = calls - 1 "
+                    "WHERE day = ? AND provider = ? AND calls > 0",
+                    (counted.day, counted.provider),
+                )
 
     def consume_org(self, org: str, metric: str, *, daily_limit: int) -> int | None:
         """Count one `metric` (decisions, or a provider type's calls) for `org` today; the count
