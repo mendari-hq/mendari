@@ -19,9 +19,9 @@ dashboard (no build step), pytest with Playwright for the browser suite, and mut
 **Spec:** `notes/workflows.md` (approved 2026-12-03). Read it whole: §1, §2, the W1 part of §5,
 §6, "Waves, and their order", and "Refined in W1's plan".
 
-**Reviews:** four independent design reviews of this plan. Their reports are in the lead's working
+**Reviews:** five independent design reviews of this plan. Their reports are in the lead's working
 notes, outside the repository: `handoff/w1-plan-review/`, `handoff/w1-plan-recheck/`,
-`handoff/w1-plan-recheck2/` and `handoff/w1-plan-recheck3/`.
+`handoff/w1-plan-recheck2/`, `handoff/w1-plan-recheck3/` and `handoff/w1-plan-recheck4/`.
 
 | Review | Found | Ids |
 |---|---|---|
@@ -29,6 +29,7 @@ notes, outside the repository: `handoff/w1-plan-review/`, `handoff/w1-plan-reche
 | Second | 19 points: 3 Medium, 11 Low, 5 Nit | RM1, RL7, RN2, ... |
 | Third | 13 points: 1 Medium, 4 Low, 8 Nit | TM1, TL2, TN5, ... |
 | Fourth | 7 points: 4 Low, 3 Nit | FL1, FN2, ... |
+| Fifth | 5 points: 1 Low, 4 Nit | VL1, VN1, ... |
 
 Every point is taken. A step that answers one cites its id.
 
@@ -88,16 +89,21 @@ Every point is taken. A step that answers one cites its id.
     - the coverage measure's `changed.complete`.
   - Every line and branch of the gate code runs. Its mutation score stays 100%, as
     `scripts/run_mutmut.py` makes the mutants, and any equivalent is recorded with its reason.
-  - The gate code keeps the measures' shape (FN1):
+  - The gate code keeps the measures' shape (FN1, VN1):
     - **At module level,** only a docstring, imports, assignments of one name, functions and
-      classes. So no unpacking such as `A, B = ...`, and no `if`, `try`, `with` or lambda there.
+      classes. So no unpacking such as `A, B = ...`, and no `if`, `try` or `with` there.
     - **In a class's body,** only a docstring, assignments of one name, fields and methods. So no
       class inside a class.
     - **Inside a function's body,** no `def`, `class` or lambda default.
+    - **No lambda anywhere but inside a function's body.** That rules one out in a value at
+      module or class level, a field's default, a parameter's default, a decorator, and a class's
+      bases.
     - **Module-level values** are plain data of exactly their kind.
     - **The module** imports `annotations` from `__future__`.
-    - **No decorated function** but a bare `@classmethod`. A decorated class, such as
-      `@dataclass(frozen=True)`, is allowed.
+  - **In `core/workflow_runs.py`,** no decorated function but a bare `@classmethod`, so that
+    mutmut mutates every function. The measures record any other as `unmutated`, as
+    `core/spec.py`'s validators are. A decorated class, such as `@dataclass(frozen=True)`, is
+    allowed.
 - **Commits.** `git commit -s`, small, pushed as you go. Never rebase or force-push.
 - **After the last task.**
   - Two independent reviews, and every finding fixed and re-checked until clean.
@@ -245,6 +251,10 @@ def test_link_refuses_a_live_decision_after_a_shadow_one_and_the_reverse(): ...
     (HUMAN_REVIEW, "pending", AUTO, False, "waits"),           # L9: never settled for a live call
     (AUTO, "pending", None, False, "waits"),                   # RN4, FL1: a review status AUTO never has
     (AUTO, "resolved", None, False, "waits"),                  # FL1
+    (HUMAN_REVIEW, "not_required", None, False, "waits"),      # VL1: a review status it never has
+    (ABSTAIN, "not_required", None, False, "waits"),           # VL1
+    (BLOCK, "pending", None, False, "blocked"),                # VL1: a BLOCK caps whatever its review
+    (BLOCK, "resolved", None, False, "blocked"),               # VL1
 ])
 def test_the_state_the_workflow_run_cap_reads(outcome, review, held_from, in_shadow, state): ...
 
@@ -273,8 +283,9 @@ def test_the_gate_code_is_one_list_for_both_measures(): ...                     
     3. HUMAN_REVIEW or ABSTAIN whose review is `resolved` is settled.
     4. In a shadow call (`shadow=True`), a HUMAN_REVIEW that is `pending` and `held_from` AUTO is
        settled: shadow mode alone held it.
-    5. Everything else waits. That includes an outcome with a review status Mendari never gives
-       it, which only an altered store holds. Such a row keeps the next step with a person.
+    5. Everything else waits. That includes an AUTO, a HUMAN_REVIEW or an ABSTAIN with a review
+       status Mendari never gives it, which only an altered store holds (VL1). Such a row keeps
+       the next step with a person. A BLOCK's is rule 2's.
   - **`link`** works in this order:
     1. **The limit first.** At `len(rows) >= MAX_RUN`, it raises
        `WorkflowRunRefused(f"workflow run {run[:8]} holds {MAX_RUN} decisions, the most one holds")`.
@@ -364,8 +375,8 @@ def test_policy_inputs_carry_the_workflow_run_cap_to_a_replay(): ...
     at `:250`.
   - `src/mendari/core/audit/_decisions.py`: the INSERT, `_row`, `get`'s `followers`, and
     `_followed_by`.
-  - `src/mendari/core/audit/_review.py`: `pending_reviews`' `followers`.
-  - `src/mendari/server/app.py`: `review_queue` passes `followers=True` (FL2).
+  - `src/mendari/core/audit/_review.py`: `pending_reviews`' `followers`. The route that passes it
+    is Task 7's.
   - `src/mendari/core/audit/_verify.py`.
   - `src/mendari/core/audit/__init__.py`.
   - `src/mendari/core/db.py`: the comment at `:16`, and `migration_waited`, which names the table
@@ -602,10 +613,11 @@ def test_a_workflow_run_at_200_decisions_refuses_the_next(): ...                
       live when every value is a no, or when nothing is sent.
     - The header takes the query's words. So a header of `t` or `y`, read as live until now, means
       shadow (FL3).
-  - **What the three routes that take links declare** (FL4). They declare both parameters for the
-    API reference only, as text, never as `bool`:
-    - `after: list[str] | None = Query(None, description=...)`;
-    - `shadow: str | None = Query(None, description=...)`.
+  - **What the three routes that take links declare** (FL4, VN2). They declare both parameters for
+    the API reference only, as text, never as `bool`. Both use the codebase's form for list
+    queries, as `server/audit_routes.py` writes them:
+    - `after: Annotated[list[str] | None, Query(description=...)] = None`;
+    - `shadow: Annotated[str | None, Query(description=...)] = None`.
 
     `links` and `shadow_mode` still read the request itself.
   - **`refuse_links(request: Request) -> None`** is for a route that takes neither. It answers a
@@ -644,9 +656,9 @@ def test_after_sent_on_two_header_lines_takes_both(): ...                       
 def test_a_shadow_yes_on_either_of_two_header_lines_is_shadow(): ...              # TM1: "0" then "1"
 def test_a_shadow_yes_among_query_values_is_shadow(): ...                         # TM1: ?shadow=true&shadow=false
 def test_a_shadow_value_neither_yes_nor_no_is_422_beside_any_other(): ...         # TM1: ?shadow=maybe&shadow=true; and "" (TL1)
-def test_todays_shadow_words_still_work_in_any_case(): ...                         # TL1, FL3, FL4: t, y, True, " YES ", by query and by header
+def test_todays_query_words_still_work_in_any_case(): ...                          # TL1, VN4: t, y, True, by query
+def test_the_header_takes_the_query_s_words_and_every_value_is_stripped(): ...    # FL3, FL4, VN4: t, y by header; " YES " by query and header
 def test_the_api_reference_lists_after_and_shadow_on_the_routes_that_take_them(): ...   # FL4: /openapi.json
-def test_the_review_queue_says_how_many_decisions_follow_a_first_decision(): ...  # FL2
 def test_a_shadow_no_on_a_route_that_refuses_decides_as_before(): ...             # RL7: "0" on a CDS call
 def test_an_unknown_shadow_value_on_a_route_that_refuses_is_422(): ...            # TM1: "enabled" on a CDS call
 def test_after_an_unknown_decision_is_404_and_records_nothing_and_spends_no_quota(): ...   # TN7: the guard's count still counts it
@@ -740,8 +752,9 @@ def test_a_scoped_credential_with_task_search_reads_a_workflow_run(): ...
 ### Task 7: `GET /api/workflow-runs/{decision_id}`
 
 **Files:**
-- Modify: `src/mendari/server/audit_routes.py`, beside `audit_record`, which passes
-  `followers=True`.
+- Modify:
+  - `src/mendari/server/audit_routes.py`, beside `audit_record`, which passes `followers=True`;
+  - `src/mendari/server/app.py`, where `review_queue` passes `followers=True` (FL2, VN3).
 - Test: `tests/test_workflow_run_routes.py`, `tests/test_two_organizations.py`.
 
 **Interfaces:**
@@ -762,6 +775,7 @@ def test_an_unknown_decision_is_404(): ...
 def test_a_workflow_run_holds_no_input_and_no_record(): ...
 def test_a_scoped_credential_gets_the_guards_403(): ...                       # RL11
 def test_the_record_counts_followers_and_the_decide_operation_reads_back_without(): ...   # RL2, TN1
+def test_the_review_queue_says_how_many_decisions_follow_a_first_decision(): ...  # FL2, VN3
 # tests/test_two_organizations.py
 def test_another_organizations_workflow_run_is_404_as_an_unknown_one_is(): ...
 ```
@@ -941,7 +955,8 @@ def test_a_linked_decision_costs_one_read_session_more_and_nothing_under_the_loc
   - the shadow header takes the query's words, in any case:
     - `t` and `y`, read as live until now, now mean shadow (FL3);
     - a header that is neither a yes nor a no, read as live until now, is now refused;
-    - the query's own words are unchanged;
+    - the query's own words are unchanged, and a query value with spaces around its word, refused
+      until now, is read (VN4);
   - `after` and shadow mode refused where a route doesn't take them;
   - the migration, and that going back from 0.3.0 means restoring a backup.
 
