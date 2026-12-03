@@ -789,8 +789,10 @@ and found places where the rule's own lists did not hold. Each was fixed test fi
   a job, and was billed 30 and 55 calls for nothing kept. A run waits its account out now, in
   turn, under bounds of its own (point 4): each road finishes at 1 call a window as at 11, with
   12 calls billed. The turns are needed and not a refinement: with each call waiting on its own,
-  eight workers on an account that admits one a window turn some call away often enough to end
-  the run by chance.
+  the calls that wake at a window's opening race for it, and one whose thread reaches the
+  account after the others loses every window, until its waits pass their bound and the run is
+  cut for one thread having been slow (a test shows it with real threads, and that in turn the
+  same call is answered).
 - **Found while fixing the two.** A report kept after its run waited read the account's pace as
   the agent's latency: a case's latency in a run counts the agent's side only. Every other
   figure made of an agent's answers kept what it had when the deployment stopped a call, and is
@@ -821,9 +823,15 @@ Left as they are:
   before the job waits: one call a window more than the account's pace needs.
 - While a run waits at its account's limit, live decisions on the same key are turned away
   ("What it costs"). Nothing but asking in turn leaves them room.
-- A hang seen once in four local Postgres runs was not reproduced. A test container started
-  without the settings CI gives it (no `fsync`) logged checkpoints of 509 and 639 s, which stall
-  commits as it was seen.
+- A hang seen once in four local Postgres runs was not reproduced in six whole runs since, five
+  of them with every thread set to be dumped once a test passed 300 s: none did. Three ran on a
+  test container started without the settings CI gives it (14, 18 and 44 minutes, checkpoints up
+  to 429 s; the first such container logged 509 and 639 s), three with them (9, 11 and 28
+  minutes, the last with the machine's load up to 139; their longest checkpoints, 67 and 183 s,
+  are writes Postgres spreads over its interval on purpose, with their sync at milliseconds).
+  What was seen fits a container that syncs to disk: there a commit waits for its log's `fsync`,
+  and a checkpoint that cannot keep up holds every commit for minutes. CI's container does not
+  sync, and no run on one like it stopped. Not proven: the hang itself was never caught.
 
 The numbers after the fixes: a decision's round trips 29, and 10 under the chain's lock, as
 before them; the lock's ratchet over 100 sites, two of them new (a job's slice keeping its

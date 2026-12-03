@@ -33,10 +33,12 @@ Never `timeout`.
 
 **In turn.** Calls that wake together at a window's opening race for it, and nothing makes the
 same one lose only once: with eight workers on an account that admits one call a window, a call
-loses a window seven times in eight, and any bound on a call's waits is then reached by chance,
-for a run that did nothing wrong. So from the first call an account turns away, the run asks
-that account one call at a time: a call takes the account's turn (a lock) before its first try
-and keeps it across its own tries, the waits between them too, until it is answered or fails.
+loses a window seven times in eight, and one whose thread is the slowest loses every time. Any
+bound on a call's waits is then reached, for a run that did nothing wrong
+(`tests/test_account_pace.py` shows it with real threads). So from the first call an account
+turns away, the run asks that account one call at a time: a call takes the account's turn (a
+lock) before its first try and keeps it across its own tries, the waits between them too,
+until it is answered or fails.
 No call is sent before the provider's own time (`opens`). After a window with no call turned
 away (`WINDOW_S` past that time) the run asks at once again: held to one call at a time for
 its rest, a run turned away once early would take eight times as long for nothing. Which call

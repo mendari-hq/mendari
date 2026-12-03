@@ -40,6 +40,7 @@ does not reach."""
 from __future__ import annotations
 
 import contextvars
+import json
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -380,11 +381,11 @@ def test_a_live_decision_and_a_run_that_does_not_wait_keep_one_try_more_and_two_
 
 
 class Account:
-    """A model account that admits `limit` calls each window of 60 s, on the test's clock, and
-    turns the rest away with the seconds to the window's end. It counts how often it turned each
-    call away (a call is told apart by its body)."""
+    """A model account that admits `limit` calls each window (60 s, on the clock it is given:
+    the test's, or the real one), and turns the rest away with the time to the window's end. It
+    counts how often it turned each call away (a call is told apart by its body)."""
 
-    def __init__(self, clock: Clock, limit: int, window_s: float = 60.0) -> None:
+    def __init__(self, clock: Callable[[], float], limit: int, window_s: float = 60.0) -> None:
         self.clock, self.limit, self.window_s = clock, limit, window_s
         self.lock = threading.Lock()
         self.opened = clock()
@@ -434,11 +435,12 @@ def at_once(work: Callable[[int], object], workers: int) -> None:
 def test_eight_workers_on_an_account_that_admits_fewer_calls_a_window_all_finish_in_turn(
     clock: Clock, limit: int
 ) -> None:
-    """The case that proves the turns. Eight workers, three calls each, on an account that
-    admits `limit` a window: each call is answered, and none is turned away more than twice
-    (once sent with the others before the account had turned any away, once sent in its turn
-    into a window already full), whatever the limit. Left to race at each opening, a call lost
-    with probability 7 in 8 at one call a window, and four losses in a row end the run."""
+    """Eight workers, three calls each, on an account that admits `limit` a window: each call
+    is answered, and none is turned away more than twice (once sent with the others before the
+    account had turned any away, once sent in its turn into a window already full), whatever
+    the limit, and the run takes the windows its calls need and no more. What turns are for,
+    calls that meet at an opening, is the next test's: this clock passes only where a wait is
+    slept, so the one call that waits runs it on alone."""
     account = Account(clock, limit)
     client = httpx.Client(transport=httpx.MockTransport(account))
     with measuring(waits=True) as run:
@@ -448,6 +450,36 @@ def test_eight_workers_on_an_account_that_admits_fewer_calls_a_window_all_finish
     assert max(account.refused.values()) <= 2, account.refused
     # The account's own pace, and no slower: 24 calls take the windows they need.
     assert clock.since(1000.0) <= (24 / limit) * 60 + 1
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_a_call_that_always_arrives_last_is_answered_in_its_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Why turns: the case that proves them, on the real clock and with real threads (on the
+    test's clock above, the one call that waits runs the clock on alone, and no two ever meet
+    at an opening). A minute is a quarter of a second here, and the bounds with it. The account
+    admits one call a window, and one worker's calls always reach it a little after the
+    others' (a slow thread: nothing a run chooses).
+
+    Left to race at each opening, such a call loses every window to one that arrived first, is
+    told to wait again each time, and at its fourth refusal its waits in all pass their bound:
+    the run is cut, and thrown away, for one thread having been slow. In its turn it is sent
+    alone at the opening, and answered, however late it arrives."""
+    minute = 0.25
+    for name in ("WINDOW_S", "TOLD_WAIT_S", "TOLD_WAITS_S", "BACKOFF_S"):
+        monkeypatch.setattr(pace, name, getattr(pace, name) * minute / 60)
+    account = Account(time.monotonic, 1, window_s=minute)
+
+    def last_in(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["n"] < 10:  # the first worker's calls: after the others'
+            time.sleep(0.05)
+        return account(request)
+
+    client = httpx.Client(transport=httpx.MockTransport(last_in))
+    with measuring(waits=True) as run:
+        at_once(lambda worker: [ask(client, n=worker * 10 + call) for call in range(2)], 8)
+    assert run.cut is None and account.answered == 16
 
 
 def test_a_call_waits_for_no_turn_until_the_account_turns_one_away(clock: Clock) -> None:

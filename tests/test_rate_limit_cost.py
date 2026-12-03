@@ -443,18 +443,24 @@ def test_a_wait_a_slice_has_not_the_time_for_ends_it_with_nothing_paid_and_the_j
 
 
 def test_a_job_waiting_says_how_far_it_is_and_when_to_advance_it(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
 ) -> None:
+    """A refusal of a case's first call, with a wait the slice has not the time for: the slice
+    ends there and then. It waits nothing itself (on the test's clock: not a second), since the
+    request that asked for it would be held for the wait, and the answer says when to ask."""
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
     account = InAll(1, after=30)  # then the provider names 30 s, which the slice has not
     gateway(monkeypatch, account)
-    jobs = jobs_on(world)
+    jobs = jobs_on(world, clock=minute)
     job_id = a_job(jobs, world)
     with tenancy.acting_for(ORG_A):
         first = jobs.advance(ORG_A, job_id)
         assert (first["state"], first["done"]) == ("running", 1)
+        began, refused = minute(), account.refused
         with pytest.raises(JobWaiting) as waiting:
             jobs.advance(ORG_A, job_id)
+    assert account.refused == refused + 1  # the case's first call, asked once
+    assert minute.since(began) == 0  # and nothing waited: the slice ended there
     assert waiting.value.turned.named_s == 30
     assert "keeps the 1 of 12 cases" in str(waiting.value)
     assert "Advance it again in 30 s" in str(waiting.value)

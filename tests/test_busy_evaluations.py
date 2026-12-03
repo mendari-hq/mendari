@@ -37,7 +37,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mendari.core import tenancy
+from mendari.core import db, tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.connections import ConnectionStore
 from mendari.core.decision import CallBudget, Decision
@@ -64,6 +64,10 @@ from tests.test_store_uploads import ORG_A, Store, store_world
 
 EVALS = "/api/agents/mendari-test/triage/evals"
 DATASET = {"dataset": "examples"}
+# The most a loaded machine may add between a thread's waking and what it does next, in a test
+# that must not take load for a defect: far over what was seen (milliseconds at load 32), far
+# under what a retry that did not stop at its deadline would run.
+WAKING_S = 5.0
 
 
 def steady(db_target: str, **options: Any) -> TestClient:
@@ -149,8 +153,23 @@ def test_an_evaluation_never_saved_is_a_503_its_usage_kept_and_said(
 ) -> None:
     providers = calm_agent(monkeypatch)
     client = steady(db_target, providers=providers, budget_limits={"agent": 1000})
-    monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 1.0)  # its deadline
-    tried = refusing(monkeypatch, "save_report")
+    deadlines: list[float] = []
+
+    def in_a_second(_: Any) -> float:  # the save's deadline, as `harness.keep` asks for it
+        deadlines.append(time.monotonic() + 1.0)
+        return deadlines[-1]
+
+    monkeypatch.setattr(harness, "due", in_a_second)
+    # Each try of the save: when it was seen, and the instant its own waits end by (`db.within`).
+    tried: list[tuple[float, float]] = []
+
+    def busy(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        ends = db._UNTIL.get()
+        assert ends is not None, "a try of the save runs with no bound on its waits"
+        tried.append((time.monotonic(), ends()))
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(AuditStore, "save_report", busy)
     if ledger == "busy too":
         refusing(monkeypatch, "add_usage")
     refused = client.post(EVALS, json=DATASET)
@@ -161,9 +180,16 @@ def test_an_evaluation_never_saved_is_a_503_its_usage_kept_and_said(
     assert ("What its model calls used is counted." in detail) is (ledger == "kept"), detail
     assert ("could not be counted either" in detail) is (ledger != "kept"), detail
     assert len(tried) >= 3, tried  # tried again, with waits between
-    # Until its deadline, no longer: every try begins before it (the run's own time, before the
-    # save, is the run's, which a loaded machine stretches).
-    assert tried[-1] - tried[0] < 1.0, [round(at - tried[0], 3) for at in tried]
+    # Until its deadline, no longer (the run's own time, before the save, is the run's). What
+    # the store promises is exact, and held exactly: every wait of a try ends by the deadline,
+    # the first given 2 s at the least so that a save that reaches it late is still tried once.
+    # A try is begun only where the wait before it ends ahead of the deadline, so the tries
+    # stop there: when one is seen to begin is that, and what a loaded machine adds to a
+    # thread's waking (a millisecond past the deadline, once, at load 32), never seconds.
+    (deadline,) = deadlines
+    assert tried[0][1] >= deadline, tried[0][1] - deadline
+    assert all(ends == deadline for _, ends in tried[1:]), [ends - deadline for _, ends in tried]
+    assert tried[-1][0] < deadline + WAKING_S, [round(at - deadline, 3) for at, _ in tried]
     assert client.get("/api/evals").json() == []
     with AuditStore(db_target) as store:
         calls = store.usage("agent")  # the budget's count: each call made, once
