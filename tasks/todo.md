@@ -52,25 +52,35 @@ automated.
   - [x] Branch coverage, and a mutation score for the pure gate code, with floors. Branch
     `eng/e0-test-measures` (2026-11-29): its engineer's session ended; taken over, reviewed
     and finished; reviewed again (2026-11-30) and its eleven findings fixed; re-checked
-    (2026-11-30) and those eleven fixed too; draft pull request #397, not merged yet.
-    `core/` 96.77% of statements and 92.80% of branches, the package 96.32% and 91.96%, from
-    CI's report of the pull request, measured by the job `coverage-run` in three parts beside
-    `test`, which runs as before, untraced: a pull request waits no longer (on CI the parts
-    took 7.2 to 12.5 minutes, `test` 11.6 and 13.5). A floor for each part, 0.1 point or two
+    (2026-11-30) and those eleven fixed too; re-checked again (2026-11-30) and its nine
+    findings fixed (2026-12-01 to 12-03, a session lost to an outage in between); draft pull
+    request #397, not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
+    package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763,
+    46561890822 and 47154763880), measured by the job `coverage-run` in three parts beside
+    `test`, which runs as before, untraced: in the six runs of #397 whose jobs all ended
+    (46405077805 to 47154763880) the parts took 7.1 to 12.5 minutes and `test (3.12)` 11.1 to
+    17.4, and `coverage` ended from 303 s before `test (3.12)` to 96 s after it, so a pull
+    request waits a minute and a half longer at most. A floor for each part, 0.1 point or two
     statements or branches under its figure, whichever is more, and `slack` and `margin` held
     as floors are; every file measured; the gate code run whole; the lines a change touches at
     90%, by any line of a statement, what coverage does not measure named, and with no whole
-    definition or body a move brought, each move named (main's last 60 changes: median 95.7%,
-    11 under 90%). The gate code's mutation score 100%: 1,578 mutants, 1,564 killed, 14
-    equivalent with their reasons, over the bodies of every function mutmut mutates, the
-    validators' and properties' work included (the review found it covered none of it); a
-    mutant mutmut stops at its time limits run again alone and judged by that run; 25
-    functions with no mutant recorded with why; each record tied by a hash to the code its
-    reason rests on, which its function must reach or be reached by, and each one a pull
-    request adds listed for its reviewer; the values at module and class level held by
-    `tests/test_gate_constants.py`, dataclass fields, parameter defaults and decorators among
-    them. The job `mutation` on every change: 5.4 and 6.8 minutes on CI for the 1,578. Still
-    to do: `coverage` and `mutation` made required checks of main once this merges.
+    definition or body a move brought (the same code on both sides as `ast` reads it, a body
+    under the same kind of definition, its old one gone), each move named (main's last 60
+    changes: median 95.7%, 11 under 90%); floors, threshold and records held against a pull
+    request's base and against main. The gate code's mutation score 100%: 1,578 mutants, 1,564
+    killed, 14 equivalent with their reasons, over the bodies of every function mutmut mutates,
+    the validators' and properties' work included (the review found it covered none of it); a
+    verdict taken from a session only as its own report confirms it, never from an exit code;
+    a mutant mutmut stops at its time limits, or whose verdict nothing confirms, run again
+    alone within the job's time and judged by that run, and one that hangs failing unless
+    recorded with its loop; 25 functions with no mutant recorded with why; each record tied by
+    a hash to the code its reason rests on, which its function must reach or be reached by,
+    and each one a pull request adds listed for its reviewer; the code at module and class
+    level held by `tests/test_gate_constants.py`, each class whole as written (each field's
+    type and constraints among it) and each value at module level as plain data, no lambda
+    outside a function's body, and what a field's type decides held by behaviour too. The job
+    `mutation` on every change: 4.2 to 7.4 minutes in the same six runs. Still to do:
+    `coverage` and `mutation` made required checks of main once this merges.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
   - [x] The standard as a test: each statement names its checks (#386,

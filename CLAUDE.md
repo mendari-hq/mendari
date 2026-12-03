@@ -37,18 +37,22 @@ uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   
 uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
 # Branch coverage, the subprocesses tests start included (CI: the job coverage-run, the suite in
 # three parts side by side, and the job coverage), held to floors that only rise
-# (tests/baselines/coverage.json; --update raises them); --base measures the lines a change
-# touched. With MENDARI_TEST_DATABASE_URL a whole run measures what CI does. --suite-part 2/3: a part.
+# (tests/baselines/coverage.json; --update raises them); --base, once for each branch a change
+# merges into (CI: the pull request's base and main), measures the lines a change touched.
+# With MENDARI_TEST_DATABASE_URL a whole run measures what CI does. --suite-part 2/3: a part.
 # A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
-# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 5 to 7
-# minutes; a quiet Mac about 2.5): every survivor is killed by a test or recorded as
-# equivalent, and every function with no mutant recorded as unmutated, in
-# tests/baselines/mutation.json; a record holds the hash of the code its reason rests on, and
-# check_mutants.py says the new one when that code changes. A mutant mutmut stopped at its
-# limits (a busy machine) is run again alone by check_mutants.py; --base lists the records a
-# change adds. mutants/ keeps verdicts between runs: remove it for a fresh one.
+# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 4.2 to 7.4
+# minutes in six runs of #397, 2026-11-30 to 12-03; a Mac at load 2 about 2, 2026-11-30): every
+# survivor is killed by a test or recorded as equivalent, and every function with no mutant
+# recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code
+# its reason rests on, and check_mutants.py says the new one when that code changes. A verdict
+# counts only as the session's own report confirms it; a mutant mutmut stopped at its limits (a
+# busy machine), or whose verdict nothing confirms, is run again alone by check_mutants.py
+# (--budget), and one that hangs fails unless recorded under `hangs`. --base, once for each
+# branch a change merges into, lists the records it adds. mutants/ keeps verdicts between runs,
+# and no session's report confirms a verdict a reused one kept: remove it for a fresh one.
 rm -rf mutants && PYTHONHASHSEED=0 uv run mutmut run && uv run python scripts/check_mutants.py --base origin/main
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
@@ -114,11 +118,13 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
 - **The gate code is measured by mutation.** mutmut mutates no decorated function and no code
   at module or class level. So a validator or property in `core/spec.py` or `core/policy.py`
   only hands its work to a function of the module (`_checked_labels`), which mutmut mutates; a
-  function with no mutant is recorded in `tests/baselines/mutation.json` with why; and each
-  value at module or class level (a limit, a table, a field's bound or default, a dataclass's
-  fields, a parameter's default, a decorator) is pinned by `tests/test_gate_constants.py`,
-  which a change to one updates, each bound checked at its edge. Both modules keep to the shape
-  mutmut and the checks read: no `if`, `try` or `with` at module or class level.
+  function with no mutant is recorded in `tests/baselines/mutation.json` with why; and the code
+  at module and class level is pinned by `tests/test_gate_constants.py`, which a change to it
+  updates: each class whole, as written (each field's type and constraints, a model's settings,
+  an enumeration's members, a dataclass's fields), each value at module level as plain data,
+  each parameter's default and decorator, each bound checked at its edge. Both modules keep to
+  the shape mutmut and the checks read: no `if`, `try` or `with` at module or class level, and
+  no lambda outside a function's body.
 - **Policy only lowers automation.** Caps (per-label, provider failure, risk level) may turn
   AUTO into HUMAN_REVIEW, never the reverse. Risk-level limits live in `core/policy.py`, not
   in manifests (ADR-0002).
