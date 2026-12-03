@@ -326,11 +326,14 @@ def test_a_statement_whose_server_stops_answering_ends_on_the_client(
             with store._db.session(exclusive=False) as db:
                 return db.all("SELECT pg_sleep(0.3) AS slept")
 
-        def freezing() -> Any:
-            threading.Timer(0.1, between.freeze).start()
-            return read()
-
-        took, outcome = ends_within(freezing, 1 + 0.5 + MARGIN_S, between.restore)
+        # The server stops answering as the statement itself passes: once it is under way, by
+        # construction. A timer stood here (0.1 s after the read began), and on a loaded machine
+        # it fired before the read had its connection: what was then waited was the connection's
+        # bound (30 s), not the statement's, and the test failed for a wait it does not test
+        # (re-check 5, R5-6: one run in ten at a load of 43 to 64).
+        between.freeze_at(b"pg_sleep(0.3)")
+        took, outcome = ends_within(read, 1 + 0.5 + MARGIN_S, between.restore)
+        assert between.froze_at_marker == 1, "the statement never passed: nothing was frozen"
         assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
         assert took < 1 + 0.5 + MARGIN_S, took
         between.restore()

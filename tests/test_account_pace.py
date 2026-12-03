@@ -651,7 +651,9 @@ def test_a_call_waits_for_no_turn_until_the_account_turns_one_away(clock: Clock)
     assert run.cut is None and clock.since(1000.0) == 0
 
 
-def test_after_a_window_with_no_call_turned_away_a_run_asks_at_once_again(clock: Clock) -> None:
+def test_after_a_window_with_no_call_turned_away_a_run_asks_at_once_again(
+    clock: Clock, turn: Queued
+) -> None:
     """One at a time lasts a window past the provider's own time, not the rest of the run: a
     run turned away once early, then held to one call at a time, would take eight times as long
     for nothing."""
@@ -680,8 +682,8 @@ def test_after_a_window_with_no_call_turned_away_a_run_asks_at_once_again(clock:
         context = contextvars.copy_context()
         second = threading.Thread(target=context.run, args=(ask, client, ACCOUNT, 1))
         second.start()
-        time.sleep(4 * pace.STEP_S)
-        assert entered == [0, 0], "a call was sent out of its turn"
+        assert waits_for_its_turn(turn, entered, 2), "a call was sent out of its turn"
+        assert entered == [0, 0]
         clock.sleep(pace.WINDOW_S)  # a window passes with no call turned away
         second.join(60)
         assert entered == [0, 0, 1] and not second.is_alive()  # at once: the turn is still held
@@ -692,7 +694,7 @@ def test_after_a_window_with_no_call_turned_away_a_run_asks_at_once_again(clock:
 
 @pytest.mark.usefixtures("no_stop")
 def test_a_call_that_finds_the_account_closed_takes_its_turn_before_it_waits(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, turn: Queued
 ) -> None:
     """A call that looked for a turn to take just before the account turned another call away
     found none, and then finds the account closed. It takes its turn before it waits: left to
@@ -739,12 +741,13 @@ def test_a_call_that_finds_the_account_closed_takes_its_turn_before_it_waits(
         holder = threading.Thread(target=context.run, args=(ask, client, ACCOUNT, 0))
         holder.start()
         assert inside.wait(60)  # the opening: the holder's call is at the account
-        time.sleep(4 * pace.STEP_S)
+        queued = waits_for_its_turn(turn, had, 2)  # the early call: behind it, or beside it
         sent_beside = list(had)
         release.set()
         holder.join(60)
         early.join(60)
     assert sent_beside == [0, 0], "a call was sent at the opening beside the one holding the turn"
+    assert queued, "the early call never went for its turn"
     assert had == [0, 0, 1] and run.cut is None
     assert not run.paces[ACCOUNT].turn.locked()
 
@@ -770,20 +773,81 @@ def test_one_run_s_turns_are_its_own(clock: Clock) -> None:
 ENDED_WITHIN_S = 20.0
 
 
-def later(act: Callable[[], None], seconds: float = 0.3) -> threading.Timer:
-    timer = threading.Timer(seconds, act)
-    timer.start()
-    return timer
+def once_it_waits(run: Run, act: Callable[[], None]) -> threading.Thread:
+    """`act`, from another thread, once the run waits for its account: a call was turned away
+    and the account's own time is not out yet (`Pace.opens`). When the wait is seen under way,
+    never a time after the call was asked for: a timer stood here (0.3 s), which a loaded
+    machine runs out before the call is sent, and the stop or the mark then falls before any
+    wait (re-check 5, R5-6; `tasks/lessons.md`)."""
+
+    def watch() -> None:
+        until = time.monotonic() + 60
+        while time.monotonic() < until:
+            pace_ = run.paces.get(ACCOUNT)
+            if pace_ is not None and pace_.opens > deadline.now():
+                act()
+                return
+            time.sleep(0.002)
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    return thread
+
+
+class Queued:
+    """An account's turn (`pace.Pace.turn`: a lock) that says when a call waits for it
+    (`waiting`): it found the turn taken, and waits a step for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.waiting = threading.Event()
+
+    def acquire(self, timeout: float = -1) -> bool:
+        if self._lock.acquire(blocking=False):
+            return True
+        self.waiting.set()
+        return self._lock.acquire(timeout=timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+
+@pytest.fixture
+def turn(monkeypatch: pytest.MonkeyPatch) -> Queued:
+    """The turn of every pace made in the test: one account's, in one run."""
+    made = Queued()
+    init = pace.Pace.__init__
+
+    def with_this_turn(self: pace.Pace) -> None:
+        init(self)
+        self.turn = made  # type: ignore[assignment]
+
+    monkeypatch.setattr(pace.Pace, "__init__", with_this_turn)
+    return made
+
+
+def waits_for_its_turn(turn: Queued, sent: list[Any], most: int) -> bool:
+    """Whether a call is seen waiting for the account's turn before more than `most` calls were
+    sent: waited for, never slept for (a call that is to queue behind another has queued, or
+    was sent beside it)."""
+    until = time.monotonic() + 60
+    while not turn.waiting.is_set() and len(sent) <= most and time.monotonic() < until:
+        time.sleep(0.002)
+    return turn.waiting.is_set() and len(sent) <= most
 
 
 @pytest.mark.usefixtures("no_stop")
 def test_a_stop_ends_a_wait_the_account_asked_for_and_the_run_is_not_kept() -> None:
     had, client = answering(turned_away(60), 200)
-    timer = later(lambda: deadline.stop_by(time.monotonic() + 30))
     began = time.monotonic()
-    with measuring(waits=True) as run, pytest.raises(ProviderError) as ended:
-        ask(client)
-    timer.join()
+    with measuring(waits=True) as run:
+        stopping = once_it_waits(run, lambda: deadline.stop_by(time.monotonic() + 30))
+        with pytest.raises(ProviderError) as ended:
+            ask(client)
+    stopping.join(60)
     assert time.monotonic() - began < ENDED_WITHIN_S  # with the signal, not the minute
     assert ended.value.code == "unavailable" and len(had) == 1  # and no call after it
     assert isinstance(run.cut_short(), Stopping)
@@ -793,11 +857,11 @@ def test_a_stop_ends_a_wait_the_account_asked_for_and_the_run_is_not_kept() -> N
 def test_another_thread_s_mark_ends_a_wait_the_account_asked_for() -> None:
     had, client = answering(turned_away(60), 200)
     with measuring(waits=True) as run:
-        timer = later(lambda: run.mark(ConnectionsFull()))
+        marking = once_it_waits(run, lambda: run.mark(ConnectionsFull()))
         began = time.monotonic()
         with pytest.raises(ProviderError) as ended:
             ask(client)
-        timer.join()
+        marking.join(60)
     assert time.monotonic() - began < ENDED_WITHIN_S
     assert ended.value.code == "unavailable" and len(had) == 1
     assert isinstance(run.cut, ConnectionsFull)
@@ -805,7 +869,7 @@ def test_another_thread_s_mark_ends_a_wait_the_account_asked_for() -> None:
 
 @pytest.mark.usefixtures("no_stop")
 @pytest.mark.parametrize("ended_by", ["a stop", "a mark"])
-def test_a_stop_or_a_mark_ends_a_wait_for_a_turn(ended_by: str) -> None:
+def test_a_stop_or_a_mark_ends_a_wait_for_a_turn(ended_by: str, turn: Queued) -> None:
     """One call holds its turn, waiting the account's minute; another waits for the turn."""
     had, client = answering(turned_away(60), 200)
     ends: list[tuple[int, str, float]] = []
@@ -828,8 +892,8 @@ def test_a_stop_or_a_mark_ends_a_wait_for_a_turn(ended_by: str) -> None:
         context = contextvars.copy_context()
         queued = threading.Thread(target=context.run, args=(asking, 1))
         queued.start()
-        time.sleep(0.2)
-        assert len(had) == 1 and not ends  # the second call is waiting for its turn
+        assert turn.waiting.wait(60)  # the second call is waiting for its turn: seen, not timed
+        assert len(had) == 1 and not ends
         if ended_by == "a stop":
             deadline.stop_by(time.monotonic() + 30)
         else:
@@ -845,7 +909,7 @@ def test_a_stop_or_a_mark_ends_a_wait_for_a_turn(ended_by: str) -> None:
 @pytest.mark.usefixtures("no_stop")
 @pytest.mark.parametrize("ended_by", ["a stop", "a mark"])
 def test_a_wait_for_a_turn_ends_while_the_call_that_holds_it_is_still_being_answered(
-    ended_by: str,
+    ended_by: str, turn: Queued
 ) -> None:
     """The turn's holder is not waiting here: its call is under way, and slow. A call queued
     behind it looks for a stop or a mark itself, at each step, so it ends with the signal: left
@@ -880,8 +944,8 @@ def test_a_wait_for_a_turn_ends_while_the_call_that_holds_it_is_still_being_answ
         assert inside.wait(60)
         queued = threading.Thread(target=contextvars.copy_context().run, args=(asking, 1))
         queued.start()
-        time.sleep(0.2)
-        assert len(had) == 2 and not ends  # the second call is waiting for the turn
+        assert turn.waiting.wait(60)  # the second call is waiting for the turn: seen, not timed
+        assert len(had) == 2 and not ends
         if ended_by == "a stop":
             deadline.stop_by(time.monotonic() + 30)
         else:
