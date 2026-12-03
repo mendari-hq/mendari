@@ -1122,6 +1122,159 @@ def annotations_unevaluated(source: str) -> bool:
     )
 
 
+# What reads a function's annotations, by the module it is imported from (None: all of it):
+# Python's own, and a library's that reads those of a function it is handed.
+ANNOTATION_READERS: dict[str, frozenset[str] | None] = {
+    "typing": frozenset({"get_type_hints"}),
+    "typing_extensions": frozenset({"get_type_hints", "get_annotations"}),
+    "inspect": frozenset({"get_annotations", "signature", "Signature"}),
+    "annotationlib": None,
+    "pydantic": frozenset({"validate_call"}),
+    "fastapi": frozenset({"Depends", "Security"}),
+}
+
+
+def annotation_readers(source: str) -> list[str]:
+    """Each place `source` names a reader of annotations (`ANNOTATION_READERS`): imported by name,
+    or reached on its module (`inspect.signature`), and `__annotations__` however it is reached
+    (an attribute, or a name given to `getattr`)."""
+    found = []
+    modules: dict[str, str] = {}  # a name bound to a module of readers, and that module
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in ANNOTATION_READERS:
+            readers = ANNOTATION_READERS[node.module]
+            for alias in node.names:
+                if readers is None or alias.name in readers:
+                    found.append(f"line {node.lineno}: {node.module}.{alias.name}")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in ANNOTATION_READERS:
+                    modules[alias.asname or alias.name] = alias.name
+                    if ANNOTATION_READERS[alias.name] is None:
+                        found.append(f"line {node.lineno}: {alias.name}")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.expr):
+            continue
+        if (isinstance(node, ast.Attribute) and node.attr == "__annotations__") or (
+            isinstance(node, ast.Constant) and node.value == "__annotations__"
+        ):
+            found.append(f"line {node.lineno}: __annotations__")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            module = modules.get(node.value.id)
+            readers = ANNOTATION_READERS.get(module or "", frozenset())
+            if module and readers is not None and node.attr in readers:
+                found.append(f"line {node.lineno}: {module}.{node.attr}")
+    return sorted(set(found), key=lambda said: (int(said.split()[1].rstrip(":")), said))
+
+
+def handed_on(files: dict[str, str]) -> list[str]:
+    """Each place a function at the top level of the gate code (`GATE`) is named as a value, not
+    called, in `files` (each a module's path and source): handed on so, its annotations could be
+    read by what it is handed to (FastAPI, of a route's handler). Given to `sorted` as its key is
+    no such place: `sorted` reads none."""
+    functions = {
+        check.module_name(path): {
+            node.name
+            for node in ast.parse((ROOT / path).read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+        for path in GATE
+    }
+    found = []
+    for path, source in files.items():
+        tree = ast.parse(source)
+        names: dict[str, str] = {}  # a local name, and the gate function it is
+        modules: dict[str, str] = {}  # a local name bound to a gate module, and that module
+        own = check.module_name(path) if path.startswith("src/") else ""
+        names |= {name: f"{own}.{name}" for name in functions.get(own, ())}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                for alias in node.names:
+                    if alias.name in functions.get(node.module, ()):
+                        names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                    elif f"{node.module}.{alias.name}" in functions:
+                        modules[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in functions and alias.asname:
+                        modules[alias.asname] = alias.name
+        called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        keys = {
+            id(keyword.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "sorted"
+            for keyword in node.keywords
+            if keyword.arg == "key"
+        }  # fmt: skip
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.expr):
+                continue
+            named = None
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                named = names.get(node.id)
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                module = modules.get(node.value.id)
+                if module and node.attr in functions[module]:
+                    named = f"{module}.{node.attr}"
+            if named and id(node) not in called | keys:
+                found.append(f"{path}:{node.lineno}: {named}")
+    return found
+
+
+def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
+    """mutmut never mutates an annotation, and none runs (`annotations_unevaluated`); the record
+    also said nothing reads one, and nothing held it (the fourth re-check's finding 6): a reader
+    added later would let an annotation decide something nothing mutates. The package names no
+    reader of annotations, Python's or a library's that reads those of a function it is handed
+    (`annotation_readers`), and hands no function of the gate code on but to `sorted`, as its
+    key (`handed_on`). A method of a gate class handed on as a bound method no test sees by name:
+    that none is, is a reading (`scripts/check_mutants.py` says so)."""
+    package = {
+        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "src" / "mendari").rglob("*.py"))
+    }
+    assert {path: found for path, s in package.items() if (found := annotation_readers(s))} == {}
+    assert handed_on(package) == []
+    readers = (
+        "import inspect as look, typing\n"
+        "from typing import get_type_hints, Any\n"
+        "from pydantic import BaseModel, validate_call\n"
+        "from fastapi import Depends\n"
+        "import annotationlib\n"
+        "def f(g):\n"
+        "    look.signature(g); typing.get_type_hints(g); typing.Any\n"
+        "    return g.__annotations__, getattr(g, '__annotations__')\n"
+        "def signature(secret):\n"
+        "    return secret\n"
+    )
+    assert annotation_readers(readers) == [
+        "line 2: typing.get_type_hints",
+        "line 3: pydantic.validate_call",
+        "line 4: fastapi.Depends",
+        "line 5: annotationlib",
+        "line 7: inspect.signature",
+        "line 7: typing.get_type_hints",
+        "line 8: __annotations__",
+    ]  # not line 9's own `signature`, an HMAC's, as `mendari.alerts` has one
+    routes = {
+        "src/mendari/server/x.py": (
+            "from mendari.core.policy import apply_policy, gate_of\n"
+            "from mendari.core import spec as gate_spec\n"
+            "def add(app):\n"
+            "    app.add_api_route('/policy', apply_policy)\n"
+            "    app.get('/key')(gate_spec.version_key)\n"
+            "    gate_of('read', vouched=True)\n"
+            "    return sorted(['1.0.0'], key=gate_spec.version_key)\n"
+        )
+    }
+    assert handed_on(routes) == [
+        "src/mendari/server/x.py:4: mendari.core.policy.apply_policy",
+        "src/mendari/server/x.py:5: mendari.core.spec.version_key",
+    ]
+
+
 def lambdas(tree: ast.AST) -> list[int]:
     """The line of each lambda that is not in a function's body: in a value at module or class
     level, a decorator, a parameter's default or a class's bases. mutmut mutates a function's

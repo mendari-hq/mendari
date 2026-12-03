@@ -47,7 +47,14 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   number or a string. At a module's or a class's level each decorator and each default is held
   as written (`DECORATORS`, `PARAMETER_DEFAULTS`), and each field's type with its class; no
   function's annotation runs, since both modules import `annotations` from `__future__` (the
-  shape rule holds it), and nothing reads one;
+  shape rule holds it), and nothing in the package reads one: it names no reader of
+  annotations, Python's or a library's that reads those of a function it is handed
+  (`get_type_hints`, `inspect.signature`, `__annotations__`, pydantic's `validate_call`,
+  FastAPI's `Depends`), and hands no function of the gate code on but to `sorted`, as its key
+  (`tests/test_mutation_score.py` holds both). Not held, and a reading of 2026-12-03: that no
+  method of a gate class is handed on bound (to FastAPI as a route's handler, say), and that
+  pydantic reads a model's validators for their parameters alone, not what their annotations
+  say;
 - in a function's body, anything in the arguments of `len(...)` and `isinstance(...)`: 176
   mutants of the gate code, one a survivor no test of the whole suite noticed (the third
   re-check's finding 3);
