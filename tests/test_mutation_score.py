@@ -1793,6 +1793,37 @@ def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_i
     assert checking["if"] == "${{ !cancelled() }}"
 
 
+# A range of minutes, as the records give a job's time ("4.2 to 7.4 minutes").
+RANGE = re.compile(r"(\d+(?:\.\d+)?) to (\d+(?:\.\d+)?) minutes")
+
+
+def prose(text: str) -> str:
+    """Comments or Markdown as one line of words: each line's comment marker and the breaks gone."""
+    return " ".join(line.strip().removeprefix("#").strip() for line in text.splitlines())
+
+
+def test_the_job_s_minutes_are_given_where_its_runs_are_named() -> None:
+    """The job `mutation`'s minutes vary from run to run, so a range of them is a figure of the
+    runs that gave it, which `ci.yml` names beside it. `scripts/check_mutants.py` gave one of its
+    own that no named runs gave ("4.4 to 7.4", the third re-check's finding 6). A script gives
+    none and points to `ci.yml`; every other record that gives one gives one of `ci.yml`'s."""
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    start = ci.index("\n  mutation:\n")
+    named = set(RANGE.findall(prose(ci[start : ci.index("    runs-on:", start)])))
+    assert named
+    for script in ("check_mutants.py", "check_coverage.py", "run_mutmut.py"):
+        text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+        assert not RANGE.findall(prose(text)), script
+    records = {
+        "CLAUDE.md": "The gate code's mutation score (core/policy.py, core/spec.py; CI:",
+        "tasks/todo.md": "The job `mutation` on every change:",
+    }
+    for path, opening in records.items():
+        text = prose((ROOT / path).read_text(encoding="utf-8"))
+        said = text[text.index(opening) :][:400]
+        assert RANGE.findall(said) and set(RANGE.findall(said)) <= named, path
+
+
 def test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts(
     tmp_path: Path,
 ) -> None:

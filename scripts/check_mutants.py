@@ -223,7 +223,9 @@ RERUN_BUDGET_S = 600.0
 # The most mutants one check runs again; more, and it runs none: mutmut's limits or the machine
 # were wrong. On CI each mutant mutmut stops holds one of its four workers for about 165 s first,
 # so N of them make the job about 0.7 N minutes longer before the check, and about 0.5 N more in
-# it: with the job's 4.4 to 7.4 minutes when none stops, more than 15 do not all fit in its 30.
+# it (the second re-check's measures): 15 make it about 18 minutes longer, which ends before
+# minute 28 while the job's own time when none stops is under 10 (the job's comment in `ci.yml`
+# gives that time, for the runs it names); many more would not.
 MOST_RUN_AGAIN = 15
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
