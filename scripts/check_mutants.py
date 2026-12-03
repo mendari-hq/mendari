@@ -119,7 +119,10 @@ holds the function's hash too. Then:
   can tell that a reason is true, only that it rests on code that changed and that its function
   reaches. Unless the mutmut `uv.lock` holds is another there, read as a version, never as the
   pin is spelled: another makes other mutants, so the records added are then not held to their
-  code, and the summary says so, against which merge base, and why.
+  code, and the summary says so, against which merge base, and why. Only another mutmut excuses
+  a record so: a change that makes new mutants of the same code otherwise (mutmut's settings, or
+  what `scripts/run_mutmut.py` makes) must kill each of them, since a record of one would rest
+  on code no change made.
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
 Hypothesis's examples fixed, no test failed for its time, and none that reads the machine's clock
