@@ -60,7 +60,10 @@ holds the function's hash too. Then:
   (`unrelated`): a reason rests on the code it is about, which is what the function names,
   directly or through what that names (a callee, a table, the class it takes, a class with
   its methods and validators), or what names it (a caller). A record cannot name other code to
-  look founded;
+  look founded. The rule is loose where code is knit together: 79 of the 81 functions of
+  `core/spec.py` reach the manifest's model or are reached by it (the second re-check), so there
+  a record can rest on almost any of the module's code, and what holds it is its reviewer, who
+  sees it listed whole;
 - a function with no mutant that is not recorded as unmutated fails, and so does a record of a
   function mutmut mutates or the gate code does not define;
 - a mutant whose tests mutmut stopped at its limits (15 times what they take on the code as it
