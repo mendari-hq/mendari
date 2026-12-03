@@ -1347,20 +1347,32 @@ def test_no_record_is_new_for_code_the_merge_base_held_as_it_is() -> None:
     mutant of code as the merge base holds it was killed there, or recorded, so a new record
     for it would stand for a weaker test. So the floor's file cannot grow a record for nothing:
     the floor test sees each record added, not only how many there are. mutmut's own version
-    changed is the exception (another version makes other mutants). Against each branch the
-    change is to merge into: its own base, and main."""
+    changed is the exception (another version makes other mutants), read from `uv.lock` as the
+    job `mutation` reads it (`check.mutmut_versions`), never from how the pin is spelled.
+    Against each branch the change is to merge into: its own base, and main."""
     now = check.Baseline.read(BASELINE)
-    pinned = check.pinned_mutmut((ROOT / "pyproject.toml").read_text())
+    here = check.mutmut_versions((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert here, "uv.lock holds no mutmut"
     compared = 0
     for base in merge_bases():
         text = text_at(base, BASELINE.relative_to(ROOT).as_posix())
-        if text is None or check.pinned_mutmut(text_at(base, "pyproject.toml") or "") != pinned:
+        if text is None or check.mutmut_versions(text_at(base, "uv.lock")) != here:
             continue  # no records there; or another mutmut, whose mutants are other ones
         compared += 1
         before = check.Baseline.parse(text)
         assert check.unfounded(before, now, then=functools.partial(text_at, base)) == [], base
     if not compared:
         pytest.skip("no merge base has mutation records made by this mutmut")
+
+
+def lock_of(*versions: str, name: str = "mutmut") -> str:
+    """A `uv.lock` holding `name` at each of `versions` (more than one where markers split it)."""
+    head = 'version = 1\nrevision = 3\nrequires-python = ">=3.11"\n'
+    return head + "".join(
+        f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
+        'source = { registry = "https://pypi.org/simple" }\n'
+        for version in versions
+    )
 
 
 def test_a_record_a_change_adds_is_held_against_each_base_it_is_given(
@@ -1374,6 +1386,7 @@ def test_a_record_a_change_adds_is_held_against_each_base_it_is_given(
     changed since main, and is listed for the reviewer. One merge base is read once."""
     git = git_in(tmp_path)
     (tmp_path / "pyproject.toml").write_text('[dependency-groups]\ndev = ["mutmut==3.8.1"]\n')
+    (tmp_path / "uv.lock").write_text(lock_of("3.8.1"))
     module = tmp_path / "src" / "m" / "mod.py"
     module.parent.mkdir(parents=True)
     module.write_text("def f(x):\n    return x < 3\n")
@@ -1408,8 +1421,8 @@ def test_a_record_a_change_adds_is_held_against_each_base_it_is_given(
         f"equivalent, `m.mod.f: return x < 3 -> return x <= 3`: {record['reason']} (rests on "
         "its function alone)"
     ]
-    assert check.held_against(["origin/weak"], now) == ([], [])  # as CI's run saw it, W alone
-    assert check.held_against(["origin/weak", weak], now) == ([], [])  # one merge base
+    assert check.held_against(["origin/weak"], now) == ([], [], [])  # as CI's run saw it
+    assert check.held_against(["origin/weak", weak], now) == ([], [], [])  # one merge base
     merge = git("merge-base", "origin/main", "HEAD")[:8]
     for order in (["origin/weak", "origin/main"], ["origin/main", "origin/weak"]):
         assert check.held_against(order, now) == (
@@ -1419,10 +1432,81 @@ def test_a_record_a_change_adds_is_held_against_each_base_it_is_given(
                 "merge base, and the code it rests on is as the merge base holds it: m.mod.f: "
                 "return x < 3 -> return x <= 3 (rests on m.mod.f)"
             ],
+            [],
         ), order
     module.write_text("def f(x):\n    return x < 4\n")  # had the change made f, it would stand
     git("commit", "-q", "-am", "B': f changed")
-    assert check.held_against(["origin/weak", "origin/main"], now) == (listed, [])
+    assert check.held_against(["origin/weak", "origin/main"], now) == (listed, [], [])
+
+
+def test_mutmut_s_version_is_read_from_the_lock_however_its_pin_is_spelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record for code nobody changed must fail (`unfounded`), unless mutmut's version changed,
+    whose mutants are other ones; the exemption was read from the spelling of the pin's entry in
+    pyproject.toml, so one space (`"mutmut ==3.8.1"`, the same requirement, `uv.lock` still
+    holding) switched the rule off in both jobs, and nothing said so (the third re-check's
+    finding 2). The version is now read from `uv.lock`, the mutmut `uv sync --locked` installs,
+    as PEP 440 reads it. Where it did change, the records added are not compared, and the
+    summary says so, and why."""
+    git = git_in(tmp_path)
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[dependency-groups]\ndev = ["mutmut==3.8.1"]\n')
+    (tmp_path / "uv.lock").write_text(lock_of("3.8.1"))
+    module = tmp_path / "src" / "m" / "mod.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("def f(x):\n    return x < 3\n")
+    records = tmp_path / check.BASELINE_FILE
+    records.parent.mkdir(parents=True)
+    said = {"format": check.FORMAT, "floor": 100.0, "equivalent": []}
+    records.write_text(json.dumps(said))
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "main: no record")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    record = {
+        "function": "m.mod.f",
+        "before": "return x < 3",
+        "after": "return x <= 3",
+        "reason": "a reason of a sentence, for code nobody changed",
+    }
+    records.write_text(json.dumps({**said, "equivalent": [record]}))
+    pyproject.write_text('[dependency-groups]\ndev = ["mutmut ==3.8.1"]\n')  # one space
+    git("commit", "-q", "-am", "a record for code main holds as it is, the pin re-spelled")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    now = check.Baseline.read(records)
+    unfounded = (
+        "recorded as equivalent since the merge base, and the code it rests on is as the merge "
+        "base holds it: m.mod.f: return x < 3 -> return x <= 3 (rests on m.mod.f)"
+    )
+    _, failures, *_ = check.held_against(["origin/main"], now)
+    assert failures == [unfounded]
+    for spelled in ("3.8.1.0", "3.8.01"):  # the same version, as PEP 440 reads it
+        (tmp_path / "uv.lock").write_text(lock_of(spelled))
+        git("commit", "-q", "-am", f"the lock's version written {spelled}")
+        assert check.held_against(["origin/main"], now)[1] == [unfounded], spelled
+    (tmp_path / "uv.lock").write_text(lock_of("3.9.0"))
+    pyproject.write_text('[dependency-groups]\ndev = ["mutmut==3.9.0"]\n')
+    git("commit", "-q", "-am", "another mutmut")
+    merge = git("merge-base", "origin/main", "HEAD")[:8]
+    added, failures, uncompared = check.held_against(["origin/main"], now)
+    assert (len(added), failures) == (1, [])
+    assert uncompared == [
+        f"against origin/main (merge base {merge}): `uv.lock` holds mutmut 3.9.0 here and 3.8.1 "
+        "there, and another mutmut makes other mutants, so no record added was held to the code "
+        "it rests on (`unfounded`): each is listed above, whole, for its reviewer"
+    ]
+    verdict = check.judge([], now)
+    assert f"- {uncompared[0]}" in check.summary(verdict, now, [], added, uncompared)
+    assert check.mutmut_versions(lock_of("3.8.1", "3.8.2")) == check.mutmut_versions(
+        lock_of("3.8.2", "3.8.1.0")
+    )
+    assert check.mutmut_versions(lock_of("3.8.1", name="not-mutmut")) == frozenset()
+    assert check.mutmut_versions(None) == frozenset()
+    (tmp_path / "uv.lock").write_text(lock_of("3.8.1", name="not-mutmut"))
+    git("commit", "-q", "-am", "no mutmut in the lock")
+    with pytest.raises(ValueError, match=r"uv\.lock holds no mutmut"):
+        check.held_against(["origin/main"], now)
 
 
 @pytest.mark.parametrize(

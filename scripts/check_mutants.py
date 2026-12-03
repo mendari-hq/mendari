@@ -94,7 +94,10 @@ holds the function's hash too. Then:
   main: a pull request retargeted runs nothing again), each record the change adds against any
   of them is listed in the summary, whole, for its reviewer, who checks its reason against the
   code, and each must rest on code changed since each: no machine can tell that a reason is
-  true, only that it rests on code that changed and that its function reaches.
+  true, only that it rests on code that changed and that its function reaches. Unless the
+  mutmut `uv.lock` holds is another there, read as a version, never as the pin is spelled:
+  another makes other mutants, so the records added are then not held to their code, and the
+  summary says so, against which merge base, and why.
 
 The tests a mutant runs are those `[tool.mutmut]` selects that reach its function, with
 Hypothesis's examples fixed, no test failed for its time, and none that reads the machine's clock
@@ -134,6 +137,9 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_FILE = "tests/baselines/mutation.json"  # in the repository, at any commit of it
@@ -762,7 +768,8 @@ def unfounded(before: Baseline, now: Baseline, then: Reader, read: Reader = chec
     record held it (the check holds the branch a change merges into to that): a new record for
     it would stand for a test that got weaker, or for a record dropped. A function with no
     mutant there had a record there too. (mutmut's own version is the exception: another can
-    make other mutants of the same code, and the caller leaves this out then.)"""
+    make other mutants of the same code, as `uv.lock` holds it, and the caller leaves this out
+    then.)"""
     said = []
     held = {(kind, record.key) for kind, record in before.records()}
     unmutated_then = {record.function for record in before.unmutated}
@@ -817,12 +824,24 @@ def added_records(before: Baseline | None, now: Baseline) -> list[str]:
     return said
 
 
-def pinned_mutmut(pyproject: str) -> list[str]:
-    """The mutmut the development dependencies pin, as pyproject.toml writes it: another
-    version makes other mutants, so a record of a mutant it now makes is not founded on the
-    merge base's."""
-    groups = tomllib.loads(pyproject).get("dependency-groups", {})
-    return [entry for entry in groups.get("dev", []) if entry.startswith("mutmut")]
+def mutmut_versions(lock: str | None) -> frozenset[Version]:
+    """The versions of mutmut a `uv.lock` holds (one, unless markers split it), as PEP 440
+    reads them (`3.8.1.0` is `3.8.1`): the mutmut `uv sync --locked` installs, which makes the
+    mutants, however pyproject.toml spells its pin (the third re-check's finding 2: one space
+    in the pin's entry read as another mutmut). Empty where there is no lock, or it holds no
+    mutmut. Raises ValueError for a lock that cannot be read, or a version that is none."""
+    if lock is None:
+        return frozenset()
+    packages = tomllib.loads(lock).get("package", [])
+    return frozenset(
+        Version(str(package.get("version")))
+        for package in packages
+        if isinstance(package, dict) and canonicalize_name(str(package.get("name"))) == "mutmut"
+    )
+
+
+def _versions(versions: frozenset[Version]) -> str:
+    return " and ".join(sorted(map(str, versions))) or "none"
 
 
 def git(*arguments: str) -> str:
@@ -839,15 +858,19 @@ def shown(commit: str, path: str) -> str | None:
     return found.stdout if found.returncode == 0 else None
 
 
-def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], list[str]]:
+def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], list[str], list[str]]:
     """`baseline` against each of `refs` (`--base`), once for each merge base they give: the
-    records it adds against any of them, each listed once (`added_records`), and those that do
-    not rest on code changed since each (`unfounded`; not where mutmut's version changed, whose
-    mutants are other ones). Raises what git, or reading a merge base's records, raises."""
+    records it adds against any of them, each listed once (`added_records`); those that do not
+    rest on code changed since each (`unfounded`); and each merge base against which they were
+    not so held, because the mutmut `uv.lock` holds is another there (`mutmut_versions`), whose
+    mutants are other ones, said with why. Raises what git, or reading a merge base's records
+    or a lock, raises; ValueError where this checkout's `uv.lock` holds no mutmut."""
     merges: dict[str, list[str]] = {}
     for ref in refs:
         merges.setdefault(git("merge-base", ref, "HEAD").strip(), []).append(ref)
-    pinned = pinned_mutmut((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    here = mutmut_versions(checkout("uv.lock"))
+    if not here:
+        raise ValueError("uv.lock holds no mutmut, so no record can be held to a merge base's")
     befores = []
     for merge, named in merges.items():
         held = shown(merge, BASELINE_FILE)
@@ -855,14 +878,23 @@ def held_against(refs: Sequence[str], baseline: Baseline) -> tuple[list[str], li
         befores.append((merge, named, before))
     added: list[str] = []
     failures: list[str] = []
+    uncompared: list[str] = []
     for merge, named, before in befores:
         added += [line for line in added_records(before, baseline) if line not in added]
-        if before is None or pinned_mutmut(shown(merge, "pyproject.toml") or "") != pinned:
+        if before is None:
+            continue
+        where = f"against {', '.join(named)} (merge base {merge[:8]})"
+        there = mutmut_versions(shown(merge, "uv.lock"))
+        if there != here:
+            uncompared.append(
+                f"{where}: `uv.lock` holds mutmut {_versions(here)} here and {_versions(there)} "
+                "there, and another mutmut makes other mutants, so no record added was held to "
+                "the code it rests on (`unfounded`): each is listed above, whole, for its reviewer"
+            )
             continue
         said = unfounded(before, baseline, then=functools.partial(shown, merge))
-        where = f"against {', '.join(named)} (merge base {merge[:8]}): " if len(merges) > 1 else ""
-        failures += [where + line for line in said]
-    return added, failures
+        failures += [f"{where}: {line}" if len(merges) > 1 else line for line in said]
+    return added, failures, uncompared
 
 
 # -- a mutant run again alone ---------------------------------------------------------------------
@@ -1279,7 +1311,11 @@ def summary(
     baseline: Baseline,
     failures: Sequence[str],
     added: Sequence[str] | None = None,
+    uncompared: Sequence[str] = (),
 ) -> str:
+    """The report, as Markdown: the score, what failed, and with `--base` each record added
+    since a merge base, for its reviewer, and each merge base against which the records added
+    were not held to their code (`uncompared`: another mutmut there), with why."""
     out = [
         "## Mutation score of the gate code",
         "",
@@ -1316,6 +1352,9 @@ def summary(
             out += [f"- {line}" for line in added] + [""]
         else:
             out += ["None.", ""]
+        if uncompared:
+            out += ["Not held to the code they rest on:", ""]
+            out += [f"- {line}" for line in uncompared] + [""]
     return "\n".join(out)
 
 
@@ -1360,9 +1399,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "session's report can be tied to it: run mutmut again, on a fresh `mutants/`",
         )
     added: list[str] | None = None
+    uncompared: list[str] = []
     if args.base:
         try:
-            added, unfounded_here = held_against(args.base, baseline)
+            added, unfounded_here, uncompared = held_against(args.base, baseline)
         except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
             print(
                 f"check_mutants: no records can be read at {', '.join(args.base)}: {error}",
@@ -1370,7 +1410,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 2
         failures += unfounded_here
-    text = summary(verdict, baseline, failures, added)
+    text = summary(verdict, baseline, failures, added, uncompared)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as out:
             out.write(text)
