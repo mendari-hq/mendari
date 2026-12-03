@@ -53,7 +53,7 @@ from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline, http, pace
 from mendari.providers.llm import LlmProvider
 from mendari.server import agent_routes
-from tests.test_account_pace import Clock
+from tests.test_account_pace import Clock, steadied
 from tests.test_store_busy import server
 from tests.test_store_jobs import _copy
 from tests.test_store_uploads import ORG_A, Store, store_world
@@ -138,10 +138,17 @@ def minute(monkeypatch: pytest.MonkeyPatch) -> Clock:
     """Time that passes only where a wait is slept: the deadlines' clock, the pace's sleep and a
     job's own clock (`jobs_on(clock=)`). A minute's window then takes none of the test's time,
     so the figures are the real ones (a window of 60 s, a slice of 20 s, what a slice waits
-    part-way through a case, 130 s) and no load on the machine changes what is measured."""
-    made = Clock()
-    monkeypatch.setattr(deadline, "_now", made)
-    monkeypatch.setattr(pace, "_sleep", made.sleep)
+    part-way through a case, 130 s) and no load on the machine changes what is measured: where
+    a run decides eight cases at once (the route), the time passes only while each case being
+    decided waits (`Steady`), so no minute passes under a call in flight."""
+    made = steadied(monkeypatch)
+    decide = Decision.decide
+
+    def a_case(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        with made.under_way():
+            return decide(self, *args, **kwargs)
+
+    monkeypatch.setattr(Decision, "decide", a_case)
     return made
 
 

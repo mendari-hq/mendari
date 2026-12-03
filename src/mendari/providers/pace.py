@@ -39,7 +39,9 @@ bound on a call's waits is then reached, for a run that did nothing wrong
 turns away, the run asks that account one call at a time: a call takes the account's turn (a
 lock) before its first try and keeps it across its own tries, the waits between them too,
 until it is answered or fails.
-No call is sent before the provider's own time (`opens`). After a window with no call turned
+No call is sent before the provider's own time (`opens`), and none waits for that time without
+its turn: a call that looked for a turn just before another was turned away finds the account
+closed, and goes for its turn within a step (`Asking.wait`). After a window with no call turned
 away (`WINDOW_S` past that time) the run asks at once again: held to one call at a time for
 its rest, a run turned away once early would take eight times as long for nothing. Which call
 has the turn next is whichever takes the lock: a call's bounds count only the waits it was told
@@ -147,16 +149,20 @@ class Asking:
     def wait(self) -> None:
         """Before each try: the account's turn, while the run asks it one call at a time, then
         the provider's own time. Mendari's own, both (`deadline.ours`), and each ends within a
-        step at a stop or a mark, the call not made (`refuse_if_cut`)."""
+        step at a stop or a mark, the call not made (`refuse_if_cut`).
+
+        Each step looks for the turn again before it waits for the time: a call that found no
+        turn to take, and then the account closed (another call was turned away between its two
+        looks), has slept a step at the most when it goes for its turn. Waiting the time out on
+        its own, it was sent at the opening beside the call that held the turn, and one of the
+        two lost that window."""
         pace = self.pace
         with deadline.ours():
-            while not self.holds and pace.in_turn():
-                if pace.turn.acquire(timeout=STEP_S):
-                    self.holds = True
-                else:
-                    refuse_if_cut()
             while True:
                 refuse_if_cut()
+                if not self.holds and pace.in_turn():
+                    self.holds = pace.turn.acquire(timeout=STEP_S)
+                    continue
                 left = pace.opens - deadline.now()
                 if left <= 0:
                     return

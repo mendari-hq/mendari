@@ -251,16 +251,16 @@ Read from the code and measured on 2026-11-28:
      the minute can name; a call's waits in all, three such windows; past either the run is cut
      (`rate_limited`), with the provider's own time, never as `timeout`: a limit counted by the
      hour or the day is not waited for. From the first refusal the run asks that account one
-     call at a time, and none before the provider's time, until a window passes with none turned
-     away: calls that wake together at a window's opening race, and with eight at once on an
-     account that admits one, some call loses often enough to reach any bound. A call's bounds
-     count the waits it was told, never its time in the queue. The pace is the run's own: two
-     runs on one account race each other as two clients do, and neither holds the other. None of
-     these waits is the service's time (they move the deadline as the store's do), and each ends
-     within a twentieth of a second at a stop or at a mark, the call not made. Every answer of
-     the agent's own service stays as it was, its `429` too: asked once more after 2 s at most,
-     inside the deadline, in a run as anywhere, since a service that could start a wait would
-     choose how long its run takes.
+     call at a time, none before the provider's time and none waiting for that time outside its
+     turn, until a window passes with none turned away: calls that wake together at a window's
+     opening race, and with eight at once on an account that admits one, some call loses often
+     enough to reach any bound. A call's bounds count the waits it was told, never its time in
+     the queue. The pace is the run's own: two runs on one account race each other as two
+     clients do, and neither holds the other. None of these waits is the service's time (they
+     move the deadline as the store's do), and each ends within a twentieth of a second at a
+     stop or at a mark, the call not made. Every answer of the agent's own service stays as it
+     was, its `429` too: asked once more after 2 s at most, inside the deadline, in a run as
+     anywhere, since a service that could start a wait would choose how long its run takes.
    - What bounds a run's waiting is the road it is on. A command (`mendari eval`) has no platform
      over it: it waits as long as a limit counted by the minute takes. A request has a caller
      holding it open and a platform that may end it: the evaluation route waits for its account
@@ -799,7 +799,11 @@ and found places where the rule's own lists did not hold. Each was fixed test fi
   a run now, by one rule over the package (point 4): among them the judge of a written
   evaluation, whose missing grades were held to be only stricter, and are not (on 102 outputs
   both graded, a judge that passed ten the clinicians failed is withheld; with four of those ten
-  not graded it is validated, and its pass share published).
+  not graded it is validated, and its pass share published). And the turns had a gap: a call
+  that looked for a turn to take just before the account turned another call away found none,
+  then found the account closed, waited its time out on its own, and was sent at the opening
+  beside the call that held the turn, where one of the two lost the window. A call looks for
+  its turn again before each step of that wait now.
 
 Left as they are:
 

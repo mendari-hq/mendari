@@ -34,8 +34,9 @@ one try more after 2 s at most, inside the deadline: the agent's own service can
 
 The clock here is the deadlines' own and the pace's sleep (`clock`): time passes only where a
 wait is slept, so a minute's window takes none of the test's time and no load on the machine
-changes what is measured. The tests of a stop sleep for real, against bounds a loaded machine
-does not reach."""
+changes what is measured. Where several threads run at once on it, time passes only while each
+of them waits (`steady`): no minute passes under a call in flight. The tests of a stop sleep for
+real, against bounds a loaded machine does not reach."""
 
 from __future__ import annotations
 
@@ -44,7 +45,8 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterator
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, TypeVar
 
 import httpx
 import pytest
@@ -59,6 +61,7 @@ from tests.test_usage_ledger import completion, even, gateway
 
 URL = "https://model.test/v1/chat/completions"
 ACCOUNT = "AI_GATEWAY_API_KEY"
+T = TypeVar("T")
 
 
 class Clock:
@@ -87,6 +90,129 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     monkeypatch.setattr(pace, "_sleep", made.sleep)
     monkeypatch.setattr(http, "_sleep", made.sleep)
     return made
+
+
+class Steady(Clock):
+    """The test's clock for threads that run at once: its time passes only while every piece of
+    work under way (`under_way`) is waiting, for the account's time or for its turn.
+
+    On `Clock` a thread that sleeps moves the time for every thread, in no time of the machine's
+    own: under a call another thread has sent and the account has not seen yet, or under an
+    answer it has not read yet. A minute then passes inside a call that took a millisecond,
+    which no real minute does, and the call lands a window after it was sent: which call the
+    account admits, and how often it turns one away, come to depend on which thread the machine
+    ran first (with each call or answer held some tens of milliseconds, eight workers' calls
+    were turned away three times in 6 runs of 180). Here a sleep waits until nothing under way
+    does anything but wait, so every call lands, and every answer is read, in the instant it
+    was sent: what a test measures is the pace's own order, whatever the machine's load."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._all_wait = threading.Condition()
+        self._busy = 0  # the work under way that is not waiting
+        self._mine = threading.local()
+
+    def _counted(self) -> bool:
+        return bool(getattr(self._mine, "under_way", False))
+
+    def _busy_by(self, change: int) -> None:
+        with self._all_wait:
+            self._busy += change
+            self._all_wait.notify_all()
+
+    @contextmanager
+    def under_way(self) -> Iterator[None]:
+        """A piece of work on this thread (a worker's calls, a case's decision): while it does
+        anything but wait, no time passes. Inside another, it is the outer one's."""
+        if self._counted():
+            yield
+            return
+        self._mine.under_way = True
+        self._busy_by(+1)
+        try:
+            yield
+        finally:
+            self._busy_by(-1)
+            self._mine.under_way = False
+
+    def working(self, work: Callable[..., T]) -> Callable[..., T]:
+        """`work`, under way while it runs."""
+
+        def under_way(*args: Any) -> T:
+            with self.under_way():
+                return work(*args)
+
+        return under_way
+
+    @contextmanager
+    def waiting(self) -> Iterator[None]:
+        """This thread's work waits for something that is not the time (its turn): the time may
+        pass meanwhile."""
+        counted = self._counted()
+        if counted:
+            self._busy_by(-1)
+        try:
+            yield
+        finally:
+            if counted:
+                self._busy_by(+1)
+
+    def sleep(self, seconds: float) -> None:
+        counted = self._counted()
+        with self._all_wait:
+            if counted:
+                self._busy -= 1
+                self._all_wait.notify_all()
+            while self._busy > 0:
+                self._all_wait.wait()
+            self.at += seconds
+            if counted:
+                self._busy += 1
+
+    def turn(self) -> Turn:
+        return Turn(self)
+
+
+class Turn:
+    """An account's turn (`pace.Pace.turn`: a lock) whose waiting the clock sees (`Steady`)."""
+
+    def __init__(self, clock: Steady) -> None:
+        self._clock, self._lock = clock, threading.Lock()
+
+    def acquire(self, timeout: float = -1) -> bool:
+        if self._lock.acquire(blocking=False):
+            return True
+        with self._clock.waiting():
+            return self._lock.acquire(timeout=timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+
+def steadied(monkeypatch: pytest.MonkeyPatch) -> Steady:
+    """A `Steady` clock set as the deadlines' clock and the pace's sleep, each pace's turn one
+    it sees the waiting for. The test says what is under way (`Steady.under_way`)."""
+    made = Steady()
+    paced = pace.Pace
+
+    def a_pace() -> pace.Pace:
+        new = paced()
+        new.turn = made.turn()  # type: ignore[assignment]
+        return new
+
+    monkeypatch.setattr(deadline, "_now", made)
+    monkeypatch.setattr(pace, "_sleep", made.sleep)
+    monkeypatch.setattr(http, "_sleep", made.sleep)
+    monkeypatch.setattr(pace, "Pace", a_pace)
+    return made
+
+
+@pytest.fixture
+def steady(monkeypatch: pytest.MonkeyPatch) -> Steady:
+    return steadied(monkeypatch)
 
 
 @pytest.fixture
@@ -431,25 +557,44 @@ def at_once(work: Callable[[int], object], workers: int) -> None:
         raise errors[0]
 
 
+@pytest.mark.parametrize("slow", [False, True])
 @pytest.mark.parametrize("limit", [1, 2, 3, 7])
 def test_eight_workers_on_an_account_that_admits_fewer_calls_a_window_all_finish_in_turn(
-    clock: Clock, limit: int
+    steady: Steady, limit: int, slow: bool
 ) -> None:
     """Eight workers, three calls each, on an account that admits `limit` a window: each call
     is answered, and none is turned away more than twice (once sent with the others before the
     account had turned any away, once sent in its turn into a window already full), whatever
-    the limit, and the run takes the windows its calls need and no more. What turns are for,
-    calls that meet at an opening, is the next test's: this clock passes only where a wait is
-    slept, so the one call that waits runs it on alone."""
-    account = Account(clock, limit)
-    client = httpx.Client(transport=httpx.MockTransport(account))
+    the limit, and the run takes the windows its calls need and no more. And whatever the
+    machine does (`slow`: some calls reach the account, and some answers their thread, tens of
+    milliseconds late): the clock passes only while every worker waits (`Steady`). What turns
+    are for, calls that meet at an opening, is the next test's: on this clock the one call that
+    waits runs the time on alone."""
+    account = Account(steady, limit)
+    late = iter([0.0, 0.03, 0.0, 0.0, 0.01, 0.0, 0.03, 0.0, 0.0, 0.0, 0.01] * 40)
+    lock = threading.Lock()
+
+    def reached(request: httpx.Request) -> httpx.Response:
+        with lock:
+            before, after = (next(late), next(late)) if slow else (0.0, 0.0)
+        time.sleep(before)  # sent, and not yet at the account
+        answer = account(request)
+        time.sleep(after)  # answered, and its answer not yet read
+        return answer
+
+    client = httpx.Client(transport=httpx.MockTransport(reached))
+
+    def three_calls(worker: int) -> None:
+        for call in range(3):
+            ask(client, n=worker * 10 + call)
+
     with measuring(waits=True) as run:
-        at_once(lambda worker: [ask(client, n=worker * 10 + call) for call in range(3)], 8)
+        at_once(steady.working(three_calls), 8)
     assert run.cut is None
     assert account.answered == 24
     assert max(account.refused.values()) <= 2, account.refused
     # The account's own pace, and no slower: 24 calls take the windows they need.
-    assert clock.since(1000.0) <= (24 / limit) * 60 + 1
+    assert steady.since(1000.0) <= (24 / limit) * 60 + 1
 
 
 @pytest.mark.usefixtures("no_stop")
@@ -533,6 +678,65 @@ def test_after_a_window_with_no_call_turned_away_a_run_asks_at_once_again(clock:
         release.set()
         first.join(60)
     assert run.cut is None
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_a_call_that_finds_the_account_closed_takes_its_turn_before_it_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that looked for a turn to take just before the account turned another call away
+    found none, and then finds the account closed. It takes its turn before it waits: left to
+    wait the account's time out on its own, it is sent at the opening beside the call that
+    holds the turn, and one of the two loses that window (where the account admits one call a
+    window, each such call costs the holder one wait more, towards the bound that cuts the
+    run). The order is held here as it happens: the early call's first look is kept from
+    returning until the account has turned the other away."""
+    looked, inside, release = threading.Event(), threading.Event(), threading.Event()
+    lock = threading.Lock()
+    had: list[int] = []
+    in_turn = pace.Pace.in_turn
+
+    def looked_just_before(self: pace.Pace) -> bool:
+        found = in_turn(self)
+        if threading.current_thread() is early and not looked.is_set():
+            looked.set()  # it looked, and no call had been turned away...
+            until = time.monotonic() + 60
+            while not in_turn(self):  # ...and then the account turns the other call away
+                assert time.monotonic() < until, "the other call was never turned away"
+                time.sleep(0.001)
+        return found
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        n = json.loads(request.content)["n"]
+        with lock:
+            had.append(n)
+            first = len(had) == 1
+        if first:
+            return httpx.Response(429, headers={"retry-after-ms": "300"}, json={})
+        if n == 0:  # the call that was turned away, at the opening: it holds the turn
+            inside.set()
+            assert release.wait(60)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(pace.Pace, "in_turn", looked_just_before)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with measuring(waits=True) as run:
+        context = contextvars.copy_context()
+        early = threading.Thread(target=context.run, args=(ask, client, ACCOUNT, 1))
+        early.start()
+        assert looked.wait(60)
+        context = contextvars.copy_context()
+        holder = threading.Thread(target=context.run, args=(ask, client, ACCOUNT, 0))
+        holder.start()
+        assert inside.wait(60)  # the opening: the holder's call is at the account
+        time.sleep(4 * pace.STEP_S)
+        sent_beside = list(had)
+        release.set()
+        holder.join(60)
+        early.join(60)
+    assert sent_beside == [0, 0], "a call was sent at the opening beside the one holding the turn"
+    assert had == [0, 0, 1] and run.cut is None
+    assert not run.paces[ACCOUNT].turn.locked()
 
 
 def test_one_run_s_turns_are_its_own(clock: Clock) -> None:
