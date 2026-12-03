@@ -595,12 +595,18 @@ class JobStore:
         """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
         since it was made), unless another call holds its slice now or ended the job meanwhile,
         and answer from that transaction. `claim` is the failing slice's own; None for the
-        report's step, which holds none (`_report`). A last step (`db.last_step`), as a claim
-        given back is: a slice that fails as a stop's drain ends still writes it, where it was
-        given a millisecond and the claim held the slice for its two minutes."""
+        report's step (`_report`), which holds none and needs none: a job with every case kept
+        has no slice to hold, so a claim still on its row is one nobody gave back, never
+        another call's work. A last step (`db.last_step`), as a claim given back is: a slice
+        that fails as a stop's drain ends still writes it, where it was given a millisecond and
+        the claim held the slice for its two minutes."""
         with last_step(), self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
-            if row["claim"] != claim or row["state"] != RUNNING:
+            if claim is None:
+                its_step = int(row["done"]) >= int(row["total"])
+            else:
+                its_step = row["claim"] == claim
+            if not its_step or row["state"] != RUNNING:
                 return self._shown(row)
             now, error = _now(), why[:300]
             db.all(

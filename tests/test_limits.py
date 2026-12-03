@@ -732,7 +732,7 @@ def test_a_count_given_back_is_taken_off_the_quota_and_the_budget_together(
         assert store.org_usage("north") == {"eval_llm": 2} and store.usage("llm") == 2
         assert budget.acquire("llm") == mine  # the call, made: counted once
         assert store.org_usage("north") == {"eval_llm": 3} and store.usage("llm") == 3
-        assert budget.acquire("agent") == Counted(day, None, None)  # no budget, no quota
+        assert budget.acquire("agent") is None  # no budget and no quota count it: nothing to
     # The quota's hook hears each time the count reaches it: again once a count was given back.
     assert reached == [("north", "eval_llm", 3)] * 2
     # Another organization's count, and another day's, are not this one's to give back.

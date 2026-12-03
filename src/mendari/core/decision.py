@@ -340,6 +340,8 @@ class CallBudget:
                 raise count_ran_out(refused, metric_ran_out) from None
         if reached is not None and reached == limit and self.on_quota_reached is not None:
             self.on_quota_reached(org, metric, limit)
+        if not budget and limit is None:
+            return None  # neither a budget nor a quota counts this type's calls here
         quota = None if limit is None else (org, metric)
         return Counted(day, provider_type if budget else None, quota)
 

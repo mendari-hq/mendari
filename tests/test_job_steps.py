@@ -455,8 +455,9 @@ def test_a_job_with_every_case_kept_goes_straight_to_its_report(
     assert len(writes) == 1 and "report_id" in writes[0]  # the report's own write: no claim
 
 
+@pytest.mark.parametrize("stale_claim", [False, True], ids=["no-claim", "a-claim-left-behind"])
 def test_a_job_whose_agent_is_gone_before_its_report_is_failed_and_says_why(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+    world: Store, monkeypatch: pytest.MonkeyPatch, stale_claim: bool
 ) -> None:
     """Every case is kept, the report's write is refused, and before the next call the draft
     the job runs is withdrawn: the job cannot be reported as what it was made for. It is failed,
@@ -471,10 +472,19 @@ def test_a_job_whose_agent_is_gone_before_its_report_is_failed_and_says_why(
     withdrawn = world.client.delete(f"/api/store/versions/{made.digest}", headers=_author(world))
     assert withdrawn.status_code == 200, withdrawn.text
     reports = made.reports()
+    if stale_claim:
+        # A claim nobody gave back, and long run out (a build before this one claimed a slice
+        # for such a job, and its process ended there): no call's work, so it holds nothing.
+        with world.db._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE store_jobs SET claim = 'left', claimed_until = ? WHERE id = ?",
+                (LONG_AGO, job_id),
+            )
     failed = made.advance(job_id)
     assert failed["state"] == "failed" and "withdrawn" in failed["error"], failed
     assert failed["report_id"] is None and made.reports() == reports
     assert made.advance(job_id) == failed  # and it stays so
+    assert made.row(job_id)["claim"] is None
 
 
 def test_a_job_another_call_ended_meanwhile_is_not_written_failed_over_it(
@@ -489,3 +499,8 @@ def test_a_job_another_call_ended_meanwhile_is_not_written_failed_over_it(
     assert done["state"] == "done" and done["report_id"]
     shown = made.jobs._fail(ORG_A, str(done["id"]), None, "its agent is gone")
     assert shown == done and made.row(str(done["id"]))["state"] == "done"
+    # Nor is a job with cases still to decide failed from the report's step, which is not its.
+    running = made.a_job()
+    assert made.advance(running)["done"] == 1
+    untouched = made.jobs._fail(ORG_A, running, None, "its agent is gone")
+    assert (untouched["state"], untouched["done"]) == ("running", 1)
