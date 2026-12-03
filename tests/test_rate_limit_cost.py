@@ -54,7 +54,7 @@ from mendari.providers import deadline, http, pace
 from mendari.providers.llm import LlmProvider
 from mendari.server import agent_routes
 from tests.test_account_pace import Clock, steadied
-from tests.test_store_busy import server
+from tests.test_store_busy import unhurried
 from tests.test_store_jobs import _copy
 from tests.test_store_uploads import ORG_A, Store, store_world
 from tests.test_usage_ledger import completion, even, gateway
@@ -185,7 +185,7 @@ def test_the_route_finishes_at_its_account_s_pace_and_no_call_is_billed_twice(
 ) -> None:
     account = Account(limit)
     gateway(monkeypatch, account)
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 200, answer.text
     report = answer.json()
@@ -207,7 +207,7 @@ def test_the_route_waits_about_two_windows_in_all_then_says_what_the_account_ans
     account admits one call a minute, on the test's clock."""
     account = ByTheMinute(minute, 1)
     gateway(monkeypatch, account)
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
     began = minute()
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 429, answer.text
@@ -233,7 +233,7 @@ def test_a_limit_counted_by_the_hour_or_the_day_is_not_waited_for_by_the_route(
 ) -> None:
     account = InAll(4, after=named)
     gateway(monkeypatch, account)
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
     began = time.monotonic()
     answer = client.post(EVALS, json=DATASET)
     assert time.monotonic() - began < ENDED_WITHIN_S  # no hour was waited for
@@ -723,7 +723,7 @@ def test_a_stop_ends_an_evaluation_waiting_for_its_account_and_it_is_not_kept(
         return httpx.Response(429, headers={"retry-after": "60"})
 
     gateway(monkeypatch, a_minute)
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
     answered: list[Any] = []
     asking = threading.Thread(target=lambda: answered.append(client.post(EVALS, json=DATASET)))
     began = time.monotonic()

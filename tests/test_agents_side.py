@@ -44,7 +44,7 @@ from mendari.providers.agent import AgentProvider, Connection
 from mendari.providers.base import measuring
 from tests.conftest import CALM_ANSWERS, CALM_URL, CALM_VERSION, ROOT, message
 from tests.test_cut_evaluations import AGENTS_OWN, CALM, DATASET, EVALS, shown, slow_calm_agent
-from tests.test_store_busy import server
+from tests.test_store_busy import unhurried
 
 PACKAGE = ROOT / "src" / "mendari"
 # How long each wait of Mendari's own "takes" here: past the longest deadline a deployment may
@@ -188,7 +188,7 @@ def test_a_slow_store_before_a_call_takes_none_of_the_service_s_time(
     now, and the report is the agent's own."""
     calls = slow_calm_agent(monkeypatch, 0.0)
     counts = slow_counts(monkeypatch, took)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 200, answer.text
     assert len(counts) == 24  # two calls a case, each counted
@@ -273,7 +273,7 @@ def test_a_live_decision_whose_store_is_slow_still_ends_at_its_deadline(
     person, as before."""
     calls = slow_calm_agent(monkeypatch, 0.0)
     slow_counts(monkeypatch, took)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     decided = client.post("/api/agents/mendari-test/triage/decide", json=message("a refill"))
     assert decided.status_code == 200, decided.text
     assert set(decided.json()["errors"].values()) == {"timeout"}
@@ -334,7 +334,7 @@ def test_a_stop_during_the_store_s_wait_ends_the_run_with_no_call_made(
             return counted(self, *args, **kwargs)
 
     monkeypatch.setattr(AuditStore, "consume_call", stopped_meanwhile)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 503, answer.text
     assert answer.json()["error"] == EvaluationCut.__name__

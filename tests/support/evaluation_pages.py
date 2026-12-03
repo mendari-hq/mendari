@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import gc
 import json
 import os
 import re
@@ -71,12 +72,25 @@ def pinned() -> Iterator[None]:
     signed at `SIGNED_AT` is taken whenever this runs, every version is published at
     `PUBLISHED_AT`, and no limit counts. The registry's two jobs in an isolated child run in
     this process instead (the child is the product's, and `tests/test_registry_regression.py`
-    and `tests/test_publisher_evaluations.py` cover it): a local configuration's re-run, and
-    the check at publish, which for the demo agent only says its default calls a model."""
+    and `tests/test_publisher_evaluations.py` cover it): a local configuration's re-run, with
+    the collector off while it decides (`rerun`), and the check at publish, which for the demo
+    agent only says its default calls a model."""
     settings = {"MENDARI_REGISTRY_RATE_LIMITS": "off", "MENDARI_REGISTRY_REGRESSION": "on"}
 
     def rerun(agent_dir: Path, configuration: Any, dataset: str) -> dict[str, Any]:
-        return regression._rerun_main(str(agent_dir), dataset, json.dumps(dict(configuration)))
+        # The product's child has a heap of its own. Here the re-run shares this process's, and
+        # a decision of an agent from a registry has one second of its thread's CPU
+        # (`core/patterns.py`), which the collector's work is counted in: in a test process
+        # grown large, one full collection inside one decision took more, the decision went to
+        # a person, and the registry refused its own fixture ("the re-run counted otherwise";
+        # once, in CI). No collection runs while it decides.
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            return regression._rerun_main(str(agent_dir), dataset, json.dumps(dict(configuration)))
+        finally:
+            if collecting:
+                gc.enable()
 
     def check(agent_dir: Path, previous: Any) -> dict[str, Any]:
         return {"format": regression.FORMAT, "label": regression.LABEL, "status": "needs_remote"}

@@ -60,10 +60,29 @@ from tests.test_usage_ledger import LLM, completion, even, gateway
 DECIDE = "/api/agents/mendari-test/triage/decide"
 
 
-def server(target: str, monkeypatch: pytest.MonkeyPatch, **options: Any) -> TestClient:
-    """An open-mode server on the triage fixture, its database's lock bound the test's."""
-    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+# How long a wait for the chain's lock is given in a test whose store is not busy: a bound a
+# loaded machine does not reach.
+UNHURRIED_S = 30
+
+
+def server(
+    target: str, monkeypatch: pytest.MonkeyPatch, *, lock_wait_s: float = 0.3, **options: Any
+) -> TestClient:
+    """An open-mode server on the triage fixture, its database's lock bound the test's: a third
+    of a second, for a test of a busy store, which then waits no longer to be refused. A test
+    whose store is not busy takes `unhurried`."""
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", f"{lock_wait_s:g}")
     return TestClient(create_app(db_path=target, agents_paths=[TRIAGE_DIR], **options))
+
+
+def unhurried(target: str, monkeypatch: pytest.MonkeyPatch, **options: Any) -> TestClient:
+    """The same server for a test whose store is not busy: a wait for the chain's lock has
+    `UNHURRIED_S`. An evaluation's eight workers count each call's budget under that lock, and
+    with a third of a second for it one count was refused on a machine at a load of 60 to 98
+    (the whole suite run beside another): the call was not made, and the evaluation was
+    answered `503` (`EvaluationUnrecorded`), as it must be on a busy store, in a test of
+    something else."""
+    return server(target, monkeypatch, lock_wait_s=UNHURRIED_S, **options)
 
 
 @contextmanager

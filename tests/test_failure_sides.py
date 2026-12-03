@@ -83,7 +83,7 @@ from tests.test_agent_connections import (  # noqa: F401 - fixtures
 )
 from tests.test_agent_provider import make_agent_provider
 from tests.test_cut_evaluations import CALM, DATASET, EVALS, shown
-from tests.test_store_busy import server
+from tests.test_store_busy import unhurried
 from tests.test_store_uploads import ORG_A, Store
 from tests.test_usage_ledger import completion, even, gateway
 
@@ -411,7 +411,7 @@ def test_an_evaluation_its_model_s_rate_limit_cut_is_refused_with_its_time_and_n
     but those already under way."""
     calls, handler = answering(lambda n: 200 if n <= 4 else 429)
     gateway(monkeypatch, handler)
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
     capsys.readouterr()
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 429, answer.text
@@ -443,7 +443,7 @@ def test_an_evaluation_its_model_account_refused_is_refused_with_what_to_do(
     fails the same), whose words say who acts and on what. Nothing is kept."""
     _, handler = answering(lambda n: status)
     gateway(monkeypatch, handler)
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
     capsys.readouterr()
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 503, answer.text
@@ -467,7 +467,7 @@ def test_an_evaluation_whose_model_key_is_missing_makes_no_call_and_says_which(
     gateway(monkeypatch, handler)
     monkeypatch.delenv("AI_GATEWAY_API_KEY")
     monkeypatch.setenv("LLM_BASE_URL", "https://llm.test/v1")
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 503, answer.text
     assert "LLM_API_KEY" in answer.json()["detail"]
@@ -480,7 +480,7 @@ def test_a_live_decision_is_unchanged_by_its_model_account_s_refusal(
     """Only a run is cut: a live decision records the failure and goes to a person, as before."""
     _, handler = answering(lambda n: 429)
     gateway(monkeypatch, handler)
-    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
     decided = client.post(
         "/api/agents/mendari-test/triage/decide",
         json={"message": {"subject": "refill", "body": "a refill please"}},
@@ -567,7 +567,7 @@ def test_the_deployment_s_own_agent_service_refusing_its_token_is_the_agent_s(
     """`MENDARI_AGENT_URL` is the agent's service, the subject of the evaluation, whoever holds
     its token: its refusal is counted as a live decision would meet it, and the run is kept."""
     seen = deployment_agent(monkeypatch, status)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 200, answer.text
     code = "rate_limited" if status == 429 else "credential_unavailable"
@@ -583,7 +583,7 @@ def test_a_deployment_token_a_header_cannot_carry_is_refused_before_any_call(
     was: httpx refused the request, a raw error, or the service an unreadable one."""
     seen = deployment_agent(monkeypatch, 200)
     monkeypatch.setenv("MENDARI_AGENT_TOKEN", "zq-token\nX-Other: 1")
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 503, answer.text
     assert answer.json()["error"] == EvaluationCut.__name__
@@ -742,7 +742,7 @@ def test_an_evaluation_whose_proxy_is_out_of_reach_is_refused_with_what_to_do(
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]  # nothing listens here once it is closed
     proxied(f"http://127.0.0.1:{port}")
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 503, answer.text
     assert "retry-after" not in answer.headers
@@ -760,7 +760,7 @@ def test_an_evaluation_whose_proxy_answers_every_tunnel_407_is_kept_plainly_brok
     proxy = Proxy(b"HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n")
     try:
         proxied(proxy.url)
-        client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+        client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
         answer = client.post(EVALS, json=DATASET)
     finally:
         proxy.shutdown()

@@ -48,7 +48,7 @@ from mendari.providers import deadline
 from mendari.providers.agent import AgentProvider
 from mendari.server.capacity import EVAL_WORKERS
 from tests.conftest import CALM_ANSWERS, CALM_URL, CALM_VERSION, ROOT, security_lines
-from tests.test_store_busy import server
+from tests.test_store_busy import unhurried
 from tests.test_store_jobs import _copy
 from tests.test_store_uploads import ORG_A, Store, store_world
 
@@ -123,7 +123,7 @@ def test_an_evaluation_a_stop_cut_is_not_kept(
     the same evaluation is the agent's own."""
     monkeypatch.setenv("MENDARI_DRAIN_S", "0.3")
     calls = slow_calm_agent(monkeypatch, 0.25)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     capsys.readouterr()
     answered: list[Any] = []
     asking = threading.Thread(target=lambda: answered.append(client.post(EVALS, json=DATASET)))
@@ -160,7 +160,7 @@ def test_a_run_told_to_stop_makes_no_new_call(
     each), where it sent all 24."""
     monkeypatch.setenv("MENDARI_DRAIN_S", "5")
     calls = slow_calm_agent(monkeypatch, 0.5)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     answered: list[Any] = []
     asking = threading.Thread(target=lambda: answered.append(client.post(EVALS, json=DATASET)))
     asking.start()
@@ -348,7 +348,7 @@ def test_an_evaluation_whose_budget_runs_out_part_way_is_not_kept(
     workers' counts race, the one refused spent nothing, and each of the seven others had at
     most one count that passed and was then not sent."""
     calls = slow_calm_agent(monkeypatch, 0.0)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 9})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 9})
     capsys.readouterr()
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 429, answer.text
@@ -397,7 +397,7 @@ def test_an_agent_past_the_decision_s_deadline_is_measured_as_it_is(
     takes whole seconds from 10: the deadline is given to the server as its setting would.)"""
     monkeypatch.setattr(settings, "decision_deadline_s", lambda: 0.2)
     slow_calm_agent(monkeypatch, 0.25)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 1000})
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 200, answer.text
     report = answer.json()
@@ -461,7 +461,7 @@ def test_a_live_decision_over_its_budget_is_recorded_as_before(
     """Only a run is cut: a live decision whose call the budget refuses records the failure and
     goes to a person, as before (its calls are not an agent's figures)."""
     slow_calm_agent(monkeypatch, 0.0)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 0})
+    client = unhurried(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 0})
     decided = client.post(
         "/api/agents/mendari-test/triage/decide",
         json={"message": {"subject": "refill", "body": "a refill please"}},

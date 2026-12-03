@@ -6,10 +6,41 @@ registry answers now, so the page is tested against real answers and not remembe
 
 from __future__ import annotations
 
+import gc
 import json
+from typing import Any
 
-from mendari.hub import badge, evaluation_page
+import pytest
+
+from mendari.hub import badge, evaluation_page, regression
 from tests.test_evaluation_page import parsed
+
+
+def test_the_fixture_s_re_run_decides_with_the_collector_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fixture runs the registry's re-run in this process, where the product runs it in a
+    child with a heap of its own. A decision of an agent from a registry has one second of its
+    thread's CPU, the collector's work counted in it: in a test process grown large, one full
+    collection inside one decision took more, that case went to a person, and the registry
+    refused the fixture's record ("the re-run counted otherwise": once, in CI; with 24 million
+    objects alive and a collection inside a decision, every time). So no collection runs while
+    the re-run decides, and the collector is as it was after."""
+    from tests.support import evaluation_pages as fixture
+
+    seen: list[bool] = []
+    decided = regression._rerun_main
+
+    def watched(*args: Any) -> dict[str, Any]:
+        seen.append(gc.isenabled())
+        return decided(*args)
+
+    monkeypatch.setattr(regression, "_rerun_main", watched)
+    assert gc.isenabled()
+    with fixture.pinned():
+        measured = regression.rerun(fixture.DEMO, {"reader": "rules"}, "test")
+    assert measured["status"] == "measured"
+    assert seen == [False] and gc.isenabled()
 
 
 def test_the_hub_s_fixture_is_what_a_registry_answers_now() -> None:
