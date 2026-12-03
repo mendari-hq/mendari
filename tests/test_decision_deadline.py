@@ -10,6 +10,7 @@ Connect answer here through `httpx.MockTransport`s: nothing leaves the machine.
 
 from __future__ import annotations
 
+import ast
 import json
 import socket
 import threading
@@ -270,6 +271,40 @@ def test_the_cpu_budget_is_not_the_deadline(
     assert remote.calls == ["llm"]
     assert late.errors == {"upset": "timeout"}
     assert late.answers["topic"].label == "billing"
+
+
+# -- one clock -----------------------------------------------------------------------------------
+
+
+def clock_imports(module: Any) -> list[tuple[str, str | None]]:
+    """Each name `module` imports from `time`, with the name it is held under, anywhere in its
+    source: `("time", None)` for the module itself."""
+    found: list[tuple[str, str | None]] = []
+    for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found += [("time", name.asname) for name in node.names if name.name == "time"]
+        elif isinstance(node, ast.ImportFrom) and node.module == "time":
+            found += [(name.name, name.asname) for name in node.names]
+    return found
+
+
+def test_the_deadlines_clock_has_one_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every deadline is read on one clock, which `providers/deadline.py` holds under one name,
+    `_now`: a test that moves time replaces it there, and every other module reads it through
+    `deadline.now()`. The module holds no other way to the time. It does not import `time`
+    itself, so nothing in it can read another clock, and a test that replaces another name fails
+    where it patches instead of moving nothing. One moved nothing while the module held both:
+    it replaced the module's `time`, the deadline it meant to move was read on the real clock
+    through `_now`, and its linked reads never met it (`tests/test_epic_data_fit.py`, the
+    suite's one failure at `24423170`)."""
+    assert clock_imports(deadline) == [("monotonic", "_now")]
+    assert deadline._now is time.monotonic and not hasattr(deadline, "time")
+    real = time.monotonic
+    with deadline.decision_deadline(5):
+        left = deadline.remaining()
+        assert left is not None and 4 < left <= 5
+        monkeypatch.setattr(deadline, "_now", lambda: real() + 7)  # seven seconds on
+        assert deadline.past() and deadline.now() == pytest.approx(real() + 7, abs=1)
 
 
 # -- HTTP --------------------------------------------------------------------------------------

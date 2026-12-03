@@ -386,7 +386,7 @@ def test_linked_reads_stop_at_the_deadline_and_the_request_clock(
     decision = Decision(load_agent(linked_agent(tmp_path / "agents")), deadline_s=10)
     clock = Clock(step=4)
     monkeypatch.setattr(linked, "_now", clock)
-    monkeypatch.setattr(deadline_module, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(deadline_module, "_now", clock)
     documents = [note(f"n{n}", linking(f"Binary/b{n}")) for n in range(4)]
     ehr = SlowEhr(*(binary(f"b{n}", f"Note {n}.") for n in range(4)))
     ehr.clock = clock

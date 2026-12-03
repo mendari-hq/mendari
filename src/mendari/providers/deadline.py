@@ -54,19 +54,26 @@ stop's drain is never moved.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+
+# The clock the deadlines are read on, under its one name here (a test that moves time replaces
+# `_now`): this module holds no other way to the time, so nothing in it reads another clock, and
+# every other module reads this one through `now` (`tests/test_decision_deadline.py`).
+from time import monotonic as _now
 
 from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)
 PASSED = "the decision's deadline passed"
-# The clock the deadlines are read on (replaced in tests).
-_now = time.monotonic
 # When this process stops (`stop_by`), an instant of `time.monotonic`; None while it serves.
 _STOP: float | None = None
+
+
+def now() -> float:
+    """The instant now, on the clock the deadlines are read on."""
+    return _now()
 
 
 def stop_by(instant: float) -> None:
