@@ -54,7 +54,9 @@ uv run python scripts/check_coverage.py --base origin/main
 # (--budget), and one that hangs fails unless recorded under `hangs`. --base, once for each
 # branch a change merges into, lists the records it adds. mutants/ keeps verdicts between runs,
 # and no session's report confirms a verdict a reused one kept: remove it for a fresh one.
-rm -rf mutants && PYTHONHASHSEED=0 uv run mutmut run && uv run python scripts/check_mutants.py --base origin/main
+# run_mutmut.py is `mutmut run` making what mutmut skips in the arguments of `len` and
+# `isinstance` (1,754 mutants, not 1,578); the check fails a mutants/ made otherwise.
+rm -rf mutants && PYTHONHASHSEED=0 uv run python scripts/run_mutmut.py && uv run python scripts/check_mutants.py --base origin/main
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
 uv run lint-imports                       # the import contracts (pyproject.toml, [tool.importlinter])
@@ -116,16 +118,23 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   `written.jsonl` and `written_grades.jsonl`; edit the script, rerun it and commit the script
   with what it wrote. Its canned agent misses paraphrased urgent messages on purpose: the
   evaluation is meant to catch it.
-- **The gate code is measured by mutation.** mutmut mutates no decorated function and no code
-  at module or class level. So a validator or property in `core/spec.py` or `core/policy.py`
-  only hands its work to a function of the module (`_checked_labels`), which mutmut mutates; a
-  function with no mutant is recorded in `tests/baselines/mutation.json` with why; and the code
-  at module and class level is pinned by `tests/test_gate_constants.py`, which a change to it
-  updates: each class whole, as written (each field's type and constraints, a model's settings,
-  an enumeration's members, a dataclass's fields), each value at module level as plain data,
-  each parameter's default and decorator, each bound checked at its edge. Both modules keep to
-  the shape mutmut and the checks read: no `if`, `try` or `with` at module or class level, and
-  no lambda outside a function's body.
+- **The gate code is measured by mutation.** mutmut 3.8.1 never mutates the code at module or
+  class level; a decorated function, `__new__`, `__getattribute__`, `__setattr__` or an
+  enumeration's `__init__` or `_generate_next_value_`; a decorator, an annotation, or a default
+  more than a name, a number or a string; nor, in a function's body, the arguments of `len` and
+  `isinstance`, or a function or class defined there. So a validator or property in `core/spec.py` or
+  `core/policy.py` only hands its work to a function of the module (`_checked_labels`), which
+  mutmut mutates; a function with no mutant is recorded in `tests/baselines/mutation.json` with
+  why; the job's mutmut makes the mutants of `len`'s and `isinstance`'s arguments
+  (`scripts/run_mutmut.py`); and the code at module and class level is pinned by
+  `tests/test_gate_constants.py`, which a change to it updates: each class whole, as written
+  (each field's type and constraints, a model's settings, an enumeration's members, a
+  dataclass's fields), each value at module level as plain data of exactly its kind, each
+  parameter's default and decorator, each bound checked at its edge. Both modules keep to the
+  shape mutmut and the checks read: no `if`, `try` or `with` at module or class level, no
+  lambda outside a function's body, no function, class or lambda's default in a function's
+  body, and `from __future__ import annotations`, so that no annotation runs. The whole list,
+  and what holds each: `scripts/check_mutants.py`, "What the score covers".
 - **Policy only lowers automation.** Caps (per-label, provider failure, risk level) may turn
   AUTO into HUMAN_REVIEW, never the reverse. Risk-level limits live in `core/policy.py`, not
   in manifests (ADR-0002).

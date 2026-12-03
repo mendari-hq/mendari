@@ -356,13 +356,16 @@ jobs:
   mutation:
     # The gate code's mutation score (scripts/check_mutants.py, tests/baselines/mutation.json):
     # mutmut changes core/policy.py and core/spec.py one mutant at a time and runs the tests
-    # [tool.mutmut] selects that reach the function it changed, with Hypothesis's examples fixed,
-    # no test failed for its time and each mutant's temporary files apart (tests/conftest.py). A
-    # mutant that survives and is not recorded as equivalent fails, named by its function and its
-    # mutation; so does a record a test kills or that matches nothing, a record whose code changed
-    # since its reason was checked or that rests on code its function neither reaches nor is
-    # reached by, a function with no mutant and no record, a verdict that is not killed or
-    # survived, and a score under the floor. A verdict is taken from a session only as the
+    # [tool.mutmut] selects that reach the function it changed. It runs through
+    # scripts/run_mutmut.py, which makes the mutants mutmut alone never makes, in the arguments of
+    # `len` and `isinstance` (1,754, not 1,578), and a mutants/ made otherwise fails. The tests run
+    # with Hypothesis's examples fixed, no test failed for its time and each mutant's temporary
+    # files apart (tests/conftest.py). A mutant that survives and is not recorded as equivalent
+    # fails, named by its function and its mutation; so does a record a test kills or that matches
+    # nothing, a record whose code changed since its reason was checked or that rests on code its
+    # function neither reaches nor is reached by, a function with no mutant and no record, a verdict
+    # that is not killed or survived, and a score under the floor.
+    # A verdict is taken from a session only as the
     # session's own report confirms it (tests/support/mutant_sessions.py: pytest's exit status
     # and how many tests failed), never from an exit code alone. A mutant whose tests mutmut
     # stopped at its limits, or whose verdict nothing confirmed, is run again alone, and judged

@@ -53,8 +53,9 @@ automated.
     `eng/e0-test-measures` (2026-11-29): its engineer's session ended; taken over, reviewed
     and finished; reviewed again (2026-11-30) and its eleven findings fixed; re-checked
     (2026-11-30) and those eleven fixed too; re-checked again (2026-11-30) and its nine
-    findings fixed (2026-12-01 to 12-03, a session lost to an outage in between); draft pull
-    request #397, not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
+    findings fixed (2026-12-01 to 12-03, a session lost to an outage in between); re-checked a
+    third time (2026-12-03) and its seven findings fixed (2026-12-03); draft pull request #397,
+    not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
     package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
     47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as
     before, untraced: in the eight runs of #397 whose jobs all ended (46405077805 to 47168921960,
@@ -66,11 +67,14 @@ automated.
     as floors are; every file measured; the gate code run whole; the lines a change touches at
     90%, by any line of a statement, what coverage does not measure named, and with no whole
     definition or body a move brought (the same code on both sides as `ast` reads it, a body
-    under the same kind of definition, its old one gone), each move named (main's last 60
+    under the same kind of definition, either's old one gone and either in no function or block
+    more than it was), each move named (main's last 60
     changes: median 95.7%, 11 under 90%); floors, threshold and records held against a pull
-    request's base and against main. The gate code's mutation score 100%: 1,578 mutants, 1,564
-    killed, 14 equivalent with their reasons, over the bodies of every function mutmut mutates,
-    the validators' and properties' work included (the review found it covered none of it); a
+    request's base and against main. The gate code's mutation score 100%: 1,754 mutants, 1,739
+    killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
+    the validators' and properties' work included (the review found it covered none of it), and
+    the arguments of `len` and `isinstance`, which mutmut alone leaves out (its 1,578; the job
+    runs it through `scripts/run_mutmut.py`, and a `mutants/` made otherwise fails); a
     verdict taken from a session only as its own report confirms it, never from an exit code;
     a mutant mutmut stops at its time limits, or whose verdict nothing confirms, run again
     alone within the job's time and judged by that run, and one that hangs failing unless
@@ -78,8 +82,10 @@ automated.
     a hash to the code its reason rests on, which its function must reach or be reached by,
     and each one a pull request adds listed for its reviewer; the code at module and class
     level held by `tests/test_gate_constants.py`, each class whole as written (each field's
-    type and constraints among it) and each value at module level as plain data, no lambda
-    outside a function's body, and what a field's type decides held by behaviour too. The job
+    type and constraints among it) and each value at module level as plain data of exactly its
+    kind, no lambda outside a function's body, no function, class or lambda's default in a
+    function's body, no annotation that runs, and what a field's type decides held by behaviour
+    too; all that mutmut never mutates, and what holds each, in `scripts/check_mutants.py`. The job
     `mutation` on every change: 4.2 to 7.4 minutes in seven of those runs, and 9.2 in one whose
     new tests mutmut then ran (it no longer does). Still to do:
     `coverage` and `mutation` made required checks of main once this merges.

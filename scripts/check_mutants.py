@@ -2,7 +2,7 @@
 """The gate code's mutation score, held to a floor that only rises; every mutant that survives
 is killed by a test or recorded as equivalent, and every function with no mutant is recorded.
 
-    uv run mutmut run                                    # writes mutants/ ([tool.mutmut])
+    uv run python scripts/run_mutmut.py      # writes mutants/ ([tool.mutmut]); not `mutmut run`
     uv run python scripts/check_mutants.py [--base origin/main ...] [--budget SECONDS]
         [--summary FILE]
 
@@ -29,16 +29,38 @@ else is unconfirmed, and is run again alone, as a stop is (below), and judged by
 that run. A `mutants/` whose run left no name fails as a whole.
 
 **What the score covers.** The body of every function and method of the two modules that mutmut
-mutates. mutmut makes no mutant of a decorated function (but one with a bare `@staticmethod` or
-`@classmethod`), and none of the code at module or class level. So a model's validators and
-properties hand their work to a function of the module that mutmut mutates (`core/spec.py`), and
-a function with no mutant at all must be recorded as `unmutated`, with why: a decorated function
-that only hands what it is given to one mutmut mutates, or one in which none of mutmut's
-operators changes anything. The code at module and class level (each constant and table, each
-class whole: each field's type, bounds and default, a model's settings, the enumerations) is
-outside the score: `tests/test_gate_constants.py` holds it, each value as written (each value at
-module level as plain data, compared by what it holds) and each bound at its edge, and a lambda
-there, which nothing would mutate, is refused (`tests/test_mutation_score.py`).
+mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each instead:
+
+- the code at module and class level. `tests/test_gate_constants.py` holds it, outside the
+  score: each constant and table, each class whole (each field's type, bounds and default, a
+  model's settings, the enumerations), each value at module level as plain data of exactly its
+  kind, each bound at its edge. The shape rule (`tests/test_mutation_score.py`) keeps both
+  modules' levels to what that reads: no `if`, `try` or `with`, no unpacking, no class in a
+  class, and no lambda outside a function's body;
+- a decorated function (but one with a bare `@staticmethod` or `@classmethod`), `__new__`,
+  `__getattribute__`, `__setattr__`, and an enumeration's `__init__` and
+  `_generate_next_value_`. Such a function has no mutant, and fails unless it is recorded as
+  `unmutated`, with why: one that only hands what it is given to a function mutmut mutates (a
+  model's validators and properties hand their work so), or one in which none of mutmut's
+  operators changes anything;
+- every decorator, every annotation, and a parameter's default that is more than a name, a
+  number or a string. At a module's or a class's level each decorator and each default is held
+  as written (`DECORATORS`, `PARAMETER_DEFAULTS`), and each field's type with its class; no
+  function's annotation runs, since both modules import `annotations` from `__future__` (the
+  shape rule holds it), and nothing reads one;
+- in a function's body, anything in the arguments of `len(...)` and `isinstance(...)`: 176
+  mutants of the gate code, one a survivor no test of the whole suite noticed (the third
+  re-check's finding 3). The job's mutmut makes them: `scripts/run_mutmut.py` runs `mutmut run`
+  with that set emptied (`unskipped`), 1,754 mutants where `mutmut run` alone makes 1,578, and
+  a `mutants/` whose mutants are not what it makes of the gate code as it is now fails
+  (`made_otherwise`);
+- in a function's body, a function or a class defined there (a decorated one, its decorators,
+  its defaults) and a lambda's default: the shape rule refuses each, so a function's body holds
+  none (none does today);
+- what a `# pragma: no mutate`, `do_not_mutate` or its patterns, a type checker, or
+  `mutate_only_covered_lines` would leave out: `tests/test_mutation_score.py` refuses the first
+  two and pins the others off, and the gate code holds no line coverage excludes
+  (`scripts/check_coverage.py`).
 
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
