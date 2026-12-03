@@ -603,16 +603,22 @@ def test_a_call_that_always_arrives_last_is_answered_in_its_turn(
 ) -> None:
     """Why turns: the case that proves them, on the real clock and with real threads (on the
     test's clock above, the one call that waits runs the clock on alone, and no two ever meet
-    at an opening). A minute is a quarter of a second here, and the bounds with it. The account
-    admits one call a window, and one worker's calls always reach it a little after the
-    others' (a slow thread: nothing a run chooses).
+    at an opening). The account's minute is a quarter of a second here, and a call's bounds
+    with it. It admits one call a window, and one worker's calls always reach it a little
+    after the others' (a slow thread: nothing a run chooses).
 
     Left to race at each opening, such a call loses every window to one that arrived first, is
     told to wait again each time, and at its fourth refusal its waits in all pass their bound:
     the run is cut, and thrown away, for one thread having been slow. In its turn it is sent
-    alone at the opening, and answered, however late it arrives."""
+    alone at the opening, and answered, however late it arrives.
+
+    However slow the machine, too: the account has turned a call away before the workers
+    start, so each of their calls is sent in its turn from its first try, alone, and is turned
+    away once at the most (sent into a window already full); and one call at a time lasts the
+    real minute after each refusal (`WINDOW_S` as it is), so no stall of the machine ends it.
+    Nothing here but a call's own bounds is measured in quarters of a second."""
     minute = 0.25
-    for name in ("WINDOW_S", "TOLD_WAIT_S", "TOLD_WAITS_S", "BACKOFF_S"):
+    for name in ("TOLD_WAIT_S", "TOLD_WAITS_S", "BACKOFF_S"):
         monkeypatch.setattr(pace, name, getattr(pace, name) * minute / 60)
     account = Account(time.monotonic, 1, window_s=minute)
 
@@ -623,8 +629,12 @@ def test_a_call_that_always_arrives_last_is_answered_in_its_turn(
 
     client = httpx.Client(transport=httpx.MockTransport(last_in))
     with measuring(waits=True) as run:
+        for call in (900, 901):  # the window's one call, then one turned away: in turn from here
+            ask(client, n=call)
+        assert account.refused == {b'{"n":901}': 1}
         at_once(lambda worker: [ask(client, n=worker * 10 + call) for call in range(2)], 8)
-    assert run.cut is None and account.answered == 16
+    assert run.cut is None and account.answered == 18
+    assert max(account.refused.values()) == 1, account.refused
 
 
 def test_a_call_waits_for_no_turn_until_the_account_turns_one_away(clock: Clock) -> None:

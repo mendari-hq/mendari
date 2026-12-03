@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 
 from mendari.core.agent_store import AgentStore
+from mendari.providers import deadline
 from tests.conftest import member
 from tests.support.registry import TRIAGE
 from tests.test_store_uploads import ORG_A, ORG_B, Store, store_world
@@ -125,6 +127,29 @@ def test_the_dataset_is_sealed_and_no_route_returns_its_cases(world: Store) -> N
         answer = world.client.get(path, headers=reader)
         assert answer.status_code == 200, (path, answer.text)
         assert not any(body in answer.text for body in BODIES), path
+
+
+def test_proposed_tests_the_deployment_cut_short_answer_what_cut_them_and_no_figure(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether a reviewer's correction passes is a figure about the version (ADR-0029, point 4):
+    a run of them the deployment cut short answers what cut it, and no case's result. Here the
+    process is told to stop: a `503` to send again, where the route answered a list with every
+    case left out, as if the dataset held none."""
+    _corrected(world)
+    reader = _author_reader(world)
+    digest = _draft(world, reader)
+    made = _build(world, reader, digest).json()
+    path = f"/api/store/versions/{digest}/proposed-tests?dataset={made['id']}"
+    whole = world.client.get(path, headers=reader)
+    assert whole.status_code == 200 and len(whole.json()["cases"]) == 3
+    monkeypatch.setattr(deadline, "_STOP", time.monotonic() + 30)  # told to stop
+    cut = world.client.get(path, headers=reader)
+    assert cut.status_code == 503, cut.text
+    said = cut.json()
+    assert said["error"] == "EvaluationCut" and "cases" not in said
+    assert said["detail"].startswith("The tests were cut short, so nothing of them was saved")
+    assert 1 <= int(cut.headers["retry-after"]) <= 3 and "no-store" in cut.headers["cache-control"]
 
 
 def test_an_author_who_may_not_read_inputs_cannot_build_it(world: Store) -> None:

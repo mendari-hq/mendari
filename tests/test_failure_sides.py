@@ -821,10 +821,40 @@ def test_a_host_out_of_descriptors_is_the_deployment_s_for_real() -> None:
 # -- a name's lookup is held to the call's time ------------------------------------------------
 
 
+def no_lookup_left() -> None:
+    """Every lookup begun so far has ended and left its table. A lookup nobody waits on any more
+    is left to end on a thread of its own, and still counts in its table until that thread has
+    run: on a loaded machine it had not when the next test began, which then found the table it
+    had just made small already full of another test's lookups (seen once, the whole suite run
+    beside another, at a load of 60 to 84). The tests of lookups begin and end here."""
+    until = time.monotonic() + 60
+    while (
+        http._CALLS.under_way
+        or http._SETTINGS.under_way
+        or any(thread.name == "mendari-lookup" for thread in threading.enumerate())
+    ):
+        assert time.monotonic() < until, "a lookup left to end never did"
+        time.sleep(0.01)
+
+
+def under_way(table: Any, name: str, *, port: int = 443, waiting: int = 1) -> None:
+    """Wait until `name`'s lookup is under way in `table` with `waiting` callers on it at the
+    least: what a sleep of a third of a second stood for, on a machine that had the time."""
+    until = time.monotonic() + 60
+    while True:
+        with table.lock:
+            lookup = table.under_way.get((name, port))
+            if lookup is not None and lookup.waiting >= waiting:
+                return
+        assert time.monotonic() < until, f"no lookup of {name} got under way"
+        time.sleep(0.01)
+
+
 @pytest.fixture
 def unanswered(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
     """The system's resolver never answers for `unanswered.test` (until the test ends); every
-    other name resolves as it does."""
+    other name resolves as it does. No lookup of another test's is under way when it begins,
+    and none of its own when it ends (`no_lookup_left`)."""
     released = threading.Event()
     real = socket.getaddrinfo
 
@@ -834,10 +864,12 @@ def unanswered(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
             raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
         return real(host, *args, **kwargs)
 
+    no_lookup_left()
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     http.close_shared_client()
     yield released
     released.set()
+    no_lookup_left()
     http.close_shared_client()
 
 
@@ -881,7 +913,7 @@ def test_calls_for_one_name_share_its_lookup_and_another_name_waits_for_none(
     ]
     for thread in others:
         thread.start()
-    time.sleep(0.3)  # each has asked
+    under_way(http._CALLS, "unanswered.test", waiting=32)  # each has asked
     lookups = [t for t in threading.enumerate() if t.name == "mendari-lookup"]
     assert len(lookups) == 1  # one lookup for the one name
     started = time.monotonic()
@@ -902,7 +934,7 @@ def test_a_lookup_that_cannot_be_begun_fails_at_once_as_the_deployment_s(
     monkeypatch.setattr(http, "_POOL_SIZE", 1)
     held = threading.Thread(target=lambda: suppress_os(http.looked_up, "unanswered.test", 443, 5.0))
     held.start()
-    time.sleep(0.3)
+    under_way(http._CALLS, "unanswered.test")
     started = time.monotonic()
     with measuring() as run, pytest.raises(ProviderError) as failed:
         http.post_json(None, "https://other.test/decide", {}, headers={}, timeout_s=5.0)
@@ -916,7 +948,9 @@ def test_a_lookup_that_cannot_be_begun_fails_at_once_as_the_deployment_s(
 @pytest.fixture
 def dead_names(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
     """The system's resolver never answers for a name under `dead.example` (until the test
-    ends), as one organization's own DNS may not; `localhost` resolves as it does."""
+    ends), as one organization's own DNS may not; `localhost` resolves as it does. No lookup of
+    another test's is under way when it begins, and none of its own when it ends
+    (`no_lookup_left`)."""
     released = threading.Event()
     real = socket.getaddrinfo
 
@@ -926,10 +960,12 @@ def dead_names(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
             raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
         return real(host, *args, **kwargs)
 
+    no_lookup_left()
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     http.close_shared_client()
     yield released
     released.set()
+    no_lookup_left()
     http.close_shared_client()
 
 
@@ -966,8 +1002,12 @@ def test_addresses_being_set_never_take_the_lookups_calls_need(
     for admin in admins:
         admin.start()
     try:
-        time.sleep(1.5)  # each set address's lookup is left to end, as many as it may
-        assert refused["lookups busy"] > 0  # the setting's own cap held them
+        # Each set address's lookup is left to end, as many as it may: then the setting's own
+        # cap holds them (however long the machine takes to get there).
+        until = time.monotonic() + 60
+        while not refused["lookups busy"]:
+            assert time.monotonic() < until, "the setting's own cap never refused an address"
+            time.sleep(0.01)
         assert another_organization_s_call() == (AGENT, "provider_unavailable")
     finally:
         stop.set()
@@ -1011,7 +1051,7 @@ def test_no_lookup_to_begin_is_the_deployment_s_through_either_client_and_a_503_
     monkeypatch.setattr(http, "_POOL_SIZE", 1)
     held = threading.Thread(target=lambda: suppress_os(http.looked_up, "unanswered.test", 443, 5.0))
     held.start()
-    time.sleep(0.3)  # its lookup is under way
+    under_way(http._CALLS, "unanswered.test")
     try:
         for client, allowed in ((None, False), (reach.public_client(), True)):
             with measuring() as run, pytest.raises(ProviderError) as failed:
@@ -1028,7 +1068,7 @@ def test_no_lookup_to_begin_is_the_deployment_s_through_either_client_and_a_503_
             target=lambda: suppress_lookup(reach.check_public, "https://unanswered.test/x")
         )
         settings.start()
-        time.sleep(0.3)  # its lookup is under way, its own table full
+        under_way(http._SETTINGS, "unanswered.test")  # its own table full
         with pytest.raises(LookupUnavailable) as busy:
             reach.check_public("https://live.example/decide")
         assert busy.value.status == 503

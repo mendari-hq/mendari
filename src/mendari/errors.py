@@ -290,31 +290,42 @@ class DecisionUnrecorded(StoreBusy):
 
 
 # Work whose figures are an agent's (`providers.base.Run`, ADR-0029, point 4), as a refusal names
-# it, and what keeping it would say wrong once the deployment, not the agent, stopped one of its
-# calls: why nothing of it is kept (`EvaluationCut`).
+# it ("The evaluation was ... nothing of it", "The tests were ... nothing of them"), and what
+# keeping it would say wrong once the deployment, not the agent, stopped one of its calls: why
+# nothing of it is kept (`EvaluationCut`).
 FigureWork = Literal["evaluation", "tests", "written", "probe", "calibration"]
-_FIGURE_WORK: dict[str, tuple[str, str]] = {
+_FIGURE_WORK: dict[str, tuple[str, str, str, str]] = {
     "evaluation": (
         "The evaluation",
+        "was",
+        "it",
         "its report would count the calls it had left as answers that failed, which reads safer "
         "than the agent is",
     ),
     "tests": (
         "The tests",
+        "were",
+        "them",
         "a test whose call was not made would pass or fail by what this deployment did, not by "
         "what the agent does: one that expects no automation would pass",
     ),
     "written": (
         "The written evaluation",
+        "was",
+        "it",
         "its report would count the texts the agent was not asked for as texts it could not write",
     ),
     "probe": (
         "The probe",
+        "was",
+        "it",
         "a case or a variant the agent was not asked would read as one it leaves to a person, "
         "and a failure not found reads safer than the agent is",
     ),
     "calibration": (
         "The calibration",
+        "was",
+        "it",
         "a temperature fitted without the cases whose calls were not made is not the one these "
         "cases give",
     ),
@@ -333,10 +344,10 @@ class EvaluationUnrecorded(StoreBusy):
 
     def __init__(self, wait: StoreWait, *, calls_unkept: int = 0, work: FigureWork = "evaluation"):
         self.calls_unkept = calls_unkept
-        named = _FIGURE_WORK[work][0]
+        named, _, it, _ = _FIGURE_WORK[work]
         super().__init__(
             wait,
-            message=f"{named} ran but could not be kept, so nothing of it was saved: "
+            message=f"{named} ran but could not be kept, so nothing of {it} was saved: "
             f"the database was busy. {usage_said(calls_unkept)} Try again in a moment.",
         )
 
@@ -682,9 +693,9 @@ class EvaluationCut(Unavailable):
         self.status = cause.status
         self.calls_unkept = calls_unkept
         self.work = work
-        named, wrong = _FIGURE_WORK[work]
+        named, was, it, wrong = _FIGURE_WORK[work]
         super().__init__(
-            f"{named} was cut short, so nothing of it was saved: {wrong}. "
+            f"{named} {was} cut short, so nothing of {it} was saved: {wrong}. "
             f"{usage_said(calls_unkept)} {cause.advice[0].upper()}{cause.advice[1:]}."
             + (f" {road}" if road else "")
         )

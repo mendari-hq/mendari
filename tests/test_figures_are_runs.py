@@ -42,7 +42,7 @@ import pytest
 from mendari import Decision, load_agent
 from mendari.core.agent import Agent
 from mendari.core.spec import Outcome
-from mendari.errors import ConnectionsFull, EvaluationCut
+from mendari.errors import ConnectionsFull, EvaluationCut, EvaluationUnrecorded
 from mendari.evals import probe, resolve_dataset, written
 from mendari.evals.behaviour_tests import _outcome, run_behaviour_tests
 from mendari.evals.probe import Options
@@ -103,7 +103,37 @@ def cut(refused: pytest.ExceptionInfo[EvaluationCut], work: str) -> None:
         "connections",
         503,
     )
-    assert "was cut short, so nothing of it was saved" in str(refused.value)
+    assert said_of(work) in str(refused.value)
+
+
+NAMED = {
+    "evaluation": "The evaluation",
+    "tests": "The tests",
+    "written": "The written evaluation",
+    "probe": "The probe",
+    "calibration": "The calibration",
+}
+
+
+def said_of(work: str) -> str:
+    """How a refusal of `work` cut short begins: a sentence a person reads."""
+    if work == "tests":
+        return "The tests were cut short, so nothing of them was saved: "
+    return f"{NAMED[work]} was cut short, so nothing of it was saved: "
+
+
+@pytest.mark.parametrize("work", sorted(NAMED))
+def test_a_refusal_names_its_work_in_a_sentence_that_reads(work: str) -> None:
+    """Each kind of work a run is, cut short or run and not kept: its refusal is a sentence,
+    whatever the work's name ("The tests were ... nothing of them", where it said "The tests
+    was ... nothing of it")."""
+    cut_short = EvaluationCut(ConnectionsFull(), work=work)  # type: ignore[arg-type]
+    assert str(cut_short).startswith(said_of(work))
+    busy = EvaluationUnrecorded("lock", work=work)  # type: ignore[arg-type]
+    it = "them" if work == "tests" else "it"
+    assert str(busy).startswith(
+        f"{NAMED[work]} ran but could not be kept, so nothing of {it} was saved: the database "
+    )
 
 
 # -- behaviour tests ---------------------------------------------------------------------------

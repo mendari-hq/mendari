@@ -21,10 +21,10 @@ the services the server calls (`ConnectionsFull`) or a host short of what a conn
 (`OutOfResources`), carry a `Retry-After` drawn between 1 and 3 s (`retry_after_busy`): a fixed
 time would bring back together the callers that failed together; work a daily count cut short
 (`Exhausted`) is a `429` until midnight, and one its own account's rate limit cut short
-(`AccountRefused`) a `429` for a minute (`RATE_LIMIT_RETRY_S`). The
-security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a decision
-made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation run and not
-kept (`EvaluationUnrecorded`, `EvaluationCut`).
+(`AccountRefused`) a `429` with the provider's own time (`provider_s`: a minute where it named
+none). The security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a
+decision made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation
+run and not kept (`EvaluationUnrecorded`, `EvaluationCut`).
 
 **A `503` with a `Retry-After` kept nothing of the request** (`answered`): the guard keeps a
 record of what each request's route commits (`core/db.py` `keeping`), and a busy store met
@@ -213,8 +213,9 @@ def provider_s(named: float | None) -> int:
 def retry_headers(error: MendariError) -> dict[str, str]:
     """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, for a
     daily budget or quota, which start over at local midnight (and work one cut short,
-    `Exhausted`), for work a service's rate limit on this deployment's own account cut short (a
-    minute), and for a busy store, a full process, work a stop cut short, a wait for a connection
+    `Exhausted`), for work a service's rate limit on this deployment's own account cut short,
+    or a job waits for (the provider's own time, a minute where it named none: `provider_s`),
+    and for a busy store, a full process, work a stop cut short, a wait for a connection
     to the services the server calls and a host short of what one needs (drawn between 1 and 3
     s: sent again, another instance takes it, or this one once it has room). None where asking
     again soon changes nothing (a store that writes nothing, the deployment's own egress or

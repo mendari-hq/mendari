@@ -964,27 +964,28 @@ provider's `429` on your account says nothing of the agent, and says when to ask
 evaluation waits that time (65 s at most for one wait, so a limit counted by the minute is
 waited for and one counted by the hour or the day is not) and asks again, one call at a time
 from the first refusal. `mendari eval` waits as long as it takes: its calls over the calls your
-account answers a minute, in minutes. The evaluation route waits about two minutes in all, then
-answers `429` with the provider's time and says how many calls the account answered: ask for
-fewer cases, or run it as a job in the agent store, which keeps the cases it decides and goes on
-at the account's pace (the console waits when the job says `JobWaiting`). A job stops, with a
-refusal you must act on (`JobCaseUnfinished`), where it dropped a case it had paid calls for:
-most often because one case makes more calls than your account answers in the two minutes a
-slice may wait part-way through it (raise the limit), or because the limit is one counted by
-the hour or the day (advance the job again once it allows).
+account answers a minute, in minutes, and it prints nothing until its report, as on any run. The
+evaluation route waits about two minutes in all, then answers `429` with the provider's time and
+says how many calls the account answered: ask for fewer cases, or run it as a job in the agent
+store, which keeps the cases it decides and goes on at the account's pace (the console waits
+when the job says `JobWaiting`). A job stops, with a refusal you must act on
+(`JobCaseUnfinished`), where it dropped a case it had paid calls for: most often because one
+case makes more calls than your account answers in the two minutes a slice may wait part-way
+through it (raise the limit), or because the limit is one counted by the hour or the day
+(advance the job again once it allows).
 While an evaluation waits it uses your account's whole pace, so **live decisions on the same
 key are turned away and go to a person for as long as it runs**. If that matters, give
 evaluations a key of their own (`mendari eval` reads the same settings: another account behind
 `AI_GATEWAY_API_KEY` or `LLM_API_KEY`), run them when live traffic is low, or raise the limit.
 The same holds for `mendari test`, `probe`, `calibrate` and `written`, and for a draft's tests in
 the agent store: each waits your account out, and each is refused, with what stopped it, where
-this deployment and not the agent stopped one of its calls. What the agent's service does is the agent's, and kept
-as it is: every answer it gives, whatever its status and whoever holds its token, and a
-connection that fails, or runs past its own timeout or the decision's deadline, would do so for
-a live decision too. An evaluation that was paid for is kept as a decision's record is: its
-report, or a slice's cases, tried again until the decision deadline, else what its calls used is
-in the usage ledger, the answer is a `503` (`EvaluationUnrecorded`), and the security log says
-`eval.unrecorded`, with the reason.
+this deployment and not the agent stopped one of its calls. What the agent's service does is the
+agent's, and kept as it is: every answer it gives, whatever its status and whoever holds its
+token, and a connection that fails, or runs past its own timeout or the decision's deadline,
+would do so for a live decision too. An evaluation that was paid for is kept as a decision's
+record is: its report, or a slice's cases, tried again until the decision deadline, else what
+its calls used is in the usage ledger, the answer is a `503` (`EvaluationUnrecorded`), and the
+security log says `eval.unrecorded`, with the reason.
 
 **Liveness** is `GET /api/health/live`: answered with no thread, no credential and no database,
 so neither slow models nor a database outage make a liveness probe restart a server that is
