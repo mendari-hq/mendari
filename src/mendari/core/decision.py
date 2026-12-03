@@ -773,7 +773,10 @@ class Decision:
         inputs = well_formed(inputs)  # half a character is read as U+FFFD, wherever it is kept
         unread = tuple(sorted(set(unreadable)))
         unread_reasons = tuple(f"could not read {key}: {reason}" for key, reason in unread)
-        started = time.perf_counter()
+        # Its time, read on the deadlines' clock, and what of it was Mendari's own so far: in a
+        # run that waits, a case's latency counts the agent's side only, as its deadline does
+        # (`providers/deadline.py` `own_s`). A live decision's is the whole, as before.
+        started, own_before = deadline.now(), deadline.own_s()
         # Until when its record is tried (`_record`): the decision's deadline, an instant of
         # `time.monotonic`, which starts at the provider loop when nothing started it before.
         record_until = due_at if due_at is not None else due(self.deadline_s)
@@ -965,7 +968,7 @@ class Decision:
             fallback=manifest.policy.fallback if policy.outcome in _FALLBACK else None,
             errors=failures,
             rule=policy.rule,
-            latency_ms=(time.perf_counter() - started) * 1000,
+            latency_ms=max(0.0, deadline.now() - started - (deadline.own_s() - own_before)) * 1000,
             cost_usd=cost,
             input_tokens=tokens_in,
             output_tokens=tokens_out,

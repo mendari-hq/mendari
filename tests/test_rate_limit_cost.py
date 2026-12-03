@@ -1,0 +1,708 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0029, "What it costs: Evaluations": what an evaluation costs on a model account at its
+rate limit, by each road (re-check 4, R4-3, whose reproduction this is, with assertions).
+
+The deployment's model account admits LIMIT calls a window and turns the rest away with an
+honest time to the window's end (`Account`: a fraction of a second here, standing for the minute
+providers count by, so the measurement takes seconds). The triage fixture's `examples` dataset is
+12 cases, one model call each (its two slots share a call). Three roads:
+
+  1. the server's route (`POST .../evals`, eight cases at once),
+  2. `mendari eval` (`evaluation(..., workers=1)`, and eight workers),
+  3. an evaluation job (`advance`, one case after another, a slice at a time).
+
+Before, at 6 and at 11 calls a window each road was cut at the first call turned away, five
+tries in five, with 30 and 55 calls billed for nothing kept; only at 12 did anything finish. Each
+road finishes now, at 1 call a window as at 11, and the account answers 12 calls: none is billed
+twice for a case that is kept. Then what bounds the waiting: a request's run waits about two
+windows in all and says what the account answered; a job goes at the account's pace, pays for no
+call twice unasked, and holds its claim for a wait part-way through a case.
+
+Nothing asserted here depends on the machine's speed: a slower machine meets fewer refusals, and
+finishes the same. That a run does wait, and in turn, is `tests/test_account_pace.py`'s, on a
+clock of its own. Each runs on SQLite and Postgres (`db_target`)."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from mendari.core import tenancy
+from mendari.core.agent import Agent
+from mendari.core.audit import AuditStore
+from mendari.core.decision import CallBudget, Decision
+from mendari.errors import (
+    EvaluationCut,
+    JobCaseUnfinished,
+    JobWaiting,
+    Unavailable,
+)
+from mendari.evals import store_jobs
+from mendari.evals.harness import evaluation, resolve_dataset
+from mendari.evals.store_jobs import JobStore
+from mendari.providers import deadline, http, pace
+from mendari.providers.llm import LlmProvider
+from mendari.server import agent_routes
+from tests.test_account_pace import Clock
+from tests.test_store_busy import server
+from tests.test_store_jobs import _copy
+from tests.test_store_uploads import ORG_A, Store, store_world
+from tests.test_usage_ledger import completion, even, gateway
+
+EVALS = "/api/agents/mendari-test/triage/evals"
+DATASET = {"dataset": "examples"}
+LLM = {"router": "llm", "screen": "llm"}
+CASES = 12
+# The account's window: a minute, in a third of a second.
+WINDOW_S = 0.3
+# What ends within a wait's step, on a loaded machine: far under the wait it ended.
+ENDED_WITHIN_S = 20.0
+
+
+class Account:
+    """A model account that admits `limit` calls each window of `WINDOW_S`, and turns the rest
+    away naming the milliseconds to the window's end (`after`: another time, in seconds, named
+    in their place)."""
+
+    def __init__(self, limit: int, *, after: float | None = None) -> None:
+        self.limit, self.after = limit, after
+        self.lock = threading.Lock()
+        self.opened = 0.0
+        self.in_window = 0
+        self.answered = 0  # the calls it answered, and bills
+        self.refused = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        with self.lock:
+            now = time.monotonic()
+            if now - self.opened >= WINDOW_S:
+                self.opened, self.in_window = now, 0
+            if self.in_window >= self.limit:
+                self.refused += 1
+                if self.after is not None:
+                    return httpx.Response(429, headers={"retry-after": str(self.after)})
+                left = max(1, math.ceil((WINDOW_S - (now - self.opened)) * 1000))
+                return httpx.Response(429, headers={"retry-after-ms": str(left)})
+            self.in_window += 1
+            self.answered += 1
+        return httpx.Response(200, json=completion(even(request)))
+
+
+@pytest.fixture(autouse=True)
+def as_it_comes(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The window is a minute scaled to a third of a second, and so is what goes with it: the
+    2 s a call that does not wait waits before its one try more (`http.MAX_RETRY_WAIT_S`: as
+    2 s of a minute), so that what a road did before is what it does here without the fix; and
+    the doubling that keeps a provider that names nothing from being asked at once (half a
+    second: `tests/test_account_pace.py`), which would make each window a second. And the
+    process serves."""
+    monkeypatch.setattr(http, "MAX_RETRY_WAIT_S", WINDOW_S * 2 / 60)
+    monkeypatch.setattr(pace, "BACKOFF_S", 0.001)
+    monkeypatch.setattr(deadline, "_STOP", None)
+    yield
+    deadline._STOP = None
+
+
+def ledger(store: AuditStore) -> tuple[int, int]:
+    """The evaluation calls the usage ledger holds: sent, and answered with a price."""
+    rows = [row for row in store.usage_ledger() if row["purpose"] == "evaluation"]
+    return sum(int(r["calls"]) for r in rows), sum(int(r["priced_calls"]) for r in rows)
+
+
+# -- the route ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("limit", [1, 6, 11, 12])
+def test_the_route_finishes_at_its_account_s_pace_and_no_call_is_billed_twice(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    account = Account(limit)
+    gateway(monkeypatch, account)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 200, answer.text
+    report = answer.json()
+    assert report["errors"] == {}  # no case counted as turned away
+    assert sum(report["decisions"]["outcome_counts"].values()) == CASES
+    assert account.answered == CASES  # each case's call, billed once
+    assert len(client.get("/api/evals").json()) == 1
+    with AuditStore(db_target) as store:
+        assert ledger(store) == (CASES, CASES)  # each call counted once, whatever it waited
+
+
+def test_the_route_waits_about_two_windows_in_all_then_says_what_the_account_answered(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request has a caller holding it open and a platform that may end it: its run waits for
+    its model account a bounded time in all (two windows; here 0.5 s of them), and is then cut
+    with the provider's own time and how many calls the account answered, so that a person can
+    size `limit`. Nothing is saved, and what its calls used is counted, once."""
+    monkeypatch.setattr(agent_routes, "REQUEST_PATIENCE_S", 0.5)
+    account = Account(1)
+    gateway(monkeypatch, account)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 429, answer.text
+    assert answer.headers["retry-after"] == "1"  # the provider's own time, in whole seconds
+    said = answer.json()
+    assert said["error"] == EvaluationCut.__name__
+    detail = said["detail"]
+    assert "rate limit" in detail and "waited for the account as long as it may" in detail
+    calls = "call" if account.answered == 1 else "calls"
+    assert f"the account answered {account.answered} of its {calls} in" in detail
+    assert "asked 8 cases at once" in detail and "starts it over" in detail
+    assert "`limit`" in detail and "evaluation job" not in detail  # none is served here
+    assert 0 < account.answered < CASES
+    assert client.get("/api/evals").json() == []
+    with AuditStore(db_target) as store:
+        sent, priced = ledger(store)
+    assert priced == account.answered and sent >= priced  # what was billed, counted once
+
+
+@pytest.mark.parametrize("named", [3600, 86_400])
+def test_a_limit_counted_by_the_hour_or_the_day_is_not_waited_for_by_the_route(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, named: int
+) -> None:
+    account = Account(4, after=named)
+    gateway(monkeypatch, account)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    began = time.monotonic()
+    answer = client.post(EVALS, json=DATASET)
+    assert time.monotonic() - began < ENDED_WITHIN_S  # no hour was waited for
+    assert answer.status_code == 429, answer.text
+    assert answer.headers["retry-after"] == str(named)  # the provider's own time
+    detail = answer.json()["detail"]
+    assert "a limit counted by the hour or the day" in detail
+    assert f"ask again in {'60 min' if named == 3600 else '24 h'}" in detail
+    assert account.answered == 4 and client.get("/api/evals").json() == []
+
+
+def test_what_the_route_says_names_each_road_only_where_it_exists() -> None:
+    """The refusal's words belong to the road. The route asked eight cases at once (or one,
+    where no provider is remote), asking again starts it over, and fewer cases can be asked for.
+    A job is named only where this deployment runs jobs on a model, and the command only for an
+    agent a command can read: a store version lives in the database."""
+    here = agent_routes._road(8, job=True, command=True)
+    assert "asked 8 cases at once" in here and "starts it over" in here and "`limit`" in here
+    assert "evaluation job (in the Agent store, under Results)" in here
+    assert "goes on at the account's pace" in here and "`mendari eval`" in here
+    no_job = agent_routes._road(8, job=False, command=True)
+    assert "evaluation job" not in no_job and "`limit`" in no_job and "`mendari eval`" in no_job
+    a_store_version = agent_routes._road(8, job=True, command=False)
+    assert "evaluation job" in a_store_version and "mendari eval" not in a_store_version
+    assert "asked one case at a time" in agent_routes._road(1, job=False, command=False)
+
+
+def test_a_job_is_a_road_only_where_one_on_a_model_can_be_made() -> None:
+    """A job on an `llm` variant needs the agent store on (which a deployment has only with
+    sign-in, and only a person makes a job) and its organizations' evaluation quota (`eval_llm`).
+    Where either is missing, making one is refused, so no refusal names it."""
+    assert agent_routes.jobs_on_a_model(store_on=True, org_limits={"eval_llm": 20})
+    assert not agent_routes.jobs_on_a_model(store_on=False, org_limits={"eval_llm": 20})
+    assert not agent_routes.jobs_on_a_model(store_on=True, org_limits={"llm": 20, "decisions": 9})
+
+
+# -- `mendari eval` ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("workers", [1, 8])
+@pytest.mark.parametrize("limit", [1, 6, 11, 12])
+def test_mendari_eval_finishes_at_its_account_s_pace(
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, limit: int, workers: int
+) -> None:
+    """The command has no platform over it and nobody's request open: it waits as long as a
+    limit counted by the minute takes (`--workers 1` asked one case at a time, and was cut at
+    the seventh all the same)."""
+    account = Account(limit)
+    gateway(monkeypatch, account)
+    decision = Decision(triage_agent, providers=LLM)
+    run = evaluation(decision, resolve_dataset(triage_agent, "examples"), workers=workers)
+    assert run.report["errors"] == {}
+    assert sum(run.report["decisions"]["outcome_counts"].values()) == CASES
+    assert account.answered == CASES
+    assert sum(used.calls for used in run.usage.values()) == CASES
+
+
+def test_mendari_eval_stopped_by_hand_ends_its_waits_at_once(
+    triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C, or an error on one thread, while others wait a minute for the account: each wait
+    ends at the run's mark, where the command sat out the minute on each thread."""
+    waiting = threading.Event()
+
+    def a_minute(request: httpx.Request) -> httpx.Response:
+        waiting.set()
+        return httpx.Response(429, headers={"retry-after": "60"})
+
+    gateway(monkeypatch, a_minute)
+    decision = Decision(triage_agent, providers=LLM)
+    decide = decision.decide
+    first = threading.Lock()
+
+    def stopped_by_hand(inputs: Any) -> Any:
+        if first.acquire(blocking=False):  # the first case: Ctrl-C lands on its thread
+            assert waiting.wait(60)
+            raise KeyboardInterrupt
+        return decide(inputs)
+
+    monkeypatch.setattr(decision, "decide", stopped_by_hand)
+    began = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        evaluation(decision, resolve_dataset(triage_agent, "examples"), workers=4)
+    assert time.monotonic() - began < ENDED_WITHIN_S
+
+
+# -- an evaluation job --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def world(db_target: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+    yield from store_world(db_target, tmp_path, monkeypatch)
+
+
+def jobs_on(
+    world: Store,
+    *,
+    calls_a_case: int = 1,
+    served: Agent | None = None,
+    clock: Any = time.monotonic,
+) -> JobStore:
+    """Jobs whose decisions ask the model account: one call a case, or `calls_a_case` (the
+    router asked that many times less one, `repeat`, and the screen once). `served`: an agent
+    this deployment serves from disk, which a job may run by its id."""
+    budget = CallBudget(world.db, {"llm": 100_000}, org_limits={"eval_llm": 100_000})
+
+    def decision_for(agent: Agent, variants: Any) -> Decision:
+        decision = Decision(
+            agent,
+            providers=dict(variants),
+            budget=budget.for_evaluation(),
+            deadline_s=15,
+            origin_cap=False,
+        )
+        if calls_a_case > 1:
+            router = decision.providers["router"]
+            assert isinstance(router, LlmProvider)
+            router.settings = router.settings.model_copy(update={"repeat": calls_a_case - 1})
+        return decision
+
+    return JobStore(
+        world.client.app.state.agent_store,  # type: ignore[attr-defined]
+        served=lambda: {} if served is None else {served.id: served},
+        decision_for=decision_for,
+        clock=clock,
+    )
+
+
+def a_job(jobs: JobStore, world: Store, *, served: Agent | None = None) -> str:
+    """A job on a store version of clinic-a's, or on `served`, an agent served here."""
+    target: dict[str, Any] = {"digest": _copy(world)} if served is None else {"agent": served.id}
+    made = jobs.create(
+        ORG_A,
+        by="user-1",
+        dataset={"name": "examples"},
+        variants=LLM,
+        limits={"eval_llm": 100_000},
+        **target,
+    )
+    return str(made["id"])
+
+
+def advanced(
+    jobs: JobStore, job_id: str, *, tries: int = 400, sleep: Callable[[float], None] = time.sleep
+) -> tuple[dict[str, Any], list[Any]]:
+    """The job advanced as the console advances it: again at once while it runs, again after the
+    provider's own time where it is told to wait (`JobWaiting`), and no further at any other
+    refusal. The job as it is then, and each refusal met."""
+    refusals: list[Any] = []
+    with tenancy.acting_for(ORG_A):
+        for _ in range(tries):
+            try:
+                state = jobs.advance(ORG_A, job_id)
+            except JobWaiting as waiting:
+                refusals.append(waiting)
+                sleep(waiting.turned.named_s or 0.0)
+                continue
+            except Unavailable as refused:
+                refusals.append(refused)
+                break
+            if state["state"] in ("done", "failed"):
+                break
+        return jobs.job(ORG_A, job_id), refusals
+
+
+def report_of(jobs: JobStore, job: dict[str, Any]) -> dict[str, Any]:
+    with jobs.store._db.session(exclusive=False) as db:
+        row = db.one("SELECT report FROM eval_reports WHERE id = ?", (job["report_id"],))
+    return dict(json.loads(row["report"]))
+
+
+@pytest.mark.parametrize("limit", [1, 6, 11, 12])
+def test_a_job_finishes_at_its_account_s_pace_and_no_call_is_billed_twice(
+    world: Store, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """A wait that ends inside the slice's own time is waited, and the slice goes on."""
+    account = Account(limit)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world)
+    job, refusals = advanced(jobs, a_job(jobs, world))
+    assert (job["state"], job["done"], refusals) == ("done", CASES, [])
+    assert report_of(jobs, job)["errors"] == {}
+    assert account.answered == CASES
+    assert ledger(world.db) == (CASES, CASES)
+
+
+@pytest.mark.parametrize("limit", [1, 5])
+def test_a_wait_a_slice_has_not_the_time_for_ends_it_with_nothing_paid_and_the_job_goes_on(
+    world: Store, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """The first call of a case, turned away with a wait the slice has not the time left for
+    (here it has none): the slice ends there. The cases before it are kept, nothing was paid for
+    the one turned away, and a slice with no case to keep answers `JobWaiting`: a `429` with the
+    provider's own time, after which the job goes on. So the job goes at the account's pace,
+    where each slice was thrown away whole."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    account = Account(limit)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world)
+    job, refusals = advanced(jobs, a_job(jobs, world))
+    assert (job["state"], job["done"]) == ("done", CASES)
+    assert all(isinstance(refusal, JobWaiting) for refusal in refusals), refusals
+    for waiting in refusals:
+        assert waiting.status == 429 and 0 < waiting.turned.named_s <= WINDOW_S
+        assert "Nothing was paid for that case" in str(waiting)
+    assert report_of(jobs, job)["errors"] == {}
+    assert account.answered == CASES  # no call billed twice
+    sent, priced = ledger(world.db)
+    assert priced == CASES and sent == CASES + len(refusals)  # each turned away, counted once
+
+
+def test_a_job_waiting_says_how_far_it_is_and_when_to_advance_it(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    account = Account(1, after=30)  # the provider names 30 s, which the slice has not
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world)
+    job_id = a_job(jobs, world)
+    with tenancy.acting_for(ORG_A):
+        first = jobs.advance(ORG_A, job_id)
+        assert (first["state"], first["done"]) == ("running", 1)
+        with pytest.raises(JobWaiting) as waiting:
+            jobs.advance(ORG_A, job_id)
+    assert waiting.value.turned.named_s == 30
+    assert "keeps the 1 of 12 cases" in str(waiting.value)
+    assert "Advance it again in 30 s" in str(waiting.value)
+    row = jobs.job(ORG_A, job_id)
+    assert (row["state"], row["done"]) == ("running", 1)
+    with jobs.store._db.session(exclusive=False) as db:
+        claim = db.one("SELECT claim, claimed_until FROM store_jobs WHERE id = ?", (job_id,))
+    assert (claim["claim"], claim["claimed_until"]) == (None, None)  # given back: taken at once
+
+
+# -- a case of several calls: a job advances, or refuses without paying twice unasked ---------
+
+CALLS_A_CASE = 4
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 4, 5])
+def test_a_case_part_way_through_is_waited_out_and_the_job_advances_at_any_limit(
+    world: Store, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """The property, where the account admits fewer calls a window than one case makes. A case
+    whose first calls were answered and whose next is turned away has calls paid for: dropped,
+    it would be decided again from its first call and pay for them twice, slice after slice,
+    with the job never moving. So the slice waits it out, holding its claim for the wait. The
+    job is done, and the account answered each case's four calls once: 48, never more."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)  # no wait ends inside a slice
+    account = Account(limit)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=CALLS_A_CASE)
+    job, refusals = advanced(jobs, a_job(jobs, world))
+    assert (job["state"], job["done"]) == ("done", CASES)
+    assert all(isinstance(refusal, JobWaiting) for refusal in refusals), refusals
+    assert account.answered == CASES * CALLS_A_CASE  # paid for once
+    sent, priced = ledger(world.db)
+    assert priced == CASES * CALLS_A_CASE and sent == priced + len(refusals)
+
+
+def test_a_slice_renews_its_claim_for_a_wait_part_way_through_a_case(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice outlives its claim no sooner for having waited: before it waits part-way through
+    a case it renews its claim by the wait, so the wait is not spent from the claim, and another
+    call that asks for the slice meanwhile finds it held and does nothing."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    account = Account(1, after=2)  # each call after the first of a window waits 2 s
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=2)
+    job_id = a_job(jobs, world)
+    hold = JobStore._hold
+    renewed: list[tuple[datetime, datetime, bool, dict[str, Any], int]] = []
+
+    def claimed_until(job: str) -> datetime | None:
+        with jobs.store._db.session(exclusive=False) as db:
+            row = db.one("SELECT claimed_until FROM store_jobs WHERE id = ?", (job,))
+        return (
+            None if row["claimed_until"] is None else datetime.fromisoformat(row["claimed_until"])
+        )
+
+    def watched(self: JobStore, org: str, job: str, claim: str, until: datetime) -> bool:
+        before = claimed_until(job)
+        assert before is not None
+        held = hold(self, org, job, claim, until)
+        other = self.advance(org, job)  # another call, while this one is about to wait
+        renewed.append((before, until, held, other, account.answered))
+        return held
+
+    monkeypatch.setattr(JobStore, "_hold", watched)
+    assert claimed_until(job_id) is None
+    began = datetime.now(UTC)
+    with tenancy.acting_for(ORG_A):
+        state = jobs.advance(ORG_A, job_id)
+    assert state["done"] == 1 and account.answered == 2
+    ((before, until, held, other, answered_then),) = renewed
+    assert held and until - before == timedelta(seconds=2)  # by the wait it was told
+    assert claimed_until(job_id) is None  # kept, and the claim given back
+    # The claim it was renewed from is the one this call took: 120 s from when it began.
+    assert (
+        timedelta(0)
+        <= before - began - timedelta(seconds=store_jobs.CLAIM_SECONDS)
+        < (timedelta(seconds=ENDED_WITHIN_S))
+    )
+    # The other call did nothing: it decided no case and sent no call.
+    assert (other["state"], other["done"], answered_then) == ("running", 0, 1)
+
+
+def test_a_wait_longer_than_a_window_part_way_through_a_case_drops_it_and_says_so(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the provider names a time no run waits for (an hour here: a limit counted by the
+    hour or the day), part-way through a case: the case is dropped with what it paid counted,
+    and the answer is one nothing advances the job from by itself, since decided again the case
+    would pay for its first call again. The words say what the limit is and when to go on."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    account = Account(1, after=3600)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=2)
+    job, refusals = advanced(jobs, a_job(jobs, world))
+    (refused,) = refusals
+    assert isinstance(refused, JobCaseUnfinished) and refused.status == 429
+    assert (refused.why, refused.kept, refused.calls_unkept) == ("refusal", 0, 0)
+    said = str(refused)
+    assert "part-way through it and said to ask again in 60 min" in said
+    assert "a slice waits no more than 65 s for one refusal" in said
+    assert "a limit counted by the hour or the day: advance the job again once it allows" in said
+    assert "pays for those calls again, so nothing advances it by itself" in said
+    assert "one case of this job makes more calls" not in said  # nothing shows that
+    assert (job["state"], job["done"]) == ("running", 0)
+    assert account.answered == 1  # the case's first call, paid for once
+    sent, priced = ledger(world.db)
+    assert (sent, priced) == (2, 1)  # and counted: the call answered, the call turned away
+    with jobs.store._db.session(exclusive=False) as db:
+        claim = db.one("SELECT claim FROM store_jobs WHERE id = ?", (job["id"],))
+    assert claim["claim"] is None  # given back
+
+
+def test_a_slice_waits_part_way_through_a_case_no_longer_than_a_request_may(
+    world: Store, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice is a request too: the waits it renews its claim for are bounded in all, as a
+    request's run's are. Past them the case is dropped, counted, and refused as above. A slice
+    that kept no case then says that one case does not fit this account, and what to do: raise
+    the limit, and, for a job on an agent served here, the command, which a store version has
+    not (it lives in the database)."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    monkeypatch.setattr(store_jobs, "REQUEST_PATIENCE_S", 0.5)
+    said = {}
+    accounts: list[Account] = []
+    gateway(monkeypatch, lambda request: accounts[-1](request))  # each job its own account
+    for served in (None, triage_agent):
+        account = Account(1, after=0.3)  # four calls a case: three waits of 0.3 s, past 0.5 s
+        accounts.append(account)
+        jobs = jobs_on(world, calls_a_case=CALLS_A_CASE, served=served)
+        before = ledger(world.db)
+        job, refusals = advanced(jobs, a_job(jobs, world, served=served))
+        (refused,) = refusals
+        assert isinstance(refused, JobCaseUnfinished)
+        assert (refused.why, refused.kept) == ("patience", 0)
+        assert (job["state"], job["done"]) == ("running", 0)
+        sent, priced = (now - then for now, then in zip(ledger(world.db), before, strict=True))
+        assert priced == account.answered == 2 and sent == 3  # paid once, counted once
+        said[served is not None] = str(refused)
+    for words in said.values():
+        assert "part-way through a case no more than 1 s in all" in words
+        assert "one case of this job makes more calls than the account answers" in words
+        assert "Raise the account's limit" in words
+    assert "`mendari eval`" in said[True] and "mendari eval" not in said[False]
+
+
+def test_a_slice_that_cannot_renew_its_claim_does_not_wait(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wait the claim could not be renewed for is not made: waited all the same, it would be
+    spent from the claim, and another call could take the slice and pay for its cases again."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    monkeypatch.setattr(JobStore, "_hold", lambda *args: False)  # the store too busy to say
+    account = Account(1, after=0.3)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=2)
+    began = time.monotonic()
+    job, refusals = advanced(jobs, a_job(jobs, world))
+    (refused,) = refusals
+    assert isinstance(refused, JobCaseUnfinished) and refused.why == "claim"
+    assert "could not hold its claim on the job for the wait" in str(refused)
+    assert "Advance it again in a moment" in str(refused)
+    assert "one case of this job makes more calls" not in str(refused)
+    assert (job["state"], job["done"]) == ("running", 0) and account.answered == 1
+    assert time.monotonic() - began < ENDED_WITHIN_S
+
+
+# -- the property, in a minute's own proportions --------------------------------------------------
+
+
+@pytest.fixture
+def minute(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """Time that passes only where a wait is slept: the deadlines' clock, the pace's sleep and a
+    job's own clock (`jobs_on(clock=)`). A minute's window then takes none of the test's time,
+    so the figures are the real ones (a window of 60 s, a slice of 20 s, what a slice waits
+    part-way through a case, 130 s) and no load on the machine changes what is measured."""
+    made = Clock()
+    monkeypatch.setattr(deadline, "_now", made)
+    monkeypatch.setattr(pace, "_sleep", made.sleep)
+    return made
+
+
+class ByTheMinute:
+    """A model account that admits `limit` calls each minute of the test's clock, and turns the
+    rest away naming the time to the minute's end."""
+
+    def __init__(self, clock: Clock, limit: int) -> None:
+        self.clock, self.limit = clock, limit
+        self.lock = threading.Lock()
+        self.opened = clock()
+        self.in_window = 0
+        self.answered = 0  # the calls it answered, and bills
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        with self.lock:
+            now = self.clock()
+            if now - self.opened >= 60:
+                self.opened, self.in_window = now, 0
+            if self.in_window >= self.limit:
+                left = 60 - (now - self.opened)
+                return httpx.Response(429, headers={"retry-after-ms": str(left * 1000)})
+            self.in_window += 1
+            self.answered += 1
+        return httpx.Response(200, json=completion(even(request)))
+
+
+@pytest.mark.parametrize("calls_a_case", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_a_job_advances_or_refuses_and_never_pays_twice_unasked(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock, limit: int, calls_a_case: int
+) -> None:
+    """The property, where an account admits fewer calls a minute than one case makes: advanced
+    as the console advances it, a job either gets to its end, each call of each case paid for
+    once, or stops at a refusal nothing goes on from by itself, having paid for no call twice.
+    Never the third thing, which dropping a case part-way through would be: each slice paying
+    for the case's first calls, meeting the refusal, dropping the case, and the next slice the
+    same, for ever.
+
+    Which of the two is what a slice may wait part-way through a case, 130 s: at one call a
+    minute a case of three calls waits two minutes and is decided, and a case of four would
+    wait three and is not."""
+    account = ByTheMinute(minute, limit)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=calls_a_case, clock=minute)
+    job, refusals = advanced(jobs, a_job(jobs, world), sleep=minute.sleep)
+    stopped = [refused for refused in refusals if not isinstance(refused, JobWaiting)]
+    sent, priced = ledger(world.db)
+    assert priced == account.answered and sent >= priced  # each call billed, counted once
+    if not stopped:
+        assert (job["state"], job["done"]) == ("done", CASES)
+        assert account.answered == CASES * calls_a_case  # and paid for once
+        assert report_of(jobs, job)["errors"] == {}
+    else:
+        (refused,) = stopped  # the helper went no further, as the console does not
+        assert isinstance(refused, JobCaseUnfinished)
+        assert (refused.why, refused.kept, refused.status) == ("patience", 0, 429)
+        assert (job["state"], job["done"]) == ("running", 0)
+        assert 0 < account.answered < calls_a_case  # the calls of the one case, once
+    assert bool(stopped) == (limit == 1 and calls_a_case >= 4)
+
+
+def test_a_case_dropped_after_cases_kept_still_stops_the_job_there(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice that kept cases and then dropped one it had paid for keeps them, and still
+    answers so that nothing goes on by itself: the next slice would begin with the dropped
+    case and pay for its first call again."""
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 30.0)
+
+    class Daily(Account):
+        """Admits `limit` calls in all, then names an hour: a limit counted by the day."""
+
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            with self.lock:
+                if self.answered >= self.limit:
+                    self.refused += 1
+                    return httpx.Response(429, headers={"retry-after": "3600"})
+                self.answered += 1
+            return httpx.Response(200, json=completion(even(request)))
+
+    account = Daily(5)  # two cases of two calls, and the third case's first call
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=2)
+    job, refusals = advanced(jobs, a_job(jobs, world))
+    (refused,) = refusals
+    assert isinstance(refused, JobCaseUnfinished) and refused.kept == 2
+    assert "The job keeps the 2 of 12 cases" in str(refused)
+    assert "one case of this job makes more calls" not in str(refused)
+    assert (job["state"], job["done"]) == ("running", 2)
+    assert account.answered == 5
+    assert ledger(world.db) == (6, 5)
+
+
+# -- a stop -------------------------------------------------------------------------------------
+
+
+def test_a_stop_ends_an_evaluation_waiting_for_its_account_and_it_is_not_kept(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route's run is waiting a minute for its account when the server is told to stop: the
+    wait ends with the signal, the answer is a `503` to send again, and nothing is kept."""
+    monkeypatch.setenv("MENDARI_DRAIN_S", "5")
+    waiting = threading.Event()
+    calls: list[int] = []
+
+    def a_minute(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        waiting.set()
+        return httpx.Response(429, headers={"retry-after": "60"})
+
+    gateway(monkeypatch, a_minute)
+    client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    answered: list[Any] = []
+    asking = threading.Thread(target=lambda: answered.append(client.post(EVALS, json=DATASET)))
+    began = time.monotonic()
+    asking.start()
+    assert waiting.wait(60)
+    client.app.state.stop.begin()  # type: ignore[attr-defined]
+    asking.join(120)
+    assert time.monotonic() - began < ENDED_WITHIN_S  # not the minute
+    (answer,) = answered
+    assert answer.status_code == 503, answer.text
+    assert answer.json()["error"] == EvaluationCut.__name__
+    assert "told to stop" in answer.json()["detail"] and "retry-after" in answer.headers
+    assert len(calls) <= 8  # those sent before the first was turned away, and none after
+    deadline._STOP = None
+    assert client.get("/api/evals").json() == []

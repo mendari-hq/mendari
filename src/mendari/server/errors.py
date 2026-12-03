@@ -35,6 +35,7 @@ security log), unless the route says what was done in its own shape first.
 
 from __future__ import annotations
 
+import math
 import random
 import re
 from collections.abc import Mapping
@@ -64,6 +65,8 @@ from mendari.errors import (
     FhirError,
     FhirStructureError,
     InvitationRefused,
+    JobCaseUnfinished,
+    JobWaiting,
     LabelError,
     LookupUnavailable,
     MendariError,
@@ -115,8 +118,10 @@ _STATUS = {
 # The least and the most `Retry-After` a busy store's 503 gives, in whole seconds.
 BUSY_RETRY_S = (1, 3)
 # The `Retry-After` of work that a service's rate limit on this deployment's own account cut short
-# (`AccountRefused`): providers count their limits by the minute (requests and tokens a minute).
+# (`AccountRefused`) where the provider named no time of its own: providers count their limits by
+# the minute (requests and tokens a minute). And the longest one sent: a day.
 RATE_LIMIT_RETRY_S = 60
+LONGEST_RETRY_S = 86_400
 # A provider that cannot answer: not set up here, or the upstream service failed; never a client
 # error.
 _PROVIDER_STATUS = {
@@ -172,6 +177,8 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
         said: dict[str, Any] = {"error": type(error).__name__, "detail": str(error)}
         if isinstance(error, InvitationRefused):  # which refusal: a fixed code
             said["reason"] = error.reason
+        if isinstance(error, JobWaiting):  # the seconds to wait, for a caller that reads no header
+            said["retry_after"] = provider_s(error.turned.named_s)
         return JSONResponse(identified(said), status, headers=headers)
     if isinstance(error, FhirStructureError):
         return operation_outcome(status, [{"code": "structure", **i} for i in error.issues])
@@ -194,6 +201,15 @@ def retry_after_busy() -> int:
     return random.randint(least, most)
 
 
+def provider_s(named: float | None) -> int:
+    """The `Retry-After` of work this deployment's own model account's rate limit stopped: the
+    provider's own time, in whole seconds (rounded up, a day at most), or a minute where it
+    named none: providers count their limits by the minute."""
+    if not named or named <= 0:
+        return RATE_LIMIT_RETRY_S
+    return min(math.ceil(named), LONGEST_RETRY_S)
+
+
 def retry_headers(error: MendariError) -> dict[str, str]:
     """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, for a
     daily budget or quota, which start over at local midnight (and work one cut short,
@@ -210,7 +226,9 @@ def retry_headers(error: MendariError) -> dict[str, str]:
     elif spent or isinstance(cause, Exhausted):
         seconds = clock.seconds_until_tomorrow()
     elif isinstance(cause, AccountRefused) and cause.reason == "rate_limited":
-        seconds = RATE_LIMIT_RETRY_S
+        seconds = provider_s(cause.turned.named_s if cause.turned is not None else None)
+    elif isinstance(error, JobWaiting):
+        seconds = provider_s(error.turned.named_s)
     elif isinstance(
         cause,
         StoreBusy | Overloaded | Stopping | ConnectionsFull | OutOfResources | LookupUnavailable,
@@ -251,6 +269,22 @@ def log_cut(error: EvaluationCut) -> None:
     as `count`, the remote calls whose usage the ledger could not keep either."""
     security_log.event(
         "eval.unrecorded", outcome="error", reason=error.reason, count=error.calls_unkept
+    )
+
+
+def log_job(error: JobWaiting | JobCaseUnfinished) -> None:
+    """The security log's line for an evaluation job's slice that ended at this deployment's own
+    model account's rate limit (ADR-0029, point 4): `eval.waiting` for one that paid for nothing
+    and goes on after the provider's own time (as `count`, those seconds), `eval.unrecorded` for
+    a case it had paid calls for and dropped (`rate_limited`; as `count`, the remote calls whose
+    usage the ledger could not keep either)."""
+    if isinstance(error, JobWaiting):
+        security_log.event(
+            "eval.waiting", reason="rate_limited", count=provider_s(error.turned.named_s)
+        )
+        return
+    security_log.event(
+        "eval.unrecorded", outcome="error", reason="rate_limited", count=error.calls_unkept
     )
 
 
@@ -346,6 +380,8 @@ def add_error_handlers(app: FastAPI, *, csp: str) -> None:
                 log_busy(error)
             elif isinstance(error, EvaluationCut):
                 log_cut(error)
+            elif isinstance(error, JobWaiting | JobCaseUnfinished):
+                log_job(error)
             return unavailable_response(request.url.path, error)
         status = next((code for kind, code in _STATUS.items() if isinstance(error, kind)), 400)
         if isinstance(error, SmartError | AuthError):

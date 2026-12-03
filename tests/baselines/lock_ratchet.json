@@ -76,6 +76,7 @@
     "mendari.core.written:WrittenStore.record_grades": 6,
     "mendari.evals.store_jobs:JobStore._fail": 2,
     "mendari.evals.store_jobs:JobStore._finish": 5,
+    "mendari.evals.store_jobs:JobStore._hold": 1,
     "mendari.evals.store_jobs:JobStore._keep": 3,
     "mendari.evals.store_jobs:JobStore._release": 1,
     "mendari.evals.store_jobs:JobStore.advance": 2,

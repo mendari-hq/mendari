@@ -17,7 +17,7 @@
 import { connectionDialog, connectionWords } from "./connection.js";
 import { holdsFor, originBadge, agentOptions } from "./manifest.js";
 import { views, wire } from "./router.js";
-import { $, actionDialog, api, emptyState, esc, focusHeading, icon, may, signedIn, state, time, toast, toastError } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, may, signedIn, state, time, toast, toastError } from "./ui.js";
 
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 const short = (digest) => esc(String(digest ?? "").replace("sha256:", "").slice(0, 12));
@@ -305,10 +305,13 @@ async function evaluate(digest, name) {
     run: async (form) => {
       const progress = form.querySelector("[data-progress]");
       let job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
-      const id = encodeURIComponent(job.id);
       for (let i = 0; i < 2000 && (job.state === "queued" || job.state === "running"); i += 1) {
-        progress.textContent = `${job.done} of ${job.total} cases decided…`;
-        job = await post(`/api/store/jobs/${id}/advance`, {});
+        const decided = `${job.done} of ${job.total} cases decided`;
+        progress.textContent = `${decided}…`;
+        // At the model account's rate limit the job waits the provider's own time and goes on.
+        job = await advanceJob(job.id, (seconds) => {
+          progress.textContent = `${decided}. Waiting ${seconds} s for the model account's rate limit…`;
+        });
       }
       if (job.state !== "done") throw new Error(`The evaluation stopped: ${job.error ?? job.state}.`);
       toast("Evaluated: its report is kept");

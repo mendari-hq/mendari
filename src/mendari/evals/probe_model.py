@@ -121,8 +121,9 @@ class Writer:
                 client=self._client,
                 timeout_s=TIMEOUT_S,
             )
-        except ProviderError:
-            self._count(None)  # asked, and no answer to price it
+        except ProviderError as failed:
+            if failed.code != "unavailable":  # which is a call not made (`providers.base`)
+                self._count(None)  # asked, and no answer to price it
             raise
         self._count(usage["cost_usd"])
         if not isinstance(answer, dict) or set(answer) != set(texts):

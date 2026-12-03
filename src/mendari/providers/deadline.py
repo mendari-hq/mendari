@@ -49,7 +49,9 @@ of Mendari's own (`ours`) and the deadline's instant moves by what the block too
 `timeout` in a kept run is the service's own. Nothing says how long such a wait may be before it
 counts: the block is timed, and that time is not the deadline's. Each wait keeps a bound of its
 own (the store's, which run out as `store_busy`; the account's, `providers/pace.py`), and a
-stop's drain is never moved.
+stop's drain is never moved. A case's latency there counts the agent's side only as well
+(`own_s`, which `Decision.decide` takes off): a report kept after its run waited a minute for
+its account says how long the agent took, not how long the account was closed.
 """
 
 from __future__ import annotations
@@ -169,6 +171,9 @@ def clamp(timeout_s: float) -> float:
 _AGENTS_SIDE: ContextVar[bool] = ContextVar("deadline_agents_side_only", default=False)
 # Inside a block of Mendari's own (`ours`): a block inside another is the outer one's.
 _OURS: ContextVar[bool] = ContextVar("deadline_block_of_ours", default=False)
+# The seconds that were Mendari's own so far, in this context, where only the agent's side counts
+# (`not_the_agents`): each case of a run reads it before and after (`own_s`).
+_OWN: ContextVar[float] = ContextVar("deadline_mendaris_own_s", default=0.0)
 
 
 @contextmanager
@@ -190,7 +195,7 @@ def ours() -> Iterator[None]:
     agent's side counts (`agents_side_only`), what the block took is not the deadline's
     (`not_the_agents`), however it ends; elsewhere the block changes nothing, and the deadline
     is one clock."""
-    if not _AGENTS_SIDE.get() or _OURS.get():
+    if _OURS.get():
         yield
         return
     token = _OURS.set(True)
@@ -204,9 +209,19 @@ def ours() -> Iterator[None]:
 
 def not_the_agents(seconds: float) -> None:
     """`seconds` that just passed were Mendari's own, not the agent's: where only the agent's
-    side counts, the deadline's instant moves by them. For a span known for Mendari's own only
-    once it ends (a try its own account turned away); a wait known beforehand is a block
-    (`ours`), and inside one nothing is taken off twice."""
+    side counts, the deadline's instant moves by them, and they are counted as such (`own_s`).
+    For a span known for Mendari's own only once it ends (a try its own account turned away); a
+    wait known beforehand is a block (`ours`), and inside one nothing is taken off twice."""
+    if not _AGENTS_SIDE.get() or _OURS.get() or seconds <= 0:
+        return
+    _OWN.set(_OWN.get() + seconds)
     instant = _DEADLINE.get()
-    if _AGENTS_SIDE.get() and not _OURS.get() and instant is not None and seconds > 0:
+    if instant is not None:
         _DEADLINE.set(instant + seconds)
+
+
+def own_s() -> float:
+    """The seconds that were Mendari's own so far, in this context, where only the agent's side
+    counts (0 anywhere else: a live decision's time is one clock). A case of a run reads it
+    before and after it decides: the difference is what its latency does not count."""
+    return _OWN.get()

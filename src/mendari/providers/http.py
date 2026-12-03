@@ -66,7 +66,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -85,7 +85,7 @@ from mendari.errors import (
     ProviderErrorCode,
     Unavailable,
 )
-from mendari.providers import deadline
+from mendari.providers import deadline, pace
 from mendari.providers.base import account_refused, not_made, store_busy
 from mendari.standards.fhir_client import allowed_servers, origin_of
 
@@ -622,7 +622,9 @@ def post_json(
     could void the runs it does badly in.
     """
     try:
-        return _posted(client, endpoint, body, headers, timeout_s, max_bytes, retries, allowed)
+        return _posted(
+            client, endpoint, body, headers, timeout_s, max_bytes, retries, allowed, account
+        )
     except ProviderError as failed:
         if account is not None:
             raise account_refused(failed, account) from None
@@ -638,8 +640,14 @@ def _posted(
     max_bytes: int,
     retries: int,
     allowed: bool,
+    account: str | None,
 ) -> Any:
-    """`post_json`'s call, on any account."""
+    """`post_json`'s call, on any account. In a run that waits (`providers.base.Run.waits`), a
+    call on the deployment's own account (`account`) that the account's rate limit turns away
+    waits the account's own time out and asks again, in turn, as often as it takes within its
+    bounds (`providers/pace.py`), where any other call asks once more after 2 s at most
+    (`retries`, `MAX_RETRY_WAIT_S`): a live decision's, a call to the agent's own service
+    whatever the run, and the provider's own overload (`529`)."""
     buildable(endpoint)
     if not allowed:
         require_allowed(endpoint, "Provider")
@@ -662,20 +670,32 @@ def _posted(
         # address it does not speak, a CA bundle it cannot read): no call can go out.
         raise not_made(OutboundFailed(), OUTBOUND_FAILED) from None
     try:
-        for attempt in range(retries + 1):
-            try:
-                return _post_once(session, endpoint, content, headers, timeout_s, max_bytes)
-            except _Retryable as retry:
-                delay = retry.delay if retry.delay is not None else BACKOFF_S * 2**attempt
-                left = deadline.remaining()
-                if (
-                    attempt == retries
-                    or delay > MAX_RETRY_WAIT_S
-                    or (left is not None and delay >= left)
-                ):
-                    raise retry.error from None
-                _sleep(delay)
-        raise AssertionError("unreachable")  # pragma: no cover
+        with pace.asking(account) or nullcontext() as asking:
+            tried = 0  # the tries asked again that were not the account's to wait out
+            while True:
+                if asking is not None:
+                    asking.wait()
+                began = deadline.now()
+                try:
+                    answer = _post_once(session, endpoint, content, headers, timeout_s, max_bytes)
+                except _Retryable as retry:
+                    if asking is not None and retry.error.code == "rate_limited":
+                        asking.turned_away(retry.delay, deadline.now() - began)
+                        continue
+                    delay = retry.delay if retry.delay is not None else BACKOFF_S * 2**tried
+                    left = deadline.remaining()
+                    if (
+                        tried == retries
+                        or delay > MAX_RETRY_WAIT_S
+                        or (left is not None and delay >= left)
+                    ):
+                        raise retry.error from None
+                    _sleep(delay)
+                    tried += 1
+                    continue
+                if asking is not None:
+                    asking.answered()
+                return answer
     finally:
         if own:
             session.close()

@@ -56,6 +56,7 @@ from mendari.server.agent_routes import (
     add_agent_routes,
     add_eval_routes,
     declared_actions,
+    jobs_on_a_model,
 )
 from mendari.server.audit_routes import add_audit_routes, newest_signed_for
 from mendari.server.auth import Auth, add_auth_routes, auth_settings
@@ -631,6 +632,7 @@ def create_app(
         budget=budget,
         deadline_s=deadline_s,
         connection_for=connection_for,
+        jobs_served=jobs_on_a_model(store_on=store_on, org_limits=org_limits),
     )
 
     # The review queue and its resolution, mounted here: `ReviewRequest` is this module's

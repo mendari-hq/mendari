@@ -10,10 +10,12 @@ A real server at `localhost` (tests/browser/access_site.py) in memberships mode 
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -142,6 +144,87 @@ def test_copy_edit_test_compare_and_promote_in_a_second_organization(site: Site)
     assert decide(site, a, TRIAGE)["agent"]["digest"] == resolve_agent(TRIAGE).digest  # type: ignore[index]
     with httpx.Client(base_url=site.base, headers={**a, **OWN}) as client:
         assert client.post(f"/api/agents/{CLINIC_B}/triage-copy/decide", json={}).status_code == 404
+
+
+# -- a job at the model account's rate limit (ADR-0029, point 4) ---------------------------------
+
+
+def a_job_to_run(site: Site) -> Page:
+    """An author's Results tab with one job made and not yet run."""
+    page = site.window(
+        person(site, sub="aria", email="aria@example.org", org=CLINIC_B, roles=["agent_author"])
+    )
+    digest = copy(page)
+    store_tab(page, "results")
+    page.get_by_label("Version").select_option(digest)
+    page.get_by_label("Dataset").select_option("name:test")
+    page.get_by_role("button", name="Make the job").click()
+    expect(page.locator("button[data-advance]")).to_have_count(1)
+    return page
+
+
+def refusing_the_first_advance(page: Page, body: dict[str, object]) -> list[str]:
+    """The job's first `advance` is answered `429` with `body` (its `Retry-After` the body's
+    `retry_after`, when it has one), as the server answers at the model account's rate limit;
+    every later one reaches the server. The list gets each `advance` the console sent."""
+    sent: list[str] = []
+
+    def answer(route: Any) -> None:
+        sent.append(route.request.url)
+        if len(sent) > 1:
+            route.continue_()
+            return
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        if "retry_after" in body:
+            headers["retry-after"] = str(body["retry_after"])
+        route.fulfill(status=429, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", answer)
+    return sent
+
+
+def test_a_job_waiting_at_the_model_account_s_rate_limit_is_waited_out_and_goes_on(
+    site: Site,
+) -> None:
+    """`JobWaiting`: the provider turned a case's first call away, nothing was paid for, and the
+    job keeps what it decided. The console says it is waiting, waits the seconds it is told, and
+    advances the job again by itself, to its end."""
+    page = a_job_to_run(site)
+    sent = refusing_the_first_advance(
+        page, {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 1}
+    )
+    page.locator("button[data-advance]").click()
+    expect(page.locator("#toast")).to_contain_text(
+        "Waiting 1 s for the model account's rate limit: the job goes on after"
+    )
+    expect(page.locator("button[data-advance]")).to_have_count(0, timeout=120_000)
+    expect(page.locator('[data-table="store-jobs"]')).to_contain_text("done")
+    assert len(sent) >= 2  # refused once, then advanced again with nobody asking
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        # A case the job paid calls for and dropped: advanced again, it pays for them again.
+        {"error": "JobCaseUnfinished", "detail": "This job could not finish a case."},
+        # A wait no limit counted by the minute asks for: a person's to decide.
+        {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 3600},
+    ],
+    ids=["a case it paid for", "an hour's wait"],
+)
+def test_a_job_s_refusal_that_is_a_person_s_to_decide_is_not_advanced_past(
+    site: Site, refusal: dict[str, object]
+) -> None:
+    """Nothing advances the job again by itself: the console shows the server's words and stops,
+    the job still to run when someone decides to."""
+    page = a_job_to_run(site)
+    sent = refusing_the_first_advance(page, refusal)
+    page.locator("button[data-advance]").click()
+    expect(page.locator("#toast")).to_contain_text(str(refusal["detail"]))
+    expect(page.locator("#toast")).to_have_class(re.compile(r"\berror\b"))
+    page.wait_for_timeout(1500)  # long enough for a loop that went on to have asked again
+    assert len(sent) == 1
+    expect(page.locator("button[data-advance]")).to_have_count(1)  # still there, for a person
 
 
 def test_the_author_sees_no_promote_control_and_why(site: Site) -> None:

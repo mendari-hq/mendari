@@ -19,7 +19,7 @@
 
 import { views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, api, emptyState, esc, figureHtml, focusHeading, may, orgPin, OWN_REQUEST, state, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, may, orgPin, OWN_REQUEST, state, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.
@@ -354,10 +354,10 @@ async function showResults(body) {
 }
 
 async function runJob(id, anchor) {
-  const jobId = encodeURIComponent(id);
   for (let i = 0; i < 1000; i += 1) {
     if (anchor && !anchor.isConnected) return;
-    const job = await post(`/api/store/jobs/${jobId}/advance`, {});
+    // At the model account's rate limit the job waits the provider's own time and goes on.
+    const job = await advanceJob(id, (seconds) => toast(`Waiting ${seconds} s for the model account's rate limit: the job goes on after`));
     if (job.state !== "queued" && job.state !== "running") {
       toast(job.state === "done" ? "Job done: its report is kept" : `Job ${job.state}: ${job.error ?? ""}`);
       return;

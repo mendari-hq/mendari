@@ -280,6 +280,38 @@ def test_a_live_decision_whose_store_is_slow_still_ends_at_its_deadline(
     assert decided.json()["outcome"] != "AUTO" and calls == []
 
 
+# -- a case's latency ------------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_a_case_s_latency_in_a_run_counts_the_agent_s_side_only(
+    store: AuditStore,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    took: Callable[[float], None],
+) -> None:
+    """A run's report says how long the agent took (its latency's p50 and p95, which the
+    leaderboard ranks variants by). Each count of the budget takes 500 s here, and succeeds: a
+    case's latency counts none of it, as its deadline counts none, where it read 1,000 s a case
+    (two calls, two counts). A live decision's latency is its caller's whole wait, as before."""
+    slow_calm_agent(monkeypatch, 0.0)
+    slow_counts(monkeypatch, took)
+    budget = CallBudget(store, {"agent": 1000})
+    decision = Decision(triage_agent, providers=CALM, budget=budget, deadline_s=20)
+    examples = resolve_dataset(triage_agent, "examples")
+    run = evaluation(decision, examples, workers=8)
+    assert run.report["errors"] == {} and shown(run.report) == AGENTS_OWN
+    # Under a minute on any machine, where one count alone is 500 s.
+    assert 0 <= run.report["run"]["latency_ms"]["p95"] < 60_000
+    with measuring(waits=True):
+        in_a_run = decision.decide(examples.records[0]["input"])
+    assert 0 <= in_a_run.latency_ms < 60_000
+    live = Decision(triage_agent, providers=CALM, budget=budget, deadline_s=2000).decide(
+        examples.records[0]["input"]
+    )
+    assert live.errors == {} and live.latency_ms >= 2 * SLOW_S * 1000  # one clock
+
+
 # -- a stop during the store's wait ---------------------------------------------------------------
 
 

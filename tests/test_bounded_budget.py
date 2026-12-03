@@ -25,7 +25,7 @@ from mendari.core import patterns
 from mendari.core.origin import Origin
 from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError
-from mendari.evals.behaviour_tests import _run
+from mendari.evals.behaviour_tests import _outcome
 from tests.support.engine import SORTER_SCHEMA, pulled, sorter
 
 EMOJI = "\U0001f600" * 10_000
@@ -235,8 +235,13 @@ def test_the_budget_counts_the_decisions_own_cpu_time_not_waiting() -> None:
 
 def test_an_agent_test_that_runs_out_of_time_says_so(tmp_path: Path) -> None:
     agent = pulled(sorter(tmp_path, rules=slow_rules(), schema=long_message))
-    case = {"name": "slow", "input": {"message": EMOJI}, "expect": {"recommendation": "billing"}}
-    failures = _run(Decision(agent), case).failures
+    case: dict[str, Any] = {
+        "name": "slow",
+        "input": {"message": EMOJI},
+        "expect": {"recommendation": "billing"},
+    }
+    decision = Decision(agent)
+    failures = _outcome(decision, case, decision.decide(case["input"])).failures
     assert any("time_budget" in failure for failure in failures)
     assert any("ran out of the 1 s time budget" in failure for failure in failures)
 

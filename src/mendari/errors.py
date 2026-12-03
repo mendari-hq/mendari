@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal, get_args
 
 # Every code a provider error may carry: a closed set, held by its type (mypy refuses any other
@@ -288,6 +289,38 @@ class DecisionUnrecorded(StoreBusy):
         )
 
 
+# Work whose figures are an agent's (`providers.base.Run`, ADR-0029, point 4), as a refusal names
+# it, and what keeping it would say wrong once the deployment, not the agent, stopped one of its
+# calls: why nothing of it is kept (`EvaluationCut`).
+FigureWork = Literal["evaluation", "tests", "written", "probe", "calibration"]
+_FIGURE_WORK: dict[str, tuple[str, str]] = {
+    "evaluation": (
+        "The evaluation",
+        "its report would count the calls it had left as answers that failed, which reads safer "
+        "than the agent is",
+    ),
+    "tests": (
+        "The tests",
+        "a test whose call was not made would pass or fail by what this deployment did, not by "
+        "what the agent does: one that expects no automation would pass",
+    ),
+    "written": (
+        "The written evaluation",
+        "its report would count the texts the agent was not asked for as texts it could not write",
+    ),
+    "probe": (
+        "The probe",
+        "a case or a variant the agent was not asked would read as one it leaves to a person, "
+        "and a failure not found reads safer than the agent is",
+    ),
+    "calibration": (
+        "The calibration",
+        "a temperature fitted without the cases whose calls were not made is not the one these "
+        "cases give",
+    ),
+}
+
+
 class EvaluationUnrecorded(StoreBusy):
     """An evaluation was run, its model calls paid for, and it could not be kept (ADR-0029): a
     remote call's daily budget could not be counted while it ran (a busy store), so the call was
@@ -298,11 +331,12 @@ class EvaluationUnrecorded(StoreBusy):
     usage the ledger could not keep either). A route answers `503`, and the security log says
     `eval.unrecorded`."""
 
-    def __init__(self, wait: StoreWait, *, calls_unkept: int = 0):
+    def __init__(self, wait: StoreWait, *, calls_unkept: int = 0, work: FigureWork = "evaluation"):
         self.calls_unkept = calls_unkept
+        named = _FIGURE_WORK[work][0]
         super().__init__(
             wait,
-            message="The evaluation ran but could not be kept, so nothing of it was saved: "
+            message=f"{named} ran but could not be kept, so nothing of it was saved: "
             f"the database was busy. {usage_said(calls_unkept)} Try again in a moment.",
         )
 
@@ -345,6 +379,65 @@ CutReason = Literal[
 AccountReason = Literal[
     "credential_unavailable", "insufficient_credit", "rate_limited", "unreadable"
 ]
+
+
+def span(seconds: float) -> str:
+    """`seconds` as a person reads a wait: whole seconds (rounded up) under two minutes, then
+    minutes, then hours."""
+    whole = max(1, -int(-seconds // 1))
+    if whole < 120:
+        return f"{whole} s"
+    if whole < 7200:
+        return f"{round(whole / 60)} min"
+    return f"{round(whole / 3600)} h"
+
+
+@dataclass(frozen=True)
+class TurnedAway:
+    """What a run that waits met at its own model account's rate limit when it gave a wait up
+    (`providers/pace.py`): which bound the wait was past (`past`: one wait's, `wait`; one call's
+    waits in all, `call`; the run's own, `run`: a request's bound on its waiting in all, or what
+    a job's slice lets a wait take) and that bound in seconds (`bound_s`; 0 for a slice's); the
+    time the provider's last refusal named (`named_s`; None: it named none), which the refusal
+    carries; how many of the run's calls the account had answered, and in how long (`answered`,
+    `in_s`), so that a person can size what to ask for; and whether the case under way had a
+    call sent before the one turned away (`mid_case`: a job's slice drops such a case with what
+    it paid counted)."""
+
+    past: Literal["wait", "call", "run"]
+    bound_s: float
+    named_s: float | None
+    answered: int
+    in_s: float
+    mid_case: bool = False
+
+    def said(self) -> str:
+        """What happened, in a person's words (`AccountRefused.advice` for a rate limit)."""
+        met = "this deployment's model provider turned a call away at the account's rate limit"
+        again = "" if self.named_s is None else f" and said to ask again in {span(self.named_s)}"
+        if self.past == "wait":
+            return (
+                f"{met}{again}: longer than a run waits for one refusal "
+                f"({span(self.bound_s)}, what a limit counted by the minute can name), so a limit "
+                "counted by the hour or the day. Send it again then, or raise the account's limit"
+            )
+        if self.past == "call":
+            last = "" if self.named_s is None else f", the last time naming {span(self.named_s)}"
+            return (
+                f"{met} again and again, for {span(self.bound_s)} in all{last}: something else "
+                "is using the account's limit, or it is not one counted by the minute. Send it "
+                "again later, or raise the account's limit"
+            )
+        if not self.bound_s:
+            return f"{met}{again}"
+        calls = "call" if self.answered == 1 else "calls"
+        return (
+            "this deployment's model provider turned its calls away at the account's rate "
+            f"limit, and it waited for the account as long as it may ({span(self.bound_s)} in "
+            f"all): the account answered {self.answered} of its {calls} in {span(self.in_s)}"
+        )
+
+
 # Which setting sets the deployment's daily budget of a provider type's calls
 # (`settings.daily_limits`).
 _BUDGET_SETTING = {"llm": "MENDARI_LLM_DAILY_LIMIT"}
@@ -508,8 +601,7 @@ _ACCOUNT_ADVICE: dict[str, str] = {
     ),
     "rate_limited": (
         "this deployment's model provider turned its calls away at the account's rate limit: "
-        "send it again in a minute, with the account's limit raised if it recurs (an evaluation "
-        "asks eight cases at once)"
+        "send it again in a minute, with the account's limit raised if it recurs"
     ),
     "unreadable": (
         "the token this organization saved for the agent's connection could not be opened with "
@@ -523,21 +615,35 @@ class AccountRefused(Cut):
     """This deployment's own account or credential failed a remote call of work whose figures are
     an agent's (ADR-0029, point 4): its model provider, a party that is not the agent under
     evaluation, refused the key (`credential_unavailable`; `setting` names it), found its credit
-    spent (`insufficient_credit`) or its rate limit reached (`rate_limited`, which an
-    evaluation's own eight calls at once are what reach); or, told apart before any call, a key
-    of its settings is missing or no header can carry it (`credential_unavailable`,
-    `MENDARI_AGENT_TOKEN`'s among them), or its keys could not open the token an organization
-    saved for the agent's connection (`unreadable`). Never an answer of the agent's own service,
-    which is the agent's. None says anything of the agent: nothing of the work is kept. A route
-    answers `503` with no `Retry-After` (asked again soon, it fails the same until someone acts:
-    the words say who), or, for a rate limit, `429` with one (a minute: providers count their
-    limits by the minute)."""
+    spent (`insufficient_credit`) or its rate limit reached (`rate_limited`); or, told apart
+    before any call, a key of its settings is missing or no header can carry it
+    (`credential_unavailable`, `MENDARI_AGENT_TOKEN`'s among them), or its keys could not open
+    the token an organization saved for the agent's connection (`unreadable`). Never an answer of
+    the agent's own service, which is the agent's. None says anything of the agent: nothing of
+    the work is kept. A route answers `503` with no `Retry-After` (asked again soon, it fails the
+    same until someone acts: the words say who), or, for a rate limit, `429` with one.
 
-    def __init__(self, reason: AccountReason, setting: str | None = None):
+    A run that waits (`providers.base.Run.waits`) waits its account's rate limit out
+    (`providers/pace.py`) and is refused so only where a wait did not fit: `turned` says which
+    bound it was past, the provider's own time, which the `Retry-After` carries (a minute where
+    it named none: providers count their limits by the minute), and what the account had
+    answered. A run that does not wait has none (`turned` is None)."""
+
+    def __init__(
+        self,
+        reason: AccountReason,
+        setting: str | None = None,
+        *,
+        turned: TurnedAway | None = None,
+    ):
         self.reason = reason
         self.setting = setting
+        self.turned = turned
         self.status = 429 if reason == "rate_limited" else 503
-        self.advice = _ACCOUNT_ADVICE[reason].format(setting=setting or "its key or token")
+        if turned is not None:
+            self.advice = turned.said()
+        else:
+            self.advice = _ACCOUNT_ADVICE[reason].format(setting=setting or "its key or token")
         said = self.advice[0].upper() + self.advice[1:]
         super().__init__(
             f"{said}. The calls it had left were not made, and nothing of it was kept."
@@ -556,17 +662,166 @@ class EvaluationCut(Unavailable):
     (`calls_unkept` counts the calls whose usage the ledger could not keep either). A route
     answers as its cause does (`503`, or `429` for a count or a rate limit, with a `Retry-After`
     where asking again can work), and the security log says `eval.unrecorded` with the
-    reason."""
+    reason. `road` is what the road it was asked by adds, in a sentence of its own: only that
+    road knows how many cases it asked at once, and what asking again does there.
 
-    def __init__(self, cause: Cut, *, calls_unkept: int = 0):
+    The same holds for every other figure computed from an agent's answers, each a run too
+    (`work`: an agent's behaviour tests, a written evaluation's texts, a probe, a calibration's
+    fit): the refusal names the work and says what keeping it would have said wrong."""
+
+    def __init__(
+        self,
+        cause: Cut,
+        *,
+        calls_unkept: int = 0,
+        road: str | None = None,
+        work: FigureWork = "evaluation",
+    ):
         self.cause = cause
         self.reason: CutReason = cause.reason
         self.status = cause.status
         self.calls_unkept = calls_unkept
+        self.work = work
+        named, wrong = _FIGURE_WORK[work]
         super().__init__(
-            "The evaluation was cut short, so nothing of it was saved: its report would count the "
-            "calls it had left as answers that failed, which reads safer than the agent is. "
+            f"{named} was cut short, so nothing of it was saved: {wrong}. "
             f"{usage_said(calls_unkept)} {cause.advice[0].upper()}{cause.advice[1:]}."
+            + (f" {road}" if road else "")
+        )
+
+
+# What every road that runs such work whole says of one its model account's rate limit cut,
+# unless it has more to say (the evaluation route: `server/agent_routes.py`): true of the route,
+# of `mendari eval` and of every other command, and never said to a job, which keeps what it
+# decided.
+STARTS_OVER = (
+    "Asked again, it starts over, and the calls the account answers then are paid for again."
+)
+
+
+def cut_refusal(
+    refused: Unavailable,
+    *,
+    calls_unkept: int = 0,
+    road: str | None = None,
+    work: FigureWork = "evaluation",
+) -> Unavailable:
+    """The refusal of work whose figures are an agent's, which the deployment cut short
+    (`refused`: what marked its run, `providers.base.Run.cut_short`): `EvaluationUnrecorded` for
+    a busy store, `EvaluationCut` for any other cut of the deployment's (`Cut`), else `refused`
+    itself (a store that writes nothing). `calls_unkept`: the calls it made whose usage no ledger
+    kept. `road` is said only of a run that waited for its model account and gave a wait up
+    (`AccountRefused.turned`), by the road that asked for it."""
+    if isinstance(refused, StoreBusy):
+        return EvaluationUnrecorded(refused.wait, calls_unkept=calls_unkept, work=work)
+    if isinstance(refused, Cut):
+        waited = isinstance(refused, AccountRefused) and refused.turned is not None
+        return EvaluationCut(
+            refused, calls_unkept=calls_unkept, road=road if waited else None, work=work
+        )
+    return refused
+
+
+class JobWaiting(Unavailable):
+    """An evaluation job's slice that ended at this deployment's own model account's rate limit
+    with nothing of its own to keep (ADR-0029, point 4; `evals/store_jobs.py`): the provider
+    turned away the first call of the job's next case, with a wait the slice has not the time
+    left for, before any call of that case was answered. Nothing was paid for and nothing is
+    lost: the cases the job decided before are kept, and advanced again once the provider's time
+    has passed, the job goes on from there. A route answers `429` with that time as
+    `Retry-After` (a minute where the provider named none), and the console waits it out and
+    advances the job again."""
+
+    status = 429
+
+    def __init__(self, turned: TurnedAway, *, done: int, total: int):
+        self.turned = turned
+        named = turned.named_s
+        said = "" if named is None else f" and said to ask again in {span(named)}"
+        super().__init__(
+            "This job is waiting at this deployment's model account's rate limit: the provider "
+            f"turned its next case's first call away{said}. Nothing was paid for that case, and "
+            f"the job keeps the {done} of {total} cases it has decided. Advance it again in "
+            f"{span(named) if named else 'a minute'}: it goes on from there."
+        )
+
+
+class JobCaseUnfinished(Unavailable):
+    """An evaluation job's slice that dropped a case it had paid calls for (ADR-0029, point 4;
+    `evals/store_jobs.py`): this deployment's own model account's rate limit turned a call away
+    part-way through the case, with a wait the slice could not make. `why` says which: the
+    provider named a time longer than a run waits for one refusal (`refusal`: a limit counted
+    by the hour or the day); the waits the slice had held its claim for, with this one, pass what
+    a request waits in all (`patience`); or its claim could not be held for the wait, the store
+    too busy to say (`claim`). The calls the case had made are in the usage ledger
+    (`calls_unkept` counts those it could not keep either) and the case is not kept; the cases
+    decided before it are. Advanced again, the job decides that case again from its first call
+    and pays for those calls again: so a route answers `429` with no `Retry-After`, the
+    provider's time in its words, and nothing advances the job again by itself: a person decides
+    to. `kept` is how many cases this slice kept: with none, and the slice's patience spent, one
+    case of the job makes more calls than the account answers in the time a slice may wait, and
+    advancing again would pay the same and stop at the same place. `command`: the job runs an
+    agent this deployment serves from disk, which `mendari eval` can run too."""
+
+    status = 429
+
+    def __init__(
+        self,
+        turned: TurnedAway,
+        *,
+        done: int,
+        total: int,
+        kept: int,
+        why: Literal["refusal", "patience", "claim"],
+        patience_s: float,
+        calls_unkept: int = 0,
+        command: bool = False,
+    ):
+        self.turned = turned
+        self.kept = kept
+        self.why = why
+        self.calls_unkept = calls_unkept
+        named = turned.named_s
+        said = "" if named is None else f" and said to ask again in {span(named)}"
+        limit = "the account's limit"
+        if why == "refusal":
+            waits = (
+                f"a slice waits no more than {span(turned.bound_s)} for one refusal, what a "
+                "limit counted by the minute can name"
+            )
+            to_do = (
+                "That is a limit counted by the hour or the day: advance the job again once it "
+                f"allows, or raise {limit}."
+            )
+        elif why == "claim":
+            waits = (
+                "the slice could not hold its claim on the job for the wait (the database was busy)"
+            )
+            to_do = "Advance it again in a moment."
+        else:
+            waits = (
+                "a slice waits for the account part-way through a case no more than "
+                f"{span(patience_s)} in all"
+            )
+            to_do = f"Advance it again once {limit} allows, or raise the limit."
+            if not kept:
+                elsewhere = (
+                    ", or evaluate with `mendari eval`, which waits as long as a limit counted "
+                    "by the minute takes"
+                    if command
+                    else ""
+                )
+                to_do = (
+                    "This slice kept no case: one case of this job makes more calls than the "
+                    "account answers in the time a slice may wait, so advancing it again would "
+                    f"pay for the same calls and stop at the same place. Raise {limit}{elsewhere}."
+                )
+        super().__init__(
+            "This job could not finish a case at this deployment's model account's rate limit: "
+            f"the provider turned a call away part-way through it{said}, and {waits}. The case "
+            f"is not kept. {usage_said(calls_unkept)} Advanced again, the job decides that case "
+            "again from its first call and pays for those calls again, so nothing advances it "
+            f"by itself. The job keeps the {done} of {total} cases it has decided. {to_do}"
         )
 
 

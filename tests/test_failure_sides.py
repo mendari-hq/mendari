@@ -380,7 +380,8 @@ def test_every_status_is_placed_by_whose_account_the_call_is_on(
 
 def answering(statuses: Callable[[int], int]) -> tuple[list[int], Callable[[httpx.Request], Any]]:
     """A model endpoint that answers its `n`th call (from 1) with `statuses(n)`: a priced answer
-    for 200, an empty refusal otherwise (a rate limit's `Retry-After` too long to wait out)."""
+    for 200, an empty refusal otherwise (a rate limit's `Retry-After` an hour: too long for a
+    run to wait out, `providers/pace.py`, as for a live decision)."""
     calls: list[int] = []
     lock = threading.Lock()
 
@@ -390,7 +391,7 @@ def answering(statuses: Callable[[int], int]) -> tuple[list[int], Callable[[http
             status = statuses(len(calls))
         if status == 200:
             return httpx.Response(200, json=completion(even(request)))
-        return httpx.Response(status, headers={"retry-after": "30"})
+        return httpx.Response(status, headers={"retry-after": "3600"})
 
     return calls, handler
 
@@ -400,23 +401,24 @@ def cut_said(capsys: pytest.CaptureFixture[str]) -> list[str]:
     return [line["reason"] for line in said if line["event"] == "eval.unrecorded"]
 
 
-def test_an_evaluation_its_model_s_rate_limit_cut_is_refused_for_a_minute_and_never_kept(
+def test_an_evaluation_its_model_s_rate_limit_cut_is_refused_with_its_time_and_never_kept(
     db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The deployment's model account answers its first four calls, then turns the rest away
-    (`429`): the evaluation's own eight calls at once are what reach such a limit, and the cases
-    it turned away would read as answers that failed. Refused, a `429` for a minute, nothing
-    kept; no call made after the refusal but those already under way."""
+    (`429`) for an hour, a time no run waits out (a limit counted by the minute is waited for:
+    `tests/test_rate_limit_cost.py`). The cases turned away would read as answers that failed:
+    refused, a `429` with the provider's own time, nothing kept; no call made after the refusal
+    but those already under way."""
     calls, handler = answering(lambda n: 200 if n <= 4 else 429)
     gateway(monkeypatch, handler)
     client = server(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 1000})
     capsys.readouterr()
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 429, answer.text
-    assert answer.headers["retry-after"] == "60"
+    assert answer.headers["retry-after"] == "3600"
     body = answer.json()
     assert body["error"] == EvaluationCut.__name__
-    assert "rate limit" in body["detail"] and "send it again in a minute" in body["detail"]
+    assert "rate limit" in body["detail"] and "said to ask again in 60 min" in body["detail"]
     assert cut_said(capsys) == ["rate_limited"]
     assert client.get("/api/evals").json() == []
     assert len(calls) <= 4 + 8  # those it answered, and at most one under way on each worker
@@ -498,7 +500,7 @@ def deployment_agent(monkeypatch: pytest.MonkeyPatch, status: int) -> list[str |
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request.headers.get("authorization"))
         if status != 200:
-            return httpx.Response(status, headers={"retry-after": "30"})
+            return httpx.Response(status, headers={"retry-after": "3600"})
         asked = [question["key"] for question in json.loads(request.content)["questions"]]
         answers = {key: CALM_ANSWERS[key] for key in asked}
         body = {"model": "calm-agent", "service_version": CALM_VERSION, "answers": answers}

@@ -40,12 +40,12 @@ from mendari.core.db import retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
 from mendari.core.spec import AgentManifest
 from mendari.errors import (
-    Cut,
-    EvaluationCut,
-    EvaluationUnrecorded,
+    STARTS_OVER,
+    FigureWork,
     MendariError,
     StoreBusy,
     Unavailable,
+    cut_refusal,
 )
 from mendari.evals import confidence, metrics, operating_point
 from mendari.evals import ledger as ledgers
@@ -53,11 +53,20 @@ from mendari.evals.ledger import Ledger
 from mendari.evals.operating_point import Targets
 from mendari.evals.result import result_from_ledger, result_sha256
 from mendari.parallel import parallel_map
-from mendari.providers.base import Metered, measuring
+from mendari.providers.base import Metered, Run, measuring
 from mendari.providers.deadline import due, within_stop
+from mendari.providers.pace import TOLD_WAIT_S
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
+
+
+# How long a request's run waits for its model account in all (`providers/pace.py`): two of the
+# longest waits a limit counted by the minute can name. A request has a caller holding it open,
+# and a platform that may end it with nothing saved and what was billed unwritten (Vercel's
+# `maxDuration`, 300 s): past this the run is cut, its usage written, and the refusal says what
+# the account answered. Not the decision's deadline: a deployment may set that to 270 s.
+REQUEST_PATIENCE_S = 2 * TOLD_WAIT_S
 
 
 @dataclass(frozen=True)
@@ -209,6 +218,8 @@ def evaluation(
     workers: int = 1,
     targets: Targets | None = None,
     store: AuditStore | None = None,
+    patience_s: float | None = None,
+    road: str | None = None,
 ) -> Evaluation:
     """Run every case (as `evaluate`), keeping the ledger to store beside the report. A run the
     deployment cut short (`providers.base.Run`: one of its remote calls not made, or cut,
@@ -217,18 +228,24 @@ def evaluation(
     no report is made of it: its figures would count each
     call not made as an answer that failed, an automated miss read as one that went to a person
     (ADR-0029, point 4). What its calls used is written to `store`'s usage ledger then, and
-    `EvaluationUnrecorded` (a busy store) or `EvaluationCut` is raised."""
+    `EvaluationUnrecorded` (a busy store) or `EvaluationCut` is raised.
+
+    Nobody waits on one of its cases, so the run waits (`Run.waits`): its decisions' deadlines
+    count the agent's side only, and it waits its model account's rate limit out, in turn
+    (`providers/pace.py`), for `patience_s` in all at most (None: as long as a limit counted by
+    the minute takes; a request passes `REQUEST_PATIENCE_S`). `road` is what the road that asked
+    says of a run its account's rate limit cut (`EvaluationCut`; `STARTS_OVER` unless it has
+    more to say): how many cases it asked at once, and what asking again does there. An error or
+    Ctrl-C ends the waits of the cases under way at once."""
     problems = record_problems(decision.agent.manifest, dataset)
     if problems:
         more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
         raise MendariError(f"{problems[0]}{more}")
     operating_point.check(decision.agent.manifest, targets)  # before a provider is asked
     inputs = [record["input"] for record in dataset.records]
-    with measuring(waits=True) as run:
-        results = parallel_map(decision.decide, inputs, workers)
-    cut = run.cut_short()
-    if cut is not None:
-        raise unrecorded(store, usage_of(results), cut)
+    with measuring(waits=True, patience_s=patience_s) as run:
+        results = parallel_map(decision.decide, inputs, workers, cancelled=run.abandon)
+    not_cut_short(run, store, usage_of(results), work="evaluation", road=road)
     return build_evaluation(decision, dataset, results, targets=targets)
 
 
@@ -261,20 +278,15 @@ def keep(store: AuditStore, run: Evaluation, *, deadline_s: float | None) -> Non
         raise unrecorded(store, run.usage, busy, instant) from None
 
 
-def unrecorded(
+def counted(
     store: AuditStore | None,
     usage: Mapping[str, Metered],
-    refused: Unavailable,
     until: Callable[[], float] | None = None,
-) -> Unavailable:
-    """The refusal of an evaluation that was run and is not kept (ADR-0029), once what its
-    remote calls used is written to `store`'s usage ledger (None: none to write to), for the
-    organization it runs for, its waits ending by `until` and `RECORD_FIRST_S` from now at the
-    soonest: the calls were made and are paid for, whatever becomes of the run. It is
-    `EvaluationUnrecorded` for a busy store and `EvaluationCut` for a run the deployment cut
-    short otherwise (`Cut`: a stop, a daily count that ran out, every connection in use), whose
-    `calls_unkept` counts the calls the ledger could not keep either, else `refused` itself (a
-    store that writes nothing)."""
+) -> int:
+    """Write what the remote calls of a run that is not kept used (`usage`) to `store`'s usage
+    ledger (None: none to write to), for the organization it runs for, its waits ending by
+    `until` and `RECORD_FIRST_S` from now at the soonest: the calls were made and are paid for,
+    whatever becomes of the run. How many calls the ledger could not keep either (0: all kept)."""
     unkept = sum(metered.calls for metered in usage.values())
     least = time.monotonic() + RECORD_FIRST_S
     if store is not None:
@@ -284,11 +296,48 @@ def unrecorded(
             unkept = 0
         except Unavailable:
             pass
-    if isinstance(refused, StoreBusy):
-        return EvaluationUnrecorded(refused.wait, calls_unkept=unkept)
-    if isinstance(refused, Cut):
-        return EvaluationCut(refused, calls_unkept=unkept)
-    return refused
+    return unkept
+
+
+def unrecorded(
+    store: AuditStore | None,
+    usage: Mapping[str, Metered],
+    refused: Unavailable,
+    until: Callable[[], float] | None = None,
+    *,
+    road: str | None = None,
+    work: FigureWork = "evaluation",
+) -> Unavailable:
+    """The refusal of an evaluation that was run and is not kept (ADR-0029), once what its
+    remote calls used is written to the usage ledger (`counted`): `errors.cut_refusal`, whose
+    `calls_unkept` counts the calls the ledger could not keep either. `road` is said of a run
+    that waited for its model account and gave a wait up, by the road that asked for it
+    (`STARTS_OVER` where it has no more to say); `work` names any other figure of an agent's
+    that is a run too (`refuse_if_cut`)."""
+    unkept = counted(store, usage, until)
+    return cut_refusal(refused, calls_unkept=unkept, road=road or STARTS_OVER, work=work)
+
+
+def not_cut_short(
+    run: Run,
+    store: AuditStore | None,
+    usage: Mapping[str, Metered],
+    *,
+    work: FigureWork,
+    road: str | None = None,
+    more_calls: int = 0,
+) -> None:
+    """Once the decisions of a run are made: nothing where its figures are the agent's; the
+    refusal (`errors.cut_refusal`) where the deployment cut it short (`Run.cut_short`), what its
+    calls used written to `store`'s usage ledger first (`counted`), so that nothing is made of
+    them. Every figure computed from an agent's answers ends here or in `evaluation`
+    (`tests/test_figures_are_runs.py`): no figure about an agent may read safer, or other than
+    the agent is, because the deployment stopped a call. `more_calls`: calls it made that no
+    decision's usage holds (a probe's writer's), which nothing counted."""
+    cut = run.cut_short()
+    if cut is not None:
+        unkept = counted(store, usage) + more_calls
+        raise cut_refusal(cut, calls_unkept=unkept, road=road or STARTS_OVER, work=work)
 
 
 def build_evaluation(

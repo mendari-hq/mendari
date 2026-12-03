@@ -21,13 +21,17 @@ from mendari.core.agent import Agent
 from mendari.core.spec import Question
 from mendari.core.text import plain
 from mendari.errors import (
+    STARTS_OVER,
     AccountRefused,
     AgentValidationError,
     Exhausted,
     ProviderError,
     Stopping,
+    TurnedAway,
     Unavailable,
+    cut_refusal,
 )
+from mendari.parallel import parallel_map
 from mendari.providers import deadline
 from mendari.providers.deadline import stopping
 from mendari.providers.signals import Signals
@@ -155,6 +159,7 @@ class Run:
     patience_s: float | None = None
     fits: Callable[[float, bool], bool] | None = None
     paces: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    abandoned: bool = False  # given up from outside (`abandon`): its waits end, no call is made
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def mark(self, cause: Unavailable) -> None:
@@ -162,6 +167,23 @@ class Run:
         with self._lock:
             if self.cut is None:
                 self.cut = cause
+
+    def abandon(self) -> None:
+        """The run was given up from outside its calls: an error, or Ctrl-C, ended it on another
+        thread (`parallel_map`'s `cancelled`), and it is raised in the run's place, so nothing of
+        the run is kept or read. Its threads still waiting for their model account stop waiting
+        and make no call (`refuse_if_cut`), where each sat out the minute it was told. Not a
+        mark: nothing here says the deployment cut a call."""
+        self.abandoned = True
+
+    def pace(self, account: str, make: Callable[[], T]) -> T:
+        """This run's pace on `account`, the setting that holds the deployment's key there
+        (`providers/pace.py`): made at the run's first call on it, and no other run's."""
+        with self._lock:
+            if account not in self.paces:
+                self.paces[account] = make()
+            found: T = self.paces[account]
+            return found
 
     def cut_short(self) -> Unavailable | None:
         """Why the run is not kept, once it ended: what cut one of its calls, else the stop when
@@ -253,7 +275,9 @@ def count_ran_out(refused: ProviderError, metric: str) -> ProviderError:
     return refused
 
 
-def account_refused(refused: ProviderError, setting: str) -> ProviderError:
+def account_refused(
+    refused: ProviderError, setting: str, *, turned: TurnedAway | None = None
+) -> ProviderError:
     """`refused`, the failure of a remote call this deployment makes on its own account at a party
     that is not the agent under evaluation (an `llm` variant's model provider, with the key
     `setting` names), as a live decision records it; or of one it does not make, its credential
@@ -263,10 +287,12 @@ def account_refused(refused: ProviderError, setting: str) -> ProviderError:
     says nothing of the agent and which an evaluation's own calls at once may be what reached,
     a run (`measuring`) is marked (`AccountRefused`), makes no other call, and is never kept.
     Any other failure is returned as it is. Never an answer of the agent's own service: that is
-    the agent's, whatever its status, or a service could void the runs it does badly in."""
+    the agent's, whatever its status, or a service could void the runs it does badly in.
+    `turned` is what a run that waits met at the rate limit when it gave a wait up
+    (`providers/pace.py`): the provider's own time among it, which the refusal carries."""
     code = refused.code
     if code == "credential_unavailable" or code == "insufficient_credit" or code == "rate_limited":
-        return _marked(AccountRefused(code, setting), refused)
+        return _marked(AccountRefused(code, setting, turned=turned), refused)
     return refused
 
 
@@ -278,10 +304,33 @@ def unreadable_token(detail: str) -> ProviderError:
     return _marked(AccountRefused("unreadable"), ProviderError("credential_unavailable", detail))
 
 
+def fitted_from(ask: Callable[[T], Any], records: list[T], workers: int) -> list[Any]:
+    """`ask(record)` for each of `records`, on up to `workers` threads, as one run that waits
+    (`Run`): the answers a figure is fitted from (a calibration's temperatures, ADR-0029, point
+    4). A fit that left out the cases whose calls the deployment stopped would be a temperature
+    of other cases than these, and nothing tells which way it moves a confidence: so a run the
+    deployment cut short is refused (`errors.cut_refusal`, with the calls it made), and nobody
+    waiting on one of its cases, it waits its model account's rate limit out
+    (`providers/pace.py`)."""
+    meter = Meter()
+    metering = METER.set(meter)
+    try:
+        with measuring(waits=True) as run:
+            answers = parallel_map(ask, records, workers, cancelled=run.abandon)
+    finally:
+        METER.reset(metering)
+    cut = run.cut_short()
+    if cut is not None:
+        calls = sum(metered.calls for metered in meter.totals().values())
+        raise cut_refusal(cut, calls_unkept=calls, road=STARTS_OVER, work="calibration")
+    return answers
+
+
 def refuse_if_cut() -> None:
     """Raise when the run the decision belongs to was cut short by the deployment (`Run.cut`),
-    or the process was told to stop (a stop refuses or cuts every call, so a run marks itself
-    cut and makes none from the signal on; a live decision's calls go on within the drain):
+    given up from outside (`Run.abandon`), or the process was told to stop (a stop refuses or
+    cuts every call, so a run marks itself cut and makes none from the signal on; a live
+    decision's calls go on within the drain):
     called before each provider is asked (`Decision.decide`), so that it reads nothing more of
     the store, and before each billable call (`Provider.charge`), so that a case another
     thread had begun makes no call either."""
@@ -290,7 +339,7 @@ def refuse_if_cut() -> None:
         return
     if run.cut is None and stopping():
         run.mark(Stopping())
-    if run.cut is not None:
+    if run.cut is not None or run.abandoned:
         raise ProviderError("unavailable", RUN_CUT)
 
 
@@ -352,6 +401,11 @@ class Meter:
         with self._lock:
             self._types.setdefault(provider_type, Metered()).calls += 1
 
+    def calls(self) -> int:
+        """The calls sent so far, of every provider type."""
+        with self._lock:
+            return sum(metered.calls for metered in self._types.values())
+
     def answered(
         self, provider_type: str, input_tokens: int, output_tokens: int, cost_usd: float | None
     ) -> None:
@@ -377,6 +431,15 @@ class Meter:
 # The decision being made's meter (`Decision.__call__`): None outside one, where calls (a
 # calibration's, say) are counted nowhere.
 METER: ContextVar[Meter | None] = ContextVar("meter", default=None)
+
+
+def paid_before() -> bool:
+    """Whether the case being decided had a remote call sent before the one under way (which its
+    meter counted as it was sent, `Provider.sending`): calls that are paid for, or may be, so a
+    case dropped now and decided again later would pay for them twice (a job's slice,
+    `evals/store_jobs.py`). Outside a decision, never."""
+    meter = METER.get()
+    return meter is not None and meter.calls() > 1
 
 
 class Provider(ABC):

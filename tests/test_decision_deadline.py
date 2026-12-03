@@ -31,7 +31,7 @@ from mendari.core.spec import Outcome, Priority
 from mendari.errors import MendariError, ProviderError
 from mendari.evals.behaviour_tests import load_cases
 from mendari.parallel import parallel_map
-from mendari.providers import deadline, http, reach
+from mendari.providers import deadline, http, pace, reach
 from mendari.providers.agent import AgentProvider
 from mendari.providers.llm import LlmProvider
 from mendari.server.app import create_app
@@ -296,9 +296,13 @@ def test_the_deadlines_clock_has_one_name(monkeypatch: pytest.MonkeyPatch) -> No
     where it patches instead of moving nothing. One moved nothing while the module held both:
     it replaced the module's `time`, the deadline it meant to move was read on the real clock
     through `_now`, and its linked reads never met it (`tests/test_epic_data_fit.py`, the
-    suite's one failure at `24423170`)."""
+    suite's one failure at `24423170`). What waits on the deadlines' behalf, a run's pace on its
+    model account (`providers/pace.py`), holds one name the same way, for its sleep, and reads
+    the time on the deadlines' clock only."""
     assert clock_imports(deadline) == [("monotonic", "_now")]
     assert deadline._now is time.monotonic and not hasattr(deadline, "time")
+    assert clock_imports(pace) == [("sleep", "_sleep")]
+    assert pace._sleep is time.sleep and not hasattr(pace, "time")
     real = time.monotonic
     with deadline.decision_deadline(5):
         left = deadline.remaining()

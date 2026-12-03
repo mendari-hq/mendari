@@ -1,0 +1,649 @@
+# SPDX-License-Identifier: Apache-2.0
+"""ADR-0029, point 4: a run waits its own model account's rate limit out, in turn (re-check 4,
+R4-3), and none of that time is the service's.
+
+A `429` of the deployment's own model account says nothing of the agent, so a run that counted
+the calls it turned away as answers that failed is never kept. But the run was ended at the first
+`429` whose `Retry-After` was over 2 s, every answer it had was thrown away, and the next try
+started from nothing at the same pace: an account one call short of the dataset never finished,
+by any road, and each try was billed. A rule that throws away honest work is a defect too.
+
+A run nobody waits on (`providers.base.Run.waits`) waits the account's own time out and asks
+again, more than once (`providers/pace.py`):
+
+- **the provider's own time**, where it names one, and half a second, doubling, where it names
+  none; a time named again for the same call is never waited for less than that doubling, so a
+  provider that names none, or zero, is not asked again at once for ever;
+- **each wait has a bound, and a call's waits in all**: one wait at most `TOLD_WAIT_S` (what a
+  limit counted by the minute can honestly name, and a little), a call's waits in all
+  `TOLD_WAITS_S` (three such windows). Past either the run is marked (`rate_limited`,
+  the deployment's) with the provider's own time, never ended as `timeout`: a limit counted by
+  the day is not waited for;
+- **in turn**: from the first call the account turns away, the run asks that account one call at
+  a time and none before the provider's own time, and at once again after a window with no call
+  turned away. Calls that wake together at a window's opening race, and nothing makes the same
+  one win twice: eight workers on an account that admits one call a window turned one call away
+  for ever. In turn, a call is turned away when it is sent into a full window and admitted at
+  the opening. A call's bounds count the waits it was told, never its time in the queue;
+- **none of it is the service's time**: each wait, and each try the account turned away, is
+  taken off the decision's deadline (`deadline.ours`, `deadline.not_the_agents`);
+- **a stop, or another thread's mark, ends every wait** within a step (`STEP_S`).
+
+A live decision, the check of a connection, and every call to the agent's own service keep their
+one try more after 2 s at most, inside the deadline: the agent's own service cannot start a wait.
+
+The clock here is the deadlines' own and the pace's sleep (`clock`): time passes only where a
+wait is slept, so a minute's window takes none of the test's time and no load on the machine
+changes what is measured. The tests of a stop sleep for real, against bounds a loaded machine
+does not reach."""
+
+from __future__ import annotations
+
+import contextvars
+import threading
+import time
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpx
+import pytest
+
+from mendari.core.agent import Agent
+from mendari.core.decision import Decision
+from mendari.errors import AccountRefused, ConnectionsFull, ProviderError, Stopping
+from mendari.providers import deadline, http, pace
+from mendari.providers.base import Run, measuring
+from tests.conftest import message
+from tests.test_usage_ledger import completion, even, gateway
+
+URL = "https://model.test/v1/chat/completions"
+ACCOUNT = "AI_GATEWAY_API_KEY"
+
+
+class Clock:
+    """Time that passes only where a wait is slept: the deadlines' clock and the pace's sleep
+    (and the 2 s sleep of a call that does not wait)."""
+
+    def __init__(self) -> None:
+        self.at = 1000.0
+        self._lock = threading.Lock()
+
+    def __call__(self) -> float:
+        return self.at
+
+    def sleep(self, seconds: float) -> None:
+        with self._lock:
+            self.at += seconds
+
+    def since(self, began: float) -> float:
+        return round(self.at - began, 6)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    made = Clock()
+    monkeypatch.setattr(deadline, "_now", made)
+    monkeypatch.setattr(pace, "_sleep", made.sleep)
+    monkeypatch.setattr(http, "_sleep", made.sleep)
+    return made
+
+
+@pytest.fixture
+def no_stop(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(deadline, "_STOP", None)
+    yield
+    deadline._STOP = None
+
+
+def answering(*answers: httpx.Response | int) -> tuple[list[httpx.Request], httpx.Client]:
+    """A model endpoint that gives `answers` in turn (a status: an empty answer of that
+    status), the last one for ever; and the requests it had."""
+    had: list[httpx.Request] = []
+    lock = threading.Lock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        with lock:
+            had.append(request)
+            answer = answers[min(len(had), len(answers)) - 1]
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={})
+        return httpx.Response(answer.status_code, headers=answer.headers, json={})
+
+    return had, httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def turned_away(after: float | str | None = None, *, ms: float | None = None) -> httpx.Response:
+    """The account's refusal, naming `after` seconds (or `ms` milliseconds), or no time."""
+    headers = {}
+    if after is not None:
+        headers["retry-after"] = str(after)
+    if ms is not None:
+        headers["retry-after-ms"] = str(ms)
+    return httpx.Response(429, headers=headers)
+
+
+def ask(client: httpx.Client, account: str | None = ACCOUNT, n: int = 0) -> Any:
+    return http.post_json(
+        client, URL, {"n": n}, headers={}, timeout_s=30, retries=1, account=account
+    )
+
+
+# -- the provider's own time, more than once ------------------------------------------------------
+
+
+def test_a_run_waits_its_account_s_own_time_out_and_asks_again_more_than_once(
+    clock: Clock,
+) -> None:
+    had, client = answering(turned_away(30), turned_away(20), turned_away(ms=1500), 200)
+    began = clock()
+    with measuring(waits=True) as run:
+        assert ask(client) == {}
+    assert len(had) == 4 and run.cut is None
+    # The third time names 1.5 s: named again for the same call, it is not waited for less than
+    # the doubling (half a second, twice doubled).
+    assert clock.since(began) == pytest.approx(30 + 20 + 2, abs=0.2)
+
+
+def test_where_the_account_names_no_time_the_wait_doubles_from_half_a_second(
+    clock: Clock,
+) -> None:
+    had, client = answering(429, 429, 429, 429, 200)
+    began = clock()
+    with measuring(waits=True) as run:
+        ask(client)
+    assert len(had) == 5 and run.cut is None
+    assert clock.since(began) == pytest.approx(0.5 + 1 + 2 + 4, abs=0.25)
+
+
+@pytest.mark.parametrize("named", [0, "0", "-5"])
+def test_an_account_that_names_no_wait_at_all_is_never_asked_again_at_once_for_ever(
+    clock: Clock, named: Any
+) -> None:
+    """The first time named is the provider's, taken as it is; named again for the same call,
+    it is never waited for less than the doubling, so the tries are few: here until the call's
+    waits in all pass their bound, and the run is marked."""
+    had, client = answering(turned_away(named))
+    began = clock()
+    with measuring(waits=True) as run, pytest.raises(ProviderError) as refused:
+        ask(client)
+    assert refused.value.code == "rate_limited"
+    assert isinstance(run.cut, AccountRefused) and run.cut.turned is not None
+    assert run.cut.turned.past == "call"
+    # 0, then 1, 2, 4 ... 64 and 65: the doubling, each wait held to one wait's bound.
+    assert len(had) == 10
+    assert pace.TOLD_WAITS_S - pace.TOLD_WAIT_S < clock.since(began) <= pace.TOLD_WAITS_S
+
+
+# -- each wait has a bound, and a call's waits in all ---------------------------------------------
+
+
+@pytest.mark.parametrize("named", [66, 3600, 86_400, "Fri, 31 Dec 2100 23:59:59 GMT"])
+def test_a_time_longer_than_a_window_is_not_waited_for_and_marks_the_run(
+    clock: Clock, named: Any
+) -> None:
+    """A limit counted by the hour or the day: the run is marked at once, with the provider's
+    own time, where a wait would have held it for as long."""
+    had, client = answering(turned_away(named), 200)
+    began = clock()
+    with measuring(waits=True) as run, pytest.raises(ProviderError) as refused:
+        ask(client)
+    assert refused.value.code == "rate_limited"
+    assert len(had) == 1 and clock.since(began) == 0
+    assert isinstance(run.cut, AccountRefused) and run.cut.reason == "rate_limited"
+    turned = run.cut.turned
+    assert turned is not None and turned.past == "wait" and turned.named_s is not None
+    assert turned.named_s > pace.TOLD_WAIT_S and run.cut.status == 429
+
+
+def test_a_whole_window_is_waited_for(clock: Clock) -> None:
+    """What a limit counted by the minute can honestly name: the whole minute, and a second or
+    two a provider adds as it rounds."""
+    had, client = answering(turned_away(60), turned_away(65), 200)
+    with measuring(waits=True) as run:
+        ask(client)
+    assert len(had) == 3 and run.cut is None
+
+
+def test_one_call_turned_away_for_three_windows_in_all_marks_the_run(clock: Clock) -> None:
+    had, client = answering(turned_away(60))
+    began = clock()
+    with measuring(waits=True) as run, pytest.raises(ProviderError) as refused:
+        ask(client)
+    assert refused.value.code == "rate_limited"  # the deployment's, never `timeout`
+    assert len(had) == 4 and clock.since(began) == pytest.approx(180, abs=0.3)
+    assert isinstance(run.cut, AccountRefused) and run.cut.turned is not None
+    assert (run.cut.turned.past, run.cut.turned.named_s) == ("call", 60)
+
+
+def test_a_run_s_own_bound_on_its_waiting_in_all_marks_it_with_what_the_account_answered(
+    clock: Clock,
+) -> None:
+    """A request's run has a bound on how long its account may be closed to it in all
+    (`patience_s`): past it the run is marked, with how many calls the account answered and in
+    how long, so that a person can size what to ask for."""
+    _, client = answering(
+        200, 200, turned_away(60), 200, 200, turned_away(60), 200, turned_away(60)
+    )
+    with measuring(waits=True, patience_s=130) as run:
+        for n in range(5):
+            ask(client, n=n)
+        with pytest.raises(ProviderError):
+            ask(client, n=5)
+    assert isinstance(run.cut, AccountRefused) and run.cut.turned is not None
+    turned = run.cut.turned
+    assert (turned.past, turned.bound_s, turned.answered) == ("run", 130, 5)
+    assert turned.in_s == pytest.approx(120, abs=0.3)
+
+
+def test_no_call_is_made_once_the_run_is_marked(clock: Clock) -> None:
+    had, client = answering(turned_away(3600), 200)
+    with measuring(waits=True):
+        with pytest.raises(ProviderError):
+            ask(client)
+        with pytest.raises(ProviderError) as later:
+            ask(client)
+    assert later.value.code == "unavailable" and len(had) == 1
+
+
+# -- none of it is the service's time ---------------------------------------------------------
+
+
+def test_a_wait_for_the_account_is_never_the_service_s_time_nor_a_timeout(clock: Clock) -> None:
+    """Re-check 4's first thing to hold the fix to: a case that waited 50 s of a 120 s deadline
+    left its model call 70 s, and one that waited past the deadline was refused as `timeout`,
+    the agent's code. Here the deadline is 10 s and the waits are three windows."""
+    had, client = answering(turned_away(60), turned_away(60), turned_away(60), 200)
+    with measuring(waits=True) as run, deadline.decision_deadline(10):
+        assert ask(client) == {}
+        left = deadline.remaining()
+    assert run.cut is None and len(had) == 4
+    assert left is not None and 9.5 < left <= 10
+    # What the model call was given is its own time, whole: the 30 s it asked for, held to
+    # the decision's 10 s, at its fourth try as at its first.
+    assert [round(request.extensions["timeout"]["read"]) for request in had] == [10] * 4
+
+
+def test_a_try_the_account_turned_away_is_not_the_service_s_time_either(
+    clock: Clock,
+) -> None:
+    """The account takes 4 s to turn each try away: three of them are 12 s, past a deadline of
+    10 s. They were the account's, so the call is still made, with its time whole."""
+    lock = threading.Lock()
+    had: list[float] = []
+
+    def slow_to_refuse(request: httpx.Request) -> httpx.Response:
+        with lock:
+            had.append(request.extensions["timeout"]["read"])
+            if len(had) <= 3:
+                clock.sleep(4)
+                return httpx.Response(429, headers={"retry-after": "1"}, json={})
+        return httpx.Response(200, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(slow_to_refuse))
+    with measuring(waits=True) as run, deadline.decision_deadline(10):
+        assert ask(client) == {}
+        left = deadline.remaining()
+    assert run.cut is None and len(had) == 4
+    assert left is not None and 9.5 < left <= 10
+    assert [round(given) for given in had] == [10] * 4
+
+
+def test_a_case_s_latency_counts_neither_the_wait_nor_the_tries_turned_away(
+    clock: Clock, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that waited for its account is kept, and its report says how long the agent took:
+    the model's own 2 s for the call that answered, not the 4 s the account took to turn the
+    first try away, nor the 30 s it then said to wait. A report that counted them would rank
+    the variant by its account's pace."""
+    lock = threading.Lock()
+    tries: list[int] = []
+
+    def account(request: httpx.Request) -> httpx.Response:
+        with lock:
+            tries.append(1)
+            first = len(tries) == 1
+        if first:
+            clock.sleep(4)
+            return httpx.Response(429, headers={"retry-after": "30"}, json={})
+        clock.sleep(2)  # the model's own time
+        return httpx.Response(200, json=completion(even(request)))
+
+    gateway(monkeypatch, account)
+    decision = Decision(triage_agent, providers={"router": "llm", "screen": "llm"}, deadline_s=20)
+    began = clock()
+    with measuring(waits=True) as run:
+        decided = decision.decide(message("a refill"))
+    assert run.cut is None and decided.errors == {} and len(tries) == 2
+    assert clock.since(began) == pytest.approx(4 + 30 + 2, abs=0.2)  # what passed
+    assert decided.latency_ms == pytest.approx(2000, abs=200)  # the agent's side of it
+
+
+# -- what does not wait: the provider's own overload, the agent's own service, a live decision --
+
+
+def test_a_provider_s_own_overload_is_the_agent_s_and_tried_once_more_as_before(
+    clock: Clock,
+) -> None:
+    had, client = answering(529)
+    began = clock()
+    with measuring(waits=True) as run, pytest.raises(ProviderError) as refused:
+        ask(client)
+    assert refused.value.code == "provider_unavailable" and run.cut is None
+    assert len(had) == 2 and clock.since(began) == http.BACKOFF_S
+    # Between two refusals of the account, it is still tried once more only.
+    had, client = answering(turned_away(5), 529, turned_away(5), 529, 200)
+    with measuring(waits=True) as run, pytest.raises(ProviderError) as refused:
+        ask(client)
+    assert refused.value.code == "provider_unavailable" and run.cut is None and len(had) == 4
+
+
+@pytest.mark.parametrize(("named", "tries", "slept"), [(30, 1, 0.0), (1, 2, 1.0), (None, 2, 0.5)])
+def test_the_agent_s_own_service_cannot_start_a_wait_nor_void_a_run(
+    clock: Clock, named: float | None, tries: int, slept: float
+) -> None:
+    """Every answer of the agent's own service is the agent's, its `429` too (no `account`): it
+    is tried once more, after 2 s at most, inside the decision's deadline, in a run that waits
+    as anywhere. A service that could start a wait would choose how long its run takes; one
+    whose `429` marked the run would void the runs it does badly in."""
+    had, client = answering(turned_away(named))
+    began = clock()
+    with measuring(waits=True) as run, deadline.decision_deadline(10):
+        with pytest.raises(ProviderError) as refused:
+            ask(client, account=None)
+        left = deadline.remaining()
+    assert refused.value.code == "rate_limited" and run.cut is None
+    assert len(had) == tries and clock.since(began) == slept
+    assert left == pytest.approx(10 - slept)  # the service's own time: counted
+    assert run.paces == {}
+
+
+@pytest.mark.parametrize("named", [30, 3])
+def test_a_live_decision_and_a_run_that_does_not_wait_keep_one_try_more_and_two_seconds(
+    clock: Clock, named: float
+) -> None:
+    """A live decision's caller waits on it, and so does a person who checks a connection: the
+    account's `429` fails the provider (`rate_limited`) after one try more at most, and only
+    after a `Retry-After` of 2 s or less. The run that does not wait is marked, as before."""
+    had, client = answering(turned_away(named))
+    began = clock()
+    with deadline.decision_deadline(10), pytest.raises(ProviderError) as refused:
+        ask(client)
+    assert refused.value.code == "rate_limited"
+    assert len(had) == 1 and clock.since(began) == 0
+    with measuring() as run, pytest.raises(ProviderError):
+        ask(client)
+    assert len(had) == 2 and clock.since(began) == 0
+    assert isinstance(run.cut, AccountRefused) and run.cut.turned is None and run.paces == {}
+
+
+# -- in turn ------------------------------------------------------------------------------------
+
+
+class Account:
+    """A model account that admits `limit` calls each window of 60 s, on the test's clock, and
+    turns the rest away with the seconds to the window's end. It counts how often it turned each
+    call away (a call is told apart by its body)."""
+
+    def __init__(self, clock: Clock, limit: int, window_s: float = 60.0) -> None:
+        self.clock, self.limit, self.window_s = clock, limit, window_s
+        self.lock = threading.Lock()
+        self.opened = clock()
+        self.admitted = 0
+        self.answered = 0
+        self.refused: dict[bytes, int] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        with self.lock:
+            now = self.clock()
+            if now - self.opened >= self.window_s:
+                self.opened, self.admitted = now, 0
+            if self.admitted >= self.limit:
+                self.refused[request.content] = self.refused.get(request.content, 0) + 1
+                left = self.window_s - (now - self.opened)
+                return httpx.Response(429, headers={"retry-after-ms": str(left * 1000)}, json={})
+            self.admitted += 1
+            self.answered += 1
+        return httpx.Response(200, json={})
+
+
+def at_once(work: Callable[[int], object], workers: int) -> None:
+    """`work(worker)` on `workers` threads, each in a copy of this context, as a run's workers
+    are; the first error any of them raised is raised here."""
+    errors: list[BaseException] = []
+
+    def one(worker: int) -> None:
+        try:
+            work(worker)
+        except BaseException as error:  # raised below, on the test's thread
+            errors.append(error)
+
+    threads = [
+        threading.Thread(target=contextvars.copy_context().run, args=(one, worker))
+        for worker in range(workers)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(120)
+    assert not any(thread.is_alive() for thread in threads), "a worker never ended"
+    if errors:
+        raise errors[0]
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 7])
+def test_eight_workers_on_an_account_that_admits_fewer_calls_a_window_all_finish_in_turn(
+    clock: Clock, limit: int
+) -> None:
+    """The case that proves the turns. Eight workers, three calls each, on an account that
+    admits `limit` a window: each call is answered, and none is turned away more than twice
+    (once sent with the others before the account had turned any away, once sent in its turn
+    into a window already full), whatever the limit. Left to race at each opening, a call lost
+    with probability 7 in 8 at one call a window, and four losses in a row end the run."""
+    account = Account(clock, limit)
+    client = httpx.Client(transport=httpx.MockTransport(account))
+    with measuring(waits=True) as run:
+        at_once(lambda worker: [ask(client, n=worker * 10 + call) for call in range(3)], 8)
+    assert run.cut is None
+    assert account.answered == 24
+    assert max(account.refused.values()) <= 2, account.refused
+    # The account's own pace, and no slower: 24 calls take the windows they need.
+    assert clock.since(1000.0) <= (24 / limit) * 60 + 1
+
+
+def test_a_call_waits_for_no_turn_until_the_account_turns_one_away(clock: Clock) -> None:
+    """On an account that turns nothing away, a run's calls go at once, as its workers ask."""
+    inside = threading.Barrier(8, timeout=30)
+
+    def together(request: httpx.Request) -> httpx.Response:
+        inside.wait()  # all eight inside at once, or the barrier breaks
+        return httpx.Response(200, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(together))
+    with measuring(waits=True) as run:
+        at_once(lambda worker: ask(client, n=worker), 8)
+    assert run.cut is None and clock.since(1000.0) == 0
+
+
+def test_after_a_window_with_no_call_turned_away_a_run_asks_at_once_again(clock: Clock) -> None:
+    """One at a time lasts a window past the provider's own time, not the rest of the run: a
+    run turned away once early, then held to one call at a time, would take eight times as long
+    for nothing."""
+    held, release = threading.Event(), threading.Event()
+    entered: list[int] = []
+    lock = threading.Lock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        n = int(request.content[5:-1])
+        with lock:
+            entered.append(n)
+            first = len(entered) == 1
+        if first:
+            return httpx.Response(429, headers={"retry-after": "5"}, json={})
+        if n == 0:  # the call that was turned away, asking again: it holds its turn
+            held.set()
+            assert release.wait(60)
+        return httpx.Response(200, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with measuring(waits=True) as run:
+        context = contextvars.copy_context()
+        first = threading.Thread(target=context.run, args=(ask, client, ACCOUNT, 0))
+        first.start()
+        assert held.wait(60)
+        context = contextvars.copy_context()
+        second = threading.Thread(target=context.run, args=(ask, client, ACCOUNT, 1))
+        second.start()
+        time.sleep(4 * pace.STEP_S)
+        assert entered == [0, 0], "a call was sent out of its turn"
+        clock.sleep(pace.WINDOW_S)  # a window passes with no call turned away
+        second.join(60)
+        assert entered == [0, 0, 1] and not second.is_alive()  # at once: the turn is still held
+        release.set()
+        first.join(60)
+    assert run.cut is None
+
+
+def test_one_run_s_turns_are_its_own(clock: Clock) -> None:
+    """Statement 5: nothing of the pace is shared between runs. A run marked at its account's
+    limit, or holding its turn, changes nothing of another run on the same account."""
+    _, client = answering(turned_away(3600), 200)
+    with measuring(waits=True) as one:
+        with pytest.raises(ProviderError):
+            ask(client)
+        with measuring(waits=True) as other:
+            assert ask(client) == {}
+    assert isinstance(one.cut, AccountRefused) and other.cut is None
+    assert one.paces[ACCOUNT] is not other.paces[ACCOUNT]
+    assert isinstance(one, Run) and one.paces[ACCOUNT].closed_s == 0
+
+
+# -- a stop, or a mark, ends every wait ---------------------------------------------------------
+
+# What a wait ended by a stop or a mark may take on a loaded machine: far under what it was
+# told to wait (a minute), and under the drain.
+ENDED_WITHIN_S = 20.0
+
+
+def later(act: Callable[[], None], seconds: float = 0.3) -> threading.Timer:
+    timer = threading.Timer(seconds, act)
+    timer.start()
+    return timer
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_a_stop_ends_a_wait_the_account_asked_for_and_the_run_is_not_kept() -> None:
+    had, client = answering(turned_away(60), 200)
+    timer = later(lambda: deadline.stop_by(time.monotonic() + 30))
+    began = time.monotonic()
+    with measuring(waits=True) as run, pytest.raises(ProviderError) as ended:
+        ask(client)
+    timer.join()
+    assert time.monotonic() - began < ENDED_WITHIN_S  # with the signal, not the minute
+    assert ended.value.code == "unavailable" and len(had) == 1  # and no call after it
+    assert isinstance(run.cut_short(), Stopping)
+
+
+@pytest.mark.usefixtures("no_stop")
+def test_another_thread_s_mark_ends_a_wait_the_account_asked_for() -> None:
+    had, client = answering(turned_away(60), 200)
+    with measuring(waits=True) as run:
+        timer = later(lambda: run.mark(ConnectionsFull()))
+        began = time.monotonic()
+        with pytest.raises(ProviderError) as ended:
+            ask(client)
+        timer.join()
+    assert time.monotonic() - began < ENDED_WITHIN_S
+    assert ended.value.code == "unavailable" and len(had) == 1
+    assert isinstance(run.cut, ConnectionsFull)
+
+
+@pytest.mark.usefixtures("no_stop")
+@pytest.mark.parametrize("ended_by", ["a stop", "a mark"])
+def test_a_stop_or_a_mark_ends_a_wait_for_a_turn(ended_by: str) -> None:
+    """One call holds its turn, waiting the account's minute; another waits for the turn."""
+    had, client = answering(turned_away(60), 200)
+    ends: list[tuple[int, str, float]] = []
+    began = time.monotonic()
+
+    def asking(n: int) -> None:
+        try:
+            ask(client, n=n)
+        except ProviderError as error:
+            ends.append((n, error.code, time.monotonic() - began))
+
+    with measuring(waits=True) as run:
+        context = contextvars.copy_context()
+        holder = threading.Thread(target=context.run, args=(asking, 0))
+        holder.start()
+        waited_until = time.monotonic() + 60
+        while not run.paces or not run.paces[ACCOUNT].turn.locked():
+            assert time.monotonic() < waited_until, "the first call never took its turn"
+            time.sleep(0.01)
+        context = contextvars.copy_context()
+        queued = threading.Thread(target=context.run, args=(asking, 1))
+        queued.start()
+        time.sleep(0.2)
+        assert len(had) == 1 and not ends  # the second call is waiting for its turn
+        if ended_by == "a stop":
+            deadline.stop_by(time.monotonic() + 30)
+        else:
+            run.mark(ConnectionsFull())
+        holder.join(60)
+        queued.join(60)
+    assert sorted(n for n, _, _ in ends) == [0, 1] and len(had) == 1
+    assert {code for _, code, _ in ends} == {"unavailable"}
+    assert max(took for _, _, took in ends) < ENDED_WITHIN_S
+    assert not run.paces[ACCOUNT].turn.locked()  # the turn was given back
+
+
+@pytest.mark.usefixtures("no_stop")
+@pytest.mark.parametrize("ended_by", ["a stop", "a mark"])
+def test_a_wait_for_a_turn_ends_while_the_call_that_holds_it_is_still_being_answered(
+    ended_by: str,
+) -> None:
+    """The turn's holder is not waiting here: its call is under way, and slow. A call queued
+    behind it looks for a stop or a mark itself, at each step, so it ends with the signal: left
+    to end when it had the turn, it would sit out the other call's whole time."""
+    inside, release = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    had: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        with lock:
+            had.append(request.content)
+            first = len(had) == 1
+        if first:  # turned away: from now the run asks one call at a time
+            return httpx.Response(429, headers={"retry-after-ms": "1"}, json={})
+        inside.set()
+        assert release.wait(120)  # its second try, holding the turn: under way, and slow
+        return httpx.Response(200, json={})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    ends: list[str] = []
+
+    def asking(n: int) -> None:
+        try:
+            ask(client, n=n)
+            ends.append(f"{n} answered")
+        except ProviderError as error:
+            ends.append(f"{n} {error.code}")
+
+    with measuring(waits=True) as run:
+        holder = threading.Thread(target=contextvars.copy_context().run, args=(asking, 0))
+        holder.start()
+        assert inside.wait(60)
+        queued = threading.Thread(target=contextvars.copy_context().run, args=(asking, 1))
+        queued.start()
+        time.sleep(0.2)
+        assert len(had) == 2 and not ends  # the second call is waiting for the turn
+        if ended_by == "a stop":
+            deadline.stop_by(time.monotonic() + 30)
+        else:
+            run.mark(ConnectionsFull())
+        queued.join(ENDED_WITHIN_S)
+        ended, still_held = list(ends), not release.is_set()
+        release.set()
+        holder.join(60)
+        queued.join(60)
+    assert ended == ["1 unavailable"] and still_held  # with the signal, not with the other call
+    assert len(had) == 2 and not run.paces[ACCOUNT].turn.locked()

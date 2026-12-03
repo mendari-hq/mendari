@@ -33,8 +33,10 @@ from starlette.concurrency import run_in_threadpool
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.db import repeatable
-from mendari.core.decision import Decision
+from mendari.core.decision import Decision, DecisionResult
 from mendari.errors import HubError, MendariError, Unavailable
+from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
+from mendari.providers.base import measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
 
@@ -455,7 +457,12 @@ def add_store_routes(
             cases = every_case(agent)
             if len(cases) > MAX_TEST_CASES:
                 raise HTTPException(422, f"a version has at most {MAX_TEST_CASES} tests here")
-            outcomes = run_behaviour_tests(Decision(agent, origin_cap=False, deadline_s=deadline_s))
+            # A request, which a platform may end: it waits for its model account about two
+            # windows in all (`harness.REQUEST_PATIENCE_S`), as an evaluation's does.
+            outcomes = run_behaviour_tests(
+                Decision(agent, origin_cap=False, deadline_s=deadline_s),
+                patience_s=REQUEST_PATIENCE_S,
+            )
         except (StoreError, HubError) as error:
             raise _refused(error) from None
         except Unavailable:
@@ -624,7 +631,12 @@ def add_store_routes(
         twice: a slice another call holds is not run again. The last slice writes its report
         with its ledger (chained `eval.recorded`). On the improvement dataset it needs the
         permission to read inputs, and each case decided is chained as your read of its
-        decision's input."""
+        decision's input. At this deployment's model account's rate limit the job goes at the
+        account's pace: `429` `JobWaiting` when the provider turned a case's first call away
+        (nothing was paid for; advance it again after its `Retry-After`, also `retry_after` in
+        the body), and `429` `JobCaseUnfinished`, with no `Retry-After`, when the job dropped a
+        case it had paid calls for: advanced again it pays for them again, so do it only when
+        you mean to (ADR-0029)."""
         _, org = person(request)
         try:
             reader = None
@@ -698,25 +710,40 @@ def add_store_routes(
         decided = store.proposals(org, digest)
         primary = agent.manifest.policy.primary
         results = []
-        for record in store.dataset_records(org, dataset_id):
-            case = str(record.get("id"))
-            state = decided.get((dataset_id, case), "proposed")
-            if only_accepted and state != "accepted":
-                continue
-            wanted = (record.get("labels") or {}).get(primary)
-            got = decision.decide(record["input"]).recommendation
-            passed = got == wanted
-            failures = [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
-            results.append(
-                {
-                    "case": case,
-                    "expect": {"recommendation": wanted},
-                    "passed": passed,
-                    "failures": failures,
-                    "state": state,
-                }
-            )
-        store.store.chain_input_reads(org, [str(r["case"]) for r in results], reader=reader)
+        made: list[DecisionResult] = []
+        # A run (`providers.base.Run`, ADR-0029, point 4): whether a case passes is a figure
+        # about the version, and a call the deployment stopped would fail it, or pass it, by
+        # nothing the version did. Cut short, nothing is answered of it; nobody waits on one of
+        # its cases, so it waits its model account out as an evaluation's request does.
+        with measuring(waits=True, patience_s=REQUEST_PATIENCE_S) as run:
+            for record in store.dataset_records(org, dataset_id):
+                case = str(record.get("id"))
+                state = decided.get((dataset_id, case), "proposed")
+                if only_accepted and state != "accepted":
+                    continue
+                if run.cut_short() is not None:
+                    break
+                wanted = (record.get("labels") or {}).get(primary)
+                result = decision.decide(record["input"])
+                made.append(result)
+                got = result.recommendation
+                passed = got == wanted
+                failures = [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
+                results.append(
+                    {
+                        "case": case,
+                        "expect": {"recommendation": wanted},
+                        "passed": passed,
+                        "failures": failures,
+                        "state": state,
+                    }
+                )
+        # Each case it ran was read, whatever becomes of the run: recorded as the read it is,
+        # which a request sent again records again (`db.repeatable`), so a run cut short is
+        # still answered with what cut it.
+        with repeatable():
+            store.store.chain_input_reads(org, [str(r["case"]) for r in results], reader=reader)
+        not_cut_short(run, None, usage_of(made), work="tests")
         return results
 
     @app.post(

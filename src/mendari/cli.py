@@ -880,7 +880,12 @@ def cmd_written_round_create(args: argparse.Namespace) -> int:
             dataset = dataset.head(args.limit)
         judge = Judge(agent, args.rubric, mode=args.judge)
         workers = args.workers or (8 if decision.is_remote or not judge.canned else 1)
-        run = written.run(decision, dataset, args.rubric, judge=judge, workers=workers)
+        # A run the deployment cut short is refused, what its calls used written for the
+        # round's organization (ADR-0029, point 4).
+        with tenancy.acting_for(args.org):
+            run = written.run(
+                decision, dataset, args.rubric, judge=judge, workers=workers, store=store.store
+            )
         # The run's remote calls are paid for (the judge's, and the agent's where it is remote):
         # a round that meets a busy store is tried again as a decision's record is, until the
         # decision deadline; still refused, what the calls used is counted (ADR-0029).

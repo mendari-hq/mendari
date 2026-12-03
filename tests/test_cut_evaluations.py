@@ -46,6 +46,7 @@ from mendari.errors import EvaluationCut, Unavailable
 from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline
 from mendari.providers.agent import AgentProvider
+from mendari.server.capacity import EVAL_WORKERS
 from tests.conftest import CALM_ANSWERS, CALM_URL, CALM_VERSION, ROOT, security_lines
 from tests.test_store_busy import server
 from tests.test_store_jobs import _copy
@@ -338,13 +339,16 @@ def test_a_slice_that_fails_as_the_drain_ends_still_writes_its_job_failed(
 def test_an_evaluation_whose_budget_runs_out_part_way_is_not_kept(
     db_target: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The deployment's daily budget for the agent's calls (5) runs out at the third case: the
+    """The deployment's daily budget for the agent's calls (9) runs out at the fifth case: the
     calls left are not made, so the run is not kept. A `429` until midnight, which says what to
-    raise; the calls it made are counted, and none is made after the refusal: not even one whose
-    own count had passed while another thread's was refused, since a marked run makes no call
-    from then on (it would be billed for a run that is thrown away)."""
+    raise; the calls it made are counted in the usage ledger, each once, and none is made after
+    the refusal: not even one whose own count had passed while another thread's was refused,
+    since a marked run makes no call from then on (it would be billed for a run that is thrown
+    away). So the budget may be ahead of the calls made, by one a worker at most: the eight
+    workers' counts race, the one refused spent nothing, and each of the seven others had at
+    most one count that passed and was then not sent."""
     calls = slow_calm_agent(monkeypatch, 0.0)
-    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 5})
+    client = server(db_target, monkeypatch, providers=CALM, budget_limits={"agent": 9})
     capsys.readouterr()
     answer = client.post(EVALS, json=DATASET)
     assert answer.status_code == 429, answer.text
@@ -356,9 +360,11 @@ def test_an_evaluation_whose_budget_runs_out_part_way_is_not_kept(
     cut = [line for line in said if line["event"] == "eval.unrecorded"]
     assert [line["reason"] for line in cut] == ["budget_exhausted"], said
     assert client.get("/api/evals").json() == []
-    assert 0 < len(calls) <= 5  # no more than the budget allowed, and none after its refusal
     with AuditStore(db_target) as store:
-        assert usage(store) == len(calls)  # each call made, counted once
+        counted = store.usage("agent")
+        assert usage(store) == len(calls)  # each call made, in the usage ledger once
+    assert counted == 9  # every call the budget let through, and none past it
+    assert 9 - (EVAL_WORKERS - 1) <= len(calls) <= 9  # by logic, whatever the machine's load
 
 
 @pytest.mark.usefixtures("no_stop")

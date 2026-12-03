@@ -54,6 +54,7 @@ from mendari.providers.base import (
     account_refused,
     batch_state,
     finite_number,
+    fitted_from,
     read_problems,
     refuse_if_over_quota,
     state_fields_problem,
@@ -596,10 +597,11 @@ def fit_calibration(
 ) -> dict[str, Any]:
     """Ask the uncalibrated model about every labelled record and fit one temperature per
     question on its answers. Returns the calibration file's content (with provenance). A
-    provider that cannot be called (no model, say) is refused before the first record."""
+    provider that cannot be called (no model, say) is refused before the first record, and a
+    fit whose calls the deployment stopped is refused whole (`base.fitted_from`): the model's
+    own failures are counted (`failures`), the deployment's never are."""
     import copy
 
-    from mendari.parallel import parallel_map
     from mendari.providers.calibration import fit_temperature, log_probabilities
 
     provider.preflight()
@@ -614,7 +616,7 @@ def fit_calibration(
         except ProviderError as error:
             return error.code
 
-    outputs = parallel_map(ask, records, workers)
+    outputs = fitted_from(ask, records, workers)
 
     failures: dict[str, int] = {}
     cost: float | None = 0.0

@@ -218,6 +218,30 @@ export async function api(path, options = {}, asked = false) {
   return body;
 }
 
+// An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this
+// deployment's model account's rate limit the server may answer 429 `JobWaiting` with the
+// seconds the provider asks for (`retry_after`): nothing was paid for and the job keeps what it
+// decided, so those seconds are waited here and the job advanced again, `waiting(seconds)`
+// saying so meanwhile. Only a wait a limit counted by the minute can ask for, and JOB_WAITS in a
+// row at most: a longer one (a limit by the hour or the day), and every other refusal, is the
+// caller's to show. A case the job had paid for and dropped (`JobCaseUnfinished`) is one of
+// those: advanced again the job pays for its calls again, so nothing here does that unasked.
+const JOB_WAIT_MOST_S = 70;
+const JOB_WAITS = 10;
+
+export async function advanceJob(id, waiting = () => {}) {
+  for (let waited = 0; ; waited += 1) {
+    try {
+      return await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, { method: "POST", body: "{}" });
+    } catch (error) {
+      const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
+      if (!(seconds > 0 && seconds <= JOB_WAIT_MOST_S) || waited >= JOB_WAITS) throw error;
+      waiting(seconds);
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    }
+  }
+}
+
 // Throws what a refused answer means here (an ended session, launch or access; another
 // organization chosen since; else its own detail).
 function refusal(path, response, body) {

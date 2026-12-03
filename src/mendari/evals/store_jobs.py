@@ -14,6 +14,19 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   claim does nothing; a claim that outlived its function expires and the next call repeats it.
   The lines are those `ledger.build` writes, with each model named instead of numbered, so the
   joined ledger is byte for byte the one a single run would write.
+- **At its model account's rate limit** (ADR-0029, point 4; `providers/pace.py`) a slice goes at
+  the account's pace and pays for no call twice unasked. A wait the provider asks for that ends
+  inside the slice's own time is waited. One that does not, at the **first** call of a case,
+  ends the slice there: nothing of that case is paid for, the cases before it are kept, and a
+  slice that kept none answers `JobWaiting` (a `429` with the provider's own time, after which
+  the job goes on). One **part-way through** a case, which has calls paid for, is waited out
+  under a run's bounds and `REQUEST_PATIENCE_S` in all for the slice (a slice is a request, which
+  a platform may end), the claim renewed for the wait first (`_hold`: it ends that much later,
+  so no wait is spent from the claim, a slice outlives its claim no sooner for having waited,
+  and no other call takes the slice meanwhile). Where even that does not fit, the case is
+  dropped with what it paid counted, the cases before it kept, and the answer is
+  `JobCaseUnfinished`, which nothing advances the job from by itself: decided again, the case's
+  calls are paid for again.
 - **Finished**, the job writes one `eval_reports` row with its ledger through `save_report`
   (chained `eval.recorded`), and names it.
 - **The comparison** is `paired.compare` over two finished jobs on the same dataset SHA-256, with
@@ -31,7 +44,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
@@ -39,10 +52,24 @@ from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
 from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
 from mendari.core.db import last_step, read_back, retried
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
-from mendari.errors import MendariError, StoreBusy, Unavailable
+from mendari.errors import (
+    AccountRefused,
+    JobCaseUnfinished,
+    JobWaiting,
+    MendariError,
+    StoreBusy,
+    Unavailable,
+)
 from mendari.evals import figures, paired
 from mendari.evals import ledger as ledgers
-from mendari.evals.harness import Dataset, record_problems, unrecorded, usage_of
+from mendari.evals.harness import (
+    REQUEST_PATIENCE_S,
+    Dataset,
+    counted,
+    record_problems,
+    unrecorded,
+    usage_of,
+)
 from mendari.evals.result import result_from_ledger, result_sha256
 from mendari.providers.base import Metered, measuring
 from mendari.providers.deadline import within_stop
@@ -103,7 +130,11 @@ def _joined(
 class _Slice:
     """What a slice decided: its cases' ledger lines (models named), the ledger's header, each
     decision's latency, the cases' own ids, what their remote calls used, and the deadline its
-    decisions ran under (how long its cases' save is tried, `JobStore._keep`)."""
+    decisions ran under (how long its cases' save is tried, `JobStore._keep`). `limited`: its
+    model account's rate limit ended it at a case that is not among its lines, whose calls are
+    in `usage` all the same (`AccountRefused.turned` says whether that case had paid for any);
+    the lines may then be none. `gave_up`: why the slice did not make the wait that ended it
+    (`JobCaseUnfinished.why`). `pushed_s`: by how much it renewed its claim (`_hold`)."""
 
     lines: list[dict[str, Any]]
     header: dict[str, Any]
@@ -111,6 +142,9 @@ class _Slice:
     cases: list[str]
     usage: dict[str, Metered]
     deadline_s: float | None
+    limited: AccountRefused | None = None
+    gave_up: Literal["refusal", "patience", "claim"] = "refusal"
+    pushed_s: float = 0.0
 
 
 class JobStore:
@@ -245,7 +279,7 @@ class JobStore:
             )
             done, total = int(row["done"]), int(row["total"])
         try:
-            part = self._slice(org, row, done, total)
+            part = self._slice(org, row, done, total, claim, now + timedelta(seconds=CLAIM_SECONDS))
         except Unavailable:
             # Nothing of the slice was kept: the next call takes it again at once, rather than
             # when its claim expires (when the store can say so now).
@@ -254,30 +288,55 @@ class JobStore:
         except (MendariError, StoreError) as error:
             return self._fail(org, job_id, claim, str(error))
         # Its cases are paid for: what is written of them meets a busy store and is tried again
-        # while the claim holds, and the deadline its decisions ran under allows (ADR-0029).
-        until = claimed + CLAIM_SECONDS
+        # while the claim holds (renewed by each wait it was held for), and the deadline its
+        # decisions ran under allows (ADR-0029).
+        until = claimed + CLAIM_SECONDS + part.pushed_s
         if part.deadline_s is not None:
             until = min(until, time.monotonic() + part.deadline_s)
         instant = partial(within_stop, until)
-        try:
-            if reader is not None:
-                retried(
-                    lambda: self.store.chain_input_reads(org, part.cases, reader=reader),
+        unkept = 0
+        if part.lines:
+            try:
+                if reader is not None:
+                    retried(
+                        lambda: self.store.chain_input_reads(org, part.cases, reader=reader),
+                        until=instant,
+                        first_s=RECORD_FIRST_S,
+                    )
+                outlived = retried(
+                    lambda: self._keep(org, job_id, claim, done, part),
                     until=instant,
                     first_s=RECORD_FIRST_S,
                 )
-            outlived = retried(
-                lambda: self._keep(org, job_id, claim, done, part),
-                until=instant,
-                first_s=RECORD_FIRST_S,
-            )
-        except StoreBusy as busy:
-            self._release(org, job_id, claim)
+            except StoreBusy as busy:
+                self._release(org, job_id, claim)
+                with tenancy.acting_for(org):
+                    raise unrecorded(self.store, part.usage, busy, instant) from None
+            if outlived is not None:  # this slice outlived its claim: the next call has it
+                return outlived
+        else:
+            # Its model account's rate limit ended it at its first case: no case to keep. What
+            # that case's calls used is counted, and the claim given back.
             with tenancy.acting_for(org):
-                raise unrecorded(self.store, part.usage, busy, instant) from None
-        if outlived is not None:  # this slice outlived its claim: the next call has it
-            return outlived
-        if done + len(part.lines) >= total:  # the last slice's header lists the manifest's order
+                unkept = counted(self.store, part.usage, instant)
+            self._release(org, job_id, claim)
+        kept = done + len(part.lines)
+        if part.limited is not None and part.limited.turned is not None:
+            turned = part.limited.turned
+            if turned.mid_case:  # a case it had paid calls for: nothing goes on by itself
+                raise JobCaseUnfinished(
+                    turned,
+                    done=kept,
+                    total=total,
+                    kept=len(part.lines),
+                    why=part.gave_up,
+                    patience_s=REQUEST_PATIENCE_S,
+                    calls_unkept=unkept,
+                    command="agent" in json.loads(row["target"]),  # an agent served here
+                )
+            if not part.lines:  # nothing was paid for: after the provider's time, it goes on
+                raise JobWaiting(turned, done=kept, total=total)
+        if kept >= total:  # the last slice's header lists the manifest's order
             return self._finish(org, job_id, list(part.header["questions"]))
         return self.job(org, job_id)
 
@@ -313,7 +372,31 @@ class JobStore:
                 (job_id, org, claim),
             )
 
-    def _slice(self, org: str, row: Mapping[str, Any], done: int, total: int) -> _Slice:
+    def _hold(self, org: str, job_id: str, claim: str, until: datetime) -> bool:
+        """Renew a slice's claim to end at `until`: before a wait for its model account part-way
+        through a case, by that wait, so the wait is not spent from the claim and no other call
+        takes the slice while it waits. False where the claim is no longer this slice's, or the
+        store is too busy to say: the wait is then not made."""
+        try:
+            with self.store._db.session(exclusive=True) as db:
+                held = db.all(
+                    "UPDATE store_jobs SET claimed_until = ? "
+                    "WHERE id = ? AND org = ? AND claim = ? RETURNING id",
+                    (until.isoformat(), job_id, org, claim),
+                )
+        except Unavailable:
+            return False
+        return bool(held)
+
+    def _slice(
+        self,
+        org: str,
+        row: Mapping[str, Any],
+        done: int,
+        total: int,
+        claim: str,
+        claimed_until: datetime,
+    ) -> _Slice:
         """Decide the next cases (one at least) within `SLICE_SECONDS`. A slice the deployment
         cut short (`providers.base.Run`: one of its remote calls not made, or cut, because its
         store was busy, every connection to the services it calls was in use, the process was
@@ -321,7 +404,13 @@ class JobStore:
         no case after it and keeps none of its cases, since its figures would count that call as
         an answer that failed: what its calls used is written to the usage ledger, and
         `EvaluationUnrecorded` (a busy store) or `EvaluationCut` is raised (ADR-0029, point 4),
-        and `advance` gives the claim back."""
+        and `advance` gives the claim back.
+
+        Its model account's rate limit is another matter (the module's docstring): the slice
+        waits it out where the wait fits (`fits`), and where it does not, the slice ends at the
+        case that was turned away, which is not among its cases: every case before it was
+        decided whole, one case after another, and is kept (`_Slice.limited`). `claim` ends at
+        `claimed_until`, which each wait part-way through a case moves on (`_hold`)."""
         named = json.loads(row["target"])
         target, _ = self._target(org, *_named(named))
         if target.digest != named["digest"]:
@@ -332,7 +421,27 @@ class JobStore:
         decision = self.decision_for(target, json.loads(row["config"])["variants"])
         started = self.clock()
         results: list[DecisionResult] = []
-        with measuring(waits=True) as run:
+        held_s = 0.0  # the waits it renewed its claim for, part-way through a case
+        gave_up: Literal["refusal", "patience", "claim"] = "refusal"
+
+        def fits(seconds: float, mid_case: bool) -> bool:
+            """Whether the slice waits `seconds` for its model account now (`Run.fits`)."""
+            nonlocal held_s, gave_up
+            if self.clock() + seconds <= started + SLICE_SECONDS:
+                return True  # it ends inside the slice's own time
+            if not mid_case:
+                return False  # nothing of the case is paid for: the slice ends here
+            if held_s + seconds > REQUEST_PATIENCE_S:
+                gave_up = "patience"  # as long as a request may wait in all (`harness.py`)
+                return False
+            until = claimed_until + timedelta(seconds=held_s + seconds)
+            if not self._hold(org, str(row["id"]), claim, until):
+                gave_up = "claim"
+                return False
+            held_s += seconds
+            return True
+
+        with measuring(waits=True, fits=fits) as run:
             for record in data.records[done:total]:
                 if run.cut_short() is not None:
                     break
@@ -341,14 +450,30 @@ class JobStore:
                 results.append(decision.decide(record["input"]))
         usage = usage_of(results)
         cut = run.cut_short()
-        if cut is not None:
+        limited = cut if isinstance(cut, AccountRefused) and cut.turned is not None else None
+        if cut is not None and limited is None:
             with tenancy.acting_for(org):
                 raise unrecorded(self.store, usage, cut)
-        part = replace(data, records=data.records[done : done + len(results)])
-        built = ledgers.build(decision, part, results)
+        # The case under way when the account's limit ended the slice is its last, and is not
+        # kept: one case after another, each before it was decided whole.
+        whole = results if limited is None else results[:-1]
+        if not whole:
+            return _Slice([], {}, [], [], usage, decision.deadline_s, limited, gave_up, held_s)
+        part = replace(data, records=data.records[done : done + len(whole)])
+        built = ledgers.build(decision, part, whole)
         ids = [str(record.get("id")) for record in part.records]
-        latencies = [int(r.latency_ms) for r in results]
-        return _Slice(_lines(built), built.header, latencies, ids, usage, decision.deadline_s)
+        latencies = [int(r.latency_ms) for r in whole]
+        return _Slice(
+            _lines(built),
+            built.header,
+            latencies,
+            ids,
+            usage,
+            decision.deadline_s,
+            limited,
+            gave_up,
+            held_s,
+        )
 
     def _finish(self, org: str, job_id: str, order: Sequence[str]) -> dict[str, Any]:
         """Write the report of a job whose every case is decided, once, in one transaction with
