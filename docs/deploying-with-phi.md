@@ -968,8 +968,10 @@ account answers a minute, in minutes. The evaluation route waits about two minut
 answers `429` with the provider's time and says how many calls the account answered: ask for
 fewer cases, or run it as a job in the agent store, which keeps the cases it decides and goes on
 at the account's pace (the console waits when the job says `JobWaiting`). A job stops, with a
-refusal you must act on (`JobCaseUnfinished`), only where one case makes more calls than your
-account answers in the two minutes a slice may wait part-way through it: raise the limit.
+refusal you must act on (`JobCaseUnfinished`), where it dropped a case it had paid calls for:
+most often because one case makes more calls than your account answers in the two minutes a
+slice may wait part-way through it (raise the limit), or because the limit is one counted by
+the hour or the day (advance the job again once it allows).
 While an evaluation waits it uses your account's whole pace, so **live decisions on the same
 key are turned away and go to a person for as long as it runs**. If that matters, give
 evaluations a key of their own (`mendari eval` reads the same settings: another account behind

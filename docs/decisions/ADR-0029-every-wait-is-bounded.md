@@ -422,11 +422,12 @@ Read from the code and measured on 2026-11-28:
     account is at its limit, and a live decision's call there is turned away, asks once more
     after 2 s at most, and the decision goes to a person: for as long as the run takes, where a
     cut run took one window. An account that answers 30 calls a minute and an evaluation of 200
-    cases, three calls each: before, the run was cut inside its first minute with 30 calls
-    billed and nothing kept, live calls were turned away for what was left of that minute, and
-    no number of tries finished it; now it finishes in about 20 minutes with 600 calls billed
-    once, and for those 20 minutes a live call finds the minute's 30 spent as often as the run
-    spends them. Whoever runs the deployment gives evaluations a key of their own (`mendari
+    cases, three calls each, run by `mendari eval` or as a job: before, the run was cut inside
+    its first minute with 30 calls billed and nothing kept, live calls were turned away for what
+    was left of that minute, and no number of tries finished it; now it finishes in about 20
+    minutes with 600 calls billed once, and for those 20 minutes a live call finds the minute's
+    30 spent as often as the run spends them. (By the route the same evaluation is cut after its
+    130 s of waiting, some 90 calls answered, and says so.) Whoever runs the deployment gives evaluations a key of their own (`mendari
     eval` reads the same settings: another account behind `AI_GATEWAY_API_KEY` or
     `LLM_API_KEY`), runs them when live traffic is low, raises the account's limit, or caps an
     organization's evaluation calls a day (`eval_llm`). Asking one call at a time after a
