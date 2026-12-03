@@ -53,28 +53,38 @@ together. This reads the JSON report of that data and holds it to
   compiles them), a body under a header of the same kind of definition; either only where its old
   definition is gone (no definition of its name stands after the change in the file the old one
   became, by its new name where the change renames it, nor anywhere the change writes one, so that a
-  definition added twice is new in both places), and where it sits in no block it did not sit in (an
-  `if`'s body or its `else`, under its own condition; a loop, over what it loops over; a handler,
-  for its exception; a `with`, a `case`, a `try`'s parts) and in no more functions than it did,
-  since code moved under a new `def` or `if` runs later, or never; into a class, or out of a
-  function or a block, it runs as soon as it did (`moves`), so that splitting a file is not new
-  code. A function counts by its kind, not its name: a definition moved from one function's body
-  into another's stays a move, though nothing may call the new function (its own lines are counted,
-  and the module's floors measure the rest), since #388's split of `server/app.py` moved its
-  handlers so, from `create_app` into the `add_*_routes` it calls: held to the function's name,
-  2,064 of the 7,473 lines below would have counted as new. Nothing else is a move, so new code
-  cannot pass as moved because the change removed its twin elsewhere (the re-check: an `except
-  ValueError:` and its `return None`), nor because its lines, each stripped, are an old definition's
-  (the second re-check: a line re-nested into an `if` on the way, a string's text re-indented, a
-  class's body under a function's header, a rewritten function's old body given to a new one), nor
-  because a definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or with its old
-  definition left in its file, rewritten (the third re-check: a class moved into a function, a
-  function under a false `if`, a rewritten function's old definition added whole elsewhere, a body
-  under a nested function's header), nor because the one that took its place is in its file under
-  the file's new name (the fourth re-check: the file renamed in the same change), in a file renamed
-  past what git reads as a rename (to git, one removed and another added), or in another file the
-  change writes it in. On main's last 60 changes (2026-11-30) this kept the moves of the two
-  refactors that only moved code, 4,721 of the 5,489 lines matched by content alone in
+  definition added twice is new in both places), and where it sits in no block it did not sit in,
+  each part of a block held by what decides whether it runs (`_HEADERS`: an `if`'s body or its
+  `else`, by its condition; a loop's body, by what it loops over, and its `else` by its body too; a
+  `try`'s handlers and its `else`, by its body; a handler, by its exception; a `with`, by what it
+  enters; a `case`, by its pattern), and in no more functions than it did, since code moved under a
+  new `def` or `if` runs later, or never; into a class, or out of a function or a block, it runs as
+  soon as it did (`moves`), so that splitting a file is not new code. What stays a move though it
+  may never run where it lands (`tests/test_coverage_floors.py` holds each): a function counts by
+  its kind, not its name, so a definition moved from one function's body into another's stays a
+  move, though nothing may call the new function, since #388's split of `server/app.py` moved its
+  handlers so, from `create_app` into the `add_*_routes` it calls (held to the function's name,
+  2,064 of the 7,473 lines below would have counted as new); a block is the same where its kind, its
+  part and its header read the same, wherever it is, so a definition moved under the `if ENABLED:`
+  of another module stays a move, though `ENABLED` is bound otherwise there; and where in a body it
+  sits is not read, so one moved to after a `return` of the function it lands in stays a move,
+  though it is never defined there. Such code is measured by the floors of its part of the package,
+  and by nothing else: a floor leaves under what the suite runs `margin`, and at most `slack` more
+  (on 2026-12-03, 2 to 11 statements a part, 7 of `server`'s 7,152: the fourth re-check). Code a
+  change leaves unrun without writing a line of it (a `return` moved above a function: git's diff
+  moves the one line) is no line it touched, and the floors measure it too. Nothing else is a move,
+  so new code cannot pass as moved because the change removed its twin elsewhere (the re-check: an
+  `except ValueError:` and its `return None`), nor because its lines, each stripped, are an old
+  definition's (the second re-check: a line re-nested into an `if` on the way, a string's text
+  re-indented, a class's body under a function's header, a rewritten function's old body given to a
+  new one), nor because a definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or
+  with its old definition left in its file, rewritten (the third re-check: a class moved into a
+  function, a function under a false `if`, a rewritten function's old definition added whole
+  elsewhere, a body under a nested function's header), nor because the one that took its place is in
+  its file under the file's new name (the fourth re-check: the file renamed in the same change), in
+  a file renamed past what git reads as a rename (to git, one removed and another added), or in
+  another file the change writes it in. On main's last 60 changes (2026-11-30) this kept the moves
+  of the two refactors that only moved code, 4,721 of the 5,489 lines matched by content alone in
   `core/audit.py`'s split into a package (#387) and 2,524 of 2,910 in `server/app.py`'s into route
   modules (#388), the rest code at module level, which runs on import, and functions edited as they
   moved; and of the 614 lines content alone matched in 17 other changes, feature work, it kept 11,
@@ -531,10 +541,12 @@ class Suite:
     whole: str = ""
     inner: str = ""
     # The functions and blocks it sits in, outermost first: `function` for each function, and
-    # each block by its kind, its part and its header (`If.body` and `If.orelse` with the
-    # condition, `For.body` with what it loops over, `ExceptHandler.body` with the exception,
-    # `With.body` with what it enters, `match_case.body` with the pattern; `Try.body`,
-    # `Try.handlers`, `Try.finalbody`). A class is none of them: a class's body runs where the
+    # each block by its kind, its part and what decides whether that part runs (`_HEADERS`:
+    # `If.body` and `If.orelse` with the condition, `For.body` with what it loops over and
+    # `For.orelse` with its body too, `Try.handlers` and `Try.orelse` with the `try`'s body,
+    # `ExceptHandler.body` with the exception, `With.body` with what it enters,
+    # `match_case.body` with the pattern; `Try.body` and `Try.finalbody` with nothing, since
+    # they run as the `try` is reached). A class is none of them: a class's body runs where the
     # class statement does.
     within: tuple[str, ...] = ()
 
@@ -542,26 +554,41 @@ class Suite:
 # The parts of a statement whose code runs only on a condition, in a loop, under a handler or a
 # context: code moved into one runs later than it did, or never.
 _BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
-# What decides when a block's parts run: its header, by its kind.
-_HEADERS = {
-    "If": ("test",),
-    "While": ("test",),
-    "For": ("target", "iter"),
-    "AsyncFor": ("target", "iter"),
-    "With": ("items",),
-    "AsyncWith": ("items",),
-    "ExceptHandler": ("type",),
-    "Match": ("subject",),
-    "match_case": ("pattern", "guard"),
+# What decides whether each part of a block runs, by the block's kind and the part (its header,
+# for most): an `if`'s condition, for its body and its `else`; a loop's condition, or its target
+# and what it loops over, and for its `else` its body too (a `break` there skips the `else`); a
+# `try`'s body for its handlers and its `else` (they run as it raises, or does not: the fourth
+# re-check's finding 4, a function moved from one `try`'s `else` into another's whose body
+# raises); a `with`'s items; a handler's exception; a `match`'s subject and a `case`'s pattern. A
+# `try`'s body and its `finally` run as the `try` is reached: nothing decides them.
+_HEADERS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("If", "body"): ("test",),
+    ("If", "orelse"): ("test",),
+    ("While", "body"): ("test",),
+    ("While", "orelse"): ("test", "body"),
+    ("For", "body"): ("target", "iter"),
+    ("For", "orelse"): ("target", "iter", "body"),
+    ("AsyncFor", "body"): ("target", "iter"),
+    ("AsyncFor", "orelse"): ("target", "iter", "body"),
+    ("With", "body"): ("items",),
+    ("AsyncWith", "body"): ("items",),
+    ("Try", "handlers"): ("body",),
+    ("Try", "orelse"): ("body",),
+    ("TryStar", "handlers"): ("body",),
+    ("TryStar", "orelse"): ("body",),
+    ("ExceptHandler", "body"): ("type",),
+    ("Match", "cases"): ("subject",),
+    ("match_case", "body"): ("pattern", "guard"),
 }
 
 
-def _header(node: ast.AST) -> str:
-    """What decides when a block's parts run, as `ast` reads it: an `if`'s condition, what a
-    loop takes and over what, what a `with` enters, a handler's exception, a `case`'s pattern."""
-    return repr(
-        [_shape_of(getattr(node, name, None)) for name in _HEADERS.get(type(node).__name__, ())]
-    )
+def _header(node: ast.AST, part: str) -> str:
+    """What decides whether `part` of a block runs, as `ast` reads it (`_HEADERS`): an `if`'s
+    condition, what a loop takes and over what (and its body, for its `else`), a `try`'s body (for
+    its handlers and its `else`), what a `with` enters, a handler's exception, a `case`'s
+    pattern."""
+    names = _HEADERS.get((type(node).__name__, part), ())
+    return repr([_shape_of(getattr(node, name, None)) for name in names])
 
 
 def _shape_of(value: object) -> object:
@@ -574,10 +601,13 @@ def _shape_of(value: object) -> object:
 
 def _deeper(now: Sequence[str], was: Sequence[str]) -> list[str]:
     """What `now` sits in that `was` did not: a function more than before, or a block it did not
-    sit in, by its part and its header (another `if`'s body is another block, though both are
-    an `if`'s). Nothing for code moved into a class, or out of a function or a block, which runs
+    sit in, by its part and what decides whether that part runs (`_HEADERS`: another `if`'s body
+    is another block, though both are an `if`'s; so is the `else` of a `try` whose body is
+    another). Nothing for code moved into a class, or out of a function or a block, which runs
     as soon as it did. A function counts by its kind, not its name: from one function's body
-    into another's is no deeper."""
+    into another's is no deeper. A block counts by its kind, its part and its header as written,
+    wherever it is: the same words in another module are the same block, whatever their names
+    are bound to there. Where in a body the code sits is not read."""
     return sorted((Counter(now) - Counter(was)).elements())
 
 
@@ -626,7 +656,10 @@ def suites(source: str | None) -> list[Suite]:
         for field_name, value in ast.iter_fields(node):
             inside = within
             if block and field_name in _BLOCKS:  # its body, its `else`, its handlers...
-                inside = (*within, f"{type(node).__name__}.{field_name} {_header(node)}")
+                inside = (
+                    *within,
+                    f"{type(node).__name__}.{field_name} {_header(node, field_name)}",
+                )
             for child in value if isinstance(value, list) else [value]:
                 if not isinstance(child, ast.AST):
                     continue
@@ -717,7 +750,7 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     change deletes it), nor anywhere the change writes one (a function rewritten in place, its old
     code now another's, is not moved, whether the file keeps its name, is renamed, is renamed
     past what git reads as a rename, or the rewritten one is written in another file), and where
-    it sits in no block it did not sit in, each by its header, and in
+    it sits in no block it did not sit in, each part by what decides whether it runs, and in
     no more functions than it did (`Suite.within`, `_deeper`): a class moved into a function, or
     a function under another `if`, runs later, or never, and is new code there. Nothing else a
     run holds is a move: a statement or a clause equal to one removed elsewhere (an `except

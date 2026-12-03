@@ -870,6 +870,35 @@ NOT_MOVED = {
         },
         "rates.py",
     ),
+    # The fourth re-check's finding 4 (its `moves/repro_blocks.py`): a `try`'s parts had no
+    # header, so one `try`'s `else` was another's, whatever its body did. Each part is held by what
+    # decides whether it runs: a `try`'s handlers and `else` by its body, a loop's `else` by its
+    # body too (a `break` skips it).
+    "a whole function moved from one try's else into another's, whose body raises": (
+        {"gate.py": "try:\n    X = 1\nexcept ImportError:\n    X = 0\nelse:\n" + indented(GATE)},
+        {
+            "gate.py": "X = 1\n",
+            "routing.py": "try:\n    import nothing_of_that_name\nexcept ImportError:\n"
+            "    X = 0\nelse:\n" + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved from one try's handler into another's, whose body cannot raise": (
+        {"gate.py": "try:\n    import nothing_of_it\nexcept ImportError:\n" + indented(GATE)},
+        {
+            "gate.py": "X = 1\n",
+            "routing.py": "try:\n    X = 1\nexcept ImportError:\n" + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved from one loop's else into another's, whose body breaks": (
+        {"gate.py": "for _ in range(1):\n    pass\nelse:\n" + indented(GATE)},
+        {
+            "gate.py": "X = 1\n",
+            "routing.py": "for _ in range(1):\n    break\nelse:\n" + indented(GATE),
+        },
+        "routing.py",
+    ),
 }
 # The cases above whose file git reads as renamed: from its old name to its new one.
 RENAMED = {
@@ -984,6 +1013,92 @@ def test_code_moved_whole_and_re_indented_whole_is_still_moved(tmp_path: Path) -
         ("src/mendari/b.py", True),
         ("src/mendari/routes.py", True),
     ]
+    # From one `try`'s `else` into another's whose body is the same (an optional import's), and
+    # from one loop's `else` into another's whose body is the same: what decides it is the same.
+    optional = "try:\n    import orjson\nexcept ImportError:\n    orjson = None\nelse:\n"
+    looped = "for _ in range(1):\n    pass\nelse:\n"
+    hunks, read, read_before = committed(
+        tmp_path / "same-try-and-loop",
+        {"a.py": optional + indented(GATE), "c.py": looped + indented(OUTCOME)},
+        {
+            "a.py": optional + "    pass\n",
+            "b.py": optional + indented(GATE),
+            "c.py": looped + "    pass\n",
+            "d.py": looped + indented(OUTCOME),
+        },
+    )
+    assert [(move.path, move.whole) for move in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/b.py", True),
+        ("src/mendari/d.py", True),
+    ]
+
+
+HANDLER = text(
+    "def health(request):",
+    "    found = []",
+    "    if request.deep:",
+    "        found.append('database')",
+    "    return {'ok': True, 'checked': found}",
+)
+# The move rule's stated limits (`scripts/check_coverage.py`, "The lines a change touched"): what
+# stays a move, though it may never run where it lands, each as the fourth re-check tried it
+# (its `moves/probe_moves4.py`, D1, D2 and D5): the files before, and the files after.
+STILL_MOVES = {
+    "from one function's body into another's, which nothing calls": (
+        {"app.py": "def create_app(app):\n" + indented(HANDLER) + "    return app\n"},
+        {
+            "app.py": "def create_app(app):\n    return app\n",
+            "unused.py": "def never_called(app):\n" + indented(HANDLER) + "    return app\n",
+        },
+    ),
+    "under the if ENABLED of another module, where ENABLED is false": (
+        {"gate.py": "ENABLED = True\nif ENABLED:\n" + indented(GATE)},
+        {
+            "gate.py": "ENABLED = True\n",
+            "routing.py": '"""Routing."""\n\nENABLED = False\nif ENABLED:\n' + indented(GATE),
+        },
+    ),
+    "into another function's body, after its return": (
+        {"app.py": "def create_app(app):\n" + indented(HANDLER) + "    return app\n"},
+        {
+            "app.py": "def create_app(app):\n    return app\n",
+            "routes.py": "def add_health(app):\n    return app\n" + indented(HANDLER),
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(STILL_MOVES))
+def test_the_move_rule_s_stated_limits_are_what_it_takes(tmp_path: Path, case: str) -> None:
+    """What the record says stays a move though it may never run where it lands (the fourth
+    re-check's finding 4: the record stated a function's limit and not a block's): a function
+    counts by its kind, a block by its header as written, wherever it is, and where in a body the
+    code sits is not read. Each is taken as moved, as the record says; a rule that holds one
+    of them fails here until the record says so too."""
+    before, after = STILL_MOVES[case]
+    hunks, read, read_before = committed(tmp_path, before, after)
+    (move,) = check.moves(hunks, read, read_before)
+    assert move.whole
+    text_ = (ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8")
+    said = " ".join(text_.split())
+    assert "a definition moved from one function's body into another's stays a move" in said
+    assert "moved under the `if ENABLED:` of another module stays a move" in said
+    assert "moved to after a `return` of the function it lands in stays a move" in said
+
+
+def test_code_a_change_leaves_unrun_without_writing_it_is_not_a_line_it_touched(
+    tmp_path: Path,
+) -> None:
+    """The fourth re-check's D5, as it built it: a `return` moved above a nested function, which is
+    then never defined. git's diff moves the one line, not the function, so no line of the
+    function is one the change wrote, moved or not; the floors measure it, as the record says."""
+    before = "def create_app(app):\n" + indented(HANDLER) + "    return app\n"
+    after = "def create_app(app):\n    return app\n" + indented(HANDLER)
+    hunks, read, read_before = committed(tmp_path, {"app.py": before}, {"app.py": after})
+    assert check.moves(hunks, read, read_before) == []
+    assert check.lines_left(hunks, []) == {"src/mendari/app.py": {2}}  # the `return` alone
+    said = " ".join((ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8").split())
+    assert "Code a change leaves unrun without writing a line of it" in said
 
 
 def test_a_definition_moved_out_of_or_within_a_renamed_file_is_still_moved(tmp_path: Path) -> None:
