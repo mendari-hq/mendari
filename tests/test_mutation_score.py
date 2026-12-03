@@ -334,6 +334,14 @@ def test_a_recorded_hang_is_said_to_end_only_where_its_tests_ran_to_a_verdict() 
         "(not run again: the budget for running again, 0 s, was spent)",
         "the score, 0.00%, is under its floor 100.00%",
     ]
+    # Nor does the summary say of it that it is "judged by that run": it did not run again.
+    text = check.summary(check.judge([not_run], held), held, [])
+    assert "are judged by that run" not in text
+    assert (
+        "1 mutants mutmut stopped at its limits, or whose verdict nothing confirmed, were to be "
+        "run again alone: each that ran again to its end is judged by that run, and each that did "
+        "not fails, named with why."
+    ) in text
     many = [
         mutant(f"m.x_f__mutmut_{n}", "a" if n == 1 else f"a{n}", "b", -24) for n in range(1, 18)
     ]
