@@ -50,10 +50,25 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   shape rule holds it), and nothing reads one;
 - in a function's body, anything in the arguments of `len(...)` and `isinstance(...)`: 176
   mutants of the gate code, one a survivor no test of the whole suite noticed (the third
-  re-check's finding 3). The job's mutmut makes them: `scripts/run_mutmut.py` runs `mutmut run`
-  with that set emptied (`unskipped`; on 2026-12-03 1,754 mutants where `mutmut run` alone made
-  1,578), and a `mutants/` whose mutants are not what it makes of the gate code as it is now
-  fails (`made_otherwise`);
+  re-check's finding 3);
+- in a function, the words of an f-string: mutmut's operator for a string takes a plain string
+  only (`operator_string`: "XX" around its text, its text in lower case, in upper case). 375
+  mutants of the gate code, 45 of them survivors, which changed the wording of 17 f-strings, each
+  now pinned whole by a test (the fourth re-check's finding 2). A format's letters (`.2f` in
+  `{x:.2f}`) are no words and are not changed: the gate code formats with `.2f` and `,` only
+  (`tests/test_mutation_score.py` holds it), and `.2F` gives the same digits for every finite
+  number, `NAN` or `INF` only for one that is not, which no confidence or threshold the gate is
+  given is (a reading, not a test: a provider's probabilities are numbers from 0 to 1 or its
+  answer is refused, `providers/agent.py` and `softmax`, and a manifest allows no NaN);
+- the job's mutmut makes both: `scripts/run_mutmut.py` runs `mutmut run` with that set emptied
+  and an operator for an f-string's words added (`unskipped`, `fstring_words`; on 2026-12-03
+  2,129 mutants where `mutmut run` alone made 1,578), and a `mutants/` whose mutants are not
+  what it makes of the gate code as it is now fails (`made_otherwise`);
+- a triple-quoted string, which mutmut takes for a docstring (its operator returns at once):
+  the shape rule refuses one in a function, in its body or its signature, that is not its
+  docstring (none is in the gate code); at module and class level it is held as written;
+- a number whose value plus one is the same (`1e999`, infinite): no mutant can be made of it,
+  and the gate code holds none;
 - in a function's body, a function or a class defined there (a decorated one, its decorators,
   its defaults) and a lambda's default: the shape rule refuses each, so a function's body holds
   none (none does today);
@@ -61,6 +76,11 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   `mutate_only_covered_lines` would leave out: `tests/test_mutation_score.py` refuses the first
   two and pins the others off, and the gate code holds no line coverage excludes
   (`scripts/check_coverage.py`).
+
+Each run of a string's words, each number and each truth value in a function of the gate code is
+changed by a mutant the job's mutmut makes (`tests/test_mutation_score.py`, `unchanged_literals`):
+a kind of literal mutmut never mutates, wherever it sits in the gate code, fails there, named, as
+the two strings above would have.
 
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
@@ -151,6 +171,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -452,15 +473,73 @@ def read_mutants(files: Iterable[str], root: Path = ROOT) -> list[Mutant]:
 # (`scripts/run_mutmut.py`, `unskipped`), and `made_otherwise` refuses a `mutants/` made
 # otherwise, or of other code.
 SKIPPED_CALLS = frozenset({"len", "isinstance"})
+# mutmut 3.8.1's operators (`mutation_operators`, `mutmut/mutation/mutators.py`), each by the kind
+# of node it takes and its name, in its order. Its operator for a string takes a plain string only
+# (`operator_string`: "XX" around its text, its text in lower case, in upper case), so the words of
+# an f-string were mutated by nothing: 389 such changes of the gate code, 51 of them survivors, 45
+# of which changed the wording of 17 f-strings (the fourth re-check's finding 2). The job's mutmut
+# makes those changes to an f-string's words too (`fstring_words`, added by `unskipped`), and a
+# list other than this one is refused, so that another version's operators are never added to
+# unseen.
+MUTMUT_OPERATORS = (
+    ("BaseNumber", "operator_number"),
+    ("BaseString", "operator_string"),
+    ("Name", "operator_name"),
+    ("Assign", "operator_assignment"),
+    ("AnnAssign", "operator_assignment"),
+    ("AugAssign", "operator_augmented_assignment"),
+    ("UnaryOperation", "operator_remove_unary_ops"),
+    ("Call", "operator_dict_arguments"),
+    ("Call", "operator_arg_removal"),
+    ("Call", "operator_symmetric_string_methods_swap"),
+    ("Call", "operator_unsymmetrical_string_methods_swap"),
+    ("Lambda", "operator_lambda"),
+    ("CSTNode", "operator_keywords"),
+    ("CSTNode", "operator_swap_op"),
+    ("Match", "operator_match"),
+    ("IfExp", "operator_if_exp"),
+)
+
+
+def fstring_words(node: Any) -> Iterator[Any]:
+    """mutmut's own changes of a plain string's text (`operator_string`: "XX" around it, then
+    its letters in lower case, then in upper case, each only where it changes the text, escapes
+    kept as mutmut keeps them, a raw string's as a raw string's), made to each run of words of an
+    f-string (`libcst.FormattedString`), one mutant for each change: the text between its
+    expressions, which mutmut mutates already. Not a format's letters (`.2f` in `{x:.2f}`, a
+    part of an expression, not of the f-string): upper case gives the same digits for every
+    finite number (`tests/test_mutation_score.py` holds the gate code's to `.2f` and `,`; "What
+    the score covers", above, says why no other number reaches them)."""
+    import libcst as cst
+    from mutmut.mutation.mutators import NON_ESCAPE_SEQUENCE
+
+    raw = "r" in node.prefix.lower()
+    runs = re.compile(r"((?<!\\)[^\\]+)") if raw else NON_ESCAPE_SEQUENCE
+    words = 1 if raw else 2  # the group of a run of text, not an escape
+
+    def cased(text: str, case: Callable[[str], str]) -> str:
+        return runs.sub(lambda m: case(m.group(words)) if m.group(words) else m.group(0), text)
+
+    for at, part in enumerate(node.parts):
+        if not isinstance(part, cst.FormattedStringText):
+            continue
+        text = part.value
+        for changed in ("XX" + text + "XX", cased(text, str.lower), cased(text, str.upper)):
+            if changed != text:
+                parts = [*node.parts[:at], part.with_changes(value=changed), *node.parts[at + 1 :]]
+                yield node.with_changes(parts=parts)
 
 
 @contextlib.contextmanager
 def unskipped() -> Iterator[None]:
     """mutmut, in this process and in those it forks to make the mutants, making the ones it
-    skips in the arguments of `len(...)` and `isinstance(...)`: its set of such calls emptied,
-    and filled again after. Raises RuntimeError where the set is not the one mutmut 3.8.1
-    ships, so that another version's is never emptied, or left as it is, unseen."""
-    from mutmut.mutation import file_mutation
+    skips in the arguments of `len(...)` and `isinstance(...)` (its set of such calls emptied),
+    and the changes of an f-string's words it never makes (`fstring_words`, an operator added
+    to its own); both as they were after. Raises RuntimeError where the set or the operators are
+    not those mutmut 3.8.1 ships, so that another version's are never changed, or left as they
+    are, unseen."""
+    import libcst as cst
+    from mutmut.mutation import file_mutation, mutators
 
     calls = file_mutation.NEVER_MUTATE_FUNCTION_CALLS
     if calls != SKIPPED_CALLS:
@@ -468,11 +547,21 @@ def unskipped() -> Iterator[None]:
             f"mutmut skips the arguments of calls to {sorted(calls)}, not of "
             f"{sorted(SKIPPED_CALLS)}: read what this mutmut leaves out, and say it here"
         )
+    operators = mutators.mutation_operators
+    shipped = tuple((kind.__name__, operator.__name__) for kind, operator in operators)
+    if shipped != MUTMUT_OPERATORS or operators is not file_mutation.mutation_operators:
+        raise RuntimeError(
+            "mutmut's operators are not those of mutmut 3.8.1: read what this mutmut leaves "
+            "out, and say it here"
+        )
+    added = (cst.FormattedString, fstring_words)
     calls.clear()
+    operators.append(added)  # type: ignore[attr-defined]  # a list, typed as a sequence
     try:
         yield
     finally:
         calls.update(SKIPPED_CALLS)
+        operators.remove(added)  # type: ignore[attr-defined]
 
 
 @dataclass(frozen=True)
@@ -533,7 +622,8 @@ def made_otherwise(files: Iterable[str], root: Path = ROOT) -> list[str]:
             f"`mutants/` holds what mutmut makes of {path} otherwise than the job's mutmut "
             f"(`scripts/run_mutmut.py`) makes of it as it is: {missing} of its mutants are not "
             f"there and {extra} there it does not make{functions}: make `mutants/` afresh with it "
-            "(`mutmut run` alone skips the arguments of `len` and `isinstance`)"
+            "(`mutmut run` alone skips the arguments of `len` and `isinstance`, and an "
+            "f-string's words)"
         )
     return said
 
@@ -1452,7 +1542,7 @@ def summary(
         "function that only hands its work on, or one no operator of mutmut's changes); the code "
         "at module and class level is held by `tests/test_gate_constants.py`, outside the score. "
         "mutmut, as the job runs it (`scripts/run_mutmut.py`), mutates the arguments of `len` "
-        "and `isinstance` too, which `mutmut run` alone leaves out.",
+        "and `isinstance` too, and an f-string's words, which `mutmut run` alone leaves out.",
         "",
     ]
     if verdict.rerun:

@@ -67,14 +67,16 @@ automated.
     as floors are; every file measured; the gate code run whole; the lines a change touches at
     90%, by any line of a statement, what coverage does not measure named, and with no whole
     definition or body a move brought (the same code on both sides as `ast` reads it, a body
-    under the same kind of definition, either's old one gone, under no block it was not under,
-    each by its header, and in no more functions), each move named (main's last 60
+    under the same kind of definition, either's old one gone from the file it became and from
+    all the change writes, under no block it was not under, each part by what decides it, and
+    in no more functions), each move named (main's last 60
     changes: median 95.7%, 11 under 90%); floors, threshold and records held against a pull
-    request's base and against main. The gate code's mutation score 100%: 1,754 mutants, 1,739
+    request's base and against main. The gate code's mutation score 100%: 2,129 mutants, 2,114
     killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
     the validators' and properties' work included (the review found it covered none of it), and
-    the arguments of `len` and `isinstance`, which mutmut alone leaves out (its 1,578; the job
-    runs it through `scripts/run_mutmut.py`, and a `mutants/` made otherwise fails); a
+    the arguments of `len` and `isinstance` and the words of an f-string, which mutmut alone
+    leaves out (its 1,578; the job runs it through `scripts/run_mutmut.py`, and a `mutants/`
+    made otherwise fails), every literal in a function changed by some mutant; a
     verdict taken from a session only as its own report confirms it, never from an exit code;
     a mutant mutmut stops at its time limits, or whose verdict nothing confirms, run again
     alone within the job's time and judged by that run, and one that hangs failing unless
@@ -84,7 +86,8 @@ automated.
     level held by `tests/test_gate_constants.py`, each class whole as written (each field's
     type and constraints among it) and each value at module level as plain data of exactly its
     kind, no lambda outside a function's body, no function, class or lambda's default in a
-    function's body, no annotation that runs, and what a field's type decides held by behaviour
+    function's body, no triple-quoted string in a function but its docstring, no annotation
+    that runs, and what a field's type decides held by behaviour
     too; all that mutmut never mutates, and what holds each, in `scripts/check_mutants.py`. The job
     `mutation` on every change: 4.2 to 7.4 minutes in seven of those runs, and 9.2 in one whose
     new tests mutmut then ran (it no longer does), with the 1,578 mutants; with the 1,754, 5.8 in

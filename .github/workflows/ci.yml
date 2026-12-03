@@ -360,35 +360,35 @@ jobs:
     # mutmut changes core/policy.py and core/spec.py one mutant at a time and runs the tests
     # [tool.mutmut] selects that reach the function it changed. It runs through
     # scripts/run_mutmut.py, which makes the mutants mutmut alone never makes, in the arguments of
-    # `len` and `isinstance` (1,754 on 2026-12-03, not 1,578), and a mutants/ made otherwise
-    # fails. The tests run with Hypothesis's examples fixed, no test failed for its time and each
-    # mutant's temporary files apart (tests/conftest.py). A mutant that survives and is not
-    # recorded as equivalent fails, named by its function and its mutation; so does a record a
-    # test kills or that matches nothing, a record whose code changed since its reason was checked
-    # or that rests on code its function neither reaches nor is reached by, a function with no
-    # mutant and no record, a verdict that is not killed or survived, and a score under the floor.
-    # A verdict is taken from a session only as the session's own report confirms it
-    # (tests/support/mutant_sessions.py: pytest's exit status and how many tests failed), never
+    # `len` and `isinstance` and of an f-string's words (2,129 on 2026-12-03, not 1,578), and a
+    # mutants/ made otherwise fails. The tests run with Hypothesis's examples fixed, no test failed
+    # for its time and each mutant's temporary files apart (tests/conftest.py). A mutant that
+    # survives and is not recorded as equivalent fails, named by its function and its mutation; so
+    # does a record a test kills or that matches nothing, a record whose code changed since its
+    # reason was checked or that rests on code its function neither reaches nor is reached by, a
+    # function with no mutant and no record, a verdict that is not killed or survived, and a score
+    # under the floor. A verdict is taken from a session only as the session's own report confirms
+    # it (tests/support/mutant_sessions.py: pytest's exit status and how many tests failed), never
     # from an exit code alone. A mutant whose tests mutmut stopped at its limits, or whose verdict
     # nothing confirmed, is run again alone, and judged by that run, within what is left of the
     # job's time (more than 15 stopped fail the run, each named); one that hangs there too fails
     # unless a record names it with the loop it makes endless. On a pull request each record it
-    # adds, against its base or against main (a pull request retargeted runs nothing again:
-    # GitHub's documented behaviour, not tried), is listed in the summary for its reviewer, and
-    # fails unless it rests on code changed since that base. For the 1,578 mutants it took 4.2 to
-    # 7.4 minutes in seven of the eight runs of pull request #397 the job `coverage-run` names,
-    # and 9.2 in 47165065389, whose new tests mutmut then ran (it no longer does:
-    # tests/test_manifest_kinds.py); `test (3.12)` took 11.0 to 17.4 in the same runs, so it runs
-    # on every change. For the 1,754 that mutmut makes through scripts/run_mutmut.py, it took 5.8
-    # in 47201670173. Not yet a required check: main's protection is to require it, with
-    # `coverage`, once both are merged, and until then a pull request they fail can still merge.
-    # The job's 30 minutes are shared so that it always ends in words: mutmut's run is stopped at
-    # 20, and the check, which runs even then (naming each mutant mutmut did not run), may run
-    # stopped mutants again alone only in what is left until 28 (`--budget`): a job cancelled at
-    # its limit names nothing (GitHub's documented behaviour, not tried). That GitHub runs the
-    # check once mutmut's step is ended by its limit was tried, in run 47202985877 (8391c07f, its
-    # limit 2 minutes for the trial): GitHub ended the step ("timed out after 2 minutes"), the
-    # check ran, named each of the 1,080 mutants mutmut had not run, and failed the job.
+    # adds, against its base or against main (a pull request retargeted runs nothing again: GitHub's
+    # documented behaviour, not tried), is listed in the summary for its reviewer, and fails unless
+    # it rests on code changed since that base. For the 1,578 mutants it took 4.2 to 7.4 minutes in
+    # seven of the eight runs of pull request #397 the job `coverage-run` names, and 9.2 in
+    # 47165065389, whose new tests mutmut then ran (it no longer does:
+    # tests/test_manifest_kinds.py); `test (3.12)` took 11.0 to 17.4 in the same runs, so it runs on
+    # every change. For the 1,754 that mutmut makes through scripts/run_mutmut.py, it took 5.8 in
+    # 47201670173. Not yet a required check: main's protection is to require it, with `coverage`,
+    # once both are merged, and until then a pull request they fail can still merge. The job's 30
+    # minutes are shared so that it always ends in words: mutmut's run is stopped at 20, and the
+    # check, which runs even then (naming each mutant mutmut did not run), may run stopped mutants
+    # again alone only in what is left until 28 (`--budget`): a job cancelled at its limit names
+    # nothing (GitHub's documented behaviour, not tried). That GitHub runs the check once mutmut's
+    # step is ended by its limit was tried, in run 47202985877 (8391c07f, its limit 2 minutes for
+    # the trial): GitHub ended the step ("timed out after 2 minutes"), the check ran, named each of
+    # the 1,080 mutants mutmut had not run, and failed the job.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

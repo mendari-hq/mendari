@@ -61,6 +61,20 @@ def test_a_missing_primary_answer_says_why_or_that_its_provider_was_unavailable(
     assert untold.outcome is Outcome.ABSTAIN and untold.recommendation is None
 
 
+def test_each_reason_of_a_confidence_and_its_threshold_is_said_whole(triage_agent: Agent) -> None:
+    """The three reasons a confidence gives, against the review threshold, the automation
+    threshold and a label's own, each whole as a reviewer reads it: the job's mutmut changes an
+    f-string's words too (the fourth re-check's finding 2), and " for " before the label survived
+    every test it ran, the tests that pin it whole being ones it does not select."""
+    manifest = triage_agent.manifest
+    below_review = apply_policy(manifest, routine("nurse", 0.42), {}, None, SCREENED)
+    automated = apply_policy(manifest, routine("nurse", 0.93), {}, None, SCREENED)
+    held = apply_policy(manifest, routine("front_desk", 0.93), {}, None, SCREENED)
+    assert below_review.reasons == ("confidence 0.42 < review threshold 0.50",)
+    assert automated.reasons == ("confidence 0.93 >= auto threshold 0.90",)
+    assert held.reasons == ("confidence 0.93 is below the auto threshold 0.95 for 'front_desk'",)
+
+
 def test_every_failed_provider_is_named_once_in_order(triage_agent: Agent) -> None:
     failures = {"urgency": "timeout", "abusive": "rate_limited", "other": "timeout"}
     result = apply_policy(triage_agent.manifest, routine(), failures, None, SCREENED)

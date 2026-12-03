@@ -11,6 +11,7 @@ import ast
 import functools
 import importlib.metadata
 import importlib.util
+import io
 import json
 import os
 import re
@@ -18,9 +19,11 @@ import shutil
 import subprocess
 import sys
 import time
+import tokenize
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -1028,6 +1031,46 @@ def outside_the_shape(source: str) -> list[str]:
                     found.append(f"line {item.lineno}: {type(item).__name__} in {node.name}")
     found += [f"line {line}: a lambda outside a function's body" for line in lambdas(tree)]
     found += in_function_bodies(tree)
+    found += [
+        f"line {line}: a triple-quoted string in a function, not its docstring"
+        for line in triple_quoted(source)
+    ]
+    return found
+
+
+def triple_quoted(source: str) -> list[int]:
+    """The line of each triple-quoted string in a function (its signature or its body, at any
+    depth: not its decorators) that is no docstring, f-string or not. mutmut 3.8.1 never mutates
+    a triple-quoted string (`operator_string` returns at once, taking it for a docstring), so its
+    text, which code may read (a pattern, or code given to `eval`), was mutated by nothing (the
+    fourth re-check's finding 2). At module and class level each value is held as written
+    (`tests/test_gate_constants.py`), a triple-quoted one too. Read token by token, so that one
+    part of an implicit concatenation is seen, on every Python the suite runs on (an f-string is
+    one token on 3.11, and begins with `FSTRING_START` from 3.12)."""
+    tree = ast.parse(source)
+    docstrings = {
+        (node.body[0].lineno, node.body[0].col_offset)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+        and isinstance(node.body[0].value.value, str)
+    }
+    functions = [
+        (node.lineno, node.end_lineno or node.lineno)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
+    found = []
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tokenize.tok_name[token.type] not in ("STRING", "FSTRING_START"):
+            continue
+        if not token.string.lstrip("rRbBuUfF").startswith(('"""', "'''")):
+            continue
+        line = token.start[0]
+        if token.start not in docstrings and any(a <= line <= b for a, b in functions):
+            found.append(line)
     return found
 
 
@@ -1165,6 +1208,30 @@ def test_the_gate_code_is_where_mutmut_mutates_it_and_both_checks_look() -> None
         "line 5: a lambda outside a function's body",
         "line 7: a lambda outside a function's body",
     ]  # not line 6's, in `f`'s body, which mutmut mutates
+    # The fourth re-check's finding 2: a triple-quoted string in a function, which mutmut never
+    # mutates, its text code a function reads (a pattern, or code given to `eval`). In a function
+    # it is refused, in its signature too; a docstring, and a value at module or class level
+    # (held as written by `tests/test_gate_constants.py`), are not.
+    strings = (
+        '"""The module."""\n'
+        'TEMPLATE = """held as written at module level"""\n'
+        "class C:\n"
+        '    """A class."""\n'
+        '    WORDS = """and at class level"""\n'
+        '    def method(self, x="""a default"""):\n'
+        '        """A method."""\n'
+        "        return x\n"
+        "def gate_of(effect, vouched, free_text):\n"
+        '    """Its docstring."""\n'
+        '    pattern = """^confidence (?:>=|<) """\n'
+        "    words = 'one' '''two'''\n"
+        "    text = f'''{effect} held'''\n"
+        '    return eval(rb"""GATES[effect] if vouched else PERSON""")\n'
+    )
+    assert outside_the_shape(strings) == [
+        f"line {line}: a triple-quoted string in a function, not its docstring"
+        for line in (6, 11, 12, 13, 14)
+    ]
 
 
 GRAPHED = {
@@ -1444,6 +1511,224 @@ def test_the_job_s_mutmut_makes_the_mutants_it_skips_in_len_and_isinstance() -> 
         file_mutation.NEVER_MUTATE_FUNCTION_CALLS.discard("print")
 
 
+FSTRINGS = (
+    "def f(c, t):\n"
+    "    held = f'confidence {c:.2f} is below {t:,}' if c else rf'\\d+ items {t!r}'\n"
+    "    return held\n"
+)
+
+
+def made_by(source: str) -> set[str]:
+    """What each mutant mutmut makes of `source` (as `src/m.py`, with the settings in force) puts
+    in: the lines it changes, as they read after."""
+    from mutmut.mutation import file_mutation
+    from mutmut.mutation.diff_apply import get_diff_for_mutant
+
+    mutated = file_mutation.mutate_file_contents("src/m.py", source)
+    diffs = [get_diff_for_mutant(n, source=mutated.code, path="m") for n in mutated.mutant_names]
+    return {check.mutation_of(diff)[1] for diff in diffs}
+
+
+def test_the_job_s_mutmut_makes_the_changes_of_an_f_string_s_words() -> None:
+    """mutmut 3.8.1 changes a plain string's text three ways ("XX" around it, lower case, upper
+    case), and never an f-string's: 389 changes of the gate code, 45 of them survivors that
+    changed the wording of 17 f-strings (the fourth re-check's finding 2). The job's mutmut adds
+    an operator that makes those changes to each run of an f-string's words (`fstring_words`,
+    added by `unskipped`), escapes and a raw string's backslashes kept as mutmut keeps them;
+    never to a format's letters (`.2f`, `,`). It is taken away after, and operators other than
+    3.8.1's are refused, so that another version's are never added to unseen."""
+    from mutmut.mutation import mutators
+
+    operators = cast(list[Any], mutators.mutation_operators)  # a list, typed as a sequence
+    shipped = list(operators)
+    alone = made_by(FSTRINGS)
+    with check.unskipped():
+        every = made_by(FSTRINGS)
+    assert operators == shipped  # as it was
+    held = "held = f'confidence {c:.2f} is below {t:,}' if c else rf'\\d+ items {t!r}'"
+    assert every - alone == {
+        held.replace("'confidence ", "'XXconfidence XX"),
+        held.replace("'confidence ", "'CONFIDENCE "),
+        held.replace(" is below ", "XX is below XX"),
+        held.replace(" is below ", " IS BELOW "),
+        held.replace("\\d+ items ", "XX\\d+ items XX"),
+        held.replace("\\d+ items ", "\\d+ ITEMS "),  # its escape as written: a raw string's
+    }
+    assert alone < every
+    operators.append(operators[0])  # as another version might add one
+    try:
+        refused = pytest.raises(RuntimeError, match="read what this mutmut leaves out")
+        with refused, check.unskipped():
+            pass
+    finally:
+        operators.pop()
+    assert operators == shipped
+
+
+def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) -> list[str]:
+    """Each literal in a function of `source` that no mutant the job's mutmut makes changes
+    (`unskipped`), by mutmut's own reading of the code (`create_mutations`): each run of a
+    string's words (a docstring apart, and a format's letters, which are no words), each number
+    and each truth value, wherever mutmut looks in a function (its body, and a default that is a
+    name, a number or a string: not a decorator, an annotation or another default, which the
+    records list and hold as written). A kind of literal mutmut never mutates, wherever it is in
+    the gate code, is named here, as the text of an f-string and a triple-quoted string were by
+    the fourth re-check (finding 2). With `words` false, an f-string's words are left alone, as
+    mutmut alone leaves them."""
+    import libcst as cst
+    from libcst.metadata import MetadataWrapper, PositionProvider
+    from mutmut.mutation import mutators
+    from mutmut.mutation.file_mutation import create_mutations
+
+    operators = cast(list[Any], mutators.mutation_operators)  # a list, typed as a sequence
+    with check.unskipped():
+        added = operators[-1]
+        if not words:
+            operators.remove(added)
+        try:
+            module, mutations, _, _ = create_mutations(path, source)
+        finally:
+            if not words:
+                operators.append(added)
+    changed: set[int] = set()  # the nodes some mutant changes (its words, for an f-string's)
+    for mutation in mutations:
+        before, after = mutation.original_node, mutation.mutated_node
+        changed.add(id(before))
+        if isinstance(before, cst.FormattedString) and isinstance(after, cst.FormattedString):
+            pairs = zip(before.parts, after.parts, strict=True)
+            changed |= {id(old) for old, new in pairs if new is not old}
+    where = MetadataWrapper(module, unsafe_skip_copy=True).resolve(PositionProvider)
+    found: list[str] = []
+
+    def said(node: cst.CSTNode, what: str) -> None:
+        if id(node) not in changed:
+            found.append(f"line {where[node].start.line}: {what}")
+
+    def docstring(body: cst.BaseSuite | Sequence[cst.BaseStatement]) -> cst.CSTNode | None:
+        if isinstance(body, cst.BaseSuite):  # a class's or a function's
+            body = body.body if isinstance(body, cst.IndentedBlock) else ()
+        first = body[0] if body else None
+        if isinstance(first, cst.SimpleStatementLine) and len(first.body) == 1:
+            value = getattr(first.body[0], "value", None)
+            if isinstance(first.body[0], cst.Expr) and isinstance(value, cst.BaseString):
+                return value
+        return None
+
+    class Literals(cst.CSTVisitor):
+        def __init__(self) -> None:
+            self.inside = 0  # how many functions it is in
+            self.docstrings: set[int] = set()
+
+        def visit_Module(self, node: cst.Module) -> None:
+            if (held := docstring(node.body)) is not None:
+                self.docstrings.add(id(held))
+
+        def visit_ClassDef(self, node: cst.ClassDef) -> None:
+            if (held := docstring(node.body)) is not None:
+                self.docstrings.add(id(held))
+
+        def visit_FunctionDef(self, node: cst.FunctionDef) -> None:
+            self.inside += 1
+            if (held := docstring(node.body)) is not None:
+                self.docstrings.add(id(held))
+
+        def leave_FunctionDef(self, original_node: cst.FunctionDef) -> None:
+            self.inside -= 1
+
+        def visit_Decorator(self, node: cst.Decorator) -> bool:
+            return False  # never mutated; held as written
+
+        def visit_Annotation(self, node: cst.Annotation) -> bool:
+            return False  # never mutated, never run
+
+        def visit_Param(self, node: cst.Param) -> bool:
+            plain = (cst.Name, cst.BaseNumber, cst.BaseString)
+            return node.default is None or isinstance(node.default, plain)
+
+        def visit_SimpleString(self, node: cst.SimpleString) -> None:
+            if self.inside and id(node) not in self.docstrings:
+                said(node, f"the string {node.value}")
+
+        def visit_FormattedString(self, node: cst.FormattedString) -> None:
+            if self.inside:
+                for part in node.parts:
+                    if isinstance(part, cst.FormattedStringText):
+                        said(part, f"the words {part.value!r} of an f-string")
+
+        def visit_Integer(self, node: cst.Integer) -> None:
+            if self.inside:
+                said(node, f"the number {node.value}")
+
+        def visit_Float(self, node: cst.Float) -> None:
+            if self.inside:
+                said(node, f"the number {node.value}")
+
+        def visit_Imaginary(self, node: cst.Imaginary) -> None:
+            if self.inside:
+                said(node, f"the number {node.value}")
+
+        def visit_Name(self, node: cst.Name) -> None:
+            if self.inside and node.value in ("True", "False"):
+                said(node, f"the truth value {node.value}")
+
+    module.visit(Literals())
+    return found
+
+
+def test_every_literal_in_a_function_of_the_gate_code_is_changed_by_a_mutant() -> None:
+    """Each run of a string's words, each number and each truth value in a function of the gate
+    code is changed by a mutant the job's mutmut makes (`unchanged_literals`): no kind of literal
+    there is one mutmut never mutates. The fourth re-check's two (finding 2) are named, and the
+    gate code holds neither now: the text of an f-string, which the job's mutmut changes
+    (`fstring_words`), and a triple-quoted string that is no docstring, which the shape rule
+    refuses in a function (`triple_quoted`), as mutmut alone, or the plain operators, left them."""
+    for path in GATE:
+        assert unchanged_literals((ROOT / path).read_text(encoding="utf-8"), path) == [], path
+    shapes = (
+        "def f(c, t, unit='mg', strict=True):\n"
+        "    '''Its docstring, which no mutant changes.'''\n"
+        "    pattern = '''^confidence (?:>=|<) '''\n"
+        "    reason = f'confidence {c:.2f} is below {t:,}' if c > 0.5 else 1e999\n"
+        "    return isinstance(c, bool) or (reason, pattern, unit, strict, len('abc'))\n"
+    )
+    assert unchanged_literals(shapes) == [
+        "line 3: the string '''^confidence (?:>=|<) '''",  # the shape rule refuses it
+        "line 4: the number 1e999",  # one more is still infinite: no mutant can be made
+    ]
+    from mutmut.mutation import mutators
+
+    every = list(mutators.mutation_operators)
+    alone = unchanged_literals(shapes, words=False)  # as mutmut alone leaves an f-string's words
+    assert mutators.mutation_operators == every
+    assert alone == [
+        "line 3: the string '''^confidence (?:>=|<) '''",
+        "line 4: the words 'confidence ' of an f-string",
+        "line 4: the words ' is below ' of an f-string",
+        "line 4: the number 1e999",
+    ]
+
+
+def test_the_gate_code_s_formats_are_ones_whose_letters_upper_case_leaves_alike() -> None:
+    """The job's mutmut never changes a format's letters (`fstring_words`): `.2f` in upper case
+    gives the same digits for every finite number, and each number the gate code formats so is a
+    confidence or a threshold, which reach it finite (a reading of the providers and the
+    manifest's model, which `scripts/check_mutants.py` states as one), and `,` has no letters. So
+    the gate code formats with these two only; another (`x`, whose upper case is other digits)
+    fails here first."""
+    import libcst as cst
+
+    found: set[str] = set()
+
+    class Formats(cst.CSTVisitor):
+        def visit_FormattedStringExpression(self, node: cst.FormattedStringExpression) -> None:
+            if node.format_spec:
+                found.add("".join(cst.Module([]).code_for_node(p) for p in node.format_spec))
+
+    for path in GATE:
+        cst.parse_module((ROOT / path).read_text(encoding="utf-8")).visit(Formats())
+    assert found == {".2f", ","}
+
+
 def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) -> None:
     """A `mutants/` made by `mutmut run` alone counts none of the mutants it skips in the
     arguments of `len` and `isinstance`, and one made of other code counts that code's: either
@@ -1471,7 +1756,7 @@ def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) 
         "`mutants/` holds what mutmut makes of src/m/mod.py otherwise than the job's mutmut "
         "(`scripts/run_mutmut.py`) makes of it as it is: 5 of its mutants are not there and 0 "
         "there it does not make: make `mutants/` afresh with it (`mutmut run` alone skips the "
-        "arguments of `len` and `isinstance`)"
+        "arguments of `len` and `isinstance`, and an f-string's words)"
     ]
     with check.unskipped():
         written(file_mutation.mutate_file_contents(path, SKIPPING))
@@ -1480,7 +1765,7 @@ def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) 
     assert said.endswith(
         "0 of its mutants are not there and 0 there it does not make; the code of 1 functions "
         "is not what was mutated: make `mutants/` afresh with it (`mutmut run` alone skips the "
-        "arguments of `len` and `isinstance`)"
+        "arguments of `len` and `isinstance`, and an f-string's words)"
     )
 
 

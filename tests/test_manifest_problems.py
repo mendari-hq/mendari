@@ -849,3 +849,88 @@ def test_every_problem_between_a_manifest_s_parts_is_named_in_its_one_refusal() 
         "policy.labels has unknown label 'nope'; evaluation.benchmark_dataset must name one of "
         "evaluation.datasets"
     )
+
+
+# -- each problem an f-string writes, whole --------------------------------------------------------
+
+# The job's mutmut changes an f-string's words too (`scripts/check_mutants.py`, `fstring_words`),
+# and 45 of those changes, to 17 f-strings, survived every test it ran: each problem was matched by
+# a piece of it, or by no test it selects (the fourth re-check's finding 2). Each is pinned whole
+# here, as its author reads it. A change to the manifest, and the one problem it is refused for.
+
+
+def question_renamed(manifest: dict[str, Any]) -> None:
+    """The question `abusive` renamed `Bad`, everywhere the manifest names it."""
+    manifest["questions"]["Bad"] = manifest["questions"].pop("abusive")
+    manifest["providers"]["reader"]["answers"] = ["request", "Bad"]
+    manifest["policy"]["rules"][0]["when"]["question"] = "Bad"
+
+
+def automated_at_risk_level_2(manifest: dict[str, Any]) -> None:
+    """The rule `abusive-message` automated, at a risk level that forbids it."""
+    manifest["risk"]["level"] = 2
+    manifest["policy"]["rules"][0]["outcome"] = "AUTO"
+
+
+CROSS_REFERENCES = {
+    "question key 'Bad' must match {key}": question_renamed,
+    "provider slot 'reader' answers unknown question 'nope'": (
+        lambda m: m["providers"]["reader"]["answers"].append("nope")
+    ),
+    "question 'abusive' is not answered by any provider slot": (
+        lambda m: m["providers"]["reader"].update(answers=["request"])
+    ),
+    "policy.primary 'nope' is not a question": lambda m: m["policy"].update(primary="nope"),
+    "rule 'abusive-message': score bounds need a score question": (
+        lambda m: m["policy"]["rules"][0]["when"].update(min_score=1.0)
+    ),
+    "rule 'abusive-message' recommends 'nope', which is not a label of 'request'": (
+        lambda m: m["policy"]["rules"][0].update(recommendation="nope")
+    ),
+    "rule 'abusive-message' requests AUTO, which risk level 2 forbids": automated_at_risk_level_2,
+}
+
+
+@pytest.mark.parametrize("problem", list(CROSS_REFERENCES))
+def test_each_problem_between_a_manifest_s_parts_is_worded_whole(problem: str) -> None:
+    manifest = raw()
+    CROSS_REFERENCES[problem](manifest)
+    assert refusal(manifest) == problem.format(key=spec._KEY.pattern)
+
+
+def test_each_problem_of_a_question_a_schema_and_a_card_is_worded_whole() -> None:
+    boolean = {"instructions": "x", "type": "boolean", "criteria": {"yes": "Y.", "maybe": "M."}}
+    assert refused(Question, boolean) == [
+        ((), "a boolean question only has labels yes/no, not ['maybe']")
+    ]
+    named = {"instructions": "x", "criteria": {"Bad Label": "x", "ok": "y"}}
+    assert refused(Question, named) == [
+        (("criteria",), f"label 'Bad Label' must match {spec._KEY.pattern}")
+    ]
+    assert action_schema_problems(obj({"a": string()}, "a", "b")) == [
+        "(root): `required` names only the object's properties"
+    ]
+    assert action_schema_problems(string(items=string())) == ["(root): only an array has `items`"]
+    assert action_schema_problems({"type": "integer", "minimum": "1"}) == [
+        "(root): `minimum` is a number"
+    ]
+    assert action_schema_problems(string(enum=[])) == [
+        f"(root): `enum` lists 1 to {spec.MAX_ACTION_ENUM} values"
+    ]
+    url = "http://example.org/fhir/CodeSystem/synthetic"
+    manifest = raw()
+    manifest["code_systems"] = [{"url": url, "name": "A"}, {"url": url, "name": "B"}]
+    assert refused(AgentManifest, manifest) == [
+        (("code_systems",), f"code_systems names ['{url}'] more than once")
+    ]
+    card = CdsCard.model_validate(
+        {
+            "summaries": {"refill": "A refill"},
+            "show": ["refill"],
+            "also_show": {"abusive-message": {"summary": "Abusive", "indicator": "warning"}},
+        }
+    )
+    assert card.summary_templates() == {
+        "summaries.refill": "A refill",
+        "also_show.abusive-message.summary": "Abusive",
+    }

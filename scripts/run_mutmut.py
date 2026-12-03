@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """mutmut's run of the gate code as the job `mutation` makes it, with nothing skipped in the
-arguments of `len(...)` and `isinstance(...)`.
+arguments of `len(...)` and `isinstance(...)`, and an f-string's words changed as a plain
+string's text is.
 
     rm -rf mutants && PYTHONHASHSEED=0 uv run python scripts/run_mutmut.py   # for `mutmut run`
 
 mutmut 3.8.1 makes no mutant of anything in the arguments of a call to `len` or `isinstance`
 (`NEVER_MUTATE_FUNCTION_CALLS`): 176 mutants of the gate code, one of them a survivor that no
-test of the whole suite noticed (the third re-check's finding 3). This runs `mutmut run`, with
-any arguments given here, in this process, with that set emptied (`check_mutants.unskipped`),
-and so in the processes mutmut forks from it to make the mutants: mutmut makes them in a pool of
-processes it forks, its start method set to "fork" as it is imported. With the set as mutmut
-ships it, mutmut made 1,578 mutants of the gate code on 2026-12-03; this, 1,754.
-`scripts/check_mutants.py` refuses a `mutants/` made otherwise (`made_otherwise`), so a run by
-`mutmut run` alone fails the check, and `tests/test_mutation_score.py` holds that CI's job runs
-this. mutmut's version is pinned (`pyproject.toml`, `uv.lock`): another may skip other code, and
-`unskipped` refuses a set other than 3.8.1's.
+test of the whole suite noticed (the third re-check's finding 3). Nor of an f-string's words,
+which its operator for a string never takes: 375 mutants more, 45 of them survivors (the fourth
+re-check's finding 2). This runs `mutmut run`, with any arguments given here, in this process,
+with that set emptied and an operator for an f-string's words added to mutmut's own
+(`check_mutants.unskipped`, `fstring_words`), and so in the processes mutmut forks from it to
+make the mutants: mutmut makes them in a pool of processes it forks, its start method set to
+"fork" as it is imported. With mutmut as it ships, it made 1,578 mutants of the gate code on
+2026-12-03; this, 2,129. `scripts/check_mutants.py` refuses a `mutants/` made otherwise
+(`made_otherwise`), so a run by `mutmut run` alone fails the check, and
+`tests/test_mutation_score.py` holds that CI's job runs this. mutmut's version is pinned
+(`pyproject.toml`, `uv.lock`): another may skip other code, and `unskipped` refuses a set, or
+operators, other than 3.8.1's.
 """
 
 from __future__ import annotations
