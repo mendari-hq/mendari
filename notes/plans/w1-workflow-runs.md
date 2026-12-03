@@ -19,15 +19,16 @@ dashboard (no build step), pytest with Playwright for the browser suite, and mut
 **Spec:** `notes/workflows.md` (approved 2026-12-03). Read it whole: §1, §2, the W1 part of §5,
 §6, "Waves, and their order", and "Refined in W1's plan".
 
-**Reviews:** three independent design reviews of this plan. Their reports are in the lead's working
-notes, outside the repository: `handoff/w1-plan-review/`, `handoff/w1-plan-recheck/` and
-`handoff/w1-plan-recheck2/`.
+**Reviews:** four independent design reviews of this plan. Their reports are in the lead's working
+notes, outside the repository: `handoff/w1-plan-review/`, `handoff/w1-plan-recheck/`,
+`handoff/w1-plan-recheck2/` and `handoff/w1-plan-recheck3/`.
 
 | Review | Found | Ids |
 |---|---|---|
 | First | 29 points: 2 High, 10 Medium, 11 Low, 6 Nit | H1, M4, L7, ... |
 | Second | 19 points: 3 Medium, 11 Low, 5 Nit | RM1, RL7, RN2, ... |
 | Third | 13 points: 1 Medium, 4 Low, 8 Nit | TM1, TL2, TN5, ... |
+| Fourth | 7 points: 4 Low, 3 Nit | FL1, FN2, ... |
 
 Every point is taken. A step that answers one cites its id.
 
@@ -87,12 +88,15 @@ Every point is taken. A step that answers one cites its id.
     - the coverage measure's `changed.complete`.
   - Every line and branch of the gate code runs. Its mutation score stays 100%, as
     `scripts/run_mutmut.py` makes the mutants, and any equivalent is recorded with its reason.
-  - The gate code keeps the measures' shape:
-    - Module-level values are plain data of exactly their kind.
-    - The module imports `annotations` from `__future__`.
-    - No `if`, `try`, `with` or lambda outside a function's body.
-    - No `def`, `class` or lambda default inside a function's body.
-    - No decorated function but a bare `@classmethod`. A decorated class, such as
+  - The gate code keeps the measures' shape (FN1):
+    - **At module level,** only a docstring, imports, assignments of one name, functions and
+      classes. So no unpacking such as `A, B = ...`, and no `if`, `try`, `with` or lambda there.
+    - **In a class's body,** only a docstring, assignments of one name, fields and methods. So no
+      class inside a class.
+    - **Inside a function's body,** no `def`, `class` or lambda default.
+    - **Module-level values** are plain data of exactly their kind.
+    - **The module** imports `annotations` from `__future__`.
+    - **No decorated function** but a bare `@classmethod`. A decorated class, such as
       `@dataclass(frozen=True)`, is allowed.
 - **Commits.** `git commit -s`, small, pushed as you go. Never rebase or force-push.
 - **After the last task.**
@@ -171,14 +175,20 @@ it.
     - The states `SETTLED = "settled"`, `WAITS = "waits"`, `BLOCKED = "blocked"`.
     - The versions `SAME = "same"`, `OTHER = "other"`.
     - `DECISION_ID`, the compiled pattern of a lowercase UUID 4.
-  - **Reasons** (RN1). `{id}` is a short id, and every reason begins "an earlier decision in its
-    workflow run".
-
-    | Kind | One decision named | One more | n more |
-    |---|---|---|---|
-    | Waits | `an earlier decision in its workflow run ({id}) waits for a person` | `and 1 more earlier decision in its workflow run waits for a person` | `and {n} more earlier decisions in its workflow run wait for a person` |
-    | Blocked | `... ({id}) was blocked` | `... was blocked` | `... were blocked` |
-    | Another version | `... ({id}) was made by another version of the agent` | `... was made by another version of the agent` | `... were made by another version of the agent` |
+  - **Reasons** (RN1, FN2). `{id}` is a short id. Each reason is chained with its decision, so
+    every one is written out whole:
+    - **Waits:**
+      - one named: `an earlier decision in its workflow run ({id}) waits for a person`
+      - one more: `and 1 more earlier decision in its workflow run waits for a person`
+      - n more: `and {n} more earlier decisions in its workflow run wait for a person`
+    - **Blocked:**
+      - one named: `an earlier decision in its workflow run ({id}) was blocked`
+      - one more: `and 1 more earlier decision in its workflow run was blocked`
+      - n more: `and {n} more earlier decisions in its workflow run were blocked`
+    - **Another version:**
+      - one named: `an earlier decision in its workflow run ({id}) was made by another version of the agent`
+      - one more: `and 1 more earlier decision in its workflow run was made by another version of the agent`
+      - n more: `and {n} more earlier decisions in its workflow run were made by another version of the agent`
   - **`@dataclass(frozen=True) class RunRow`:**
     - `id: str`, `created_at: str`, `outcome: Outcome`, `review_status: str`, `digest: str`;
     - `after: tuple[str, ...]`;
@@ -233,7 +243,8 @@ def test_link_refuses_a_live_decision_after_a_shadow_one_and_the_reverse(): ...
     (HUMAN_REVIEW, "resolved", HUMAN_REVIEW, True, "settled"), # TL3: a reviewed shadow step
     (BLOCK, "not_required", BLOCK, True, "blocked"),           # TL3: a blocked shadow step
     (HUMAN_REVIEW, "pending", AUTO, False, "waits"),           # L9: never settled for a live call
-    (AUTO, "pending", None, False, "waits"),                   # RN4: any other pair waits
+    (AUTO, "pending", None, False, "waits"),                   # RN4, FL1: a review status AUTO never has
+    (AUTO, "resolved", None, False, "waits"),                  # FL1
 ])
 def test_the_state_the_workflow_run_cap_reads(outcome, review, held_from, in_shadow, state): ...
 
@@ -255,14 +266,15 @@ def test_the_gate_code_is_one_list_for_both_measures(): ...                     
   - **`ordered`** sorts topologically over each row's `after`. Among the rows that are ready, it
     takes the least `(created_at, id)`. An id outside `rows` is ignored. Rows left when none is
     ready (a cycle, which only an altered store has) follow in `(created_at, id)` order.
-  - **`state_of`** decides by the outcome and the review status (TL3). It reads `held_from` in one
-    case only. Taking the rules in order:
-    1. AUTO is settled.
-    2. BLOCK is blocked.
+  - **`state_of`** decides by the outcome and the review status (TL3, FL1). It reads `held_from`
+    in one case only. Taking the rules in order:
+    1. AUTO whose review is `not_required` is settled.
+    2. BLOCK is blocked, whatever its review.
     3. HUMAN_REVIEW or ABSTAIN whose review is `resolved` is settled.
     4. In a shadow call (`shadow=True`), a HUMAN_REVIEW that is `pending` and `held_from` AUTO is
        settled: shadow mode alone held it.
-    5. Everything else waits.
+    5. Everything else waits. That includes an outcome with a review status Mendari never gives
+       it, which only an altered store holds. Such a row keeps the next step with a person.
   - **`link`** works in this order:
     1. **The limit first.** At `len(rows) >= MAX_RUN`, it raises
        `WorkflowRunRefused(f"workflow run {run[:8]} holds {MAX_RUN} decisions, the most one holds")`.
@@ -353,6 +365,7 @@ def test_policy_inputs_carry_the_workflow_run_cap_to_a_replay(): ...
   - `src/mendari/core/audit/_decisions.py`: the INSERT, `_row`, `get`'s `followers`, and
     `_followed_by`.
   - `src/mendari/core/audit/_review.py`: `pending_reviews`' `followers`.
+  - `src/mendari/server/app.py`: `review_queue` passes `followers=True` (FL2).
   - `src/mendari/core/audit/_verify.py`.
   - `src/mendari/core/audit/__init__.py`.
   - `src/mendari/core/db.py`: the comment at `:16`, and `migration_waited`, which names the table
@@ -587,6 +600,14 @@ def test_a_workflow_run_at_200_decisions_refuses_the_next(): ...                
     - **Anything else, an empty value included, is a `422`.**
     - It is shadow when any value is a yes, so a gateway's `0` never cancels a client's `1`. It is
       live when every value is a no, or when nothing is sent.
+    - The header takes the query's words. So a header of `t` or `y`, read as live until now, means
+      shadow (FL3).
+  - **What the three routes that take links declare** (FL4). They declare both parameters for the
+    API reference only, as text, never as `bool`:
+    - `after: list[str] | None = Query(None, description=...)`;
+    - `shadow: str | None = Query(None, description=...)`.
+
+    `links` and `shadow_mode` still read the request itself.
   - **`refuse_links(request: Request) -> None`** is for a route that takes neither. It answers a
     `422` naming the routes that do take them, when the request carries any of:
     - any `after`;
@@ -623,7 +644,9 @@ def test_after_sent_on_two_header_lines_takes_both(): ...                       
 def test_a_shadow_yes_on_either_of_two_header_lines_is_shadow(): ...              # TM1: "0" then "1"
 def test_a_shadow_yes_among_query_values_is_shadow(): ...                         # TM1: ?shadow=true&shadow=false
 def test_a_shadow_value_neither_yes_nor_no_is_422_beside_any_other(): ...         # TM1: ?shadow=maybe&shadow=true; and "" (TL1)
-def test_todays_shadow_words_still_work_in_any_case(): ...                         # TL1: t, y, True, " YES "
+def test_todays_shadow_words_still_work_in_any_case(): ...                         # TL1, FL3, FL4: t, y, True, " YES ", by query and by header
+def test_the_api_reference_lists_after_and_shadow_on_the_routes_that_take_them(): ...   # FL4: /openapi.json
+def test_the_review_queue_says_how_many_decisions_follow_a_first_decision(): ...  # FL2
 def test_a_shadow_no_on_a_route_that_refuses_decides_as_before(): ...             # RL7: "0" on a CDS call
 def test_an_unknown_shadow_value_on_a_route_that_refuses_is_422(): ...            # TM1: "enabled" on a CDS call
 def test_after_an_unknown_decision_is_404_and_records_nothing_and_spends_no_quota(): ...   # TN7: the guard's count still counts it
@@ -790,7 +813,7 @@ def test_another_organizations_workflow_run_is_404_as_an_unknown_one_is(): ...
 def test_a_workflow_run_page_lists_its_steps_in_order_with_their_states(page): ...
 def test_a_shadow_workflow_run_page_says_which_steps_would_have_run_alone(page): ...
 def test_a_review_card_names_the_earlier_decision_it_waited_on(page): ...
-def test_the_first_decision_of_a_workflow_run_links_to_it(page): ...
+def test_the_first_decision_of_a_workflow_run_links_to_it(page): ...             # FL2: on the review card and in the drawer
 ```
 
 - [ ] **Step 2: Run the tests.** Run `uv run pytest -m browser tests/browser/test_dashboard.py -k workflow -q`.
@@ -915,8 +938,10 @@ def test_a_linked_decision_costs_one_read_session_more_and_nothing_under_the_loc
   - the five new keys on items;
   - `$decide` now taking shadow mode;
   - shadow mode now read from every value sent, any yes winning;
-  - a shadow header that is neither yes nor no, until now read as live, now refused. The query's
-    words are unchanged, in any case;
+  - the shadow header takes the query's words, in any case:
+    - `t` and `y`, read as live until now, now mean shadow (FL3);
+    - a header that is neither a yes nor a no, read as live until now, is now refused;
+    - the query's own words are unchanged;
   - `after` and shadow mode refused where a route doesn't take them;
   - the migration, and that going back from 0.3.0 means restoring a backup.
 

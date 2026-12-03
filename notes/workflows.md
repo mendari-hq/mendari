@@ -550,12 +550,17 @@ Each wave is a release the owner approves. The engineering program's waves E2 to
 13. Waves E2 to E7 wait until W4 is done.
 14. The demo agent stays a one-decision agent.
 
-## Refined in W1's plan (2026-12-03, after two design reviews)
+## Refined in W1's plan (2026-12-03, after four design reviews)
 
-Two independent design reviews of W1's plan refined this design. The first found 2 High, 10
-Medium, 11 Low and 6 Nit; the second found 3 Medium, 11 Low and 5 Nit. Both reports are kept in
-the lead's working notes, outside the repository (`handoff/w1-plan-review/` and
-`handoff/w1-plan-recheck/`). Where the following differ from the sections above, they hold for W1.
+Four independent design reviews of W1's plan refined this design:
+- the first found 2 High, 10 Medium, 11 Low and 6 Nit;
+- the second found 3 Medium, 11 Low and 5 Nit;
+- the third found 1 Medium, 4 Low and 8 Nit;
+- the fourth found 4 Low and 3 Nit.
+
+Their reports are kept in the lead's working notes, outside the repository:
+`handoff/w1-plan-review/`, `handoff/w1-plan-recheck/`, `handoff/w1-plan-recheck2/` and
+`handoff/w1-plan-recheck3/`. Where the following differ from the sections above, they hold for W1.
 
 - **Words.** It is a "workflow run" everywhere: in reasons, names, keys, routes and the console.
   "Run" alone already means ADR-0024's repeated runs and the scheduled jobs' runs. So the record
@@ -568,8 +573,9 @@ the lead's working notes, outside the repository (`handoff/w1-plan-review/` and
   - CDS Hooks calls and the SMART launch refuse them.
   - An empty or malformed `after` is refused, never read as no link.
   - Shadow mode is read from every value sent, by query and header, and any yes wins.
-  - A shadow header value that is neither a yes nor a no is refused, where until now the
-    header read it as live. The query's words are kept, in any case.
+  - The header takes the query's words, in any case. So `t` and `y`, read as live until now,
+    mean shadow, and a header that is neither a yes nor a no, read as live until now, is
+    refused. The query's own words are unchanged.
 - **Links stay inside an organization.** A link is held to the organization its decision will be
   recorded for. This matters where no organization is set (open mode, `mendari mcp`), and not only
   where one is.
