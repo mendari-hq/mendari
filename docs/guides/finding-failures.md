@@ -14,7 +14,11 @@ mendari probe my-agent --fail-on critical   # in CI: exit 2 on a critical findin
 ```
 
 It needs no labels and no model. With labels it says more; with a model it also writes
-paraphrases, translations and denials.
+paraphrases, translations and denials. Where it calls a model or your agent's service, a call
+that your own deployment stopped (its key, its credit, its connections) ends the probe with no
+report, saying what stopped it: a variant that was never asked would read as one the agent
+leaves to a person, and a failure not found reads safer than the agent is. At your model
+account's rate limit it waits and goes on.
 
 ## What it finds
 

@@ -75,9 +75,9 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   (`EvaluationUnrecorded`: run it again in a moment), a stop's, a full pool's and a host's a
   `503` (`EvaluationCut`: run it again), each with its `Retry-After`; a count's a `429` until
   midnight (raise the budget or the quota, or run it again tomorrow), the model provider's rate
-  limit a `429` for a minute (raise the account's limit if it recurs: an evaluation asks eight
-  cases at once); the deployment's egress, keys, credit or a sealed token a `503` with no
-  `Retry-After`, which says who sets it right. An evaluation over its quota used to be kept, its
+  limit, where the run could not wait it out (below), a `429` with the provider's own time; the
+  deployment's egress, keys, credit or a sealed token a `503` with no `Retry-After`, which says
+  who sets it right. An evaluation over its quota used to be kept, its
   calls left counted as `quota_exhausted` failures, and one its model provider turned away, its
   cases counted as the agent's failures. What is the agent's is kept as it is: every answer of
   the agent's own service, whatever its status and whoever holds its token, a connection that
@@ -89,6 +89,39 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   too), else what its calls used is in the usage ledger, the answer is a `503` and the security
   log says `eval.unrecorded`, with the reason. A job's calls are now in the usage ledger too,
   each slice's with its cases.
+- **An evaluation waits its model account's rate limit out, and finishes.** A model provider's
+  `429` on the deployment's own account says nothing of the agent, so the cases it turned away
+  are never counted as the agent's failures. A run now waits the time the provider names (half
+  a second, doubling, where it names none) and asks again, one call at a time from the first
+  refusal, where it would have been cut there, kept nothing, begun again at the same pace and
+  been billed for each try. A wait is 65 s at most and a call's waits about three minutes in
+  all, so a limit counted by the minute is waited for and one counted by the hour or the day is
+  not: then the answer is a `429` with the provider's own time. `mendari eval` waits as long as
+  the account's pace takes, and Ctrl-C ends it at once. The evaluation route waits about two
+  minutes in all, then answers `429` and says how many calls the account answered, so that
+  fewer cases can be asked for (`limit`). An evaluation job goes at the account's pace: a slice
+  that meets the limit keeps the cases it decided and answers `429` `JobWaiting` with the
+  provider's time, which the console waits out; one that could not finish a case it had paid
+  calls for answers `429` `JobCaseUnfinished` with no `Retry-After`, and nothing advances the
+  job again by itself, so no call is paid for twice unasked. While it waits, an evaluation uses
+  its account's whole pace, and live decisions on the same key are turned away and go to a
+  person: give evaluations a key of their own where that matters, or run them when live traffic
+  is low. A live decision is unchanged (one more try, after 2 s at most), and so is every answer
+  of the agent's own service, its `429` too.
+- **In an evaluation, a decision's deadline and its latency count the agent's side only.** A
+  slow store before a call (its budget's count, its organization's connection) used up the
+  decision's deadline, and the call that was never made was counted as the agent's `timeout` in
+  a report that was kept. An evaluation's waits on Mendari's own side no longer take from the
+  service's time, and a report's latency says how long the agent took. A live decision's
+  deadline is one clock, as before. An evaluation the deployment cut short may have counted
+  against the daily budget, and the organization's quota, one call for each of its workers that
+  it never made; the usage ledger counts only calls made.
+- **Every figure made of an agent's answers is refused when the deployment stopped one of its
+  calls**, as an evaluation is: `mendari test` and a draft's tests in the agent store (a test
+  that expects no automation passed when its call was not made), `mendari written eval` and
+  `mendari written round create` (the agent's texts and the judge's grades), `mendari probe`,
+  and `mendari calibrate`. Each kept what it had and said nothing; each says now what stopped
+  it, and waits its model account's rate limit out as an evaluation does.
 - **No call waits for one of Mendari's own connections, nor for a name's lookup past its time.**
   The connections to the services Mendari calls held 64 (32 for connections set in the console),
   and a call that waited for one past its timeout failed as its service's `timeout`. Each pool

@@ -76,8 +76,8 @@ in the security log. Count the lines by event and `reason` for the window:
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
   the usage ledger).
-- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept. Its `reason` says
-  why: a wait (`lock`, `statement`, `idle`, `connection`) is a busy store, which stopped one of
+- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept (or a draft's tests
+  in the agent store, which are refused the same way). Its `reason` says why: a wait (`lock`, `statement`, `idle`, `connection`) is a busy store, which stopped one of
   its remote calls (its budget could not be counted, its agent's connection could not be read)
   or kept its report from being saved before its deadline: run it again once the database
   answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
@@ -93,8 +93,17 @@ in the security log. Count the lines by event and `reason` for the window:
   chooses: that is the agent's, in the report, and a report whose every call failed so says the
   proxy turned them all away. `credential_unavailable`, `insufficient_credit` and `rate_limited`
   are the deployment's own account at an `llm` variant's model provider refusing its key, its
-  credit or its rate (or a key it lacks, or cannot send): set the key, add credit, or raise the
-  account's limit if rate limits recur, since an evaluation asks eight cases at once.
+  credit or its rate (or a key it lacks, or cannot send): set the key or add credit. An
+  evaluation waits a rate limit out, so `rate_limited` is one it could not wait for: a limit
+  counted by the hour or the day, something else using the account at once, or, on the
+  evaluation route, more than about two minutes of waiting in all (run it as a job, or with
+  fewer cases). For a job's slice it is a case dropped part-way (`JobCaseUnfinished`): one
+  case makes more calls than the account answers in the time a slice may wait.
+- `eval.waiting`: an evaluation job's slice ended at the model account's rate limit with
+  nothing paid for, and goes on once the provider's time has passed (`count`: those seconds).
+  Not a fault: the job is going at the account's pace. Many of them while live decisions go to
+  people with `rate_limited` say the evaluation and the live traffic share one account's limit:
+  give evaluations a key of their own.
   `unreadable` is an organization's saved token for the agent's connection that the deployment's
   keys cannot open: its administrator sets it again, or the key it was sealed with is restored.
   A refusal of the agent's own service is never one of these: it is the agent's, and kept.

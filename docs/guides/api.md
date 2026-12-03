@@ -238,9 +238,17 @@ Do not send again:
   alert's delivery;
 - **another refusal**: a `429` says when its limit has room again (`Retry-After`, up to the
   day's end for a daily cap, a quota or a budget: an evaluation one of those cut short is a
-  `429` too, `EvaluationCut`, whose `detail` says what to raise; a minute for an evaluation this
-  deployment's model provider turned away at its account's rate limit), and a `4xx` will be
-  refused the same way;
+  `429` too, `EvaluationCut`, whose `detail` says what to raise), and a `4xx` will be refused
+  the same way. An evaluation waits this deployment's model provider's rate limit out by
+  itself. Where it could not (about two minutes of waiting in all on the evaluation route, or a
+  limit counted by the hour or the day), the `429` carries the provider's own time, and sent
+  again the evaluation starts over and pays again for the calls the account answers: its
+  `detail` says how many it answered, so ask for fewer cases (`limit`), or run it as a job. An
+  evaluation job's `advance` answers `429` `JobWaiting` when the provider turned away a case's
+  first call: nothing was paid for, the job keeps what it decided, and its `Retry-After` (and
+  `retry_after` in the body) says when to advance it again. `429` `JobCaseUnfinished` has no
+  `Retry-After`: the job dropped a case it had paid calls for, and advancing it pays for them
+  again, so do it only when you mean to;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
   can be a second decision.

@@ -14,7 +14,7 @@ It changes no decision in normal running. Under overload it refuses work that us
 Built on 2026-11-29 (wave E1b), test first. Where building it departed from the text below, or
 said more than it did, the text was changed and "What building it found" says what and why.
 Two engineers who wrote none of it then reviewed what was built, and what they found was fixed
-before the release; three more checked the fixes in turn, and their findings were fixed too:
+before the release; four more checked the fixes in turn, and their findings were fixed too:
 "What the reviews found" says what, and what was done.
 
 ## Context
@@ -165,7 +165,8 @@ Read from the code and measured on 2026-11-28:
      is named to it, or outbound settings that make no client: `outbound`); and its own account
      at a party that is not the agent under evaluation, an `llm` variant's model provider called
      with the deployment's key, refused (the key, `credential_unavailable`; the credit,
-     `insufficient_credit`; the account's rate limit, `rate_limited`), or one of its credentials
+     `insufficient_credit`; the account's rate limit, `rate_limited`, where a run could not wait
+     it out: below), or one of its credentials
      found wanting before any call: a key its settings lack, or hold in a form no header can
      carry (`MENDARI_AGENT_TOKEN`'s among them), or the token an organization saved for the
      agent's connection that its keys cannot open (`unreadable`). None of them says anything of
@@ -193,7 +194,8 @@ Read from the code and measured on 2026-11-28:
      those of connections all in use or a host short of what one needs (`EvaluationCut`: run it
      again, on another instance or in a moment); a count's is a `429` with one until local
      midnight (raise the budget or the quota, or run it again tomorrow), and an account's rate
-     limit's a `429` with a minute's; the deployment's way out, a key, its credit and a sealed
+     limit's a `429` with the provider's own time (a minute where it named none); the
+     deployment's way out, a key, its credit and a sealed
      token are a `503` with none, since asked again soon each fails the same until a person acts
      (whoever runs the deployment, or an administrator who sets the token again). The security
      log says `eval.unrecorded` with the wait or the reason (`stop`, `budget_exhausted`,
@@ -217,11 +219,75 @@ Read from the code and measured on 2026-11-28:
      outlasted its call's timeout failed as the agent's `timeout` and was kept. A call's own
      time, its timeout, begins when it has its connection (connecting, or its first write on one
      kept alive), never when it asks its pool; its decision's deadline, and a stop's drain,
-     bound the whole, as for a live decision. The other waits before a call are Mendari's as
-     well, and none is the service's time: a slot is taken when the work is admitted, before its
-     deadline begins, and is never waited for (point 6); the daily budget's count and the
-     organization's connection for the agent are read before the call begins, within the
-     decision's deadline, and a wait there that runs out is `store_busy`.
+     bound the whole, as for a live decision. A slot is taken when the work is admitted, before
+     its deadline begins, and is never waited for (point 6).
+   - In a run, a decision's deadline counts the agent's side only. The other waits before a call
+     are Mendari's as well: the daily budget's count, the organization's connection for the
+     agent, the deployment's allow-list and its key are read before the call begins, and a wait
+     there that runs out is `store_busy`. One that does not run out (a pooled connection waited
+     for ten seconds, inside its bound) marks nothing, and a deadline that counted it left the
+     service less than its time, or none: past the deadline the call that was never made failed
+     as `timeout`, the agent's, in a run that was kept. A live decision's deadline is one clock,
+     and stays one: its caller, and its platform, wait on the whole of it, and so does a person
+     who checks a connection. Nobody waits on one case of a run (an evaluation, a job's slice,
+     and each figure below), so there each such wait is timed, and the deadline's instant moves
+     by what it took (`providers/deadline.py` `ours`): the service has the time a live decision
+     gives it on a free store, whatever the store took, and a `timeout` in a kept run is the
+     service's own. No threshold says how slow a store may be. A case's latency in a run counts
+     the agent's side only as well, so a report says how long the agent took. A run also looks
+     for a stop, or a mark, once a call's budget is counted, since the count is a wait during
+     which either may come: a call so counted is not made. So a run the deployment cut may have
+     counted, against the day's budget and the organization's quota, one call for each of its
+     workers that it never made (eight, for a server's evaluation); the usage ledger counts only
+     calls made, since a marked run makes no call it would be billed for.
+   - A run waits its own model account's rate limit out. A model provider's `429` on the
+     deployment's account says nothing of the agent, and says when to ask again. A live decision
+     asks once more, after 2 s at most, and goes to a person. A run ended at the first such
+     refusal threw away every answer it had, began again from nothing at the same pace, and was
+     billed for each try: an account one call short of a dataset never finished an evaluation,
+     by any road. So in a run a call the account turns away waits the provider's own time and
+     asks again, as often as it takes (`providers/pace.py`): the time its refusal names, or half
+     a second, doubling, where it names none. One wait is 65 s at most, what a limit counted by
+     the minute can name; a call's waits in all, three such windows; past either the run is cut
+     (`rate_limited`), with the provider's own time, never as `timeout`: a limit counted by the
+     hour or the day is not waited for. From the first refusal the run asks that account one
+     call at a time, and none before the provider's time, until a window passes with none turned
+     away: calls that wake together at a window's opening race, and with eight at once on an
+     account that admits one, some call loses often enough to reach any bound. A call's bounds
+     count the waits it was told, never its time in the queue. The pace is the run's own: two
+     runs on one account race each other as two clients do, and neither holds the other. None of
+     these waits is the service's time (they move the deadline as the store's do), and each ends
+     within a twentieth of a second at a stop or at a mark, the call not made. Every answer of
+     the agent's own service stays as it was, its `429` too: asked once more after 2 s at most,
+     inside the deadline, in a run as anywhere, since a service that could start a wait would
+     choose how long its run takes.
+   - What bounds a run's waiting is the road it is on. A command (`mendari eval`) has no platform
+     over it: it waits as long as a limit counted by the minute takes. A request has a caller
+     holding it open and a platform that may end it: the evaluation route waits for its account
+     130 s in all, two such waits, then is cut with the provider's time, its usage written, and
+     says how many calls the account answered, so that fewer cases can be asked for. A job's
+     slice waits a refusal out where the wait ends inside its own 20 s. Past that, a refusal of a
+     case's first call ends the slice with nothing paid for that case: the cases before it are
+     kept, and a slice with none to keep answers `JobWaiting`, a `429` with the provider's time,
+     after which the job goes on (the console waits it out). A refusal part-way through a case,
+     which has calls paid for, is waited out for 130 s in all, the slice's claim renewed by each
+     wait before it is made, so that a slice outlives its claim no sooner for having waited and
+     no other call takes it meanwhile. Where even that does not fit, the case is dropped with
+     its usage written, and the answer is `JobCaseUnfinished`, a `429` with no `Retry-After`
+     that nothing advances the job from by itself: decided again, the case's calls are paid for
+     again, so a person decides to. A job thus gets to its end, each call paid for once, or
+     stops at such a refusal: it never pays for the same calls again unasked.
+   - Every figure computed from an agent's answers is a run, not only an evaluation: an agent's
+     behaviour tests (`mendari test`, a draft's tests, a store's proposed results), a written
+     evaluation (the agent's calls and the judge's), a probe (its writer's calls too) and a
+     calibration's fit. Each kept what it had when the deployment stopped a call, and none read
+     only stricter for it: a test that expects no automation passed, a text not asked for read as
+     one the agent could not write, an output the judge was not asked about left its agreement
+     and could turn a withheld figure into a published one, a variant not asked read as one left
+     to a person, and a temperature was fitted on the cases let through. Each is refused now as
+     an evaluation is, and waits its model account out as one does. One rule holds the family:
+     every place in the package that asks a decision or a provider is inside a run or named with
+     why it is none (`tests/test_figures_are_runs.py`).
    - A name's lookup is held to its call's time. The system's resolver cannot be ended from
      outside, and httpx's bound on connecting does not cover it: a resolver that did not answer
      held a call 10.0 to 10.1 s in the release image (glibc's 5 s, twice), past the call's
@@ -337,18 +403,38 @@ Read from the code and measured on 2026-11-28:
   calls holds up to 228 by default (point 4), where they held 64 and, for connections set in the
   console, 32: opened only as calls need them, and at most 32 and 16 kept alive. Each is a file
   descriptor, which a host with a low limit on open files refuses (`resources`).
-- **Evaluations:** one that the deployment's own account cannot serve is refused, where it was
-  kept as the agent's. A model provider's `429` on the deployment's account is tried twice at
-  most, as for a live decision: the second time only after a `Retry-After` of 2 s or less (half
-  a second where it gives none). A second refusal, or one with a longer `Retry-After`, cuts the
-  run (`rate_limited`): a `429` with a minute's `Retry-After`, which says to raise the account's
-  limit if it recurs. An evaluation asks eight cases at once, so on an account whose limit is
-  below that pace (a free tier's few requests a minute) a server's evaluation cannot finish: each
-  run is cut at the first call the limit turns away for good, where it used to be kept with the
-  cases turned away counted as the agent's failures, a report that read safer than the agent
-  is. `mendari eval --workers 1` asks one case at a time. A `529`, the provider's own overload,
-  stays the agent's, and a live decision is unchanged: a refusal fails its provider and the
-  decision, recorded, goes to a person.
+- **Evaluations:** one whose call the deployment itself stopped is refused, where it was kept
+  as the agent's, and so is every other figure made of an agent's answers (point 4): a refusal
+  where there was a report that read other than the agent is. At its model account's rate limit
+  a run waits and finishes, where it was cut at the first call turned away, kept nothing, and was
+  billed for each try. What that costs, by the road:
+  - A command (`mendari eval`, `test`, `probe`, `calibrate`, `written`) takes as long as the
+    account's pace: its calls over the calls the account answers a minute, in minutes. Ctrl-C
+    ends its waits at once.
+  - The evaluation route waits for its account 130 s in all, then answers `429` with the
+    provider's time, nothing saved, what the account answered billed and counted. After a
+    refusal it asks one call at a time for a minute, so such a run takes longer than its cases
+    over eight.
+  - A job advances at the account's pace: a slice may last its 20 s, the case under way, and
+    130 s of waiting part-way through it. A case that makes more calls than the account answers
+    in that time stops the job with a refusal a person must act on.
+  - Live decisions on the same key pay for it. While a run waits at its account's limit the
+    account is at its limit, and a live decision's call there is turned away, asks once more
+    after 2 s at most, and the decision goes to a person: for as long as the run takes, where a
+    cut run took one window. An account that answers 30 calls a minute and an evaluation of 200
+    cases, three calls each: before, the run was cut inside its first minute with 30 calls
+    billed and nothing kept, live calls were turned away for what was left of that minute, and
+    no number of tries finished it; now it finishes in about 20 minutes with 600 calls billed
+    once, and for those 20 minutes a live call finds the minute's 30 spent as often as the run
+    spends them. Whoever runs the deployment gives evaluations a key of their own (`mendari
+    eval` reads the same settings: another account behind `AI_GATEWAY_API_KEY` or
+    `LLM_API_KEY`), runs them when live traffic is low, raises the account's limit, or caps an
+    organization's evaluation calls a day (`eval_llm`). Asking one call at a time after a
+    refusal is all Mendari does to leave live calls room: nothing tells one instance's run of
+    another instance's live decisions.
+  - A `529`, the provider's own overload, stays the agent's and is tried twice at most, and a
+    live decision is unchanged: a refusal fails its provider and the decision, recorded, goes to
+    a person.
 - **Settings:** ten, each with a default, in the operations guide with how to choose them, and
   in each deployment's files with its default (a test holds them to the code). Each wait has an
   off value (0), and so do the work at once and its share, each of which holds without the
@@ -691,6 +777,26 @@ and found places where the rule's own lists did not hold. Each was fixed test fi
 - **Cookies** (R4-8, older than the wave). Each shared client kept the cookies an answer set and
   sent them back: one organization's session at a service rode on another's call. Neither keeps
   one now.
+- **A slow store counted as the service's time** (R4-9). A wait of Mendari's own before a call
+  that did not run out was spent from the decision's deadline: with the budget's count taking
+  2.5 s against a deadline of 2 s, the calm agent's service was asked nothing, its 12 automated
+  cases and 4 urgent misses were saved as 0 and 0 with 36 `timeout`, and the run was kept. In a
+  run the deadline counts the agent's side only now (point 4): the service is asked its 24 calls
+  and the report is the agent's own. A live decision and a connection's check keep one clock.
+- **A rate limit a run could have waited out** (R4-3). An account that admitted 6, or 11, of an
+  evaluation's 12 calls a window finished none of five tries, by the route, by one worker or as
+  a job, and was billed 30 and 55 calls for nothing kept. A run waits its account out now, in
+  turn, under bounds of its own (point 4): each road finishes at 1 call a window as at 11, with
+  12 calls billed. The turns are needed and not a refinement: with each call waiting on its own,
+  eight workers on an account that admits one a window turn some call away often enough to end
+  the run by chance.
+- **Found while fixing the two.** A report kept after its run waited read the account's pace as
+  the agent's latency: a case's latency in a run counts the agent's side only. Every other
+  figure made of an agent's answers kept what it had when the deployment stopped a call, and is
+  a run now, by one rule over the package (point 4): among them the judge of a written
+  evaluation, whose missing grades were held to be only stricter, and are not (on 102 outputs
+  both graded, a judge that passed ten the clinicians failed is withheld; with four of those ten
+  not graded it is validated, and its pass share published).
 
 Left as they are:
 
@@ -703,6 +809,17 @@ Left as they are:
 - A deployment whose egress proxy turns its calls away (its credentials wrong, the agent's
   service not on its list) has every call of an evaluation fail, as the agent's: the report
   shows it whole and plainly broken, no case answered, nothing automated.
+- A platform that ends a request ends an evaluation's with nothing saved and what was billed
+  unwritten, as before this record (Vercel ends a function at 300 s). The route's own time is
+  its cases over eight, each up to the decision's deadline, and one that met its account's limit
+  asks one call at a time for a minute after each refusal and waits up to 130 s: no bound of
+  Mendari's holds the whole under a platform's. A long evaluation is run as a job, a slice a
+  request, or by `mendari eval`.
+- A job's slice that ended at a refusal with cases to keep answers with the job's progress, so
+  the console advances it again at once, and that slice's first call is turned away too, unbilled,
+  before the job waits: one call a window more than the account's pace needs.
+- While a run waits at its account's limit, live decisions on the same key are turned away
+  ("What it costs"). Nothing but asking in turn leaves them room.
 - A hang seen once in four local Postgres runs was not reproduced. A test container started
   without the settings CI gives it (no `fsync`) logged checkpoints of 509 and 639 s, which stall
   commits as it was seen.

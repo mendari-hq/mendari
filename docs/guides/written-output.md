@@ -243,6 +243,13 @@ mendari written eval my-agent --rubric reply_quality --dataset written --grades 
 A grade binds to the exact text it was given for. Run a changed agent and its old grades are
 counted as stale and not used. Reword the rubric and its old grades are refused.
 
+A run whose call your own deployment stopped (the agent's or the judge's: its key, its credit,
+its connections) makes no report, and says what stopped it: a text the agent was not asked for
+would read as one it could not write, and an output the judge was not asked about is left out
+of its agreement with clinicians, which can move it either way. The judge's own failures are
+counted as before (`judge_errors`). At your model account's rate limit the run waits and goes
+on.
+
 ## 5. Read the report
 
 Per criterion:

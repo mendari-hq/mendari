@@ -160,7 +160,10 @@ themselves, the report says so:
 ```
 
 `mendari calibrate` also says when it is given one of the agent's evaluation sets instead of a
-set kept for fitting.
+set kept for fitting. It counts the agent's own failed answers (`failures`) and fits on the
+rest; a call that your own deployment stopped (its key, its credit, its connections) is not one
+of those, and ends the fit with nothing written: a temperature fitted without those cases is
+not the one your cases give. At your model account's rate limit it waits and goes on.
 
 ### 4. The Decision Card
 
