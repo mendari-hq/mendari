@@ -98,6 +98,13 @@
       "hash": "320adcac0c03"
     },
     {
+      "function": "mendari.core.spec.action_schema_problems",
+      "before": "size = len(json.dumps(schema, allow_nan=False))",
+      "after": "size = len(json.dumps(schema, allow_nan=None))",
+      "reason": "json.dumps reads allow_nan only as a truth value (its encoder tests `not allow_nan`, and its cached encoder is used only when it is true), where None reads as False: a NaN or an infinity raises the same ValueError, and every other schema gives the same text and size",
+      "hash": "320adcac0c03"
+    },
+    {
       "function": "mendari.core.spec.is_spdx_expression",
       "before": "elif token not in _SPDX_OPERATORS and token != \")\" and _SPDX_ID.match(token):",
       "after": "elif token not in _SPDX_OPERATORS and token != \"XX)XX\" and _SPDX_ID.match(token):",

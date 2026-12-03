@@ -415,6 +415,102 @@ def read_mutants(files: Iterable[str], root: Path = ROOT) -> list[Mutant]:
     return counted(found)
 
 
+# -- what mutmut makes -----------------------------------------------------------------------------
+
+# mutmut 3.8.1 makes no mutant of anything in the arguments of a call to `len` or `isinstance`
+# (`NEVER_MUTATE_FUNCTION_CALLS`, `mutmut/mutation/file_mutation.py`), so the code there was
+# mutated by nothing: 176 mutants of the gate code, one of them a survivor no test of the whole
+# suite noticed (the third re-check's finding 3: `_keyword_problems`, `isinstance(count, bool)`
+# made `isinstance(None, bool)`). The job's mutmut runs with that set emptied
+# (`scripts/run_mutmut.py`, `unskipped`), and `made_otherwise` refuses a `mutants/` made
+# otherwise, or of other code.
+SKIPPED_CALLS = frozenset({"len", "isinstance"})
+
+
+@contextlib.contextmanager
+def unskipped() -> Iterator[None]:
+    """mutmut, in this process and in those it forks to make the mutants, making the ones it
+    skips in the arguments of `len(...)` and `isinstance(...)`: its set of such calls emptied,
+    and filled again after. Raises RuntimeError where the set is not the one mutmut 3.8.1
+    ships, so that another version's is never emptied, or left as it is, unseen."""
+    from mutmut.mutation import file_mutation
+
+    calls = file_mutation.NEVER_MUTATE_FUNCTION_CALLS
+    if calls != SKIPPED_CALLS:
+        raise RuntimeError(
+            f"mutmut skips the arguments of calls to {sorted(calls)}, not of "
+            f"{sorted(SKIPPED_CALLS)}: read what this mutmut leaves out, and say it here"
+        )
+    calls.clear()
+    try:
+        yield
+    finally:
+        calls.update(SKIPPED_CALLS)
+
+
+@dataclass(frozen=True)
+class Made:
+    """What mutmut makes of one file: its mutants, by mutmut's own names (`module.x_f__mutmut_3`:
+    a function's mutants numbered in order), and the hash of each function it mutates, of its
+    code as `ast` reads it, by which mutmut itself tells that a function changed."""
+
+    names: frozenset[str]
+    hashes: dict[str, str]
+
+
+def made_now(files: Iterable[str], root: Path = ROOT) -> dict[str, Made]:
+    """What mutmut, run as the job runs it (`unskipped`), makes of each of `files` as it is now,
+    by its own code for that (`mutate_file_contents`), in this process."""
+    from mutmut.mutation.file_mutation import mutate_file_contents
+    from mutmut.utils.format_utils import get_mutant_name
+
+    found = {}
+    here = Path.cwd()
+    os.chdir(root)  # mutmut reads its settings from the working directory
+    try:
+        with unskipped():
+            for path in files:
+                made = mutate_file_contents(path, (root / path).read_text(encoding="utf-8"))
+                names = frozenset(get_mutant_name(Path(path), name) for name in made.mutant_names)
+                found[path] = Made(names, dict(made.hash_by_function_name))
+    finally:
+        os.chdir(here)
+    return found
+
+
+def made_otherwise(files: Iterable[str], root: Path = ROOT) -> list[str]:
+    """Each file whose mutants in `mutants/` are not those mutmut, run as the job runs it, makes
+    of the gate code as it is now (`made_now`), by mutmut's own names and its hash of each
+    function it mutates: a `mutants/` made by `mutmut run` alone lacks the mutants it skips in the
+    arguments of `len` and `isinstance`, and one made of other code holds other functions'
+    hashes. Either fails, whatever its verdicts: its score counts other mutants than the code's."""
+    said = []
+    now = made_now(files, root)
+    for path in files:
+        meta = json.loads((root / "mutants" / f"{path}.meta").read_text(encoding="utf-8"))
+        names = frozenset(meta["exit_code_by_key"])
+        hashes = meta.get("hash_by_function_name", {})
+        made = now[path]
+        changed = sorted(
+            name
+            for name in made.hashes.keys() | hashes.keys()
+            if made.hashes.get(name) != hashes.get(name)
+        )
+        if names == made.names and not changed:
+            continue
+        missing, extra = len(made.names - names), len(names - made.names)
+        functions = ""
+        if changed:
+            functions = f"; the code of {len(changed)} functions is not what was mutated"
+        said.append(
+            f"`mutants/` holds what mutmut makes of {path} otherwise than the job's mutmut "
+            f"(`scripts/run_mutmut.py`) makes of it as it is: {missing} of its mutants are not "
+            f"there and {extra} there it does not make{functions}: make `mutants/` afresh with it "
+            "(`mutmut run` alone skips the arguments of `len` and `isinstance`)"
+        )
+    return said
+
+
 # -- the code a record names -----------------------------------------------------------------------
 
 
@@ -1327,7 +1423,9 @@ def summary(
         f"The score covers the {verdict.functions} functions of the gate code that mutmut "
         f"mutates. {len(verdict.unmutated)} have no mutant, each recorded with why (a decorated "
         "function that only hands its work on, or one no operator of mutmut's changes); the code "
-        "at module and class level is held by `tests/test_gate_constants.py`, outside the score.",
+        "at module and class level is held by `tests/test_gate_constants.py`, outside the score. "
+        "mutmut, as the job runs it (`scripts/run_mutmut.py`), mutates the arguments of `len` "
+        "and `isinstance` too, which `mutmut run` alone leaves out.",
         "",
     ]
     if verdict.rerun:
@@ -1382,16 +1480,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         baseline = Baseline.read(args.baseline)
         files = mutated_files()
         mutants = read_mutants(files)
+        otherwise = made_otherwise(files)
         functions = functions_of(files)
         graph = graph_of(files)
         tests = tests_of()
         mutants = [replace(mutant, tests=len(tests(mutant.name))) for mutant in mutants]
         mutants = run_again(mutants, tests, budget=budget)
-    except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
+    except (OSError, ValueError, KeyError, TypeError, SyntaxError, RuntimeError) as error:
         print(f"check_mutants: {error}", file=sys.stderr)
         return 2
     verdict = judge(mutants, baseline, functions)
-    failures = verdict.failures(baseline.floor) + stale(baseline) + unrelated(baseline, graph)
+    failures = otherwise + verdict.failures(baseline.floor) + stale(baseline)
+    failures += unrelated(baseline, graph)
     if read_run() is None:
         failures.insert(
             0,

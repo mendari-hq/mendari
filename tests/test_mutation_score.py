@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -23,6 +24,7 @@ from typing import Any
 
 import pytest
 import yaml
+from packaging.version import Version
 
 from tests.support.git_repo import git_in
 from tests.support.merge_base import merge_bases, text_at, texts_at_merge_bases
@@ -1017,7 +1019,54 @@ def outside_the_shape(source: str) -> list[str]:
                 if not (at == 0 and docstring(item)) and not plain(item, in_class=True):
                     found.append(f"line {item.lineno}: {type(item).__name__} in {node.name}")
     found += [f"line {line}: a lambda outside a function's body" for line in lambdas(tree)]
+    found += in_function_bodies(tree)
     return found
+
+
+def in_function_bodies(tree: ast.AST) -> list[str]:
+    """What a function's body holds that mutmut 3.8.1 never mutates there, at any depth: a
+    function or a class defined in it (mutmut skips a decorated function wherever it sits, every
+    decorator, and a parameter's default that is more than a name, a number or a string; the
+    re-check's: `gate_of`'s rules moved into a function nested in it and decorated with
+    `functools.cache` lost their mutants, and every check passed), and a lambda's default (the
+    same rule). The arguments of `len` and `isinstance`, which mutmut skips too, the job's
+    mutmut makes (`scripts/run_mutmut.py`). None is in the gate code (the third re-check's
+    finding 3)."""
+    found = []
+    where = "in a function's body"
+
+    def walk(node: ast.AST, in_body: bool) -> None:
+        for name, value in ast.iter_fields(node):
+            inside = in_body or (
+                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and name == "body"
+            )
+            for child in value if isinstance(value, list) else [value]:
+                if not isinstance(child, ast.AST):
+                    continue
+                if not inside:
+                    pass
+                elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                    found.append(f"line {child.lineno}: {type(child).__name__} {where}")
+                elif isinstance(child, ast.Lambda):
+                    defaults = [*child.args.defaults, *child.args.kw_defaults]
+                    if any(default is not None for default in defaults):
+                        found.append(f"line {child.lineno}: a lambda's default {where}")
+                walk(child, inside)
+
+    walk(tree, False)
+    return found
+
+
+def annotations_unevaluated(source: str) -> bool:
+    """Whether a module imports `annotations` from `__future__`, so that no function's
+    annotations, which mutmut never mutates, run: each stays the text it is written as (a model's
+    fields, whose types pydantic reads, are held whole by `tests/test_gate_constants.py`)."""
+    return any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in ast.parse(source).body
+    )
 
 
 def lambdas(tree: ast.AST) -> list[int]:
@@ -1045,16 +1094,46 @@ def test_the_gate_code_is_where_mutmut_mutates_it_and_both_checks_look() -> None
     functions and classes, and a class's body only a docstring, assignments of one name, fields
     and functions: every function is where mutmut makes its mutants, and every value where
     `tests/test_gate_constants.py` holds it as written. A block at either level (an `if`, a
-    `try`, a `with`), an unpacking, a class in a class, and a lambda anywhere but in a
-    function's body (its code would be mutated by nothing), fail here first."""
+    `try`, a `with`), an unpacking, a class in a class, a lambda anywhere but in a function's
+    body (its code would be mutated by nothing), and in a function's body a function, a class
+    or a lambda's default (mutmut skips what they hold), fail here first. Each module imports
+    `annotations` from `__future__`: mutmut never mutates an annotation, and none runs."""
     for path in GATE:
-        assert outside_the_shape((ROOT / path).read_text(encoding="utf-8")) == [], path
+        source = (ROOT / path).read_text(encoding="utf-8")
+        assert outside_the_shape(source) == [], path
+        assert annotations_unevaluated(source), path
+    assert not annotations_unevaluated("from __future__ import division\nimport annotations\n")
     assert outside_the_shape(HIDDEN) == [
         "line 2: If at module level",
         "line 6: Try at module level",
         "line 16: With at module level",
         "line 20: If in C",
+        "line 24: FunctionDef in a function's body",
     ]
+    # The third re-check's: what mutmut skips in a function's body, at any depth.
+    nested = (
+        "def gate_of(effect, vouched):\n"
+        "    @functools.cache\n"
+        "    def tightened(held, floor=frozenset()):\n"
+        "        return held\n"
+        "    class Local:\n"
+        "        pass\n"
+        "    if vouched:\n"
+        "        async def inside_an_if():\n"
+        "            return 1\n"
+        "    ordered = sorted([2, 1], key=lambda value, scale=-1: scale * value)\n"
+        "    return sorted(ordered, key=lambda value: -value)\n"
+        "class C:\n"
+        "    def method(self):\n"
+        "        return [lambda *, keyed=None: keyed]\n"
+    )
+    assert outside_the_shape(nested) == [
+        "line 3: FunctionDef in a function's body",
+        "line 5: ClassDef in a function's body",
+        "line 8: AsyncFunctionDef in a function's body",
+        "line 10: a lambda's default in a function's body",
+        "line 14: a lambda's default in a function's body",
+    ]  # not line 11's lambda, which has no default, and which mutmut mutates
     assert outside_the_shape("A, B = 1, 2\nclass C:\n    class D:\n        pass\n") == [
         "line 1: Assign at module level",
         "line 3: ClassDef in C",
@@ -1284,6 +1363,13 @@ def test_mutmut_s_settings_are_pinned_where_they_could_raise_the_score(
     assert selected and all(
         re.fullmatch(r"tests/test_\w+\.py", name) and (ROOT / name).is_file() for name in selected
     ), selected
+    # mutmut itself is pinned: another version may skip other code than `len`'s and
+    # `isinstance`'s arguments, which the job's mutmut makes (`scripts/run_mutmut.py`), and what
+    # the records say it leaves out is 3.8.1's. A new one is read for that before this changes.
+    assert check.mutmut_versions((ROOT / "uv.lock").read_text(encoding="utf-8")) == {
+        Version("3.8.1")
+    }
+    assert importlib.metadata.version("mutmut") == "3.8.1"
     from mutmut.configuration import config as mutmut_config
     from mutmut.configuration import reset_config
 
@@ -1307,6 +1393,87 @@ def test_no_mutant_of_the_gate_code_is_hidden_from_the_check() -> None:
     assert not {"do_not_mutate", "do_not_mutate_patterns"} & set(config)
     for path in GATE:
         assert "no mutate" not in (ROOT / path).read_text(encoding="utf-8"), path
+
+
+SKIPPING = "def f(x):\n    return isinstance(x, bool) or len(x) > 3\n"
+
+
+def test_the_job_s_mutmut_makes_the_mutants_it_skips_in_len_and_isinstance() -> None:
+    """mutmut 3.8.1 makes no mutant of anything in the arguments of `len(...)` and
+    `isinstance(...)`: 176 mutants of the gate code, and one real survivor among them (the third
+    re-check's finding 3). The job's mutmut runs with that set emptied (`unskipped`,
+    `scripts/run_mutmut.py`), and makes them; the set is filled again after, and a set other
+    than 3.8.1's is refused, so another version's is never emptied unseen."""
+    from mutmut.mutation import file_mutation
+    from mutmut.mutation.diff_apply import get_diff_for_mutant
+
+    def made() -> set[str]:
+        mutated = file_mutation.mutate_file_contents("src/m.py", SKIPPING)
+        names = mutated.mutant_names
+        diffs = [get_diff_for_mutant(name, source=mutated.code, path="m") for name in names]
+        return {check.mutation_of(diff)[1] for diff in diffs}
+
+    assert file_mutation.NEVER_MUTATE_FUNCTION_CALLS == check.SKIPPED_CALLS  # as mutmut ships it
+    skipped = made()
+    with check.unskipped():
+        assert not file_mutation.NEVER_MUTATE_FUNCTION_CALLS
+        every = made()
+    assert file_mutation.NEVER_MUTATE_FUNCTION_CALLS == check.SKIPPED_CALLS  # filled again
+    assert every - skipped == {
+        "return isinstance(None, bool) or len(x) > 3",  # the survivor's kind of mutant
+        "return isinstance(x, None) or len(x) > 3",
+        "return isinstance(bool) or len(x) > 3",
+        "return isinstance(x, ) or len(x) > 3",
+        "return isinstance(x, bool) or len(None) > 3",
+    }
+    assert skipped < every
+    file_mutation.NEVER_MUTATE_FUNCTION_CALLS.add("print")  # as another version might skip
+    try:
+        refused = pytest.raises(RuntimeError, match="read what this mutmut leaves out")
+        with refused, check.unskipped():
+            pass
+    finally:
+        file_mutation.NEVER_MUTATE_FUNCTION_CALLS.discard("print")
+
+
+def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) -> None:
+    """A `mutants/` made by `mutmut run` alone counts none of the mutants it skips in the
+    arguments of `len` and `isinstance`, and one made of other code counts that code's: either
+    fails, whatever its verdicts (`made_otherwise`), by mutmut's own names for the mutants and
+    its own hash of each function it mutates."""
+    from mutmut.mutation import file_mutation
+
+    path = "src/m/mod.py"
+    (tmp_path / "src" / "m").mkdir(parents=True)
+    (tmp_path / path).write_text(SKIPPING)
+    meta = tmp_path / "mutants" / f"{path}.meta"
+    meta.parent.mkdir(parents=True)
+
+    def written(mutated: Any) -> None:
+        names = [f"m.mod.{name}" for name in mutated.mutant_names]
+        held = {"exit_code_by_key": dict.fromkeys(names, 1)}
+        hashes = {"hash_by_function_name": mutated.hash_by_function_name}
+        meta.write_text(json.dumps({**held, **hashes}))
+
+    with check.unskipped():
+        written(file_mutation.mutate_file_contents(path, SKIPPING))
+    assert check.made_otherwise([path], tmp_path) == []  # as the job's mutmut makes it
+    written(file_mutation.mutate_file_contents(path, SKIPPING))  # as `mutmut run` alone does
+    assert check.made_otherwise([path], tmp_path) == [
+        "`mutants/` holds what mutmut makes of src/m/mod.py otherwise than the job's mutmut "
+        "(`scripts/run_mutmut.py`) makes of it as it is: 5 of its mutants are not there and 0 "
+        "there it does not make: make `mutants/` afresh with it (`mutmut run` alone skips the "
+        "arguments of `len` and `isinstance`)"
+    ]
+    with check.unskipped():
+        written(file_mutation.mutate_file_contents(path, SKIPPING))
+    (tmp_path / path).write_text(SKIPPING.replace("> 3", "> 4"))  # the code, since mutmut ran
+    (said,) = check.made_otherwise([path], tmp_path)
+    assert said.endswith(
+        "0 of its mutants are not there and 0 there it does not make; the code of 1 functions "
+        "is not what was mutated: make `mutants/` afresh with it (`mutmut run` alone skips the "
+        "arguments of `len` and `isinstance`)"
+    )
 
 
 def test_every_record_names_the_gate_code_says_why_and_rests_on_the_code_as_it_is() -> None:
@@ -1612,7 +1779,11 @@ def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_i
     ]
     steps = job["steps"]
     assert steps[0]["run"] == 'echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"'
-    (mutating,) = [step for step in steps if step.get("run") == "uv run mutmut run"]
+    # mutmut as `scripts/run_mutmut.py` runs it, making what it skips in the arguments of `len`
+    # and `isinstance` (the third re-check's finding 3); never `mutmut run` alone.
+    mutmut = "uv run python scripts/run_mutmut.py"
+    (mutating,) = [step for step in steps if step.get("run") == mutmut]
+    assert not [step for step in steps if "mutmut run" in step.get("run", "")]
     (checking,) = [s for s in steps if "scripts/check_mutants.py" in s.get("run", "")]
     budget = re.search(
         r"budget=\$\(\( STARTED \+ (\d+) \* 60 - \$\(date \+%s\) \)\)", checking["run"]
