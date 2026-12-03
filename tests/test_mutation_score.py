@@ -264,7 +264,10 @@ def test_a_mutant_that_hangs_alone_too_is_detected_and_named() -> None:
         "1 mutants mutmut stopped at its limits, or whose verdict nothing confirmed, were to be "
         "run again alone"
     ) in text
-    assert "1 of them hang there too, each recorded with the loop it makes endless" in text
+    assert (
+        "Of those that hang there too, 1 are recorded with the loop each makes endless (`hangs`), "
+        "and detected as a kill is, and 0 are not, and fail:"
+    ) in text
     assert (
         "- m.f: position += 2 -> position -= 2: run again alone, stopped at 60 s, 5 times what "
         "its tests take on the code as it is (2.0 s before, 2.1 s after)"
@@ -284,10 +287,15 @@ def test_a_mutant_that_hangs_fails_unless_a_record_names_it_with_its_loop() -> N
     unheld = check.Baseline(floor=0.0, equivalent=[])
     verdict = check.judge([found], unheld)
     assert verdict.killed == 0
-    assert verdict.failures(unheld.floor) == [
+    failures = verdict.failures(unheld.floor)
+    assert failures == [
         f"hangs, and no record names it: m.f: position += 2 -> position -= 2 ({found.alone}): "
         "record it under `hangs`, with the loop it makes endless, or make its tests end"
     ]
+    assert (
+        "Of those that hang there too, 0 are recorded with the loop each makes endless (`hangs`), "
+        "and detected as a kill is, and 1 are not, and fail:"
+    ) in check.summary(verdict, unheld, failures)
     loop = "the loop over the tokens never advances: position only falls"
     hang = check.Hang("m.f", "position += 2", "position -= 2", loop)
     held = check.Baseline(floor=100.0, equivalent=[], hangs=[hang])

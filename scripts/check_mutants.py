@@ -1294,9 +1294,9 @@ def summary(
     if verdict.rerun:
         out += [
             f"{len(verdict.rerun)} mutants mutmut stopped at its limits, or whose verdict nothing "
-            "confirmed, were to be run again alone, and are judged by that run; "
-            f"{len(verdict.hung)} of them hang there too, each recorded with the loop it makes "
-            "endless (`hangs`), and detected as a kill is:",
+            "confirmed, were to be run again alone, and are judged by that run. Of those that "
+            f"hang there too, {len(verdict.hung)} are recorded with the loop each makes endless "
+            f"(`hangs`), and detected as a kill is, and {len(verdict.hanging)} are not, and fail:",
             "",
         ]
         out += [f"- {line}" for line in verdict.rerun] + [""]
