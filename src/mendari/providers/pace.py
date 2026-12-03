@@ -57,6 +57,13 @@ decision's deadline once it is known for one (`deadline.not_the_agents`): after 
 waits a call has its own time whole, what is left of its decision's deadline is what the
 agent's side left, and the case's latency counts none of them (`deadline.own_s`).
 
+**Nor a bounded agent's second.** The waits are stepped on the deciding thread, and an agent
+the deployment does not own has one second of that thread's CPU for its patterns
+(`core/patterns.py`). What the steps take of it (0.3 to 0.5 ms a second waited, with no bound
+on a call's time waiting for its turn) and what a try the account turned away takes are given
+back to that budget, as the block and the span give their time back to the deadline: the agent's
+rules never stop for what Mendari's own waiting took (re-check 5, R5-3).
+
 **Every wait ends at a stop and at a mark.** Each is waited in steps of `STEP_S`, and each step
 looks (`refuse_if_cut`): the process told to stop, or another thread's mark (a busy store, a
 daily count, a command ended by Ctrl-C), ends a wait within a step, and a call so ended is not
@@ -168,14 +175,15 @@ class Asking:
                     return
                 _sleep(min(STEP_S, left))
 
-    def turned_away(self, named: float | None, took: float) -> None:
-        """The account's rate limit refused a try that took `took` seconds, naming `named`
-        seconds (None: no time). The try was the account's, not the agent's
+    def turned_away(self, named: float | None, took: float, cpu_s: float = 0.0) -> None:
+        """The account's rate limit refused a try that took `took` seconds, and `cpu_s` of the
+        deciding thread's CPU, naming `named` seconds (None: no time). The try was the
+        account's, not the agent's: neither its time nor its CPU is counted as the agent's
         (`deadline.not_the_agents`). The wait it asks for is recorded for the run (`opens`), or
         the call fails as `rate_limited`, the deployment's, and marks the run with the provider's
         own time: a wait past one wait's bound, past the call's waits in all, past the run's own
         bound, or one a job's slice says does not fit."""
-        deadline.not_the_agents(took)
+        deadline.not_the_agents(took, cpu_s)
         pace, run = self.pace, self.run
         doubling = min(BACKOFF_S * 2 ** min(self.refusals, 16), TOLD_WAIT_S)
         if named is None:

@@ -65,6 +65,7 @@ from contextvars import ContextVar
 # every other module reads this one through `now` (`tests/test_decision_deadline.py`).
 from time import monotonic as _now
 
+from mendari.core import patterns
 from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)
@@ -193,26 +194,36 @@ def ours() -> Iterator[None]:
     """A wait of Mendari's own before a call or between its tries: its store asked what the call
     needs, the time its own model account says to wait, a turn at that account. Where only the
     agent's side counts (`agents_side_only`), what the block took is not the deadline's
-    (`not_the_agents`), however it ends; elsewhere the block changes nothing, and the deadline
-    is one clock."""
+    (`not_the_agents`), however it ends; elsewhere the block changes nothing of the deadline,
+    which is one clock.
+
+    The block runs on the deciding thread, and its waits are stepped there: what it takes of
+    that thread's CPU is not a bounded agent's patterns' either (`core/patterns.py`
+    `outside_the_budget`), in a run and in a live decision alike (re-check 5, R5-3)."""
     if _OURS.get():
         yield
         return
     token = _OURS.set(True)
     began = _now()
     try:
-        yield
+        with patterns.outside_the_budget():
+            yield
     finally:
         _OURS.reset(token)
         not_the_agents(_now() - began)
 
 
-def not_the_agents(seconds: float) -> None:
+def not_the_agents(seconds: float, cpu_s: float = 0.0) -> None:
     """`seconds` that just passed were Mendari's own, not the agent's: where only the agent's
     side counts, the deadline's instant moves by them, and they are counted as such (`own_s`).
     For a span known for Mendari's own only once it ends (a try its own account turned away); a
-    wait known beforehand is a block (`ours`), and inside one nothing is taken off twice."""
-    if not _AGENTS_SIDE.get() or _OURS.get() or seconds <= 0:
+    wait known beforehand is a block (`ours`), and inside one nothing is taken off twice.
+    `cpu_s` is what the span took of the deciding thread's CPU, which is not a bounded agent's
+    patterns' either (`core/patterns.py` `not_the_patterns`)."""
+    if _OURS.get():
+        return
+    patterns.not_the_patterns(cpu_s)
+    if not _AGENTS_SIDE.get() or seconds <= 0:
         return
     _OWN.set(_OWN.get() + seconds)
     instant = _DEADLINE.get()

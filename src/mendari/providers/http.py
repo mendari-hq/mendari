@@ -75,6 +75,7 @@ from urllib.parse import urlparse
 import httpcore
 import httpx
 
+from mendari.core import patterns
 from mendari.core.text import well_formed
 from mendari.errors import (
     ConnectionsFull,
@@ -676,11 +677,13 @@ def _posted(
                 if asking is not None:
                     asking.wait()
                 began = deadline.now()
+                cpu = patterns.cpu() if asking is not None else 0.0
                 try:
                     answer = _post_once(session, endpoint, content, headers, timeout_s, max_bytes)
                 except _Retryable as retry:
                     if asking is not None and retry.error.code == "rate_limited":
-                        asking.turned_away(retry.delay, deadline.now() - began)
+                        took, cpu_s = deadline.now() - began, patterns.cpu() - cpu
+                        asking.turned_away(retry.delay, took, cpu_s)
                         continue
                     delay = retry.delay if retry.delay is not None else BACKOFF_S * 2**tried
                     left = deadline.remaining()
