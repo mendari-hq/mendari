@@ -1550,6 +1550,33 @@ CANNOT_RUN = {
         "def f(x):\n    if x:\n        return 1\n    return 2\n",
         [],
     ),
+    # What the compiler drops on purpose, in the two idioms the rule takes as such (the seventh
+    # re-check's finding 5), and the shapes beside them it still names.
+    "a bare yield after a raise, an abstract generator": (
+        "import abc\n\n\nclass Source(abc.ABC):\n    @abc.abstractmethod\n"
+        "    def items(self):\n        raise NotImplementedError\n        yield\n",
+        [],
+    ),
+    "a bare yield after a return, an empty generator": (
+        "def nothing():\n    return\n    yield\n",
+        [],
+    ),
+    "collections.abc's while False: yield None": (
+        "def none_yet():\n    while False:\n        yield None\n",
+        [],
+    ),
+    "the else of if __debug__:, which runs under python -O": (
+        "def checked(value):\n    if __debug__:\n        assert value > 0\n    else:\n"
+        "        value = abs(value)\n    return value\n",
+        [],
+    ),
+    "a yield of a value after a return": ("def one():\n    return\n    yield 1\n", [3]),
+    "a yield bound to a name after a return": ("def one():\n    return\n    x = yield\n", [3]),
+    "the body of if not __debug__:": (
+        "def checked(value):\n    if not __debug__:\n        value = abs(value)\n"
+        "    return value\n",
+        [3],
+    ),
 }
 
 
@@ -1566,6 +1593,48 @@ def test_code_that_cannot_run_fails_wherever_it_stands(case: str) -> None:
     named = check.unreachable({path: counted_as_coverage_does(source)}, read={path: source}.get)
     assert [said.split(" is code")[0] for said in named] == [f"{path}: line {n}" for n in lines]
     assert all("Python's compiler drops it" in said for said in named)
+    # Each failure says how to keep such a line on purpose, as the record does.
+    assert all(
+        said.endswith("kept with `# pragma: no cover` and the reason in a comment")
+        for said in named
+    )
+    record = " ".join(check.__doc__.split())
+    assert "A line meant never to run is kept with `# pragma: no cover` and the reason" in record
+
+
+def test_a_function_named_annotate_is_named_in_its_own_words() -> None:
+    """The seventh re-check's finding 5: coverage.py skips each code object named `__annotate__`
+    (its `bytecode.py`; Python 3.14 names so the functions it makes for annotations), and does
+    not trace one (its `sysmon.py`), so a function of that name that runs is measured by nothing.
+    The rule named it as code the compiler drops, which it is not: it is named so, in its own
+    words, and passes kept with the pragma."""
+    source = (
+        "class Fields:\n    def __annotate__(self, format):\n        held = {'dose': float}\n"
+        "        return held\n"
+    )
+    path = "src/mendari/m.py"
+    named = check.unreachable({path: counted_as_coverage_does(source)}, read={path: source}.get)
+    assert [said.split(" is in")[0] for said in named] == [f"{path}: line 3", f"{path}: line 4"]
+    assert all("a function named `__annotate__`, which coverage.py skips" in s for s in named)
+    kept = source.replace("format):", "format):  # pragma: no cover: annotations for 3.14")
+    assert check.unreachable({path: counted_as_coverage_does(kept)}, read={path: kept}.get) == []
+
+
+@pytest.mark.parametrize("optimizing", [["-O"], ["-OO"], ["PYTHONOPTIMIZE=1"]])
+def test_the_check_refuses_to_run_with_python_s_optimizations_on(optimizing: list[str]) -> None:
+    """Under `python -O`, or with `PYTHONOPTIMIZE` set, Python's compiler drops every `assert`, so
+    coverage.py's reading in the check's own process counted none, which the suite ran: the rule
+    named each as code that cannot run (main's run named 30, the seventh re-check's finding 5). The
+    check refuses to run so, in words, exit status 2."""
+    flags = [flag for flag in optimizing if flag.startswith("-")]
+    environment = {key: value for key, value in os.environ.items() if key != "PYTHONOPTIMIZE"}
+    environment |= dict(each.split("=") for each in optimizing if "=" in each)
+    done = subprocess.run(
+        [sys.executable, *flags, str(ROOT / "scripts" / "check_coverage.py"), "--report", "none"],
+        capture_output=True, text=True, env=environment,
+    )  # fmt: skip
+    assert done.returncode == 2, done.stderr
+    assert done.stderr.startswith("check_coverage: run with Python's optimizations on"), done.stderr
 
 
 def test_the_check_fails_on_code_that_cannot_run(

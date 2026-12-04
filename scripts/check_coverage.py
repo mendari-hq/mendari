@@ -51,7 +51,17 @@ together. This reads the JSON report of that data and holds it to
   uncounted wherever it stands is none (a constant on its own, as a docstring is; a name's
   annotation with no value; `global`, `nonlocal`). Of main's 177 changes of the package's Python
   (2026-12-04), none would have failed, and the package held none. Neither mypy as the project
-  configures it nor ruff refuses such code (tried).
+  configures it nor ruff refuses such code (tried). Two idioms the compiler drops on purpose are
+  not named (`_kept`), and nothing measures them: a statement `yield` or `yield None`, which makes
+  its function a generator and does nothing else (an abstract generator's, an empty one's,
+  `collections.abc`'s `while False: yield None`), and the `else` of `if __debug__:`, which runs
+  under `python -O` (the seventh re-check's finding 5). A function named `__annotate__` is named
+  too, in its own words: coverage.py skips each by its name, as Python 3.14 makes them for
+  annotations, so nothing measures one (the package holds none). A line meant never to run is kept
+  with `# pragma: no cover` and the reason in a comment, as each failure says. The check refuses to
+  run with Python's optimizations on (`python -O`, `PYTHONOPTIMIZE`), exit status 2: its compiler
+  then drops every `assert`, which coverage.py's reading in the check's process would count no
+  more, and each would be named.
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`, as git's own defaults write the change, whatever
   this machine's git settings, the repository's attributes or this machine's environment say
@@ -190,7 +200,7 @@ whether a change touches it or not; and so is a file the report holds that the c
 The package holds none of these (2026-12-04), nor did any file of main's 177 changes of its Python.
 
 Exit status: 0 when every figure holds, 1 when one does not, 2 when the report, the baseline, the
-change or a file of the package cannot be read so.
+change or a file of the package cannot be read so, or when Python's optimizations are on.
 """
 
 from __future__ import annotations
@@ -642,14 +652,18 @@ def _no_code(node: ast.stmt) -> bool:
     )
 
 
-def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[ast.stmt]:
+def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[tuple[ast.stmt, bool]]:
     """The statements of `source` that are code and that coverage.py neither counts nor excludes,
-    each the outermost of the code it drops: what it counts is its own reading of the source
-    (`_parsed`: each line Python compiles to an instruction, by a statement's first line, a
-    definition's by its own or its first decorator's), what it excludes the lines `excluded`
-    names (the report's). Such code is code Python's compiler drops, since it cannot be reached
-    where it stands (after a `return`, a `raise`, a `continue` or a `break` of its block, under a
-    condition that is always false). None for a source that is not there or does not compile."""
+    each the outermost of the code it drops, with whether it is in a function named
+    `__annotate__`: what it counts is its own reading of the source (`_parsed`: each line Python
+    compiles to an instruction, by a statement's first line, a definition's by its own or its
+    first decorator's), what it excludes the lines `excluded` names (the report's). Such code is
+    code Python's compiler drops, since it cannot be reached where it stands (after a `return`, a
+    `raise`, a `continue` or a `break` of its block, under a condition that is always false); or
+    the body of a function named `__annotate__`, which coverage.py skips by its name (`coverage/
+    bytecode.py`: Python 3.14 names so the functions it makes for annotations), and does not trace
+    either (`coverage/sysmon.py`), so nothing measures it. Not named: what the compiler drops on
+    purpose in two idioms (`_kept`). None for a source that is not there or does not compile."""
     from coverage.exceptions import NotPython
 
     if source is None or not source.strip():
@@ -659,40 +673,76 @@ def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[ast.stmt]:
         held = _parsed(source).statements | set(excluded)
     except (SyntaxError, ValueError, NotPython):
         return []
-    found: list[ast.stmt] = []
+    found: list[tuple[ast.stmt, bool]] = []
 
-    def walk(node: ast.AST) -> None:
+    def walk(node: ast.AST, annotating: bool) -> None:
         for child in ast.iter_child_nodes(node):
+            if _kept(node, child):
+                continue  # and what it holds
             if (
                 isinstance(child, ast.stmt)
                 and not _no_code(child)
                 and not {child.lineno, _first_line(child)} & held
             ):
-                found.append(child)  # and none of what it holds: dropped with it
+                found.append((child, annotating))  # and none of what it holds: dropped with it
             else:
-                walk(child)
+                named = isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and (
+                    child.name == "__annotate__"
+                )
+                walk(child, annotating or named)
 
-    walk(tree)
+    walk(tree, False)
     return found
 
 
+def _kept(parent: ast.AST, child: ast.AST) -> bool:
+    """Code the compiler drops that is written so on purpose, in the two idioms the check takes
+    as such (the seventh re-check's finding 5), and no other: a statement `yield` or `yield None`,
+    which makes its function a generator and does nothing else (an abstract generator's `raise
+    NotImplementedError` and `yield`, an empty generator's `return` and `yield`, `collections.
+    abc`'s `while False: yield None`); and the `else` of `if __debug__:`, which runs under
+    `python -O`. Neither is measured: the suite runs neither."""
+    if isinstance(child, ast.Expr) and isinstance(child.value, ast.Yield):
+        value = child.value.value
+        return value is None or (isinstance(value, ast.Constant) and value.value is None)
+    return (
+        isinstance(parent, ast.If)
+        and isinstance(parent.test, ast.Name)
+        and parent.test.id == "__debug__"
+        and any(child is each for each in parent.orelse)
+    )
+
+
+# How a line nothing measures is kept on purpose, as a failure says it.
+KEEP = "`# pragma: no cover` and the reason in a comment"
+
+
 def unreachable(files: Mapping[str, Mapping[str, Any]], read: Reader = checkout) -> list[str]:
-    """Each piece of code in the package that cannot run where it stands (`dropped`, each file
-    as it is in the checkout, with the lines the report says coverage excludes), wherever it is
-    and whatever wrote it: coverage.py counts no statement of it, so neither a floor nor the
-    lines a change touched would measure it (the sixth re-check's finding 2: a definition moved
-    to after a `return`, a `return` moved above one)."""
+    """Each piece of code in the package that cannot run where it stands, or that nothing would
+    measure where it does (`dropped`, each file as it is in the checkout, with the lines the
+    report says coverage excludes), wherever it is and whatever wrote it: coverage.py counts no
+    statement of it, so neither a floor nor the lines a change touched would measure it (the
+    sixth re-check's finding 2: a definition moved to after a `return`, a `return` moved above
+    one). Each failure says how to keep such a line on purpose (`KEEP`)."""
     said = []
     for path, file in sorted(files.items()):
         source = read(path)
         if source is None:  # a report of another tree, or a name the disk holds otherwise
             raise ValueError(f"`{path}`: the report holds it, and the checkout holds no such file")
-        for node in dropped(source, file.get("excluded_lines", [])):
+        for node, annotating in dropped(source, file.get("excluded_lines", [])):
+            if annotating:
+                said.append(
+                    f"{path}: line {_first_line(node)} is in a function named `__annotate__`, "
+                    "which coverage.py skips by its name (as the ones Python 3.14 makes for "
+                    "annotations), so nothing would measure it: name it otherwise, or keep it "
+                    "with " + KEEP
+                )
+                continue
             said.append(
                 f"{path}: line {_first_line(node)} is code that cannot run where it stands (after "
                 "a `return`, a `raise`, a `continue` or a `break`, or under a condition always "
                 "false): Python's compiler drops it, so coverage.py counts no statement of it, "
-                "and nothing would measure it"
+                "and nothing would measure it; a line meant never to run is kept with " + KEEP
             )
     return said
 
@@ -1643,6 +1693,15 @@ def _said(error: Exception) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if sys.flags.optimize:  # first: `-OO` drops the docstring the arguments' help is read from
+        print(
+            "check_coverage: run with Python's optimizations on (`python -O`, or PYTHONOPTIMIZE "
+            "set), under which its compiler drops every `assert`: coverage.py's reading in this "
+            "process would count none of them, which the suite ran, and the check would name "
+            "each as code that cannot run. Run it without them.",
+            file=sys.stderr,
+        )
+        return 2
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--report", type=Path, default=REPORT, help="coverage.py's JSON report")
     parser.add_argument("--baseline", type=Path, default=BASELINE)
