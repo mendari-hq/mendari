@@ -1194,14 +1194,16 @@ A reader of another program's output relied on that program's defaults where it 
 Python's idea of a line, instead of asking for the format it reads.
 
 ### Rule
-When a check reads another program's output, list every setting and attribute that changes what
-it writes, ask for each explicitly (a flag overrides the program's config), split at the
-program's own line ending, refuse with words naming the input anything not in the format asked
-for, and hold each setting with a test made under it.
+When a check reads another program's output, list every setting, attribute and environment
+variable that changes what it writes, ask for each explicitly (a flag overrides the program's
+config; where its environment overrides a flag, as `GIT_DIFF_OPTS` does `--unified`, clear the
+variable), split at the program's own line ending, refuse with words naming the input anything
+not in the format asked for, and hold each setting with a test made under it.
 
 ### Verification
 `scripts/check_coverage.py`: `diff_arguments` and `_path_of`; `tests/test_coverage_floors.py`:
 `GIT_SETTINGS` (fifteen settings, each a change made for real under it),
+`test_a_change_is_read_alike_whatever_git_s_environment_says`,
 `test_a_file_is_held_by_its_name_whatever_git_would_quote_or_end_with_a_tab`,
 `test_a_line_is_what_git_ends_at_a_newline`; `scripts/check_mutants.py`: `mutation_of`.
 

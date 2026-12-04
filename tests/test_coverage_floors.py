@@ -1942,6 +1942,26 @@ def test_a_change_is_read_alike_whatever_git_s_settings_say(tmp_path: Path, sett
     assert made(tmp_path / "set", before, after, settings) == held
 
 
+def test_a_change_is_read_alike_whatever_git_s_environment_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git's environment can change what it writes too: `GIT_DIFF_OPTS` overrides `--unified` on
+    the command line (git's documented behaviour, and tried), and lines of context came back,
+    which `hunks_of` refuses, so the check ended at exit status 2; `GIT_EXTERNAL_DIFF` would
+    write another program's lines. The script's own `git_diff` reads the change as with neither."""
+    before, after, held = CHANGE
+    assert made(tmp_path / "defaults", before, after) == held
+    git = git_in(tmp_path / "defaults")
+    base = git("rev-parse", "HEAD~1")
+    monkeypatch.setattr(check, "ROOT", tmp_path / "defaults")
+    monkeypatch.setenv("GIT_DIFF_OPTS", "--unified=3")
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", "echo")
+    for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(variable, raising=False)  # a hook's, which names another repository
+    read = (tmp_path / "defaults").joinpath
+    assert check.changed_lines(check.git_diff(base), lambda p: read(p).read_text(), {}.get) == held
+
+
 def test_a_path_git_still_quotes_or_writes_without_its_prefix_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

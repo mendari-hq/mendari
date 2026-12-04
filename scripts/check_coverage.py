@@ -173,6 +173,7 @@ import functools
 import inspect
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -1079,10 +1080,13 @@ def diff_arguments(merge_base: str) -> list[str]:
 
 def git_diff(merge_base: str) -> str:
     """The change from `merge_base` to HEAD (`diff_arguments`), as UTF-8 whatever the locale:
-    with `core.quotePath` off, git writes a path's bytes as they are."""
+    with `core.quotePath` off, git writes a path's bytes as they are. Without `GIT_DIFF_OPTS`,
+    which git lets override `--unified` (its documented behaviour, and tried: lines of context
+    came back, which `hunks_of` refuses); `GIT_EXTERNAL_DIFF` yields to `--no-ext-diff`."""
+    environment = {name: value for name, value in os.environ.items() if name != "GIT_DIFF_OPTS"}
     return subprocess.run(
         ["git", *diff_arguments(merge_base)],
-        cwd=ROOT, capture_output=True, encoding="utf-8", check=True,
+        cwd=ROOT, env=environment, capture_output=True, encoding="utf-8", check=True,
     ).stdout  # fmt: skip
 
 
