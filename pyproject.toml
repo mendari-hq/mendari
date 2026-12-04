@@ -25,6 +25,11 @@ dependencies = [
     "jsonschema>=4.21",
     "httpx>=0.27",
     "fastapi>=0.132", # strict_content_type: JSON routes refuse non-JSON bodies (CSRF)
+    # FastAPI's, not Mendari's: FastAPI 0.165.1 passes opentelemetry's `get_logger` its optional
+    # arguments by position, and opentelemetry-api 1.46.0 made them keyword-only ("[BREAKING]" in
+    # its notes), so every request an install made without uv.lock answers raised TypeError.
+    # Lift once a FastAPI release calls it by keyword.
+    "opentelemetry-api<1.46",
     "uvicorn>=0.29", # `mendari serve`: one install command runs the whole first five minutes
     "psycopg[binary]>=3.2",
     "psycopg-pool>=3.2", # ConnectionPool(check=...)
