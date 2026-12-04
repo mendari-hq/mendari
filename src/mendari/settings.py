@@ -21,8 +21,8 @@ MIN_MAX_BODY_BYTES = 64 * 1024
 DEFAULT_RETENTION_DAYS = 30
 MAX_RETENTION_DAYS = 36500  # a century: anything longer is a typo, and overflows a date
 # What one request may take on the platform: Vercel stops a function at its `maxDuration`, 300 s
-# (vercel.json, held to this by tests/test_vercel.py). A job's slice is one request, and has this
-# less what the request does around it (`evals/store_jobs.py` `SLICE_REQUEST_S`).
+# (vercel.json, held to this by tests/test_job_claim.py). A job's slice is one request, and has
+# this less what the request does around it (`evals/store_jobs.py` `SLICE_REQUEST_S`).
 REQUEST_LIMIT_S = 300.0
 # An LLM call at its 30 s default with one retry takes about 62 s; Vercel stops a function at
 # `maxDuration` (`REQUEST_LIMIT_S`), and the longest deadline leaves 30 s for the audit write.
