@@ -71,8 +71,9 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
 - **A job** evaluates one store version, or an agent served here (the current one a draft was
   copied from), on one dataset, with the version's own variants unless others are named. Each
   `POST /api/store/jobs/{id}/advance` runs as many cases as fit about 20 seconds, claimed in
-  one transaction: two calls at once never decide a case twice, and a slice cut short is run
-  again by the next call. The last slice writes one evaluation report with its ledger
+  one transaction for the slice's whole time (one request's, 290 s at the most), every wait of
+  the slice ending inside it: two calls at once never decide a case twice, and a slice cut short
+  is run again by the next call. The last slice writes one evaluation report with its ledger
   (`eval.recorded`), the same bytes a single run would write; where the database was too busy
   for it then, the next call writes it, with nothing decided again. A remote variant needs the
   organization's evaluation quota (`eval_llm`) set and runs 200 cases at most; a job

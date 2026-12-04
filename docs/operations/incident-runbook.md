@@ -99,7 +99,8 @@ in the security log. Count the lines by event and `reason` for the window:
   counted by the hour or the day, something else using the account at once, or, on the
   evaluation route, more than about two minutes of waiting in all (run it as a job, or with
   fewer cases). For a job's slice it is a case dropped part-way (`JobCaseUnfinished`): one
-  case makes more calls than the account answers in the time a slice may wait.
+  case makes more calls than the account answers in the time a slice may wait, or, with a long
+  decision deadline, the slice's own time had no room for the wait (its words say which).
   `unreadable` is an organization's saved token for the agent's connection that the deployment's
   keys cannot open: its administrator sets it again, or the key it was sealed with is restored.
   A refusal of the agent's own service is never one of these: it is the agent's, and kept.
