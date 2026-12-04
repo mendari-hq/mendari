@@ -305,6 +305,19 @@ published.
   for any release, and the new page
   [Verifying a release](docs/operations/verifying-a-release.md) gives the commands one by one.
 
+Three of its dependencies moved:
+
+- **cryptography 51.0.1 at the least**, the first release whose wheels are built with OpenSSL
+  4.1.1. OpenSSL 4.0.3 fixed eleven CVEs in the 4.0.2 that 0.2.1's lock held, and 4.0.4 and 4.1.1
+  sixteen more. Mendari signs and keeps its PHI keys with it, and nothing of how it does changes.
+- **opentelemetry-api below 1.46.** FastAPI 0.165.1 passes that library's `get_logger` its
+  optional arguments by position, and its 1.46.0 (4 December 2026) made them keyword-only, so
+  every request an install made without the lock answered failed. The bound goes once a FastAPI
+  release calls it by keyword. An install of 0.2.1 made since then fails the same way: install
+  this release, or add `opentelemetry-api<1.46`.
+- **tzdata 2026.6:** Cuba stays at -04 (it did not fall back on 1 November 2026), where a
+  deployment takes its time zones from this package (serverless hosts, slim images).
+
 ## 0.2.1
 
 An older writer is refused by the database
