@@ -221,7 +221,12 @@ together. This reads the JSON report of that data and holds it to
   taken whole where the rule before took their bodies, git's diff having aligned a decorator line
   of each with an unchanged one; every line excused before is excused still, and none of main's
   177 changes holds a definition the rule's own conditions take as moved by its code and it does
-  not (the tenth fix round's `missed_by_runs_177.py`: the runs missed those 14, 99 lines). The
+  not (the tenth fix round's `missed_by_runs_177.py`: the runs missed those 14, 99 lines). With
+  the least size restored on the code a move's two definitions share (2026-12-04, the eleventh
+  fix round, the same scripts), the same again, move for move: 8,323 lines, 412 whole definitions
+  and 2 bodies on the 177, the fewest letters and digits a move taken holds 27 (the ninth
+  re-check's `small_moves_177.py`), and the same 15 of the 149 changes whose lines still stand
+  failing. The
   threshold is set from evidence that `--history N` reproduces: what the suite runs of the
   statements and branches each of main's last N changes left standing (`git blame`, each line of
   a statement counted with it), the package on disk held to HEAD as above (`as_committed`: blame
@@ -1167,20 +1172,19 @@ def _definitions(source: str) -> dict[tuple[int, int, str], Definition]:
     }
 
 
-def _letters(code: Sequence[ast.stmt] | Sequence[ast.expr]) -> int:
-    """The letters and digits of code as `ast` reads it, as `ast.unparse` writes it: no comment, no
-    layout, and no docstring at any depth (each string standing alone as a statement, which runs
-    nothing, is counted as an empty one)."""
-    body = [copy.deepcopy(ast.Expr(node) if isinstance(node, ast.expr) else node) for node in code]
-    for statement in body:
-        for each in ast.walk(statement):
-            if (
-                isinstance(each, ast.Expr)
-                and isinstance(each.value, ast.Constant)
-                and isinstance(each.value.value, str)
-            ):
-                each.value = ast.Constant("")
-    text = ast.unparse(ast.Module(body=body, type_ignores=[]))
+def _letters(code: ast.stmt | ast.expr) -> int:
+    """The letters and digits of a statement or an expression as `ast` reads it, as `ast.unparse`
+    writes it: no comment, no layout, and no docstring at any depth (each string standing alone as
+    a statement, which runs nothing, is counted as an empty one)."""
+    statement = copy.deepcopy(ast.Expr(code) if isinstance(code, ast.expr) else code)
+    for each in ast.walk(statement):
+        if (
+            isinstance(each, ast.Expr)
+            and isinstance(each.value, ast.Constant)
+            and isinstance(each.value.value, str)
+        ):
+            each.value = ast.Constant("")
+    text = ast.unparse(ast.Module(body=[statement], type_ignores=[]))
     return sum(character.isalnum() for character in text)
 
 
@@ -1196,16 +1200,27 @@ def _shared(suite: Suite, was: Suite, whole: bool) -> int:
     shares with the one it was (`was`), which `MOVED_CHARACTERS` holds a move to: moved whole, the
     whole definition; its body moved under a header that changed, its body, and its `def` or
     `class` line and its decorators where each is unchanged (a route's body of 14, moved under a
-    new decorator, its `def health():` unchanged, shares 23)."""
+    new decorator, its `def health():` unchanged, shares 23). Counted a statement at a time, its
+    `def` or `class` line and its decorators first, and only until it reaches
+    `MOVED_CHARACTERS`: the floor asks no more, and a class moved whole is not copied and
+    written out whole for it."""
     now = _definitions(suite.source)[(suite.first, suite.last, suite.own)]
-    if whole:
-        return _letters([now])
-    then = _definitions(was.source)[(was.first, was.last, was.own)]
-    shared = _letters(now.body)
-    if _meaning(_header_of(now)) == _meaning(_header_of(then)):
-        shared += _letters([_header_of(now)])
-    if _meaning(now.decorator_list) == _meaning(then.decorator_list):
-        shared += _letters(now.decorator_list)
+    header = _header_of(now)
+    parts: list[Sequence[ast.stmt] | Sequence[ast.expr]] = [[header], now.decorator_list]
+    if not whole:
+        then = _definitions(was.source)[(was.first, was.last, was.own)]
+        parts = [
+            [header] if _meaning(header) == _meaning(_header_of(then)) else [],
+            now.decorator_list
+            if _meaning(now.decorator_list) == _meaning(then.decorator_list)
+            else [],
+        ]
+    shared = 0
+    for part in [*parts, now.body]:
+        for node in part:
+            shared += _letters(node)
+            if shared >= MOVED_CHARACTERS:
+                return shared
     return shared
 
 
@@ -1349,14 +1364,14 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
             move = Move(path, suite.body, suite.last, old_path, was.body, was.last, False)
         else:
             continue  # a body under the header of another kind of definition
-        if _shared(suite, was, move.whole) < MOVED_CHARACTERS:
-            continue  # too little code to tell a move from new code written alike
         if _in_place(hunks, path, suite, old_path, was):
             continue  # re-indented where it stood, or its header rewritten there: no move
         new_path = became_of.get(old_path)
         held_now = [] if new_path is None else [(new_path, held) for held in suites_after(new_path)]
-        if _where_moved(suite, was, path, [*held_now, *wrote]):
-            found.append(move)
+        if not _where_moved(suite, was, path, [*held_now, *wrote]):
+            continue
+        if _shared(suite, was, move.whole) >= MOVED_CHARACTERS:  # weighed last: it reads again
+            found.append(move)  # fewer: too little code to tell a move from new code written alike
     return _said_once(found)
 
 
@@ -1738,18 +1753,19 @@ def as_committed() -> None:
     the repository's configuration or attributes would apply), and held to HEAD's tree (`git
     ls-tree -r HEAD`): a file on disk that the tree does not hold, a file of the tree that is not
     on disk or is no file, one whose bytes differ, a name with a line break (which `--stdin-paths`
-    cannot read) and a symbolic link (whose bytes are another file's) are each refused, whatever
-    git's index, its configuration or its ignore rules say. The ninth re-check's finding 4: the
-    tenth fix round read `git status`, which reports nothing of a file whose index entry is
-    marked `--assume-unchanged` or `--skip-worktree` (git's documented behaviour), so the
-    eighth's nine lines passed again so marked; a clean filter the repository sets passes them
-    to `git status` as well. Of what `git status` named, what holds no Python (`__pycache__/`, a
-    template) moves no line of the check's and is read past, as before (a limit), and so is a
-    Python file's executable bit, which moves none. A checkout whose line ends git converted
-    (`core.autocrlf`) is refused; CI's converts none. CI's checkout is HEAD; a developer commits
-    or stashes first. Read in `git_environment`, as every git command of the check,
-    wherever the check reads git against the disk: the change against a base (`against`), and
-    `git blame` of HEAD for the threshold's evidence (`history`)."""
+    cannot read), a folder the walk cannot read, and every symbolic link in the package, whatever
+    it links to (whose bytes are another file's; `unmeasured` fails each too), are each refused,
+    whatever git's index, its configuration or its ignore rules say. The ninth re-check's finding 4:
+    the tenth fix round read `git status`, which reports nothing of a file whose index entry is
+    marked `--assume-unchanged` or `--skip-worktree` (git's documented behaviour), so the eighth's
+    nine lines passed again so marked; a clean filter the repository sets passes them to `git
+    status` as well. Of what `git status` named, what holds no Python (`__pycache__/`, a template)
+    moves no line of the check's and is read past, as before (a limit), and so is a Python file's
+    executable bit, which moves none. A checkout whose line ends git converted (`core.autocrlf`) is
+    refused; CI's converts none. CI's checkout is HEAD; a developer commits or stashes first. Read
+    in `git_environment`, as every git command of the check, wherever the check reads git against
+    the disk: the change against a base (`against`), and `git blame` of HEAD for the threshold's
+    evidence (`history`)."""
     tree: dict[str, tuple[str, str]] = {}  # each `.py` file HEAD holds: its mode and its blob
     for entry in run_git("ls-tree", "-r", "-z", "HEAD", "--", str(PACKAGE)).split(b"\0"):
         meta, _, listed = entry.partition(b"\t")
