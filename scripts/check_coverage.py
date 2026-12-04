@@ -63,8 +63,9 @@ together. This reads the JSON report of that data and holds it to
   main's last 60 changes paid it), and where it sits in no block it did not sit in,
   each part of a block held by what decides whether it runs (`_HEADERS`: an `if`'s body or its
   `else`, by its condition; a loop's body, by what it loops over, and its `else` by its body too; a
-  `try`'s handlers and its `else`, by its body; a handler, by its exception; a `with`, by what it
-  enters; a `case`, by its pattern), and in no more functions than it did, since code moved under a
+  `try`'s handlers and its `else`, by its body; a handler, by its exception and those of the
+  handlers before it; a `with`, by what it enters; a `case`, by its pattern and guard and those of
+  the cases before it), and in no more functions than it did, since code moved under a
   new `def` or `if` runs later, or never; into a class, or out of a function or a block, it runs as
   soon as it did (`moves`), so that splitting a file is not new code. What stays a move though it
   may never run where it lands (`tests/test_coverage_floors.py` holds each): whether anything calls
@@ -111,8 +112,9 @@ together. This reads the JSON report of that data and holds it to
   (2026-12-03, the third re-check's `cost_whole_rule.py`); and with what is left behind looked for
   in the file the old one became and in all that the change writes (the fourth re-check's finding
   1), the same again on main's last 60 changes of 2026-12-03 (74,194 lines added; the same script);
-  and with it looked for by its own name (the fifth re-check's finding 1), the same again, 342 whole
-  definitions and 16 bodies (the seventh fix round's `rules_compared.py`, against the head's rule).
+  and with it looked for by its own name, and a handler or a case held by those before it too (the
+  fifth re-check's findings 1 and 2), the same again, the same 342 whole definitions and 16 bodies
+  (the seventh fix round's `rules_compared.py`, move by move against the rule before it).
   The threshold is set from evidence that `--history N` reproduces: what the suite runs of the
   statements and branches each of main's last N changes left standing (`git blame`, each line of a
   statement counted with it). On 2026-11-30, of the last 60 (the newest this change's own move of
@@ -560,8 +562,9 @@ class Suite:
     # each block by its kind, its part and what decides whether that part runs (`_HEADERS`:
     # `If.body` and `If.orelse` with the condition, `For.body` with what it loops over and
     # `For.orelse` with its body too, `Try.handlers` and `Try.orelse` with the `try`'s body,
-    # `ExceptHandler.body` with the exception, `With.body` with what it enters,
-    # `match_case.body` with the pattern; `Try.body` and `Try.finalbody` with nothing, since
+    # `ExceptHandler.body` with the exception and those of the handlers before it, `With.body`
+    # with what it enters, `match_case.body` with the pattern and guard and those of the cases
+    # before it; `Try.body` and `Try.finalbody` with nothing, since
     # they run as the `try` is reached). A class is none of them: a class's body runs where the
     # class statement does.
     within: tuple[str, ...] = ()
@@ -582,8 +585,12 @@ _BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
 # and what it loops over, and for its `else` its body too (a `break` there skips the `else`); a
 # `try`'s body for its handlers and its `else` (they run as it raises, or does not: the fourth
 # re-check's finding 4, a function moved from one `try`'s `else` into another's whose body
-# raises); a `with`'s items; a handler's exception; a `match`'s subject and a `case`'s pattern. A
-# `try`'s body and its `finally` run as the `try` is reached: nothing decides them.
+# raises); a `with`'s items; a handler's exception, and those of the handlers before it, since a
+# handler runs only for what they let through; a `match`'s subject, and a `case`'s pattern and
+# guard, and those of the cases before it, since a case is tried only where they did not match
+# (`_header`: the fifth re-check's finding 2, a function moved into a handler behind an `except
+# Exception:`, or into a case behind a `case str():`). A `try`'s body and its `finally` run as
+# the `try` is reached: nothing decides them.
 _HEADERS: dict[tuple[str, str], tuple[str, ...]] = {
     ("If", "body"): ("test",),
     ("If", "orelse"): ("test",),
@@ -605,13 +612,19 @@ _HEADERS: dict[tuple[str, str], tuple[str, ...]] = {
 }
 
 
-def _header(node: ast.AST, part: str) -> str:
+def _header(node: ast.AST, part: str, before: Sequence[ast.AST] = ()) -> str:
     """What decides whether `part` of a block runs, as `ast` reads it (`_HEADERS`): an `if`'s
     condition, what a loop takes and over what (and its body, for its `else`), a `try`'s body (for
-    its handlers and its `else`), what a `with` enters, a handler's exception, a `case`'s
-    pattern."""
+    its handlers and its `else`), what a `with` enters, a handler's exception and those of the
+    handlers before it in its `try` (`before`), a `case`'s pattern and guard and those of the
+    cases before it in its `match`."""
     names = _HEADERS.get((type(node).__name__, part), ())
-    return repr([_shape_of(getattr(node, name, None)) for name in names])
+    header = [_shape_of(getattr(node, name, None)) for name in names]
+    if before:
+        header.append(
+            [[_shape_of(getattr(earlier, name, None)) for name in names] for earlier in before]
+        )
+    return repr(header)
 
 
 def _shape_of(value: object) -> object:
@@ -670,7 +683,11 @@ def suites(source: str | None) -> list[Suite]:
         return []
     found = []
 
-    def walk(node: ast.AST, prefix: str, within: tuple[str, ...]) -> None:
+    def walk(
+        node: ast.AST, prefix: str, within: tuple[str, ...], before: Sequence[ast.AST] = ()
+    ) -> None:
+        # `before`: for a handler, the handlers of its `try` before it; for a case, the cases of
+        # its `match` before it.
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             within = (*within, "function")
         block = isinstance(node, ast.stmt | ast.ExceptHandler | ast.match_case) and not isinstance(
@@ -681,9 +698,10 @@ def suites(source: str | None) -> list[Suite]:
             if block and field_name in _BLOCKS:  # its body, its `else`, its handlers...
                 inside = (
                     *within,
-                    f"{type(node).__name__}.{field_name} {_header(node, field_name)}",
+                    f"{type(node).__name__}.{field_name} {_header(node, field_name, before)}",
                 )
-            for child in value if isinstance(value, list) else [value]:
+            children = value if isinstance(value, list) else [value]
+            for at, child in enumerate(children):
                 if not isinstance(child, ast.AST):
                     continue
                 if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -703,7 +721,8 @@ def suites(source: str | None) -> list[Suite]:
                     )
                     walk(child, f"{prefix}{child.name}.", inside)
                 else:
-                    walk(child, prefix, inside)
+                    earlier = children[:at] if field_name in ("handlers", "cases") else []
+                    walk(child, prefix, inside, earlier)
 
     walk(tree, "", ())
     return sorted(found, key=lambda suite: (suite.first, -suite.last))

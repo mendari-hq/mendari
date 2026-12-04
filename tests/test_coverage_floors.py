@@ -924,6 +924,55 @@ NOT_MOVED = {
         },
         "routing.py",
     ),
+    # The fifth re-check's finding 2 (its `moves/repro_earlier_handler.py`): a handler was held by
+    # its exception and its `try`'s body, a `case` by its pattern and guard, and neither by those
+    # before it, which decide whether it runs too: a handler runs only for what the handlers
+    # before it let through, a case only where the cases before it did not match.
+    "a whole function moved into a handler behind a wider one": (
+        {"gate.py": "try:\n    import nothing_of_it\nexcept ImportError:\n" + indented(GATE)},
+        {
+            "gate.py": "X = 1\n",
+            "routing.py": "try:\n    import nothing_of_it\nexcept Exception:\n    X = 0\n"
+            "except ImportError:\n" + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved into a handler behind a bare except": (
+        {"gate.py": "try:\n    import nothing_of_it\nexcept ImportError:\n" + indented(GATE)},
+        {
+            "gate.py": "X = 1\n",
+            "routing.py": "try:\n    import nothing_of_it\nexcept:\n    X = 0\n"
+            "except ImportError:\n" + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved into an except-star handler behind a wider one": (
+        {"gate.py": "try:\n    import nothing_of_it\nexcept* ImportError:\n" + indented(GATE)},
+        {
+            "gate.py": "X = 1\n",
+            "routing.py": "try:\n    import nothing_of_it\nexcept* Exception:\n    X = 0\n"
+            "except* ImportError:\n" + indented(GATE),
+        },
+        "routing.py",
+    ),
+    "a whole function moved into a case behind one that takes it first": (
+        {"gate.py": "MODE = 'on'\nmatch MODE:\n    case 'on':\n" + indented(indented(GATE))},
+        {
+            "gate.py": "MODE = 'on'\n",
+            "routing.py": "MODE = 'on'\nmatch MODE:\n    case str():\n        X = 0\n"
+            "    case 'on':\n" + indented(indented(GATE)),
+        },
+        "routing.py",
+    ),
+    "a whole function moved into a case behind one of its pattern and a guard": (
+        {"gate.py": "MODE = 'on'\nmatch MODE:\n    case 'on':\n" + indented(indented(GATE))},
+        {
+            "gate.py": "MODE = 'on'\n",
+            "routing.py": "MODE = 'on'\nmatch MODE:\n    case 'on' if MODE:\n        X = 0\n"
+            "    case 'on':\n" + indented(indented(GATE)),
+        },
+        "routing.py",
+    ),
     # The fifth re-check's finding 1 (its `moves/repro_enclosing_rename.py`): what took a moved
     # definition's place was looked for under its whole name in its file (`DoseParser.parse`),
     # which a class or a function around it renamed in the same change no longer has. The family:
@@ -1343,6 +1392,43 @@ def test_a_definition_moved_out_of_or_within_a_renamed_file_is_still_moved(tmp_p
     )
     assert [(m.path, m.whole) for m in check.moves(hunks, read, read_before)] == [
         ("src/mendari/rates.py", True)
+    ]
+
+
+def test_a_handler_or_a_case_behind_the_same_ones_is_the_same_block(tmp_path: Path) -> None:
+    """What the rule of the fifth re-check's finding 2 keeps: a function moved from one `try`'s
+    first handler into another's, of the same body and exception, is moved (the re-check's
+    control), and so is one moved between handlers behind the same handlers, and between first
+    cases of the same subject and pattern, or cases behind the same ones."""
+    optional = "try:\n    import nothing_of_it\n"
+    behind = optional + "except KeyError:\n    X = 0\n"
+    first = "MODE = 'on'\nmatch MODE:\n"
+    later = first + "    case 'off':\n        X = 0\n"
+    routed = GATE.replace("def decide(", "def route(")  # four functions, each of its own name
+    hunks, read, read_before = committed(
+        tmp_path,
+        {
+            "a.py": optional + "except ImportError:\n" + indented(GATE),
+            "c.py": behind + "except ImportError:\n" + indented(OUTCOME),
+            "e.py": first + "    case 'on':\n" + indented(indented(DOSE)),
+            "g.py": later + "    case 'on':\n" + indented(indented(routed)),
+        },
+        {
+            "a.py": "X = 1\n",
+            "b.py": optional + "except ImportError:\n" + indented(GATE),
+            "c.py": "X = 1\n",
+            "d.py": behind + "except ImportError:\n" + indented(OUTCOME),
+            "e.py": "MODE = 'on'\n",
+            "f.py": first + "    case 'on':\n" + indented(indented(DOSE)),
+            "g.py": "MODE = 'on'\n",
+            "h.py": later + "    case 'on':\n" + indented(indented(routed)),
+        },
+    )
+    assert [(move.path, move.whole) for move in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/b.py", True),
+        ("src/mendari/d.py", True),
+        ("src/mendari/f.py", True),
+        ("src/mendari/h.py", True),
     ]
 
 
