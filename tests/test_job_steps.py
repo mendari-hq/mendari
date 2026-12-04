@@ -419,8 +419,8 @@ def test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job(
     calls may reach it together, each having put the job's report together: what keeps them
     from each writing one is the check inside the report's own transaction (`_finish`: a job no
     longer running, or with its report named, is answered as it is). No test held that line:
-    taken out, every test of a job's advance passed, and this one counted 54 reports for 12
-    jobs.
+    taken out, every test of a job's advance passed, and this one counted more than fifty
+    reports where its twelve jobs owed twelve.
 
     Eight callers advance one job at once, again and again, while a busy store refuses every
     sixth session: each job still ends in one report, the report a job advanced by one caller
