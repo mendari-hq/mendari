@@ -55,13 +55,13 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   name; by `getattr` with its name written), and holds no relative import, which ruff refuses
   (TID252) and the test names. The test also finds none of a list of readers by name
   (`get_type_hints`, `inspect.signature`, `__annotations__`, pydantic's `validate_call`,
-  FastAPI's `Depends`), but no list makes that whole: FastAPI's route decorators read every
-  handler's annotations, and the package names them; it is the first half that holds. Not held,
-  and a reading of 2026-12-03: that no method of a gate class is handed on bound (to FastAPI as
-  a route's handler, say); that no gate function is reached by a name made at run time
-  (`getattr` with a name it computes, `vars`, a module's `__dict__`, `importlib`), which
-  `handed_on` does not follow and the package does to no gate module; and that pydantic reads a
-  model's validators for their parameters alone, not what their annotations say;
+  FastAPI's `Depends`), but no list is whole: FastAPI's route decorators read every handler's
+  annotations, and the package names them, so what holds is that no gate function is handed on. Not
+  held, and a reading of 2026-12-03: that no method of a gate class is handed on bound (to FastAPI
+  as a route's handler, say); that no gate function is reached by a name made at run time (`getattr`
+  with a name it computes, `vars`, a module's `__dict__`, `importlib`), which `handed_on` does not
+  follow and the package does to no gate module; and that pydantic reads a model's validators for
+  their parameters alone, not what their annotations say;
 - in a function's body, anything in the arguments of `len(...)` and `isinstance(...)`: 176
   mutants of the gate code, one a survivor no test of the whole suite noticed (the third
   re-check's finding 3);
@@ -277,8 +277,9 @@ RERUN_BUDGET_S = 600.0
 # it (the second re-check's measures). So many as this, added to the longest time the job's
 # comment in `ci.yml` names for a run in which none stopped, end before the minute the check's
 # budget ends at, and their 0.7 N minutes, added to the longest it names for mutmut's own step,
-# end within that step's limit; one more would not (`tests/test_mutation_score.py` holds both
-# sums to the times `ci.yml` names, and fails a slower run recorded there until this is lowered).
+# end within that step's limit; on 2026-12-03, at the times it names, 15 would not
+# (`tests/test_mutation_score.py` holds both sums to the times `ci.yml` names, and fails a slower
+# run recorded there until this is lowered).
 MOST_RUN_AGAIN = 14
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.

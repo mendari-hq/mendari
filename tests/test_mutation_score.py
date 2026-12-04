@@ -1126,8 +1126,8 @@ def annotations_unevaluated(source: str) -> bool:
 
 
 # What reads a function's annotations, by the module it is imported from (None: all of it):
-# Python's own, and a library's that reads those of a function it is handed. A list, which no list
-# makes whole: FastAPI's route decorators read every handler's, and the package names them; and
+# Python's own, and a library's that reads those of a function it is handed. A list, and no list
+# is whole: FastAPI's route decorators read every handler's, and the package names them; and
 # pydantic's `TypeAdapter`, given a function, reads its, where the package gives it `int` and
 # `float`. What holds that nothing reads a gate function's is that none is handed on
 # (`handed_on`).
@@ -1343,7 +1343,7 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     module names it (`handed_on`; the fifth re-check's finding 3: imported relatively, through
     its package, or from a module that imports it, `NAMED_SO`): what reads a function's
     annotations must be handed it. The package also names none of a list of readers
-    (`annotation_readers`), which no list makes whole. What `handed_on` does not follow, a name
+    (`annotation_readers`), and no list is whole. What `handed_on` does not follow, a name
     made at run time, and a method of a gate class handed on bound, are readings, as
     `scripts/check_mutants.py` says."""
     package = {
@@ -1414,9 +1414,8 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
 # `annotations/repro_handed_on.py`, finding 3, its seven first), each handing `gate_of` to FastAPI
 # as a route's handler, which reads its annotations: the module's path, its source, and what
 # `handed_on` names there. A relative import is named whatever it imports: the package has none,
-# and ruff refuses one (TID252). A module that holds a gate function, used other than as the base
-# of an attribute (given to `getattr` or `vars`, its `__dict__` read), is named too: what is done
-# with it is not followed.
+# and ruff refuses one (TID252). `getattr` with the function's name written is read as the
+# attribute it spells; a name made at run time is not followed (`NOT_FOLLOWED`).
 ROUTE = "def add(app):\n    app.add_api_route('/g', {})\n"
 NAMED_SO = {
     "a relative import of the name, from a module beside the gate's": (

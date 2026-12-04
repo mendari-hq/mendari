@@ -100,8 +100,8 @@ together. This reads the JSON report of that data and holds it to
   is (the fifth re-check: the class around it renamed in the same change; its family, each shape
   in `tests/test_coverage_floors.py`'s `NOT_MOVED`: the class or the function around it renamed,
   removed, added, made the other kind, rewritten, or moved to another file under a new name, with
-  its file renamed or not, and a block around it rewritten, taken away or added). On main's last 60
-  changes (2026-11-30) this kept the moves of the two refactors that only
+  its file renamed or not, and a block around it rewritten, taken away or added).
+  On main's last 60 changes (2026-11-30) this kept the moves of the two refactors that only
   moved code, 4,721 of the 5,489 lines matched by content alone in `core/audit.py`'s split into a
   package (#387) and 2,524 of 2,910 in `server/app.py`'s into route modules (#388), the rest code at
   module level, which runs on import, and functions edited as they moved; and of the 614 lines
@@ -567,9 +567,8 @@ class Suite:
     # `For.orelse` with its body too, `Try.handlers` and `Try.orelse` with the `try`'s body,
     # `ExceptHandler.body` with the exception and those of the handlers before it, `With.body`
     # with what it enters, `match_case.body` with the pattern and guard and those of the cases
-    # before it; `Try.body` and `Try.finalbody` with nothing, since
-    # they run as the `try` is reached). A class is none of them: a class's body runs where the
-    # class statement does.
+    # before it; `Try.body` and `Try.finalbody` with nothing, since they run as the `try` is
+    # reached). A class is none of them: a class's body runs where the class statement does.
     within: tuple[str, ...] = ()
 
     @property
@@ -798,8 +797,7 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     place, its old code now another's, is not moved, whether the file keeps its name, is renamed,
     is renamed past what git reads as a rename, or the rewritten one is written in another file,
     and whatever the class or the function around it is now called, or whether there is one), and
-    where
-    it sits in no block it did not sit in, each part by what decides whether it runs, and in
+    where it sits in no block it did not sit in, each part by what decides whether it runs, and in
     no more functions than it did (`Suite.within`, `_deeper`): a class moved into a function, or
     a function under another `if`, runs later, or never, and is new code there. Nothing else a
     run holds is a move: a statement or a clause equal to one removed elsewhere (an `except
