@@ -826,16 +826,108 @@ def test_one_run_s_turns_are_its_own(clock: Clock) -> None:
     assert (one.patience.used_s, other.patience.used_s) == (0, 0)
 
 
+# What the package calls a pace (`Pace`) and a call's place in it (`Asking`) wherever it reads one:
+# `self` in the class itself; a pace as `pace` or `self.pace` in a call's place, which holds one;
+# a call's place as `asking`, where a call is made (`providers/http.py`). `test_every_pace_the_
+# package_holds_goes_by_one_of_these_names` holds every name the package binds one to.
+PACE_NAMES = {("providers/pace.py", "pace"), ("providers/pace.py", "self.pace")}
+ASKING_NAMES = {("providers/http.py", "asking")}
+# Where a pace is handed on at once and nothing of it read there: a run's table of its paces.
+HANDED_ON = {("providers/base.py", "found")}
+
+
+class _Reads(ast.NodeVisitor):
+    """The attributes read (as values) on a pace and on a call's place, in one module of the
+    package, by the names it gives them; and every name it binds one to."""
+
+    def __init__(self, module: str) -> None:
+        self.module = module
+        self.classes: list[str] = []
+        self.read: dict[str, set[str]] = {"Pace": set(), "Asking": set()}
+        self.bound: set[tuple[str, str]] = set()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.classes.append(node.name)
+        self.generic_visit(node)
+        self.classes.pop()
+
+    def _kind(self, obj: ast.expr) -> str | None:
+        here = self.classes[-1] if self.classes else None
+        name = ast.unparse(obj)
+        if name == "self" and here in ("Pace", "Asking"):
+            return here
+        if (self.module, name) in PACE_NAMES and (name != "pace" or here == "Asking"):
+            return "Pace"
+        if (self.module, name) in ASKING_NAMES:
+            return "Asking"
+        return None
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if isinstance(node.ctx, ast.Load):
+            kind = self._kind(node.value)
+            if kind is not None:
+                self.read[kind].add(node.attr)
+        self.generic_visit(node)
+
+    @staticmethod
+    def _makes_one(value: ast.expr) -> bool:
+        """Whether `value` is a pace or a call's place: made, asked for, or held."""
+        if isinstance(value, ast.Call):
+            called = value.func
+            name = called.attr if isinstance(called, ast.Attribute) else ast.unparse(called)
+            return name in ("Pace", "Asking", "pace", "asking")
+        if isinstance(value, ast.BoolOp):  # `pace.asking(...) or nullcontext()`
+            return any(_Reads._makes_one(each) for each in value.values)
+        if isinstance(value, ast.Subscript):
+            return ast.unparse(value.value).endswith("paces")
+        return ast.unparse(value) == "self.pace"
+
+    def _bind(self, target: ast.expr, value: ast.expr) -> None:
+        if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple):
+            for each, made in zip(target.elts, value.elts, strict=True):
+                self._bind(each, made)
+        elif self._makes_one(value):
+            self.bound.add((self.module, ast.unparse(target)))
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            self._bind(target, node.value)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value is not None:
+            self._bind(node.target, node.value)
+        self.generic_visit(node)
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            if item.optional_vars is not None:
+                self._bind(item.optional_vars, item.context_expr)
+        self.generic_visit(node)
+
+
+def _package_reads() -> list[_Reads]:
+    package = Path(pace.__file__).parents[1]
+    found = []
+    for path in sorted(package.rglob("*.py")):
+        reads = _Reads(path.relative_to(package).as_posix())
+        reads.visit(ast.parse(path.read_text()))
+        found.append(reads)
+    return found
+
+
 def test_every_figure_a_pace_keeps_is_read_by_the_package() -> None:
     """A figure the package keeps and never reads says nothing, and its docstring goes on
     saying it does (re-check 6, n5: `Pace.closed_s`, a run's time closed in all, was written and
     described after the run's patience had taken its place, `Patience.used_s`). Each figure a
-    pace, or a call's place in it, is given when it is made is read somewhere in the package:
-    as a value, not only as what is added to."""
-    kept: set[str] = set()
+    pace, or a call's place in it, is given when it is made is read somewhere in the package as
+    a value, not only as what is added to, and read on the object that keeps it: by name alone,
+    seven of the thirteen were read as attributes of other objects too, so one that nothing read
+    any more still passed (re-check 7, n4: `Pace.answered`, `Pace.began`)."""
+    kept: dict[str, set[str]] = {"Pace": set(), "Asking": set()}
     source = ast.parse(Path(pace.__file__).read_text())
     for made in ast.walk(source):
-        if isinstance(made, ast.ClassDef) and made.name in ("Pace", "Asking"):
+        if isinstance(made, ast.ClassDef) and made.name in kept:
             for node in ast.walk(made):
                 if (
                     isinstance(node, ast.Attribute)
@@ -843,14 +935,23 @@ def test_every_figure_a_pace_keeps_is_read_by_the_package() -> None:
                     and isinstance(node.value, ast.Name)
                     and node.value.id == "self"
                 ):
-                    kept.add(node.attr)
-    assert {"turn", "state", "opens", "in_turn_until", "answered", "began"} <= kept
-    read: set[str] = set()
-    for path in Path(pace.__file__).parents[1].rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-                read.add(node.attr)
-    assert kept - read == set(), f"kept, and read nowhere in the package: {sorted(kept - read)}"
+                    kept[made.name].add(node.attr)
+    assert {"turn", "state", "opens", "in_turn_until", "answered", "began"} <= kept["Pace"]
+    assert {"run", "account", "counted", "pace", "holds", "told_s", "refusals"} <= kept["Asking"]
+    read: dict[str, set[str]] = {"Pace": set(), "Asking": set()}
+    for reads in _package_reads():
+        for kind in read:
+            read[kind] |= reads.read[kind]
+    unread = {kind: sorted(kept[kind] - read[kind]) for kind in kept if kept[kind] - read[kind]}
+    assert unread == {}, f"kept, and read nowhere in the package on what keeps it: {unread}"
+
+
+def test_every_pace_the_package_holds_goes_by_one_of_these_names() -> None:
+    """What the rule above rests on: the package reads a pace, or a call's place in it, only by
+    the names the rule knows, so a read by another name is not missed. Every name the package
+    binds one to is one of them, or a place it is handed on at once (a run's table)."""
+    bound = set().union(*(reads.bound for reads in _package_reads()))
+    assert bound == PACE_NAMES | ASKING_NAMES | HANDED_ON
 
 
 # -- a stop, or a mark, ends every wait ---------------------------------------------------------
