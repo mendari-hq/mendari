@@ -2003,7 +2003,11 @@ def test_no_order_and_no_name_of_the_diff_s_files_changes_a_verdict(
     added, emptied or deleted) is the same in every order of the diff's files and whatever the
     files are named (the seventh re-check's finding 1: the first pair of identical code in the
     files' order was taken, so a copy nothing ran passed as moved where its file came first, and
-    renaming a file changed the verdict)."""
+    renaming a file changed the verdict). Its power, measured on 2026-12-04 in five seeds: drawn at
+    random, a change on which the rule of afbafa40 is bound to the order came first after 6 to 188
+    draws, and one on which the reviewer's tried fix is, after 188 to 845; so the 150 a run find
+    the first in most runs and the second in about one in four. The explicit examples hold the
+    known cases in every run, and the rule reads no order (it decides from sets)."""
     files = sorted(set(before) | set(after))
     same = {name: name for name in DRAWN_FILES}
     first = drawn_verdict(before, after, files, same)

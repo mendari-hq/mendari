@@ -297,7 +297,7 @@ RERUN_BUDGET_S = 600.0
 # of that comment, in figures or in words, and every unit of time outside backticks, is read as a
 # figure of a form the test knows, or it fails, so a slower run recorded there in another form
 # fails as one in the form does, until this is lowered; a run recorded with no number and no unit,
-# "it took long", is not read).
+# "it took long", is not read, and an ordinal "second" there is read as a unit and fails).
 MOST_RUN_AGAIN = 14
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
