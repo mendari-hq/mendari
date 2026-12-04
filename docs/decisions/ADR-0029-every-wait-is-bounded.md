@@ -1163,13 +1163,13 @@ Left as they are:
   whole time less its last steps: its time could end one only once the store had kept the slice
   waiting for over four and a half minutes, which is a busy store's, and said as one.
 - A slice ended early keeps the cases it decided whole and drops the case it was deciding, whose
-  calls, where it had any paid for, the job pays for again when a person advances it. A stop
-  drops the case under way at the signal unless its decision returned before the drain ended,
-  and a case whose decision returned after (its call perhaps cut at the drain's end) is dropped,
-  with every call it made; a stop that came once the slice had decided every case the job had
-  left, each whole, cut nothing, and the slice writes the job's report. A save that cannot complete (the database busy until the slice's
-  claim ends) keeps none of the slice's cases, and where they had calls paid for, the job pays
-  for them again when a person advances it.
+  calls, where it had any paid for, the job pays for again when a person advances it. A stop drops
+  the case under way at the signal unless its decision returned before the drain ended, and a case
+  whose decision returned after (its call perhaps cut at the drain's end) is dropped, with every
+  call it made; a stop that came once the slice had decided every case the job had left, each whole,
+  cut nothing, and the slice writes the job's report. A save that cannot complete (the database busy
+  until the slice's claim ends) keeps none of the slice's cases, and where they had calls paid for,
+  the job pays for them again when a person advances it.
 - With a long decision deadline a slice has little of its time left to start cases in and none
   to wait for its account part-way through a case (at 270 s: cases begun in its first 9 s, and
   no such wait): a job of quick cases takes more slices, and one at its account's limit stops

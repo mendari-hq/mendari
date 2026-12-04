@@ -1,5 +1,33 @@
 # Lessons
 
+## 2026-12-04 - testing
+
+### What happened
+The eleventh fix round's proof took out each part of its change, and its first run found three
+that no test failed for. One (a plain SQLite session's write) had no test, and got one. Two had a
+test meant for them. A test of a database wait with no bound of its own accepted either the
+lock's or the statement's timeout as the one that ended it; on Postgres both were set to the
+same instant, the server named the statement, whose own bound was on, and the part about the
+lock's bound being off was never reached. And the console's memory of the jobs it runs was
+tested only through a page loaded anew, which starts that memory empty, so a run that never left
+it passed.
+
+### Root cause
+A test that accepts two outcomes holds neither branch on its own, and which one a run takes was
+not the test's to choose. A test that reloads the page between two acts sees none of what a
+module remembers between them.
+
+### Rule
+Where a test accepts more than one outcome, set it up so that every outcome it accepts takes the
+branch it is about (here: both bounds off, so either timeout is the instant's alone). A test of
+what the console keeps between two acts makes both in the same page, with no reload between.
+
+### Verification
+The proof (`mutations.py` in the hand-over) takes each part out and names the test that fails:
+`an-off-bound-is-never-the-instant-s` (Postgres) and `running-job-never-done` are PROVEN by
+`test_a_wait_with_no_bound_of_its_own_or_for_the_chain_s_lock_is_its_time_s_too` and
+`test_leaving_the_results_view_while_its_job_waits_stops_the_job_s_button`.
+
 ## 2026-12-04 - architecture
 
 ### What happened
