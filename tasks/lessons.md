@@ -1,5 +1,34 @@
 # Lessons
 
+## 2026-12-04 - testing
+
+### What happened
+CI's browser job failed once (run 47290150332) in a test of release 0.2.0 that the ninth fix
+round had not touched: `tests/browser/test_actions.py::test_another_label_denies_the_held_actions`
+(`assert None is True`). The test leaves the review queue, which sends the review, and read the
+decision's record at once. The job's log shows the read answered 20 ms before the review's POST:
+the record had no verdict yet. It had passed for weeks.
+
+### Root cause
+The test read the server's state right after an act of the page's, as if the page's request had
+landed by then. Its sibling waits for the POST's answer; this one cannot, because it leaves by
+loading the page anew, so the review goes out with `keepalive` as the page goes, and no answer
+returns to a page that is gone.
+
+### Rule
+A test that reads what the server holds after the page sent something waits for that state (here:
+the record's review no longer pending), never for time to pass, and not for the page where the
+page may be gone. A race found in CI is first made on purpose (the server made slow at the one
+step, in the test's own process), so that the unfixed test fails every time and the fix is seen to
+pass under the same order.
+
+### Verification
+`tests/browser/test_actions.py` `reviewed` reads the record until its review has landed, ten
+seconds at the most. With the server half a second slow at `AuditStore.resolve_review`, the test
+as it was fails every time and the test as it is passes, and a control finds the review not yet
+landed when the record is read at once (in the lead's working notes, outside the repository:
+`handoff/e1b-lead-race/` and the ninth round's `handoff/e1b-fix9/before/ci-browser-race/`).
+
 ## 2026-12-04 - architecture
 
 ### What happened
