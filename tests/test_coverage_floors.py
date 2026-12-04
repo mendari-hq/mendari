@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -384,6 +385,10 @@ def test_a_changed_file_the_report_does_not_hold_fails() -> None:
 
 
 def test_every_file_of_the_package_is_measured(tmp_path: Path) -> None:
+    """A file the report does not hold fails; so does each symlink in the package, whatever it
+    links to (the seventh re-check's finding 3: a folder of the package that linked to one outside
+    it was measured by nothing: `Path.rglob` does not follow a link to a folder, coverage.py names
+    a file by where it really is, and git's diff writes the link, not the code)."""
     package = tmp_path / "src" / "mendari"
     for name in ("__init__.py", "core/__init__.py", "core/a.py", "plugins/b.py"):
         (package / name).parent.mkdir(parents=True, exist_ok=True)
@@ -393,6 +398,18 @@ def test_every_file_of_the_package_is_measured(tmp_path: Path) -> None:
     assert check.unmeasured(files, root=tmp_path) == [
         "src/mendari/plugins/b.py: a file of the package that coverage did not measure (a "
         "folder without `__init__.py` is not walked)"
+    ]
+    (tmp_path / "lib" / "units").mkdir(parents=True)
+    (tmp_path / "lib" / "units" / "__init__.py").write_text("")
+    (tmp_path / "lib" / "units" / "rates.py").write_text(UNRUN)
+    (package / "units").symlink_to("../../lib/units")
+    (package / "core" / "rates.py").symlink_to("../../../lib/units/rates.py")
+    files["src/mendari/plugins/b.py"] = file([], [])
+    files["src/mendari/core/rates.py"] = file([], [1, 2, 3, 4])  # as if measured by its link
+    assert check.unmeasured(files, root=tmp_path) == [
+        f"src/mendari/{name}: a symlink in the package, which nothing measures: git's diff writes "
+        "the link, not the code, and coverage.py names the code by where it is"
+        for name in ("core/rates.py", "units")
     ]
 
 
@@ -2207,6 +2224,247 @@ def test_a_path_git_still_quotes_or_writes_without_its_prefix_is_refused(
     said = capsys.readouterr().err
     assert said.startswith("check_coverage: the change cannot be read: a path git wrote otherwise")
     assert '"b/src/mendari/quote\\"d.py"' in said
+
+
+def checked_for_real(
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    before: dict[str, bytes],
+    after: dict[str, bytes],
+) -> tuple[int, str]:
+    """The check run as CI runs it on a pull request, on a change made for real in a new
+    repository at `folder` from the package's files `before` (bytes) to those `after` (None:
+    deleted), none of their statements run, floors of 0: its exit status, and what it wrote. git
+    runs as the script runs it (`run_git`), never as the tests' own `git_in` (which reads git's
+    output as text)."""
+    folder.mkdir(parents=True)
+    git = git_in(folder)
+    git("init", "-q", "-b", "main")
+
+    def write(files: dict[str, bytes]) -> None:
+        for name, data in files.items():
+            path = folder / "src" / "mendari" / name
+            if data is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    write(before)
+    git("add", "-A", ".")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    write(after)
+    git("add", "-A", ".")
+    git("commit", "-q", "-m", "the change")
+    files = {}
+    for path in sorted((folder / "src" / "mendari").rglob("*.py")):
+        data = path.read_bytes().removeprefix(b"\xef\xbb\xbf")
+        source = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").decode()
+        counted = counted_as_coverage_does(source)
+        unrun = counted["executed_lines"] + counted["missing_lines"]
+        files[path.relative_to(folder).as_posix()] = file([], unrun)
+    (folder / "report.json").write_text(json.dumps(report(files)))
+    floors = {"total": {"lines": 0.0, "branches": 0.0}, "mendari": {"lines": 0.0, "branches": 0.0}}
+    baseline(floors, complete=[]).write(folder / "floors.json")
+    monkeypatch.setattr(check, "ROOT", folder)
+    capsys.readouterr()
+    status = check.main(
+        [
+            *("--report", str(folder / "report.json"), "--baseline", str(folder / "floors.json")),
+            *("--base", base, "--pull-request"),
+        ]
+    )
+    out = capsys.readouterr()
+    return status, out.out + out.err
+
+
+TWO_FUNCTIONS = UNRUN.replace("def parse", "def added(x):\n    return x\n\n\ndef parse")
+# A carriage return that ends a line to Python and not to git, in a change: the module, a function
+# added to a module of them, and an edit to a module that holds one on a line the edit leaves (the
+# seventh re-check's finding 2, and its family); and the control, carriage returns before each
+# newline, which both read alike. The files before, after, and what the check says.
+CARRIAGE_RETURNS = {
+    "a module of carriage returns, added": (
+        {},
+        {"doses.py": TWO_FUNCTIONS.replace("\n", "\r").encode()},
+        "a carriage return that ends a line to Python and not to git",
+    ),
+    "a function added to a module of carriage returns": (
+        {"doses.py": UNRUN.replace("\n", "\r").encode()},
+        {"doses.py": TWO_FUNCTIONS.replace("\n", "\r").encode()},
+        "a carriage return that ends a line to Python and not to git",
+    ),
+    "a line edited in a module that holds one on another line": (
+        {"doses.py": b"LIMIT = 3\rLOW = 1\n" + NUMBERED.encode()},
+        {"doses.py": b"LIMIT = 3\rLOW = 1\n" + NUMBERED.replace("x5 = 5", "x5 = 50").encode()},
+        "line 1 to git holds a carriage return that ends a line to Python and not to git",
+    ),
+    "control: a module of carriage returns before each newline, none of it run": (
+        {},
+        {"doses.py": TWO_FUNCTIONS.replace("\n", "\r\n").encode()},
+        "the lines this change touched: 0.00% run, under 90%",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(CARRIAGE_RETURNS))
+def test_a_carriage_return_that_ends_a_line_to_python_and_not_to_git_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    """The seventh re-check's finding 2: git ends a line at a newline only, Python (and coverage.py)
+    at a carriage return too. git's output was read as text, whose universal newlines made a
+    newline of each carriage return, and `hunks_of` counted lines by git's header: a module whose
+    lines ended in carriage returns alone was one line to git, and the check read none of it and
+    passed it unrun. git's output is read as bytes; a carriage return no newline follows is
+    refused where git writes one and in each file the check reads (`source_text`), in words, exit
+    status 2; one before a newline is read as both read it."""
+    before, after, said = CARRIAGE_RETURNS[case]
+    status, text = checked_for_real(tmp_path / "repo", monkeypatch, capsys, before, after)
+    assert said in text, text
+    assert status == (1 if case.startswith("control") else 2), text
+    assert "Traceback" not in text
+
+
+def test_a_line_git_does_not_write_between_hunks_is_refused() -> None:
+    """`hunks_of` read the lines it knew and passed over any other between hunks without a word
+    (the seventh re-check's finding 2: its docstring said what git did not write as asked is
+    refused). Each line between hunks is now one git writes of a file, or the read is refused; so
+    is `\\ No newline at end of file` before any hunk, and a symlink's or a submodule's mode, which
+    is no file of code. git's own lines of a file are read."""
+    hunk = "@@ -0,0 +1 @@\n+x = 1\n"
+    header = "--- /dev/null\n+++ b/src/mendari/a.py\n"
+    read = (
+        "diff --git a/src/mendari/a.py b/src/mendari/a.py\nnew file mode 100644\n"
+        "index 0000000..1f2a3b4\n" + header + hunk + "\\ No newline at end of file\n"
+        "diff --git a/src/mendari/b.py b/src/mendari/c.py\nold mode 100644\nnew mode 100755\n"
+        "similarity index 90%\nrename from src/mendari/b.py\nrename to src/mendari/c.py\n"
+        "index 83db48f..bf269f4\n--- a/src/mendari/b.py\n+++ b/src/mendari/c.py\n"
+        "@@ -1 +1 @@\n-y = 1\n+y = 2\n"
+    )
+    assert [(h.old_path, h.path) for h in check.hunks_of(read)] == [
+        (None, "src/mendari/a.py"),
+        ("src/mendari/b.py", "src/mendari/c.py"),
+    ]
+    for refused in (
+        "Binary files a/src/mendari/a.py and b/src/mendari/a.py differ\n",
+        "stray text\n",
+        "\n\n",
+        "\\ No newline at end of file\n",
+        "copy from src/mendari/b.py\n",
+        "new file mode 120000\n",
+        "index 0000000..1f2a3b4 160000\n",
+        "deleted file mode 120000\n",
+    ):
+        with pytest.raises(ValueError, match=r"not write as asked|symlink or a submodule"):
+            check.hunks_of(
+                "diff --git a/src/mendari/a.py b/src/mendari/a.py\n" + refused + header + hunk
+            )
+
+
+def test_a_module_that_begins_with_a_byte_order_mark_is_refused_in_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The seventh re-check's finding 9: Python reads a module that begins with a byte order mark,
+    and coverage.py's parser does not, so the check ended in a traceback, exit status 1, where its
+    docstring says 2 for what cannot be read. It is refused in words, exit status 2, whether the
+    change touches the module or not, and the docstring says so (`ruff format` takes the mark out,
+    so CI's lint fails first)."""
+    marked = b"\xef\xbb\xbf" + UNRUN.encode()
+    status, text = checked_for_real(tmp_path / "added", monkeypatch, capsys, {}, {"m.py": marked})
+    assert status == 2 and "Traceback" not in text, text
+    assert "the change cannot be read: `src/mendari/m.py` begins with a byte order mark" in text
+    status, text = checked_for_real(
+        tmp_path / "left", monkeypatch, capsys, {"m.py": marked}, {"other.py": b"X = 1\n"}
+    )
+    assert status == 2 and "Traceback" not in text, text
+    assert "the checkout cannot be read: `src/mendari/m.py` begins with a byte order mark" in text
+    said = " ".join(check.__doc__.split())
+    assert "a file of the package that begins with a byte order mark" in said
+
+
+def test_git_runs_in_an_environment_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seventh re-check's finding 4: git ran with this machine's environment but one variable
+    of it, and `GIT_LITERAL_PATHSPECS` or `GIT_NOGLOB_PATHSPECS` made it read the package's
+    pathspecs as names and write no change, so a module none of whose lines ran passed. Every git
+    command of the script now runs in an environment built from nothing (`git_environment`):
+    `PATH`, a UTF-8 locale, and no configuration but the repository's own and the `-c` flags. Each
+    variable here changed what git wrote, or would have; none reaches it."""
+    before, after, held = CHANGE
+    repo = tmp_path / "repo"
+    assert made(repo, before, after) == held
+    git = git_in(repo)
+    base = git("rev-parse", "HEAD~1")
+    other = tmp_path / "other"  # another repository, which `GIT_DIR` would name
+    assert made(other, {"x.py": "X = 1\n"}, {"x.py": "X = 2\n"}) == {"src/mendari/x.py": {1}}
+    home = tmp_path / "home"  # a user's settings: no prefixes, and every Python file binary
+    (home / ".config" / "git").mkdir(parents=True)
+    (home / ".gitconfig").write_text("[diff]\n\tnoprefix = true\n\tcontext = 5\n")
+    (home / ".config" / "git" / "attributes").write_text("*.py -diff\n")
+    for variable, value in {
+        "GIT_LITERAL_PATHSPECS": "1",
+        "GIT_NOGLOB_PATHSPECS": "1",
+        "GIT_ICASE_PATHSPECS": "1",
+        "GIT_DIFF_OPTS": "--unified=3",
+        "GIT_EXTERNAL_DIFF": "echo",
+        "GIT_CONFIG_PARAMETERS": "'diff.noprefix'='true'",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "diff.srcPrefix",
+        "GIT_CONFIG_VALUE_0": "x/",
+        "GIT_DIR": str(other / ".git"),
+        "GIT_WORK_TREE": str(other),
+        "GIT_INDEX_FILE": str(other / ".git" / "index"),
+        "GIT_ATTR_SOURCE": "HEAD~1",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "LANGUAGE": "de",
+    }.items():
+        monkeypatch.setenv(variable, value)
+    monkeypatch.setattr(check, "ROOT", repo)
+    read = repo.joinpath
+    assert check.merge_base_of("HEAD~1") == base
+    assert check.shown(base, "src/mendari/doses.py") == NUMBERED
+    assert check.changed_lines(check.git_diff(base), lambda p: read(p).read_text(), {}.get) == held
+    assert check.git_environment() == {
+        "PATH": os.environ["PATH"],
+        "LC_ALL": "C.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+    }
+
+
+def test_paths_are_compared_in_nfc_and_a_file_the_checkout_lacks_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The seventh re-check's finding 4, its other half: on macOS git holds a name in Unicode's
+    composed form (`core.precomposeUnicode`), and the disk, so coverage.py, may give it decomposed:
+    `dosé.py` so named failed as "coverage did not measure it", which it did. The report's paths,
+    git's and the disk's are each compared in NFC. A file the report holds that the checkout does
+    not (a report of another tree, or a name the disk holds otherwise on a filesystem that tells
+    the two apart) is refused in words, where `unreachable` passed over it."""
+    composed = "src/mendari/dosé.py"
+    decomposed = unicodedata.normalize("NFD", composed)
+    assert composed != decomposed
+    assert list(check.files_of(report({decomposed: file([1], [])}))) == [composed]
+    added = "--- /dev/null\n+++ b/" + decomposed + "\n@@ -0,0 +1 @@\n+X = 1\n"
+    assert check.hunks_of(added)[0].path == composed
+    (tmp_path / "src" / "mendari").mkdir(parents=True)
+    (tmp_path / decomposed).write_text("X = 1\n")
+    on_disk = {
+        f"src/mendari/{path.name}"
+        for path in (tmp_path / "src" / "mendari").iterdir()
+    }  # fmt: skip
+    measured = {path: file([1], []) for path in on_disk}
+    assert check.unmeasured(check.files_of(report(measured)), root=tmp_path) == []
+    with pytest.raises(ValueError, match="the report holds it, and the checkout holds no such"):
+        check.unreachable({"src/mendari/gone.py": file([1], [])}, read={}.get)
 
 
 # Each character `str.splitlines` ends a line at and git and Python do not, in a string; and a

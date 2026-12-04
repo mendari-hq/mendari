@@ -34,7 +34,11 @@ together. This reads the JSON report of that data and holds it to
   their own. Raising `slack` or `margin` would switch that off without lowering a floor, so each
   is held to the merge base as a floor is.
 - **Every file is measured.** A file of the package the report does not hold fails: a folder
-  without `__init__.py` is not walked, and its code would be measured by nothing.
+  without `__init__.py` is not walked, and its code would be measured by nothing. So does each
+  symlink in the package, whatever it links to: git's diff writes the link, not the code, and
+  coverage.py names the code by where it really is (the seventh re-check's finding 3; the package
+  holds none). Paths are compared in Unicode's composed form (`nfc`), the report's, git's and the
+  disk's alike.
 - **The gate code is complete.** Every statement and branch of the files `changed.complete`
   names (`core/policy.py`, `core/spec.py`) runs, and coverage excludes none of their lines.
 - **Every statement can run.** Code that cannot be reached where it stands (after a `return`, a
@@ -50,8 +54,11 @@ together. This reads the JSON report of that data and holds it to
   configures it nor ruff refuses such code (tried).
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`, as git's own defaults write the change, whatever
-  this machine's git settings or the repository's attributes say (`diff_arguments`; a path git
-  would still quote, or anything else it writes otherwise, is refused, exit status 2): their share
+  this machine's git settings, the repository's attributes or this machine's environment say
+  (`diff_arguments`; git runs in an environment built from nothing, `git_environment`, and its
+  output is read as bytes; what it writes otherwise than asked, a path it would still quote, a
+  line it does not write so, a carriage return no newline follows, a symlink's or a submodule's
+  mode, is refused, exit status 2): their share
   run must reach `changed.threshold`, and in the files `changed.complete` names, every one of them
   must run. Given more than one base (CI gives a pull request's base and main, since a pull
   request retargeted runs nothing again: GitHub's documented behaviour, not tried), the change
@@ -176,8 +183,14 @@ and until then a reason the merge base already held excuses no further lowering.
 JSON report the job `coverage` keeps as its artifact, so that floors are CI's figures.
 `--summary` writes the report as Markdown (CI gives it the job's summary).
 
-Exit status: 0 when every figure holds, 1 when one does not, 2 when the report, the baseline or
-the change cannot be read.
+Each file of the package is read as Python and git both read it (`source_text`): a file of the
+package that begins with a byte order mark, that holds a carriage return no newline follows
+(which ends a line to Python and not to git), or that is not UTF-8, is refused, exit status 2,
+whether a change touches it or not; and so is a file the report holds that the checkout does not.
+The package holds none of these (2026-12-04), nor did any file of main's 177 changes of its Python.
+
+Exit status: 0 when every figure holds, 1 when one does not, 2 when the report, the baseline, the
+change or a file of the package cannot be read so.
 """
 
 from __future__ import annotations
@@ -193,6 +206,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -224,11 +238,70 @@ _HUNK = re.compile(
 MOVED_CHARACTERS = 20
 # How a file of the checkout is read, by its path relative to the repository; None if none.
 Reader = Callable[[str], str | None]
+# A carriage return that ends a line to Python (and to coverage.py) and not to git: one that no
+# newline follows.
+_LONE_RETURN = re.compile(rb"\r(?!\n)")
 
 
 def checkout(path: str) -> str | None:
+    """A file of the checkout, by its path relative to the repository (`source_text`); None if
+    none."""
     file = ROOT / path
-    return file.read_text(encoding="utf-8") if file.is_file() else None
+    return source_text(file.read_bytes(), path) if file.is_file() else None
+
+
+def source_text(data: bytes, path: str) -> str:
+    """A module's source, from its bytes, as the check reads it: UTF-8, each line where git and
+    Python both end it. Refused (`ValueError`, naming the file), never read otherwise, is a file
+    that begins with a byte order mark (Python reads one, and coverage.py's parser does not: the
+    check ended in a traceback, the seventh re-check's finding 9), one with a carriage return no
+    newline follows, which ends a line to Python and not to git, so that a line of git's diff is
+    another line to Python (the seventh re-check's finding 2), and one that is not UTF-8. A
+    carriage return before a newline is read as Python and coverage.py read it, the one line
+    end."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        raise ValueError(
+            f"`{path}` begins with a byte order mark, which the check does not read (`ruff "
+            "format` takes it out)"
+        )
+    if (lone := _LONE_RETURN.search(data)) is not None:
+        line = data.count(b"\n", 0, lone.start()) + 1
+        raise ValueError(
+            f"`{path}`: line {line} to git holds a carriage return that ends a line to Python "
+            "and not to git"
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"`{path}` is not UTF-8: {error}") from None
+    return text.replace("\r\n", "\n")
+
+
+def git_environment() -> dict[str, str]:
+    """The environment every git command of the check runs in, built from nothing (the seventh
+    re-check's finding 4: `GIT_LITERAL_PATHSPECS`, set where the check ran, made git read the
+    package's pathspecs as names and write no change, and unrun code passed): `PATH`, to find
+    git; a UTF-8 locale; and no configuration but the repository's own and the `-c` flags
+    (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` the null device, `GIT_ATTR_NOSYSTEM`; with no
+    `HOME`, no global attributes either), whose settings `diff_arguments` answers. git finds the
+    repository from the folder it runs in (`ROOT`). No other variable of this machine's reaches
+    it, whatever it is named."""
+    return {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "LC_ALL": "C.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1",
+    }
+
+
+def run_git(*arguments: str) -> bytes:
+    """What git writes for `arguments`, run in the repository with `git_environment`, as bytes:
+    read as text, Python's universal newlines would end a line at a carriage return, where git
+    does not. `subprocess.CalledProcessError` where git fails."""
+    return subprocess.run(
+        ["git", *arguments], cwd=ROOT, env=git_environment(), capture_output=True, check=True
+    ).stdout
 
 
 @dataclass
@@ -285,7 +358,8 @@ def figure_of(file: Mapping[str, Any]) -> Figure:
 
 
 def files_of(report: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    """The report's files that belong to the package, by path relative to the repository."""
+    """The report's files that belong to the package, by path relative to the repository, in
+    Unicode's composed form (`nfc`)."""
     if not report.get("meta", {}).get("branch_coverage"):
         raise ValueError("the report was not measured with branches ([tool.coverage.run] branch)")
     found = {}
@@ -297,8 +371,16 @@ def files_of(report: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
             except ValueError:
                 continue  # not this checkout's
         if part_of(path.as_posix()) is not None:
-            found[path.as_posix()] = file
+            found[nfc(path.as_posix())] = file
     return found
+
+
+def nfc(path: str) -> str:
+    """A path in Unicode's composed form, as git holds one on macOS (`core.precomposeUnicode`,
+    its default there), where the disk, and so coverage.py, may give the same name decomposed
+    (the seventh re-check's finding 4: `dosé.py` named so failed as not measured). Every path
+    the check compares is read so: the report's, git's and the disk's."""
+    return unicodedata.normalize("NFC", path)
 
 
 def parts(files: Mapping[str, Mapping[str, Any]]) -> dict[str, Figure]:
@@ -318,10 +400,24 @@ def modules(files: Mapping[str, Mapping[str, Any]]) -> dict[str, Figure]:
 def unmeasured(files: Mapping[str, Mapping[str, Any]], root: Path | None = None) -> list[str]:
     """Each Python file of the package in the checkout (`root`, the repository's by default)
     that the report does not hold: coverage walks a package's folders for files no process
-    imported, but not a folder without `__init__.py`, whose code nothing would then measure."""
+    imported, but not a folder without `__init__.py`, whose code nothing would then measure. And
+    each symlink in the package, whatever it links to (the seventh re-check's finding 3: a folder
+    of the package that linked to one outside it was measured by nothing, since `Path.rglob` does
+    not follow a link to a folder, coverage.py names a file by where it really is, and git's diff
+    writes the link, not the code; the package holds none)."""
     root = ROOT if root is None else root
-    on_disk = sorted(path.relative_to(root).as_posix() for path in (root / PACKAGE).rglob("*.py"))
+    walked = sorted((root / PACKAGE).rglob("*"))
+    links = [nfc(path.relative_to(root).as_posix()) for path in walked if path.is_symlink()]
+    on_disk = [
+        nfc(path.relative_to(root).as_posix())
+        for path in walked
+        if path.suffix == ".py" and not path.is_symlink()
+    ]
     return [
+        f"{path}: a symlink in the package, which nothing measures: git's diff writes the link, "
+        "not the code, and coverage.py names the code by where it is"
+        for path in links
+    ] + [
         f"{path}: a file of the package that coverage did not measure (a folder without "
         "`__init__.py` is not walked)"
         for path in on_disk
@@ -588,7 +684,10 @@ def unreachable(files: Mapping[str, Mapping[str, Any]], read: Reader = checkout)
     to after a `return`, a `return` moved above one)."""
     said = []
     for path, file in sorted(files.items()):
-        for node in dropped(read(path), file.get("excluded_lines", [])):
+        source = read(path)
+        if source is None:  # a report of another tree, or a name the disk holds otherwise
+            raise ValueError(f"`{path}`: the report holds it, and the checkout holds no such file")
+        for node in dropped(source, file.get("excluded_lines", [])):
             said.append(
                 f"{path}: line {_first_line(node)} is code that cannot run where it stands (after "
                 "a `return`, a `raise`, a `continue` or a `break`, or under a condition always "
@@ -620,14 +719,27 @@ def hunks_of(diff: str) -> list[Hunk]:
     header. A line is what git ends at a newline, and nowhere else: a form feed, U+0085 or U+2028
     in a string or a comment ends no line of git's, nor of Python's (`str.splitlines` would end
     one there, the sixth re-check's finding 6). What git did not write as `diff_arguments` asks
-    is refused (`ValueError`, naming the file), never read otherwise."""
+    is refused (`ValueError`, naming the file), never read otherwise: a carriage return that no
+    newline follows, which ends a line to Python and not to git (the seventh re-check's finding
+    2: a module of them was one line to git, and the check read none of it); between hunks, any
+    line but those git writes of a file (`_FILE_LINES`); a symlink or a submodule, which is no
+    file of code (`_FILE_MODES`); and `\\ No newline at end of file` anywhere but after a hunk's
+    line."""
     found: list[Hunk] = []
     path: str | None = None
     old_path: str | None = None
     current = Hunk(None)
     removing = adding = number = old_number = 0
-    for line in diff.split("\n"):
-        if line.startswith("\\"):  # "\ No newline at end of file"
+    lines = diff.split("\n")
+    in_hunk = False
+    for at, line in enumerate(lines):
+        where = path or old_path
+        if "\r" in line.removesuffix("\r"):
+            raise ValueError(
+                f"`{where}`: a carriage return that ends a line to Python and not to git: "
+                f"{line[:60]!r}"
+            )
+        if line == "\\ No newline at end of file" and in_hunk:
             continue
         if removing and line.startswith("-"):
             current.removed.append((old_number, line[1:]))
@@ -638,22 +750,55 @@ def hunks_of(diff: str) -> list[Hunk]:
             number += 1
             adding -= 1
         elif removing or adding:
-            raise ValueError(f"`{path or old_path}`: a hunk git did not write: {line!r}")
+            raise ValueError(f"`{where}`: a hunk git did not write: {line!r}")
         elif line.startswith("--- "):
-            old_path = _path_of(line[4:], "a/")
+            old_path, in_hunk = _path_of(line[4:], "a/"), False
         elif line.startswith("+++ "):
             path = _path_of(line[4:], "b/")
         elif line.startswith("@@"):
             hunk = _HUNK.match(line)
             if hunk is None:
-                raise ValueError(f"`{path or old_path}`: a hunk header git did not write: {line!r}")
+                raise ValueError(f"`{where}`: a hunk header git did not write: {line!r}")
             removing = 1 if hunk["old"] is None else int(hunk["old"])
             adding = 1 if hunk["count"] is None else int(hunk["count"])
             old_number = int(hunk["old_start"])
             number = int(hunk["start"])
             current = Hunk(path, old_path)
             found.append(current)
+            in_hunk = True
+        elif line.startswith(_FILE_LINES):
+            if line.startswith("diff --git "):
+                path = old_path = None
+                in_hunk = False
+            if _mode_of(line) not in (None, *_FILE_MODES):
+                raise ValueError(
+                    f"`{where}`: {line!r}, a symlink or a submodule, which is no file of code: "
+                    "the check does not read it"
+                )
+        elif not (line == "" and at == len(lines) - 1):  # after git's last newline
+            raise ValueError(f"`{where}`: a line git did not write as asked: {line[:60]!r}")
     return found
+
+
+# What git writes of a file between its hunks, with `diff_arguments`: its header, an index of its
+# blobs, a mode changed, made or gone, and a rename (`-M`). Nothing else (no "Binary files", which
+# `--text` leaves out, nor a copy, which is not asked for).
+_FILE_LINES = (
+    "diff --git ", "index ", "old mode ", "new mode ", "deleted file mode ", "new file mode ",
+    "similarity index ", "rename from ", "rename to ",
+)  # fmt: skip
+# The modes of a file of code: a file's and an executable's (not a symlink's, 120000, nor a
+# submodule's, 160000).
+_FILE_MODES = ("100644", "100755")
+
+
+def _mode_of(line: str) -> str | None:
+    """The mode a line of git's between hunks gives, where it gives one: the last word of a mode
+    made, changed or gone, the third of an index line (`index 83db48f..bf269f4 100644`)."""
+    words = line.split(" ")
+    if line.startswith(("old mode ", "new mode ", "deleted file mode ", "new file mode ")):
+        return words[-1]
+    return words[2] if line.startswith("index ") and len(words) == 3 else None
 
 
 def _path_of(name: str, prefix: str) -> str | None:
@@ -669,7 +814,7 @@ def _path_of(name: str, prefix: str) -> str | None:
     name = name.removesuffix("\t")
     if name.startswith('"') or not name.startswith(prefix):
         raise ValueError(f"a path git wrote otherwise than `diff_arguments` asks: {name}")
-    return name.removeprefix(prefix)
+    return nfc(name.removeprefix(prefix))
 
 
 @dataclass(frozen=True)
@@ -1110,18 +1255,16 @@ def changed_lines(diff: str, read: Reader, read_before: Reader) -> dict[str, set
 
 def merge_base_of(base: str) -> str:
     """The merge base of `base` and HEAD."""
-    return subprocess.run(
-        ["git", "merge-base", base, "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.strip()
+    return run_git("merge-base", base, "HEAD").decode("ascii").strip()
 
 
 def shown(commit: str, path: str) -> str | None:
-    """A file as `commit` holds it, by its path relative to the repository, as UTF-8 (as
-    `checkout` reads one, whatever the locale); None if none."""
-    found = subprocess.run(
-        ["git", "show", f"{commit}:{path}"], cwd=ROOT, capture_output=True, encoding="utf-8"
-    )
-    return found.stdout if found.returncode == 0 else None
+    """A file as `commit` holds it, by its path relative to the repository, read as `checkout`
+    reads one (`source_text`); None if none."""
+    try:
+        return source_text(run_git("show", f"{commit}:{path}"), path)
+    except subprocess.CalledProcessError:
+        return None
 
 
 def diff_arguments(merge_base: str) -> list[str]:
@@ -1148,15 +1291,16 @@ def diff_arguments(merge_base: str) -> list[str]:
 
 
 def git_diff(merge_base: str) -> str:
-    """The change from `merge_base` to HEAD (`diff_arguments`), as UTF-8 whatever the locale:
-    with `core.quotePath` off, git writes a path's bytes as they are. Without `GIT_DIFF_OPTS`,
-    which git lets override `--unified` (its documented behaviour, and tried: lines of context
-    came back, which `hunks_of` refuses); `GIT_EXTERNAL_DIFF` yields to `--no-ext-diff`."""
-    environment = {name: value for name, value in os.environ.items() if name != "GIT_DIFF_OPTS"}
-    return subprocess.run(
-        ["git", *diff_arguments(merge_base)],
-        cwd=ROOT, env=environment, capture_output=True, encoding="utf-8", check=True,
-    ).stdout  # fmt: skip
+    """The change from `merge_base` to HEAD (`diff_arguments`), in `git_environment`, read as
+    bytes and decoded as UTF-8 whatever the locale: with `core.quotePath` off, git writes a
+    path's bytes as they are; and no newline is made of a carriage return (`hunks_of` refuses
+    one that ends a line to Python and not to git). `GIT_DIFF_OPTS`, which git lets override
+    `--unified` (its documented behaviour, and tried: lines of context came back), and every
+    other variable of git's, reach it no more than any other of this machine's."""
+    try:
+        return run_git(*diff_arguments(merge_base)).decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"git wrote the change otherwise than as UTF-8: {error}") from None
 
 
 def statements_of(source: str, lines: Iterable[int]) -> set[int]:
@@ -1340,9 +1484,7 @@ def history(files: Mapping[str, Mapping[str, Any]], count: int) -> list[tuple[st
     first; a change none of whose lines stand (one to the tests or the notes) is passed over."""
 
     def git(*arguments: str) -> str:
-        return subprocess.run(
-            ["git", *arguments], cwd=ROOT, capture_output=True, text=True, check=True
-        ).stdout
+        return run_git(*arguments).decode("utf-8", errors="replace")  # bytes: no "\r" is a newline
 
     lines_of: dict[str, dict[str, set[int]]] = {}
     for path in files:
@@ -1493,6 +1635,13 @@ def _touched_lines(
     return out
 
 
+def _said(error: Exception) -> str:
+    """What a refusal says: git's own words where git failed, else the error's."""
+    if isinstance(error, subprocess.CalledProcessError):
+        return bytes(error.stderr or b"").decode("utf-8", errors="replace").strip()
+    return str(error)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--report", type=Path, default=REPORT, help="coverage.py's JSON report")
@@ -1525,7 +1674,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"check_coverage: {error}", file=sys.stderr)
         return 2
     if args.history:
-        print(history_summary(history(files, args.history), baseline.threshold))
+        try:
+            found = history(files, args.history)
+        except (subprocess.CalledProcessError, ValueError) as error:
+            print(f"check_coverage: the history cannot be read: {_said(error)}", file=sys.stderr)
+            return 2
+        print(history_summary(found, baseline.threshold))
         return 0
     figures = parts(files)
     if args.update:
@@ -1540,14 +1694,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         except subprocess.CalledProcessError as error:
             print(
                 f"check_coverage: no change can be read against {', '.join(args.base)}: "
-                f"{error.stderr}",
+                f"{_said(error)}",
                 file=sys.stderr,
             )
             return 2
-        except ValueError as error:  # what git wrote that `hunks_of` refuses to read otherwise
+        except ValueError as error:  # what git wrote, or the checkout holds, that is refused
             print(f"check_coverage: the change cannot be read: {error}", file=sys.stderr)
             return 2
-    failures = [*unmeasured(files), *incomplete(files, baseline.complete), *unreachable(files)]
+    try:
+        failures = [*unmeasured(files), *incomplete(files, baseline.complete), *unreachable(files)]
+    except ValueError as error:  # a file of the package the check refuses to read otherwise
+        print(f"check_coverage: the checkout cannot be read: {error}", file=sys.stderr)
+        return 2
     for each in measured:
         said = judge_touched(each.touched, baseline)
         failures += [f"against {each.said()}: {line}" for line in said] if measured[1:] else said
