@@ -1127,10 +1127,12 @@ def annotations_unevaluated(source: str) -> bool:
 ANNOTATION_READERS: dict[str, frozenset[str] | None] = {
     "typing": frozenset({"get_type_hints"}),
     "typing_extensions": frozenset({"get_type_hints", "get_annotations"}),
-    "inspect": frozenset({"get_annotations", "signature", "Signature"}),
+    "inspect": frozenset({"get_annotations", "getfullargspec", "signature", "Signature"}),
     "annotationlib": None,
-    "pydantic": frozenset({"validate_call"}),
+    "pydantic": frozenset({"validate_call", "validate_arguments"}),
     "fastapi": frozenset({"Depends", "Security"}),
+    "fastapi.params": frozenset({"Depends", "Security"}),
+    "fastapi.param_functions": frozenset({"Depends", "Security"}),
 }
 
 
@@ -1241,10 +1243,10 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         "import inspect as look, typing\n"
         "from typing import get_type_hints, Any\n"
         "from pydantic import BaseModel, validate_call\n"
-        "from fastapi import Depends\n"
+        "from fastapi.params import Depends\n"
         "import annotationlib\n"
         "def f(g):\n"
-        "    look.signature(g); typing.get_type_hints(g); typing.Any\n"
+        "    look.signature(g); typing.get_type_hints(g); typing.Any; look.getfullargspec(g)\n"
         "    return g.__annotations__, getattr(g, '__annotations__')\n"
         "def signature(secret):\n"
         "    return secret\n"
@@ -1252,8 +1254,9 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     assert annotation_readers(readers) == [
         "line 2: typing.get_type_hints",
         "line 3: pydantic.validate_call",
-        "line 4: fastapi.Depends",
+        "line 4: fastapi.params.Depends",
         "line 5: annotationlib",
+        "line 7: inspect.getfullargspec",
         "line 7: inspect.signature",
         "line 7: typing.get_type_hints",
         "line 8: __annotations__",
@@ -1779,6 +1782,14 @@ def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) 
             self.inside = 0  # how many functions it is in
             self.docstrings: set[int] = set()
 
+        def on_visit(self, node: cst.CSTNode) -> bool:
+            known = (cst.SimpleString, cst.FormattedString, cst.ConcatenatedString)
+            if self.inside and isinstance(node, cst.BaseString) and not isinstance(node, known):
+                kind = type(node).__name__  # a template string (Python 3.14), say
+                line = where[node].start.line
+                found.append(f"line {line}: a string this reads no words of, {kind}")
+            return super().on_visit(node)
+
         def visit_Module(self, node: cst.Module) -> None:
             if (held := docstring(node.body)) is not None:
                 self.docstrings.add(id(held))
@@ -1854,6 +1865,11 @@ def test_every_literal_in_a_function_of_the_gate_code_is_changed_by_a_mutant() -
     assert unchanged_literals(shapes) == [
         "line 3: the string '''^confidence (?:>=|<) '''",  # the shape rule refuses it
         "line 4: the number 1e999",  # one more is still infinite: no mutant can be made
+    ]
+    # A kind of string this reads no words of is named, whatever mutmut makes of it: a template
+    # string, which libcst reads though no Python the suite runs on does.
+    assert unchanged_literals("def f(x):\n    return t'x {x}'\n") == [
+        "line 2: a string this reads no words of, TemplatedString"
     ]
     from mutmut.mutation import mutators
 
@@ -1954,6 +1970,12 @@ def test_a_mutants_folder_made_otherwise_or_of_other_code_fails(tmp_path: Path) 
     since changed fail too."""
     checked_out(tmp_path / "fresh")
     assert check.made_otherwise([MOD], tmp_path / "fresh") == []  # as the job's mutmut makes it
+    # A link in the checkout, whose target mutmut's copy holds (`shutil.copytree` follows it).
+    (tmp_path / "fresh" / "agents" / "b").symlink_to(tmp_path / "fresh" / "agents" / "a")
+    shutil.copytree(
+        tmp_path / "fresh" / "agents" / "a", tmp_path / "fresh" / "mutants" / "agents" / "b"
+    )
+    assert check.made_otherwise([MOD], tmp_path / "fresh") == []
     checked_out(tmp_path / "alone", alone=True)
     assert check.made_otherwise([MOD], tmp_path / "alone") == [
         f"`mutants/` holds what mutmut makes of {MOD} otherwise than the job's mutmut "

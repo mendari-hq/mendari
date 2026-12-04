@@ -674,14 +674,15 @@ CACHES = "__pycache__"
 
 def copied(root: Path, places: Iterable[str], left_out: set[str]) -> dict[str, Path]:
     """Each file under `root` at one of `places` (a file, or a folder and all it holds), by its
-    path relative to `root`; Python's caches (`CACHES`) and the paths `left_out` apart."""
+    path relative to `root`; Python's caches (`CACHES`) and the paths `left_out` apart. A link is
+    followed, as mutmut's copy follows it (`shutil.copytree`, which copies what it points to)."""
     found = {}
     for place in places:
         start = root / place
         if start.is_file():
             found[start.relative_to(root).as_posix()] = start
             continue
-        for folder, folders, names in os.walk(start):
+        for folder, folders, names in os.walk(start, followlinks=True):
             folders[:] = sorted(name for name in folders if name != CACHES)
             for name in names:
                 file = Path(folder) / name
@@ -696,7 +697,9 @@ def copied_otherwise(files: Iterable[str], root: Path = ROOT) -> str | None:
     that differs, one not there and one there that the checkout does not hold each named (five of
     each at most). The mutated files and mutmut's records of them (`made_otherwise` reads those)
     and Python's caches apart. None where all is the checkout's. A checkout with no
-    `pyproject.toml` names nothing, and mutmut's own copies alone are compared."""
+    `pyproject.toml` names nothing, and mutmut's own copies alone are compared. What is installed
+    is not compared: `uv.lock`, which is, says what `uv sync --locked` installs, and a virtual
+    environment installed otherwise than its lock is not seen."""
     settings = root / "pyproject.toml"  # with none, mutmut's own copies alone
     held = tomllib.loads(settings.read_text(encoding="utf-8")) if settings.is_file() else {}
     config = held.get("tool", {}).get("mutmut", {})
