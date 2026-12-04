@@ -710,6 +710,16 @@ RATE = (
 )
 
 
+# A module whose last definition a change deletes, as the ninth re-check's
+# `moves/repro_small_body.py` writes it: what it keeps. And a function of 17 letters and digits of
+# code, but for its docstring and its comment.
+HOOKS = '"""Hooks."""\n\n\ndef on_stop(event):\n    print(event)\n'
+CLOSE_STORE = (
+    "def close(store):\n    '''Closes the store, and every connection it holds open.'''\n"
+    "    pass  # the store holds none open in this build, so there is nothing to close\n"
+)
+
+
 def indented(source: str) -> str:
     """`source`, each line that holds code four spaces further in."""
     return "".join("    " + line if line.strip() else line for line in source.splitlines(True))
@@ -1255,6 +1265,32 @@ NOT_MOVED = {
         },
         "handlers.py",
     ),
+    # The ninth re-check's finding 1 (its `moves/repro_small_body.py`): a new definition whose code
+    # shared with one the change deletes holds fewer than 20 letters and digits, the floor the
+    # tenth fix round dropped without a word, passed as moved. Nothing ties each pair but that.
+    **{
+        f"a new {what}": (
+            {"hooks.py": HOOKS + "\n\n" + deleted, "rates.py": '"""Rates."""\n'},
+            {"hooks.py": HOOKS, "rates.py": '"""Rates."""\n\n\n' + written},
+            "rates.py",
+        )
+        for what, (deleted, written) in {
+            "function whose one statement, return None, is a deleted function's body": (
+                "def on_start(event):\n    return None\n",
+                "def parse_rate(text, strict=False):\n    return None\n",
+            ),
+            "class's property whose one statement equals a deleted class's method's": (
+                "class Recorder:\n    def name(self):\n        return self._name\n",
+                "class Rate:\n    def __init__(self, text):\n        self._name = text\n\n"
+                "    @property\n    def label(self):\n        return self._name\n",
+            ),
+            "class's method that does nothing, named as a deleted class's was": (
+                "class Recorder:\n    def close(self):\n        pass\n",
+                "class Rate:\n    def __init__(self, text):\n        self.text = text\n\n"
+                "    def close(self):\n        pass\n",
+            ),
+        }.items()
+    },
 }
 # The cases above whose file git reads as renamed: from its old name to its new one.
 RENAMED = {
@@ -1303,6 +1339,86 @@ def test_code_changed_on_the_way_or_under_another_header_is_not_moved(
     code = {number for number, line in enumerate(after[landed].splitlines(), 1) if line.strip()}
     assert code - {1} <= check.lines_left(hunks, [])[path]  # all of it new, but its docstring
     assert check.lines_left(hunks, check.moves(hunks, read, read_before))[path] >= code - {1}
+
+
+# Where the least size of a move falls (`MOVED_CHARACTERS`: 20 letters and digits of the code the
+# two definitions share, as `ast` reads it): each a definition a change deletes from `hooks.py`
+# and one it writes in `rates.py`, the code they share as the record counts it (written out here,
+# and counted from that text), and whether the record takes it as moved.
+LEAST_SIZE = {
+    "a body of 19 under another name": (
+        "def on_start(event):\n    return event.restarts\n",
+        "def started(event, strict=False):\n    return event.restarts\n",
+        "return event.restarts",
+        False,
+    ),
+    "a body of 20 under another name, taken as moved (the stated limit)": (
+        "def on_start(event):\n    return event.started_at\n",
+        "def started(event, strict=False):\n    return event.started_at\n",
+        "return event.started_at",
+        True,
+    ),
+    "a raise NotImplementedError under another name, taken as moved (the stated limit)": (
+        "def on_start(event):\n    raise NotImplementedError\n",
+        "def started(event, strict=False):\n    raise NotImplementedError\n",
+        "raise NotImplementedError",
+        True,
+    ),
+    "a body of 10 under a new decorator, its def line unchanged": (
+        "def on_start(event):\n    return None\n",
+        "@hook\ndef on_start(event):\n    return None\n",
+        "def on_start(event): return None",
+        True,
+    ),
+    "a body of 10 under another name, its decorator unchanged": (
+        "@hook\ndef on_start(event):\n    return None\n",
+        "@hook\ndef started(event):\n    return None\n",
+        "hook return None",
+        False,
+    ),
+    "a function of 17 moved whole, a docstring and a comment of many words in it": (
+        CLOSE_STORE,
+        CLOSE_STORE,
+        "def close(store): pass",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(LEAST_SIZE))
+def test_a_move_holds_twenty_letters_and_digits_of_the_code_the_two_share(
+    tmp_path: Path, case: str
+) -> None:
+    """The ninth re-check's finding 1: the tenth fix round dropped the least size a move holds,
+    so a new definition whose short body equals that of one the change deletes passed as moved.
+    It is restored on the code the two share as `ast` reads it, with no comment, no layout and no
+    docstring: moved whole, the definition; its body moved, the body, and its `def` line and its
+    decorators where each is unchanged. Fewer than 20 letters and digits is new code; 20 or more,
+    deleted and written under another name, is taken as moved however it came to be written (the
+    stated limit). Each made with git."""
+    deleted, written, shared, moved = LEAST_SIZE[case]
+    assert (sum(character.isalnum() for character in shared) >= 20) == moved
+    hunks, read, read_before = committed(
+        tmp_path,
+        {"hooks.py": HOOKS + "\n\n" + deleted, "rates.py": '"""Rates."""\n'},
+        {"hooks.py": HOOKS, "rates.py": '"""Rates."""\n\n\n' + written},
+    )
+    found = check.moves(hunks, read, read_before)
+    left = check.lines_left(hunks, found).get("src/mendari/rates.py", set())
+    code = {number for number, line in enumerate(written.splitlines(), 4) if line.strip()}
+    if not moved:
+        assert found == [] and code <= left
+        return
+    (move,) = found
+    assert move.path == "src/mendari/rates.py" and not set(move.numbers()) & left
+    assert set(move.numbers()) >= {max(code)}  # its body's line, excused
+    text_ = (ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8")
+    said = " ".join(text_.split())
+    assert check.MOVED_CHARACTERS == 20 and "holding 20 letters and digits or more" in said
+    assert (
+        "code of 20 or more that a change deletes and writes elsewhere under another name is "
+        "taken as moved, however it came to be written" in said
+    )
 
 
 # The tenth fix round's: honest moves that git's diff lines up otherwise than a run of lines
@@ -2205,10 +2321,20 @@ DEFINITIONS = {
         ["def m{t}(self, dose):", "    return dose.store.lookup({t})", "",
          "def n{t}(self, dose):", "    return dose.store.count({t})"],
     ),
+    # Two whose code is fewer than 20 letters and digits (`MOVED_CHARACTERS`) however they are
+    # named, moved whole or by their body, and whose body holds no tag: every definition of the
+    # shape holds the same body, so that definitions of different identity share one, where a
+    # rule that decides by the body can be wrong (the ninth re-check's finding 1).
+    "a function that returns None": ("def r{n}(x{h}):", ["return None"]),
+    "a function that does nothing": ("def p{n}(x{h}):", ["pass"]),
 }  # fmt: skip
+# The shapes under the least size: each definition of them is new code, wherever it lands.
+SHORT = ("a function that returns None", "a function that does nothing")
 # The definitions each shape's body holds, each by its first and last line of the body (counted
 # from 0): a method, decorators and all, or a nested class.
 HOLDS = {
+    "a function that returns None": [],
+    "a function that does nothing": [],
     "a function": [],
     "a class of one method": [(0, 2)],
     "a class of one decorated method": [(0, 3)],
@@ -2233,10 +2359,13 @@ FOUND = st.tuples(
     st.sampled_from(FATES), st.sampled_from(DRAWN_FILES[:3]), st.sampled_from(SITS),
     st.integers(0, 9),
 )  # fmt: skip
-# A definition the change writes from nowhere: its shape, where it sits, its file, where it lands.
+# A definition the change writes from nowhere: its shape, where it sits, its file, where it lands,
+# and whether it is written as a twin of a definition the change found (by its place among them,
+# taken modulo their number): that one's shape and body under a new name, so that a definition
+# written from nowhere holds a body the change may take out under another name.
 WRITTEN = st.tuples(
     st.sampled_from(list(DEFINITIONS)), st.sampled_from(SITS), st.sampled_from(DRAWN_FILES[:3]),
-    st.integers(0, 9),
+    st.integers(0, 9), st.one_of(st.none(), st.integers(0, 4)),
 )  # fmt: skip
 
 
@@ -2263,17 +2392,27 @@ Landed = tuple[str, set[int], str, str | None, list[tuple[set[int], set[int], se
 
 
 def drawn_change(
-    found: list[tuple[str, str, str, str, str, str, int]], written: list[tuple[str, str, str, int]]
+    found: list[tuple[str, str, str, str, str, str, int]],
+    written: list[tuple[str, str, str, int, int | None]],
 ) -> tuple[dict[str, str], dict[str, str], list[Landed]]:
     """A drawn change's files before and after it, and what the move rule is to do with each
     line of each definition it leaves (the oracle): its lines, by their file and number, why, and
     the moves the record gives it, each with the lines it was, which `excused` holds to the hunks.
-    A definition is told by its body (its shape and tag); the oracle, as the rule's record gives
+    A definition is known by what the draw made it (its identity: found, and its fate, or written
+    from nowhere), not by the rule's reading of its code; the oracle, as the rule's record gives
     it:
 
+    - **of a shape under the least size** (`SHORT`: fewer than 20 letters and digits of code
+      however it is named, a body no tag tells from another's): none of its lines is excused,
+      whatever it was, moved as it was or written from nowhere with a body the change takes out
+      under another name (the ninth re-check's finding 1);
     - **written from nowhere** (no definition before held its body): none of its lines is
       excused, nor of one written as a copy, or as one of several copies, of a body the change
       also keeps or writes elsewhere (taken out of one, or none, and written in more);
+    - **written from nowhere as a twin** of a definition the change takes out, its body under a
+      new name, where no other holds that body: the record's stated limit takes it as moved under a
+      header that changed (code of 20 letters and digits or more, deleted and written under
+      another name, however it came to be written), as below;
     - otherwise it was the one definition before that held its body, and **under a block it did
       not sit in** (moved from the module's top under an `if`), none of its lines is excused;
     - **moved as it was** (its header too, wherever it lands, kept in its file included), each
@@ -2301,9 +2440,14 @@ def drawn_change(
         for where, place, name, changed in placed:
             name = next(fresh) if name < 0 else name  # a new name
             after.setdefault(where, []).append(((at, name), (shape, name, tag, changed, place)))
-    for shape, sits, file, at in written:
-        tag = next(fresh)
-        after.setdefault(file, []).append(((at, tag), (shape, tag, tag, False, sits)))
+    twins = set()  # the names of definitions written from nowhere as twins of found ones
+    for shape, sits, file, at, twin in written:
+        name = tag = next(fresh)
+        if twin is not None:  # a found definition's shape and body, under a new name
+            tag = twin % len(found)
+            shape = found[tag][0]
+            twins.add(name)
+        after.setdefault(file, []).append(((at, name), (shape, name, tag, False, sits)))
     sat = {tag: sits for tag, (_, sits, *_) in enumerate(found)}
     held = Counter((shape, tag) for items in after.values() for _, (shape, _, tag, *_) in items)
     was, now, header_was = {}, {}, {}
@@ -2321,6 +2465,9 @@ def drawn_change(
             first = len(text) + 3 + (place == "an if")  # its header's line, as above
             text += ["", "", *lines]
             span, path_ = set(range(first, len(text) + 1)), f"src/mendari/{path}"
+            if shape in SHORT:
+                oracle.append((path_, span, "under the least size: new code", None, []))
+                continue
             if tag >= 100 or held[(shape, tag)] > 1:
                 oracle.append((path_, span, "written from nowhere, or copied", None, []))
                 continue
@@ -2338,9 +2485,33 @@ def drawn_change(
             else:
                 body = (span - {first}, span, old_span)
                 why = "moved under a header that changed"
+                if name in twins:
+                    why = "written from nowhere, its body one taken out: moved (the stated limit)"
                 oracle.append((path_, span, why, old_path, [body, *moved]))
         now[f"src/mendari/{path}"] = "\n".join(text) + "\n"
     return was, now, oracle
+
+
+def test_the_shapes_the_oracle_takes_as_under_the_least_size_are_and_no_other_is() -> None:
+    """The oracle takes every definition of a `SHORT` shape as new code, and any other as the
+    record gives its move: so each `SHORT` one holds fewer than 20 letters and digits of code
+    however the draw names it (a name of one digit or three) and whatever it shares, its whole
+    definition or its body alone, and each other shape 20 or more, its body alone too. Counted
+    here from the drawn text, a docstring's line aside, not by the rule's own count."""
+
+    def letters(lines: list[str]) -> int:
+        return sum(c.isalnum() for line in lines if '"""' not in line for c in line)
+
+    for shape in DEFINITIONS:
+        for name in (0, 199):
+            for changed in (False, True):
+                lines = drawn_definition(shape, name, name, changed, "the module")
+                whole = letters(lines) if not changed else None  # moved whole: unchanged
+                body = letters(lines[1:])
+                if shape in SHORT:
+                    assert (whole or 0) < 20 and body < 20, (shape, name, changed)
+                else:
+                    assert (whole or 20) >= 20 and body >= 20, (shape, name, changed)
 
 
 def excused(hunks: list[Any], landed: Landed) -> set[int]:
@@ -2402,23 +2573,49 @@ def excused(hunks: list[Any], landed: Landed) -> set[int]:
     ],
     written=[],
 )  # fmt: skip
+# The ninth re-check's finding 1: a function written from nowhere whose one statement, a `return
+# None`, is the body of one the change takes out under another name, and a function that does
+# nothing moved as it was, each under the least size; and the stated limit, a twin of a longer one.
+@example(
+    found=[
+        ("a function that returns None", "the module", "a.py", "removed", "a.py", "the module", 0)
+    ],
+    written=[("a function that returns None", "the module", "b.py", 0, None)],
+)
+@example(
+    found=[
+        ("a function that does nothing", "the module", "a.py", "moved", "b.py", "the module", 0)
+    ],
+    written=[],
+)
+@example(
+    found=[("a function", "the module", "a.py", "removed", "a.py", "the module", 0)],
+    written=[("a function", "the module", "b.py", 0, 0)],
+)
 def test_the_move_rule_s_verdict_is_the_one_its_record_gives(
-    found: list[tuple[str, str, str, str, str, str, int]], written: list[tuple[str, str, str, int]]
+    found: list[tuple[str, str, str, str, str, str, int]],
+    written: list[tuple[str, str, str, int, int | None]],
 ) -> None:
     """The move rule's verdict is right, not only the same in every order (the eighth re-check's
     finding 1: two moves of the same lines dropped each other, so an honest move counted as new
     code, and the property above, which holds that no order changes a verdict, could not see it).
-    A change is drawn from definitions of eight shapes, each of its own name, at a module's top or
-    under an `if`, in three files: each kept, moved, moved under a header that changed or under a
-    new name, taken out, or copied, and new ones written; two shapes share a line with others (a
-    decorator, a blank line), so that the diff may align it with another's and cut a definition
-    (the tenth fix round). Its files are read by a diff (`hunks_between`), and what the rule
-    excuses is held to what its record says (`drawn_change`, the oracle): a definition moved as it
-    was, every line the diff adds; one moved under a header that changed, every line of its body,
-    and not its header's; one written from nowhere, copied, moved under a block it did not sit in,
-    or in place (re-indented, or its header rewritten, where it stood), none, each definition a
-    class holds judged as itself. The explicit examples hold the three known cases in every run.
-    What the draws find:
+    A change is drawn from definitions of ten shapes, at a module's top or under an `if`, in three
+    files: each kept, moved, moved under a header that changed or under a new name, taken out, or
+    copied, and new ones written, some as twins of found ones (their body under a new name); two
+    shapes share a line with others (a decorator, a blank line), so that the diff may align it
+    with another's and cut a definition (the tenth fix round); and two are under the least size,
+    a `return None` and a `pass`, whose bodies hold no tag, so that definitions of different
+    identity share a body, where a rule that decides by the body can be wrong (the ninth
+    re-check's finding 1: the domain held none, since every body held its own definition's tag).
+    Its files are read by a diff (`hunks_between`), and what the rule excuses is held to what its
+    record says (`drawn_change`, the oracle, which knows each definition by what the draw made
+    it): a definition moved as it was, every line the diff adds; one moved under a header that
+    changed, every line of its body, and not its header's; one under the least size, written from
+    nowhere, copied, moved under a block it did not sit in, or in place (re-indented, or its header
+    rewritten, where it stood), none, each definition a class holds judged as itself; and one
+    written from nowhere as the twin of one the change takes out, as the record's stated limit
+    gives it, moved. The explicit examples hold the six known cases in every run. What the draws
+    find:
 
     - **On CI** (Hypothesis's `ci` profile: `derandomize`), one fixed set of changes, seeded from
       this test's source, the same until any of it changes; what it finds at this source,

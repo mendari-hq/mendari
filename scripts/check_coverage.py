@@ -92,7 +92,15 @@ together. This reads the JSON report of that data and holds it to
   decorators included), or the whole body of one whose header changed, that the change removed in
   one place and added in another, the same code on both sides as `ast` reads it (re-indented whole,
   its docstrings as Python 3.13 compiles them), a body under a header of the same kind of
-  definition; either only where its old definition is gone (no definition of its own name, the last
+  definition; either holding 20 letters and digits or more of code the two share as `ast` reads
+  it (`MOVED_CHARACTERS`, `_shared`: no comment, no layout, no docstring; the whole definition, or
+  the body and its `def` or `class` line and its decorators where each is unchanged), since fewer
+  (a `return None`, a `pass`) tells no move from new code written alike (the ninth re-check's
+  finding 1: the tenth fix round dropped this floor without a word, and three new definitions
+  whose short bodies equalled those of definitions the change deleted passed as moved), and code
+  of 20 or more that a change deletes and writes elsewhere under another name is taken as moved,
+  however it came to be written (a limit: a `raise NotImplementedError` holds 24); either only
+  where its old definition is gone (no definition of its own name, the last
   part of its name in its file, `parse` of `DoseParser.parse`, stands after the change in the file
   the old one became, nor anywhere the change writes one, whatever the change made of that file, of
   the class or the function it was defined in, or of a block around it: renamed, as git reads a
@@ -161,7 +169,10 @@ together. This reads the JSON report of that data and holds it to
   left it unable to run at all (a `return` moved above a function: git's diff moves the one line),
   it fails as code that cannot run. Nothing else is a move, so new code cannot pass as moved because
   the change removed its twin elsewhere (the re-check: an `except ValueError:` and its `return
-  None`), nor because its lines, each stripped, are an old definition's (the second re-check: a line
+  None`; the ninth re-check: a new function or property whose one statement, a `return None` or
+  a `return self._name`, is the body of a definition the change deletes, under any name, or a new
+  method named as a deleted class's `close` and doing nothing as it did), nor because its lines,
+  each stripped, are an old definition's (the second re-check: a line
   re-nested into an `if` on the way, a string's text re-indented, a class's body under a function's
   header, a rewritten function's old body given to a new one), nor because a definition moved whole,
   under a new `def`, `if`, `try`, `with` or loop, or with its old definition left in its file,
@@ -241,6 +252,7 @@ from __future__ import annotations
 import argparse
 import ast
 import bisect
+import copy
 import functools
 import inspect
 import json
@@ -276,6 +288,12 @@ ABOUT = (
 _HUNK = re.compile(
     r"^@@ -(?P<old_start>\d+)(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@"
 )
+# The fewest letters and digits the code a definition the change writes shares with the one it
+# was must hold for a move, as `git diff --color-moved` counts a moved block's (`_shared`, as
+# `ast` reads the code: no comment, no layout, no docstring): fewer (a `return None`, a `pass`)
+# tells no move from new code written alike, and is new code (the ninth re-check's finding 1: the
+# tenth fix round dropped this floor, which the runs of lines held, without a word).
+MOVED_CHARACTERS = 20
 # How a file of the checkout is read, by its path relative to the repository; None if none.
 Reader = Callable[[str], str | None]
 # A carriage return that ends a line to Python (and to coverage.py) and not to git: one that no
@@ -946,6 +964,10 @@ class Suite:
     # before it; `Try.body` and `Try.finalbody` with nothing, since they run as the `try` is
     # reached). A class is none of them: a class's body runs where the class statement does.
     within: tuple[str, ...] = ()
+    # The source it is read from, the text the cache of parses is keyed by (no copy), so that the
+    # code a pair shares is counted where the rule weighs the pair (`_shared`), not for every
+    # definition of every file. No part of what it is or of its equality.
+    source: str = field(default="", compare=False, repr=False)
 
     @property
     def own(self) -> str:
@@ -1025,11 +1047,11 @@ def _deeper(now: Sequence[str], was: Sequence[str]) -> list[str]:
     return sorted((Counter(now) - Counter(was)).elements())
 
 
-def _meaning(node: ast.AST | list[ast.stmt]) -> str:
+def _meaning(node: ast.AST | Sequence[ast.AST]) -> str:
     """What code is, as `ast` reads it: no positions, no comments, no layout. Code moved and
     re-indented whole reads the same; code whose nesting changed on the way (a line now under
     another `if`, an `else` now another `if`'s), or a string's text, does not."""
-    if isinstance(node, list):
+    if not isinstance(node, ast.AST):
         return "[" + ", ".join(ast.dump(item) for item in node) + "]"
     return ast.dump(node)
 
@@ -1106,6 +1128,7 @@ def suites(source: str | None) -> tuple[Suite, ...]:
                             _meaning(child),
                             _meaning(child.body),
                             inside,
+                            source,
                         )
                     )
                     walk(child, f"{prefix}{child.name}.", inside)
@@ -1115,6 +1138,65 @@ def suites(source: str | None) -> tuple[Suite, ...]:
 
     walk(tree, "", ())
     return tuple(sorted(found, key=lambda suite: (suite.first, -suite.last)))
+
+
+Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+
+
+@functools.lru_cache(maxsize=64)
+def _definitions(source: str) -> dict[tuple[int, int, str], Definition]:
+    """Each function and class `source` defines, at any depth, by its first line (its first
+    decorator's), its last and its name: the file read again where the move rule weighs a pair
+    (`_shared`), a few at a time, so that the cache of parses keeps no tree (on the package, its
+    trees hold four times the memory its definitions do, and counting the code of every
+    definition as it is parsed took half as long again as the parse)."""
+    return {
+        (_first_line(node), node.end_lineno or node.lineno, node.name): node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+    }
+
+
+def _letters(code: Sequence[ast.stmt] | Sequence[ast.expr]) -> int:
+    """The letters and digits of code as `ast` reads it, as `ast.unparse` writes it: no comment, no
+    layout, and no docstring at any depth (each string standing alone as a statement, which runs
+    nothing, is counted as an empty one)."""
+    body = [copy.deepcopy(ast.Expr(node) if isinstance(node, ast.expr) else node) for node in code]
+    for statement in body:
+        for each in ast.walk(statement):
+            if (
+                isinstance(each, ast.Expr)
+                and isinstance(each.value, ast.Constant)
+                and isinstance(each.value.value, str)
+            ):
+                each.value = ast.Constant("")
+    text = ast.unparse(ast.Module(body=body, type_ignores=[]))
+    return sum(character.isalnum() for character in text)
+
+
+def _header_of(node: Definition) -> Definition:
+    """A definition's `def` or `class` line as `ast` reads it: no body and no decorator."""
+    header = copy.copy(node)
+    header.body, header.decorator_list = [], []
+    return header
+
+
+def _shared(suite: Suite, was: Suite, whole: bool) -> int:
+    """The letters and digits (`_letters`) of the code a definition the change writes (`suite`)
+    shares with the one it was (`was`), which `MOVED_CHARACTERS` holds a move to: moved whole, the
+    whole definition; its body moved under a header that changed, its body, and its `def` or
+    `class` line and its decorators where each is unchanged (a route's body of 14, moved under a
+    new decorator, its `def health():` unchanged, shares 23)."""
+    now = _definitions(suite.source)[(suite.first, suite.last, suite.own)]
+    if whole:
+        return _letters([now])
+    then = _definitions(was.source)[(was.first, was.last, was.own)]
+    shared = _letters(now.body)
+    if _meaning(_header_of(now)) == _meaning(_header_of(then)):
+        shared += _letters([_header_of(now)])
+    if _meaning(now.decorator_list) == _meaning(then.decorator_list):
+        shared += _letters(now.decorator_list)
+    return shared
 
 
 @dataclass(frozen=True)
@@ -1193,11 +1275,19 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     no more functions than it did (`Suite.within`, `_deeper`): a class moved into a function, or
     a function under another `if`, runs later, or never, and is new code there. Nothing but a
     definition is a move: a statement or a clause equal to one removed elsewhere (an `except
-    ValueError:` and its `return None`) is new code where it is added, and so is a function whose
-    one statement is, whose own code is new, so a change cannot pass new code as moved by
-    removing its twin. A definition re-indented, or whose header the change rewrote, where it
-    stood, one hunk writing a line of it and taking a line of what it was out, is not a move
-    (`_in_place`).
+    ValueError:` and its `return None`) is new code where it is added. Nor is a definition whose
+    code shared with the one it was holds fewer than `MOVED_CHARACTERS` (20) letters and digits as
+    `ast` reads it (`_shared`: no comment, no layout, no docstring; moved whole, the definition;
+    its body moved, the body, and its `def` or `class` line and its decorators where each is
+    unchanged): a function whose one statement is a `return None` or a `pass` equal to the body of
+    one the change deletes, whatever its name, tells no move from new code written alike, and is
+    new code (the ninth re-check's finding 1: the tenth fix round dropped this floor, which the
+    runs of lines held, without a word, and three such new definitions passed as moved). So a
+    change cannot pass new code as moved by removing its twin, but code of 20 letters and digits
+    or more that a change deletes and writes elsewhere under another name is taken as moved,
+    however it came to be written (a limit: a `raise NotImplementedError` holds 24). A definition
+    re-indented, or whose header the change rewrote, where it stood, one hunk writing a line of it
+    and taking a line of what it was out, is not a move (`_in_place`).
 
     Which definition a moved one was is decided by what the change takes out and writes, never by
     the order of the diff's files, which is their names' (the seventh re-check's finding 1: a body
@@ -1249,6 +1339,8 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
             move = Move(path, suite.body, suite.last, old_path, was.body, was.last, False)
         else:
             continue  # a body under the header of another kind of definition
+        if _shared(suite, was, move.whole) < MOVED_CHARACTERS:
+            continue  # too little code to tell a move from new code written alike
         if _in_place(hunks, path, suite, old_path, was):
             continue  # re-indented where it stood, or its header rewritten there: no move
         new_path = became_of.get(old_path)
