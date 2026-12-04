@@ -51,9 +51,16 @@ together. This reads the JSON report of that data and holds it to
   whole body of one whose header changed, that the change removed in one place and added in another,
   the same code on both sides as `ast` reads it (re-indented whole, its docstrings as Python 3.13
   compiles them), a body under a header of the same kind of definition; either only where its old
-  definition is gone (no definition of its name stands after the change in the file the old one
-  became, by its new name where the change renames it, nor anywhere the change writes one, so that a
-  definition added twice is new in both places), and where it sits in no block it did not sit in,
+  definition is gone (no definition of its own name, the last part of its name in its file, `parse`
+  of `DoseParser.parse`, stands after the change in the file the old one became, nor anywhere the
+  change writes one, whatever the change made of that file, of the class or the function it was
+  defined in, or of a block around it: renamed, as git reads a rename or past it, removed, added,
+  rewritten or moved; so that one rewritten in place, under its class's new name too, is not moved,
+  nor one whose twin of its name stays, and a definition added twice is new in both places; and a
+  definition of its own name that the change leaves standing there, another class's `parse`, makes
+  the move new code as well, which fails closed: on 2026-12-03, 146 of the package's 3,957
+  definitions share their own name with another in their file, 55 of them `__init__`, and none of
+  main's last 60 changes paid it), and where it sits in no block it did not sit in,
   each part of a block held by what decides whether it runs (`_HEADERS`: an `if`'s body or its
   `else`, by its condition; a loop's body, by what it loops over, and its `else` by its body too; a
   `try`'s handlers and its `else`, by its body; a handler, by its exception; a `with`, by what it
@@ -85,7 +92,12 @@ together. This reads the JSON report of that data and holds it to
   function's header), nor because the one that took its place is in its file under the file's new
   name (the fourth re-check: the file renamed in the same change), in a file renamed past what git
   reads as a rename (to git, one removed and another added), or in another file the change writes it
-  in. On main's last 60 changes (2026-11-30) this kept the moves of the two refactors that only
+  in, nor because it is there under its class's or its function's new name, or in none, or its twin
+  is (the fifth re-check: the class around it renamed in the same change; its family, each shape
+  in `tests/test_coverage_floors.py`'s `NOT_MOVED`: the class or the function around it renamed,
+  removed, added, made the other kind, rewritten, or moved to another file under a new name, with
+  its file renamed or not, and a block around it rewritten, taken away or added). On main's last 60
+  changes (2026-11-30) this kept the moves of the two refactors that only
   moved code, 4,721 of the 5,489 lines matched by content alone in `core/audit.py`'s split into a
   package (#387) and 2,524 of 2,910 in `server/app.py`'s into route modules (#388), the rest code at
   module level, which runs on import, and functions edited as they moved; and of the 614 lines
@@ -98,7 +110,9 @@ together. This reads the JSON report of that data and holds it to
   whole definitions and 16 bodies moved, none of them deeper, under another block or left behind
   (2026-12-03, the third re-check's `cost_whole_rule.py`); and with what is left behind looked for
   in the file the old one became and in all that the change writes (the fourth re-check's finding
-  1), the same again on main's last 60 changes of 2026-12-03 (74,194 lines added; the same script).
+  1), the same again on main's last 60 changes of 2026-12-03 (74,194 lines added; the same script);
+  and with it looked for by its own name (the fifth re-check's finding 1), the same again, 342 whole
+  definitions and 16 bodies (the seventh fix round's `rules_compared.py`, against the head's rule).
   The threshold is set from evidence that `--history N` reproduces: what the suite runs of the
   statements and branches each of main's last N changes left standing (`git blame`, each line of a
   statement counted with it). On 2026-11-30, of the last 60 (the newest this change's own move of
@@ -552,6 +566,13 @@ class Suite:
     # class statement does.
     within: tuple[str, ...] = ()
 
+    @property
+    def own(self) -> str:
+        """Its own name: the last part of its name in the file (`parse` of `DoseParser.parse`),
+        which no renaming of its file, of the class or function it is defined in, or of a block
+        around it changes."""
+        return self.name.rpartition(".")[2]
+
 
 # The parts of a statement whose code runs only on a condition, in a loop, under a handler or a
 # context: code moved into one runs later than it did, or never.
@@ -721,15 +742,17 @@ def _where_moved(
     suite: Suite, was: Suite, path: str, standing: Sequence[tuple[str, Suite]]
 ) -> bool:
     """Whether `suite` (in `path` after the change), which was `was` before it, is where a move
-    leaves it: its old definition gone, no definition of its name among those that could stand
-    in its place after the change (`standing`, each with its file: `_standing`) but `suite`
-    itself (one rewritten in place, its old code now another's, is not moved), and in no
-    function or block more than it was, kind by kind (one moved under a new `def` or `if` runs
-    later, or never)."""
+    leaves it: its old definition gone, no definition of its own name (`Suite.own`: `parse` of
+    `DoseParser.parse`) among those that could stand in its place after the change (`standing`,
+    each with its file) but `suite` itself, whatever the change made of the file, the class or
+    the function `was` was defined in, or of a block around it (one rewritten in place, its old
+    code now another's, is not moved, nor one whose twin of its name stays), and in no function
+    or block more than it was, kind by kind (one moved under a new `def` or `if` runs later, or
+    never)."""
     stays = [
         held
         for where, held in standing
-        if held.name == was.name and (where, held.first) != (path, suite.first)
+        if held.own == was.own and (where, held.first) != (path, suite.first)
     ]
     return not stays and not _deeper(suite.within, was.within)
 
@@ -747,11 +770,13 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     another `if`, an `else` now another `if`'s, a string's text changed, it is not. A body moved
     is one of the same kind of definition (a class's body under a function's header runs on a
     call, not on import). Either, a whole definition or a body, is moved only where its old
-    definition is gone (`_where_moved`): no definition of its name stands after the change in the
-    file the old one became (the removed lines' file: renamed, by its new name; none where the
-    change deletes it), nor anywhere the change writes one (a function rewritten in place, its old
-    code now another's, is not moved, whether the file keeps its name, is renamed, is renamed
-    past what git reads as a rename, or the rewritten one is written in another file), and where
+    definition is gone (`_where_moved`): no definition of its own name (`Suite.own`) stands after
+    the change in the file the old one became (the removed lines' file: renamed, by its new name;
+    none where the change deletes it), nor anywhere the change writes one (a function rewritten in
+    place, its old code now another's, is not moved, whether the file keeps its name, is renamed,
+    is renamed past what git reads as a rename, or the rewritten one is written in another file,
+    and whatever the class or the function around it is now called, or whether there is one), and
+    where
     it sits in no block it did not sit in, each part by what decides whether it runs, and in
     no more functions than it did (`Suite.within`, `_deeper`): a class moved into a function, or
     a function under another `if`, runs later, or never, and is new code there. Nothing else a

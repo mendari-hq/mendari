@@ -667,6 +667,31 @@ def indented(source: str) -> str:
     return "".join("    " + line if line.strip() else line for line in source.splitlines(True))
 
 
+# A method, and a function to nest in another, as `DOSE` and `REWRITTEN` are: its old definition,
+# and the one rewritten in its place (the fifth re-check's `moves/repro_enclosing_rename.py`).
+METHOD = DOSE.replace("def parse_dose(text):", "def parse(self, text):")
+METHOD_NEW = REWRITTEN.replace("def parse_dose(text,", "def parse(self, text,")
+NESTED = DOSE.replace("def parse_dose(text):", "def parse(text):")
+NESTED_NEW = REWRITTEN.replace("def parse_dose(text,", "def parse(text,")
+# A class whose method `parse` has a twin of its name under the `else` of an `if` in its body; the
+# `if`'s body is `{strict}`.
+TWINS = (
+    "class {owner}:\n    if STRICT:\n{strict}    else:\n"
+    "        def parse(self, text):\n            return text.strip() or None\n"
+)
+
+
+def in_class(name: str, method: str) -> str:
+    """`method` defined in a class of that name (`DoseParser(Base)`: with that base)."""
+    return f"class {name}:\n" + indented(method)
+
+
+def in_function(name: str, nested: str) -> str:
+    """`nested` (a function named `parse`) defined in a function of that name, which returns
+    it."""
+    return f"def {name}:\n" + indented(nested) + "    return parse\n"
+
+
 # The second re-check's five changes that passed as moves (its `moves/probe_moves.py`), each
 # new code where it lands: the files before, the files after, and the file whose lines count.
 NOT_MOVED = {
@@ -899,6 +924,169 @@ NOT_MOVED = {
         },
         "routing.py",
     ),
+    # The fifth re-check's finding 1 (its `moves/repro_enclosing_rename.py`): what took a moved
+    # definition's place was looked for under its whole name in its file (`DoseParser.parse`),
+    # which a class or a function around it renamed in the same change no longer has. The family:
+    # whatever holds the moved definition (its file, above; the class or the function it is
+    # defined in; a block around it) renamed, removed, added, rewritten or moved by the change,
+    # while the definition rewritten in its place, or its twin, keeps its own name (`parse`). Each
+    # is new code where it lands; the record says so of all of them. The reviewer's three first.
+    "a method rewritten in place, its old definition added elsewhere, its class renamed": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {"doses.py": NUMBER + in_class("DoseReader", METHOD_NEW) + UNITS, "rates.py": METHOD},
+        "rates.py",
+    ),
+    "a nested function rewritten in place, its old definition added elsewhere, the function "
+    "around it renamed": (
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
+        {
+            "doses.py": NUMBER + in_function("build_parser()", NESTED_NEW) + UNITS,
+            "rates.py": NESTED,
+        },
+        "rates.py",
+    ),
+    "a method rewritten in place, its old body given to a new function, its class renamed": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {
+            "doses.py": NUMBER
+            + in_class("DoseReader", METHOD_NEW.replace(", strict=True", ""))
+            + UNITS,
+            "rates.py": METHOD.replace("parse(self, text)", "parse_rate(self, text, unit='mg')"),
+        },
+        "rates.py",
+    ),
+    # The class around it: removed, added, made a function, given a base (its name kept), moved
+    # to another file under a new name, renamed with its file (as git reads a rename, and past
+    # it), and its twin left in it, its name kept or not.
+    "a method rewritten in place, its old definition added elsewhere, its class removed": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {"doses.py": NUMBER + METHOD_NEW + UNITS, "rates.py": METHOD},
+        "rates.py",
+    ),
+    "a function rewritten in place as a method of a new class, its old definition added "
+    "elsewhere": (
+        {"doses.py": NUMBER + NESTED + UNITS},
+        {"doses.py": NUMBER + in_class("DoseReader", METHOD_NEW) + UNITS, "rates.py": NESTED},
+        "rates.py",
+    ),
+    "a method rewritten in place, its old definition added elsewhere, its class made a function": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED_NEW) + UNITS, "rates.py": METHOD},
+        "rates.py",
+    ),
+    "a method rewritten in place, its old definition added elsewhere, its class given a base": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {"doses.py": NUMBER + in_class("DoseParser(int)", METHOD_NEW) + UNITS, "rates.py": METHOD},
+        "rates.py",
+    ),
+    "a method rewritten in place in another file, its class renamed there, its old definition "
+    "added elsewhere": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {
+            "doses.py": NUMBER + UNITS.lstrip("\n"),
+            "reading.py": NUMBER + in_class("DoseReader", METHOD_NEW),
+            "rates.py": METHOD,
+        },
+        "rates.py",
+    ),
+    "a method rewritten in place, its old definition added elsewhere, its class and its file "
+    "renamed": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {"dosing.py": NUMBER + in_class("DoseReader", METHOD_NEW) + UNITS, "rates.py": METHOD},
+        "rates.py",
+    ),
+    "a method rewritten in place, its old definition added elsewhere, its class renamed, its "
+    "file renamed past git's reading": (
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD) + UNITS},
+        {"dosing.py": NUMBER + in_class("DoseReader", METHOD_NEW), "rates.py": METHOD},
+        "rates.py",
+    ),
+    "a method moved whole, its twin of its name left in its class": (
+        {"doses.py": NUMBER + TWINS.format(owner="DoseParser", strict=indented(indented(METHOD)))},
+        {
+            "doses.py": NUMBER + TWINS.format(owner="DoseParser", strict="        pass\n"),
+            "rates.py": METHOD,
+        },
+        "rates.py",
+    ),
+    "a method moved whole, its twin of its name left in its class, the class renamed": (
+        {"doses.py": NUMBER + TWINS.format(owner="DoseParser", strict=indented(indented(METHOD)))},
+        {
+            "doses.py": NUMBER + TWINS.format(owner="DoseReader", strict="        pass\n"),
+            "rates.py": METHOD,
+        },
+        "rates.py",
+    ),
+    # The function around it: removed, added, given a parameter (its name kept), moved to another
+    # file under a new name, and renamed while the old body goes under another header.
+    "a nested function rewritten in place, its old definition added elsewhere, the function "
+    "around it removed": (
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
+        {"doses.py": NUMBER + NESTED_NEW + UNITS, "rates.py": NESTED},
+        "rates.py",
+    ),
+    "a function rewritten in place inside a new function, its old definition added elsewhere": (
+        {"doses.py": NUMBER + NESTED + UNITS},
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED_NEW) + UNITS, "rates.py": NESTED},
+        "rates.py",
+    ),
+    "a nested function rewritten in place, its old definition added elsewhere, the function "
+    "around it given a parameter": (
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
+        {
+            "doses.py": NUMBER + in_function("make_parser(strict=True)", NESTED_NEW) + UNITS,
+            "rates.py": NESTED,
+        },
+        "rates.py",
+    ),
+    "a nested function rewritten in place in another file, the function around it renamed "
+    "there, its old definition added elsewhere": (
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
+        {
+            "doses.py": NUMBER + UNITS.lstrip("\n"),
+            "reading.py": NUMBER + in_function("build_parser()", NESTED_NEW),
+            "rates.py": NESTED,
+        },
+        "rates.py",
+    ),
+    "a nested function rewritten in place, its old body given to a new function, the function "
+    "around it renamed": (
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
+        {
+            "doses.py": NUMBER
+            + in_function("build_parser()", NESTED_NEW.replace(", strict=True", ""))
+            + UNITS,
+            "rates.py": NESTED.replace("parse(text)", "parse_rate(text, unit='mg')"),
+        },
+        "rates.py",
+    ),
+    # A block around it, which its name never held: its condition rewritten, the block taken
+    # away, a new one put around it.
+    "a function rewritten in place under an if whose condition was rewritten, its old "
+    "definition added elsewhere": (
+        {"doses.py": NUMBER + "if LEGACY:\n" + indented(NESTED) + UNITS},
+        {"doses.py": NUMBER + "if MODERN:\n" + indented(NESTED_NEW) + UNITS, "rates.py": NESTED},
+        "rates.py",
+    ),
+    "a function rewritten in place out of the try it was in, its old definition added elsewhere": (
+        {
+            "doses.py": NUMBER
+            + "try:\n"
+            + indented(NESTED)
+            + "except ImportError:\n    pass\n"
+            + UNITS
+        },
+        {"doses.py": NUMBER + NESTED_NEW + UNITS, "rates.py": NESTED},
+        "rates.py",
+    ),
+    "a function rewritten in place under a new with, its old definition added elsewhere": (
+        {"doses.py": NUMBER + NESTED + UNITS},
+        {
+            "doses.py": NUMBER + "with open(__file__):\n" + indented(NESTED_NEW) + UNITS,
+            "rates.py": NESTED,
+        },
+        "rates.py",
+    ),
 }
 # The cases above whose file git reads as renamed: from its old name to its new one.
 RENAMED = {
@@ -914,6 +1102,8 @@ RENAMED = {
         "gate.py",
         "gates.py",
     ),
+    "a method rewritten in place, its old definition added elsewhere, its class and its file "
+    "renamed": ("doses.py", "dosing.py"),
 }
 
 
@@ -1154,6 +1344,53 @@ def test_a_definition_moved_out_of_or_within_a_renamed_file_is_still_moved(tmp_p
     assert [(m.path, m.whole) for m in check.moves(hunks, read, read_before)] == [
         ("src/mendari/rates.py", True)
     ]
+
+
+def test_a_definition_moved_out_of_a_renamed_class_or_function_is_still_moved(
+    tmp_path: Path,
+) -> None:
+    """What the rule of the fifth re-check's finding 1 keeps: a method moved out of a class the
+    same change renames, or a nested function out of a function it renames, is moved where no
+    definition of its own name stands in the file it leaves, nor is written anywhere. The class
+    or the function left behind, under its new name, is no definition of its name."""
+    other = "def other(self):\n    return 'kept'\n"
+    hunks, read, read_before = committed(
+        tmp_path / "class",
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD + "\n" + other) + UNITS},
+        {"doses.py": NUMBER + in_class("DoseReader", other) + UNITS, "rates.py": METHOD},
+    )
+    assert [(m.path, m.old_path, m.whole) for m in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/rates.py", "src/mendari/doses.py", True)
+    ]
+    hunks, read, read_before = committed(
+        tmp_path / "function",
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
+        {"doses.py": NUMBER + "def build_parser():\n    return None\n" + UNITS, "rates.py": NESTED},
+    )
+    assert [(m.path, m.old_path, m.whole) for m in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/rates.py", "src/mendari/doses.py", True)
+    ]
+
+
+def test_a_definition_moved_beside_another_of_its_own_name_is_new_code(tmp_path: Path) -> None:
+    """The rule's other side, which the record states: a definition of the moved one's own name
+    that stands in the file the old one became, or that the change writes anywhere, may be the one
+    rewritten in its place under a class or a function the change renamed, so the move is new code
+    where it lands, though that definition is another class's method of the same name, left as it
+    was (it fails closed)."""
+    rates = in_class("RateParser", "def parse(self, text):\n    return text.strip() or None\n")
+    other = "def other(self):\n    return 'kept'\n"
+    hunks, read, read_before = committed(
+        tmp_path,
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD + "\n" + other) + "\n\n" + rates},
+        {
+            "doses.py": NUMBER + in_class("DoseParser", other) + "\n\n" + rates,
+            "parsing.py": in_class("Doses", METHOD),
+        },
+    )
+    assert check.moves(hunks, read, read_before) == []
+    said = " ".join((ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8").split())
+    assert "a definition of its own name that the change leaves standing there" in said
 
 
 def test_a_body_moved_within_its_file_is_moved_and_one_left_behind_is_not(tmp_path: Path) -> None:
