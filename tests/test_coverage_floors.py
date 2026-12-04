@@ -2215,6 +2215,9 @@ def drawn_verdict(before: Drawn, after: Drawn, order: list[str], names: dict[str
 # the first such at draw 127, and under the seventh re-check's tried fix, at draw 1,639. A comment
 # above the decorators is no part of the source the seed is drawn from (Hypothesis reads the test
 # from its first decorator), so this one changes no draw.
+# Under the checks' threat model (scripts/check_coverage.py's docstring), an honest change that
+# gets a wrong verdict here is in scope, a defect to fix; a change crafted on purpose to evade it
+# is not, and is a matter for code review. A comment, so that it changes no draw.
 @settings(max_examples=2000, deadline=None)
 @given(before=DRAWN, after=DRAWN, data=st.data())
 # The seventh re-check's two reproductions, and what the round's first try left order-bound.
@@ -2539,6 +2542,9 @@ def excused(hunks: list[Any], landed: Landed) -> set[int]:
 # any order, the first at draw 7: a function under the least size moved with the `if` around it,
 # taken as moved (eb5628d5 held no floor; the others counted theirs on a run of lines, the `if`'s
 # line with it). No part of the source the seed is drawn from, as above.
+# Under the checks' threat model (scripts/check_coverage.py's docstring), an honest change that
+# gets a wrong verdict here is in scope, a defect to fix; a change crafted on purpose to evade it
+# is not, and is a matter for code review. A comment, so that it changes no draw.
 @settings(max_examples=2000, deadline=None)
 @given(found=st.lists(FOUND, min_size=1, max_size=5), written=st.lists(WRITTEN, max_size=2))
 # The eighth re-check's finding 1: a class whose body is one method, moved to another module and
@@ -2702,6 +2708,9 @@ def test_two_moves_are_said_by_how_they_relate_and_every_line_of_each_is_excused
     assert check.lines_left([hunk, other], said) == check.lines_left([hunk, other], found)
 
 
+# Under the checks' threat model (scripts/check_coverage.py's docstring), an honest change that
+# gets a wrong verdict here is in scope, a defect to fix; a change crafted on purpose to evade it
+# is not, and is a matter for code review. A comment, so that it changes no draw.
 @settings(max_examples=300, deadline=None)
 @given(
     found=st.lists(

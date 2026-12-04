@@ -135,6 +135,14 @@ an f-string's conversion (`!r`), say. The score measures what those operators ch
 above is of the places in the gate code where they would change something and mutmut makes no
 mutant, and what holds each instead.
 
+**The checks' threat model.** The checks are for honest contributors, who make mistakes, and
+CI's clean checkout of a change is the authority: what a check finds there is its verdict. An
+honest change that gets a wrong verdict is a defect of the check, and is fixed. A change
+written on purpose to get around a check is a matter for code review, not for the check. So what
+holds each place above is held on the gate code as honest changes write it; code written to
+hide from those rules (a gate function reached by a name made at run time, say) is for its
+reviewer to see.
+
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
 lines it puts in, so that an edit elsewhere renames nothing. `tests/baselines/mutation.json`

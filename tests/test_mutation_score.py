@@ -1389,7 +1389,11 @@ def handed_on(files: dict[str, str]) -> list[str]:
     `__dict__` read, hands on every gate function it reaches, and is named. A relative import is
     named, whatever it imports, and not followed: the package has none, and ruff refuses one
     (TID252). A module made at run time (`NOT_FOLLOWED`: `importlib`, `__import__`,
-    `sys.modules`) is not followed."""
+    `sys.modules`) is not followed.
+
+    Under the checks' threat model (`scripts/check_mutants.py`, "What the score covers"), an honest
+    change that gets a wrong verdict here is in scope, a defect to fix; a change crafted on purpose
+    to evade it is not, and is a matter for code review."""
     functions = {
         check.module_name(path): {
             node.name

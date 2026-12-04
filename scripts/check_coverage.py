@@ -252,6 +252,13 @@ package that begins with a byte order mark, that holds a carriage return no newl
 whether a change touches it or not; and so is a file the report holds that the checkout does not.
 The package holds none of these (2026-12-04), nor did any file of main's 177 changes of its Python.
 
+**The checks' threat model.** The checks are for honest contributors, who make mistakes, and
+CI's clean checkout of a change is the authority: what a check finds there is its verdict. An
+honest change that gets a wrong verdict is a defect of the check, and is fixed. A change
+written on purpose to get around a check is a matter for code review, not for the check. So the
+rules above are measured on honest changes (main's history, and each rule's tests), each limit
+is stated where it is, and a change shaped to pass one of them is for its reviewer to see.
+
 Exit status: 0 when every figure holds, 1 when one does not, 2 when the report, the baseline, the
 change or a file of the package cannot be read so, when the package's Python on disk is not
 HEAD's, when the move rule gives a change two verdicts, or when Python's optimizations are on.
@@ -811,7 +818,11 @@ def unreachable(files: Mapping[str, Mapping[str, Any]], read: Reader = checkout)
     report says coverage excludes), wherever it is and whatever wrote it: coverage.py counts no
     statement of it, so neither a floor nor the lines a change touched would measure it (the
     sixth re-check's finding 2: a definition moved to after a `return`, a `return` moved above
-    one). Each failure says how to keep such a line on purpose (`KEEP`)."""
+    one). Each failure says how to keep such a line on purpose (`KEEP`).
+
+    Under the checks' threat model (the module's docstring), an honest change that gets a wrong
+    verdict here is in scope, a defect to fix; a change crafted on purpose to evade it is not, and
+    is a matter for code review."""
     said = []
     for path, file in sorted(files.items()):
         source = read(path)
@@ -1325,7 +1336,11 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     Where several definitions the change takes out hold one body, each the change writes is
     paired with the one of its own name, and is new code where no one of its name, or more than
     one, is there to pair it with. Two moves found are said by how they relate, and every line of
-    each is excused (`_said_once`). A file that cannot be read, or does not parse, has no move."""
+    each is excused (`_said_once`). A file that cannot be read, or does not parse, has no move.
+
+    Under the checks' threat model (the module's docstring), an honest change that gets a wrong
+    verdict here is in scope, a defect to fix; a change crafted on purpose to evade it is not, and
+    is a matter for code review."""
     after: dict[str, Sequence[Suite]] = {}
     before: dict[str, Sequence[Suite]] = {}
 
@@ -1503,7 +1518,11 @@ def decided_twice(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> l
     profile), so it is held here as well, on every change the check reads. A rule bound to the
     first or the last of an order (the rule of afbafa40 took the first pair) gives another
     verdict in one of the two wherever that matters; one bound to a place in the middle of an
-    order could give the same in both (a limit)."""
+    order could give the same in both (a limit).
+
+    Under the checks' threat model (the module's docstring), an honest change that gets a wrong
+    verdict here is in scope, a defect to fix; a change crafted on purpose to evade it is not, and
+    is a matter for code review."""
     found = moves(hunks, read, read_before)
     names = sorted({path for hunk in hunks for path in (hunk.path, hunk.old_path) if path})
     called = {name: f"{len(names) - at:06d}" for at, name in enumerate(names)}
@@ -1765,7 +1784,11 @@ def as_committed() -> None:
     refused; CI's converts none. CI's checkout is HEAD; a developer commits or stashes first. Read
     in `git_environment`, as every git command of the check, wherever the check reads git against
     the disk: the change against a base (`against`), and `git blame` of HEAD for the threshold's
-    evidence (`history`)."""
+    evidence (`history`).
+
+    Under the checks' threat model (the module's docstring), an honest change that gets a wrong
+    verdict here is in scope, a defect to fix; a change crafted on purpose to evade it is not, and
+    is a matter for code review."""
     tree: dict[str, tuple[str, str]] = {}  # each `.py` file HEAD holds: its mode and its blob
     for entry in run_git("ls-tree", "-r", "-z", "HEAD", "--", str(PACKAGE)).split(b"\0"):
         meta, _, listed = entry.partition(b"\t")

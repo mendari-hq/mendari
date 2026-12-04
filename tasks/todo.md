@@ -60,17 +60,24 @@ automated.
     nine findings fixed (2026-12-04); a seventh time (2026-12-04) and its nine findings fixed
     (2026-12-04); an eighth time (2026-12-04) and its seven findings fixed (2026-12-04), by the
     tenth fix round; a ninth time (2026-12-04) and its four findings fixed (2026-12-04), by the
-    eleventh fix round. What the tests hold of each family, and no more: the move rule's verdict
-    held to its record by a property test over drawn changes, definitions of different identity
-    sharing a body among them, beside the one that holds no order changes it, every way two moves
-    relate held by a case, a move's least size held where it falls, and every change the check
-    reads decided in two orders; each number of the mutation job's times read by one form, whole,
-    and each unit of time after a number read with it; every compose file and Dockerfile a
-    workflow reads, read, every name a job runs bound by a build it reads, every shell GitHub's
-    own, every local action read; every run-time namespace read named by its kind; code only
-    `python -O` runs passed by one rule; the package on disk held to HEAD byte for byte, for a
-    change and for the threshold's evidence. What is left is stated as a limit in each check's
-    record. Draft pull request #397, not merged yet.
+    eleventh fix round. Then made smaller, as the owner decided (2026-12-04, the twelfth fix
+    round): seven re-checks had each found one to three Lows and several nits in the checks that
+    had become parsers of open-ended languages (workflows, shell, Docker and skopeo commands,
+    the prose of a comment), so those were replaced by structural checks, each judged against
+    the checks' threat model, stated in the same words in each check's record: CI's Postgres
+    held by a data file (`tests/baselines/postgres.json`), a plain search of the files that name
+    one, and the suite's own question to the server it runs on, once a session; the mutation
+    job's times held as data (`tests/baselines/mutation_job.json`), read by no reader of prose.
+    One review against that scope, then merge. What the tests hold of each family, and no more:
+    the move rule's verdict held to its record by a property test over drawn changes,
+    definitions of different identity sharing a body among them, beside the one that holds no
+    order changes it, every way two moves relate held by a case, a move's least size held where
+    it falls, and every change the check reads decided in two orders; the mutation job's limits
+    held to its runs as recorded; every Postgres image a workflow, a compose file or CLAUDE.md
+    names the one recorded, and the server the suite runs on asked what it is; every run-time
+    namespace read named by its kind; code only `python -O` runs passed by one rule; the package
+    on disk held to HEAD byte for byte, for a change and for the threshold's evidence. What is
+    left is stated as a limit in each check's record. Draft pull request #397, not merged yet.
     `core/` 96.77% of statements and 92.80% of branches, the
     package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
     47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as

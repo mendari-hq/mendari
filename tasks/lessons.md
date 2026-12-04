@@ -1431,3 +1431,43 @@ commit's), and where a library splits it, hold the library's reading at each sea
 `--skip-worktree`, a clean filter, each asserting `git status` says nothing); `tests/test_supply_chain.py`:
 "16.15 started on the line after a comment", and the control whose `skopeo --version  # ...` is
 followed by the build it reads.
+
+## 2026-12-04 - architecture
+
+### What happened
+Seven re-checks of wave E0's branch each found one to three Lows and three to eight nits, most of
+them in checks that had become parsers of open-ended languages: the one-Postgres test read GitHub
+workflows, shell, Docker and skopeo commands and local actions; a test of the mutation job read
+every number and unit of time in the English of a YAML comment. Each fix made the parser bigger,
+and the next reviewer, trying to break it, found one more shape it missed. The owner decided to
+replace them with structural checks (the twelfth fix round).
+
+### Root cause
+A check that is an open-ended parser, judged by an adversarial reviewer, does not converge: the
+language always has one more way to write the thing, and the reviewer's task is to find it. The
+property each parser served (CI tests the Postgres the installs ship; the job's limits fit its
+recorded times) was held at the wrong place: in the text that might bring it about, not where it
+holds.
+
+### Rule
+Check the property where it matters, not every way a file could be written to reach it: ask the
+server the tests run on what it is; keep a figure a test holds as data, read as data, never out
+of prose. Keep a static check plain (a search, an equality) for the honest mistake, and judge
+every check against the stated threat model: honest contributors make mistakes; CI's clean
+checkout is the authority; a change written on purpose to get around a check is for code review.
+When a review finds a shape a parser in a check misses, first ask whether the property can be
+held directly; if it can, that is the fix, not the shape.
+
+### Verification
+`tests/conftest.py` (`pytest_sessionstart`, `not_the_installs_postgres`), with
+`tests/baselines/postgres.json`; `tests/test_supply_chain.py`,
+`test_every_postgres_image_named_is_the_one_the_installs_ship`; `tests/baselines/mutation_job.json`
+and `tests/test_mutation_score.py`, `test_the_most_mutants_run_again_fit_the_job_at_every_time_recorded`;
+`tests/test_checks_threat_model.py`, which holds the threat model to one wording in each record.
+
+### Supersedes
+The parts of the lessons above that close a family by reading every shape of a workflow or a
+comment ("account for every number, unit and named thing in a record a test reads"; "account for
+every image, tool and command a workflow could start something with"; the `shlex` seam): those
+readers are gone, and the verifications that name `unread_figures`, `ANOTHER_POSTGRES` or the
+one-Postgres test name tests this round removed.

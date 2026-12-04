@@ -82,6 +82,19 @@ uv run pytest -m browser    # if you touched the dashboard (once: uv run playwri
 - CI must be green before review. It covers tests on three Pythons, the browser suite, FHIR
   conformance, the sandbox end to end, security scans, the docs build and more.
 
+### What the tests themselves are held to
+
+CI measures the tests too: branch coverage of the package, held to floors that only rise, with
+the lines a pull request touches required to run (`scripts/check_coverage.py`); the mutation
+score of the gate code, `core/policy.py` and `core/spec.py` (`scripts/check_mutants.py`); and
+the suite on the Postgres the installs ship (`tests/baselines/postgres.json`). Each failure
+says why in words, and `tests/baselines/README.md` says how each figure is written.
+
+**The checks' threat model.** The checks are for honest contributors, who make mistakes, and
+CI's clean checkout of a change is the authority: what a check finds there is its verdict. An
+honest change that gets a wrong verdict is a defect of the check, and is fixed. A change
+written on purpose to get around a check is a matter for code review, not for the check.
+
 ### Pinned actions and images
 
 Actions, images and downloads are pinned, so a moved tag can't change what CI or the image runs
