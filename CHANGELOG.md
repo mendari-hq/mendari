@@ -143,13 +143,13 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   returned before the drain ended. Where advancing again would pay again for calls already paid
   (that case had some, or a save could not keep the slice's cases), the answer carries no
   `Retry-After` and says what advancing again pays for, so nothing sends it again by itself; a
-  slice that paid for nothing it cannot keep keeps its `Retry-After`. And the slice's own time is
-  not a busy store: a case begins only with room for its own first waits on the database (a
-  first try of a wait, 2.5 s), so that another decision counting its call beside it no longer
-  cuts the slice as "the database was busy"; a wait whose bound was what the slice's time left,
-  not the store's own, ends the slice at the case under way, with a wait to ask again
-  (`short_s`) at its first call and `JobCaseUnfinished` (`time`, a `503` with no `Retry-After`)
-  part-way through.
+  slice that paid for nothing it cannot keep keeps its `Retry-After` where its cause has one. And
+  the slice's own time is not a busy store: a case begins only with room for its own first waits
+  on the database (a first try of a wait, 2.5 s), so that another decision counting its call
+  beside it no longer cuts the slice as "the database was busy"; a wait whose bound was what the
+  slice's time left, not the store's own, ends the slice at the case under way, with a wait to
+  ask again (`short_s`) at its first call and `JobCaseUnfinished` (`time`, a `503` with no
+  `Retry-After`) part-way through.
 - **A job's slice holds its job for as long as it can run, and no longer.** A slice whose last
   case ran to the decision's deadline outlived its claim of two minutes, and a second caller
   took it, decided the same cases and paid for their calls twice. A slice is one request now,
