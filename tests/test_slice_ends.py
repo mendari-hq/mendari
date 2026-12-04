@@ -56,6 +56,7 @@ from mendari.core import clock as day_clock
 from mendari.core.audit import AuditStore
 from mendari.core.db import WAIT_ROOM_S
 from mendari.core.decision import CallBudget
+from mendari.errors import StoreBusy
 from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline
@@ -670,6 +671,43 @@ def test_the_slice_s_own_time_is_said_as_such_in_the_security_log(
             line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"
         ]
         assert [(line["event"], line["reason"]) for line in said] == [("eval.unrecorded", "time")]
+
+
+def test_a_case_its_slice_s_time_ended_says_the_calls_it_could_not_count(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The slice's own time ran out part-way through its first case, and the usage ledger then
+    refused what that case's calls used, as a store that slow may: the refusal says how many
+    calls could not be counted, in its words and in the security log's count, as every refusal
+    of a case whose usage was not kept says it."""
+    (way,) = [w for w in WAYS if w.name == "the slice's own time part-way through its first case"]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, account, counts):
+        author = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": LLM}
+        made = world.client.post("/api/store/jobs", json=body, headers=author)
+        way.counts(counts, world.db, ORG_A)
+        writes = AuditStore.add_usage
+
+        def refused(store: AuditStore, *args: Any, **kwargs: Any) -> None:
+            raise StoreBusy("lock")
+
+        monkeypatch.setattr(AuditStore, "add_usage", refused)
+        capsys.readouterr()
+        first = world.client.post(ADVANCE.format(made.json()["id"]), headers=author)
+        monkeypatch.setattr(AuditStore, "add_usage", writes)
+        assert first.status_code == 503 and first.json()["error"] == "JobCaseUnfinished"
+        assert account.answered == 1  # the case's first call, answered and paid for
+        assert "could not be counted either (1 call)" in first.json()["detail"]
+        said = [
+            line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"
+        ]
+        assert [(line["event"], line["reason"], line["count"]) for line in said] == [
+            ("eval.unrecorded", "time", 1)
+        ]
 
 
 REFUSALS = {"cut_refusal", "EvaluationUnrecorded", "EvaluationCut"}
