@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -42,6 +43,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.checkpoint import checkpoint_key
 from mendari.core.connections import ConnectionStore
 from mendari.core.connections import enabled as connections_enabled
+from mendari.core.db import time_left
 from mendari.core.decision import CallBudget, Decision, QuotaReached
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
@@ -1014,7 +1016,13 @@ def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached
     organization, the metric and the limit (no case data), recorded. One try on the decision's
     path (its timeout QUOTA_ALERT_TIMEOUT_S); one that fails stays `pending` for `retry_due`
     (the monitor's schedule, LP-21f). Never fails the decision: a webhook that is down delays
-    the alert, not the request."""
+    the alert, not the request.
+
+    Where the call's waits have a time of their own to end by (`db.time_left`: a job's slice,
+    whose claim covers its time, or a stop's drain), the call waits for the post no longer than
+    that: the post goes on, on a thread of its own, and is recorded when it ends (re-check 7,
+    R7-1: a webhook that said nothing held a slice past what its time left, and its name's
+    lookup is bounded by nothing of the post's own)."""
 
     def alert(org: str, metric: str, limit: int) -> None:
         security_log.event("quota.reached", outcome="limited", reason=metric, org=org, count=limit)
@@ -1026,16 +1034,26 @@ def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached
             else "decisions fall back to human review"
         )
         message = f"daily {metric} quota of {limit} reached; until midnight, {then}"
-        deliver(
-            alerts,
-            event="quota.reached",
-            org=org,
-            alerts=[{"severity": "warning", "kind": "quota_reached", "message": message}],
-            lines=[f"[warning] quota_reached: {message}"],
-            attempts=1,
-            timeout=QUOTA_ALERT_TIMEOUT_S,
-            store=store,
-        )
+
+        def post() -> None:
+            deliver(
+                alerts,
+                event="quota.reached",
+                org=org,
+                alerts=[{"severity": "warning", "kind": "quota_reached", "message": message}],
+                lines=[f"[warning] quota_reached: {message}"],
+                attempts=1,
+                timeout=QUOTA_ALERT_TIMEOUT_S,
+                store=store,
+            )
+
+        left = time_left()
+        if left is None:
+            post()
+            return
+        posting = threading.Thread(target=post, name="mendari-quota-alert", daemon=True)
+        posting.start()
+        posting.join(left)
 
     return alert
 

@@ -448,14 +448,20 @@ AccountReason = Literal[
 
 
 def span(seconds: float) -> str:
-    """`seconds` as a person reads a wait: whole seconds (rounded up) under two minutes, then
-    minutes, then hours."""
+    """`seconds` as a person reads a wait or a bound, never less than it is: whole seconds,
+    rounded up, in seconds under two minutes, then in minutes and seconds; from two hours in
+    hours and minutes, the minutes rounded up. Every time Mendari names to a person (when to ask
+    again, how long a claim runs at the latest, how long a run waits at the most) is one a
+    person should not undercut: rounded to the nearest minute, "at the latest" named a time a
+    minute too soon (re-check 7, n2)."""
     whole = max(1, -int(-seconds // 1))
     if whole < 120:
         return f"{whole} s"
     if whole < 7200:
-        return f"{round(whole / 60)} min"
-    return f"{round(whole / 3600)} h"
+        minutes, rest = divmod(whole, 60)
+        return f"{minutes} min" if not rest else f"{minutes} min {rest} s"
+    hours, rest = divmod(-(-whole // 60), 60)
+    return f"{hours} h" if not rest else f"{hours} h {rest} min"
 
 
 @dataclass(frozen=True)
@@ -834,16 +840,55 @@ def job_waits(turned: TurnedAway, *, done: int, total: int) -> str:
     )
 
 
-def job_held(*, done: int, total: int, claim_s: float, again_s: float) -> str:
-    """What a job whose slice another call holds says to a call that asked for it, in a person's
-    words (`evals/store_jobs.py` `_left_to`; re-check 6, R6-1): the call did nothing, why, how
-    long the other call's claim still runs at the most (`claim_s`), what the job keeps, and
-    when to advance it again (`again_s`: `server/store_routes.py` `HELD_RETRY_S`)."""
+def job_held(
+    *, done: int, total: int, claim_s: float | None, again_s: float, lost: int | None = None
+) -> str:
+    """What a job left to another call says to the call that asked for it, in a person's words
+    (`evals/store_jobs.py` `_left_to`; re-check 6, R6-1): what this call did, who holds the
+    slice and until when at the latest (`claim_s`: None where the call that took it has ended
+    it since), what the job keeps, and when to advance it again (`again_s`:
+    `server/store_routes.py` `HELD_RETRY_S`). What this call did is said as it was (re-check 7,
+    n1): `lost` None, its first look found the slice held and it did nothing; else it took the
+    slice and lost it, having decided `lost` cases it could not keep (their calls made, paid
+    for and counted, and made again as the job goes on), or none."""
+    keeps = f"The job keeps the {done} of {total} cases it has decided."
+    if claim_s is None:
+        taken = "another call took the slice meanwhile, and has ended it since"
+        again = "Advance it again: the slice is free."
+    else:
+        taken = (
+            "another call took the slice meanwhile, and that call's claim ends in "
+            f"{span(claim_s)} at the latest"
+        )
+        again = f"Advance it again in {span(again_s)}: it goes on once the slice is free."
+    if lost is None:
+        return (
+            "Another call holds this job's slice, so this one did nothing: it is running the "
+            "slice now, or ended without giving it back, and its claim ends in "
+            f"{span(claim_s or 0.0)} at the latest. {keeps} {again}"
+        )
+    if not lost:
+        return f"This call took the job's slice and decided no case: {taken}. {keeps} {again}"
+    cases, them = ("case", "it") if lost == 1 else ("cases", "them")
     return (
-        "Another call holds this job's slice, so this one did nothing: it is running the slice "
-        "now, or ended without giving it back, and its claim ends in "
-        f"{span(claim_s)} at the latest. The job keeps the {done} of {total} cases it has "
-        f"decided. Advance it again in {span(again_s)}: it goes on once the slice is free."
+        f"This call decided {lost} {cases} of the job and could not keep {them}: its slice ran "
+        f"past its claim, and {taken}. What their calls used is counted, and those cases are "
+        f"decided again, their calls paid for again, as the job goes on. {keeps} {again}"
+    )
+
+
+def job_short(*, done: int, total: int, case_s: float, again_s: float) -> str:
+    """What a job's slice that started no case says (`evals/store_jobs.py` `_Slice.short_s`;
+    re-check 7, R7-1): what it read first left less of its time than one case may take with
+    the slice's last steps (`case_s`), so it decided nothing and paid for nothing; the job keeps
+    what it decided, and goes on when advanced again."""
+    return (
+        "This call took the job's slice and started no case: a case may take "
+        f"{span(case_s)} with the slice's last steps, and what the slice read first had left it "
+        "less of its time than that (the server, or its database, was slow to answer). Nothing "
+        "was decided or paid for, and the slice is free again. The job keeps the "
+        f"{done} of {total} cases it has decided. Advance it again in {span(again_s)}: it goes "
+        "on from them."
     )
 
 
@@ -869,17 +914,19 @@ class JobCaseUnfinished(Unavailable):
     `evals/store_jobs.py`): this deployment's own model account's rate limit turned a call away
     part-way through the case, with a wait the slice could not make. `why` says which: the
     provider named a time longer than a run waits for one refusal (`refusal`: a limit counted
-    by the hour or the day); the waits the slice had held its claim for, with this one, pass what
-    a request waits in all (`patience`); or its claim could not be held for the wait, the store
-    too busy to say (`claim`). The calls the case had made are in the usage ledger
-    (`calls_unkept` counts those it could not keep either) and the case is not kept; the cases
-    decided before it are. Advanced again, the job decides that case again from its first call
-    and pays for those calls again: so a route answers `429` with no `Retry-After`, the
-    provider's time in its words, and nothing advances the job again by itself: a person decides
-    to. `kept` is how many cases this slice kept: with none, and the slice's patience spent, one
-    case of the job makes more calls than the account answers in the time a slice may wait, and
-    advancing again would pay the same and stop at the same place. `command`: the job runs an
-    agent this deployment serves from disk, which `mendari eval` can run too."""
+    by the hour or the day); the waits the slice made past its first 20 s, with this one, pass
+    what a request waits in all (`patience`); or the case, this wait made, would end past the
+    slice's own time, which its claim on the job covers (`time`: a slice is one request, and a
+    case may take its agent's whole deadline after the wait). The calls the case had made are
+    in the usage ledger (`calls_unkept` counts those it could not keep either) and the case is
+    not kept; the cases decided before it are. Advanced again, the job decides that case again
+    from its first call and pays for those calls again: so a route answers `429` with no
+    `Retry-After`, the provider's time in its words, and nothing advances the job again by
+    itself: a person decides to. `kept` is how many cases this slice kept: with none, and the
+    slice's patience or its time spent, one case of the job makes more calls than the account
+    answers in the time a slice may wait, and advancing again would pay the same and stop at the
+    same place. `slice_s` is a slice's own time (`store_jobs.SLICE_REQUEST_S`). `command`: the
+    job runs an agent this deployment serves from disk, which `mendari eval` can run too."""
 
     status = 429
 
@@ -890,8 +937,9 @@ class JobCaseUnfinished(Unavailable):
         done: int,
         total: int,
         kept: int,
-        why: Literal["refusal", "patience", "claim"],
+        why: Literal["refusal", "patience", "time"],
         patience_s: float,
+        slice_s: float,
         calls_unkept: int = 0,
         command: bool = False,
     ):
@@ -911,18 +959,23 @@ class JobCaseUnfinished(Unavailable):
                 "That is a limit counted by the hour or the day: advance the job again once it "
                 f"allows, or raise {limit}."
             )
-        elif why == "claim":
-            waits = (
-                "the slice could not hold its claim on the job for the wait (the database was "
-                "busy, or another call has the slice)"
-            )
-            to_do = "Advance it again in a moment."
         else:
-            waits = (
-                "a slice waits for the account part-way through a case no more than "
-                f"{span(patience_s)} in all"
-            )
-            to_do = f"Advance it again once {limit} allows, or raise the limit."
+            if why == "time":
+                waits = (
+                    f"a slice is one request, of {span(slice_s)}, and the case, this wait made, "
+                    "would have run past it with its agent's deadline still to come"
+                )
+                to_do = (
+                    f"Advance it again once {limit} allows, or raise the limit: a shorter "
+                    "decision deadline (`MENDARI_DECISION_DEADLINE_S`) leaves a slice more of "
+                    "its time to wait in."
+                )
+            else:
+                waits = (
+                    "a slice waits for the account part-way through a case no more than "
+                    f"{span(patience_s)} in all"
+                )
+                to_do = f"Advance it again once {limit} allows, or raise the limit."
             if not kept:
                 elsewhere = (
                     ", or evaluate with `mendari eval`, which waits as long as a limit counted "
@@ -930,10 +983,16 @@ class JobCaseUnfinished(Unavailable):
                     if command
                     else ""
                 )
+                shorter = (
+                    ", or set a shorter decision deadline (`MENDARI_DECISION_DEADLINE_S`)"
+                    if why == "time"
+                    else ""
+                )
                 to_do = (
                     "This slice kept no case: one case of this job makes more calls than the "
                     "account answers in the time a slice may wait, so advancing it again would "
-                    f"pay for the same calls and stop at the same place. Raise {limit}{elsewhere}."
+                    f"pay for the same calls and stop at the same place. Raise {limit}"
+                    f"{shorter}{elsewhere}."
                 )
         super().__init__(
             "This job could not finish a case at this deployment's model account's rate limit: "

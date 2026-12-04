@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """A job's slice that another call holds (ADR-0029, point 4; re-check 6, R6-1).
 
-A job advances a slice at a time, and a slice is one call's: claimed for two minutes, renewed
-for a wait part-way through a case, given back when the call ends. A second call that asks for
-the job meanwhile (the same job advanced from two places, or the call whose answer never came
-while its slice still runs on the server) is answered at once with the job as it is. It was
+A job advances a slice at a time, and a slice is one call's: claimed for the slice's own time
+(`SLICE_REQUEST_S`, which no wait of the slice outlasts: `tests/test_job_claim.py`), given back
+when the call ends. A second call that asks for the job meanwhile (the same job advanced from
+two places, or the call whose answer never came while its slice still runs on the server) is
+answered at once with the job as it is. It was
 answered with nothing else, so a caller's loop sent its next advance at once, and the next: the
 console spent a person's whole allowance of the agent store's writes in under a second, on a
 slice that would have ended by itself, and with the limit off it gave the job up after 2,000
@@ -14,13 +15,16 @@ So the call that took no step says why, and when to ask again:
 
 - `JobStore.advance` answers how long the other call's claim still runs (`held_s`), wherever it
   leaves the job to another call: at its first look, when its own slice outlived its claim, and
-  when it would have failed a job whose slice is another's now.
-- The route answers `held` and `retry_after` beside the job's progress, with the words for a
-  person (`detail`). The seconds are the time the `store` rate limit takes to give one write
-  back: 15 s at its default (240 an hour, 60 at once), more where a deployment sets it lower,
-  never less. A caller that waits what it is told then has one write's worth of its allowance
-  in use at any moment, the advance it just sent, however long the slice is held: for the
-  longest a call can hold one (a claim of 120 s renewed for 130 s of waiting, 250 s) and
+  when it would have failed a job whose slice is another's now; and in the last two, what it
+  did itself (`lost`: the cases it decided and could not keep), never "did nothing" (re-check
+  7, n1).
+- The route answers `held`, `held_s` (that claim's end, in whole seconds rounded up: a claim is
+  never renewed, so the slice is free by then at the latest) and `retry_after` beside the job's
+  progress, with the words for a person (`detail`). The seconds to wait are the time the
+  `store` rate limit takes to give one write back: 15 s at its default (240 an hour, 60 at
+  once), more where a deployment sets it lower, never less. A caller that waits what it is told
+  then has one write's worth of its allowance in use at any moment, the advance it just sent,
+  however long the slice is held: for the longest a call can hold one (`SLICE_REQUEST_S`) and
   beyond.
 
 Each runs on SQLite and Postgres (`db_target`). The console's side is in
@@ -40,8 +44,7 @@ import pytest
 from mendari.core import tenancy
 from mendari.core.agent_store import StoreError
 from mendari.evals import store_jobs
-from mendari.evals.harness import REQUEST_PATIENCE_S
-from mendari.evals.store_jobs import CLAIM_SECONDS, JobStore
+from mendari.evals.store_jobs import SLICE_REQUEST_S, JobStore
 from mendari.server import limits
 from mendari.server.limits import DEFAULT_RATES
 from mendari.server.store_routes import HELD_RETRY_S
@@ -49,9 +52,9 @@ from tests.test_job_steps import CASES, Counted
 from tests.test_store_jobs import _author, _copy, _job, _run
 from tests.test_store_uploads import ORG_A, Store, store_world
 
-# The longest one call can hold a job's slice: its claim, renewed for every wait a slice may
-# make part-way through a case (a slice killed while it waits leaves that much to run out).
-LONGEST_HELD_S = CLAIM_SECONDS + REQUEST_PATIENCE_S
+# The longest one call can hold a job's slice: its claim, which covers the slice's own time and
+# is never renewed (a slice killed leaves that much to run out).
+LONGEST_HELD_S = SLICE_REQUEST_S
 
 
 @pytest.fixture
@@ -68,7 +71,7 @@ def limited_world(
     yield from store_world(db_target, tmp_path, monkeypatch)
 
 
-def held_by_another_call(world: Store, job_id: str, seconds: float = CLAIM_SECONDS) -> None:
+def held_by_another_call(world: Store, job_id: str, seconds: float = SLICE_REQUEST_S) -> None:
     """The job's slice, claimed as a call under way claims it (`JobStore.advance`): its claim
     on the job's row, ending `seconds` from now."""
     until = (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
@@ -109,8 +112,9 @@ def test_a_slice_that_outlived_its_claim_says_the_call_that_has_it_now_holds_it(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slice that ran past its claim finds, as it saves its cases, that another call took the
-    slice: nothing of its own is kept, and it answers the job as it is. Advanced again at once,
-    the job is that other call's: the answer says so too."""
+    slice: nothing of its own is kept, and it answers the job as it is, with how many cases it
+    decided and could not keep (`lost`: it did not do nothing, re-check 7, n1). Advanced again
+    at once, the job is that other call's: the answer says so too."""
     made = Counted(world, monkeypatch)
     job_id = made.a_job()
     slice_ = JobStore._slice
@@ -123,7 +127,7 @@ def test_a_slice_that_outlived_its_claim_says_the_call_that_has_it_now_holds_it(
     monkeypatch.setattr(JobStore, "_slice", outlived)
     shown = made.advance(job_id)
     assert (shown["state"], shown["done"]) == ("running", 0)  # its cases were the other call's
-    assert 90 < shown["held_s"] <= 100
+    assert 90 < shown["held_s"] <= 100 and shown["lost"] == 1
 
 
 def test_a_slice_that_outlived_its_claim_names_no_wait_once_the_other_call_has_ended(
@@ -147,13 +151,15 @@ def test_a_slice_that_outlived_its_claim_names_no_wait_once_the_other_call_has_e
     monkeypatch.setattr(JobStore, "_slice", outlived)
     shown = made.advance(job_id)
     assert (shown["state"], shown["done"]) == ("running", 0) and "held_s" not in shown
+    assert shown["lost"] == 1  # it decided a case, and the other call's slice has it now
 
 
 def test_a_job_another_call_holds_is_not_failed_from_a_slice_that_lost_it_and_says_so(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slice that finds its job's dataset changed fails the job, unless the slice is another
-    call's by then: the job is left to that call, and the answer says it holds the slice."""
+    call's by then: the job is left to that call, and the answer says it holds the slice, and
+    that this call decided no case (`lost` 0: it took the slice, re-check 7, n1)."""
     made = Counted(world, monkeypatch)
     job_id = made.a_job()
 
@@ -164,7 +170,7 @@ def test_a_job_another_call_holds_is_not_failed_from_a_slice_that_lost_it_and_sa
     monkeypatch.setattr(JobStore, "_slice", changed)
     shown = made.advance(job_id)
     assert (shown["state"], shown["error"]) == ("running", None)
-    assert 90 < shown["held_s"] <= 100
+    assert 90 < shown["held_s"] <= 100 and shown["lost"] == 0
 
 
 def test_the_instant_that_found_the_slice_held_is_the_one_its_answer_counts_from(
@@ -248,8 +254,10 @@ def test_a_last_slice_that_outlived_its_claim_writes_no_report_of_cases_it_did_n
 def test_the_route_answers_a_held_slice_with_the_seconds_to_wait_beside_the_progress(
     world: Store,
 ) -> None:
-    """Through the route: `200` with the job's progress, `held`, `retry_after` and the words for
-    a person. The job itself holds none of them: they are that call's answer."""
+    """Through the route: `200` with the job's progress, `held`, `held_s` (the other call's
+    claim's end, in whole seconds rounded up: never renewed, so the slice is free by then, and a
+    caller waits no longer), `retry_after` and the words for a person. The job itself holds none
+    of them: they are that call's answer."""
     job = _job(world, version=_copy(world), dataset={"name": "examples"})
     advance = f"/api/store/jobs/{job['id']}/advance"
     held_by_another_call(world, job["id"], 118)
@@ -258,7 +266,7 @@ def test_the_route_answers_a_held_slice_with_the_seconds_to_wait_beside_the_prog
     shown = answer.json()
     assert (shown["state"], shown["done"], shown["total"]) == ("running", 0, 12)
     assert shown["held"] is True and shown["retry_after"] == HELD_RETRY_S == 15
-    assert "held_s" not in shown  # the claim's end is said in words, for a person
+    assert 100 <= shown["held_s"] <= 118  # that claim, as it runs now: rounded up
     said = re.fullmatch(
         "Another call holds this job's slice, so this one did nothing: it is running the slice "
         r"now, or ended without giving it back, and its claim ends in (\d+) s at the latest\. "
@@ -267,12 +275,13 @@ def test_the_route_answers_a_held_slice_with_the_seconds_to_wait_beside_the_prog
         shown["detail"],
     )
     assert said is not None, shown["detail"]
-    assert 100 <= int(said[1]) <= 118  # that claim, as it runs now: whole seconds, rounded up
+    assert int(said[1]) == shown["held_s"]  # the words and the number say the same end
     read = world.client.get(advance.removesuffix("/advance"), headers=_author(world)).json()
-    assert not {"held", "retry_after", "detail"} & set(read)  # said by the call alone
+    assert not {"held", "held_s", "retry_after", "detail"} & set(read)  # said by the call alone
     given_back(world, job["id"])
     done = _run(world, job["id"])
-    assert done["state"] == "done" and not {"held", "retry_after", "detail"} & set(done)
+    said_by_a_call = {"held", "held_s", "retry_after", "detail", "lost"}
+    assert done["state"] == "done" and not said_by_a_call & set(done)
 
 
 def test_the_wait_is_the_time_the_store_s_rate_limit_takes_to_give_one_write_back() -> None:
@@ -282,8 +291,8 @@ def test_the_wait_is_the_time_the_store_s_rate_limit_takes_to_give_one_write_bac
     rate = DEFAULT_RATES["store"]
     assert (rate.count, rate.seconds, rate.burst) == (240, 3600, 60)
     assert HELD_RETRY_S * 1000 == rate.interval_ms == 15_000
-    # The longest a call can hold a slice is waited out in 17 such waits.
-    assert LONGEST_HELD_S == 250 and -(-LONGEST_HELD_S // HELD_RETRY_S) == 17
+    # The longest a call can hold a slice is waited out in twenty such waits.
+    assert -(-LONGEST_HELD_S // HELD_RETRY_S) == 20
 
 
 @pytest.mark.parametrize(
@@ -321,10 +330,10 @@ def test_a_caller_that_waits_what_it_is_told_spends_none_of_its_allowance_on_a_h
     limited_world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rate limit on, at its default, and a slice held for the longest a call can hold one
-    (250 s). The caller advances the job, is told the slice is held, waits the seconds it is
-    told and asks again, as the console does. No advance is refused, and after each the
-    caller's bucket has one write in use: the advance it just sent, which the limit has given
-    back by the time it sends the next. When the slice is free the job goes on, and the caller
+    (`SLICE_REQUEST_S`). The caller advances the job, is told the slice is held, waits the
+    seconds it is told and asks again, as the console does. No advance is refused, and after
+    each the caller's bucket has one write in use: the advance it just sent, which the limit has
+    given back by the time it sends the next. When the slice is free the job goes on, and the caller
     still has its whole allowance: 60 writes at once, less those it sends."""
     world = limited_world
     now = [int(time.time() * 1000)]  # the limiter's clock, moved by the waits a caller makes
@@ -344,7 +353,7 @@ def test_a_caller_that_waits_what_it_is_told_spends_none_of_its_allowance_on_a_h
         assert in_use(world, now[0]) == 1, f"advance {sent}, {waited_s} s into the wait"
         now[0] += shown["retry_after"] * 1000  # it waits what it is told
         waited_s += shown["retry_after"]
-    assert sent == 17 and waited_s == 255  # a slice held 250 s: seventeen waits of 15 s
+    assert sent == 20 and waited_s == 300  # twenty waits of 15 s outlast the longest claim
     assert in_use(world, now[0]) == 0  # the wait gave back the write each advance took
     given_back(world, job["id"])
     went_on = world.client.post(advance, headers=author)
@@ -379,9 +388,13 @@ def test_asking_again_at_once_spends_the_allowance_where_waiting_does_not(
 def test_a_job_s_slice_is_a_case_at_least_so_a_call_that_takes_one_never_leaves_the_job_as_it_was(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What the rule above rests on: a call that takes the slice keeps a case at least, or
-    refuses in words of its own, so the only answers that leave a running job as it was are
-    those that say another call holds it."""
+    """What the console's rule rests on: a call that takes the slice keeps a case at least, or
+    answers in words of its own why it did not and when to advance again: a refusal; another
+    call that took the slice from it, with the cases it decided and could not keep (`lost`, n1);
+    a slice that had not the time for one case (`short_s`). None of those is "did nothing",
+    which a call says only where its first look found the slice held (re-check 7, n1: this
+    sentence said that answer was the only one, and another call taking a live slice from it
+    was one more). Here none of the others arises, and each call keeps a case."""
     made = Counted(world, monkeypatch)
     job_id = made.a_job()
     seen = []

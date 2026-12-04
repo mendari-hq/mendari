@@ -35,7 +35,7 @@ from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import HubError, MendariError, Unavailable, job_held, job_waits
+from mendari.errors import HubError, MendariError, Unavailable, job_held, job_short, job_waits
 from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
@@ -52,8 +52,8 @@ _TOP_LEVEL_ID = re.compile(r"^id:[^\n]*$", re.MULTILINE)
 # (`advance_job`; re-check 6, R6-1): the time the `store` rate limit takes to give one write back
 # at its default, 240 an hour, so 15 s (`server/limits.py`). A caller that waits what it is told
 # then has one write of its allowance in use at any moment, the advance it just sent, however
-# long the slice is held: for the 250 s one call can hold a slice at the most (a claim of 120 s,
-# renewed for 130 s of waiting part-way through a case), seventeen such waits, and beyond.
+# long the slice is held: for as long as one call can hold a slice at the most (its claim, which
+# covers the slice's whole request: `store_jobs.SLICE_REQUEST_S`), and beyond.
 HELD_RETRY_S = math.ceil(DEFAULT_RATES["store"].interval_ms / 1000)
 
 
@@ -689,15 +689,38 @@ def add_store_routes(
             job["retry_after"] = provider_s(turned.named_s)
             job["detail"] = job_waits(turned, done=job["done"], total=job["total"])
             log_waiting(job["retry_after"])
-        # Another call holds the job's slice, and this one did nothing: said beside the job's
-        # progress with the seconds to wait before asking again, so that no caller's loop sends
-        # its next advance at once (`JobStore._left_to`; re-check 6, R6-1).
+        # Another call holds the job's slice: said beside the job's progress with the seconds to
+        # wait before asking again, so that no caller's loop sends its next advance at once
+        # (`JobStore._left_to`; re-check 6, R6-1), and how long that call's claim still runs, in
+        # whole seconds rounded up: a claim covers its slice's whole request and is never
+        # renewed, so the slice is free by then at the latest, and a caller waits no longer
+        # (re-check 7, R7-1). What this call did is said as it was: nothing, from its first look,
+        # or the cases its own slice decided and lost to that call (`lost`; re-check 7, n1).
         claim_s = job.pop("held_s", None)
+        lost = job.get("lost")
         if claim_s is not None:
             job["held"] = True
+            job["held_s"] = math.ceil(claim_s)
             job["retry_after"] = held_wait_s
+        if (claim_s is not None or lost is not None) and job["state"] in ("queued", "running"):
             job["detail"] = job_held(
-                done=job["done"], total=job["total"], claim_s=claim_s, again_s=held_wait_s
+                done=job["done"],
+                total=job["total"],
+                claim_s=claim_s,
+                again_s=held_wait_s,
+                lost=lost,
+            )
+        # A slice that had not the time for one case: nothing was done, and the next advance,
+        # after the same wait, goes on (re-check 7, R7-1).
+        case_s = job.get("short_s")
+        if case_s is not None:
+            job["short_s"] = math.ceil(case_s)
+            job["retry_after"] = held_wait_s
+            job["detail"] = job_short(
+                done=job["done"],
+                total=job["total"],
+                case_s=case_s,
+                again_s=held_wait_s,
             )
         return job
 

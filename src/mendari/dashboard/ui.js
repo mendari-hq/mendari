@@ -226,7 +226,7 @@ export async function api(path, options = {}, asked = false) {
 // `waiting(seconds, job)` saying so meanwhile (`job`: the job as that slice left it, where the
 // answer was its progress), so that the next advance is answered and no call is turned away for
 // nothing: then the job is advanced again (after a `JobWaiting`), or handed back with its
-// progress. Only a wait a limit counted by the minute can ask for, and JOB_WAITS
+// progress. `waiting`'s third argument says why it waits: "limit", "held" or "time". Only a wait a limit counted by the minute can ask for, and JOB_WAITS
 // `JobWaiting` in a row at most: a longer one (a limit by the hour or the day), and every other
 // refusal, is the caller's to show. A case the job had paid for and dropped (`JobCaseUnfinished`)
 // is one of those: advanced again the job pays for its calls again, so nothing here does that
@@ -234,18 +234,25 @@ export async function api(path, options = {}, asked = false) {
 //
 // No advance follows at once one that did nothing. Where another call holds the job's slice (the
 // same job advanced from two places, or an advance whose answer never came while its slice still
-// runs) the server answers the job as it is, with `held` and the seconds to wait (`retry_after`:
-// 15, the time the agent store's rate limit takes to give one write back, so the waiting costs
-// the person none of their allowance). Those are waited here too, `waiting(seconds, job, true)`
-// saying so, and the job advanced again, until such waits in a row come to JOB_HELD_MOST_S:
-// seventeen waits of 15 s, which outlast the 250 s one call can hold a slice at the most (a
-// deployment that names a longer wait is waited for as long, not as often). Still held then,
-// another caller is advancing the job: its own words are the caller's to show, and the job is
-// still running. And an answer that leaves the job as the caller last saw it (`before`) with no
+// runs) the server answers the job as it is, with `held`, the seconds to wait (`retry_after`: 15,
+// the time the agent store's rate limit takes to give one write back, so the waiting costs the
+// person none of their allowance) and how long that call's claim still runs (`held_s`). A claim
+// covers its slice's whole request and is never renewed, so the slice is free once that claim has
+// ended: those waits are made here, `waiting(seconds, job, "held")` saying so, and the job advanced
+// again, until they come to the first such claim's end. Still held then, another caller is
+// advancing the job slice after slice: its own words are the caller's to show, and the job is
+// still running. A slice that had not the time for a case (`short_s`) says a wait too, and so is
+// advanced again after it (`waiting(seconds, job, "time")`). And an answer that leaves the job as the caller last saw it (`before`) with no
 // word of a wait at all is not followed at once either: JOB_HELD_S pass first.
+//
+// The console asks for a job only while the person is still there: `wanted()` is asked before
+// every advance, and once it says no nothing more is asked and the answer is null. The job keeps
+// everything it kept, and is advanced again from it. The job's own button asks while its view is
+// shown, the Evaluate dialog while it is open; `pausing(true)` as each wait begins, and
+// `pausing(false)` as it ends, let a dialog be closed while its job waits, and not while an
+// advance is under way.
 const JOB_WAIT_MOST_S = 70;
 const JOB_WAITS = 10;
-const JOB_HELD_MOST_S = 255;
 const JOB_HELD_S = 15;
 
 const jobWait = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
@@ -254,39 +261,50 @@ const waitedHere = (seconds) => seconds > 0 && seconds <= JOB_WAIT_MOST_S;
 // Whether a job has cases to decide or a report to write still: it has not ended.
 export const jobGoesOn = (job) => job?.state === "queued" || job?.state === "running";
 
-export async function advanceJob(id, waiting = () => {}, before = null) {
-  for (let waited = 0, heldFor = 0; ; ) {
+export async function advanceJob(id, { waiting = () => {}, before = null, wanted = () => true, pausing = () => {} } = {}) {
+  const pause = async (seconds) => {
+    pausing(true);
+    try {
+      await jobWait(seconds);
+    } finally {
+      pausing(false);
+    }
+  };
+  for (let waited = 0, heldFor = 0, heldMost = null; ; ) {
+    if (!wanted()) return null; // the person has left: nothing more is asked
     let job;
     try {
       job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, { method: "POST", body: "{}" });
     } catch (error) {
       const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
       if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;
-      waiting(seconds);
-      await jobWait(seconds);
+      waiting(seconds, null, "limit");
+      await pause(seconds);
       waited += 1;
       continue;
     }
     if (!jobGoesOn(job)) return job;
     const seconds = Number(job.retry_after);
     if (job.held) {
-      // Another call holds its slice, and this one did nothing: waited out, then asked again.
-      if (!waitedHere(seconds) || heldFor >= JOB_HELD_MOST_S) throw new Error(job.detail);
-      waiting(seconds, job, true);
-      await jobWait(seconds);
+      // Another call holds its slice, and this one did nothing: waited out, then asked again, until
+      // the claim it found has ended.
+      heldMost ??= Number(job.held_s);
+      if (!waitedHere(seconds) || !(heldFor < heldMost)) throw new Error(job.detail);
+      waiting(seconds, job, "held");
+      await pause(seconds);
       heldFor += seconds;
       continue;
     }
     if (!(seconds > 0)) {
-      if (before && job.done === before.done) await jobWait(JOB_HELD_S); // as it was, and no word why
+      if (before && job.done === before.done) await pause(JOB_HELD_S); // as it was, and no word why
       return job;
     }
-    // Its slice kept cases and then met the limit. A wait this loop does not make is a person's:
-    // the job's own words, as its `JobWaiting` says them, where advancing at once would be turned
-    // away again.
+    // Its slice kept cases and then met the limit, or had not the time for a case. A wait this loop
+    // does not make is a person's: the job's own words, as its `JobWaiting` says them, where
+    // advancing at once would be turned away again.
     if (!waitedHere(seconds)) throw Object.assign(new Error(job.detail), { status: 429, code: "JobWaiting", body: job });
-    waiting(seconds, job);
-    await jobWait(seconds);
+    waiting(seconds, job, job.short_s == null ? "limit" : "time");
+    await pause(seconds);
     return job;
   }
 }
@@ -588,12 +606,15 @@ export async function whileBusy(button, busyText, task) {
 
 // A change asked about first, in a modal: `title` (text), `body` (trusted HTML: escape what it
 // holds), Cancel (first, focused) and the `action` button (`danger` for what takes something
-// away). The action runs `run(form, relabel)`: its result closes the dialog and is what the
-// promise gives (true for an answer without a body); a refusal is said inside the dialog (nothing
-// under a modal is heard) and leaves it open. `relabel(text)` names the action anew from then on,
-// for a dialog whose first press made something and whose next one goes on with it. Cancel or
-// Escape gives null. Leaving the view closes it, unless its request is running (`data-busy`):
-// then it closes with the answer.
+// away). The action runs `run(form, relabel, pausing)`: its result closes the dialog and is what
+// the promise gives (true for an answer without a body); a refusal is said inside the dialog
+// (nothing under a modal is heard) and leaves it open. `relabel(text)` names the action anew from
+// then on, for a dialog whose first press made something and whose next one goes on with it.
+// Cancel or Escape gives null. Leaving the view closes it, unless its request is running
+// (`data-busy`): then it closes with the answer. A run that waits between its requests says so
+// (`pausing(true)`, then `pausing(false)` as it asks again): while it waits, Cancel, Escape and
+// leaving the view close the dialog, and the run sees that it is closed (its form no longer in the
+// page) and asks nothing more.
 let dialogs = 0;
 
 export function actionDialog({ title, body, action, danger = false, run }) {
@@ -621,6 +642,13 @@ export function actionDialog({ title, body, action, danger = false, run }) {
     let result = null;
     let label = action;
     const relabel = (text) => { label = text; };
+    // Between two of its requests a run may wait: then nothing is under way, and the dialog may close.
+    const pausing = (waits) => {
+      busy = !waits;
+      if (waits) delete dialog.dataset.busy;
+      else dialog.dataset.busy = "";
+      cancel.disabled = !waits;
+    };
     cancel.addEventListener("click", () => { if (!busy) dialog.close("cancel"); });
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); }); // not mid-request
     dialog.addEventListener("close", () => {
@@ -638,7 +666,7 @@ export function actionDialog({ title, body, action, danger = false, run }) {
       dialog.dataset.busy = "";
       cancel.disabled = true;
       try {
-        const answer = await whileBusy(act, `${label}…`, () => run(form, relabel));
+        const answer = await whileBusy(act, `${label}…`, () => run(form, relabel, pausing));
         result = answer ?? true;
         dialog.close();
       } catch (failure) {

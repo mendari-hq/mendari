@@ -16,7 +16,7 @@ tries in five, with 30 and 55 calls billed for nothing kept; only at 12 did anyt
 road finishes now, at 1 call a window as at 11, and the account answers 12 calls: none is billed
 twice for a case that is kept. Then what bounds the waiting: a request's run waits about two
 windows in all and says what the account answered; a job goes at the account's pace, pays for no
-call twice unasked, and holds its claim for a wait part-way through a case. And what a job at
+call twice unasked, and its claim covers a wait part-way through a case. And what a job at
 its account's limit costs the day's budget and its organization's quota (re-check 5, R5-4): each
 of its calls one count, as one run's, however its slices fall.
 
@@ -222,7 +222,7 @@ def test_the_route_waits_about_two_windows_in_all_then_says_what_the_account_ans
     said = answer.json()
     assert said["error"] == EvaluationCut.__name__
     detail = said["detail"]
-    assert "waited for the account as long as it may (2 min in all)" in detail
+    assert "waited for the account as long as it may (2 min 10 s in all)" in detail
     assert f"the account answered {account.answered} of its calls in 2 min" in detail
     assert "asked 8 cases at once" in detail and "starts it over" in detail
     assert "`limit`" in detail and "evaluation job" not in detail  # none is served here
@@ -583,19 +583,20 @@ def test_a_case_part_way_through_is_waited_out_and_the_job_advances_at_any_limit
     assert priced == CASES * CALLS_A_CASE and sent == priced + len(refusals)
 
 
-def test_a_slice_renews_its_claim_for_a_wait_part_way_through_a_case(
+def test_a_slice_s_claim_covers_a_wait_part_way_through_a_case(
     world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
 ) -> None:
-    """A slice outlives its claim no sooner for having waited: before it waits part-way through
-    a case it renews its claim by the wait, so the wait is not spent from the claim, and another
-    call that asks for the slice meanwhile finds it held and does nothing. One call a minute,
-    two calls a case, on the test's clock: the second call waits the minute out."""
+    """A slice outlives its claim no sooner for having waited: its claim covers its whole time,
+    every wait of it inside, and is never renewed, so another call that asks for the slice while
+    it waits part-way through a case finds it held and does nothing (re-check 7, R7-1: renewed
+    for such a wait only, a claim of two minutes ran out under a slow case all the same). One call
+    a minute, two calls a case, on the test's clock: the second call waits the minute out."""
     account = ByTheMinute(minute, 1)
     gateway(monkeypatch, account)
     jobs = jobs_on(world, calls_a_case=2, clock=minute)
     job_id = a_job(jobs, world)
-    hold = JobStore._hold
-    renewed: list[tuple[datetime, datetime, bool, dict[str, Any], int]] = []
+    turned_away = pace.Asking.turned_away
+    seen: list[tuple[datetime, dict[str, Any], int]] = []
 
     def claimed_until(job: str) -> datetime | None:
         with jobs.store._db.session(exclusive=False) as db:
@@ -604,31 +605,33 @@ def test_a_slice_renews_its_claim_for_a_wait_part_way_through_a_case(
             None if row["claimed_until"] is None else datetime.fromisoformat(row["claimed_until"])
         )
 
-    def watched(self: JobStore, org: str, job: str, claim: str, until: datetime) -> bool:
-        before = claimed_until(job)
-        assert before is not None
-        held = hold(self, org, job, claim, until)
-        other = self.advance(org, job)  # another call, while this one is about to wait
-        renewed.append((before, until, held, other, account.answered))
-        return held
+    def watched(self: pace.Asking, *args: Any, **kwargs: Any) -> None:
+        turned_away(self, *args, **kwargs)  # the wait is to be made: it fits
+        held = claimed_until(job_id)
+        assert held is not None
+        with tenancy.acting_for(ORG_A):
+            other = jobs.advance(ORG_A, job_id)  # another call, as this one is about to wait
+        seen.append((held, other, account.answered))
 
-    monkeypatch.setattr(JobStore, "_hold", watched)
+    monkeypatch.setattr(pace.Asking, "turned_away", watched)
     assert claimed_until(job_id) is None
     began = datetime.now(UTC)
     with tenancy.acting_for(ORG_A):
         state = jobs.advance(ORG_A, job_id)
     assert state["done"] == 1 and account.answered == 2
-    ((before, until, held, other, answered_then),) = renewed
-    assert held and until - before == timedelta(seconds=60)  # by the wait it was told
-    assert claimed_until(job_id) is None  # kept, and the claim given back
-    # The claim it was renewed from is the one this call took: 120 s from when it began.
+    ((held, other, answered_then),) = seen
+    # The claim this call took as it began, never renewed: the slice's own time.
     assert (
         timedelta(0)
-        <= before - began - timedelta(seconds=store_jobs.CLAIM_SECONDS)
-        < (timedelta(seconds=ENDED_WITHIN_S))
+        <= held - began - timedelta(seconds=store_jobs.SLICE_REQUEST_S)
+        < timedelta(seconds=ENDED_WITHIN_S)
     )
-    # The other call did nothing: it decided no case and sent no call.
+    assert claimed_until(job_id) is None  # kept, and the claim given back
+    # The other call did nothing: it decided no case, sent no call, and says how long the claim
+    # still runs.
     assert (other["state"], other["done"], answered_then) == ("running", 0, 1)
+    longest = store_jobs.SLICE_REQUEST_S
+    assert longest - ENDED_WITHIN_S < other["held_s"] <= longest
 
 
 def test_a_wait_longer_than_a_window_part_way_through_a_case_drops_it_and_says_so(
@@ -687,33 +690,38 @@ def test_a_slice_waits_part_way_through_a_case_no_longer_than_a_request_may(
         assert priced == account.answered == 3 and sent == 4  # paid once, counted once
         said[served is not None] = str(refused)
     for words in said.values():
-        assert "part-way through a case no more than 2 min in all" in words
+        assert "part-way through a case no more than 2 min 10 s in all" in words
         assert "one case of this job makes more calls than the account answers" in words
         assert "Raise the account's limit" in words
     assert "`mendari eval`" in said[True] and "mendari eval" not in said[False]
 
 
-def test_a_slice_s_cases_are_saved_while_its_renewed_claim_holds(
-    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+def test_a_slice_s_cases_are_saved_while_its_claim_holds(
+    world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A slice that waited part-way through a case renewed its claim by the wait, and the wait
-    was real time. Its cases are paid for: their save, where it meets a busy store, is tried
-    again while the claim holds, which is the claim as renewed, never the two minutes it was
-    first taken for, which the wait may already have used up (re-check 5, n7: the sum was
-    there, and no test held it). One call a minute and two calls a case, on the test's clock:
-    one wait of a minute."""
-    account = ByTheMinute(minute, 1)
-    gateway(monkeypatch, account)
-    jobs = jobs_on(world, calls_a_case=2, clock=minute)
-    decision_for = jobs.decision_for
-
-    def no_deadline_in_the_way(agent: Agent, variants: Any) -> Decision:
-        decision = decision_for(agent, variants)
-        decision.deadline_s = 100_000.0  # far off: the save is tried while the claim holds
-        return decision
-
-    jobs.decision_for = no_deadline_in_the_way
+    """A slice's cases are paid for: their save, where it meets a busy store, is tried again
+    while the claim holds and the deadline its decisions ran under allows, never past the claim
+    (re-check 5, n7: the claim's end is the bound; re-check 7, R7-1: the claim is the slice's own
+    time from its call's first look, and its cases left the save its room). The first look is
+    made here as if 250 s ago, so that the claim's end, 40 s from the save, comes before the
+    deadline's (100 s): the save's tries end by the claim's end, less the half second the pool's
+    check of a connection may take past what it is given."""
+    gateway(monkeypatch, Account(1000))
+    jobs = jobs_on(world, deadline_s=100)
     job_id = a_job(jobs, world)
+    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
+    first_look = [True]
+
+    class Ago:
+        """`time` as the job store reads it: its first look, made 250 s ago."""
+
+        @staticmethod
+        def monotonic() -> float:
+            if first_look[0]:
+                first_look[0] = False
+                return time.monotonic() - 250
+            return time.monotonic()
+
     retried = store_jobs.retried
     saved_until: list[float] = []
 
@@ -721,36 +729,16 @@ def test_a_slice_s_cases_are_saved_while_its_renewed_claim_holds(
         saved_until.append(until())
         return retried(work, until=until, first_s=first_s)
 
+    monkeypatch.setattr(store_jobs, "time", Ago)
     monkeypatch.setattr(store_jobs, "retried", watched)
     began = time.monotonic()
     with tenancy.acting_for(ORG_A):
         state = jobs.advance(ORG_A, job_id)
     ended = time.monotonic()
-    assert state["done"] == 1 and account.answered == 2
+    assert state["done"] == 1
     (until,) = saved_until  # the one save of its case
-    renewed = store_jobs.CLAIM_SECONDS + 60  # the claim, and the minute it was held for
-    assert began + renewed <= until <= ended + renewed
-
-
-def test_a_slice_that_cannot_renew_its_claim_does_not_wait(
-    world: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A wait the claim could not be renewed for is not made: waited all the same, it would be
-    spent from the claim, and another call could take the slice and pay for its cases again."""
-    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
-    monkeypatch.setattr(JobStore, "_hold", lambda *args: False)  # the store too busy to say
-    account = InAll(1, after=30)
-    gateway(monkeypatch, account)
-    jobs = jobs_on(world, calls_a_case=2)
-    began = time.monotonic()
-    job, refusals = advanced(jobs, a_job(jobs, world))
-    (refused,) = refusals
-    assert isinstance(refused, JobCaseUnfinished) and refused.why == "claim"
-    assert "could not hold its claim on the job for the wait" in str(refused)
-    assert "Advance it again in a moment" in str(refused)
-    assert "one case of this job makes more calls" not in str(refused)
-    assert (job["state"], job["done"]) == ("running", 0) and account.answered == 1
-    assert time.monotonic() - began < ENDED_WITHIN_S
+    claim_ends = store_jobs.SLICE_REQUEST_S - 250 - db.CHECK_FLOOR_S  # from the first look
+    assert began + claim_ends <= until <= ended + claim_ends
 
 
 # -- the property, in a minute's own proportions --------------------------------------------------

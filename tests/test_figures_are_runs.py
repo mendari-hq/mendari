@@ -193,7 +193,7 @@ TESTS_CUT = (
                 turned=TurnedAway(past="run", bound_s=130, named_s=60, answered=1, in_s=120),
             ),
             "This deployment's model provider turned their calls away at the account's rate "
-            "limit, and they waited for the account as long as they may (2 min in all): the "
+            "limit, and they waited for the account as long as they may (2 min 10 s in all): the "
             "account answered 1 of their calls in 2 min. Asked again, they start over, and the "
             "calls the account answers then are paid for again.",
         ),
@@ -224,8 +224,8 @@ def test_an_evaluation_s_refusal_reads_as_it_did() -> None:
         "The evaluation was cut short, so nothing of it was saved: its report would count the "
         "calls it had left as answers that failed, which reads safer than the agent is. What its "
         "model calls used is counted. This deployment's model provider turned its calls away at "
-        "the account's rate limit, and it waited for the account as long as it may (2 min in "
-        "all): the account answered 3 of its calls in 2 min. Asked again, it starts over, and "
+        "the account's rate limit, and it waited for the account as long as it may (2 min 10 s "
+        "in all): the account answered 3 of its calls in 2 min. Asked again, it starts over, and "
         "the calls the account answers then are paid for again."
     )
     assert str(cut_refusal(Stopping(), road="said only of a run that waited")) == (

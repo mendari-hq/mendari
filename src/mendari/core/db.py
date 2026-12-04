@@ -183,6 +183,14 @@ def within(until: float | Callable[[], float] | None) -> Iterator[None]:
         _UNTIL.reset(token)
 
 
+def time_left() -> float | None:
+    """What this context's waits have left (`_left`): the seconds before the instant they must end
+    by (`within`), else before a stop's drain ends; None while the process serves outside any
+    such block. For a wait of Mendari's own that is not the database's, held to the same instant
+    (`server/app.py` `quota_alert`: the post of a quota's alert from a job's slice)."""
+    return _left()
+
+
 def _left() -> float | None:
     """The seconds left before the instant this context's waits must end by (`within`), a
     millisecond at least. Outside one, once the process was told to stop with a drain

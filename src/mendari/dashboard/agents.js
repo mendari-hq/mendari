@@ -306,25 +306,39 @@ async function evaluate(digest, name) {
       <select id="evaluate-dataset" name="labelled">${datasets.map((d) => `<option>${esc(d)}</option>`).join("")}</select></div>
       <p class="muted" data-progress aria-live="polite"></p>`,
     action: "Evaluate",
-    run: async (form, relabel) => {
+    run: async (form, relabel, pausing) => {
       const progress = form.querySelector("[data-progress]");
       if (!job) {
         job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
         form.labelled.disabled = true; // the job's dataset now: advanced again, it evaluates no other
         relabel("Advance again");
       }
+      // The dialog asks for its job while it is open, and only then (`wanted`, before every
+      // advance): closing it while the job waits is how its waits are cancelled. The job keeps
+      // every case it decided, and stays under Results with its own button.
+      const wanted = () => form.isConnected;
       for (let i = 0; i < 2000 && jobGoesOn(job); i += 1) {
         const decided = `${job.done} of ${job.total} cases decided`;
         progress.textContent = `${decided}…`;
         // At the model account's rate limit the job waits the provider's own time and goes on:
         // said with how far it is now, where the slice that met the limit kept cases. Where
         // another call holds its slice, the seconds the server says pass before it is asked again.
-        job = await advanceJob(job.id, (seconds, now, held) => {
-          const far = now ? `${now.done} of ${now.total} cases decided` : decided;
-          progress.textContent = held
-            ? `${far}. Another call is running this job: asking again in ${seconds} s…`
-            : `${far}. Waiting ${seconds} s for the model account's rate limit…`;
-        }, job);
+        const next = await advanceJob(job.id, {
+          waiting: (seconds, now, why) => {
+            const far = now ? `${now.done} of ${now.total} cases decided` : decided;
+            const said = {
+              limit: `Waiting ${seconds} s for the model account's rate limit`,
+              held: `Another call is running this job: asking again in ${seconds} s`,
+              time: `The job's slice had not the time for a case: asking again in ${seconds} s`,
+            }[why];
+            progress.textContent = `${far}. ${said}, while this dialog is open. Cancel stops asking; the job keeps what it decided.`;
+          },
+          before: job,
+          wanted,
+          pausing,
+        });
+        if (!next) return null; // closed while it waited: nothing more is asked
+        job = next;
       }
       if (jobGoesOn(job)) {
         // The loop is spent and the job has not ended: it keeps every case it decided, and the

@@ -353,15 +353,23 @@ async function showResults(body) {
   }
 }
 
+// The job's own button: it asks for the job while its view is shown, and only then (`wanted`,
+// before every advance, after each wait too). Leaving the view stops the asks: the job keeps every
+// case it decided, and its button advances it again from them.
+const WAITING_WORDS = {
+  limit: (seconds) => `Waiting ${seconds} s for the model account's rate limit: the job goes on after, while this view is open`,
+  held: (seconds) => `Another call is running this job: asking again in ${seconds} s, while this view is open`,
+  time: (seconds) => `The job's slice had not the time for a case: asking again in ${seconds} s, while this view is open`,
+};
+
 async function runJob(id, anchor) {
   let job = null;
+  const wanted = () => !anchor || anchor.isConnected;
   for (let i = 0; i < 1000; i += 1) {
-    if (anchor && !anchor.isConnected) return;
     // At the model account's rate limit the job waits the provider's own time and goes on; where
     // another call holds its slice, the seconds the server says pass before it is asked again.
-    job = await advanceJob(id, (seconds, now, held) => toast(held
-      ? `Another call is running this job: asking again in ${seconds} s`
-      : `Waiting ${seconds} s for the model account's rate limit: the job goes on after`), job);
+    job = await advanceJob(id, { waiting: (seconds, now, why) => toast(WAITING_WORDS[why](seconds)), before: job, wanted });
+    if (!job) return; // the view was left: nothing more is asked
     if (!jobGoesOn(job)) {
       toast(job.state === "done" ? "Job done: its report is kept" : `Job ${job.state}: ${job.error ?? ""}`);
       return;

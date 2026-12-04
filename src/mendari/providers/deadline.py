@@ -175,6 +175,9 @@ _OURS: ContextVar[bool] = ContextVar("deadline_block_of_ours", default=False)
 # The seconds that were Mendari's own so far, in this context, where only the agent's side counts
 # (`not_the_agents`): each case of a run reads it before and after (`own_s`).
 _OWN: ContextVar[float] = ContextVar("deadline_mendaris_own_s", default=0.0)
+# When the block of Mendari's own under way began (`ours`), where only the agent's side counts:
+# its time so far moves the deadline's instant once it ends (`agents_left`).
+_BLOCK: ContextVar[float | None] = ContextVar("deadline_block_began", default=None)
 
 
 @contextmanager
@@ -208,9 +211,11 @@ def ours() -> Iterator[None]:
     with patterns.outside_the_budget():
         token = _OURS.set(True)
         began = _now()
+        block = _BLOCK.set(began if _AGENTS_SIDE.get() else None)
         try:
             yield
         finally:
+            _BLOCK.reset(block)
             _OURS.reset(token)
             not_the_agents(_now() - began)
 
@@ -231,6 +236,21 @@ def not_the_agents(seconds: float, cpu_s: float = 0.0) -> None:
     instant = _DEADLINE.get()
     if instant is not None:
         _DEADLINE.set(instant + seconds)
+
+
+def agents_left() -> float | None:
+    """What the decision under way still owes its agent's side, in seconds (0 or less once its
+    deadline has passed); None outside a deadline. Where only the agent's side counts, a block of
+    Mendari's own under way (`ours`) is Mendari's from its start, since the instant moves by its
+    whole time once it ends: the agent is owed what was left when the block began. The stop's
+    drain is not counted: it ends the work anyway. What a job's slice holds its own waits by, so
+    that the agent's whole side, after them, still ends inside the slice's time
+    (`evals/store_jobs.py`)."""
+    instant = _DEADLINE.get()
+    if instant is None:
+        return None
+    began = _BLOCK.get()
+    return instant - (_now() if began is None else began)
 
 
 def own_s() -> float:
