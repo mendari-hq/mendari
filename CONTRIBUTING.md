@@ -112,8 +112,15 @@ hand:
   the client tools fail that test until a person reads them in. A compose command that starts
   or builds names each file with `-f`, from a folder the test knows: no `cd` or `pushd` in its
   step, no `defaults.run.working-directory` for its job or workflow, and none of Compose's own
-  `COMPOSE_` variables set. It reads a workflow's own lines, not a script a step runs or a
-  command run through another program (`bash -c`): start containers in a workflow's own lines.
+  `COMPOSE_` variables set. A name is a job's own image only once a build the test reads binds
+  it in that job (`docker build -t`, or `skopeo copy` into Docker of an archive a build of the
+  job wrote), never in another job or before it; any other command that binds a name (`docker
+  tag`, `image tag`, `load`, `import`, `commit`, a `pull` or `save` of a name the job built)
+  fails. A `shell:` other than GitHub's own (`bash`, `sh`, `pwsh`, `python`, `cmd`,
+  `powershell`), a step's or a job's or the workflow's `defaults.run`, fails; a local action
+  (`uses: ./...`) is read as the job's own steps, and one that is not composite fails. It reads a
+  workflow's own lines and its local actions', not a script a step runs or a command run
+  through another program (`bash -c`): start containers in a workflow's own lines.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves

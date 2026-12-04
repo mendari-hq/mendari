@@ -6,6 +6,7 @@ steps, services and images from slipping back to tags."""
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shlex
@@ -82,10 +83,27 @@ def _scripts(path: Path) -> Iterator[str]:
             yield step["run"]
 
 
+class _Script(io.StringIO):
+    """A script as `shlex` reads it, but for a comment: shlex reads one with `readline`, which took
+    its line's newline too, so the command on the next line was read as words of the commented
+    one, unread (found in the eleventh fix round: `echo starting  # a note` and, on the next line,
+    a `docker run` of another Postgres passed; `skopeo --version  # ...` in release.yml hid the
+    build below it). The newline is left to end the command."""
+
+    def readline(self, size: int | None = -1) -> str:  # type: ignore[override]  # typeshed's IOBase
+        line = super().readline(-1 if size is None else size)
+        if line.endswith("\n"):
+            self.seek(self.tell() - 1)
+            return line[:-1]
+        return line
+
+
 def _tokens(script: str) -> list[str]:
     """Shell words, with command separators as their own tokens (newlines included, since a
-    newline ends a command unless escaped)."""
-    lexer = shlex.shlex(script.replace("\\\n", " "), posix=True, punctuation_chars=PUNCTUATION)
+    newline ends a command unless escaped, a comment's too)."""
+    lexer = shlex.shlex(
+        _Script(script.replace("\\\n", " ")), posix=True, punctuation_chars=PUNCTUATION
+    )
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     return list(lexer)
@@ -373,15 +391,33 @@ OTHER_IMAGES = {
     "infernocommunity/fhirpath-service": "Inferno's FHIRPath service",
     "nginx": "the sandboxes' front",
 }
-# The tools that start a container, and their commands that start none, which this test reads
-# past; any other of their commands fails until the test reads it (the seventh re-check's finding
-# 8: `docker container run` and `podman run` started an image unread).
+# The tools that start a container, and their commands that start none and bind no name, which
+# this test reads past; any other of their commands fails until the test reads it (the seventh
+# re-check's finding 8: `docker container run` and `podman run` started an image unread).
 CONTAINER_TOOLS = {"docker", "podman", "nerdctl"}
 QUIET = {
-    "logs", "exec", "ps", "inspect", "network", "stop", "rm", "rmi", "images", "image", "pull",
-    "push", "tag", "login", "logout", "save", "load", "volume", "version", "info", "cp", "kill",
-    "wait",
+    "logs", "exec", "ps", "inspect", "network", "stop", "rm", "rmi", "images", "push", "login",
+    "logout", "volume", "version", "info", "cp", "kill", "wait",
 }  # fmt: skip
+# The commands of a tool's `image` group that start none and bind no name; its `build` is read as a
+# build is, and its other commands as the tool's own of their names.
+IMAGE_QUIET = {"ls", "list", "inspect", "rm", "remove", "prune", "history", "push"}
+# A name is the job's own image only once a build the test reads binds it there (`_bound`). What
+# else binds a name to an image fails until the test reads it (the ninth re-check's finding 2:
+# `docker tag` and `docker image tag` bound the name of the engine image a workflow builds to
+# another Postgres, which a `docker run` of that name then started unread). A `pull` binds the
+# name it pulls, and a `save` writes an image out by its name for a `load` elsewhere: each fails
+# where it names an image the job built, and starts nothing otherwise.
+BINDS = {"tag", "load", "import", "commit"}
+BY_NAME = {"pull", "save"}
+# The shells GitHub runs a step's script with, by its own names for them: any other `shell:` runs
+# the script through a program this test does not read (the ninth re-check's finding 2: a job's
+# `defaults.run.shell` of `docker run ... {0}` started another Postgres unread).
+GITHUB_SHELLS = {"bash", "sh", "pwsh", "python", "cmd", "powershell"}
+# The commands of skopeo a workflow runs: a copy is read (`_copied`), and the others start nothing.
+SKOPEO_COMMANDS = {"copy", "inspect", "--version"}
+# Where a step's local action (`uses: ./...`) is read from: the repository's root.
+REPOSITORY = ROOT
 COMPOSE_QUIET = {"logs", "exec", "down", "ps", "config", "pull", "stop", "rm", "kill"}
 COMPOSE_OPTIONS = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--ansi"}
 # A compose command that starts containers or builds images: it names each file it reads with
@@ -617,59 +653,207 @@ def _build_images(arguments: list[str], folder: Path, said: str, unknown: str) -
 
 
 def _started(path: Path) -> Iterator[tuple[str, str]]:
-    """Each image a workflow starts, with where it does, but those it builds: by a container
-    tool, a job's `services:` or `container:`, an action, BuildKit (an SBOM's generator), a
-    registry copied from, or a compose file it brings up. Its scripts are read command by
-    command (`_commands`): a container tool's command, a program the test does not read
-    (`UNREAD_TOOLS`), Postgres's server, a service manager, and a package manager's install of
-    Postgres beyond its client tools each fail, or are read."""
-    built = {_shell_name(tag) for script in _scripts(path) for tag in _docker_built_tags(script)}
+    """Each image a workflow starts, with where it does, but those its job built: by a container
+    tool, a job's `services:` or `container:`, an action (a local one's steps read as the job's
+    own: `_steps_of`), BuildKit (an SBOM's generator), a registry copied from, or a compose file it
+    brings up. Each job's steps are read in order, each script command by command (`_commands`):
+    a name is the job's own image only once a build the test reads binds it in that job (`docker
+    build -t`, or `skopeo copy` into Docker of an archive a build of the job wrote), never in
+    another job, nor before (the ninth re-check's finding 2). Any other command that binds a name
+    fails (`BINDS`, and `BY_NAME` of a name the job built), and so do a container tool's command
+    the test does not read, a program it does not read (`UNREAD_TOOLS`), Postgres's server, a
+    service manager, a package manager's install of Postgres beyond its client tools, and a shell
+    other than GitHub's own (a step's, its job's or the workflow's `defaults.run`)."""
     workflow = _workflow(path)
+    _held_to_github_s_shells(workflow, f"{path.name}: the workflow's defaults")
     for job_name, job in workflow["jobs"].items():
         where = f"{path.name}: {job_name}"
-        for image, _ in _job_images(job):
-            if _shell_name(image) not in built:
-                yield image, where
+        _held_to_github_s_shells(job, f"{where}: the job's defaults")
+        for image in _job_images(job):  # they start before any step
+            yield image, where
         defaults = [
             f"{level}'s `defaults.run.working-directory`"
             for level, held in (("the workflow", workflow), ("the job", job))
             if "working-directory" in held.get("defaults", {}).get("run", {})
         ]
-        for step in job.get("steps", []):
-            folder = ROOT / step.get("working-directory", ".")
-            script = step.get("run", "")
-            for generator in re.findall(r"type=sbom,generator=([^\s\",]+)", script):
-                yield generator, where
-            moves = [" ".join(w) for w in _commands(script) if _program(w)[0] in FOLDER_MOVERS]
-            unknown = f"`{moves[0]}` moves the step" if moves else ", ".join(defaults)
-            for words in _commands(script):
-                program, arguments = _program(words)
-                said = f"{where}: `{' '.join(words)}`"
-                assert program not in UNREAD_TOOLS, f"{said}: a tool this test does not read"
-                assert program not in POSTGRES_SERVERS, f"{said}: starts a Postgres of the runner"
-                assert program not in SERVICE_MANAGERS, f"{said}: a service, which may be Postgres"
-                if program in PACKAGE_MANAGERS and POSTGRES_WORD.search(" ".join(arguments)):
-                    assert (program, " ".join(arguments)) in CLIENT_TOOLS, f"{said}: not a client"
-                if program in CONTAINER_TOOLS:
-                    for image, builds in _tool_images(arguments, folder, said, unknown):
-                        if not builds and _shell_name(image) not in built:
-                            yield image, where
-                elif POSTGRES_WORD.search(" ".join(words)) and program not in POSTGRES_CLIENTS:
-                    assert (program, " ".join(arguments)) in CLIENT_TOOLS, (
-                        f"{said}: names Postgres in a command this test does not read"
-                    )
+        built: set[str] = set()  # each name a build of the job has bound, so far
+        archives: set[str] = set()  # each archive a build of the job has written, so far
+        for step, at in _steps_of(job.get("steps", []), where):
+            yield from _step_started(step, at, ", ".join(defaults), built, archives)
+
+
+def _step_started(
+    step: dict[str, Any], where: str, defaults: str, built: set[str], archives: set[str]
+) -> Iterator[tuple[str, str]]:
+    """The images a step starts (`_started`), in order: the action it uses, and its script's,
+    command by command, each name it binds and each archive it writes added to its job's as it
+    goes (`built`, `archives`)."""
+    shell = step.get("shell")
+    assert shell is None or shell in GITHUB_SHELLS, (
+        f"{where}: runs a script through `{shell}`, which this test does not read"
+    )
+    uses, given = step.get("uses", ""), step.get("with", {})
+    if uses.startswith("docker://"):
+        yield uses.removeprefix("docker://"), where
+    if uses.startswith("docker/setup-qemu-action@"):
+        yield given.get("image", "tonistiigi/binfmt:latest"), where
+    if uses.startswith("docker/setup-buildx-action@"):
+        options = dict(o.split("=", 1) for o in given.get("driver-opts", "").split())
+        yield options.get("image", "moby/buildkit:buildx-stable-1"), where
+    folder = ROOT / step.get("working-directory", ".")
+    script = step.get("run", "")
+    for generator in re.findall(r"type=sbom,generator=([^\s\",]+)", script):
+        yield generator, where
+    moves = [" ".join(w) for w in _commands(script) if _program(w)[0] in FOLDER_MOVERS]
+    unknown = f"`{moves[0]}` moves the step" if moves else defaults
+    for words in _commands(script):
+        program, arguments = _program(words)
+        said = f"{where}: `{' '.join(words)}`"
+        assert program not in UNREAD_TOOLS, f"{said}: a tool this test does not read"
+        assert program not in POSTGRES_SERVERS, f"{said}: starts a Postgres of the runner"
+        assert program not in SERVICE_MANAGERS, f"{said}: a service, which may be Postgres"
+        if program in PACKAGE_MANAGERS and POSTGRES_WORD.search(" ".join(arguments)):
+            assert (program, " ".join(arguments)) in CLIENT_TOOLS, f"{said}: not a client"
+        if program in CONTAINER_TOOLS:
+            for image, builds in _tool_images(arguments, folder, said, unknown, built):
+                if not builds and _shell_name(image) not in built:
+                    yield image, where
+            built.update(_bound(arguments))
+            archives.update(_written(arguments))
+        elif program == "skopeo":
+            yield from ((image, where) for image in _copied(arguments, said, built, archives))
+        elif POSTGRES_WORD.search(" ".join(words)) and program not in POSTGRES_CLIENTS:
+            assert (program, " ".join(arguments)) in CLIENT_TOOLS, (
+                f"{said}: names Postgres in a command this test does not read"
+            )
+
+
+def _held_to_github_s_shells(holder: dict[str, Any], where: str) -> None:
+    """A workflow's or a job's `defaults.run.shell` is one of GitHub's own shells, or fails: any
+    other runs every script of it through a program this test does not read."""
+    shell = holder.get("defaults", {}).get("run", {}).get("shell")
+    assert shell is None or shell in GITHUB_SHELLS, (
+        f"{where}: runs its scripts through `{shell}`, which this test does not read"
+    )
+
+
+def _steps_of(
+    steps: list[dict[str, Any]], where: str, seen: tuple[str, ...] = ()
+) -> Iterator[tuple[dict[str, Any], str]]:
+    """A job's steps as it runs them, each with where it is: a local action's (`uses: ./...`) read
+    in its place, as the job's own (the ninth re-check's finding 2: a step's local action started
+    another Postgres, passed over unread). One that is not composite, which runs code or an image
+    this test does not read, fails, and so does one that uses itself."""
+    for step in steps:
+        uses = step.get("uses", "")
+        if not (isinstance(uses, str) and uses.startswith("./")):
+            yield step, where
+            continue
+        runs = _local_action(uses, where).get("runs", {})
+        assert runs.get("using") == "composite", (
+            f"{where}: {uses} runs {runs.get('using')!r}, which this test does not read"
+        )
+        assert uses not in seen, f"{where}: {uses} uses itself"
+        yield from _steps_of(runs.get("steps", []), f"{where}: {uses}", (*seen, uses))
+
+
+def _local_action(uses: str, where: str) -> dict[str, Any]:
+    """A local action's `action.yml` (or `action.yaml`), from the repository's root; one this test
+    cannot read fails."""
+    folder = REPOSITORY / uses
+    found = [folder / name for name in ("action.yml", "action.yaml") if (folder / name).is_file()]
+    assert len(found) == 1, f"{where}: {uses}, a local action this test cannot read"
+    loaded = yaml.safe_load(found[0].read_text())
+    assert isinstance(loaded, dict), f"{where}: {uses}"
+    return loaded
+
+
+def _local_actions(path: Path) -> list[tuple[str, dict[str, Any]]]:
+    """Each local action a workflow's steps use, with those its own steps use, as it is written."""
+    found: dict[str, dict[str, Any]] = {}
+    for job in _workflow(path)["jobs"].values():
+        pending = [step.get("uses", "") for step in job.get("steps", [])]
+        while pending:
+            uses = pending.pop()
+            if isinstance(uses, str) and uses.startswith("./") and uses not in found:
+                found[uses] = _local_action(uses, path.name)
+                pending += [s.get("uses", "") for s in found[uses].get("runs", {}).get("steps", [])]
+    return sorted(found.items())
+
+
+def _bound(arguments: list[str]) -> set[str]:
+    """The names a container tool's command binds to an image the test reads: a build's tags
+    (`build` or `image build`, its `-t` or `--tag`). A `buildx build` binds none: it loads its
+    image into the tool only as its builder and options say."""
+    if arguments[:1] == ["build"]:
+        options = arguments[1:]
+    elif arguments[:2] == ["image", "build"]:
+        options = arguments[2:]
+    else:
+        return set()
+    names = set()
+    for at, word in enumerate(options):
+        option, _, value = word.partition("=")
+        if option in ("-t", "--tag"):
+            names.add(_shell_name(value or options[at + 1]))
+    return names
+
+
+def _written(arguments: list[str]) -> set[str]:
+    """The archives a build writes (`--output` or `-o`, its `dest=`), each as the shell names it."""
+    if not ("build" in arguments[:1] or arguments[1:2] == ["build"]):
+        return set()
+    found = set()
+    for at, word in enumerate(arguments):
+        option, _, value = word.partition("=")
+        if option in ("-o", "--output"):
+            given = value or (arguments[at + 1] if at + 1 < len(arguments) else "")
+            found |= {
+                _shell_name(part.removeprefix("dest="))
+                for part in given.split(",")
+                if part.startswith("dest=")
+            }
+    return found
+
+
+def _copied(arguments: list[str], said: str, built: set[str], archives: set[str]) -> Iterator[str]:
+    """What a skopeo command starts and binds: a copy's source from a registry (`docker://`) is an
+    image it starts; a copy into Docker (`docker-daemon:`) binds its name to the image of an
+    archive a build of the job wrote (`archives`), and to nothing else this test reads, or fails.
+    A command of skopeo's this test does not read fails."""
+    command = arguments[0] if arguments else ""
+    assert command in SKOPEO_COMMANDS, f"{said}: a command of skopeo's this test does not read"
+    if command != "copy":
+        return
+    source, destination = [word for word in arguments[1:] if not word.startswith("-")][-2:]
+    if source.startswith("docker://"):
+        yield source.removeprefix("docker://")
+    if destination.startswith("docker-daemon:"):
+        kind, _, archive = source.partition(":")
+        archive = _shell_name(archive.split(":")[0])
+        assert kind in ("oci-archive", "docker-archive") and archive in archives, (
+            f"{said}: binds a name to an image no build of the job wrote, which this test does "
+            "not read"
+        )
+        built.add(_shell_name(destination.removeprefix("docker-daemon:")))
 
 
 def _tool_images(
-    arguments: list[str], folder: Path, said: str, unknown: str
+    arguments: list[str], folder: Path, said: str, unknown: str, built: set[str]
 ) -> Iterator[tuple[str, bool]]:
     """The images a container tool's command starts, each with whether it is built there: a
     `run` or a `create`, as itself or under `container`; a compose file brought up; and what a
     build builds from (`docker build`, `buildx build`, `image build`: each base is an image it
-    starts); none for a command that starts none (`QUIET`). Any other command fails, and so does
-    one that reads a file where the folder is not known (`unknown`)."""
+    starts); none for a command that starts none and binds no name (`QUIET`, `IMAGE_QUIET`). A
+    command that binds a name to an image no build the test reads made (`BINDS`), a `pull` or a
+    `save` of a name the job built (`built`), any other command, and one that reads a file where
+    the folder is not known (`unknown`) each fail."""
     if arguments[:1] == ["container"]:
         arguments = arguments[1:]
+    if arguments[:1] == ["image"] and arguments[1:2] != ["build"]:
+        if arguments[1:2] and arguments[1] in IMAGE_QUIET:
+            return
+        arguments = arguments[1:]  # `image tag`, `image pull`...: read as the tool's own
     command = arguments[0] if arguments else ""
     if command in ("run", "create"):
         yield _container_image(arguments[1:]), False
@@ -679,44 +863,39 @@ def _tool_images(
         start = 1 if command == "build" else 2
         for base in _build_images(arguments[start:], folder, said, unknown):
             yield base, False
+    elif command in BINDS:
+        pytest.fail(f"{said}: binds a name to an image no build this test reads made")
+    elif command in BY_NAME:
+        named = {_shell_name(word) for word in arguments[1:] if not word.startswith("-")}
+        assert not named & built, f"{said}: names an image the job built, binding or writing it"
     else:
         assert command in QUIET and command != "buildx", (
             f"{said}: a command of a container tool this test does not read"
         )
 
 
-def _job_images(job: dict[str, Any]) -> Iterator[tuple[str, str]]:
-    """The images a job names outside its scripts: its services', its container's, a `docker://`
-    action's, and those the QEMU and buildx actions pull."""
+def _job_images(job: dict[str, Any]) -> Iterator[str]:
+    """The images a job starts before its steps: its services' and its container's."""
     for service in job.get("services", {}).values():
-        yield service["image"], "service"
+        yield service["image"]
     if "container" in job:
         container = job["container"]
-        yield (container if isinstance(container, str) else container["image"]), "container"
-    for step in job.get("steps", []):
-        uses, given = step.get("uses", ""), step.get("with", {})
-        if uses.startswith("docker://"):
-            yield uses.removeprefix("docker://"), "action"
-        if uses.startswith("docker/setup-qemu-action@"):
-            yield given.get("image", "tonistiigi/binfmt:latest"), "action"
-        if uses.startswith("docker/setup-buildx-action@"):
-            options = dict(o.split("=", 1) for o in given.get("driver-opts", "").split())
-            yield options.get("image", "moby/buildkit:buildx-stable-1"), "action"
-        for source, _ in _skopeo_copies(step.get("run", "")):
-            if source.startswith("docker://"):
-                yield source.removeprefix("docker://"), "copied"
+        yield container if isinstance(container, str) else container["image"]
 
 
 def _named_otherwise(path: Path) -> list[str]:
-    """Each place a workflow names Postgres outside a script, a step's or a job's name, and a
-    job's services (whose images `_started` reads): what is left must start nothing, a
-    connection's address (`CONNECTION`), or the test fails."""
+    """Each place a workflow, or a local action it uses, names Postgres outside a script, a
+    step's or a job's name, and a job's services (whose images `_started` reads): what is left
+    must start nothing, a connection's address (`CONNECTION`), or the test fails. A `run` that is
+    a mapping (a `defaults.run`, its `shell` and folder) is read here (the ninth re-check's
+    finding 2)."""
     found = []
 
     def walk(value: object, where: str) -> None:
         if isinstance(value, dict):
             for key, held in value.items():
-                if key in ("run", "name", "services") or (key == "uses" and isinstance(held, str)):
+                script = key in ("run", "uses") and isinstance(held, str)  # read by `_started`
+                if key in ("name", "services") or script:
                     continue
                 if POSTGRES_WORD.search(str(key)):
                     found.append(f"{where}: {key}")
@@ -728,6 +907,8 @@ def _named_otherwise(path: Path) -> list[str]:
             found.append(f"{where}: {value}")
 
     walk(_workflow(path), path.name)
+    for uses, action in _local_actions(path):
+        walk(action, f"{path.name}: {uses}")
     return found
 
 
@@ -748,11 +929,19 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     `COMPOSE_` variables set); every base of every image a workflow or a compose file builds is
     an image it starts (`_built_from`), and a frontend BuildKit would run for a build (`# syntax=`,
     `BUILDKIT_SYNTAX`) fails; and a job that calls a workflow of another repository
-    calls an action of `ACTIONS`. It reads a workflow's own lines: a command run through another
-    program (`bash -c`, `xargs`, a script the step runs) is not read, nor a program its lists do
-    not name (a limit). Dependabot reads the compose files
-    and none of CI's lines, so a pull request of its own that moves only the installs fails here
-    until a person moves CI's lines with them (`.github/dependabot.yml` says so)."""
+    calls an action of `ACTIONS`. The ninth's finding 2: three more ways in a workflow's own lines
+    passed. So a name is the job's own image only once a build the test reads binds it in that
+    job, and any other command that binds a name fails (`docker tag`, `image tag`, `load`,
+    `import`, `commit`, a `pull` or `save` of a name the job built, a `skopeo copy` into Docker of
+    what no build of the job wrote); a `shell:` other than GitHub's own fails, a step's, its job's
+    or the workflow's `defaults.run`, which `_named_otherwise` reads too; and a local action's
+    steps are read as the job's own, and one that is not composite fails. And a comment no longer
+    hides the command on the line after it (found in the eleventh fix round). It reads a
+    workflow's own lines and its local actions': a command run through another program (`bash
+    -c`, `xargs`, a script the step runs) is not read, nor a program its lists do not name (a
+    limit). Dependabot reads the compose files and none of CI's lines, so a pull request of its
+    own that moves only the installs fails here until a person moves CI's lines with them
+    (`.github/dependabot.yml` says so)."""
     shipped = {
         service["image"]
         for path in INSTALLS
@@ -764,7 +953,8 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     composing = [
         f"{path.name}: {each}"
         for path in WORKFLOWS
-        for each in re.findall(r"\bCOMPOSE_[A-Z_]+", json.dumps(_workflow(path)))
+        for data in [_workflow(path), *(action for _, action in _local_actions(path))]
+        for each in re.findall(r"\bCOMPOSE_[A-Z_]+", json.dumps(data))
     ]
     assert not composing, f"a workflow sets Compose's own variables: {composing}"
     assert len(shipped) == 1, shipped
@@ -790,7 +980,11 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     used = {
         held["uses"].partition("@")[0]
         for path in WORKFLOWS
-        for held in [*_steps(path), *_workflow(path)["jobs"].values()]  # a job: a workflow it calls
+        for held in [
+            *_steps(path),
+            *_workflow(path)["jobs"].values(),  # a job: a workflow it calls
+            *(step for _, action in _local_actions(path) for step in action["runs"]["steps"]),
+        ]
         if "uses" in held and not held["uses"].startswith(("./", "docker://"))
     }
     assert used <= ACTIONS, f"actions this test does not know start no database: {used - ACTIONS}"
@@ -798,9 +992,10 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     assert not [name for name in OTHER_IMAGES if postgres_like.search(name)]
 
 
-# 16.15's digest, which main left behind, and a commit.
+# 16.15's digest, which main left behind, a commit, and another build of Postgres.
 OLD = "@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
 SHA = "0123456789abcdef0123456789abcdef01234567"
+PGVECTOR = "pgvector/pgvector:pg16@sha256:" + "ab" * 32
 INSTALLS_POSTGRES = (
     "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
 )
@@ -885,6 +1080,71 @@ ANOTHER_POSTGRES: dict[str, str | dict[str, Any]] = {
     "a workflow of another repository, called by a job": {
         "uses": f"example/db-tests/.github/workflows/db.yml@{SHA}"
     },
+    # The ninth re-check's (its `ci/repro_one_postgres9.py`, finding 2): a name bound to another
+    # image, a shell, a local action. The engine's tag is one ci.yml builds in another job.
+    "16.15 pulled, tagged as the engine image another job builds, and run by that name": (
+        f"docker pull postgres:16-alpine{OLD}\ndocker tag postgres:16-alpine{OLD} mendari-engine:ci"
+        "\ndocker run -d mendari-engine:ci"
+    ),
+    "16.15 tagged as the engine image this job built, and run by that name": (
+        f"docker build -t mendari-engine:ci .\ndocker tag postgres:16-alpine{OLD} mendari-engine:ci"
+        "\ndocker run -d mendari-engine:ci"
+    ),
+    "the same, tagged by docker image tag": (
+        "docker build -t mendari-engine:ci .\n"
+        f"docker image tag postgres:16-alpine{OLD} mendari-engine:ci\n"
+        "docker run -d mendari-engine:ci"
+    ),
+    "an archive loaded over the engine image this job built": (
+        "docker build -t mendari-engine:ci .\ndocker load -i /tmp/pg.tar\n"
+        "docker run -d mendari-engine:ci"
+    ),
+    "an archive imported by the engine image's name": (
+        "docker build -t mendari-engine:ci .\ndocker import /tmp/pg.tar mendari-engine:ci\n"
+        "docker run -d mendari-engine:ci"
+    ),
+    "the same, by docker image import": "docker image import /tmp/pg.tar mendari-engine:ci",
+    "a container committed by the engine image's name": (
+        "docker commit mendari-pg mendari-engine:ci"
+    ),
+    "the engine image this job built, pulled again by its name": (
+        "docker build -t mendari-engine:ci .\ndocker pull mendari-engine:ci\n"
+        "docker run -d mendari-engine:ci"
+    ),
+    "the engine image this job built, written out by its name": (
+        "docker build -t mendari-engine:ci .\ndocker save -o /tmp/engine.tar mendari-engine:ci"
+    ),
+    "the engine image another job builds, run here by its name": "docker run -d mendari-engine:ci",
+    "a name run before the step that builds it": (
+        "docker run -d mendari-engine:later\ndocker build -t mendari-engine:later ."
+    ),
+    "an archive no build of the job wrote, copied into Docker by skopeo": (
+        "skopeo copy oci-archive:/tmp/pg.tar docker-daemon:mendari-engine:x\n"
+        "docker run -d mendari-engine:x"
+    ),
+    "a command of skopeo's this test does not read": "skopeo sync --src docker --dest dir pg /tmp",
+    "pgvector started by the step's shell": {
+        "steps": [{"run": "pg_isready -h 127.0.0.1", "shell": f"docker run -d {PGVECTOR} {{0}}"}]
+    },
+    "pgvector started by the job's default shell": {
+        "defaults": {"run": {"shell": f"docker run -d {PGVECTOR} {{0}}"}},
+        "steps": [{"run": "pg_isready -h 127.0.0.1"}],
+    },
+    "pgvector started by the workflow's default shell": {
+        WORKFLOW_KEYS: {"defaults": {"run": {"shell": f"docker run -d {PGVECTOR} {{0}}"}}},
+        "steps": [{"run": "pg_isready -h 127.0.0.1"}],
+    },
+    "16.15 started by a local action the step uses": {"steps": [{"uses": "./.github/actions/pg"}]},
+    "a local action that runs code this test does not read": {
+        "steps": [{"uses": "./.github/actions/node"}]
+    },
+    "an action a local action uses that the test does not know": {
+        "steps": [{"uses": "./.github/actions/setup"}]
+    },
+    # Found in the eleventh fix round: a comment hid the command on the line after it.
+    "16.15 started on the line after a comment": (
+        f"echo starting  # a note\ndocker run -d postgres:16-alpine{OLD}"
+    ),
 }  # fmt: skip
 # What names Postgres and starts none, or starts the installs' own: each passes.
 NAMED_AND_NOTHING_STARTED: dict[str, str | dict[str, Any]] = {
@@ -903,6 +1163,47 @@ NAMED_AND_NOTHING_STARTED: dict[str, str | dict[str, Any]] = {
         "cd hub && npm ci"
     ),
     "a compose command that starts nothing, its file not named": "docker compose logs --tail 200",
+    "an image pulled by a name the job does not build, and the images listed": (
+        "docker pull python:3.12\ndocker image ls\ndocker images"
+    ),
+    "the engine built and run in one job, by GitHub's own bash": {
+        "steps": [
+            {
+                "run": "docker build -t mendari-engine:x .\n"
+                "docker run --rm mendari-engine:x mendari demo",
+                "shell": "bash",
+            }
+        ]
+    },
+    "an archive a build of the job wrote, copied into Docker and run": (
+        "skopeo --version  # copies the archive into Docker\n"
+        "docker buildx build --output type=oci,dest=/tmp/engine.tar .\n"
+        "skopeo copy oci-archive:/tmp/engine.tar docker-daemon:mendari-engine:y\n"
+        "docker run --rm mendari-engine:y mendari demo"
+    ),
+    "the installs' Postgres started by a local action the step uses": {
+        "steps": [{"uses": "./.github/actions/installs-pg"}]
+    },
+}
+
+
+# The local actions the cases use (`uses: ./.github/actions/<folder>`), each a composite one but
+# `node`: one that starts 16.15, one that starts the installs' Postgres, one that runs JavaScript,
+# and one that uses an action `ACTIONS` does not name.
+LOCAL_ACTIONS = {
+    "pg": (
+        "name: A Postgres\ndescription: starts one\nruns:\n  using: composite\n  steps:\n"
+        f"    - shell: bash\n      run: docker run -d --rm postgres:16-alpine{OLD}\n"
+    ),
+    "installs-pg": (
+        "name: The installs' Postgres\ndescription: starts it\nruns:\n  using: composite\n"
+        f"  steps:\n    - shell: bash\n      run: docker run -d --rm {INSTALLS_POSTGRES}\n"
+    ),
+    "node": "name: Code\ndescription: runs some\nruns:\n  using: node24\n  main: index.js\n",
+    "setup": (
+        "name: Setup\ndescription: uses another\nruns:\n  using: composite\n  steps:\n"
+        f"    - uses: example/setup-postgres@{SHA}\n"
+    ),
 }
 
 
@@ -954,6 +1255,12 @@ def ci_with(tmp_path: Path, job: str | dict[str, Any]) -> list[Path]:
     for key, (name, text) in files.items():
         named[key] = tmp_path / name
         named[key].write_text(text)
+    # The repository's own action, which ci.yml uses (`uses: ./`), and the local actions the cases
+    # use, read from `tmp_path` as the repository's root (`REPOSITORY`).
+    (tmp_path / "action.yml").write_text((ROOT / "action.yml").read_text())
+    for folder, text in LOCAL_ACTIONS.items():
+        (tmp_path / ".github" / "actions" / folder).mkdir(parents=True, exist_ok=True)
+        (tmp_path / ".github" / "actions" / folder / "action.yml").write_text(text)
     keys: dict[str, Any] = (
         {"steps": [{"run": job.format(**named)}]} if isinstance(job, str) else dict(job)
     )
@@ -979,6 +1286,7 @@ def test_another_postgres_started_any_way_fails_and_a_mention_that_starts_none_p
     passes, beside the installs' own Postgres."""
     job = {**ANOTHER_POSTGRES, **NAMED_AND_NOTHING_STARTED}[case]
     monkeypatch.setattr(sys.modules[__name__], "WORKFLOWS", ci_with(tmp_path, job))
+    monkeypatch.setattr(sys.modules[__name__], "REPOSITORY", tmp_path)
     if case in NAMED_AND_NOTHING_STARTED:
         test_ci_tests_the_postgres_the_installs_ship()
         return
