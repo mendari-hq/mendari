@@ -3390,14 +3390,21 @@ def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_i
 # a limit ("its limit 2 minutes", "timed out after 2 minutes", "The job's 30 minutes"),
 # mutmut's step's ("stopped at 20") and the check's budget ("until 28 (`--budget`)"); the most
 # mutants run again ("more than 14 stopped"); and what is no time: a run's id, a count with a
-# comma, a date, a pull request, a commit. A form that begins with a number begins where the
-# number does (`AT_A_NUMBER`), and each reads a number whole, so that no number is read in
-# part, or by two forms (`unread_figures`: the eighth re-check's finding 3, "1,200 s for
-# mutmut" read as a count and, over its last digits, as a step's 200 seconds). A step's
-# seconds are read with their thousands grouped too (`SECONDS`), so that a grouped one, a count
-# as well, is read by two forms and fails: it is never read as a count alone, nor as seconds.
+# comma and no unit after it, a date, a pull request, a commit. A form that begins with a number
+# begins where the number does (`AT_A_NUMBER`), and each reads a number whole, so that no number
+# is read in part, or by two forms (`unread_figures`: the eighth re-check's finding 3, "1,200 s
+# for mutmut" read as a count and, over its last digits, as a step's 200 seconds). A unit of
+# time after a number, written out or abbreviated (`UNIT_AFTER`: `s`, `ms`, `m`, `h`, `min`,
+# `sec`, `hr`...), is read with its number by a form of time, or fails, so a count is a number
+# with no unit after it (the ninth re-check's finding 3: "mutmut's step took 1,640 s" was read
+# as a count, its `s` no unit the readers named). A step's seconds are read ungrouped
+# (`SECONDS`): grouped, no form reads them, and they fail.
 AT_A_NUMBER = r"(?<![\d,.])"
-SECONDS = r"(\d{1,3}(?:,\d{3})+|\d+)"  # whole seconds, grouped or not: grouped, they fail
+SECONDS = r"(\d+)"  # whole seconds, their digits ungrouped: grouped, no form reads them
+# A unit of time, written out or abbreviated, as it may stand after a number: with a space, a
+# hyphen or nothing between them, and no letter after it ("10m40s" holds two; "2 more" none).
+UNIT = r"(?i:ms|s|m|h|mins?|minutes?|secs?|seconds?|hrs?|hours?|milliseconds?|millis?)(?![A-Za-z])"
+UNIT_AFTER = re.compile(r"\d[\s-]*" + UNIT)
 RANGE = re.compile(AT_A_NUMBER + r"(\d+\.\d) to (\d+\.\d) minutes\b")
 UNDER = re.compile(r"\bunder (\d+(?:\.\d+)?)(?: minutes?)?\b(?![.\d%])")
 IN_A_RUN = re.compile(AT_A_NUMBER + r"(\d+\.\d)(?: and (\d+\.\d))?(?= in \d{8,}\b)")
@@ -3411,15 +3418,17 @@ BUDGET_UNTIL = re.compile(r"\buntil (\d+) \(`--budget`\)")
 MOST_STOPPED = re.compile(r"\bmore than (\d+) stopped\b")
 NO_TIME = re.compile(
     r"\b\d{8,}\b"  # a run's id
-    r"|\b\d{1,3}(?:,\d{3})+\b"  # a count with a comma
+    r"|\b\d{1,3}(?:,\d{3})+\b(?![\s-]*" + UNIT + r")"  # a count with a comma, no unit after it
     r"|\b\d{4}-\d{2}-\d{2}\b"  # a date
     r"|#\d+\b"  # a pull request
     r"|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"  # a commit
 )
-FIGURES = (
+# The forms of time: every form but what is no time, each of which reads a unit after a number
+# only where it reads the number with it.
+TIMES = (
     RANGE, UNDER, IN_A_RUN, OF_A_STEP, TEST_TOOK, LIMIT, STOPPED_AT, BUDGET_UNTIL, MOST_STOPPED,
-    NO_TIME,
 )  # fmt: skip
+FIGURES = (*TIMES, NO_TIME)
 # What is read for a figure: every number as written, its digits with a decimal point or a comma
 # between them; every unit of time, but in backticks, where the comment names a form; and every
 # number written in words (but "one", which is also a word).
@@ -3444,12 +3453,16 @@ def the_job_s_comment() -> str:
 def unread_figures(text: str) -> list[str]:
     """What `text` holds of a number or a time that is not read as one figure of one form of
     `FIGURES`, where it stands: a number (`NUMBER`) that no form reads, that two forms read, or
-    that a form reads only part of; a unit of time outside backticks that no form reads; a
-    number in words. The seventh re-check's finding 7: the readers read a few spellings, and "12
-    min", "12m", "12:05", "twelve minutes", "a 640-second run" and "10m40s", a slower run, each
-    passed unread. The eighth's finding 3: "1,200 s for mutmut" was read twice, as a count and,
-    over its last digits, as a step's 200 seconds, so a slower run passed as a faster one."""
+    that a form reads only part of; a unit of time after a number (`UNIT_AFTER`, written out or
+    abbreviated) that no form of time (`TIMES`) reads with its number; a unit of time written
+    out, outside backticks, that no form reads; a number in words. The seventh re-check's finding
+    7: the readers read a few spellings, and "12 min", "12m", "12:05", "twelve minutes", "a
+    640-second run" and "10m40s", a slower run, each passed unread. The eighth's finding 3:
+    "1,200 s for mutmut" was read twice, as a count and, over its last digits, as a step's 200
+    seconds, so a slower run passed as a faster one. The ninth's finding 3: "mutmut's step took
+    1,640 s" was read as a count, its `s` no unit the readers named, and passed."""
     read = [match.span() for figure in FIGURES for match in figure.finditer(text)]
+    timed = [match.span() for figure in TIMES for match in figure.finditer(text)]
     quoted = [match.span() for match in IN_BACKTICKS.finditer(text)]
 
     def within(match: re.Match[str], spans: list[tuple[int, int]]) -> bool:
@@ -3460,6 +3473,7 @@ def unread_figures(text: str) -> list[str]:
         return len(over) == 1 and within(match, over)
 
     left = [match[0] for match in NUMBER.finditer(text) if not once(match)]
+    left += [match[0] for match in UNIT_AFTER.finditer(text) if not within(match, timed)]
     left += [match[0] for match in UNITS.finditer(text) if not within(match, read + quoted)]
     return left + [match[0] for match in NUMBER_WORDS.finditer(text)]
 
@@ -3487,9 +3501,7 @@ def the_job_s_seconds(comment: str) -> dict[str, list[int]]:
     assert not left, f"a number or a time in ci.yml's comment that is not read: {left}"
     steps: dict[str, list[int]] = {"mutmut": [], "the check": []}
     for match in OF_A_STEP.finditer(comment):
-        steps[match[3]] += [
-            int(seconds.replace(",", "")) for seconds in match.groups()[:2] if seconds
-        ]
+        steps[match[3]] += [int(seconds) for seconds in match.groups()[:2] if seconds]
     return steps
 
 
@@ -3570,7 +3582,9 @@ def test_every_time_the_job_s_comment_gives_is_read() -> None:
     stands, in the forms the comment names, or fail (the sixth re-check's finding 8, and the
     seventh's finding 7: a slower run written in any other way passed unread). Each shape the
     seventh re-check wrote a slower run in fails, and so does a whole minute, a time with no
-    run, and a figure given again unread."""
+    run, a figure given again unread, and a unit of time after a number, abbreviated too, that no
+    form of time reads with it (the ninth re-check's finding 3: "mutmut's step took 1,640 s" was
+    read as a count, so a slower run passed): a count is a number with no unit after it."""
     run = "10.4 in 47236574004 (572 s for mutmut, 36 s for the check)"
     assert the_job_s_seconds(run) == {"mutmut": [572], "the check": [36]}
     assert the_job_s_seconds("415 s and 509 s for mutmut") == {
@@ -3587,19 +3601,32 @@ def test_every_time_the_job_s_comment_gives_is_read() -> None:
     another = "`test (3.12)` took 14.7, 11.4 and 11.1 in those runs"
     assert the_job_s_times(f"{run}; {another}") == {10.4}  # another job's minutes, read, not its
     # A number two forms read, or one a form reads in part, is read as no figure (the eighth
-    # re-check's finding 3): another job's minutes in runs named as the job's are, and a slower run
-    # whose thousands are grouped as the comment groups its counts.
+    # re-check's finding 3): another job's minutes in runs named as the job's are; and a slower run
+    # whose thousands are grouped as the comment groups its counts, which no form reads (a step's
+    # seconds are read ungrouped). And a unit of time after a number that no form of time reads
+    # with it (the ninth re-check's finding 3: grouped as a count is, and written in another form,
+    # "mutmut's step took 1,640 s" was read as a count): a count is a number with no unit after it.
     for twice in (
         "`test (3.12)` took 14.7, 11.4 and 11.1 in 47231266226, 47234614378 and 47236574004",
         "Once, 1,200 s for mutmut.",
         "Once, 1,020 s for mutmut and 36 s for the check.",
         "it took 10.45 in 47300000000",
         "stopped at 20,5",
+        "Once, mutmut's step took 1,640 s.",
+        "Once, mutmut took 1,640 s in 47300000000.",
+        "Once, the check took 1,640 s.",
+        "Once, mutmut's step took 1,640 ms.",
+        "Once, mutmut's step took 1,640 S.",
+        "Once, the job took 1,200 m in all.",
+        "Once, mutmut took 1,200-s.",
+        "Once, mutmut's step took 47300000000 s.",
+        "Once, 572 s for mutmut and 1,640 h in all.",
     ):
         for read in (the_job_s_times, the_job_s_seconds):
             with pytest.raises(AssertionError, match="that is not read"):
                 read(f"{run}; {twice}")
     assert the_job_s_seconds(f"{run}; Once, 1200 s for mutmut.")["mutmut"] == [572, 1200]
+    assert the_job_s_times(f"{run}; 1,080 mutants, 2,134 in all") == {10.4}  # counts, no unit
     for slower in (
         "it took 12 min once",
         "and 12 min in 47300000000",

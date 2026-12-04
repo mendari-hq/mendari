@@ -385,8 +385,9 @@ jobs:
     # it rests on code changed since that base. Its times are written in one form, the job's as
     # `M.M in RUN` or `A.A to B.B minutes in` the runs named and a step's as `S s for mutmut` or
     # `S s for the check`, its digits ungrouped, and tests/test_mutation_score.py reads every
-    # number here, in figures or in words, and every unit of time, as one figure of one form it
-    # knows, each number whole, or fails. For the 1,578 mutants it took 4.2 to 7.4 minutes in the
+    # number here, in figures or in words, as one figure of one form it knows, each number whole,
+    # and every unit of time, one after a number with its number by a form of time (a count has
+    # no unit after it), or fails. For the 1,578 mutants it took 4.2 to 7.4 minutes in the
     # runs of pull request #397 the job `coverage-run` names, but for 9.2 in 47165065389, whose new
     # tests mutmut then ran (it no longer does: tests/test_manifest_kinds.py); `test (3.12)` took
     # 11.0 to 17.4 in the same runs, so it runs on every change. For the 1,754 that mutmut made

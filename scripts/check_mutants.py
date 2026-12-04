@@ -307,13 +307,17 @@ RERUN_BUDGET_S = 600.0
 # end within that step's limit; on 2026-12-03, at the times it names, 15 would not
 # (`tests/test_mutation_score.py` holds both sums to the times `ci.yml` names, which its comment
 # writes in one form, the job's minutes with one decimal and a step's whole seconds, its digits
-# ungrouped; every number of that comment, in figures or in words, and every unit of time outside
-# backticks, is read as one figure of one form the test knows, each number whole, or it fails: a
-# number no form reads, one two forms read (the eighth re-check's finding 3: "1,200 s for mutmut"
-# was read as a count and, over its last digits, as 200 seconds), and one a form reads only in
-# part, so a slower run recorded there in another form fails as one in the form does, until this
-# is lowered; a run recorded with no number and no unit, "it took long", is not read, and an
-# ordinal "second" there is read as a unit and fails).
+# ungrouped; every number of that comment, in figures or in words, is read as one figure of one
+# form the test knows, each number whole, every unit of time after a number, written out or
+# abbreviated (`s`, `ms`, `m`, `h`, `min`, `sec`, `hr`), with its number by a form of time, and
+# every unit written out elsewhere, outside backticks, by a form, or it fails: a number no form
+# reads, one two forms read (the eighth re-check's finding 3: "1,200 s for mutmut" was read as a
+# count and, over its last digits, as 200 seconds), one a form reads only in part, and a unit
+# after a number that no form of time reads with it, since a count is a number with no unit after
+# it (the ninth re-check's finding 3: "mutmut's step took 1,640 s" was read as a count); so a
+# slower run recorded there in another form fails as one in the form does, until this is
+# lowered; a run recorded with no number and no unit, "it took long", is not read, and an ordinal
+# "second" there is read as a unit and fails).
 MOST_RUN_AGAIN = 14
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
