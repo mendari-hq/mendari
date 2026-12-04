@@ -1041,7 +1041,19 @@ PgBouncer; decisions a second holding to the benchmark's baseline in one run at 
 (the database 1 ms away: 16.8, 56.7 and 56.0 a second straight, 20.5, 56.2 and 55.7 through
 PgBouncer; 5 ms away: 5.3, 15.0 and 15.1, and 5.2, 15.3 and 15.7); the demo agent at 326 of 600
 automated. For an agent the deployment owns, a block of Mendari's own looks once for a budget
-and reads no clock; point 4 says what a wait leaves of a bounded agent's second.
+and reads no clock; point 4 says what a wait leaves of a bounded agent's second. After the sixth
+re-check's fixes, on the same machine and on Postgres 16.16 (`main`'s move from 16.15, merged
+first): the whole suite on Postgres as CI runs it (9,841 passed) and on SQLite (8,389 passed),
+one after the other, the machine's load 20 falling to 4; the lock's ratchet holding over its 102
+sites, none new and none with a statement more (a call that finds a job's slice held answers
+from the look that found it, and a job's call answers from its own write: a session fewer for a
+slice that kept cases, and for the report); a decision's round trips 29, and 10 under the
+chain's lock, every scenario's as its baseline, straight and through PgBouncer; decisions a
+second holding to the benchmark's baseline in one run at a load of 8 falling to 5 (the database
+1 ms away: 20.9, 57.0 and 57.4 a second straight, 16.4, 55.3 and 56.3 through PgBouncer; 5 ms
+away: 5.9, 15.7 and 15.9, and 5.5, 15.1 and 15.7); the demo agent at 326 of 600 automated. A
+live decision's call on the deployment's own account reads the deciding thread's CPU clock once
+a try, as a run's does.
 
 ## Not decided here
 
