@@ -1168,8 +1168,10 @@ became or wherever the change writes one), say where that is coarser and fails c
 each shape a test case, so that the next review finds the family closed, not one more case of it.
 
 ### Verification
-`tests/test_coverage_floors.py`: `NOT_MOVED` names the family's 20 shapes (14 of them passed as
-moves at d84de3a0), `test_a_definition_moved_out_of_a_renamed_class_or_function_is_still_moved`
-holds an honest move under a renamed class, and
+`tests/test_coverage_floors.py`: `NOT_MOVED` names the family's 21 shapes of class, function and
+block (15 of them passed as moves at d84de3a0; the file's three are the sixth fix round's cases),
+each case's code compiled first;
+`test_a_definition_moved_out_of_a_renamed_class_or_function_is_still_moved` holds an honest move
+out of a renamed class or function, and
 `test_a_definition_moved_beside_another_of_its_own_name_is_new_code` holds the coarser side, as
 the record states it.
