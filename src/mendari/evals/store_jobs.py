@@ -37,7 +37,9 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   through a rate limit (re-check 5, R5-4: it spent two counts a window on calls never
   answered).
 - **Finished**, the job writes one `eval_reports` row with its ledger through `save_report`
-  (chained `eval.recorded`), and names it.
+  (chained `eval.recorded`), and names it. Whichever call finds every case kept writes it
+  (`_report`): the one that kept the last of them, or, where that one met a busy store at the
+  report, the next, which has nothing to decide and runs no slice.
 - **The comparison** is `paired.compare` over two finished jobs on the same dataset SHA-256, with
   each side's figures (`figures.report`: k of n with exact intervals) and the changed cases by
   the dataset's own ids. A figure under the method's floor reads "insufficient evidence".
