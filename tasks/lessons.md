@@ -1233,3 +1233,36 @@ reads the record's two cases with `statements_of`; `test_code_that_cannot_run_fa
 holds the rule that closed it (`unreachable`), which cost none of main's 177 changes.
 `tests/test_mutation_score.py`: `NAMED_SO` (the gate module named otherwise, a module of gate
 functions as a value) and `SHADOWED` (names a scope binds otherwise, which pass).
+
+## 2026-12-04 - process
+
+### What happened
+Several rounds of review of wave E0 each closed the case a re-check showed and left its sibling,
+and the records then said the family was closed. The seventh re-check found nine more: git's
+output read as text, so a carriage return made lines git never wrote; git run with this machine's
+environment but one variable, so `GIT_LITERAL_PATHSPECS` hid a change; the move rule's verdict
+set by the order of the diff's files (a copy nothing ran passed as moved where its file came
+first); a symlinked folder measured by nothing; the readers of the job's times reading a few
+spellings, so "12 min" or "twelve minutes" passed; the one-Postgres test seeing only `docker run`
+of an image named exactly `postgres`.
+
+### Root cause
+Each fix listed the shapes it had seen, so the next shape was unlisted, and passed.
+
+### Rule
+Close a family by refusing what the check cannot read or does not expect, not by listing more
+shapes: read another program's output as bytes and refuse what is not in the format asked for;
+build its environment from an allowlist, not by clearing variables one at a time; account for
+every number, unit and named thing in a record a test reads, and fail on any other; account for
+every image, tool and command a workflow could start something with. Where a rule picks among
+candidates, decide from sets, never from an order (a file's name, a list's), and hold it with a
+property test that permutes the order. Then measure what each refusal costs on main's history
+and on the code as it is, and say where it would cost an honest change. Never write that a
+family is closed beyond what a test holds; state what is left as a limit, where a reader looks.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_no_order_and_no_name_of_the_diff_s_files_changes_a_verdict`
+and `read_in_every_order` (every change the move tests make), `test_git_runs_in_an_environment_of_its_own`,
+`test_a_line_git_does_not_write_between_hunks_is_refused`; `tests/test_mutation_score.py`:
+`unread_figures`, `namespace_reads` and `NAMESPACES_READ`; `tests/test_supply_chain.py`:
+`test_another_postgres_started_any_way_fails_and_a_mention_that_starts_none_passes`.

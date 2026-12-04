@@ -57,7 +57,9 @@ automated.
     third time (2026-12-03) and its seven findings fixed (2026-12-03); re-checked a fourth time
     (2026-12-03) and its seven findings fixed (2026-12-03); a fifth time (2026-12-03) and its
     five findings on the branch fixed (2026-12-03); a sixth time (2026-12-03 to 12-04) and its
-    nine findings fixed (2026-12-04); draft pull request #397, not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
+    nine findings fixed (2026-12-04); a seventh time (2026-12-04) and its nine findings fixed
+    (2026-12-04), each family closed by refusing what the checks cannot read; draft pull request
+    #397, not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
     package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
     47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as
     before, untraced: in the eight runs of #397 whose jobs all ended (46405077805 to 47168921960,
@@ -72,10 +74,15 @@ automated.
     under the same kind of definition, either's old one gone, by its own name, from the file it
     became and from all the change writes, whatever the change made of what it was in, under no
     block it was not under, each part by what decides it, a handler and a case by those before
-    it too, and in no more functions), each move named (main's last 60
-    changes: median 95.7%, 11 under 90%), the change read as git's own defaults write it
-    whatever a machine's git settings or the repository's attributes say; no statement of the
-    package that cannot run (code Python's compiler drops, which coverage.py counts nowhere);
+    it too, and in no more functions), which definition a moved one was told from what the
+    change takes out and writes, whatever the order or the names of its files, each move named
+    (main's last 60 changes: median 95.7%, 11 under 90%), the change read as git's own defaults
+    write it whatever a machine's git settings, the repository's attributes or the machine's
+    environment say, git's output read as bytes, and what git or a file of the package holds
+    otherwise than both read it refused in words; every symlink in the package failing; no
+    statement of the package that cannot run (code Python's compiler drops, which coverage.py
+    counts nowhere), but two idioms that drop it on purpose, and no run with Python's
+    optimizations on;
     floors, threshold and records held against a pull request's base and against main. The gate code's mutation score 100%: 2,134 mutants, 2,119 killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
     the validators' and properties' work included (the review found it covered none of it), and
     the arguments of `len` and `isinstance` and the words of an f-string, which mutmut alone
