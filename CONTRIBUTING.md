@@ -104,16 +104,16 @@ hand:
   request of Dependabot's that moves only the compose files among them). Every image a workflow
   starts, by any container tool, a job's `services:` or `container:`, an action or a compose
   file it brings up, and every base of an image a workflow or a compose file builds (each
-  `FROM` and each `COPY --from=` of its Dockerfile), is the installs' Postgres written as they
-  write it, or one of `OTHER_IMAGES` there, with why: a new image, a new base, a new way of
-  starting one, a new action or a workflow of another repository a job calls (`ACTIONS`), a
-  Postgres of the runner's own, and any other place a workflow names Postgres but a connection's
-  address and the client tools fail that test until a person reads them in. A compose command
-  that starts or builds names each file with `-f`, from a folder the test knows: no `cd` or
-  `pushd` in its step, no `defaults.run.working-directory` for its job or workflow, and none of
-  Compose's own `COMPOSE_` variables set. It reads a workflow's own lines, not a script a step
-  runs or a command run through another program (`bash -c`): start containers in a workflow's
-  own lines.
+  `FROM` and each `COPY --from=` of its Dockerfile; a frontend named by `# syntax=` or
+  `BUILDKIT_SYNTAX` fails), is the installs' Postgres written as they write it, or one of
+  `OTHER_IMAGES` there, with why: a new image, a new base, a new way of starting one, a new
+  action or a workflow of another repository a job calls (`ACTIONS`), a Postgres of the runner's
+  own, and any other place a workflow names Postgres but a connection's address and the client
+  tools fail that test until a person reads them in. A compose command that starts or builds
+  names each file with `-f`, from a folder the test knows: no `cd` or `pushd` in its step, no
+  `defaults.run.working-directory` for its job or workflow, and none of Compose's own
+  `COMPOSE_` variables set. It reads a workflow's own lines, not a script a step runs or a
+  command run through another program (`bash -c`): start containers in a workflow's own lines.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves

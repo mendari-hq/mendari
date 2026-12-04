@@ -537,6 +537,8 @@ def _compose_images(
                 build = {"context": build} if isinstance(build, str) else build
                 unread = set(build) - {"context", "dockerfile", "args", "target"}
                 assert not unread, f"{name}: {service} builds with {sorted(unread)}, unread here"
+                frontend = "BUILDKIT_SYNTAX" in str(build.get("args", ""))
+                assert not frontend, f"{name}: {service} names BuildKit's frontend, unread here"
                 context = path.parent / build.get("context", ".")
                 said_ = f"{said}: {name}: {service}"
                 for base in _built_from(context / build.get("dockerfile", "Dockerfile"), said_):
@@ -554,12 +556,20 @@ def _built_from(dockerfile: Path, said: str) -> list[str]:
     """The images a Dockerfile builds from: each `FROM` base but a stage of its own, and each image
     a `COPY --from=` or a `RUN --mount=...,from=` takes files from (the eighth re-check's finding
     4: an image a workflow built from another Postgres passed, as built). One written with a
-    variable is given as written, and fails as no image the lists name."""
+    variable is given as written, and fails as no image the lists name. A parser directive that
+    names the frontend BuildKit runs (`# syntax=`, an image), or another escape character
+    (`# escape=`), which this reading does not follow, fails."""
     path = dockerfile.resolve()
     assert path.is_file(), f"{said}: builds from {dockerfile}, which this test cannot read"
+    text = path.read_text()
+    head = text.split("\nFROM", 1)[0] if not text.startswith("FROM") else ""
+    directive = re.search(r"^#\s*(syntax|escape)\s*=", head, re.IGNORECASE | re.MULTILINE)
+    assert directive is None, (
+        f"{said}: {dockerfile} sets `{directive and directive[1]}`, unread here"
+    )
     stages: set[str] = set()
     found: list[str] = []
-    for line in path.read_text().replace("\\\n", " ").splitlines():
+    for line in text.replace("\\\n", " ").splitlines():
         words = line.split()
         instruction = words[0].upper() if words else ""
         options = [word for word in words[1:] if word.startswith("--")]
@@ -598,6 +608,7 @@ def _build_images(arguments: list[str], folder: Path, said: str, unknown: str) -
                 at += 1
                 value = arguments[at]
             dockerfile = value if option in ("-f", "--file") else dockerfile
+            assert not value.startswith("BUILDKIT_SYNTAX"), f"{said}: names BuildKit's frontend"
         elif option not in BUILD_FLAGS:
             pytest.fail(f"{said}: build option {option!r}: read it here")
         at += 1
@@ -735,7 +746,8 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     that starts containers or builds names each file with `-f` from a folder the test knows (no
     `cd` or `pushd` in its step, no default folder for its job or workflow, none of Compose's own
     `COMPOSE_` variables set); every base of every image a workflow or a compose file builds is
-    an image it starts (`_built_from`); and a job that calls a workflow of another repository
+    an image it starts (`_built_from`), and a frontend BuildKit would run for a build (`# syntax=`,
+    `BUILDKIT_SYNTAX`) fails; and a job that calls a workflow of another repository
     calls an action of `ACTIONS`. It reads a workflow's own lines: a command run through another
     program (`bash -c`, `xargs`, a script the step runs) is not read, nor a program its lists do
     not name (a limit). Dependabot reads the compose files
@@ -850,6 +862,12 @@ ANOTHER_POSTGRES: dict[str, str | dict[str, Any]] = {
     "a build given another image as a context": (
         f"docker buildx build --build-context pg=docker-image://postgres:16{OLD} ."
     ),
+    "a Dockerfile whose syntax directive names a frontend image": (
+        "docker build -t frontend -f {frontend} {folder}"
+    ),
+    "a build whose argument names a frontend image": (
+        f"docker build --build-arg BUILDKIT_SYNTAX=postgres:16{OLD} -t frontend ."
+    ),
     "a workflow of another repository, called by a job": {
         "uses": f"example/db-tests/.github/workflows/db.yml@{SHA}"
     },
@@ -878,7 +896,8 @@ def ci_with(tmp_path: Path, job: str | dict[str, Any]) -> list[Path]:
     """The workflows, CI's with one job more: a step that runs `job`, or a job of `job`'s keys.
     Beside them, in `{folder}`: a compose file that starts 16.15 (`{compose}`), a Dockerfile that
     builds from it (`{dockerfile}`), a compose file whose service is built from that
-    (`{built}`), and a Dockerfile that copies files from 16.15 (`{copies}`)."""
+    (`{built}`), a Dockerfile that copies files from 16.15 (`{copies}`), and one whose syntax
+    directive names an image for BuildKit's frontend (`{frontend}`)."""
     files = {
         "compose": ("compose.yml", f"services:\n  pg:\n    image: postgres:16{OLD}\n"),
         "dockerfile": ("Dockerfile", f"FROM postgres:16-alpine{OLD}\n"),
@@ -886,6 +905,10 @@ def ci_with(tmp_path: Path, job: str | dict[str, Any]) -> list[Path]:
         "copies": (
             "Copies.Dockerfile",
             f"FROM {INSTALLS_POSTGRES}\nCOPY --from=postgres:16-alpine{OLD} /usr/local /opt\n",
+        ),
+        "frontend": (
+            "Frontend.Dockerfile",
+            f"# syntax=postgres:16-alpine{OLD}\nFROM {INSTALLS_POSTGRES}\n",
         ),
     }
     named: dict[str, Path] = {"folder": tmp_path}

@@ -1678,7 +1678,8 @@ def namespace_reads(tree: ast.Module) -> list[tuple[int, str]]:
                 found.append((node.lineno, f"`inspect.{name}`"))
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             name = node.id
-            builtin = scope_of[id(node)].holding(name) is None and not module.stars
+            scope = scope_of.get(id(node))  # none read so is taken for the builtin: fail closed
+            builtin = (scope is None or scope.holding(name) is None) and not module.stars
             if name in RUNS_CODE and builtin:
                 found.append((node.lineno, f"`{name}`"))
                 continue
