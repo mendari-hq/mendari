@@ -868,6 +868,20 @@ ANOTHER_POSTGRES: dict[str, str | dict[str, Any]] = {
     "a build whose argument names a frontend image": (
         f"docker build --build-arg BUILDKIT_SYNTAX=postgres:16{OLD} -t frontend ."
     ),
+    # Each other way a build takes an image, or a reading of its Dockerfile this test does not
+    # follow: a step's mount, an escape character, a compose build's argument or context.
+    "an image that mounts files from 16.15 in a step of its build": (
+        "docker build -t mounts -f {mounts} {folder}"
+    ),
+    "a Dockerfile whose escape character hides a copy from 16.15": (
+        "docker build -t escaped -f {escaped} {folder}"
+    ),
+    "a compose service whose build argument names a frontend image": (
+        "docker compose -f {composed_frontend} build"
+    ),
+    "a compose service built with another image as a context": (
+        "docker compose -f {contexts} up -d --build"
+    ),
     "a workflow of another repository, called by a job": {
         "uses": f"example/db-tests/.github/workflows/db.yml@{SHA}"
     },
@@ -896,8 +910,12 @@ def ci_with(tmp_path: Path, job: str | dict[str, Any]) -> list[Path]:
     """The workflows, CI's with one job more: a step that runs `job`, or a job of `job`'s keys.
     Beside them, in `{folder}`: a compose file that starts 16.15 (`{compose}`), a Dockerfile that
     builds from it (`{dockerfile}`), a compose file whose service is built from that
-    (`{built}`), a Dockerfile that copies files from 16.15 (`{copies}`), and one whose syntax
-    directive names an image for BuildKit's frontend (`{frontend}`)."""
+    (`{built}`), a Dockerfile that copies files from 16.15 (`{copies}`), one whose syntax
+    directive names an image for BuildKit's frontend (`{frontend}`), one that mounts files from
+    16.15 in a step (`{mounts}`), one whose escape character hides a copy from 16.15 in a line
+    this test reads as another (`{escaped}`), and compose files whose service is built with a
+    frontend named in its arguments (`{composed_frontend}`) or another image as a context
+    (`{contexts}`), each from a Dockerfile of the installs' Postgres (`{clean}`)."""
     files = {
         "compose": ("compose.yml", f"services:\n  pg:\n    image: postgres:16{OLD}\n"),
         "dockerfile": ("Dockerfile", f"FROM postgres:16-alpine{OLD}\n"),
@@ -909,6 +927,27 @@ def ci_with(tmp_path: Path, job: str | dict[str, Any]) -> list[Path]:
         "frontend": (
             "Frontend.Dockerfile",
             f"# syntax=postgres:16-alpine{OLD}\nFROM {INSTALLS_POSTGRES}\n",
+        ),
+        "mounts": (
+            "Mounts.Dockerfile",
+            f"FROM {INSTALLS_POSTGRES}\n"
+            f"RUN --mount=type=bind,from=postgres:16-alpine{OLD},target=/old ls /old\n",
+        ),
+        "escaped": (
+            "Escaped.Dockerfile",
+            f"# escape=`\nFROM {INSTALLS_POSTGRES}\n"
+            f"COPY `\n    --from=postgres:16-alpine{OLD} /a /b\n",
+        ),
+        "clean": ("Clean.Dockerfile", f"FROM {INSTALLS_POSTGRES}\n"),
+        "composed_frontend": (
+            "frontend.yml",
+            "services:\n  app:\n    build:\n      context: .\n      dockerfile: Clean.Dockerfile\n"
+            f"      args:\n        BUILDKIT_SYNTAX: postgres:16-alpine{OLD}\n",
+        ),
+        "contexts": (
+            "contexts.yml",
+            "services:\n  app:\n    build:\n      context: .\n      dockerfile: Clean.Dockerfile\n"
+            f"      additional_contexts:\n        pg: docker-image://postgres:16-alpine{OLD}\n",
         ),
     }
     named: dict[str, Path] = {"folder": tmp_path}
