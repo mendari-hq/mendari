@@ -89,9 +89,9 @@ automated.
     runs, and what a field's type decides held by behaviour too; all that mutmut never mutates, and
     what holds each, in `scripts/check_mutants.py`. The job `mutation` on every change: 4.2 to 7.4
     minutes in seven of those runs, and 9.2 in one whose new tests mutmut then ran (it no longer
-    does), with the 1,578 mutants; with the 1,754, 5.8 in run 47201670173, and with 2,129, 7.7 in
-    run 47231266226 (it makes 2,134 now). Still to do: `coverage` and `mutation` made required
-    checks of main once this merges.
+    does), with the 1,578 mutants; with the 1,754, 5.8 in run 47201670173; with 2,129, 7.7 and 9.2
+    in runs 47231266226 and 47234614378; and with the 2,134 it makes now, 10.4 in run 47236574004.
+    Still to do: `coverage` and `mutation` made required checks of main once this merges.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
   - [x] The standard as a test: each statement names its checks (#386,

@@ -1745,6 +1745,54 @@ def test_the_job_s_mutmut_makes_the_changes_of_an_f_string_s_words() -> None:
     assert operators == shipped
 
 
+# Texts as a string literal holds them, of kinds the gate code may hold none of: no words at all,
+# digits alone, letters outside ASCII (one whose upper case is two letters), a quote, escapes that
+# mutmut keeps as they are, and backslashes that a raw string keeps.
+TEXTS = ("", "123", "MiXeD case", "été ß", "it's", "a\\nb\\tc\\\\d", "\\x41\\u00e9 x", "\\d+ items")
+
+
+def test_an_f_string_s_words_are_changed_as_mutmut_changes_a_plain_string_s_text() -> None:
+    """`fstring_words` makes of an f-string's words exactly the texts mutmut's own
+    `operator_string` makes of a plain string's text: for each plain string of the gate code that
+    could be an f-string's words as written (not triple-quoted, not bytes, no braces), and each of
+    `TEXTS` as a plain string and a raw one, the same text as the words of an f-string with the
+    same prefix and quotes. The same comparison over each plain string of the package found the
+    one text that differed, the empty string, which an f-string with no words now gets "XX"
+    around (the sixth fix round)."""
+    import libcst as cst
+    from mutmut.mutation.mutators import operator_string
+
+    strings: list[cst.SimpleString] = []
+
+    class Strings(cst.CSTVisitor):
+        def visit_SimpleString(self, node: cst.SimpleString) -> None:
+            strings.append(node)
+
+    for path in GATE:
+        cst.parse_module((ROOT / path).read_text(encoding="utf-8")).visit(Strings())
+    gate = len(strings)
+    for prefix in ("", "r"):
+        for text in TEXTS:
+            literal = cst.parse_expression(f'{prefix}"{text}"')
+            assert isinstance(literal, cst.SimpleString), text
+            strings.append(literal)
+    compared = 0
+    for node in strings:
+        text = node.raw_value
+        if len(node.quote) == 3 or set(node.prefix.lower()) - {"r"} or {"{", "}"} & set(text):
+            continue
+        fstring = cst.parse_expression(f"{node.prefix}f{node.quote}{text}{node.quote}")
+        assert isinstance(fstring, cst.FormattedString), node.value
+        words = {
+            "".join(part.value for part in made.parts if isinstance(part, cst.FormattedStringText))
+            for made in check.fstring_words(fstring)
+        }
+        mutmut = {cast(cst.SimpleString, made).raw_value for made in operator_string(node)}
+        assert words == mutmut, node.value
+        compared += 1
+    assert compared > gate // 2 > len(TEXTS)  # most of the gate code's are compared
+
+
 def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) -> list[str]:
     """Each literal in a function of `source` that no mutant the job's mutmut makes changes
     (`unskipped`), by mutmut's own reading of the code (`create_mutations`): each run of a string's

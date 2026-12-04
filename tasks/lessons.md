@@ -1116,3 +1116,32 @@ measured before it is written, and the commit says how; one that was not measure
 ### Verification
 The commit that edits a root file names each such fact and the check behind it, as the wave 6
 phase 5A commits do.
+
+## 2026-12-03 - testing
+
+### What happened
+The record of the gate code's mutation testing (`scripts/check_mutants.py`, "What the score
+covers") said it listed all that mutmut 3.8.1 never mutates. Each review of wave E0 found a kind
+it left out: the arguments of `len` and `isinstance` (the third re-check), an f-string's words
+and a triple-quoted string (the fourth), and, in the round that fixed those, an f-string with no
+words at all, found only when the new operator was compared with mutmut's own on every plain
+string of the package.
+
+### Root cause
+A claim that a list was complete ("all that the tool never does") was held by naming the kinds
+found so far, so each list was as complete as the search that made it; and the operator written
+to close one gap was first trusted on a sample.
+
+### Rule
+Hold a claim of completeness by a test over the thing itself, not over the list: here, every
+literal in a function of the gate code (each run of a string's words, each f-string with none,
+each number, each truth value) is changed by some mutant the job's mutmut makes, read with
+mutmut's own `create_mutations`, so a kind nobody has named fails by its line. When code imitates
+a tool (an operator added to mutmut's), test it against the tool's own on every input the code
+base holds, not on a sample.
+
+### Verification
+`tests/test_mutation_score.py`: the test over every literal names 199 places of the gate code
+without the f-string operator, and none with it;
+`test_an_f_string_s_words_are_changed_as_mutmut_changes_a_plain_string_s_text` compares the
+operator's texts with `operator_string`'s for each plain string of the gate code.

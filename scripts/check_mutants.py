@@ -69,10 +69,12 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   the gate is given is (a reading, not a test: a provider's probabilities are numbers from 0 to 1 or
   its answer is refused, `providers/agent.py` and `softmax`, and a manifest allows no NaN);
 - the job's mutmut makes both: `scripts/run_mutmut.py` runs `mutmut run` with that set emptied
-  and an operator for an f-string's words added (`unskipped`, `fstring_words`; on 2026-12-03
-  2,134 mutants where `mutmut run` alone made 1,578), and a `mutants/` that is not what it
-  makes of this checkout as it is now fails (`made_otherwise`: each mutated file whole, and each
-  file mutmut copies beside it, the tests among them, byte for byte);
+  and an operator for an f-string's words added (`unskipped`; `fstring_words`, which makes of an
+  f-string's words the texts `operator_string` makes of a plain string's, held by a test for each
+  plain string of the gate code; on 2026-12-03 2,134 mutants where `mutmut run` alone made
+  1,578), and a `mutants/` that is not what it makes of this checkout as it is now fails
+  (`made_otherwise`: each mutated file whole, and each file mutmut copies beside it, the tests
+  among them, byte for byte);
 - a triple-quoted string, which mutmut takes for a docstring (its operator returns at once):
   the shape rule refuses one in a function, in its body or its signature, that is not its
   docstring (none is in the gate code); at module and class level it is held as written;
