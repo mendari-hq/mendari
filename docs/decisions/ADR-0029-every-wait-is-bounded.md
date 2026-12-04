@@ -1169,7 +1169,19 @@ second holding to the benchmark's baseline in one run at a load of 8 falling to 
 1 ms away: 20.9, 57.0 and 57.4 a second straight, 16.4, 55.3 and 56.3 through PgBouncer; 5 ms
 away: 5.9, 15.7 and 15.9, and 5.5, 15.1 and 15.7); the demo agent at 326 of 600 automated. A
 live decision's call on the deployment's own account reads the deciding thread's CPU clock once
-a try, as a run's does.
+a try, as a run's does. After the seventh re-check's fixes, on the same machine: the whole suite
+on Postgres as CI runs it (9,910 passed) and on SQLite (8,441 passed), one after the other, the
+machine's load 4 rising to 8 and falling to 2; the lock's ratchet holding over 101 sites, one
+fewer than before (a slice's claim is no longer renewed before a wait, so the site that wrote it
+is gone) and none with a statement more; a decision's round trips 29, and 10 under the chain's
+lock, every scenario's as its baseline, straight and through PgBouncer; the benchmark's baseline
+taken again to hold a decision to the 29 round trips it takes, where it held it to 30: five
+runs taken apart over 26 minutes and merged, at a load of 2 to 7, since five in one sitting had
+a spread of 1% that the next sitting's run did not meet with one caller (the database 1 ms
+away: 20.1, 57.9 and 58.4 a second straight, 18.2, 56.2 and 56.9 through PgBouncer; 5 ms away:
+5.6, 15.9 and 16.0, and 5.4, 15.1 and 14.9; its tolerance, the runs' spread, 0.24); the demo
+agent at 326 of 600 automated. A slice's claim that covers its time adds no statement and no
+round trip: it takes away the write that renewed the claim before a wait.
 
 ## Not decided here
 

@@ -53,6 +53,27 @@ proven by taking out the one thing it guards.
 by Escape); `tests/test_account_pace.py` (the rule, and the names), and the reviewer's
 `n5_rule_by_name.sh`, which fails at this head for `Pace.answered` and `Pace.began`.
 
+## 2026-12-04 - testing
+
+### What happened
+Fix 10 took the benchmark's baseline again with `--runs 5`, as its docstring says, in one
+sitting: its runs agreed to 1%, so its tolerance was 0.07. The next run, at a quieter moment
+and at the same code, fell 21% short of it with one caller at 1 ms, a round trip on that path
+taking 1.59 ms where the sitting's took 1.42: the baseline failed a check nothing had changed.
+
+### Root cause
+Runs in one sitting share the machine's state (its timers, its scheduling, the proxy's path),
+so their spread says how steady a sitting is, not how far the next one may land.
+
+### Rule
+A baseline whose tolerance is taken from its own runs is made of runs taken apart (the tool's
+`--merge` of one-run measurements at separate quiet moments), and before it is committed, a
+run taken after it is held to it.
+
+### Verification
+`scripts/bench_chain.py --merge` of the one-run files names the loads of five moments; each of
+them, and a run after, holds to `tests/baselines/bench_chain.json`.
+
 ## 2026-12-04 - process
 
 ### What happened

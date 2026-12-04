@@ -164,8 +164,11 @@ automated.
     with the test that fails without it: a slice is one request with a time of its own, 290 s
     (`SLICE_REQUEST_S`, Vercel's 300 s less 10 s), which its claim covers, never renewed, every
     wait of the slice inside it; the console waits for the claim it found (`held_s`) and asks
-    only while the person is there. The benchmark's baseline was taken again (29 round trips a
-    decision, where it said 30).
+    only while the person is there. The benchmark's baseline was taken again, five runs taken
+    apart and merged (29 round trips a decision, where it said 30). 204 parts taken out one at a time, each caught; five of them
+    were found unheld by the round's own first whole run of its proof (three of this round's,
+    and two of the ninth's that this round had left a test passing for another reason or made
+    equivalent), each given its test, or retired with the entry that holds it.
   - [ ] An independent re-check of the tenth round; merge; release 0.2.2 (the first signed
     release: the owner approves `ghcr`, then `pypi`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
