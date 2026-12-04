@@ -1,5 +1,25 @@
 # Lessons
 
+## 2026-12-04 - process
+
+### What happened
+The eleventh fix round changed the record (the runbook, the ADR, the guides) after its first
+whole run of the suite, ran only the tests of its own areas, and pushed. CI's full suite failed
+on the runbook's test (`tests/test_runbook_reasons.py`), which reads the runbook's entry for
+`eval.unrecorded` for a sentence the change had moved and begun with a capital.
+
+### Root cause
+Tests here read the record's words (the runbook's entries, the vocabulary, the API examples, the
+site), and a change of words was treated as one no test reads.
+
+### Rule
+After a change to the record, run the whole suite before calling it done, as after a change to
+the code: a commit of words only is still a commit the suite holds.
+
+### Verification
+The hand-over's final checks run the whole suite at the head that holds the round's last change
+of words.
+
 ## 2026-12-04 - testing
 
 ### What happened
