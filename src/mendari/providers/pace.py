@@ -105,15 +105,16 @@ STEP_S = 0.05
 class Pace:
     """One account of the deployment's as one run asks it (the module's docstring): the turn,
     the instant the provider said to ask again (`opens`), until when the run asks it one call at
-    a time (`in_turn_until`), how long it has been closed to the run in all (`closed_s`), and
-    how many of the run's calls it answered since the run first asked it (`answered`, `began`)."""
+    a time (`in_turn_until`), and how many of the run's calls it answered since the run first
+    asked it (`answered`, `began`). How long it has been closed to the run in all is the run's
+    patience's to count (`Run.patience`, `Patience.used_s`), one for all the runs of a
+    request."""
 
     def __init__(self) -> None:
         self.turn = threading.Lock()  # held by the one call that may ask, across its tries
         self.state = threading.Lock()  # guards what follows
         self.opens = 0.0
         self.in_turn_until = 0.0
-        self.closed_s = 0.0
         self.answered = 0
         self.began = deadline.now()
 
@@ -211,7 +212,6 @@ class Asking:
                     past = ("run", run.patience.total_s)
                 else:
                     pace.opens = opens
-                    pace.closed_s += more
                     pace.in_turn_until = max(pace.in_turn_until, opens + WINDOW_S)
             answered, in_s = pace.answered, now - pace.began
         if past is not None:

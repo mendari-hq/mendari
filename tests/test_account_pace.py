@@ -40,12 +40,14 @@ real, against bounds a loaded machine does not reach."""
 
 from __future__ import annotations
 
+import ast
 import contextvars
 import json
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, TypeVar
 
 import httpx
@@ -386,7 +388,6 @@ def test_calls_turned_away_together_close_the_account_to_the_run_once(steady: St
     with measuring(waits=True, patience_s=130) as run:
         at_once(steady.working(lambda worker: ask(client, n=worker)), 8)
     assert run.cut is None and len(had) == 15  # eight, and the seven turned away, once more
-    assert run.paces[ACCOUNT].closed_s == pytest.approx(60, abs=0.5)
     assert run.patience is not None and run.patience.used_s == pytest.approx(60, abs=0.5)
 
 
@@ -812,14 +813,44 @@ def test_one_run_s_turns_are_its_own(clock: Clock) -> None:
     """Statement 5: nothing of the pace is shared between runs. A run marked at its account's
     limit, or holding its turn, changes nothing of another run on the same account."""
     _, client = answering(turned_away(3600), 200)
-    with measuring(waits=True) as one:
+    with measuring(waits=True, patience_s=130) as one:
         with pytest.raises(ProviderError):
             ask(client)
-        with measuring(waits=True) as other:
+        with measuring(waits=True, patience_s=130) as other:
             assert ask(client) == {}
     assert isinstance(one.cut, AccountRefused) and other.cut is None
     assert one.paces[ACCOUNT] is not other.paces[ACCOUNT]
-    assert isinstance(one, Run) and one.paces[ACCOUNT].closed_s == 0
+    # Nor is a patience: each run's own, and a wait given up took nothing of either.
+    assert isinstance(one, Run) and one.patience is not None and other.patience is not None
+    assert one.patience is not other.patience
+    assert (one.patience.used_s, other.patience.used_s) == (0, 0)
+
+
+def test_every_figure_a_pace_keeps_is_read_by_the_package() -> None:
+    """A figure the package keeps and never reads says nothing, and its docstring goes on
+    saying it does (re-check 6, n5: `Pace.closed_s`, a run's time closed in all, was written and
+    described after the run's patience had taken its place, `Patience.used_s`). Each figure a
+    pace, or a call's place in it, is given when it is made is read somewhere in the package:
+    as a value, not only as what is added to."""
+    kept: set[str] = set()
+    source = ast.parse(Path(pace.__file__).read_text())
+    for made in ast.walk(source):
+        if isinstance(made, ast.ClassDef) and made.name in ("Pace", "Asking"):
+            for node in ast.walk(made):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.ctx, ast.Store)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "self"
+                ):
+                    kept.add(node.attr)
+    assert {"turn", "state", "opens", "in_turn_until", "answered", "began"} <= kept
+    read: set[str] = set()
+    for path in Path(pace.__file__).parents[1].rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                read.add(node.attr)
+    assert kept - read == set(), f"kept, and read nowhere in the package: {sorted(kept - read)}"
 
 
 # -- a stop, or a mark, ends every wait ---------------------------------------------------------
