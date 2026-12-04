@@ -293,11 +293,14 @@ RERUN_BUDGET_S = 600.0
 # budget ends at, and their 0.7 N minutes, added to the longest it names for mutmut's own step,
 # end within that step's limit; on 2026-12-03, at the times it names, 15 would not
 # (`tests/test_mutation_score.py` holds both sums to the times `ci.yml` names, which its comment
-# writes in one form, the job's minutes with one decimal and a step's whole seconds; every number
-# of that comment, in figures or in words, and every unit of time outside backticks, is read as a
-# figure of a form the test knows, or it fails, so a slower run recorded there in another form
-# fails as one in the form does, until this is lowered; a run recorded with no number and no unit,
-# "it took long", is not read, and an ordinal "second" there is read as a unit and fails).
+# writes in one form, the job's minutes with one decimal and a step's whole seconds, its digits
+# ungrouped; every number of that comment, in figures or in words, and every unit of time outside
+# backticks, is read as one figure of one form the test knows, each number whole, or it fails: a
+# number no form reads, one two forms read (the eighth re-check's finding 3: "1,200 s for mutmut"
+# was read as a count and, over its last digits, as 200 seconds), and one a form reads only in
+# part, so a slower run recorded there in another form fails as one in the form does, until this
+# is lowered; a run recorded with no number and no unit, "it took long", is not read, and an
+# ordinal "second" there is read as a unit and fails).
 MOST_RUN_AGAIN = 14
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.

@@ -384,26 +384,26 @@ jobs:
     # documented behaviour, not tried), is listed in the summary for its reviewer, and fails unless
     # it rests on code changed since that base. Its times are written in one form, the job's as
     # `M.M in RUN` or `A.A to B.B minutes in` the runs named and a step's as `S s for mutmut` or
-    # `S s for the check`, and tests/test_mutation_score.py reads every number here, in figures or
-    # in words, and every unit of time, as a figure of a form it knows, or fails. For the 1,578
-    # mutants it took 4.2 to 7.4 minutes in the runs of pull request #397 the job `coverage-run`
-    # names, but for 9.2 in 47165065389, whose new tests mutmut then ran (it no longer does:
-    # tests/test_manifest_kinds.py); `test (3.12)` took 11.0 to 17.4 in the same runs, so it runs on
-    # every change. For the 1,754 that mutmut made through scripts/run_mutmut.py before it changed
-    # an f-string's words, it took 5.8 in 47201670173; for the 2,129 it made then, 7.7 and 9.2 in
-    # 47231266226 and 47234614378 (415 s and 509 s for mutmut, 30 s and 32 s for the check); and for
-    # the 2,134 it makes now, an f-string with no words changed too, 10.4 in 47236574004 (572 s for
-    # mutmut, 36 s for the check). `test (3.12)` took 14.7, 11.4 and 11.1 in 47231266226,
-    # 47234614378 and 47236574004. Not
-    # yet a required check: main's protection is to require it, with `coverage`, once both are
-    # merged, and until then a pull request they fail can still merge. The job's 30 minutes are
-    # shared so that it always ends in words: mutmut's run is stopped at 20, and the check, which
-    # runs even then (naming each mutant mutmut did not run), may run stopped mutants again alone
-    # only in what is left until 28 (`--budget`): a job cancelled at its limit names nothing
-    # (GitHub's documented behaviour, not tried). That GitHub runs the check once mutmut's step is
-    # ended by its limit was tried, in run 47202985877 (8391c07f, its limit 2 minutes for the
-    # trial): GitHub ended the step ("timed out after 2 minutes"), the check ran, named each of the
-    # 1,080 mutants mutmut had not run, and failed the job.
+    # `S s for the check`, its digits ungrouped, and tests/test_mutation_score.py reads every
+    # number here, in figures or in words, and every unit of time, as one figure of one form it
+    # knows, each number whole, or fails. For the 1,578 mutants it took 4.2 to 7.4 minutes in the
+    # runs of pull request #397 the job `coverage-run` names, but for 9.2 in 47165065389, whose new
+    # tests mutmut then ran (it no longer does: tests/test_manifest_kinds.py); `test (3.12)` took
+    # 11.0 to 17.4 in the same runs, so it runs on every change. For the 1,754 that mutmut made
+    # through scripts/run_mutmut.py before it changed an f-string's words, it took 5.8 in
+    # 47201670173; for the 2,129 it made then, 7.7 and 9.2 in 47231266226 and 47234614378 (415 s
+    # and 509 s for mutmut, 30 s and 32 s for the check); and for the 2,134 it makes now, an
+    # f-string with no words changed too, 10.4 in 47236574004 (572 s for mutmut, 36 s for the
+    # check). `test (3.12)` took 14.7, 11.4 and 11.1 in those runs. Not yet a required check:
+    # main's protection is to require it, with `coverage`, once both are merged, and until then a
+    # pull request they fail can still merge. The job's 30 minutes are shared so that it always
+    # ends in words: mutmut's run is stopped at 20, and the check, which runs even then (naming
+    # each mutant mutmut did not run), may run stopped mutants again alone only in what is left
+    # until 28 (`--budget`): a job cancelled at its limit names nothing (GitHub's documented
+    # behaviour, not tried). That GitHub runs the check once mutmut's step is ended by its limit
+    # was tried, in run 47202985877 (8391c07f, its limit 2 minutes for the trial): GitHub ended
+    # the step ("timed out after 2 minutes"), the check ran, named each of the 1,080 mutants mutmut
+    # had not run, and failed the job.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
