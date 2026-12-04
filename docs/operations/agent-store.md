@@ -73,9 +73,13 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
   `POST /api/store/jobs/{id}/advance` runs as many cases as fit about 20 seconds, claimed in
   one transaction: two calls at once never decide a case twice, and a slice cut short is run
   again by the next call. The last slice writes one evaluation report with its ledger
-  (`eval.recorded`), the same bytes a single run would write. A remote variant needs the
+  (`eval.recorded`), the same bytes a single run would write; where the database was too busy
+  for it then, the next call writes it, with nothing decided again. A remote variant needs the
   organization's evaluation quota (`eval_llm`) set and runs 200 cases at most; a job
-  runs 5,000 at most, and `store_jobs` bounds the jobs an organization makes a day.
+  runs 5,000 at most, and `store_jobs` bounds the jobs an organization makes a day. A job's
+  calls each count once against that quota, however its slices meet your model account's rate
+  limit: there a slice keeps the cases it decided and its answer says the seconds to wait
+  before the next (`retry_after`), which the console waits.
 - **Draft against current.** `GET /api/store/comparisons?draft=…&current=…` pairs two finished
   jobs on the same dataset: each side's figures as k of n with exact intervals, each difference
   with the exact McNemar test (Holm-adjusted over the family listed), the Brier difference with
