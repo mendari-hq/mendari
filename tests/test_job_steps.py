@@ -483,6 +483,9 @@ def test_a_job_whose_agent_is_gone_before_its_report_is_failed_and_says_why(
     failed = made.advance(job_id)
     assert failed["state"] == "failed" and "withdrawn" in failed["error"], failed
     assert failed["report_id"] is None and made.reports() == reports
+    assert failed["finished_at"] and len(failed["error"]) <= 300
+    # What it answered is the job as its row holds it: every later read answers the same.
+    assert made.jobs.job(ORG_A, job_id) == failed
     assert made.advance(job_id) == failed  # and it stays so
     assert made.row(job_id)["claim"] is None
 

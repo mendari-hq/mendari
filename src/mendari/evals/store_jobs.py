@@ -594,7 +594,8 @@ class JobStore:
     def _fail(self, org: str, job_id: str, claim: str | None, why: str) -> dict[str, Any]:
         """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
         since it was made), unless another call holds its slice now or ended the job meanwhile,
-        and answer from that transaction. `claim` is the failing slice's own; None for the
+        and answer from that transaction: the row as its write left it (`RETURNING`), which is
+        what every later read of the job answers. `claim` is the failing slice's own; None for the
         report's step (`_report`), which holds none and needs none: a job with every case kept
         has no slice to hold, so a claim still on its row is one nobody gave back, never
         another call's work. A last step (`db.last_step`), as a claim given back is: a slice
@@ -608,13 +609,12 @@ class JobStore:
                 its_step = row["claim"] == claim
             if not its_step or row["state"] != RUNNING:
                 return self._shown(row)
-            now, error = _now(), why[:300]
-            db.all(
+            (failed,) = db.all(
                 "UPDATE store_jobs SET state = ?, error = ?, finished_at = ?, claim = NULL, "
-                "claimed_until = NULL WHERE id = ?",
-                (FAILED, error, now, job_id),
+                "claimed_until = NULL WHERE id = ? RETURNING *",
+                (FAILED, why[:300], _now(), job_id),
             )
-        return self._shown({**row, "state": FAILED, "error": error, "finished_at": now})
+        return self._shown(failed)
 
     # -- reads -------------------------------------------------------------------------------
 
