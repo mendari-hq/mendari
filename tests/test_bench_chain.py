@@ -236,6 +236,20 @@ def test_each_figure_is_held_to_its_own_runs_spread() -> None:
     assert four["rows"][1]["callers"]["8"]["tolerance"] == bench.TOLERANCE
 
 
+def test_a_figure_measured_once_has_no_spread(capsys: pytest.CaptureFixture[str]) -> None:
+    """One run says nothing of how far a figure's runs spread: none is said of it, where a spread
+    of nothing would read as runs that agree. Two runs have one."""
+    taken = one_run(60.0)
+    assert bench.spread(taken["rows"][1]["callers"]["8"]) is None
+    bench.show(taken)
+    assert "spread" not in capsys.readouterr().out
+    two = bench.merge([one_run(60.0), one_run(54.0)])
+    assert bench.spread(two["rows"][1]["callers"]["8"]) == pytest.approx(6.0 / 57.0)
+    bench.show(two)
+    said = capsys.readouterr().out
+    assert "54.0 to     60.0 decisions/s (10.5% of the median)" in said
+
+
 def test_the_eight_caller_figures_falling_a_fifth_no_longer_pass() -> None:
     """Re-check 8's reproduction, kept: the committed baseline, every eight-caller figure a fifth
     lower, everything else as it was. Held to the widest spread (24%), it passed; held each to
