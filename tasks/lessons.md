@@ -1141,8 +1141,8 @@ a tool (an operator added to mutmut's), test it against the tool's own on every 
 base holds, not on a sample.
 
 ### Verification
-`tests/test_mutation_score.py`: the test over every literal names 199 places of the gate code
-without the f-string operator, and none with it;
-`test_an_f_string_s_words_are_changed_as_mutmut_changes_a_plain_string_s_text` compares the
+`tests/test_mutation_score.py`: `unchanged_literals`, which the test over every literal runs on
+the gate code, names none of its places; without the f-string operator (`words=False`) it names
+199. `test_an_f_string_s_words_are_changed_as_mutmut_changes_a_plain_string_s_text` compares the
 operator's texts with `operator_string`'s for each run of words of the gate code's f-strings, and
-for each of its plain strings.
+for each of its plain strings that could be such words.
