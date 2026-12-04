@@ -952,6 +952,36 @@ def test_closing_the_evaluate_dialog_while_its_job_waits_cancels_the_waits(
     expect(page.locator(f'button[data-advance="{made[0]}"]')).to_have_count(1)
 
 
+def test_the_console_waits_for_the_claim_it_found_and_not_for_the_next_one(site: Site) -> None:
+    """The console waits for the slice until the claim it first found has ended (`held_s`): a
+    claim covers its slice's whole time, so the slice is free by then. Held still after that, it
+    is another call's next slice (a colleague's console advancing the job slice after slice), and
+    the person has the job back in its words; following each new claim instead, the console
+    would wait for as long as the colleague goes on (R7-1)."""
+    page = a_job_to_run(site)
+    job = str(page.locator("button[data-advance]").get_attribute("data-advance"))
+    sent: list[int] = []
+
+    def claims(route: Any) -> None:
+        sent.append(1)
+        held_s = 20 if len(sent) == 1 else int(SLICE_REQUEST_S)  # then a new slice's claim
+        body = {"id": job, "state": "running", "done": len(sent), "total": 300, "held": True}
+        body |= {"held_s": held_s, "retry_after": HELD_S, "detail": HELD_WORDS}
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=200, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", claims)
+    paused(page)
+    page.locator("button[data-advance]").click()
+    for wait in range(1, 3):  # 30 s: past the end of the claim it found, 20 s
+        waits_begun(page, wait)
+        page.clock.run_for(HELD_S * 1000)
+    expect(page.locator("#toast")).to_contain_text(HELD_WORDS)
+    expect(page.locator("#toast")).to_have_class(re.compile(r"\berror\b"))
+    page.wait_for_timeout(300)
+    assert len(sent) == 3 and page.evaluate("window.heldWaits") == 2
+
+
 @pytest.mark.parametrize("by", ["the job's own button", "the Evaluate dialog"])
 def test_a_slice_that_had_not_the_time_for_a_case_is_waited_out_in_its_own_words(
     site: Site, by: str

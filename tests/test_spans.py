@@ -116,3 +116,32 @@ def test_each_bound_a_run_names_is_never_less_than_it_is(seconds: int) -> None:
         words = turned.said()
         named = times(words, before) or times(words, "(")
         assert named and all(seconds <= each < seconds + 1 for each in named), (past, words)
+
+
+def test_the_words_of_one_case_lost_and_of_a_wait_the_slice_s_time_could_not_hold() -> None:
+    """Two sentences no other test reads whole: a call that lost one case says it of one case
+    (re-check 7, n1), and a case dropped because the slice's own time could not hold its wait,
+    after the slice kept cases, says what to do in that case's words, a shorter deadline among
+    them, never that one case does not fit the account (R7-1)."""
+    assert job_held(done=3, total=12, claim_s=100, again_s=15, lost=1) == (
+        "This call decided 1 case of the job and could not keep it: its slice ran past its "
+        "claim, and another call took the slice meanwhile, and that call's claim ends in 100 s "
+        "at the latest. What their calls used is counted, and those cases are decided again, "
+        "their calls paid for again, as the job goes on. The job keeps the 3 of 12 cases it "
+        "has decided. Advance it again in 15 s: it goes on once the slice is free."
+    )
+    turned = TurnedAway(past="run", bound_s=0.0, named_s=60, answered=4, in_s=30, mid_case=True)
+    dropped = JobCaseUnfinished(
+        turned, done=4, total=12, kept=4, why="time", patience_s=130, slice_s=290
+    )
+    assert str(dropped) == (
+        "This job could not finish a case at this deployment's model account's rate limit: the "
+        "provider turned a call away part-way through it and said to ask again in 60 s, and a "
+        "slice is one request, of 4 min 50 s, and the case, this wait made, would have run past "
+        "it with its agent's deadline still to come. The case is not kept. What its model calls "
+        "used is counted. Advanced again, the job decides that case again from its first call "
+        "and pays for those calls again, so nothing advances it by itself. The job keeps the 4 "
+        "of 12 cases it has decided. Advance it again once the account's limit allows, or "
+        "raise the limit: a shorter decision deadline (`MENDARI_DECISION_DEADLINE_S`) leaves a "
+        "slice more of its time to wait in."
+    )
