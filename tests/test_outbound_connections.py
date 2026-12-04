@@ -421,6 +421,10 @@ def test_a_job_slice_whose_calls_waited_for_a_connection_keeps_nothing_and_runs_
         service.release(others)
     assert isinstance(cut.value.cause, ConnectionsFull)
     assert (cut.value.reason, cut.value.status) == ("connections", 503)
+    # Its first call was counted as sent and never made: nothing of the case was paid for, so
+    # the refusal may be sent again as it is (re-check 8, R8-2: `Provider.sending` says which
+    # call the cut stopped).
+    assert not cut.value.paid_again
     with jobs.store._db.session(exclusive=False) as db:
         row = db.one("SELECT state, done, claim, report_id FROM store_jobs WHERE id = ?", (job_id,))
     assert (row["state"], int(row["done"]), row["claim"], row["report_id"]) == (

@@ -37,7 +37,9 @@ own advance pays for again."""
 
 from __future__ import annotations
 
+import ast
 import errno
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -52,10 +54,13 @@ import pytest
 from mendari import settings
 from mendari.core import clock as day_clock
 from mendari.core.audit import AuditStore
+from mendari.core.db import WAIT_ROOM_S
 from mendari.core.decision import CallBudget
+from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline
 from mendari.providers.llm import LlmProvider
+from tests.conftest import ROOT, security_lines
 from tests.test_account_pace import Clock
 from tests.test_job_claim import minute  # noqa: F401 (a fixture)
 from tests.test_job_steps import always_busy
@@ -233,6 +238,7 @@ PAYS_AGAIN = (
     "and pays for those calls again, so nothing advances it by itself."
 )
 NOTHING_PAID = "Nothing of that case was paid for."
+BUSY_AGAIN = "Advance the job again in a moment."
 JOB_KEEPS_2 = (
     "The job keeps the 2 of 12 cases it has decided: advanced again, it goes on from them."
 )
@@ -334,7 +340,7 @@ WAYS = [
         again=True,
         error="EvaluationUnrecorded",
         lost=0,
-        said=("the database was busy", KEPT_2, NOTHING_PAID, JOB_KEEPS_2),
+        said=("the database was busy", KEPT_2, NOTHING_PAID, BUSY_AGAIN, JOB_KEEPS_2),
         set_up=short_lock,
         counts=lambda counts, store, org: counts.at.update({FIRST: held_for(store, 2.0, org)}),
     ),
@@ -344,7 +350,7 @@ WAYS = [
         again=False,
         error="EvaluationUnrecorded",
         lost=1,
-        said=("the database was busy", KEPT_2, PAYS_AGAIN, JOB_KEEPS_2),
+        said=("the database was busy", KEPT_2, PAYS_AGAIN, BUSY_AGAIN, JOB_KEEPS_2),
         set_up=short_lock,
         counts=lambda counts, store, org: counts.at.update({PART_WAY: held_for(store, 2.0, org)}),
     ),
@@ -575,8 +581,11 @@ def test_a_slice_never_throws_away_a_case_it_decided_whole(
         assert ("retry-after" in first.headers) == way.again, (first.headers, said)
         if way.error is None:
             assert said.get("error") is None and int(said["retry_after"]) > 0, said
+            assert "ran_out" not in said and "kept_now" not in said  # the store's, not the API's
         else:
             assert said["error"] == way.error, said
+        if way.on_its_clock and way.status == 200:  # what a case may take, as a short slice says
+            assert said["short_s"] == math.ceil(270 + WAIT_ROOM_S + store_jobs.SAVE_ROOM_S) == 281
         for words in way.said:
             assert words in detail, (words, detail)
         assert "none of its cases was kept" not in detail
@@ -597,3 +606,51 @@ def test_a_slice_never_throws_away_a_case_it_decided_whole(
         calls = CASES * CALLS_A_CASE if way.variants is not None else 0
         assert account.answered == calls + way.lost, (account.answered, calls, way.lost)
         assert way.lost == 0 or not way.again  # no paid call is sent again unasked
+
+
+def test_the_slice_s_own_time_is_said_as_such_in_the_security_log(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A slice whose own time ran out part-way through a case says so in the security log
+    (`eval.unrecorded`, `time`), never as a busy store's wait or the account's rate limit."""
+    (way,) = [way for way in WAYS if way.name == "the slice's own time part-way through a case"]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, _, counts):
+        author = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": LLM}
+        made = world.client.post("/api/store/jobs", json=body, headers=author)
+        way.counts(counts, world.db, ORG_A)
+        capsys.readouterr()
+        first = world.client.post(ADVANCE.format(made.json()["id"]), headers=author)
+        assert first.status_code == 503 and first.json()["error"] == "JobCaseUnfinished"
+        said = [
+            line for line in security_lines(capsys.readouterr().out) if line["event"] != "request"
+        ]
+        assert [(line["event"], line["reason"]) for line in said] == [("eval.unrecorded", "time")]
+
+
+REFUSALS = {"cut_refusal", "EvaluationUnrecorded", "EvaluationCut"}
+
+
+def test_every_refusal_of_a_slice_says_it_in_the_job_s_own_words() -> None:
+    """Every refusal `evals/store_jobs.py` makes of a slice (`cut_refusal`,
+    `EvaluationUnrecorded`, `EvaluationCut` with `work="slice"`) is given its words (`said`:
+    `errors.slice_cut`, `slice_unkept`): the words a refusal of the work in general would have
+    ("none of its cases was kept", once) are never a slice's."""
+    tree = ast.parse((ROOT / "src" / "mendari" / "evals" / "store_jobs.py").read_text())
+    made = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None)
+        in {"cut_refusal", "EvaluationUnrecorded", "EvaluationCut"}
+    ]
+    assert len(made) == 2
+    for node in made:
+        named = {keyword.arg: keyword.value for keyword in node.keywords}
+        work = named.get("work")
+        assert isinstance(work, ast.Constant) and work.value == "slice"
+        assert "said" in named and "paid_again" in named

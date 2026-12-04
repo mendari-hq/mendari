@@ -386,15 +386,54 @@ def test_a_wait_the_slice_s_time_cannot_hold_part_way_through_a_case_is_not_made
     assert (sent, priced) == (2, 1)  # and counted: the call answered, the call turned away
 
 
+class SecondCallTurnedAway:
+    """A model account that turns away the second call it is asked, naming `seconds`, and
+    answers every other call at once."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.calls = self.answered = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls += 1
+        if self.calls == 2:
+            return httpx.Response(429, headers={"retry-after": f"{self.seconds:g}"})
+        self.answered += 1
+        return httpx.Response(200, json=completion(even(request)))
+
+
+def test_a_wait_for_the_account_leaves_the_case_a_first_try_of_a_wait_after_it(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """Re-check 8, R8-1's family: a wait for the account that the slice's time held with no
+    room to spare left the case's next waits on the database nothing. The deadline here
+    (278.5 s) leaves the first case 3 s of the slice's time for its own waits, and its second
+    call is turned away for a second: waited, the case would have 2 s left for its next waits,
+    less than a first try of a wait (2.5 s). It is not made: the case is dropped, its first
+    call counted, and the answer says the slice's time (`time`). The code before the fix waited
+    the second out, and the case's next count had what that wait left it."""
+    account = SecondCallTurnedAway(1.0)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=2, deadline_s=278.5, clock=minute)
+    job_id = a_job(jobs, world)
+    room = slice_time() - store_jobs.SAVE_ROOM_S - 278.5
+    assert room == 3.0 and 1.0 <= room < 1.0 + db_module.WAIT_ROOM_S
+    with tenancy.acting_for(ORG_A), pytest.raises(JobCaseUnfinished) as dropped:
+        jobs.advance(ORG_A, job_id)
+    assert dropped.value.why == "time" and dropped.value.kept == 0
+    assert account.calls == 2 and account.answered == 1  # its first call, paid for once
+
+
 def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each wait of a slice on its database is given what the slice's time leaves after the
     case under way's agent side and its last steps' room: its reads before its first case, and
     each count of a call's budget, made before the call, with the agent's whole deadline still
-    owed. A store too slow for that is a busy store's (`store_busy`, which cuts the slice). The
-    code before the fix gave each its own bound only. A slice of one case here, so that the
-    job's report, a step of its own that holds no claim, is not due."""
+    owed. A store too slow for that ends the slice at the case under way: the slice's time ran
+    out (`OutOfTime`; `tests/test_slice_ends.py`). The code before the fix gave each its own
+    bound only. A slice of one case here, so that the job's report, a step of its own that
+    holds no claim, is not due."""
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
     gateway(monkeypatch, Slow(1000, 1.0))  # each call a second of the agent's side
     given: dict[str, list[float | None]] = {"read": [], "count": []}

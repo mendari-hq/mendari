@@ -346,3 +346,14 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
             # Through a proxy the wire carried what the server counted.
             assert counted.get("wire", counted["decision"]) == counted["decision"]
     assert bench.check(held, copy.deepcopy(held)) == []
+
+
+def test_ci_holds_its_runner_to_the_runner_s_own_baseline() -> None:
+    """CI's `round-trips` job checks its runner against `bench_chain_ci.json`, each figure to its
+    own tolerance there, and gives no tolerance of its own (re-check 8, N8-2: it held a runner
+    to this machine's baseline at 40%)."""
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    step = workflow[workflow.index("uv run python scripts/bench_chain.py") :]
+    step = step[: step.index("- name:")]
+    assert "--check tests/baselines/bench_chain_ci.json" in step
+    assert "--tolerance" not in step and "--runs" not in step  # the median of CHECK_RUNS

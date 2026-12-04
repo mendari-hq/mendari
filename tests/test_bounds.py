@@ -725,3 +725,83 @@ def test_a_statement_and_a_connection_its_own_time_ended_are_that_time_s(
             thread.join(5)
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("held_by", ["a-held-row-no-own-bound", "the-chain-s-lock"])
+def test_a_wait_with_no_bound_of_its_own_or_for_the_chain_s_lock_is_its_time_s_too(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, held_by: str
+) -> None:
+    """Two waits more the work's own time may end: one whose own bound is off (its setting 0:
+    then the instant is the only bound, and always the one that ends it), and an exclusive
+    session's wait for the chain's lock behind another writer (its `BEGIN` on Postgres takes the
+    lock; SQLite's `BEGIN IMMEDIATE`). Each is `OutOfTime`, by the same instant."""
+    from mendari.errors import OutOfTime
+
+    bounded(monkeypatch, lock_wait_s="0" if held_by.startswith("a-held-row") else "5", pool="2")
+    store = AuditStore(db_target)
+    try:
+        if held_by.startswith("a-held-row"):
+            with (
+                budget_row_held(store, db_target),
+                pytest.raises(StoreBusy) as busy,
+                db_module.within(time.monotonic() + 0.3, own=True),
+            ):
+                store.consume("llm", daily_limit=None)
+        else:
+            release, holding = threading.Event(), threading.Event()
+
+            def writer() -> None:
+                with store._db.session(exclusive=True):
+                    holding.set()
+                    release.wait(10)
+
+            thread, _ = in_thread(writer)
+            assert holding.wait(5)
+            try:
+                with (
+                    pytest.raises(StoreBusy) as busy,
+                    db_module.within(time.monotonic() + 0.3, own=True),
+                    store._db.session(exclusive=True),
+                ):
+                    pass
+            finally:
+                release.set()
+                thread.join(5)
+        assert type(busy.value) is OutOfTime and busy.value.wait in ("lock", "statement")
+    finally:
+        store.close()
+
+
+def test_the_in_memory_database_waited_for_past_its_work_s_own_time_is_that_time_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The in-memory database is one connection a session holds whole: another session waits
+    for it the lock's bound at most, or what the work's own time leaves, if less, and that one
+    is the work's time running out (`OutOfTime`)."""
+    from mendari.errors import OutOfTime
+
+    bounded(monkeypatch, lock_wait_s="5")
+    store = AuditStore(":memory:")
+    try:
+        release, holding = threading.Event(), threading.Event()
+
+        def holder() -> None:
+            with store._db.session(exclusive=True):
+                holding.set()
+                release.wait(10)
+
+        thread, _ = in_thread(holder)
+        assert holding.wait(5)
+        try:
+            with (
+                timed() as took,
+                pytest.raises(StoreBusy) as busy,
+                db_module.within(time.monotonic() + 0.3, own=True),
+            ):
+                store.holds("default")
+            assert type(busy.value) is OutOfTime and took() < 0.3 + MARGIN_S
+        finally:
+            release.set()
+            thread.join(5)
+    finally:
+        store.close()

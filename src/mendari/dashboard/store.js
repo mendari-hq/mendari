@@ -345,8 +345,8 @@ async function showResults(body) {
     body.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-advance]");
       const id = button?.dataset.advance;
-      if (!id || running.has(id)) return; // one loop a job, whichever paint shows its button
-      running.add(id);
+      if (!id) return;
+      running.add(id); // shown running on every paint until its loop ends (`runButton`)
       whileBusy(button, "Running…", () => runJob(id))
         .finally(() => running.delete(id))
         .then(() => resultsAgain())
