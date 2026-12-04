@@ -54,17 +54,21 @@ together. This reads the JSON report of that data and holds it to
   uncounted wherever it stands is none (a constant on its own, as a docstring is; a name's
   annotation with no value; `global`, `nonlocal`). Of main's 177 changes of the package's Python
   (2026-12-04), none would have failed, and the package held none. Neither mypy as the project
-  configures it nor ruff refuses such code (tried). Two idioms the compiler drops on purpose are
-  not named (`_kept`), and nothing measures them: a statement `yield` or `yield None`, which makes
-  its function a generator and does nothing else (an abstract generator's, an empty one's,
-  `collections.abc`'s `while False: yield None`), and the `else` of `if __debug__:`, which runs
-  under `python -O` (the seventh re-check's finding 5). A function named `__annotate__` is named
-  too, in its own words: coverage.py skips each by its name, as Python 3.14 makes them for
-  annotations, so nothing measures one (the package holds none). A line meant never to run is kept
-  with `# pragma: no cover` and the reason in a comment, as each failure says. The check refuses to
-  run with Python's optimizations on (`python -O`, `PYTHONOPTIMIZE`), exit status 2: its compiler
-  then drops every `assert`, which coverage.py's reading in the check's process would count no
-  more, and each would be named.
+  configures it nor ruff refuses such code (tried). What the compiler drops on purpose in one
+  idiom is not named (`_kept`): a statement `yield` or `yield None`, which makes its function a
+  generator and does nothing else (an abstract generator's, an empty one's, `collections.abc`'s
+  `while False: yield None`; the seventh re-check's finding 5). Nor, by one rule, is code only
+  `python -O` runs: a statement the compiler drops without its optimizations and keeps with them
+  (`_compiled`, which compiles each file both ways: the `else` of `if __debug__:`, the body of `if
+  not __debug__:`, code after an `assert False`; the eighth re-check's finding 6), though what it
+  holds that the compiler drops even so is named. Nothing measures either: the suite runs neither,
+  and runs without `-O`. A function named `__annotate__` is named too, in its own words:
+  coverage.py skips each by its name, as Python 3.14 makes them for annotations, so nothing
+  measures one (the package holds none). A line meant never to run is kept with `# pragma: no
+  cover` and the reason in a comment, as each failure says. The check refuses to run with
+  Python's optimizations on (`python -O`, `PYTHONOPTIMIZE`), exit status 2: its compiler then
+  drops every `assert`, which coverage.py's reading in the check's process would count no more,
+  and each would be named.
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`, as git's own defaults write the change, whatever
   this machine's git settings, the repository's attributes or this machine's environment say
@@ -72,7 +76,10 @@ together. This reads the JSON report of that data and holds it to
   repository's own configuration, and a setting it adds later, set there, is not asked for; git runs
   in an environment built from nothing, `git_environment`, and its output is read as bytes; what it
   writes otherwise than asked, a path it would still quote, a line it does not write so, a carriage
-  return no newline follows, a symlink's or a submodule's mode, is refused, exit status 2): their
+  return no newline follows, a symlink's or a submodule's mode, is refused, exit status 2), with
+  the package's Python on disk as HEAD holds it (`as_committed`: a file changed, added, renamed or
+  ignored and not committed is refused, exit status 2, since the check reads the change from git
+  and the code from the disk; the eighth re-check's finding 7): their
   share run must reach `changed.threshold`, and in the files `changed.complete` names, every one of
   them must run. Given more than one base (CI gives a pull request's base and main, since a pull
   request retargeted runs nothing again: GitHub's documented behaviour, not tried), the change must
@@ -117,8 +124,20 @@ together. This reads the JSON report of that data and holds it to
   (taken out of one, written in two) or that could have come from either of two (taken out of two,
   written in one) is new code in each place; of several definitions of one body, each is paired with
   the one of its own name, or is new code (`_paired`; `tests/test_coverage_floors.py` holds every
-  order of each change it makes, and draws changes whose verdict no order and no naming of their
-  files changes). What stays a move though it may never run where it lands
+  order of each change it makes, draws changes whose verdict no order and no naming of their files
+  changes, and draws changes whose verdict it holds to the one this record gives). The check
+  decides every change twice, in git's order of its files and in the reverse with the files named
+  so that their names sort the other way, and two verdicts end it in words, exit status 2, a
+  defect of the check and not of the change (`decided_twice`; the eighth re-check's finding 2: on
+  CI the property test draws one fixed set). A move is found from every run of lines one hunk
+  adds and another takes out, in whatever order the runs are on either side (`_runs`: a
+  matcher's blocks keep both sides' order, so of two definitions moved together whose order the
+  change swapped, one counted as new code; found by the tenth fix round). Two moves found in one
+  file are said by how they relate: of the same lines, one (the whole one, then the one from the
+  first file and line); one strictly inside another, the other; partly over each other or apart,
+  each. Every line of every move found is excused (`_said_once`; the eighth re-check's finding 1:
+  a class whose body is one definition, moved under a header that changed, was two moves of the
+  same lines, which dropped each other). What stays a move though it may never run where it lands
   (`tests/test_coverage_floors.py` holds each): whether anything calls a moved definition is not
   read, so a function moved to a module nothing imports stays a move, though its callers now call
   another of a new name, or what its name is bound to in its place otherwise than by a definition
@@ -177,7 +196,12 @@ together. This reads the JSON report of that data and holds it to
   `agent_routes.py`; `_Retention`'s methods moved to `_retention.py`), which the rule before missed,
   since a run it refused kept the lines from any other run. On all 177 of main's changes of the
   package's Python, 8,175 lines, 393 whole definitions and 16 bodies, where the rule before took
-  7,579, 352 and 16 (the sixth re-check's `moves_all_history.py`). The threshold is set from
+  7,579, 352 and 16 (the sixth re-check's `moves_all_history.py`). With every run found in any
+  order, and moves of the same lines said once (2026-12-04, the tenth fix round, the same two
+  scripts), 8,106 lines, 387 whole definitions and 16 bodies on the 60, the same 11 failing, and
+  8,221, 398 and 16 on the 177: the 5 more are each a function #388 moved with others whose order
+  it swapped (`newest_signed`, `_takes_json`, `_media_type`, `_refuse`, `require_cron`), and no
+  move taken before is lost. The threshold is set from
   evidence that `--history N` reproduces: what the suite runs of the statements and branches each of
   main's last N changes left standing (`git blame`, each line of a statement counted with it). On
   2026-11-30, of the last 60 (the newest this change's own move of the validators): the median ran
@@ -202,7 +226,8 @@ whether a change touches it or not; and so is a file the report holds that the c
 The package holds none of these (2026-12-04), nor did any file of main's 177 changes of its Python.
 
 Exit status: 0 when every figure holds, 1 when one does not, 2 when the report, the baseline, the
-change or a file of the package cannot be read so, or when Python's optimizations are on.
+change or a file of the package cannot be read so, when the package's Python on disk is not
+HEAD's, when the move rule gives a change two verdicts, or when Python's optimizations are on.
 """
 
 from __future__ import annotations
@@ -218,11 +243,11 @@ import os
 import re
 import subprocess
 import sys
+import types
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -665,7 +690,11 @@ def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[tuple[ast.
     the body of a function named `__annotate__`, which coverage.py skips by its name (`coverage/
     bytecode.py`: Python 3.14 names so the functions it makes for annotations), and does not trace
     either (`coverage/sysmon.py`), so nothing measures it. Not named: what the compiler drops on
-    purpose in two idioms (`_kept`). None for a source that is not there or does not compile."""
+    purpose in a generator's idiom (`_kept`); and code only `python -O` runs, which the compiler
+    drops without its optimizations and keeps with them (`_compiled`: the `else` of `if
+    __debug__:`, the body of `if not __debug__:`, code after an `assert False`), though nothing
+    measures it either; what such code holds that the compiler drops even so is named. None for a
+    source that is not there or does not compile."""
     from coverage.exceptions import NotPython
 
     if source is None or not source.strip():
@@ -673,6 +702,7 @@ def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[tuple[ast.
     try:
         tree = ast.parse(source)
         held = _parsed(source).statements | set(excluded)
+        plain, optimized = _compiled(source, 0), _compiled(source, 1)
     except (SyntaxError, ValueError, NotPython):
         return []
     found: list[tuple[ast.stmt, bool]] = []
@@ -686,6 +716,10 @@ def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[tuple[ast.
                 and not _no_code(child)
                 and not {child.lineno, _first_line(child)} & held
             ):
+                span = set(range(_first_line(child), (child.end_lineno or child.lineno) + 1))
+                if span & optimized and not span & plain:
+                    walk(child, annotating)  # it runs under `python -O`; what it holds may not
+                    continue
                 found.append((child, annotating))  # and none of what it holds: dropped with it
             else:
                 named = isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) and (
@@ -698,21 +732,37 @@ def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[tuple[ast.
 
 
 def _kept(parent: ast.AST, child: ast.AST) -> bool:
-    """Code the compiler drops that is written so on purpose, in the two idioms the check takes
-    as such (the seventh re-check's finding 5), and no other: a statement `yield` or `yield None`,
+    """Code the compiler drops that is written so on purpose, in the one idiom the check takes as
+    such (the seventh re-check's finding 5), and no other: a statement `yield` or `yield None`,
     which makes its function a generator and does nothing else (an abstract generator's `raise
     NotImplementedError` and `yield`, an empty generator's `return` and `yield`, `collections.
-    abc`'s `while False: yield None`); and the `else` of `if __debug__:`, which runs under
-    `python -O`. Neither is measured: the suite runs neither."""
+    abc`'s `while False: yield None`). It is not measured: the suite runs none of it. (The `else`
+    of `if __debug__:` passes by the rule of code only `python -O` runs: `_compiled`.)"""
     if isinstance(child, ast.Expr) and isinstance(child.value, ast.Yield):
         value = child.value.value
         return value is None or (isinstance(value, ast.Constant) and value.value is None)
-    return (
-        isinstance(parent, ast.If)
-        and isinstance(parent.test, ast.Name)
-        and parent.test.id == "__debug__"
-        and any(child is each for each in parent.orelse)
-    )
+    return False
+
+
+def _compiled(source: str, optimize: int) -> set[int]:
+    """The lines of `source` on which Python's compiler keeps an instruction, without its
+    optimizations (`optimize=0`) or with them, as `python -O` compiles it (`optimize=1`), in every
+    code object it makes, at any depth, as coverage.py reads a file's lines. A statement it drops
+    without them and keeps with them runs only under `python -O` (the eighth re-check's finding 6:
+    the `else` of `if __debug__:`, the body of `if not __debug__:`, code after an `assert False`):
+    it passes, by one rule, and nothing measures it, since the suite runs without `-O`. One the
+    compiler keeps either way and coverage.py does not count (a function named `__annotate__`) is
+    no such code. Read on 2026-12-04, by hand, alike by Python 3.11, 3.12 and 3.13 (CI runs the
+    check and its tests on 3.12): code after a `return` is dropped either way, a definition's or
+    a comprehension's code with it."""
+    code = compile(source, "<compiled>", "exec", optimize=optimize, dont_inherit=True)
+    lines: set[int] = set()
+    todo = [code]
+    while todo:
+        each = todo.pop()
+        lines |= {line for _, _, line in each.co_lines() if line is not None}
+        todo += [const for const in each.co_consts if isinstance(const, types.CodeType)]
+    return lines
 
 
 # How a line nothing measures is kept on purpose, as a failure says it.
@@ -1115,7 +1165,8 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     added in another, and that is the same code there as it was. Found as `git diff
     --color-moved` finds a moved block (a run of consecutive lines one hunk adds that equals a
     run another hunk removes, each line stripped, in any file of the change, holding
-    `MOVED_CHARACTERS` letters and digits or more), and then held to what the run holds on both
+    `MOVED_CHARACTERS` letters and digits or more; every such run, as far as it goes, in whatever
+    order the runs are on either side: `_runs`), and then held to what the run holds on both
     sides: a whole definition, or a whole body, of the file after the change (`read`), that is a
     whole definition, or a whole body, of the file before it (`read_before`), and the same code
     as `ast` reads it (`_meaning`): re-indented whole, it is the same; with a line now under
@@ -1145,25 +1196,27 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     copied too, and written in one from two, either could be where it came from, so none of it is
     moved, since the one taken as moved could be the one nothing runs. Where several definitions
     the change takes out hold one body, each the change writes is paired with the one of its own
-    name, and is new code where no one of its name, or more than one, is there to pair it with. A
-    move inside another the change moved is part of it. A file that cannot be read, or does not
-    parse, has no move."""
+    name, and is new code where no one of its name, or more than one, is there to pair it with.
+    Two moves found are said by how they relate, and every line of each is excused
+    (`_said_once`). A file that cannot be read, or does not parse, has no move."""
     removed = [[line.strip() for _, line in hunk.removed] for hunk in hunks]
     where: dict[str, set[int]] = {}
+    worded: list[dict[str, list[int]]] = []  # where each hunk takes out each line with a word
     for index, lines in enumerate(removed):
-        for line in lines:
-            if any(character.isalnum() for character in line):
+        worded.append({})
+        for number, line in enumerate(lines):
+            if _worded(line):
                 where.setdefault(line, set()).add(index)
+                worded[index].setdefault(line, []).append(number)
     candidates = []
     for index, hunk in enumerate(hunks):
         added = [line.strip() for _, line in hunk.added]
         sources = set().union(*(where.get(line, set()) for line in added)) - {index}
         for source in sorted(sources):
-            matcher = SequenceMatcher(None, removed[source], added, autojunk=False)
-            for block in matcher.get_matching_blocks():
-                text = added[block.b : block.b + block.size]
+            for start, begins, size in _runs(removed[source], worded[source], added):
+                text = added[begins : begins + size]
                 if sum(c.isalnum() for line in text for c in line) >= MOVED_CHARACTERS:
-                    candidates.append((block.size, index, block.b, source, block.a))
+                    candidates.append((size, index, begins, source, start))
     after: dict[str, list[Suite]] = {}
     before: dict[str, list[Suite]] = {}
 
@@ -1228,18 +1281,79 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
         held_now = [] if new_path is None else [(new_path, held) for held in suites_after(new_path)]
         if _where_moved(suite, paired[1], path, [*held_now, *wrote]):
             found.append(move)
-    kept = [
-        move
-        for move in found
+    return _said_once(found)
+
+
+def _worded(line: str) -> bool:
+    """Whether a line holds a letter or a digit: a run is found from its first such line
+    (`_runs`), and a run of lines that hold none (blank lines, brackets) is no move."""
+    return any(character.isalnum() for character in line)
+
+
+def _runs(
+    removed: Sequence[str], at: Mapping[str, list[int]], added: Sequence[str]
+) -> list[tuple[int, int, int]]:
+    """Every run of consecutive lines that `added` holds and `removed` holds too, each as far as
+    it goes on both sides: where it starts in `removed`, where in `added`, and how many lines it
+    holds, in whatever order the runs are on either side (`at`: where each line of `removed`
+    with a letter or a digit is). A matcher's blocks keep the order of both sides, so of two
+    definitions moved together whose order the change swapped, only one was found, and the other
+    counted as new code (found in the tenth fix round, by the property that holds the rule's
+    verdict right). Each run is found once, from its first line with a letter or a digit."""
+    found = []
+    for begins, line in enumerate(added):
+        for start in at.get(line, ()):
+            back = 1  # back past the lines with no letter or digit, to where the run starts
+            while back <= min(start, begins) and removed[start - back] == added[begins - back]:
+                if _worded(removed[start - back]):
+                    break  # the run is found from an earlier line
+                back += 1
+            else:
+                first, size = start - back + 1, back
+                while (
+                    first + size < len(removed)
+                    and begins - back + 1 + size < len(added)
+                    and removed[first + size] == added[begins - back + 1 + size]
+                ):
+                    size += 1
+                found.append((first, begins - back + 1, size))
+    return found
+
+
+def _said_once(found: Iterable[Move]) -> list[Move]:
+    """The moves of a change as they are said, each once, from all it found (the eighth
+    re-check's finding 1: two moves of the same lines each dropped the other, and an honest move
+    counted as new code). How two moves in one file relate decides it, and no order does:
+
+    - **the same lines** (a class whose body is one definition, moved under a header that
+      changed: its body moved, and the definition moved whole, are the same lines): one is said,
+      by a total key, the whole one first, then the one from the first file and line;
+    - **one strictly inside the other** (a method of a class moved whole): it is part of the
+      other, which is said;
+    - **partly over each other** (none is found today, since definitions nest, and a body is
+      inside its definition), or **apart**: each is said.
+
+    Which are said excuses no line more or less: each move found is held by one said, so the
+    lines `lines_left` excuses are those of every move found."""
+    said: list[Move] = []
+    for move in sorted(
+        found,
+        key=lambda move: (
+            move.path,
+            move.first,
+            -move.last,
+            not move.whole,
+            move.old_path,
+            move.old_first,
+            move.old_last,
+        ),
+    ):
         if not any(
-            other is not move
-            and other.path == move.path
-            and other.first <= move.first
-            and move.last <= other.last
-            for other in found
-        )
-    ]  # a move inside another is part of it
-    return sorted(kept, key=lambda move: (move.path, move.first))
+            other.path == move.path and other.first <= move.first and move.last <= other.last
+            for other in said
+        ):
+            said.append(move)
+    return said
 
 
 def _touching(
@@ -1302,7 +1416,65 @@ def changed_lines(diff: str, read: Reader, read_before: Reader) -> dict[str, set
     `git diff --unified=0` of it and the files as it leaves them (`read`) and found them
     (`read_before`); a line a move brought is not one (`moves`)."""
     hunks = hunks_of(diff)
-    return lines_left(hunks, moves(hunks, read, read_before))
+    return lines_left(hunks, decided_twice(hunks, read, read_before))
+
+
+class OrderBound(ValueError):
+    """The move rule gave a change two verdicts, one in each order of its files
+    (`decided_twice`)."""
+
+
+def decided_twice(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move]:
+    """What a change moved (`moves`), decided twice: with the diff's files in git's order and
+    named as they are, and with every hunk in the reverse order and each file named otherwise, so
+    that the names sort the other way (`000003`, `000002`...), its moves named back. Two verdicts
+    end the check in words (`OrderBound`), exit status 2: the rule reads no order and no name, so
+    a difference is a defect of the check, never of the change. The eighth re-check's finding 2:
+    on CI the property test that holds this draws one fixed set of changes (Hypothesis's `ci`
+    profile), so it is held here as well, on every change the check reads. A rule bound to the
+    first or the last of an order (the rule of afbafa40 took the first pair) gives another
+    verdict in one of the two wherever that matters; one bound to a place in the middle of an
+    order could give the same in both (a limit)."""
+    found = moves(hunks, read, read_before)
+    names = sorted({path for hunk in hunks for path in (hunk.path, hunk.old_path) if path})
+    called = {name: f"{len(names) - at:06d}" for at, name in enumerate(names)}
+    real = {other: name for name, other in called.items()}
+
+    def renamed(path: str | None) -> str | None:
+        return None if path is None else called[path]
+
+    again = moves(
+        [
+            Hunk(renamed(hunk.path), renamed(hunk.old_path), hunk.removed, hunk.added)
+            for hunk in reversed(hunks)
+        ],
+        lambda path: read(real[path]),
+        lambda path: read_before(real[path]),
+    )
+    back = {
+        Move(
+            real[move.path],
+            move.first,
+            move.last,
+            real[move.old_path],
+            move.old_first,
+            move.old_last,
+            move.whole,
+        )
+        for move in again
+    }
+    if back != set(found):
+        only = sorted(
+            [f"{move.said()}, in git's order" for move in set(found) - back]
+            + [f"{move.said()}, in the reverse" for move in back - set(found)]
+        )
+        raise OrderBound(
+            "the move rule gave this change two verdicts, one in git's order of the diff's files "
+            "and another in the reverse with the files named otherwise, which no rule of the "
+            "check may: a defect of scripts/check_coverage.py, not of the change. Taken in one "
+            "order only: " + "; ".join(only)
+        )
+    return found
 
 
 def merge_base_of(base: str) -> str:
@@ -1500,15 +1672,48 @@ class Against:
         return f"{', '.join(self.refs)} (merge base {self.merge_base[:8]})"
 
 
+def as_committed() -> None:
+    """Refuses (`ValueError`, in words) a package whose Python on disk is not HEAD's: a Python
+    file changed, added, deleted or renamed and not committed, one git does not track, and one git
+    ignores (in a folder named `build`, say), or a folder of them. The check reads the change from
+    git, between the merge base and HEAD, and the code from the disk, as coverage.py measured it;
+    where the two differ, a line of git's diff is another line on disk (the eighth re-check's
+    finding 7: nine lines not committed, above a committed change, moved git's line numbers onto
+    code that ran, and a function nothing ran passed). Other files (`__pycache__/`, a template)
+    move no line of the check's. CI's checkout is HEAD; a developer commits or stashes first. Read
+    in `git_environment`, as every git command of the check."""
+    listed = run_git(
+        "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
+        "--", str(PACKAGE),
+    ).decode("utf-8", errors="replace")  # fmt: skip
+    differs = []
+    entries = iter(listed.split("\0"))
+    for entry in entries:
+        path = entry[3:]
+        if entry[:1] in ("R", "C"):
+            next(entries, None)  # where a renamed or copied file was
+        if entry and (path.endswith(".py") or any((ROOT / path).rglob("*.py"))):
+            differs.append(f"`{path}`")  # but no file or folder that holds no Python
+    if differs:
+        raise ValueError(
+            f"the package on disk is not HEAD ({', '.join(differs[:5])}"
+            f"{', ...' if len(differs) > 5 else ''}): the check reads the change from git's HEAD "
+            "and the code from the disk, which would then be read against each other; commit "
+            "or stash first"
+        )
+
+
 def against(refs: Sequence[str], files: Mapping[str, Mapping[str, Any]]) -> list[Against]:
-    """The change read against each of `refs` (`--base`), once for each merge base they give."""
+    """The change read against each of `refs` (`--base`), once for each merge base they give, the
+    package on disk as HEAD holds it (`as_committed`)."""
+    as_committed()
     by_merge: dict[str, list[str]] = {}
     for ref in refs:
         by_merge.setdefault(merge_base_of(ref), []).append(ref)
     found = []
     for merge, named in by_merge.items():
         hunks = hunks_of(git_diff(merge))
-        moved = moves(hunks, checkout, functools.partial(shown, merge))
+        moved = decided_twice(hunks, checkout, functools.partial(shown, merge))
         found.append(Against(named, merge, moved, touched(files, lines_left(hunks, moved))))
     return found
 
@@ -1758,6 +1963,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{_said(error)}",
                 file=sys.stderr,
             )
+            return 2
+        except OrderBound as error:  # the move rule's verdict, bound to an order
+            print(f"check_coverage: {error}", file=sys.stderr)
             return 2
         except ValueError as error:  # what git wrote, or the checkout holds, that is refused
             print(f"check_coverage: the change cannot be read: {error}", file=sys.stderr)

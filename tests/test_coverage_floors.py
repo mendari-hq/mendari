@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tomllib
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -1383,6 +1384,10 @@ HANDLER = text(
     "        found.append('database')",
     "    return {'ok': True, 'checked': found}",
 )
+# A method's body, eight spaces in, as the eighth re-check's `moves/repro_same_span.py` writes it.
+LOOKUP = (
+    "        found = request.store.lookup(request.key)\n        return found or request.default\n"
+)
 # The move rule's stated limits (`scripts/check_coverage.py`, "The lines a change touched"): what
 # stays a move, though it may never run where it lands, each as the fourth re-check tried it
 # (its `moves/probe_moves4.py`, D1, D2 and D5): the files before, and the files after.
@@ -1419,6 +1424,27 @@ STILL_MOVES = {
         {"doses.py": NUMBER + DOSE + UNITS},
         {"doses.py": NUMBER + "parse_dose = float\n" + UNITS, "orphans.py": DOSE},
     ),
+    # The eighth re-check's finding 1 (its `moves/probe_same_span_shapes.py`): a class whose body is
+    # one definition, moved to another module and given another base. Its body, moved under a
+    # header that changed, and the definition, moved whole, are the same lines: each dropped the
+    # other, and the definition counted as new code. One is said, the whole one.
+    **{
+        f"a class whose body is {shape}, moved and given another base": (
+            {"routes.py": "class Handler(Base):\n" + body},
+            {
+                "routes.py": "from mendari.handlers import Handler\n",
+                "handlers.py": "LIMIT = 3\n\n\nclass Handler(Other):\n" + body,
+            },
+        )
+        for shape, body in {
+            "one method": "    def handle(self, request):\n" + LOOKUP,
+            "one decorated method": ("    @staticmethod\n    def handle(request):\n" + LOOKUP),
+            "one nested class": (
+                "    class Meta:\n        model = 'dose'\n"
+                "        fields = ['amount', 'unit', 'route']\n"
+            ),
+        }.items()
+    },
 }
 
 
@@ -1429,13 +1455,16 @@ def test_the_move_rule_s_stated_limits_are_what_it_takes(tmp_path: Path, case: s
     anything calls it is not read, a function counts by its kind, a block by its header as
     written, wherever it is, and where in a body the code sits is not read. Each is taken as
     moved, as the record says; a rule that holds one of them fails here until the record says so
-    too."""
+    too. And a class whose body is one definition, moved under a header that changed: its two
+    moves are the same lines, and the whole one is said (the eighth re-check's finding 1). Each
+    move's lines are excused."""
     before, after = STILL_MOVES[case]
     for name, source in {**before, **after}.items():
         compile(source, name, "exec")
     hunks, read, read_before = committed(tmp_path, before, after)
     (move,) = check.moves(hunks, read, read_before)
     assert move.whole
+    assert not set(move.numbers()) & check.lines_left(hunks, [move]).get(move.path, set())
     # Code moved to after a `return` is taken as moved, and fails as code that cannot run
     # (`unreachable`, the sixth re-check's finding 2); what the others leave is code that can.
     files = {f"src/mendari/{name}": counted_as_coverage_does(s) for name, s in after.items()}
@@ -1550,8 +1579,9 @@ CANNOT_RUN = {
         "def f(x):\n    if x:\n        return 1\n    return 2\n",
         [],
     ),
-    # What the compiler drops on purpose, in the two idioms the rule takes as such (the seventh
-    # re-check's finding 5), and the shapes beside them it still names.
+    # What the compiler drops on purpose, in a generator's idiom (the seventh re-check's finding
+    # 5), and code only `python -O` runs (the eighth's finding 6), which pass; and the shapes
+    # beside them it still names.
     "a bare yield after a raise, an abstract generator": (
         "import abc\n\n\nclass Source(abc.ABC):\n    @abc.abstractmethod\n"
         "    def items(self):\n        raise NotImplementedError\n        yield\n",
@@ -1572,10 +1602,28 @@ CANNOT_RUN = {
     ),
     "a yield of a value after a return": ("def one():\n    return\n    yield 1\n", [3]),
     "a yield bound to a name after a return": ("def one():\n    return\n    x = yield\n", [3]),
-    "the body of if not __debug__:": (
+    "the body of if not __debug__:, which runs under python -O": (
         "def checked(value):\n    if not __debug__:\n        value = abs(value)\n"
         "    return value\n",
-        [3],
+        [],
+    ),
+    "code after an assert False, which runs under python -O": (
+        "def checked(value):\n    if value > 0:\n        return value\n    assert False, value\n"
+        "    return abs(value)\n",
+        [],
+    ),
+    "a function under if not __debug__:, which runs under python -O": (
+        "if not __debug__:\n\n    def helper():\n        return 1\n",
+        [],
+    ),
+    "under if not __debug__:, after its return, which runs under no Python": (
+        "def f(x):\n    if not __debug__:\n        return 1\n        y = 2\n    return x\n",
+        [4],
+    ),
+    "in the else of if __debug__:, after a raise, which runs under no Python": (
+        "def f(x):\n    if __debug__:\n        return x\n    else:\n        raise ValueError(x)\n"
+        "        print(x)\n",
+        [6],
     ),
 }
 
@@ -1974,6 +2022,12 @@ def drawn_verdict(before: Drawn, after: Drawn, order: list[str], names: dict[str
     )
 
 
+# CI's draws at this test's source, measured with `CI=true` on 2026-12-04 (the eighth re-check's
+# `power/power_ci.py`, which runs this test with another rule for the drawn changes): 2,097 changes,
+# none of whose verdicts an order or a naming changes under this rule; under the rule of afbafa40,
+# the first such at draw 127, and under the seventh re-check's tried fix, at draw 1,639. A comment
+# above the decorators is no part of the source the seed is drawn from (Hypothesis reads the test
+# from its first decorator), so this one changes no draw.
 @settings(max_examples=2000, deadline=None)
 @given(before=DRAWN, after=DRAWN, data=st.data())
 # The seventh re-check's two reproductions, and what the round's first try left order-bound.
@@ -2003,13 +2057,21 @@ def test_no_order_and_no_name_of_the_diff_s_files_changes_a_verdict(
     added, emptied or deleted) is the same in every order of the diff's files and whatever the
     files are named (the seventh re-check's finding 1: the first pair of identical code in the
     files' order was taken, so a copy nothing ran passed as moved where its file came first, and
-    renaming a file changed the verdict). Its power, measured on 2026-12-04 in twenty seeds of
-    2,000 draws: a change on which the rule of afbafa40 is bound to the order came first after 6
-    to 715 draws, in every seed; one on which the reviewer's tried fix is, after 84 to 1,851, in 14
-    of the 20 (a rarer shape: the third example is one). So the 2,000 a run find the first in
-    every run and the second in about seven runs in ten, where 150 found them in 11 and in 1 of
-    the 20. The explicit examples hold the known cases in every run, and the rule reads no order
-    (it decides from sets)."""
+    renaming a file changed the verdict). The explicit examples hold the known cases in every run,
+    the rule reads no order (it decides from sets), and the check decides every change it reads in
+    two orders, ending in words where they differ (`decided_twice`, the eighth re-check's finding
+    2). What the draws find depends on which runs (the same finding):
+
+    - **On CI**, Hypothesis loads its `ci` profile (GitHub sets `CI`), which sets `derandomize`:
+      every run draws one fixed set of changes, seeded from this test's source, its decorators and
+      this docstring included, the same set until any of it changes. What that set finds at this
+      source, measured with `CI=true`, is in the comment above the test, which is no part of the
+      source the seed is drawn from.
+    - **In random local runs** (no `CI`), measured on 2026-12-04 in twenty seeds of 2,000 draws:
+      a change on which the rule of afbafa40 is bound to the order came first after 6 to 715
+      draws, in every seed; one on which the reviewer's tried fix is, after 84 to 1,851, in 14 of
+      the 20 (a rarer shape: the third example is one). 150 draws found them in 11 and in 1 of
+      the 20."""
     files = sorted(set(before) | set(after))
     same = {name: name for name in DRAWN_FILES}
     first = drawn_verdict(before, after, files, same)
@@ -2026,6 +2088,371 @@ def test_no_order_and_no_name_of_the_diff_s_files_changes_a_verdict(
         assert drawn_verdict(before, after, files, names) == first, names
     said = " ".join((ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8").split())
     assert "never from the order of the diff's files, which git gives by their names" in said
+
+
+# The definitions the verdict's property draws: each a header, written with its name `{n}` (a
+# class's base `{b}`, a function's added parameter `{h}`, where its header changed), and a body,
+# each line of which holds the definition's own tag `{t}`, so that no line of one is another's and
+# a diff aligns none of them with another's line. Five shapes are classes, of the ways a class's
+# body can be one definition (the eighth re-check's finding 1) and two beside them.
+DEFINITIONS = {
+    "a function": (
+        "def f{n}(dose, hours{h}):",
+        ["total_{t} = float(dose) * {t}", "return round(total_{t} / max(hours, 1), {t})"],
+    ),
+    "a class of one method": (
+        "class K{n}({b}):",
+        ["def m{t}(self, dose):", "    found_{t} = dose.store.lookup({t})",
+         "    return found_{t} or dose.default"],
+    ),
+    "a class of one decorated method": (
+        "class K{n}({b}):",
+        ["@cached({t})", "def m{t}(self, dose):", "    found_{t} = dose.store.lookup({t})",
+         "    return found_{t} or dose.default"],
+    ),
+    "a class of one nested class": (
+        "class K{n}({b}):",
+        ["class Meta{t}:", "    model = 'dose_{t}'", "    fields = ['amount_{t}', 'unit_{t}']"],
+    ),
+    "a class of two methods": (
+        "class K{n}({b}):",
+        ["def m{t}(self, dose):", "    return dose.store.lookup({t})", "def n{t}(self, dose):",
+         "    return dose.store.count({t})"],
+    ),
+    "a class of a docstring and a method": (
+        "class K{n}({b}):",
+        ['"""Handles {t}."""', "def m{t}(self, dose):", "    return dose.store.lookup({t})"],
+    ),
+}  # fmt: skip
+# What a change does with a definition it found: leaves it (kept: in its file, where the drawn
+# order puts it); moves it to a file and a place drawn, as it is or with its header changed (a
+# class given another base, a function another parameter) or its name; takes it out; or keeps it
+# and writes its body again under a new name (copied).
+FATES = (
+    "kept", "moved", "moved, its header changed", "renamed", "removed", "copied",
+)  # fmt: skip
+SITS = ("the module", "an if")
+# A definition the change found: its shape, where it sits, its file, its fate, the file and the
+# place its fate takes it to (or its copy's), and where among that file's definitions it lands.
+FOUND = st.tuples(
+    st.sampled_from(list(DEFINITIONS)), st.sampled_from(SITS), st.sampled_from(DRAWN_FILES[:3]),
+    st.sampled_from(FATES), st.sampled_from(DRAWN_FILES[:3]), st.sampled_from(SITS),
+    st.integers(0, 9),
+)  # fmt: skip
+# A definition the change writes from nowhere: its shape, where it sits, its file, where it lands.
+WRITTEN = st.tuples(
+    st.sampled_from(list(DEFINITIONS)), st.sampled_from(SITS), st.sampled_from(DRAWN_FILES[:3]),
+    st.integers(0, 9),
+)  # fmt: skip
+
+
+def drawn_definition(shape: str, name: int, tag: int, changed: bool, sits: str) -> list[str]:
+    """A definition's lines as a module holds them: its header, with its name and, where it
+    changed, its other base or parameter; its body, of its tag; under `if FLAG:` where it sits
+    there."""
+    header, body = DEFINITIONS[shape]
+    head = header.format(
+        n=name, h=", strict=False" if changed else "", b=("Other", "Base")[not changed]
+    )
+    lines = [head, *(f"    {line.format(t=tag)}" for line in body)]
+    return ["if FLAG:", *(f"    {line}" for line in lines)] if sits == "an if" else lines
+
+
+Landed = tuple[str, set[int], bool, str, tuple[str, int] | None]
+
+
+def drawn_change(
+    found: list[tuple[str, str, str, str, str, str, int]], written: list[tuple[str, str, str, int]]
+) -> tuple[dict[str, str], dict[str, str], list[Landed]]:
+    """A drawn change's files before and after it, and what the move rule is to do with each
+    line of each definition it leaves (the oracle): the lines, by their file and number, whether
+    each the diff adds is excused or none is, why, and where the definition's header was before
+    (its file and line), if it was. A definition is told by its body (its shape and tag); the
+    oracle, as the rule's record gives it:
+
+    - **written from nowhere** (no definition before held its body): none of its lines is
+      excused, nor of one written as a copy, or as one of several copies, of a body the change
+      also keeps or writes elsewhere (taken out of one, or none, and written in more);
+    - otherwise it was the one definition before that held its body, and **under a block it did
+      not sit in** (moved from the module's top under an `if`), none of its lines is excused;
+    - **moved as it was** (its header too, wherever it lands, kept in its file included), each
+      of its lines the diff adds is excused;
+    - **moved under a header that changed** (another base, parameter or name): each line of its
+      body the diff adds is excused, and its header's line, which the diff adds, is not;
+    - and either of the last two, **re-indented in place** (the diff takes its old lines out and
+      writes the new ones in one hunk: moved in its file under an `if`, or out of one, where it
+      stood), none: a line re-indented in place is not a move (`in_place`)."""
+    before: dict[str, list[tuple[int, list[str]]]] = {}
+    after: dict[str, list[tuple[tuple[int, int], tuple[str, int, int, bool, str]]]] = {}
+    fresh = iter(range(100, 200))
+    for tag, (shape, sits, file, fate, to, lands, at) in enumerate(found):
+        before.setdefault(file, []).append((tag, drawn_definition(shape, tag, tag, False, sits)))
+        placed = {
+            "kept": [(file, sits, tag, False)],
+            "moved": [(to, lands, tag, False)],
+            "moved, its header changed": [(to, lands, tag, True)],
+            "renamed": [(to, lands, -1, False)],
+            "removed": [],
+            "copied": [(file, sits, tag, False), (to, lands, -1, False)],
+        }[fate]
+        for where, place, name, changed in placed:
+            name = next(fresh) if name < 0 else name  # a new name
+            after.setdefault(where, []).append(((at, name), (shape, name, tag, changed, place)))
+    for shape, sits, file, at in written:
+        tag = next(fresh)
+        after.setdefault(file, []).append(((at, tag), (shape, tag, tag, False, sits)))
+    sat = {tag: sits for tag, (_, sits, *_) in enumerate(found)}
+    held = Counter((shape, tag) for items in after.values() for _, (shape, _, tag, *_) in items)
+    was, now, header_was = {}, {}, {}
+    for path, defined in before.items():
+        text = ["X = 1"]
+        for tag, lines in defined:  # each after two blank lines, its header under its `if`
+            header_was[tag] = (f"src/mendari/{path}", len(text) + 3 + (lines[0] == "if FLAG:"))
+            text += ["", "", *lines]
+        was[f"src/mendari/{path}"] = "\n".join(text) + "\n"
+    oracle: list[Landed] = []
+    for path, items in after.items():
+        text = ["X = 1"]
+        for _, (shape, name, tag, changed, place) in sorted(items):
+            lines = drawn_definition(shape, name, tag, changed, place)
+            first = len(text) + 3 + (place == "an if")  # its header's line, as above
+            text += ["", "", *lines]
+            span = set(range(first, len(text) + 1))
+            path_, old = f"src/mendari/{path}", header_was.get(tag)
+            if tag >= 100 or held[(shape, tag)] > 1:
+                oracle.append((path_, span, False, "written from nowhere, or copied", None))
+            elif sat[tag] == "the module" and place == "an if":
+                oracle.append((path_, span, False, "moved under a block it did not sit in", old))
+            elif name == tag and not changed:
+                oracle.append((path_, span, True, "moved as it was", old))
+            else:
+                body = span - {first}
+                oracle.append((path_, body, True, "moved under a header that changed", old))
+                oracle.append((path_, {first}, False, "the header that changed", None))
+        now[f"src/mendari/{path}"] = "\n".join(text) + "\n"
+    return was, now, oracle
+
+
+def in_place(hunks: list[Any], path: str, first: int, old: tuple[str, int] | None) -> bool:
+    """Whether one hunk takes a definition's old header (`old`: its file and line) out and
+    writes its header (`first` in `path`) in, re-indented where it stood."""
+    return old is not None and any(
+        hunk.path == path
+        and hunk.old_path == old[0]
+        and first in {number for number, _ in hunk.added}
+        and old[1] in {number for number, _ in hunk.removed}
+        for hunk in hunks
+    )
+
+
+# CI's draws at this test's source, measured with `CI=true` on 2026-12-04 (the tenth fix round's
+# `f2/power_ci_verdict.py`, which runs this test with another rule for the drawn changes): 2,000
+# changes, none with a wrong verdict under this rule; under the rule of b89c0fff, the first at draw
+# 7, and under the eighth re-check's tried fix of it, at draw 46. No part of the source the seed is
+# drawn from, as above.
+@settings(max_examples=2000, deadline=None)
+@given(found=st.lists(FOUND, min_size=1, max_size=5), written=st.lists(WRITTEN, max_size=2))
+# The eighth re-check's finding 1: a class whose body is one method, moved to another module and
+# given another base, its two moves the same lines; and what the tenth fix round found: two
+# definitions moved together, their order swapped.
+@example(
+    found=[
+        (
+            "a class of one method",
+            "the module",
+            "a.py",
+            "moved, its header changed",
+            "b.py",
+            "the module",
+            0,
+        )
+    ],
+    written=[],
+)
+@example(
+    found=[
+        ("a function", "the module", "a.py", "moved", "b.py", "the module", 1),
+        ("a function", "the module", "a.py", "moved", "b.py", "the module", 0),
+    ],
+    written=[],
+)
+def test_the_move_rule_s_verdict_is_the_one_its_record_gives(
+    found: list[tuple[str, str, str, str, str, str, int]], written: list[tuple[str, str, str, int]]
+) -> None:
+    """The move rule's verdict is right, not only the same in every order (the eighth re-check's
+    finding 1: two moves of the same lines dropped each other, so an honest move counted as new
+    code, and the property above, which holds that no order changes a verdict, could not see it).
+    A change is drawn from definitions of six shapes, each of its own name and lines, at a
+    module's top or under an `if`, in three files: each kept, moved, moved under a header that
+    changed or under a new name, taken out, or copied, and new ones written. Its files are read by
+    a diff (`hunks_between`), and what the rule excuses is held to what its record says
+    (`drawn_change`, the oracle): a definition moved as it was, every line the diff adds; one
+    moved under a header that changed, every line of its body, and not its header's; one written
+    from nowhere, copied, moved under a block it did not sit in, or re-indented in place, none. A
+    diff that aligns a line of one definition with another's line is not drawn: each line is its
+    own. The explicit examples hold the two known cases in every run. What the draws find:
+
+    - **On CI** (Hypothesis's `ci` profile: `derandomize`), one fixed set of changes, seeded from
+      this test's source, the same until any of it changes; what it finds at this source,
+      measured with `CI=true`, is in the comment above the test, no part of that source.
+    - **In random local runs**, measured on 2026-12-04 in twenty seeds of 2,000 draws: a wrong
+      verdict of the rule of b89c0fff came first after 3 to 47 draws, in every seed; one of the
+      reviewer's tried fix of it (the order of two moves swapped), after 11 to 272, in every seed;
+      and none of this rule's in 100,000 (twenty seeds of 5,000)."""
+    was, now, oracle = drawn_change(found, written)
+    for source in (*was.values(), *now.values()):
+        compile(source, "m.py", "exec")
+    hunks = hunks_between(was, now)
+    left = check.lines_left(hunks, check.moves(hunks, now.get, was.get))
+    added: dict[str, set[int]] = {}
+    for hunk in hunks:
+        if hunk.path is not None:
+            added.setdefault(hunk.path, set()).update(number for number, _ in hunk.added)
+    for path, lines, excused, why, old in oracle:
+        if excused and in_place(hunks, path, min(lines) - (why != "moved as it was"), old):
+            excused, why = False, f"{why}, re-indented in place"
+        written_now = lines & added.get(path, set())
+        unexcused = written_now & left.get(path, set())
+        assert unexcused == (set() if excused else written_now), (path, sorted(lines), why)
+
+
+def a_move(path: str, first: int, last: int, whole: bool = True, old: int = 1) -> Any:
+    """A move a change found to `src/mendari/<path>`, from `src/mendari/old.py` at line `old`."""
+    return check.Move(
+        f"src/mendari/{path}", first, last, "src/mendari/old.py", old, old + last - first, whole
+    )
+
+
+# Each way two moves a change found can relate, with the rule `_said_once` gives it: the moves,
+# and those said (the eighth re-check's finding 1: two of the same lines each dropped the other).
+RELATED = {
+    "the same lines: one said, the whole one first": (
+        [a_move("a.py", 5, 7, whole=False), a_move("a.py", 5, 7)],
+        [a_move("a.py", 5, 7)],
+    ),
+    "the same lines, alike whole: the one from the first file and line": (
+        [a_move("a.py", 5, 7, old=9), a_move("a.py", 5, 7, old=3)],
+        [a_move("a.py", 5, 7, old=3)],
+    ),
+    "one strictly inside the other: part of it, the other said": (
+        [a_move("a.py", 4, 6), a_move("a.py", 2, 9, whole=False)],
+        [a_move("a.py", 2, 9, whole=False)],
+    ),
+    "one strictly inside the other from its first line: the other said": (
+        [a_move("a.py", 2, 6), a_move("a.py", 2, 9)],
+        [a_move("a.py", 2, 9)],
+    ),
+    "partly over each other: each said": (
+        [a_move("a.py", 4, 9), a_move("a.py", 2, 6)],
+        [a_move("a.py", 2, 6), a_move("a.py", 4, 9)],
+    ),
+    "apart: each said": (
+        [a_move("a.py", 6, 9), a_move("a.py", 2, 4)],
+        [a_move("a.py", 2, 4), a_move("a.py", 6, 9)],
+    ),
+    "the same lines of two files, which are apart: each said": (
+        [a_move("b.py", 2, 4), a_move("a.py", 2, 4)],
+        [a_move("a.py", 2, 4), a_move("b.py", 2, 4)],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(RELATED))
+def test_two_moves_are_said_by_how_they_relate_and_every_line_of_each_is_excused(
+    case: str,
+) -> None:
+    """How two moves of a change relate decides which is said, in every order they are found:
+    the same lines, one (the whole one, then the one from the first file and line); one strictly
+    inside the other, the other; partly over each other (no change makes such two today:
+    definitions nest), or apart, each. Which are said excuses no line more or less than every
+    move found does."""
+    found, said = RELATED[case]
+    for order in itertools.permutations(found):
+        assert check._said_once(order) == said
+    hunk = check.Hunk("src/mendari/a.py", None, [], [(n, "x") for n in range(1, 12)])
+    other = check.Hunk("src/mendari/b.py", None, [], [(n, "x") for n in range(1, 12)])
+    assert check.lines_left([hunk, other], said) == check.lines_left([hunk, other], found)
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    found=st.lists(
+        st.builds(
+            lambda path, first, size, whole, old: a_move(path, first, first + size, whole, old),
+            st.sampled_from(["a.py", "b.py"]),
+            st.integers(1, 20),
+            st.integers(0, 8),
+            st.booleans(),
+            st.integers(1, 30),
+        ),
+        max_size=8,
+    ),
+    data=st.data(),
+)
+def test_what_is_said_of_any_moves_holds_each_and_is_bound_to_no_order(
+    found: list[Any], data: Any
+) -> None:
+    """Of any moves, those said hold each move found (so every line found is excused), none said
+    holds another, and no order of the moves found changes what is said."""
+    said = check._said_once(found)
+    assert check._said_once(data.draw(st.permutations(found))) == said
+
+    def holds(outer: Any, inner: Any) -> bool:
+        return outer.path == inner.path and outer.first <= inner.first <= inner.last <= outer.last
+
+    assert all(any(holds(each, move) for each in said) for move in found)
+    assert not [(a, b) for a in said for b in said if a != b and holds(a, b)]
+
+
+def test_a_verdict_bound_to_the_order_or_the_names_of_the_files_ends_the_check_in_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The eighth re-check's finding 2: on CI, Hypothesis loads its `ci` profile, so the property
+    test of order and naming above draws one fixed set of changes in every run. So the check
+    decides every change it reads twice (`decided_twice`): in git's order of the diff's files,
+    and in the reverse, each file named so that the names sort the other way. A rule bound to the
+    order, here one that pairs a body with the first definition taken out that holds it (as the
+    rule of afbafa40 took the first pair), gives a body taken out of two files and written in a
+    third two verdicts, and the check ends in words, exit status 2. The rule as it is gives one."""
+    git = git_in(tmp_path)
+    package = tmp_path / "src" / "mendari"
+    package.mkdir(parents=True)
+    (package / "a.py").write_text(RATE)
+    (package / "b.py").write_text(RATE.replace("to_rate", "per_hour"))
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    (package / "a.py").write_text("X = 1\n")
+    (package / "b.py").write_text("Y = 2\n")
+    (package / "c.py").write_text(RATE.replace("to_rate", "hourly"))
+    git("add", ".")
+    git("commit", "-q", "-m", "the body of two, given to a third")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    measured = {f"src/mendari/{name}": file([1, 2, 3, 4], []) for name in ("a.py", "b.py")}
+    measured["src/mendari/c.py"] = file([1, 2, 3, 4], [])
+    (tmp_path / "report.json").write_text(json.dumps(report(measured)))
+    floors = {"total": {"lines": 0.0, "branches": 0.0}, "mendari": {"lines": 0.0, "branches": 0.0}}
+    baseline(floors, complete=[]).write(tmp_path / "floors.json")
+    arguments = [
+        *("--report", str(tmp_path / "report.json"), "--baseline", str(tmp_path / "floors.json")),
+        *("--base", "origin/main", "--pull-request"),
+    ]
+    assert check.main(arguments) == 0  # taken out of two, written in one: no move, all of it ran
+    assert "two verdicts" not in capsys.readouterr().err
+
+    def first_taken(suite: Any, wrote: Any, took: Any) -> Any:
+        taken = [(path, held) for path, held in took if held.inner == suite.inner]
+        return taken[0] if taken else None
+
+    monkeypatch.setattr(check, "_paired", first_taken)
+    assert check.main(arguments) == 2
+    said = " ".join(capsys.readouterr().err.split())
+    assert said.startswith(
+        "check_coverage: the move rule gave this change two verdicts, one in git's order of the "
+        "diff's files and another in the reverse with the files named otherwise"
+    ), said
+    assert "`src/mendari/c.py` lines 2-4, a body moved under a header that changed" in said
 
 
 def test_a_line_of_code_that_looks_like_a_header_is_read_as_code() -> None:
@@ -3225,6 +3652,71 @@ def test_the_lines_a_change_touched_are_held_against_each_base_it_is_given(
             "16.67% run, under 90%"
         ) in said, said
         assert "### The lines this change touched, against origin/weak (merge base" in said
+
+
+@pytest.mark.parametrize(
+    "on_disk",
+    [
+        "a function not committed above the change",
+        "a module git does not track",
+        "a module git ignores, in a folder named build",
+        "none of it Python: compiled modules git does not track",
+        "nothing but HEAD",
+    ],
+)
+def test_a_package_on_disk_that_is_not_head_is_refused_in_words(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    on_disk: str,
+) -> None:
+    """The eighth re-check's finding 7: the check reads the change from git's HEAD and the code
+    from the disk, so an edit not committed moved git's lines onto code that ran, and a function
+    nothing ran passed. Where the package's Python on disk is not HEAD's, a file changed, one git
+    does not track or one it ignores, the check ends in words, exit status 2; what holds no
+    Python (`__pycache__/`) moves no line, and is read past."""
+    git = git_in(tmp_path)
+    package = tmp_path / "src" / "mendari"
+    package.mkdir(parents=True)
+    (tmp_path / ".gitignore").write_text("build/\n")
+    (package / "doses.py").write_text("def used(x):\n    return x + 1\n")
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    (package / "doses.py").write_text("def used(x):\n    return x + 1\n" + "\n\n" + UNRUN)
+    git("commit", "-q", "-am", "parse, which no test runs")
+    written = {
+        "a function not committed above the change": ("doses.py", "def above(x):\n    return x\n"),
+        "a module git does not track": ("loose.py", "X = 1\n"),
+        "a module git ignores, in a folder named build": ("build/loose.py", "X = 1\n"),
+        "none of it Python: compiled modules git does not track": ("__pycache__/a.pyc", "x"),
+    }.get(on_disk)
+    if written:
+        name, text = written
+        (package / name).parent.mkdir(exist_ok=True)
+        (package / name).write_text(
+            text + (package / name).read_text() if name == "doses.py" else text
+        )
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    measured = {"src/mendari/doses.py": file([1, 2], [5, 6, 7, 8], [], [[6, 7], [6, 8]])}
+    (tmp_path / "report.json").write_text(json.dumps(report(measured)))
+    floors = {"total": {"lines": 0.0, "branches": 0.0}, "mendari": {"lines": 0.0, "branches": 0.0}}
+    baseline(floors, complete=[]).write(tmp_path / "floors.json")
+    arguments = [
+        *("--report", str(tmp_path / "report.json"), "--baseline", str(tmp_path / "floors.json")),
+        *("--base", "origin/main", "--pull-request"),
+    ]
+    status = check.main(arguments)
+    said = " ".join(capsys.readouterr().err.split())
+    if on_disk in ("nothing but HEAD", "none of it Python: compiled modules git does not track"):
+        assert status == 1, said  # read, and `parse` failed as unrun
+        return
+    assert status == 2
+    assert said.startswith("check_coverage: the change cannot be read: the package on disk is not ")
+    named = {"build/loose.py": "build/"}.get(written[0], written[0]) if written else ""
+    assert f"(`src/mendari/{named}`)" in said  # a folder git ignores, by the folder
+    assert said.endswith("commit or stash first")
 
 
 def test_no_floor_is_lower_than_the_merge_base_held() -> None:

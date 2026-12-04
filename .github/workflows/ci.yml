@@ -298,23 +298,24 @@ jobs:
     # `coverage-run` ran, the command line and servers their tests start included, put together.
     # A figure under its floor fails; every file of the package is measured, no symlink is in
     # it, every line and branch of the gate code runs, and no statement of the package is code
-    # that cannot run (which Python's compiler drops, and coverage.py would count nowhere), but
-    # two idioms that drop it on purpose; the lines a pull request touched, read against its
-    # base and against main as git's own defaults write them (a pull request retargeted runs
-    # nothing again: GitHub's documented behaviour, not tried), git run in an environment of its
-    # own and read as bytes, and the code it only moved, told from what it takes out and writes
-    # whatever the order of its files, not counted, must run at the threshold, and every one in
-    # the gate code. What git writes, or a file holds, otherwise than git and Python both read it
-    # is refused in words, and so is a run with Python's optimizations on. A floor that could
-    # rise more than `slack` fails on main and is a notice on a pull request (main's protection
-    # is not strict, as its ruleset said on 2026-12-03: two pull requests measured apart can
-    # together put main over it). The report is the job's summary; the HTML report,
-    # file by file, and the JSON one that `--update` writes floors from are its artifact. Not
-    # yet a required check: main's protection is to require it, with `mutation`, once both are
-    # merged, and until then a pull request they fail can still merge. A required check that is
-    # skipped passes (GitHub's documented behaviour, not tried), so it runs whatever the parts
-    # did (a job skipped for a part that failed would report success) and fails unless every
-    # part succeeded.
+    # that cannot run (which Python's compiler drops, and coverage.py would count nowhere), but a
+    # generator's idiom and code only `python -O` runs; the lines a pull request touched, read
+    # against its base and against main as git's own defaults write them (a pull request
+    # retargeted runs nothing again: GitHub's documented behaviour, not tried), git run in an
+    # environment of its own and read as bytes, and the code it only moved, told from what it
+    # takes out and writes, every run of it in any order, not counted, must run at the threshold,
+    # and every one in the gate code. What git writes, or a file holds, otherwise than git and
+    # Python both read it is refused in words, and so are a package on disk that is not HEAD's, a
+    # change the move rule would give two verdicts (it decides each in two orders of its files),
+    # and a run with Python's optimizations on. A floor that could rise more than `slack` fails on
+    # main and is a notice on a pull request (main's protection is not strict, as its ruleset said
+    # on 2026-12-03: two pull requests measured apart can together put main over it). The report
+    # is the job's summary; the HTML report, file by file, and the JSON one that `--update` writes
+    # floors from are its artifact. Not yet a required check: main's protection is to require it,
+    # with `mutation`, once both are merged, and until then a pull request they fail can still
+    # merge. A required check that is skipped passes (GitHub's documented behaviour, not tried),
+    # so it runs whatever the parts did (a job skipped for a part that failed would report
+    # success) and fails unless every part succeeded.
     needs: coverage-run
     if: always()
     runs-on: ubuntu-latest
