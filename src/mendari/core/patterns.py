@@ -49,12 +49,12 @@ nearly all of it; taking it off the budget would change which decisions automate
 for after 0.2.2, left as it is here. The other is the pace of a thread that has just slept:
 the budget is CPU time, and the first milliseconds of work after a sleep take a thread several
 times what they take it otherwise (a slower core, nothing of its own cached), after a wait of
-Mendari's as after a model's own answer. A wait's own steps are given back to under a tenth of
-a millisecond whatever its length; the call made after it and its answer read, 0.15 ms of the
-thread's CPU where it did not sleep, took 0.3 to 2 ms after waits of 2 to 40 s (measured on a
-loaded machine), and reading the answer of a model that took 20 s, with no wait, 0.2 to 0.5 ms
-where it takes 0.1. That does not grow with the wait, and stays under what a full collection
-takes. RE2's time is linear and the
+Mendari's as after a model's own answer. A wait's own steps are given back to under a fifth of
+a millisecond whatever its length. The call made after it and its answer read, 0.15 ms of the
+thread's CPU where it did not sleep, took 0.3 to 3.6 ms after waits of 2 to 40 s, and reading
+the answer of a model that took 20 s, with no wait at all, 0.2 to 4 ms where it takes 0.1 (the
+least on a machine at a load of 4, the most at 26). That does not grow with the wait, and
+stays under what a full collection takes. RE2's time is linear and the
 caps bound how many patterns run and how large they are (`core/caps.py`), but a crafted agent
 within every cap can still take seconds on adversarial text. Each search, each match a search
 yields, each step of the rules provider's own loops over a text, each schema applied and each
