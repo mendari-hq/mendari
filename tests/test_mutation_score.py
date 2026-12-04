@@ -2016,10 +2016,11 @@ def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) 
     words (a docstring apart, and a format's letters, which are no words), an f-string with no
     words, each number and each truth value, wherever mutmut looks in a function (its body, and a
     default that is a name, a number or a string: not a decorator, an annotation or another default,
-    which the records list and hold as written). A kind of literal mutmut never mutates, wherever it
+    which the records list and hold as written); and the words an expression's `=` writes before its
+    value (`{c = }`), which no operator changes. A kind of literal mutmut never mutates, wherever it
     is in the gate code, is named here, as the text of an f-string and a triple-quoted string were
-    by the fourth re-check (finding 2). With `words` false, an f-string's words are left alone, as
-    mutmut alone leaves them."""
+    by the fourth re-check (finding 2), and the `=`'s words by the fifth (finding 4). With `words`
+    false, an f-string's words are left alone, as mutmut alone leaves them."""
     import libcst as cst
     from libcst.metadata import MetadataWrapper, PositionProvider
     from mutmut.mutation import mutators
@@ -2115,6 +2116,11 @@ def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) 
             if not texts:  # its text is empty, as an empty plain string's is
                 said(node, f"an f-string with no words, {cst.Module([]).code_for_node(node)}")
 
+        def visit_FormattedStringExpression(self, node: cst.FormattedStringExpression) -> None:
+            if self.inside and node.equal is not None:  # `{c = }` writes `c = ` before the value
+                field = cst.Module([]).code_for_node(node)
+                said(node, f"the words an expression's `=` writes, {field}")
+
         def visit_Integer(self, node: cst.Integer) -> None:
             if self.inside:
                 said(node, f"the number {node.value}")
@@ -2141,7 +2147,9 @@ def test_every_literal_in_a_function_of_the_gate_code_is_changed_by_a_mutant() -
     there is one mutmut never mutates. The fourth re-check's two (finding 2) are named, and the
     gate code holds neither now: the text of an f-string, which the job's mutmut changes
     (`fstring_words`), and a triple-quoted string that is no docstring, which the shape rule
-    refuses in a function (`triple_quoted`), as mutmut alone, or the plain operators, left them."""
+    refuses in a function (`triple_quoted`), as mutmut alone, or the plain operators, left them. So
+    are the words an expression's `=` writes (the fifth re-check's finding 4), which no operator
+    changes and the gate code holds none of."""
     for path in GATE:
         assert unchanged_literals((ROOT / path).read_text(encoding="utf-8"), path) == [], path
     shapes = (
@@ -2160,6 +2168,14 @@ def test_every_literal_in_a_function_of_the_gate_code_is_changed_by_a_mutant() -
     # string, which libcst reads though no Python the suite runs on does.
     assert unchanged_literals("def f(x):\n    return t'x {x}'\n") == [
         "line 2: a string this reads no words of, TemplatedString"
+    ]
+    # The words an expression's `=` writes before its value (`f'{c = }'` writes `c = 0.42`, as
+    # `f'c = {c!r}'` does), which no operator changes: the fifth re-check's finding 4. Named, with
+    # a format or a conversion too.
+    assert unchanged_literals("def f(c):\n    return f'{c = }', f'{c=:.2f}' + f'{c=!s}'\n") == [
+        "line 2: the words an expression's `=` writes, {c = }",
+        "line 2: the words an expression's `=` writes, {c=:.2f}",
+        "line 2: the words an expression's `=` writes, {c=!s}",
     ]
     from mutmut.mutation import mutators
 

@@ -74,7 +74,10 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   with `.2f` and `,` only (`tests/test_mutation_score.py` holds it), and `.2F` gives the same digits
   for every finite number, `NAN` or `INF` only for one that is not, which no confidence or threshold
   the gate is given is (a reading, not a test: a provider's probabilities are numbers from 0 to 1 or
-  its answer is refused, `providers/agent.py` and `softmax`, and a manifest allows no NaN);
+  its answer is refused, `providers/agent.py` and `softmax`, and a manifest allows no NaN); nor are
+  the words an expression's `=` writes before its value (`f"{c = }"` writes `c = 0.42`, as
+  `f"c = {c!r}"` does), which are no run of an f-string's words and which no operator changes: the
+  gate code holds none, and the literal test names one (the fifth re-check's finding 4);
 - the job's mutmut makes both: `scripts/run_mutmut.py` runs `mutmut run` with that set emptied
   and an operator for an f-string's words added (`unskipped`; `fstring_words`, which makes of an
   f-string's words the texts `operator_string` makes of a plain string's, held by a test for each
@@ -96,9 +99,10 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   (`scripts/check_coverage.py`).
 
 Each run of a string's words (and each f-string with none), each number and each truth value in a
-function of the gate code is changed by a mutant the job's mutmut makes
-(`tests/test_mutation_score.py`, `unchanged_literals`): a kind of literal mutmut never mutates,
-wherever it sits in the gate code, fails there, named, as the two strings above would have.
+function of the gate code is changed by a mutant the job's mutmut makes, and the gate code writes
+no words by an expression's `=`, which none changes (`tests/test_mutation_score.py`,
+`unchanged_literals`, names each): a kind of literal mutmut never mutates, wherever it sits in the
+gate code, fails there, named, as the two strings above and the `=` would have.
 
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
