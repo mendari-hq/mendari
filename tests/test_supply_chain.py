@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import sys
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -95,20 +96,15 @@ def _is_separator(token: str) -> bool:
 
 
 def _docker_run_images(script: str) -> Iterator[str]:
-    tokens = _tokens(script)
-    for i in range(len(tokens) - 1):
-        if tokens[i] != "docker" or tokens[i + 1] != "run":
-            continue
-        j = i + 2
-        while tokens[j].startswith("-"):
-            option = tokens[j]
-            if option in RUN_VALUE_OPTIONS:
-                j += 2
-            elif option in RUN_FLAGS or "=" in option:
-                j += 1
-            else:
-                pytest.fail(f"unknown docker run option {option!r}: add it to this test")
-        yield tokens[j]
+    """The image each command of a script starts with a container tool's `run` or `create`
+    (`docker run`, `docker container run`, `podman run`, `nerdctl run`...)."""
+    for words in _commands(script):
+        program, arguments = _program(words)
+        if program in CONTAINER_TOOLS:
+            if arguments[:1] == ["container"]:
+                arguments = arguments[1:]
+            if arguments[:1] in (["run"], ["create"]):
+                yield _container_image(arguments[1:])
 
 
 def _shell_name(text: str) -> str:
@@ -337,36 +333,383 @@ def test_every_compose_image_is_pinned_by_digest(path: Path) -> None:
         assert DIGEST_PIN.search(image), f"{path.name}: {name} uses {image}"
 
 
-def _is_postgres(image: str) -> bool:
-    """Whether an image is Postgres's (`postgres:16-alpine@sha256:...`)."""
-    return image.partition("@")[0].partition(":")[0] == "postgres"
+# Each image a workflow is meant to start, by its repository as the workflow writes it, and why.
+# Started by a container tool, a job's `services:` or `container:`, an action, BuildKit (an SBOM's
+# generator) or a compose file a workflow brings up. Postgres is none of them: CI starts the
+# installs' (`INSTALLS`), written as they write it. Any other image a workflow starts fails, so
+# another Postgres, by any name, from any registry or mirror, or another build of it, fails (the
+# seventh re-check's finding 8).
+OTHER_IMAGES = {
+    "edoburu/pgbouncer": "PgBouncer, in front of the test Postgres for the round trips' pooled run",
+    "ghcr.io/zaproxy/zaproxy": "the ZAP scanner the security jobs run",
+    "ghcr.io/navikt/mock-oauth2-server": "an OpenID provider for the sign-in tests",
+    "docker.io/tonistiigi/binfmt": "QEMU, for the release's arm64 build",
+    "moby/buildkit": "BuildKit, the builder buildx runs",
+    "docker.io/docker/buildkit-syft-scanner": "the SBOM generator BuildKit runs on an image",
+    "hapiproject/hapi": "HAPI FHIR, the sandboxes' FHIR server, on its own store",
+    "smartonfhir/smart-launcher-2": "the SMART launcher of the sandbox",
+    "redis": "Inferno's job queue, in the conformance sandbox",
+    "infernocommunity/inferno-resource-validator": "Inferno's FHIR validator",
+    "infernocommunity/fhirpath-service": "Inferno's FHIRPath service",
+    "nginx": "the sandboxes' front",
+}
+# The tools that start a container, and their commands that start none, which this test reads
+# past; any other of their commands fails until the test reads it (the seventh re-check's finding
+# 8: `docker container run` and `podman run` started an image unread).
+CONTAINER_TOOLS = {"docker", "podman", "nerdctl"}
+QUIET = {
+    "build", "buildx", "logs", "exec", "ps", "inspect", "network", "stop", "rm", "rmi", "images",
+    "image", "pull", "push", "tag", "login", "logout", "save", "load", "volume", "version", "info",
+    "cp", "kill", "wait",
+}  # fmt: skip
+COMPOSE_QUIET = {"build", "logs", "exec", "down", "ps", "config", "pull", "stop", "rm", "kill"}
+COMPOSE_OPTIONS = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--ansi"}
+# Programs that start containers, clusters or databases otherwise, which no workflow runs; one
+# that does fails until this test reads it. And Postgres's own programs that start a server, the
+# runner's service managers, and its package managers, whose installs of Postgres are held to the
+# client tools (`CLIENT_TOOLS`).
+UNREAD_TOOLS = {
+    "docker-compose", "kubectl", "buildah", "ctr", "crictl", "finch", "lima", "limactl",
+    "colima", "minikube", "kind", "k3d", "helm", "vagrant", "runc", "lxc", "systemd-nspawn",
+}  # fmt: skip
+POSTGRES_SERVERS = {
+    "postgres", "postmaster", "pg_ctl", "pg_ctlcluster", "pg_createcluster", "initdb",
+    "pg_upgrade", "pg_basebackup",
+}  # fmt: skip
+SERVICE_MANAGERS = {"systemctl", "service", "launchctl", "rc-service", "supervisorctl"}
+PACKAGE_MANAGERS = {
+    "apt-get", "apt", "brew", "yum", "dnf", "apk", "snap", "port", "zypper", "pacman", "choco",
+    "winget", "conda", "nix-env",
+}  # fmt: skip
+POSTGRES_CLIENTS = {"pg_dump", "pg_restore", "psql", "pg_isready", "echo"}
+# What names Postgres in a workflow, case aside: its name, its programs, its package repository.
+POSTGRES_WORD = re.compile(r"postgres|psql|\bpg_|pgdg|initdb|postmaster", re.IGNORECASE)
+# The commands that install Postgres's client tools on the runner, which start no server: the
+# PostgreSQL apt repository's own script, and the client of 16, as the jobs match the server.
+CLIENT_TOOLS = {
+    ("apt-get", "install -y postgresql-common"),
+    ("apt.postgresql.org.sh", "-y"),
+    ("apt-get", "install -y postgresql-client-16"),
+}
+# The words of a command before its program: the shell's, and those that run it otherwise.
+SHELL_WORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"}
+RUNNERS = {"sudo", "env", "time", "exec", "command", "nohup"}
+# A connection's address, which names Postgres and starts nothing.
+CONNECTION = re.compile(r"postgres(?:ql)?://[^\s'\"]+")
+# The actions the workflows use, by repository, none of which starts a database (each image an
+# action pulls is read where the action names it); one not here fails until a person adds it.
+ACTIONS = {
+    "actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/cache",
+    "actions/setup-node", "actions/setup-java", "actions/attest", "actions/upload-pages-artifact",
+    "actions/deploy-pages", "astral-sh/setup-uv", "docker/login-action",
+    "docker/setup-buildx-action", "docker/setup-qemu-action", "sigstore/cosign-installer",
+    "pypa/gh-action-pypi-publish",
+}  # fmt: skip
+
+
+def _repository(image: str) -> str:
+    """An image's repository, as written: what is before its tag (`:...` after the last `/`) and
+    its digest (`@...`)."""
+    name = image.partition("@")[0]
+    last = name.rsplit("/", 1)[-1]
+    return name[: len(name) - len(last) + last.index(":")] if ":" in last else name
+
+
+def _commands(script: str) -> list[list[str]]:
+    """A script's commands, each as its words, split where the shell ends one."""
+    found: list[list[str]] = [[]]
+    for token in _tokens(script):
+        if _is_separator(token):
+            found.append([])
+        else:
+            found[-1].append(token)
+    return [words for words in found if words]
+
+
+def _program(words: list[str]) -> tuple[str, list[str]]:
+    """A command's program, by its file's name, and its arguments: past the shell's own words,
+    a variable's assignment, and `sudo`, `env` and the like with their options."""
+    at = 0
+    while at < len(words):
+        if words[at] in SHELL_WORDS or re.fullmatch(r"[A-Za-z_]\w*=.*", words[at]):
+            at += 1
+        elif words[at] in RUNNERS:
+            at += 1
+            while at < len(words) and words[at].startswith("-"):
+                at += 1
+        else:
+            return words[at].rsplit("/", 1)[-1], words[at + 1 :]
+    return "", []
+
+
+def _container_image(arguments: list[str]) -> str:
+    """The image a `run` or `create` of a container tool starts: its first word past the
+    options, each read as `RUN_VALUE_OPTIONS` or `RUN_FLAGS` says, or the test fails."""
+    at = 0
+    while arguments[at].startswith("-"):
+        option = arguments[at]
+        if option in RUN_VALUE_OPTIONS:
+            at += 2
+        elif option in RUN_FLAGS or "=" in option:
+            at += 1
+        else:
+            pytest.fail(f"unknown docker run option {option!r}: add it to this test")
+    return arguments[at]
+
+
+def _compose_images(arguments: list[str], folder: Path) -> Iterator[tuple[str, bool]]:
+    """The images `docker compose ARGUMENTS` starts, each with whether the compose file builds
+    it: every service of each file it is given (`-f`; `docker-compose.yml` in `folder` if none),
+    where its command starts containers (`up`, `run`, `create`, `start`); none where it does not
+    (`COMPOSE_QUIET`). Any other command, option or file the test does not read fails."""
+    files: list[str] = []
+    at = 0
+    while at < len(arguments) and arguments[at].startswith("-"):
+        assert arguments[at] in COMPOSE_OPTIONS, f"compose option {arguments[at]!r}: read it here"
+        if arguments[at] in ("-f", "--file"):
+            files.append(arguments[at + 1])
+        at += 2
+    command = arguments[at] if at < len(arguments) else ""
+    if command in COMPOSE_QUIET:
+        return
+    assert command in ("up", "run", "create", "start"), f"compose {command!r}: read it here"
+    for name in files or ["docker-compose.yml"]:
+        compose = yaml.safe_load((folder / name).read_text())
+        assert "include" not in compose, f"{name}: an included file, which this test does not read"
+        services = compose["services"]
+        built = {held["image"] for held in services.values() if "build" in held and "image" in held}
+        for service, held in services.items():
+            assert "extends" not in held, f"{name}: {service} extends another, unread here"
+            if "image" in held or "build" in held:
+                image = held.get("image", f"{name}:{service}")
+                yield image, "build" in held or image in built  # one a service of the file builds
+            else:
+                pytest.fail(f"{name}: {service} names no image and builds none")
+
+
+def _started(path: Path) -> Iterator[tuple[str, str]]:
+    """Each image a workflow starts, with where it does, but those it builds: by a container
+    tool, a job's `services:` or `container:`, an action, BuildKit (an SBOM's generator), a
+    registry copied from, or a compose file it brings up. Its scripts are read command by
+    command (`_commands`): a container tool's command, a program the test does not read
+    (`UNREAD_TOOLS`), Postgres's server, a service manager, and a package manager's install of
+    Postgres beyond its client tools each fail, or are read."""
+    built = {_shell_name(tag) for script in _scripts(path) for tag in _docker_built_tags(script)}
+    for job_name, job in _workflow(path)["jobs"].items():
+        where = f"{path.name}: {job_name}"
+        for image, _ in _job_images(job):
+            if _shell_name(image) not in built:
+                yield image, where
+        for step in job.get("steps", []):
+            folder = ROOT / step.get("working-directory", ".")
+            script = step.get("run", "")
+            for generator in re.findall(r"type=sbom,generator=([^\s\",]+)", script):
+                yield generator, where
+            for words in _commands(script):
+                program, arguments = _program(words)
+                said = f"{where}: `{' '.join(words)}`"
+                assert program not in UNREAD_TOOLS, f"{said}: a tool this test does not read"
+                assert program not in POSTGRES_SERVERS, f"{said}: starts a Postgres of the runner"
+                assert program not in SERVICE_MANAGERS, f"{said}: a service, which may be Postgres"
+                if program in PACKAGE_MANAGERS and POSTGRES_WORD.search(" ".join(arguments)):
+                    assert (program, " ".join(arguments)) in CLIENT_TOOLS, f"{said}: not a client"
+                if program in CONTAINER_TOOLS:
+                    for image, builds in _tool_images(arguments, folder, said):
+                        if not builds and _shell_name(image) not in built:
+                            yield image, where
+                elif POSTGRES_WORD.search(" ".join(words)) and program not in POSTGRES_CLIENTS:
+                    assert (program, " ".join(arguments)) in CLIENT_TOOLS, (
+                        f"{said}: names Postgres in a command this test does not read"
+                    )
+
+
+def _tool_images(arguments: list[str], folder: Path, said: str) -> Iterator[tuple[str, bool]]:
+    """The images a container tool's command starts, each with whether it is built there: a
+    `run` or a `create`, as itself or under `container`; a compose file brought up; none for a
+    command that starts none (`QUIET`). Any other command fails."""
+    if arguments[:1] == ["container"]:
+        arguments = arguments[1:]
+    command = arguments[0] if arguments else ""
+    if command in ("run", "create"):
+        yield _container_image(arguments[1:]), False
+    elif command == "compose":
+        yield from _compose_images(arguments[1:], folder)
+    else:
+        assert command in QUIET, f"{said}: a command of a container tool this test does not read"
+
+
+def _job_images(job: dict[str, Any]) -> Iterator[tuple[str, str]]:
+    """The images a job names outside its scripts: its services', its container's, a `docker://`
+    action's, and those the QEMU and buildx actions pull."""
+    for service in job.get("services", {}).values():
+        yield service["image"], "service"
+    if "container" in job:
+        container = job["container"]
+        yield (container if isinstance(container, str) else container["image"]), "container"
+    for step in job.get("steps", []):
+        uses, given = step.get("uses", ""), step.get("with", {})
+        if uses.startswith("docker://"):
+            yield uses.removeprefix("docker://"), "action"
+        if uses.startswith("docker/setup-qemu-action@"):
+            yield given.get("image", "tonistiigi/binfmt:latest"), "action"
+        if uses.startswith("docker/setup-buildx-action@"):
+            options = dict(o.split("=", 1) for o in given.get("driver-opts", "").split())
+            yield options.get("image", "moby/buildkit:buildx-stable-1"), "action"
+        for source, _ in _skopeo_copies(step.get("run", "")):
+            if source.startswith("docker://"):
+                yield source.removeprefix("docker://"), "copied"
+
+
+def _named_otherwise(path: Path) -> list[str]:
+    """Each place a workflow names Postgres outside a script, a step's or a job's name, and a
+    job's services (whose images `_started` reads): what is left must start nothing, a
+    connection's address (`CONNECTION`), or the test fails."""
+    found = []
+
+    def walk(value: object, where: str) -> None:
+        if isinstance(value, dict):
+            for key, held in value.items():
+                if key in ("run", "name", "services") or (key == "uses" and isinstance(held, str)):
+                    continue
+                if POSTGRES_WORD.search(str(key)):
+                    found.append(f"{where}: {key}")
+                walk(held, f"{where}.{key}")
+        elif isinstance(value, list):
+            for at, held in enumerate(value):
+                walk(held, f"{where}[{at}]")
+        elif isinstance(value, str) and POSTGRES_WORD.search(CONNECTION.sub("", value)):
+            found.append(f"{where}: {value}")
+
+    walk(_workflow(path), path.name)
+    return found
 
 
 def test_ci_tests_the_postgres_the_installs_ship() -> None:
-    """Every Postgres a workflow starts (a `docker run` line, a job's `services:`) is one image,
-    the one the installs pin (`INSTALLS`), so the suite passes on the Postgres an operator runs.
-    The sixth re-check's finding 9: main moved the jobs `test`, `round-trips` and
-    `older-releases` and the installs to 16.16 (#408), and `coverage-run` still started 16.15.
-    Dependabot reads the compose files and none of CI's lines, so a pull request of its own that
-    moves only the installs fails here until a person moves CI's lines with them
-    (`.github/dependabot.yml` says so)."""
-    in_ci = {
-        image for path in WORKFLOWS for image, _ in _workflow_images(path) if _is_postgres(image)
-    }
+    """CI's Postgres is the one the installs pin (`INSTALLS`), so the suite passes on the Postgres
+    an operator runs; and each other image a workflow starts is one it is meant to start
+    (`OTHER_IMAGES`, with why). The sixth re-check's finding 9: `coverage-run` started 16.15
+    where the installs moved to 16.16. The seventh's finding 8: the test saw an image only named
+    exactly `postgres` and started by `docker run` or `services:`, and eight other ways to start
+    another Postgres passed (by its whole name, from a mirror or another registry, another build
+    of it, by `docker container run` or `podman run`, the runner's own). It fails closed now:
+    every image a workflow starts, by any tool, action or compose file, is accounted for, as
+    written; every command that could start a Postgres or name one is read (`_started`), and so
+    is every other place a workflow names one (`_named_otherwise`). Dependabot reads the compose
+    files and none of CI's lines, so a pull request of its own that moves only the installs fails
+    here until a person moves CI's lines with them (`.github/dependabot.yml` says so)."""
     shipped = {
         service["image"]
         for path in INSTALLS
         for service in yaml.safe_load(path.read_text())["services"].values()
-        if _is_postgres(service.get("image", ""))
+        if _repository(service.get("image", "")) == "postgres"
     }
-    assert in_ci and len(shipped) == 1 and in_ci == shipped, (
-        f"CI starts {sorted(in_ci)} and the installs pin {sorted(shipped)}: CI is to test the "
-        "Postgres that ships. Bump them together, in one pull request: the new tag's multi-arch "
-        "index digest (`docker buildx imagetools inspect postgres:16-alpine`), written as "
-        "`postgres:16-alpine@sha256:<digest>` in every Postgres of .github/workflows/ and of "
+    assert len(shipped) == 1, shipped
+    started = [(image, where) for path in WORKFLOWS for image, where in _started(path)]
+    unknown = [
+        f"{where}: {image}"
+        for image, where in started
+        if image not in shipped and _repository(image) not in OTHER_IMAGES
+    ]
+    assert not unknown, (
+        f"CI starts {unknown}, which no list accounts for, and the installs pin {sorted(shipped)}: "
+        "CI is to test the Postgres that ships, written as the installs write it. Bump them "
+        "together, in one pull request: the new tag's multi-arch index digest (`docker buildx "
+        "imagetools inspect postgres:16-alpine`), written as `postgres:16-alpine@sha256:<digest>` "
+        "in every Postgres of .github/workflows/ and of "
         + " and ".join(str(path.relative_to(ROOT)) for path in INSTALLS)
-        + " (CONTRIBUTING.md, 'Pinned actions and images')"
+        + " (CONTRIBUTING.md, 'Pinned actions and images'); or, for an image CI is meant to "
+        "start that is no Postgres, name it in `OTHER_IMAGES` with why"
     )
+    assert shipped <= {image for image, _ in started}  # CI starts the installs' Postgres
+    named = [each for path in WORKFLOWS for each in _named_otherwise(path)]
+    assert not named, f"a workflow names Postgres where this test does not read it: {named}"
+    used = {
+        step["uses"].partition("@")[0]
+        for path in WORKFLOWS
+        for step in _steps(path)
+        if "uses" in step and not step["uses"].startswith(("./", "docker://"))
+    }
+    assert used <= ACTIONS, f"actions this test does not know start no database: {used - ACTIONS}"
+    postgres_like = re.compile(r"postgres|pgvector|postgis|timescale|pgbase", re.IGNORECASE)
+    assert not [name for name in OTHER_IMAGES if postgres_like.search(name)]
+
+
+# 16.15's digest, which main left behind, and a commit.
+OLD = "@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+SHA = "0123456789abcdef0123456789abcdef01234567"
+INSTALLS_POSTGRES = (
+    "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
+)
+# Each way the seventh re-check (its `ci/repro_one_postgres.py`, finding 8) and the lead's list
+# start another Postgres, or one of the runner's: a job added to CI's workflow, a step that runs a
+# script or the job's own keys. The one-Postgres test fails each. `{compose}` is a compose file
+# beside the workflow that starts 16.15.
+ANOTHER_POSTGRES: dict[str, str | dict[str, Any]] = {
+    "the installs' image by its whole name": f"docker run -d docker.io/library/postgres:16{OLD}",
+    "by its name without the registry": f"docker run -d library/postgres:16-alpine{OLD}",
+    "from a mirror of Docker Hub": f"docker run -d mirror.gcr.io/library/postgres:16{OLD}",
+    "from another registry": f"docker run -d public.ecr.aws/docker/library/postgres:16{OLD}",
+    "another build of Postgres": f"docker run -d pgvector/pgvector:pg16{OLD}",
+    "16.15 by docker container run": f"docker container run -d postgres:16-alpine{OLD}",
+    "16.15 by docker create": f"docker create postgres:16-alpine{OLD}",
+    "16.15 by podman run": f"podman run -d postgres:16-alpine{OLD}",
+    "16.15 by nerdctl run": f"sudo nerdctl run -d postgres:16-alpine{OLD}",
+    "16.15 by a compose file brought up": "docker compose -f {compose} up -d",
+    "a container started again by its name": "docker start mendari-pg",
+    "a cluster's tool": "kubectl run pg --image=postgres:16",
+    "the runner's own server installed": "sudo apt-get install -y postgresql",
+    "the runner's own server started": "sudo systemctl start postgresql.service",
+    "a server started by pg_ctl": "pg_ctl -D /tmp/data start",
+    "a cluster started by pg_ctlcluster": "sudo pg_ctlcluster 16 main start",
+    "a cluster made by initdb": "initdb -D /tmp/data",
+    "16.15 as a job's service": {"services": {"pg": {"image": f"postgres:16-alpine{OLD}"}}},
+    "16.15 as a job's container": {"container": f"postgres:16-alpine{OLD}"},
+    "an action that sets up Postgres": {"steps": [{"uses": f"example/setup-postgres@{SHA}"}]},
+    "Postgres named in a setting": {"env": {"DATABASE_IMAGE": "postgres:16"}},
+}  # fmt: skip
+# What names Postgres and starts none, or starts the installs' own: each passes.
+NAMED_AND_NOTHING_STARTED: dict[str, str | dict[str, Any]] = {
+    "a connection's address in a setting": {
+        "env": {"URL": "postgresql://postgres:mendari-test@localhost:5432/mendari_test"}
+    },
+    "the client tools installed": "sudo apt-get install -y postgresql-client-16",
+    "the installs' Postgres, its password a variable's name": (
+        f"docker run -d -e POSTGRES_PASSWORD=x {INSTALLS_POSTGRES}"
+    ),
+    "a client's check of it": "docker exec mendari-pg pg_isready -U postgres",
+}
+
+
+def ci_with(tmp_path: Path, job: str | dict[str, Any]) -> list[Path]:
+    """The workflows, CI's with one job more: a step that runs `job`, or a job of `job`'s keys."""
+    compose = tmp_path / "compose.yml"
+    compose.write_text(f"services:\n  pg:\n    image: postgres:16{OLD}\n")
+    keys = {"steps": [{"run": job.format(compose=compose)}]} if isinstance(job, str) else job
+    extra = yaml.safe_dump(
+        {"extra": {"runs-on": "ubuntu-24.04", "steps": [{"run": "true"}], **keys}}
+    )
+    copy = tmp_path / "ci.yml"
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    copy.write_text(ci + "".join(f"  {line}\n" for line in extra.splitlines()))
+    return [copy if path.name == "ci.yml" else path for path in WORKFLOWS]
+
+
+@pytest.mark.parametrize("case", [*ANOTHER_POSTGRES, *NAMED_AND_NOTHING_STARTED])
+def test_another_postgres_started_any_way_fails_and_a_mention_that_starts_none_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The one-Postgres test fails closed (the seventh re-check's finding 8): each way a workflow
+    could start another Postgres, or the runner's own, fails it, by any tool, registry, mirror or
+    build, in a job's services or container, a compose file it brings up, or an action; and what
+    names Postgres and starts none (a connection's address, the client tools, a variable's name)
+    passes, beside the installs' own Postgres."""
+    job = {**ANOTHER_POSTGRES, **NAMED_AND_NOTHING_STARTED}[case]
+    monkeypatch.setattr(sys.modules[__name__], "WORKFLOWS", ci_with(tmp_path, job))
+    if case in NAMED_AND_NOTHING_STARTED:
+        test_ci_tests_the_postgres_the_installs_ship()
+        return
+    with pytest.raises((AssertionError, pytest.fail.Exception)):
+        test_ci_tests_the_postgres_the_installs_ship()
 
 
 @pytest.mark.parametrize("path", DOCKERFILES, ids=lambda p: str(p.relative_to(ROOT)))

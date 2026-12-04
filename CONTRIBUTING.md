@@ -101,7 +101,12 @@ hand:
   its one pin), so check those by hand. Postgres is one image in CI and in the installs: move
   every Postgres of `.github/workflows/` and of `deploy/site` and `deploy/onprem`'s compose files
   together, in one pull request (`tests/test_supply_chain.py` fails until they match, a pull
-  request of Dependabot's that moves only the compose files among them).
+  request of Dependabot's that moves only the compose files among them). Every image a workflow
+  starts, by any container tool, a job's `services:` or `container:`, an action or a compose
+  file it brings up, is the installs' Postgres written as they write it, or one of
+  `OTHER_IMAGES` there, with why: a new image, a new way of starting one, a new action
+  (`ACTIONS`), a Postgres of the runner's own, and any other place a workflow names Postgres
+  but a connection's address and the client tools fail that test until a person reads them in.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves
