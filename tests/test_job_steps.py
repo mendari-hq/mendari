@@ -639,6 +639,9 @@ def test_whatever_of_the_report_s_step_a_busy_store_refuses_the_job_says_what_it
         made.advance(job_id)
     assert made.row(job_id)["done"] == CASES  # this very call kept the job's last case
     assert str(refused.value) == REPORT_NEXT
+    # The wait that ran out is the one the store met, as the security log says it.
+    waits = {"the report's read": "connection", "the agent's read": "statement"}
+    assert refused.value.wait == waits.get(step, "lock")
     monkeypatch.undo()
     assert Counted.advance(made, job_id)["state"] == "done"
 

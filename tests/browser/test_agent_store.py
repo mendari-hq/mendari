@@ -250,8 +250,15 @@ def test_a_slice_that_kept_cases_and_met_the_limit_is_waited_out_before_the_next
         (429, {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 3600}),
         # The same wait, said beside the progress of a slice that kept cases.
         (200, None),
+        # A slice another call holds, on a deployment whose own limit makes the wait two minutes.
+        (200, {"held": True, "retry_after": 120, "detail": "Another call holds this job's slice."}),
     ],
-    ids=["a case it paid for", "an hour's wait", "an hour's wait after cases kept"],
+    ids=[
+        "a case it paid for",
+        "an hour's wait",
+        "an hour's wait after cases kept",
+        "a held slice's two minutes",
+    ],
 )
 def test_a_job_s_refusal_that_is_a_person_s_to_decide_is_not_advanced_past(
     site: Site, status: int, refusal: dict[str, object] | None
@@ -260,6 +267,8 @@ def test_a_job_s_refusal_that_is_a_person_s_to_decide_is_not_advanced_past(
     the job still to run when someone decides to."""
     page = a_job_to_run(site)
     refusal = refusal or kept_and_waiting(page, 3600)
+    if refusal.get("held"):
+        refusal = {**kept_and_waiting(page, 120), **refusal, "done": 0}
     sent = refusing_the_first_advance(page, refusal, status=status)
     page.locator("button[data-advance]").click()
     expect(page.locator("#toast")).to_contain_text(str(refusal["detail"]))
@@ -756,18 +765,26 @@ def test_a_job_advanced_from_two_browsers_is_waited_for_by_the_one_without_its_s
         assert db.one("SELECT COUNT(*) AS n FROM eval_reports")["n"] == 1
 
 
+@pytest.mark.parametrize("by", ["the job's own button", "the Evaluate dialog"])
 def test_an_advance_that_left_the_job_as_it_was_and_said_nothing_is_not_followed_at_once(
-    site: Site,
+    site: Site, by: str
 ) -> None:
     """The console's own rule, whatever the server says: an advance answered with the job as
     it was (no case more, and no word of a wait) is not followed at once by another. Here the
-    answers say nothing, as a server before this one answered a held slice."""
-    page = a_job_to_run(site)
+    answers say nothing, as a server before this one answered a held slice. The dialog knows
+    the job it made, so its first advance is compared with it; the job's button has nothing to
+    compare its first answer with, and its second leaves the job as it was."""
+    if by == "the Evaluate dialog":
+        page, asked = evaluate_dialog(site)
+        unanswered = 1
+    else:
+        page = a_job_to_run(site)
+        unanswered = 2
     sent: list[float] = []
 
     def as_it_was(route: Any) -> None:
         sent.append(time.monotonic())
-        if len(sent) > 2:
+        if len(sent) > unanswered:
             route.continue_()
             return
         job = route.request.url.split("/jobs/")[1].split("/")[0]
@@ -777,14 +794,17 @@ def test_an_advance_that_left_the_job_as_it_was_and_said_nothing_is_not_followed
 
     page.route("**/api/store/jobs/*/advance", as_it_was)
     paused(page)
-    page.locator("button[data-advance]").click()
-    # The first answer has nothing to be compared with; the second leaves the job as it was.
+    if by == "the Evaluate dialog":
+        asked.get_by_role("button", name="Evaluate", exact=True).click()
+    else:
+        page.locator("button[data-advance]").click()
     waits_begun(page, 1)
     page.wait_for_timeout(300)
-    assert len(sent) == 2, "an advance followed at once one that left the job as it was"
+    assert len(sent) == unanswered, "an advance followed at once one that left the job as it was"
     page.clock.run_for(HELD_S * 1000)
-    expect(page.locator("#toast")).to_have_text("Job done: its report is kept", timeout=120_000)
-    assert len(sent) >= 3
+    done = "Evaluated: its report is kept" if by == "the Evaluate dialog" else "Job done"
+    expect(page.locator("#toast")).to_contain_text(done, timeout=120_000)
+    assert len(sent) > unanswered
 
 
 @pytest.fixture

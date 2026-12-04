@@ -323,7 +323,8 @@ def test_a_try_the_account_turned_away_costs_the_patterns_nothing_in_a_run_and_l
     turned = made.decide(in_a_run=in_a_run, turns_away_for=1, try_cpu_s=TRY_CPU_S)
     assert turned.errors == {} and made.account.tries == 2  # asked again, and answered
     cost = left_at_once - made.left
-    assert cost < NOTHING_S, (
+    # Given back, and no more than it took: neither spent from the second nor added to it.
+    assert -NOTHING_S < cost < NOTHING_S, (
         f"the refused try cost the agent's patterns {cost * 1000:.0f} ms of 1,000"
     )
 
@@ -342,7 +343,7 @@ def test_a_live_decision_whose_every_try_was_turned_away_has_its_second_whole_to
     refused = made.decide(in_a_run=False, turns_away_for=1, try_cpu_s=TRY_CPU_S, turns_away=2)
     assert made.account.tries == 2 and refused.errors == {"kind": "rate_limited"}
     cost = left_at_once - made.left
-    assert cost < NOTHING_S, (
+    assert -NOTHING_S < cost < NOTHING_S, (
         f"two refused tries cost the agent's patterns {cost * 1000:.0f} ms of 1,000"
     )
 
@@ -363,3 +364,52 @@ def test_a_try_the_provider_s_own_overload_refused_is_counted_as_any_try_is(
     assert overloaded.errors == {} and made.account.tries == 2  # asked once more, and answered
     cost = left_at_once - made.left
     assert TRY_CPU_S <= cost < TRY_CPU_S + NOTHING_S
+
+
+def refused_then_answered(status: int = 429) -> httpx.Client:
+    """A service that turns its first try away with `status`, the try costing the calling
+    thread `TRY_CPU_S`, names no wait, and answers the next."""
+    tries: list[int] = []
+
+    def service(request: httpx.Request) -> httpx.Response:
+        tries.append(1)
+        if len(tries) == 1:
+            burn(TRY_CPU_S)
+            return httpx.Response(status, headers={"retry-after": "0"}, json={})
+        return httpx.Response(200, json={})
+
+    return httpx.Client(transport=httpx.MockTransport(service))
+
+
+@pytest.mark.parametrize(
+    "account, counted",
+    [("LLM_API_KEY", False), (None, True)],
+    ids=["the-deployment-s-own-account", "the-agent-s-own-service"],
+)
+def test_whose_try_was_turned_away_decides_whether_its_cpu_is_the_agent_s(
+    account: str | None, counted: bool
+) -> None:
+    """The line, at the call itself, live. A `429` of the deployment's own account at a party
+    that is not the agent (`account` names its key) is the deployment's: the try's CPU is given
+    back, and no more than it took. A `429` of the agent's own service (no `account`) is the
+    agent's, as every answer of its service is: counted in its second like any of its work,
+    and nothing is given back that it did not take."""
+    client = refused_then_answered()
+    with patterns.time_budget():
+        before = left()
+        answered = http.post_json(
+            client,
+            "https://service.example.org/v1",
+            {},
+            headers={},
+            timeout_s=5,
+            retries=1,
+            allowed=True,
+            account=account,
+        )
+        cost = before - left()
+    assert answered == {}
+    if counted:
+        assert TRY_CPU_S <= cost < TRY_CPU_S + NOTHING_S
+    else:
+        assert -NOTHING_S < cost < NOTHING_S

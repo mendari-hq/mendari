@@ -37,6 +37,7 @@ from typing import Any
 
 import pytest
 
+from mendari.core import tenancy
 from mendari.core.agent_store import StoreError
 from mendari.evals import store_jobs
 from mendari.evals.harness import REQUEST_PATIENCE_S
@@ -164,6 +165,81 @@ def test_a_job_another_call_holds_is_not_failed_from_a_slice_that_lost_it_and_sa
     shown = made.advance(job_id)
     assert (shown["state"], shown["error"]) == ("running", None)
     assert 90 < shown["held_s"] <= 100
+
+
+def test_the_instant_that_found_the_slice_held_is_the_one_its_answer_counts_from(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call decides that the slice is held at one instant, and says how long the claim runs
+    from that same instant: read again a moment later, a claim that ended in between would
+    leave the call saying nothing, having taken no step. The clock moves ten seconds between
+    two reads here, and the claim ends five seconds after the first."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    began = datetime.now(UTC)
+    held_by_another_call(world, job_id, 5 + (datetime.now(UTC) - began).total_seconds())
+    reads: list[int] = []
+
+    class Moving(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            reads.append(1)
+            return began + timedelta(seconds=10 * (len(reads) - 1))
+
+    monkeypatch.setattr(store_jobs, "datetime", Moving)
+    shown = made.advance(job_id)
+    assert (shown["state"], shown["done"]) == ("running", 0)
+    assert 4 < shown["held_s"] <= 6 and len(reads) == 1  # one look at the clock, and one answer
+
+
+def test_a_job_that_has_ended_or_a_claim_that_has_run_out_is_never_said_to_be_held(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`held_s` says another call holds the slice now. A claim whose time has run out holds
+    nothing (the next call takes the slice), and a job that has ended has no slice to hold,
+    whatever its row still carries."""
+    made = Counted(world, monkeypatch)
+    running = made.a_job()
+    assert made.advance(running)["done"] == 1
+    held_by_another_call(world, running, -30)  # another call's claim, run out: nobody gave it back
+    with tenancy.acting_for(ORG_A):
+        left = made.jobs._fail(ORG_A, running, "a-slice-that-lost-it", "its dataset changed")
+    assert (left["state"], left["done"]) == ("running", 1) and "held_s" not in left
+    done = made.to_its_end(made.a_job())
+    assert done["state"] == "done"
+    until = (datetime.now(UTC) + timedelta(seconds=90)).isoformat()
+    with world.db._db.session(exclusive=True) as db:  # a row no build writes: ended, and claimed
+        db.all(
+            "UPDATE store_jobs SET claim = 'left-behind', claimed_until = ? WHERE id = ?",
+            (until, done["id"]),
+        )
+    with tenancy.acting_for(ORG_A):
+        ended = made.jobs._fail(ORG_A, str(done["id"]), "a-slice-that-lost-it", "its agent is gone")
+    assert ended["state"] == "done" and "held_s" not in ended
+
+
+def test_a_last_slice_that_outlived_its_claim_writes_no_report_of_cases_it_did_not_keep(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice that outlived its claim kept none of its cases: its call ends there, whatever
+    it decided. Were it the job's last slice and its cases counted as kept, the call would go
+    on to the report's step and write a report of the cases the job holds, one short."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    assert made.advance(job_id)["done"] == 1
+    reports = made.reports()
+    slice_ = JobStore._slice
+
+    def outlived(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        part = slice_(self, *args, **kwargs)
+        held_by_another_call(world, job_id, 100)  # while it decided, its claim ran out
+        return part
+
+    monkeypatch.setattr(JobStore, "_slice", outlived)
+    shown = made.advance(job_id)  # the job's last case, decided and not kept
+    assert (shown["state"], shown["done"], shown["report_id"]) == ("running", 1, None)
+    assert shown["held_s"] > 0 and made.reports() == reports
+    assert made.row(job_id)["state"] == "running"
 
 
 # -- the route -------------------------------------------------------------------------------------
