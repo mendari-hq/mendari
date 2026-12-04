@@ -1294,7 +1294,19 @@ a spread of 1% that the next sitting's run did not meet with one caller (the dat
 away: 20.1, 57.9 and 58.4 a second straight, 18.2, 56.2 and 56.9 through PgBouncer; 5 ms away:
 5.6, 15.9 and 16.0, and 5.4, 15.1 and 14.9; its tolerance, the runs' spread, 0.24); the demo
 agent at 326 of 600 automated. A slice's claim that covers its time adds no statement and no
-round trip: it takes away the write that renewed the claim before a wait.
+round trip: it takes away the write that renewed the claim before a wait. After the eighth
+re-check's fixes, on the same machine: the whole suite on Postgres as CI runs it (9,990 passed)
+and on SQLite (8,487 passed), one after the other, the machine's load 9 rising to 27 and falling
+to 6 (another engineer's suite beside them); the lock's ratchet holding over its 101 sites, none
+new and none with a statement more (a slice ended early saves the cases it decided whole in the
+save any slice makes); a decision's round trips 29, and 10 under the chain's lock, every
+scenario's as its baseline, straight and through PgBouncer; decisions a second holding to the
+benchmark's baseline, each figure to its own tolerance, in a check of three runs at a load of 3
+rising to 4 and, at the third run's end, 18 (another engineer's work began, and the median held):
+the database 1 ms away 17.6, 57.2 and 58.3 a second straight, 16.9, 55.0 and 56.5 through
+PgBouncer; 5 ms away 5.9, 15.9 and 15.2, and 5.4, 14.9 and 14.9; the demo agent at 326 of 600
+automated. Telling the slice's own time from a busy store reads no clock more: which bound binds
+a wait is known as the wait begins.
 
 ## Not decided here
 
