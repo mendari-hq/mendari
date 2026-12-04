@@ -2620,11 +2620,12 @@ def test_the_move_rule_s_verdict_is_the_one_its_record_gives(
     - **On CI** (Hypothesis's `ci` profile: `derandomize`), one fixed set of changes, seeded from
       this test's source, the same until any of it changes; what it finds at this source,
       measured with `CI=true`, is in the comment above the test, no part of that source.
-    - **In random local runs**, measured on 2026-12-04 in twenty seeds of 2,000 draws: a wrong
-      verdict of the rule of b89c0fff came first after 3 to 48 draws, in every seed; of the eighth
-      re-check's tried fix of it, after 3 to 270, in every seed; of the same rule with moves found
-      by runs in any order, as the tenth fix round first had it, after 3 to 270, in every seed
-      (a definition the diff cut); and none of this rule's in 100,000 (twenty seeds of 5,000)."""
+    - **In random local runs**, measured on 2026-12-04 in this domain, twenty seeds of 2,000
+      draws: a wrong verdict of the rule of eb5628d5, which held no least size, came first after 6
+      to 177 draws (a definition under it taken as moved); of the rule of b89c0fff, after 3 to 80;
+      of the eighth re-check's tried fix of it, after 15 to 154; of the same rule with moves found
+      by runs in any order, as the tenth fix round first had it, after 23 to 305; each in every
+      seed; and none of this rule's in 100,000 (twenty seeds of 5,000)."""
     was, now, oracle = drawn_change(found, written)
     for source in (*was.values(), *now.values()):
         compile(source, "m.py", "exec")
