@@ -886,7 +886,10 @@ def test_leaving_the_results_view_while_its_job_waits_stops_the_job_s_button(
     advances only). The console asks for a job only while the person is still there: the
     button while its view is shown. The person presses it, the console says it waits, the
     person goes to the Agents view, and the wait passes: nothing more is asked, and the job
-    keeps what it had, its button there to advance it again."""
+    keeps what it had, its button there to advance it again. The person comes back to the view
+    in the same page, where the console still holds what it ran (fix 11, N8-1: a job being run
+    is shown running on every paint until its run ends): the run has ended, so the button is
+    free, and pressing it takes the job on from what it kept."""
     roles = ["agent_author", "viewer"]  # an author who reads the Agents view too
     page = site.window(
         person(site, sub="aria", email="aria@example.org", org=CLINIC_B, roles=roles)
@@ -915,10 +918,16 @@ def test_leaving_the_results_view_while_its_job_waits_stops_the_job_s_button(
         page.wait_for_timeout(200)
     assert len(sent) == 1, "the job's button went on asking with nobody on its view"
     assert (job_row(site, job)["state"], job_row(site, job)["done"]) == ("queued", 0)
-    store_tab(page, "results")
-    expect(page.locator(f'button[data-advance="{job}"]')).to_have_count(
-        1
-    )  # advanced again from there
+    page.locator('.nav a[data-view="store"]').click()  # back, in the same page: no reload
+    page.locator('.tabs a[data-tab="results"]').click()
+    expect(page.locator('.tabs a[data-tab="results"]')).to_have_attribute("aria-current", "page")
+    expect(page.locator("#store-body")).not_to_have_attribute("aria-busy", "true")
+    again = page.locator(f'button[data-advance="{job}"]')
+    expect(again).to_have_text("Run")  # its run ended when the view was left: nothing runs it
+    expect(again).to_be_enabled()
+    again.click()  # advanced again from there
+    expect(page.locator('[data-table="store-jobs"]')).to_contain_text("done", timeout=60_000)
+    assert job_row(site, job)["state"] == "done" and len(sent) > 1
 
 
 @pytest.mark.parametrize("wait", WAITS)
