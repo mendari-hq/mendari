@@ -52,10 +52,10 @@ together. This reads the JSON report of that data and holds it to
   modifies, against its merge base with `--base`, as git's own defaults write the change, whatever
   this machine's git settings or the repository's attributes say (`diff_arguments`; a path git
   would still quote, or anything else it writes otherwise, is refused, exit status 2): their share
-  run must reach `changed.threshold`,
-  and in the files `changed.complete` names, every one of them must run. Given more than one base
-  (CI gives a pull request's base and main, since a pull request retargeted runs nothing again:
-  GitHub's documented behaviour, not tried), the change must hold against each. A change to any line
+  run must reach `changed.threshold`, and in the files `changed.complete` names, every one of them
+  must run. Given more than one base (CI gives a pull request's base and main, since a pull
+  request retargeted runs nothing again: GitHub's documented behaviour, not tried), the change
+  must hold against each. A change to any line
   of a statement changes the statement (coverage.py counts it, and the branches out of it, by its
   first line). A file the change touched that the report does not hold fails. What coverage does not
   measure of them is named and not counted: a statement it excludes (`# pragma: no cover`,
