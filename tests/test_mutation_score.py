@@ -22,7 +22,7 @@ import sys
 import time
 import tokenize
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -1207,36 +1207,172 @@ def parsed(source: str) -> ast.Module:
     return ast.parse(source)
 
 
-@functools.cache
-def imported(source: str) -> tuple[ast.ImportFrom, ...]:
-    """Each `from <module> import ...` of a module's source, but a relative one."""
-    return tuple(
-        node
-        for node in ast.walk(parsed(source))
-        if isinstance(node, ast.ImportFrom) and node.module and not node.level
-    )
-
-
 def module_of(path: str) -> str:
     """A file's module: `src/mendari/core/spec.py` is `mendari.core.spec`, and a package's
     `__init__.py` is the package."""
     return check.module_name(path).removesuffix(".__init__")
 
 
+class Scope:
+    """Where Python looks a name up: a module, a function's body (a lambda's too), a class's body
+    or a comprehension; and the names each binds there, by import (each to all it may import) or
+    otherwise (an assignment, a parameter, a loop's variable, a definition: a value of its own)."""
+
+    def __init__(self, kind: str, parent: Scope | None = None) -> None:
+        self.kind, self.parent = kind, parent
+        self.imports: dict[str, set[str]] = {}
+        self.others: set[str] = set()
+        self.declared: dict[str, str] = {}  # each name declared `global` or `nonlocal` here
+        self.stars: list[str] = []  # each module a star import takes every name of
+
+    def module(self) -> Scope:
+        return self if self.parent is None else self.parent.module()
+
+    def bind(self, name: str, imported: str | None) -> None:
+        """A binding of `name` made here, in the scope it binds in (`global`, `nonlocal`)."""
+        scope = self
+        while (outer := scope.parent) is not None and name in scope.declared:
+            if scope.declared[name] == "global":
+                scope = scope.module()
+                break
+            while outer.kind == "class" and (above := outer.parent) is not None:
+                outer = above
+            scope = outer
+        if imported is None:
+            scope.others.add(name)
+        else:
+            scope.imports.setdefault(name, set()).add(imported)
+
+    def holding(self, name: str) -> Scope | None:
+        """The scope a use of `name` here reads it from: this one, or the nearest around it that
+        binds it, a class's body only for its own code; None for a builtin, or nothing."""
+        scope: Scope | None = self
+        while scope is not None:
+            declared = scope.declared.get(name)
+            if declared == "global":
+                return scope.module()
+            seen = scope.kind != "class" or scope is self
+            if seen and declared is None and (name in scope.imports or name in scope.others):
+                return scope
+            scope = scope.parent
+        return None
+
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+
+
+def scopes_of(tree: ast.Module) -> tuple[Scope, list[tuple[ast.Name, Scope]]]:
+    """A module's scopes, each with the names it binds, and each name the module reads (an
+    `ast.Name` loaded) with the scope it is read in: a definition's decorators, defaults and
+    annotations, a class's bases and a comprehension's first iterable in the scope around them.
+    Python binds a name for a whole scope, wherever in it the binding is, so the module is read
+    whole before any name is looked up (`Scope.holding`)."""
+    module = Scope("module")
+    uses: list[tuple[ast.Name, Scope]] = []
+    bindings: list[tuple[Scope, str, str | None]] = []
+    todo: list[tuple[ast.AST, Scope]] = [(child, module) for child in tree.body]
+    while todo:
+        node, scope = todo.pop()
+        later: list[tuple[ast.AST, Scope]] = []
+        if isinstance(node, _FUNCTIONS):
+            arguments = node.args
+            every = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+            every += [each for each in (arguments.vararg, arguments.kwarg) if each]
+            around: list[ast.expr] = [*arguments.defaults]
+            around += [each for each in arguments.kw_defaults if each]
+            around += [each.annotation for each in every if each.annotation]
+            inner = Scope("function", scope)
+            if not isinstance(node, ast.Lambda):
+                bindings.append((scope, node.name, None))
+                around += [*node.decorator_list, *([node.returns] if node.returns else [])]
+            inner.others |= {each.arg for each in every}
+            body = node.body if isinstance(node.body, list) else [node.body]
+            later += [(each, scope) for each in around] + [(each, inner) for each in body]
+        elif isinstance(node, ast.ClassDef):
+            bindings.append((scope, node.name, None))
+            around = [*node.decorator_list, *node.bases, *(each.value for each in node.keywords)]
+            inner = Scope("class", scope)
+            later += [(each, scope) for each in around] + [(each, inner) for each in node.body]
+        elif isinstance(node, _COMPREHENSIONS):
+            inner = Scope("comprehension", scope)
+            later.append((node.generators[0].iter, scope))
+            for at, generator in enumerate(node.generators):
+                later += [(generator.target, inner), *((each, inner) for each in generator.ifs)]
+                if at:
+                    later.append((generator.iter, inner))
+            parts = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            later += [(each, inner) for each in parts]
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.partition(".")[0]  # `import a.b` binds `a`
+                bound = alias.name if alias.asname else top
+                bindings.append((scope, alias.asname or top, bound))
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names if node.module and not node.level else ():
+                if alias.name == "*":
+                    scope.module().stars.append(str(node.module))
+                else:
+                    target = f"{node.module}.{alias.name}"
+                    bindings.append((scope, alias.asname or alias.name, target))
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            kind = "global" if isinstance(node, ast.Global) else "nonlocal"
+            scope.declared |= dict.fromkeys(node.names, kind)
+        elif isinstance(node, ast.NamedExpr):
+            binding = scope  # a comprehension's `:=` binds in the scope around it
+            while binding.kind == "comprehension" and binding.parent is not None:
+                binding = binding.parent
+            bindings.append((binding, node.target.id, None))
+            later.append((node.value, scope))
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load):
+                uses.append((node, scope))
+            else:
+                bindings.append((scope, node.id, None))
+        else:
+            if isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+                bindings.append((scope, node.name, None))
+            if isinstance(node, ast.MatchMapping) and node.rest:
+                bindings.append((scope, node.rest, None))
+            later += [(child, scope) for child in ast.iter_child_nodes(node)]
+        todo += later
+    for scope, name, imported in bindings:
+        scope.bind(name, imported)
+    return module, uses
+
+
+@functools.cache
+def top_level_imports(source: str) -> tuple[dict[str, set[str]], list[str]]:
+    """What a module binds at its top level by import, each name to all it may import, and the
+    modules a star import takes every name of: the attributes it holds by import. Its blocks
+    (an `if`, a `try`...) are its top level; its functions' and classes' bodies are not."""
+    module, _ = scopes_of(parsed(source))
+    return module.imports, module.stars
+
+
 def handed_on(files: dict[str, str]) -> list[str]:
-    """Each place a function at the top level of the gate code (`GATE`) is named as a value, not
-    called, in `files` (each a module's path and source, read over the package as it is on disk):
+    """Each place `files` (each a module's path and source, read over the package as it is on
+    disk) names a function at the top level of the gate code (`GATE`) as a value, not called:
     handed on so, its annotations could be read by what it is handed to (FastAPI, of a route's
-    handler). Given to `sorted` as its key is no such place: `sorted` reads none. A gate function
-    is followed however a module names it, by what each name the module binds by import is bound
-    to: imported from its module, or from any module that binds it by importing it (`decision`
-    imports `gate_of`), at any remove, by name or by a star; reached on its module, on such a
-    module, or on any package on the way to one (`from mendari import core`, `import mendari as
-    m`), or by its whole dotted name, or by `getattr` with its name written. A relative import is
+    handler). Given to `sorted` as its key is no such place: `sorted` reads none.
+
+    A name is read as Python reads it, scope by scope (`scopes_of`: a module, a function, a
+    class's body, a comprehension), so that a loop's variable in a function that shadows a module
+    imported at the top is that function's own value. A name a scope binds by import is followed
+    to what it imports, through every module on the way (`resolve`, by what each binds at its top
+    level by import): a gate function, imported from its module or from any module that binds it,
+    at any remove, by name or by a star; reached on its module, on such a module, or on any
+    package on the way to one (`from mendari import core`); by its whole dotted name, or by
+    `getattr` with its name written. So is a module: a gate module, imported from a module that
+    imports it, reached on one, or under another name (the sixth re-check's finding 3). And a
+    module through which a gate function is reached (`reaches`: a gate module, a package on the
+    way to one, or a module that binds one of these or a gate function at its top level, at any
+    remove), named otherwise than as the base of an attribute (bound to another name, a default, a
+    loop's iterable, an argument, to `getattr` with a name it computes or to `vars`), or its
+    `__dict__` read, hands on every gate function it reaches, and is named. A relative import is
     named, whatever it imports, and not followed: the package has none, and ruff refuses one
-    (TID252). A name made at run time is not followed (`NOT_FOLLOWED`: `getattr` with a name it
-    computes, `vars`, a module's `__dict__`, `importlib`), nor a name bound otherwise than by
-    import (`g = gate_of` is a hand-on where it is written, `gate_of` named as a value)."""
+    (TID252). A module made at run time (`NOT_FOLLOWED`: `importlib`, `__import__`,
+    `sys.modules`) is not followed."""
     functions = {
         check.module_name(path): {
             node.name
@@ -1245,58 +1381,75 @@ def handed_on(files: dict[str, str]) -> list[str]:
         }
         for path in GATE
     }
+    gates = {f"{module}.{name}" for module, names in functions.items() for name in names}
     package = {
         path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((ROOT / "src" / "mendari").rglob("*.py"))
     }
     sources = {**package, **files}
-    trees = {path: parsed(source) for path, source in sources.items()}
-    # What each module binds to a gate function, by name: a gate module, its own functions; any
-    # module, each name it imports from a module that binds it so, at any remove.
-    binds: dict[str, dict[str, str]] = {
-        module: {name: f"{module}.{name}" for name in names} for module, names in functions.items()
-    }
+    modules = {module_of(path) for path in sources if path.startswith("src/")}
+    exports = {module_of(path): top_level_imports(source) for path, source in sources.items()}
+    resolved: dict[str, frozenset[str]] = {}
 
-    def gate_function(name: str) -> str | None:
-        """The gate function a dotted name is (`mendari.core.decision.gate_of`), if it is one."""
-        module, _, attribute = name.rpartition(".")
-        return binds.get(module, {}).get(attribute)
+    def resolve(name: str, seen: frozenset[str] = frozenset()) -> frozenset[str]:
+        """What a dotted name may be, read through the modules of the package and the files: each
+        module on the way followed to what it binds by import (`exports`), and as written."""
+        if not seen and name in resolved:
+            return resolved[name]
+        parts = name.split(".")
+        cut = next((n for n in range(len(parts), 0, -1) if ".".join(parts[:n]) in modules), 0)
+        found = {name}
+        if cut and cut < len(parts):
+            module, head, tail = ".".join(parts[:cut]), parts[cut], parts[cut + 1 :]
+            imports, stars = exports.get(module, ({}, []))
+            via = {*imports.get(head, ()), *(f"{star}.{head}" for star in stars)}
+            for target in via - seen:
+                found |= resolve(".".join([target, *tail]), seen | {target})
+        if not seen:
+            resolved[name] = frozenset(found)
+        return frozenset(found)
 
-    imports = [
-        (module_of(path), node) for path, source in sources.items() for node in imported(source)
-    ]
-    while True:
-        known = {module: dict(names) for module, names in binds.items()}
-        for module, statement in imports:
-            held = binds.setdefault(module, {})
-            for alias in statement.names:
-                if alias.name == "*":
-                    held |= binds.get(str(statement.module), {})
-                elif target := gate_function(f"{statement.module}.{alias.name}"):
-                    held[alias.asname or alias.name] = target
-        if binds == known:
-            break
-    found: list[tuple[str, int, str]] = []
+    holding: dict[str, frozenset[str]] = {}
+
+    def holds(module: str, seen: frozenset[str] = frozenset()) -> frozenset[str]:
+        """The gate functions reached through `module` by attributes: a gate module's own, a
+        package's on the way to one (its modules are its attributes), and those of what it binds
+        at its top level by import, a gate function or a module, at any remove."""
+        if module in holding:
+            return holding[module]
+        held = {gate for gate in gates if gate.startswith(f"{module}.")}  # its own, or its modules'
+        imports, stars = exports.get(module, ({}, []))
+        targets = {target for bound in imports.values() for target in bound} | set(stars)
+        for target in targets:
+            for value in resolve(target):
+                if value in gates:
+                    held.add(value)
+                elif value in modules and value not in seen | {module}:
+                    held |= holds(value, seen | {module})
+        if not seen:
+            holding[module] = frozenset(held)
+        return frozenset(held)
+
+    def listed(names: Iterable[str]) -> str:
+        """Gate functions, by module: `mendari.core.policy: apply_policy, gate_of`."""
+        by_module: dict[str, list[str]] = {}
+        for name in sorted(names):
+            module, _, own = name.rpartition(".")
+            by_module.setdefault(module, []).append(own)
+        return "; ".join(f"{module}: {', '.join(own)}" for module, own in by_module.items())
+
+    found: set[tuple[str, int, str]] = set()
     for path in files:
-        tree = trees[path]
-        own = module_of(path) if path.startswith("src/") else ""
-        bound = {name: f"{own}.{name}" for name in functions.get(own, ())}  # a name, and what it is
+        tree = parsed(files[path])
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level:
                 refused = "a relative import, which the package refuses (ruff's TID252)"
-                found.append((path, node.lineno, refused))
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                for alias in node.names:
-                    if alias.name == "*":
-                        bound |= {
-                            name: f"{node.module}.{name}" for name in binds.get(node.module, {})
-                        }
-                    else:
-                        bound[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.partition(".")[0]  # `import a.b` binds `a`
-                    bound[alias.asname or top] = alias.name if alias.asname else top
+                found.add((path, node.lineno, refused))
+        own = module_of(path) if path.startswith("src/") else ""
+        module_scope, uses = scopes_of(tree)
+        parents = {
+            id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
+        }
         called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
         keys = {
             id(keyword.value)
@@ -1306,41 +1459,48 @@ def handed_on(files: dict[str, str]) -> list[str]:
             for keyword in node.keywords
             if keyword.arg == "key"
         }  # fmt: skip
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.expr):
-                continue
-            # The dotted name it spells; `getattr(policy, "gate_of")` spells `policy.gate_of`.
-            spelled = ""
-            if isinstance(node, ast.Name | ast.Attribute) and isinstance(node.ctx, ast.Load):
-                spelled = dotted(node)
-            elif (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "getattr"
-                and len(node.args) >= 2
-                and isinstance(node.args[1], ast.Constant)
-                and isinstance(node.args[1].value, str)
-                and dotted(node.args[0])
-            ):
-                spelled = f"{dotted(node.args[0])}.{node.args[1].value}"
-            first, _, rest = spelled.partition(".")
-            if first not in bound:
-                continue  # not a name the module binds by import, nor an attribute of one
-            named = gate_function(f"{bound[first]}.{rest}" if rest else bound[first])
-            if named and id(node) not in called | keys:
-                found.append((path, node.lineno, named))
+        for name, scope in uses:
+            held = scope.holding(name.id)
+            targets = set() if held is None else set(held.imports.get(name.id, ()))
+            if held is None or held is module_scope:
+                targets |= {f"{star}.{name.id}" for star in module_scope.stars}
+                if name.id in functions.get(own, ()):
+                    targets.add(f"{own}.{name.id}")  # a gate module's own function, by name
+            if not targets:
+                continue  # a value of its scope's own, a builtin, or nothing
+            # The attribute chain on the name, outermost last; `getattr(x, "a")` reads as `x.a`.
+            chain: list[tuple[ast.expr, str]] = [(name, "")]
+            while True:
+                link, spelled = chain[-1]
+                parent = parents.get(id(link))
+                if isinstance(parent, ast.Attribute) and parent.value is link:
+                    attribute = parent.attr
+                elif (
+                    isinstance(parent, ast.Call)
+                    and isinstance(parent.func, ast.Name)
+                    and parent.func.id == "getattr"
+                    and len(parent.args) >= 2
+                    and parent.args[0] is link
+                    and isinstance(parent.args[1], ast.Constant)
+                    and isinstance(parent.args[1].value, str)
+                ):
+                    attribute = parent.args[1].value
+                else:
+                    break
+                chain.append((parent, f"{spelled}.{attribute}"))
+            for at, (link, spelled) in enumerate(chain):
+                values = set().union(*(resolve(target + spelled) for target in targets))
+                for value in values:
+                    # A module of gate functions as a value, or its namespace, reaches them all.
+                    namespace = value[: -len(".__dict__")] if value.endswith(".__dict__") else ""
+                    whole = value if at == len(chain) - 1 and value in modules else ""
+                    reached = holds(namespace or whole) if namespace or whole else frozenset()
+                    if value in gates and id(link) not in called | keys:
+                        found.add((path, link.lineno, value))
+                    elif reached:
+                        said = f"{value}, which holds gate functions ({listed(reached)})"
+                        found.add((path, link.lineno, said))
     return [f"{path}:{line}: {named}" for path, line, named in sorted(found)]
-
-
-def dotted(node: ast.expr) -> str:
-    """The dotted name an expression of names and attributes spells (`mendari.core.policy`), or
-    "" for any other expression."""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        base = dotted(node.value)
-        return f"{base}.{node.attr}" if base else ""
-    return ""
 
 
 def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
@@ -1349,11 +1509,12 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     added later would let an annotation decide something nothing mutates. What holds it is that
     the package hands no function of the gate code on but to `sorted`, as its key, however a
     module names it (`handed_on`; the fifth re-check's finding 3: imported relatively, through
-    its package, or from a module that imports it, `NAMED_SO`): what reads a function's
-    annotations must be handed it. The package also names none of a list of readers
-    (`annotation_readers`), and no list is whole. What `handed_on` does not follow, a name
-    made at run time, and a method of a gate class handed on bound, are readings, as
-    `scripts/check_mutants.py` says."""
+    its package, or from a module that imports it; the sixth's: a gate module named otherwise
+    than by importing it from its own package, `NAMED_SO`), nor a module of gate functions as a
+    value, reading names scope by scope (`SHADOWED`): what reads a function's annotations must be
+    handed it. The package also names none of a list of readers (`annotation_readers`), and no
+    list is whole. What `handed_on` does not follow, a module made at run time, and a method of a
+    gate class handed on bound, are readings, as `scripts/check_mutants.py` says."""
     package = {
         path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((ROOT / "src" / "mendari").rglob("*.py"))
@@ -1410,21 +1571,36 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         "src/mendari/server/x.py:6: mendari.core.spec.version_key",
         "src/mendari/server/x.py:7: mendari.core.policy.gate_of",
     ]
-    for case, (path, source, said) in NAMED_SO.items():
-        assert handed_on({**BESIDE.get(case, {}), path: source}) == [f"{path}:{said}"], case
-    for case, source in NOT_FOLLOWED.items():
+    for case, (path, source, *said) in NAMED_SO.items():
+        compile(source, path, "exec")
+        found = handed_on({**BESIDE.get(case, {}), path: source})
+        # A module of gate functions as a value is named with each gate function it holds.
+        assert [line.partition(f", {HOLDS} (")[0] for line in found] == [
+            f"{path}:{each.removesuffix(f', {HOLDS}')}" for each in said
+        ], case
+    path, source, _ = NAMED_SO["the gate module bound to another name by an assignment"]
+    (held,) = handed_on({path: source})
+    policy = ast.parse((ROOT / GATE[0]).read_text(encoding="utf-8")).body
+    named = {node.name for node in policy if isinstance(node, ast.FunctionDef)}
+    assert held.endswith(f"mendari.core.policy: {', '.join(sorted(named))})")
+    for case, source in {**NOT_FOLLOWED, **SHADOWED}.items():
+        compile(source, "x.py", "exec")
         assert handed_on({"src/mendari/server/x.py": source}) == [], case
     record = " ".join((ROOT / "scripts" / "check_mutants.py").read_text(encoding="utf-8").split())
-    assert "that no gate function is reached by a name made at run time" in record
+    assert "which reads a module's names scope by scope, as Python does" in record
+    assert "that no gate function is reached by a name made at run time, a module" in record
 
 
-# Each way a module can name a gate function it hands on (the fifth re-check's
-# `annotations/repro_handed_on.py`, finding 3, its seven first), each handing `gate_of` to FastAPI
-# as a route's handler, which reads its annotations: the module's path, its source, and what
-# `handed_on` names there. A relative import is named whatever it imports: the package has none,
-# and ruff refuses one (TID252). `getattr` with the function's name written is read as the
-# attribute it spells; a name made at run time is not followed (`NOT_FOLLOWED`).
+# Each way a module can name a gate function it hands on, each handing `gate_of` to FastAPI as a
+# route's handler, which reads its annotations: the module's path, its source, and what
+# `handed_on` names there. The fifth re-check's seven first (its `annotations/repro_handed_on.py`,
+# finding 3), then the sixth's seven (`annotations/repro_handed_on6.py`, finding 3: a gate module
+# named otherwise than by importing it from its own package), then a module of gate functions
+# handed on otherwise. A relative import is named whatever it imports: the package has none, and
+# ruff refuses one (TID252). `getattr` with the function's name written is read as the attribute
+# it spells; a module made at run time is not followed (`NOT_FOLLOWED`).
 ROUTE = "def add(app):\n    app.add_api_route('/g', {})\n"
+HOLDS = "which holds gate functions"
 NAMED_SO = {
     "a relative import of the name, from a module beside the gate's": (
         "src/mendari/core/decision.py",
@@ -1481,23 +1657,124 @@ NAMED_SO = {
         "from mendari.core import policy\n" + ROUTE.format("getattr(policy, 'gate_of')"),
         "3: mendari.core.policy.gate_of",
     ),
-}
+    "the gate module imported from a module that imports it": (
+        "src/mendari/server/x.py",
+        "from mendari.server.y import policy\n" + ROUTE.format("policy.gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "the gate module reached on a module that imports it": (
+        "src/mendari/server/x.py",
+        "from mendari.server import y\n" + ROUTE.format("y.policy.gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "the gate module imported under another name by a module, and from there": (
+        "src/mendari/server/x.py",
+        "from mendari.server.y import rules\n" + ROUTE.format("rules.gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "the gate module bound to another name by an assignment": (
+        "src/mendari/server/x.py",
+        "from mendari.core import policy\n\ngates = policy\n" + ROUTE.format("gates.gate_of"),
+        f"3: mendari.core.policy, {HOLDS}",
+    ),
+    "the gate module as a parameter's default": (
+        "src/mendari/server/x.py",
+        "from mendari.core import policy\n\n\ndef add(app, rules=policy):\n"
+        "    app.add_api_route('/g', rules.gate_of)\n",
+        f"4: mendari.core.policy, {HOLDS}",
+    ),
+    "the gate modules as a loop's iterable": (
+        "src/mendari/server/x.py",
+        "from mendari.core import policy, spec\n\n\ndef add(app):\n"
+        "    for module in (policy, spec):\n        app.add_api_route('/g', module.gate_of)\n",
+        f"5: mendari.core.policy, {HOLDS}",
+        f"5: mendari.core.spec, {HOLDS}",
+    ),
+    "the gate module bound by a star import of its package (ruff refuses a star: F403)": (
+        "src/mendari/server/x.py",
+        "import mendari.core.policy\nfrom mendari.core import *\n" + ROUTE.format("policy.gate_of"),
+        "4: mendari.core.policy.gate_of",
+    ),
+    "the gate module handed to getattr with a name it computes": (
+        "src/mendari/server/x.py",
+        "from mendari.core import policy\n" + ROUTE.format("getattr(policy, 'gate' + '_of')"),
+        f"3: mendari.core.policy, {HOLDS}",
+    ),
+    "the gate module handed to vars": (
+        "src/mendari/server/x.py",
+        "import mendari.core.policy as p\n" + ROUTE.format("vars(p)['gate_of']"),
+        f"3: mendari.core.policy, {HOLDS}",
+    ),
+    "the gate module's __dict__": (
+        "src/mendari/server/x.py",
+        "from mendari.core import policy\n" + ROUTE.format("policy.__dict__['gate_of']"),
+        f"3: mendari.core.policy.__dict__, {HOLDS}",
+    ),
+    "the package on the way as a value": (
+        "src/mendari/server/x.py",
+        "from mendari import core\n\nkept = [core]\n" + ROUTE.format("kept[0].policy.gate_of"),
+        f"3: mendari.core, {HOLDS}",
+    ),
+    "a module that imports a gate function, as a value": (
+        "src/mendari/server/x.py",
+        "from mendari.core import decision\n\nkept = [decision]\n" + ROUTE.format("kept[0].x"),
+        f"3: mendari.core.decision, {HOLDS}",
+    ),
+    "a module that imports a gate module, as a value, from a third": (
+        "src/mendari/server/x.py",
+        "from mendari.server import y\n\nkept = [y]\n" + ROUTE.format("kept[0].policy.gate_of"),
+        f"3: mendari.server.y, {HOLDS}",
+    ),
+}  # fmt: skip
 # What `handed_on` does not follow, which the record states as a reading: a gate function reached
-# by a name made at run time. Each passes, as the record says.
+# through a module made at run time. Each passes, as the record says.
 NOT_FOLLOWED = {
-    "getattr with a name it computes": "from mendari.core import policy\n"
-    + ROUTE.format("getattr(policy, 'gate' + '_of')"),
-    "vars": "import mendari.core.policy as p\n" + ROUTE.format("vars(p)['gate_of']"),
-    "a module's __dict__": "from mendari.core import policy\n"
-    + ROUTE.format("policy.__dict__['gate_of']"),
     "importlib": "import importlib\n"
     + ROUTE.format("importlib.import_module('mendari.core.policy').gate_of"),
+    "__import__": ROUTE.format("__import__('mendari.core.policy', fromlist=['g']).gate_of"),
+    "sys.modules": "import sys\n" + ROUTE.format("sys.modules['mendari.core.policy'].gate_of"),
+}
+# A name a scope binds otherwise than by import, which shadows a gate module imported elsewhere in
+# the module: its own value, never the module (the seventh fix round dropped a rule that read
+# bindings module-wide, since it named `cli.py`'s loop variable `client`, which shadows a module).
+# Each passes.
+SHADOWED = {
+    "a loop's variable in a function, a gate module imported in another": (
+        "def revoke(store, org):\n    for policy in store.clients(org):\n"
+        "        store.revoke(policy['id'], policy)\n\n\n"
+        "def check(app):\n    from mendari.core import policy\n"
+        "    return policy.gate_of('read', vouched=True)\n"
+    ),
+    "a loop's variable in a function, a gate module imported at the top": (
+        "from mendari.core import policy\n\n\ndef add(app, rows):\n    for policy in rows:\n"
+        "        app.add_api_route('/g', policy)\n    return rows\n"
+    ),
+    "a comprehension's variable, a parameter, an exception's name": (
+        "from mendari.core import policy, spec\n\n\ndef add(app, spec, rows):\n"
+        "    handlers = [policy for policy in rows]\n    try:\n        app.add(spec, handlers)\n"
+        "    except ValueError as policy:\n        app.add(policy)\n"
+    ),
+    "a class's own attribute, read in its body": (
+        "from mendari.core import policy\n\n\nclass Routes:\n    policy = 'p'\n    used = policy\n"
+    ),
 }
 # The modules a case of `NAMED_SO` also plants: one that imports `gate_of` from `decision`, which
-# imports it from `policy`.
+# imports it from `policy`; and one that imports the gate module, by its name and by another.
 BESIDE = {
     "imported under another name from a module that imports it from one that imports it": {
         "src/mendari/server/y.py": "from mendari.core.decision import gate_of as check\n"
+    },
+    "the gate module imported from a module that imports it": {
+        "src/mendari/server/y.py": "from mendari.core import policy\n"
+    },
+    "the gate module reached on a module that imports it": {
+        "src/mendari/server/y.py": "from mendari.core import policy\n"
+    },
+    "the gate module imported under another name by a module, and from there": {
+        "src/mendari/server/y.py": "import mendari.core.policy as rules\n"
+    },
+    "a module that imports a gate module, as a value, from a third": {
+        "src/mendari/server/y.py": "from mendari.core import policy\n"
     },
 }
 
