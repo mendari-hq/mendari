@@ -45,10 +45,13 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   report, the next, which has nothing to decide and runs no slice.
 - **A call answers from what it wrote.** A slice that kept cases answers the job as that save
   left it, and the call that wrote the report the job as that write left it: no read stands
-  between kept work and its answer for a busy store to refuse. Where a busy store is met
-  after cases were kept all the same (at the report's step, in the call that kept the last
-  of them), the refusal is the job's own: what the job keeps, and what advancing it again
-  does, never "nothing was changed" (re-check 6, n4).
+  between kept work and its answer for a busy store to refuse. A busy store met once a call
+  has the job's step (its slice claimed, or every case kept and the report due) is refused in
+  the job's own words (`_busy_step`): what the job keeps, and what advancing it again does.
+  "Nothing was changed", any request's word, is said only where the claim itself was refused:
+  it is false of the call that kept the job's last cases and then met the busy store at the
+  report (re-check 6, n4), and not the job's word for a slice that was claimed and did not
+  run.
 - **The comparison** is `paired.compare` over two finished jobs on the same dataset SHA-256, with
   each side's figures (`figures.report`: k of n with exact intervals) and the changed cases by
   the dataset's own ids. A figure under the method's floor reads "insufficient evidence".
@@ -325,18 +328,24 @@ class JobStore:
             return self._report(org, job_id, total)
         try:
             part = self._slice(org, row, done, total, claim, now + timedelta(seconds=CLAIM_SECONDS))
-        except Unavailable:
+        except Unavailable as refused:
             # Nothing of the slice was kept: the next call takes it again at once, rather than
-            # when its claim expires (when the store can say so now).
+            # when its claim expires (when the store can say so now). A busy store met as the
+            # slice read what it runs (a refusal of its own has its own words) is the job's to
+            # say.
             self._release(org, job_id, claim)
+            if type(refused) is StoreBusy:
+                raise _busy_step(refused, done, total) from None
             raise
         except (MendariError, StoreError) as error:
             try:
                 return self._fail(org, job_id, claim, str(error))
-            except Unavailable:
+            except Unavailable as refused:
                 # Nor of this one, whose job could not be written failed: its claim is given
                 # back all the same, and the next call ends the job.
                 self._release(org, job_id, claim)
+                if type(refused) is StoreBusy:
+                    raise _busy_step(refused, done, total, cannot=str(error)) from None
                 raise
         self._give_back(part)
         # Its cases are paid for: what is written of them meets a busy store and is tried again
@@ -574,10 +583,10 @@ class JobStore:
         the same fails it, where a refusal would be met again by every later call and the job
         never end.
 
-        A busy store met here is the job's to say, in its own words (`_busy_at_the_report`):
-        the call may be the one that kept the last cases, of which "nothing was changed" is
-        false, and whichever call it is, the job keeps its `total` cases and takes this step
-        when it is advanced again (re-check 6, n4)."""
+        A busy store met here is the job's to say, in its own words (`_busy_step`): the call
+        may be the one that kept the last cases, of which "nothing was changed" is false, and
+        whichever call it is, the job keeps its `total` cases and takes this step when it is
+        advanced again (re-check 6, n4)."""
         cannot: str | None = None  # why the job cannot be reported, once that is known
         try:
             with self.store._db.session(exclusive=False) as db:
@@ -593,7 +602,7 @@ class JobStore:
                 return self._fail(org, job_id, None, cannot)
             return self._finish(org, row, order)
         except StoreBusy as busy:
-            raise _busy_at_the_report(busy, total, cannot=cannot) from None
+            raise _busy_step(busy, total, total, cannot=cannot) from None
 
     def _finish(self, org: str, row: Mapping[str, Any], order: Sequence[str]) -> dict[str, Any]:
         """Write the report of a job whose every case is decided (`row`, as just read), once,
@@ -716,24 +725,29 @@ def _keeps(done: int, total: int) -> str:
     )
 
 
-def _busy_at_the_report(busy: StoreBusy, total: int, *, cannot: str | None = None) -> StoreBusy:
-    """A busy store met at the step of a job whose every case is kept (`JobStore._report`), as
-    the job says it: what it keeps, and what advancing it again does. The same wait, the same
-    `503` to send again (a job's step is repeated harmlessly), and none of any request's words
-    ("Nothing was changed"), which are false of the call that kept the job's last cases before
-    it came here (re-check 6, n4). `cannot`: why the job cannot be reported (its agent is gone
+def _busy_step(busy: StoreBusy, done: int, total: int, *, cannot: str | None = None) -> StoreBusy:
+    """A busy store met by a call that has the job's step, as the job says it: what it keeps
+    (`done` of `total` cases) and what advancing it again does. The step is a slice it claimed
+    and could not run (the store refused what the slice reads), or, with every case kept, the
+    report (`JobStore._report`). The same wait, the same `503` to send again (a job's step is
+    repeated harmlessly), and none of any request's words ("Nothing was changed"), which are
+    false of the call that kept the job's last cases before it came to the report (re-check 6,
+    n4). `cannot`: why the job cannot go on, or be reported (its agent or its dataset is gone
     or changed), where what the store refused was the write that ends it."""
-    kept = f"The job keeps the {total} of {total} cases it has decided"
-    if cannot is None:
+    kept = f"The job keeps the {done} of {total} cases it has decided"
+    reported = done >= total
+    if cannot is not None:
+        said = (
+            f"{kept} and cannot {'be reported' if reported else 'go on'} ({cannot}), and the "
+            "database was too busy to end it. Advanced again, it is ended, with that reason."
+        )
+    elif reported:
         said = (
             f"{kept}, and its report is not written yet: the database was busy. Advanced "
             "again, it writes its report."
         )
     else:
-        said = (
-            f"{kept} and cannot be reported ({cannot}), and the database was too busy to end "
-            "it. Advanced again, it is ended, with that reason."
-        )
+        said = f"The database was busy, so this slice of the job did not run. {_keeps(done, total)}"
     return StoreBusy(busy.wait, message=said)
 
 

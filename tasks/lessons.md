@@ -48,7 +48,8 @@ Where work commits in several transactions, no error raised after the first comm
 words about the request as a whole unless they are written there, by code that knows what was
 kept. Better, the work is shaped so the claim cannot arise: a step answers from its own write,
 so no read stands between what it kept and its answer. The family is held by refusing every
-session in turn and reading each refusal against what the call had changed by then.
+session in turn and reading each refusal against the row before and after: only a call that
+left it as it found it may be told that nothing was changed.
 
 ### Verification
 `tests/test_job_steps.py::test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothing_was_changed`,

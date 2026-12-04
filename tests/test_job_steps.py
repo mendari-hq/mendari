@@ -713,9 +713,10 @@ def test_a_slice_that_could_not_write_its_job_failed_gives_its_claim_back(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A slice that finds its job's agent gone fails the job. Where that write meets a busy
-    store, nothing of the call is kept, and it says so; its claim is given back, as that of
-    any slice of which nothing was kept, so the next call ends the job at once. It was left on
-    the job, which then read as another call's for two minutes."""
+    store, the call says what the job keeps and what advancing it again does (it is ended:
+    never that it goes on), and its claim is given back, as that of any slice of which nothing
+    was kept, so the next call ends the job at once. It was left on the job, which then read
+    as another call's for two minutes."""
     made = Counted(world, monkeypatch)
     job_id = made.a_job()
     assert made.advance(job_id)["done"] == 1
@@ -724,7 +725,14 @@ def test_a_slice_that_could_not_write_its_job_failed_gives_its_claim_back(
     refused_once(monkeypatch, JobStore, "_fail")
     with pytest.raises(StoreBusy) as refused:
         made.advance(job_id)
-    assert "Nothing was changed" in str(refused.value)  # true of this call: nothing was kept
+    said = str(refused.value)
+    assert said.startswith(
+        "The job keeps the 1 of 2 cases it has decided and cannot go on (version sha256:"
+    )
+    assert said.endswith(
+        " is withdrawn), and the database was too busy to end it. Advanced again, it is ended, "
+        "with that reason."
+    )
     row = made.row(job_id)
     assert (row["state"], row["done"], row["claim"]) == ("running", 1, None)
     failed = made.advance(job_id)
@@ -732,13 +740,46 @@ def test_a_slice_that_could_not_write_its_job_failed_gives_its_claim_back(
     assert "held_s" not in failed
 
 
-def test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothing_was_changed(
+def test_a_slice_that_could_not_read_what_it_runs_says_what_the_job_keeps(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A busy store met as a slice reads what it runs (its agent, its dataset): the slice is
+    claimed by then, and on its first slice the job has gone from queued to running, so "nothing
+    was changed" is not the job's word for it either. The call says that the slice did not run
+    and what the job keeps, with the wait the store met; its claim is given back."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    agent = JobStore._agent
+
+    def busy_once(self: JobStore, org: str, row: Any) -> Any:
+        monkeypatch.setattr(JobStore, "_agent", agent)
+        raise StoreBusy("statement")
+
+    monkeypatch.setattr(JobStore, "_agent", busy_once)
+    with pytest.raises(StoreBusy) as refused:
+        made.advance(job_id)
+    assert str(refused.value) == (
+        "The database was busy, so this slice of the job did not run. The job keeps the 0 of 2 "
+        "cases it has decided: advanced again, it goes on from them."
+    )
+    assert type(refused.value) is StoreBusy and refused.value.wait == "statement"
+    row = made.row(job_id)
+    assert (row["state"], row["done"], row["claim"]) == ("running", 0, None)
+    assert made.advance(job_id)["done"] == 1
+
+
+@pytest.mark.parametrize(
+    "running", [1, 2, None], ids=["once", "twice-running", "for-the-rest-of-the-call"]
+)
+def test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothing_was_changed(
+    world: Store, monkeypatch: pytest.MonkeyPatch, running: int | None
+) -> None:
     """The rule that holds the family (n4): every session a job's calls open is refused in
-    turn, and whatever call met the refusal is told the truth of itself. One that had kept
-    cases, or written the report, by then is never told "Nothing was changed"; it is told what
-    the job keeps. (One that changed nothing may be told either.)"""
+    turn (once, twice running, or with every session after it until the call ends), and
+    whatever call met the refusal is told the truth of itself. "Nothing was changed" is said
+    only of a call that left the job's row as it found it. One that changed anything of it (a
+    slice claimed, the job begun, cases kept, a claim it could not give back) is told what the
+    job keeps, in the job's own words."""
     made = Counted(world, monkeypatch)
     busy = Busy(monkeypatch, made.jobs.store._db)
     made.to_its_end(made.a_job())  # what a process reads once (its agent) is read
@@ -747,23 +788,24 @@ def test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothi
     free = made.to_its_end(job_id)
     sessions = busy.opened
     assert free["state"] == "done"
-    told: list[str] = []  # each refusal of a call that had changed its job
+    told: set[str] = set()  # the refusals of calls that had changed their job, the counts out
+    unchanged = 0  # the calls refused that had changed nothing
     for nth in range(1, sessions + 1):
         job_id = made.a_job()
-        busy.begin(nth)
+        busy.begin(nth, running)
         for _ in range(20 * CASES):
             before = made.row(job_id)
             ended = False
             try:
                 ended = made.advance(job_id)["state"] in ("done", "failed")
             except Unavailable as refused:
-                after = made.row(job_id)
-                was = (before["done"], before["report_id"], before["state"] == "done")
-                now = (after["done"], after["report_id"], after["state"] == "done")
-                if now != was:
-                    told.append(str(refused))
-                    assert "Nothing was changed" not in str(refused), (nth, str(refused))
-                    assert f"The job keeps the {after['done']} of {CASES} cases" in str(refused)
+                after, said = made.row(job_id), str(refused)
+                if after == before:
+                    unchanged += 1
+                else:
+                    assert "Nothing was changed" not in said, (nth, said)
+                    assert f"The job keeps the {after['done']} of {CASES} cases" in said, said
+                    told.add(said.replace(f"the {after['done']} of", "the N of"))
             busy.calm()
             if ended:
                 break
@@ -771,8 +813,12 @@ def test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothi
         assert busy.refused, f"session {nth} of {sessions} was never opened"
         assert made.row(job_id)["state"] == "done", nth
     busy.begin()
-    # Such calls there are: those that kept the last case and met the busy store at the report.
-    assert told and set(told) == {REPORT_NEXT}
+    # Both kinds there are: calls whose claim itself was refused, and calls refused after it,
+    # among them a slice that did not run and the report's step of a call that kept cases.
+    did_not_run = "The database was busy, so this slice of the job did not run. " + (
+        "The job keeps the N of 2 cases it has decided: advanced again, it goes on from them."
+    )
+    assert unchanged and {did_not_run, REPORT_NEXT.replace("the 2 of", "the N of")} <= told
 
 
 # -- an `advance` with nothing to decide -----------------------------------------------------------

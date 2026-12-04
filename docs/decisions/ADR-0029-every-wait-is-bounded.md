@@ -917,12 +917,15 @@ open, with six nits. Each was fixed test first:
   code read the CPU clock only for a run's call. The code was brought to the words: only the
   agent's own work counts in its second.
 - **A busy store met after cases were kept** (n4). A job's call that kept cases, or wrote the
-  report, and then met a busy store was told "Nothing was changed". Such a call answers from
-  its own write now (the save of a slice's cases, the report's), so no read stands between
-  kept work and its answer; what is left, the report's step in the call that kept the last
-  cases, is refused in the job's own words: what the job keeps, and that advanced again it
-  writes its report. One rule holds the family: every session a job's calls open is refused
-  in turn, and no call that had changed the job by then is told that nothing was changed.
+  report, and then met a busy store was told "Nothing was changed". Such a call answers from its
+  own write now (the save of a slice's cases, the report's), so no read stands between kept work
+  and its answer. And a busy store met once a call has the job's step (a slice it claimed, or
+  the report of a job whose every case is kept) is refused in the job's own words: what the job
+  keeps, and what advancing it again does (it goes on from its cases, it writes its report, or,
+  its agent gone, it is ended). "Nothing was changed" is said only where the claim itself was
+  refused. One rule holds the family: every session a job's calls open is refused in turn (once,
+  twice running, or for the rest of the call), and no call that changed anything of the job's
+  row is told that nothing was changed.
 - **The record and the proof.** A run its account's limit cut has counted a call for each of
   its workers, not one (n2), and the fifth re-check's figure joined two settings (n3): both
   are as measured now, above and below. A pace kept a figure nothing read (n5): it is gone,
