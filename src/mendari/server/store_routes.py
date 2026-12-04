@@ -34,7 +34,7 @@ from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import HubError, JobWaiting, MendariError, Unavailable
+from mendari.errors import HubError, MendariError, Unavailable, job_waits
 from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
@@ -655,13 +655,13 @@ def add_store_routes(
         except StoreError as error:
             raise _refused(error) from None
         # A slice its model account's rate limit ended, with cases kept: the provider's own
-        # time beside the job's progress, in whole seconds and in `JobWaiting`'s own words, as
-        # that refusal's body carries them, so that a caller waits it out and its next advance
-        # is not turned away for nothing.
+        # time beside the job's progress, in whole seconds and in the words `JobWaiting` says
+        # (`errors.job_waits`), as that refusal's body carries them, so that a caller waits it
+        # out and its next advance is not turned away for nothing.
         turned = job.pop("turned", None)
         if turned is not None:
             job["retry_after"] = provider_s(turned.named_s)
-            job["detail"] = str(JobWaiting(turned, done=job["done"], total=job["total"]))
+            job["detail"] = job_waits(turned, done=job["done"], total=job["total"])
             log_waiting(job["retry_after"])
         return job
 

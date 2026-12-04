@@ -818,6 +818,22 @@ def cut_refusal(
     return refused
 
 
+def job_waits(turned: TurnedAway, *, done: int, total: int) -> str:
+    """What a job that waits at its model account's rate limit says of itself, in a person's
+    words: the provider turned its next case's first call away (`turned`), nothing was paid for
+    that case, the job keeps the `done` of `total` cases it has decided, and when to advance it
+    again. One sentence by either road: `JobWaiting`'s, for a slice that kept no case, and the
+    answer of a slice that kept some, beside the job's progress (`server/store_routes.py`)."""
+    named = turned.named_s
+    said = "" if named is None else f" and said to ask again in {span(named)}"
+    return (
+        "This job is waiting at this deployment's model account's rate limit: the provider "
+        f"turned its next case's first call away{said}. Nothing was paid for that case, and "
+        f"the job keeps the {done} of {total} cases it has decided. Advance it again in "
+        f"{span(named) if named else 'a minute'}: it goes on from there."
+    )
+
+
 class JobWaiting(Unavailable):
     """An evaluation job's slice that ended at this deployment's own model account's rate limit
     with nothing of its own to keep (ADR-0029, point 4; `evals/store_jobs.py`): the provider
@@ -832,14 +848,7 @@ class JobWaiting(Unavailable):
 
     def __init__(self, turned: TurnedAway, *, done: int, total: int):
         self.turned = turned
-        named = turned.named_s
-        said = "" if named is None else f" and said to ask again in {span(named)}"
-        super().__init__(
-            "This job is waiting at this deployment's model account's rate limit: the provider "
-            f"turned its next case's first call away{said}. Nothing was paid for that case, and "
-            f"the job keeps the {done} of {total} cases it has decided. Advance it again in "
-            f"{span(named) if named else 'a minute'}: it goes on from there."
-        )
+        super().__init__(job_waits(turned, done=done, total=total))
 
 
 class JobCaseUnfinished(Unavailable):
