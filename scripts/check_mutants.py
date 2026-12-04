@@ -184,8 +184,9 @@ holds the function's hash too. Then:
   code this check does not know, fail, each in the score and not killed;
 - the score, killed over the mutants not recorded as equivalent, under the file's `floor` fails.
   The floor only rises, and a record the merge base (with the branch the change merges into) did
-  not hold must rest on code this change made (`unfounded`; in the job `test`,
-  `tests/test_mutation_score.py`). With `--base` (a pull request's run, given its base and main:
+  not hold must rest on code this change made (`unfounded`; in the job `test (3.12)`, whose
+  whole suite holds `tests/test_mutation_score.py`, which `test (3.11)` and `test (3.13)` do not
+  run: they run `-m core`). With `--base` (a pull request's run, given its base and main:
   a pull request retargeted runs nothing again, as GitHub documents it, not tried), each record
   the change adds against any of them is listed in the summary, whole, for its reviewer, who
   checks its reason against the code, and each must rest on code changed since each: no machine
