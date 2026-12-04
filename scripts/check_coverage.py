@@ -70,7 +70,10 @@ together. This reads the JSON report of that data and holds it to
   soon as it did (`moves`), so that splitting a file is not new code. What stays a move though it
   may never run where it lands (`tests/test_coverage_floors.py` holds each): whether anything calls
   a moved definition is not read, so a function moved to a module nothing imports stays a move,
-  though its callers now call another of a new name; a function counts by its kind, not its name, so
+  though its callers now call another of a new name, or what its name is bound to in its place
+  otherwise than by a definition (`parse_dose = float`): only a definition of its own name is read
+  as standing there, since an import of the moved code back into its old file binds its name too,
+  and is a move and its re-export; a function counts by its kind, not its name, so
   a definition moved from one function's body into another's stays a move, though nothing may call
   the new function, since #388's split of `server/app.py` moved its handlers so, from `create_app`
   into the `add_*_routes` it calls (held to the function's name, 2,064 of the 7,473 lines below

@@ -1311,6 +1311,10 @@ STILL_MOVES = {
             "routes.py": "def add_health(app):\n    return app\n" + indented(HANDLER),
         },
     ),
+    "to a module nothing imports, its name in its place bound to another value": (
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {"doses.py": NUMBER + "parse_dose = float\n" + UNITS, "orphans.py": DOSE},
+    ),
 }
 
 
@@ -1329,9 +1333,24 @@ def test_the_move_rule_s_stated_limits_are_what_it_takes(tmp_path: Path, case: s
     text_ = (ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8")
     said = " ".join(text_.split())
     assert "whether anything calls a moved definition is not read" in said
+    assert "or what its name is bound to in its place otherwise than by a definition" in said
     assert "a definition moved from one function's body into another's stays a move" in said
     assert "moved under the `if ENABLED:` of another module stays a move" in said
     assert "moved to after a `return` of the function it lands in stays a move" in said
+
+
+def test_a_function_moved_and_imported_back_into_its_old_file_is_moved(tmp_path: Path) -> None:
+    """What the record gives as the reason a name bound otherwise than by a definition is not read
+    as standing in a moved one's place: an import of the moved code back into its old file binds
+    its name there, and the move is a move, its old callers calling it where it lands."""
+    hunks, read, read_before = committed(
+        tmp_path,
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {"doses.py": NUMBER + "from mendari.rates import parse_dose\n" + UNITS, "rates.py": DOSE},
+    )
+    assert [(m.path, m.old_path, m.whole) for m in check.moves(hunks, read, read_before)] == [
+        ("src/mendari/rates.py", "src/mendari/doses.py", True)
+    ]
 
 
 def test_code_a_change_leaves_unrun_without_writing_it_is_not_a_line_it_touched(
