@@ -1338,13 +1338,23 @@ def test_the_move_rule_s_stated_limits_are_what_it_takes(tmp_path: Path, case: s
     hunks, read, read_before = committed(tmp_path, before, after)
     (move,) = check.moves(hunks, read, read_before)
     assert move.whole
+    # Code moved to after a `return` is taken as moved, and fails as code that cannot run
+    # (`unreachable`, the sixth re-check's finding 2); what the others leave is code that can.
+    files = {f"src/mendari/{name}": counted_as_coverage_does(s) for name, s in after.items()}
+    named = check.unreachable(files, read={f"src/mendari/{n}": s for n, s in after.items()}.get)
+    assert [line.split(" is code")[0] for line in named] == (
+        ["src/mendari/routes.py: line 3"] if "after its return" in case else []
+    )
     text_ = (ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8")
     said = " ".join(text_.split())
     assert "whether anything calls a moved definition is not read" in said
     assert "or what its name is bound to in its place otherwise than by a definition" in said
     assert "a definition moved from one function's body into another's stays a move" in said
     assert "moved under the `if ENABLED:` of another module stays a move" in said
-    assert "moved to after a `return` of the function it lands in stays a move" in said
+    assert (
+        "moved to after a `return` of the function it lands in is taken as moved, and fails as "
+        "code that cannot run" in said
+    )
 
 
 def test_a_function_moved_and_imported_back_into_its_old_file_is_moved(tmp_path: Path) -> None:
@@ -1396,6 +1406,95 @@ def test_code_that_cannot_be_reached_is_no_statement_to_coverage() -> None:
         said
     )
     assert "Code that cannot be reached where it stands" in said
+
+
+def counted_as_coverage_does(source: str) -> dict[str, Any]:
+    """A file as coverage.py's JSON report holds it, all of it run: its statements, and the lines
+    the project's `exclude_also` excludes, as coverage.py's own parser reads them."""
+    from coverage.config import DEFAULT_EXCLUDE
+    from coverage.misc import join_regex
+    from coverage.parser import PythonParser
+
+    settings = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    also = settings["tool"]["coverage"]["report"]["exclude_also"]
+    parser = PythonParser(text=source, exclude=join_regex([*DEFAULT_EXCLUDE, *also]))
+    parser.parse_source()
+    return file(sorted(parser.statements), []) | {"excluded_lines": sorted(parser.excluded)}
+
+
+RETURNED_ABOVE = "def create_app(app):\n    return app\n" + indented(HANDLER)
+# Code that cannot run where it stands, each with the lines `unreachable` names: the outermost of
+# what Python's compiler drops (the sixth re-check's finding 2, and its family).
+CANNOT_RUN = {
+    "a definition moved to after a return": (
+        STILL_MOVES["into another function's body, after its return"][1]["routes.py"],
+        [3],
+    ),
+    "a return moved above a function": (RETURNED_ABOVE, [3]),
+    "a statement after a raise": ("def f(x):\n    raise ValueError(x)\n    print(x)\n", [3]),
+    "after a continue": ("def f(xs):\n    for x in xs:\n        continue\n        print(x)\n", [4]),
+    "after a break": ("def f(xs):\n    for x in xs:\n        break\n        print(x)\n", [4]),
+    "a block under if False": ("if False:\n    print(1)\nX = 1\n", [2]),  # its `if`: a no-op
+    "a block after a return, named once": (
+        "def f(x):\n    return 1\n    if x:\n        y = 2\n        print(y)\n",
+        [3],
+    ),
+    "no code wherever it stands (a docstring, ..., an annotation alone, global, nonlocal)": (
+        '"""A module."""\n\n\ndef f():\n    """A function."""\n    global G\n    total: int\n'
+        "    ...\n\n    def g():\n        nonlocal total\n        total = 1\n\n    return g\n",
+        [],
+    ),
+    "code that cannot run, which coverage excludes": (
+        "def f(x):\n    return x\n    print(x)  # pragma: no cover\n",
+        [],
+    ),
+    "code that can run, none of it run": (
+        "def f(x):\n    if x:\n        return 1\n    return 2\n",
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(CANNOT_RUN))
+def test_code_that_cannot_run_fails_wherever_it_stands(case: str) -> None:
+    """The rule that closes the sixth re-check's finding 2: a statement of the package that is
+    code and that coverage.py neither counts nor excludes is code Python's compiler dropped, which
+    nothing measures; each fails, named by its file and line, wherever it is and whatever wrote it
+    (a move, or a line elsewhere). What is no code wherever it stands is not named, nor what
+    coverage excludes, nor code that can run and did not (the floors measure that)."""
+    source, lines = CANNOT_RUN[case]
+    compile(source, "m.py", "exec")
+    path = "src/mendari/m.py"
+    named = check.unreachable({path: counted_as_coverage_does(source)}, read={path: source}.get)
+    assert [said.split(" is code")[0] for said in named] == [f"{path}: line {n}" for n in lines]
+    assert all("Python's compiler drops it" in said for said in named)
+
+
+def test_the_check_fails_on_code_that_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`main` fails on code that cannot run with no base to compare with, as on a push to main:
+    the whole package is read, whatever a change touched; and passes once it is gone."""
+    module = tmp_path / "src" / "mendari" / "app.py"
+    module.parent.mkdir(parents=True)
+    module.write_text(RETURNED_ABOVE)
+    (tmp_path / "report.json").write_text(
+        json.dumps(report({"src/mendari/app.py": counted_as_coverage_does(RETURNED_ABOVE)}))
+    )
+    floors = {"total": {"lines": 0.0, "branches": 0.0}, "mendari": {"lines": 0.0, "branches": 0.0}}
+    baseline(floors, complete=[]).write(tmp_path / "floors.json")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    arguments = [
+        *("--report", str(tmp_path / "report.json"), "--baseline", str(tmp_path / "floors.json")),
+        "--pull-request",  # floors of 0 that could rise are a notice, and no failure
+    ]
+    assert check.main(arguments) == 1
+    assert "- src/mendari/app.py: line 3 is code that cannot run" in capsys.readouterr().out
+    module.write_text("def create_app(app):\n    return app\n")
+    (tmp_path / "report.json").write_text(
+        json.dumps(report({"src/mendari/app.py": file([1, 2], [])}))
+    )
+    assert check.main(arguments) == 0
 
 
 def test_a_definition_moved_out_of_or_within_a_renamed_file_is_still_moved(tmp_path: Path) -> None:

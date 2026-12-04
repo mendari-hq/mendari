@@ -37,6 +37,17 @@ together. This reads the JSON report of that data and holds it to
   without `__init__.py` is not walked, and its code would be measured by nothing.
 - **The gate code is complete.** Every statement and branch of the files `changed.complete`
   names (`core/policy.py`, `core/spec.py`) runs, and coverage excludes none of their lines.
+- **Every statement can run.** Code that cannot be reached where it stands (after a `return`, a
+  `raise`, a `continue` or a `break` of its block, under a condition that is always false) is no
+  statement to coverage.py, since Python's compiler drops it, so neither a floor nor the lines a
+  change touched would measure any of it, however much there is (the sixth re-check's finding 2:
+  a definition moved to after a `return`, and a `return` moved above one). Each statement of the
+  package that is code and that coverage.py neither counts nor excludes fails, wherever it is and
+  whatever wrote it, named by its file and line (`unreachable`); what is no code wherever it
+  stands is none (a constant on its own, a docstring or `...`; a name's annotation with no value;
+  `global`, `nonlocal`). Of main's 177 changes of the package's Python (2026-12-04), none would
+  have failed, and the package held none. Neither mypy as the project configures it nor ruff
+  refuses such code (tried).
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`: their share run must reach `changed.threshold`,
   and in the files `changed.complete` names, every one of them must run. Given more than one base
@@ -80,18 +91,15 @@ together. This reads the JSON report of that data and holds it to
   would have counted as new); a block is the same where its kind, its part and its header read the
   same, wherever it is, so a definition moved under the `if ENABLED:` of another module stays a
   move, though `ENABLED` is bound otherwise there; and where in a body it sits is not read, so one
-  moved to after a `return` of the function it lands in stays a move, though it is never defined
-  there. Such code, where coverage.py counts it, is measured by the floors of its part of the
-  package, as statements that did not run, and by nothing else: a floor leaves under what the suite
-  runs `margin`, and at most `slack` more (on 2026-12-03, 2 to 11 statements a part, 7 of
-  `server`'s 7,152: the fourth re-check). Code that cannot be reached where it stands (after a
-  `return` or a `raise` of its block, under `if False:`) is no statement to coverage.py, since
-  Python's compiler drops it, so neither the lines a change touched nor a floor counts any of it,
-  however much there is (the sixth re-check's finding 2): the definition moved to after a
-  `return` above is such code. Code a change leaves unrun without writing a line of it is no line
-  it touched: the floors measure it where it is a statement coverage.py counts, and nothing does
-  where the change left it unreachable (a `return` moved above a function: git's diff moves the
-  one line, and the function is dropped). Nothing else is a move, so new code cannot pass as
+  moved to after a `return` of the function it lands in is taken as moved, and fails as code that
+  cannot run (above). What the other limits let through, which can run and may never, is measured
+  by the floors of its part of the package, as statements coverage.py counts that the suite did
+  not run, and by nothing else: a floor leaves under what the suite runs `margin`, and at most
+  `slack` more (on 2026-12-03, 2 to 11 statements a part, 7 of `server`'s 7,152: the fourth
+  re-check). Code a change leaves unrun without writing a line of it is no line it touched: the
+  floors measure it where it can run, and where the change left it unable to run at all (a
+  `return` moved above a function: git's diff moves the one line), it fails as code that cannot
+  run. Nothing else is a move, so new code cannot pass as
   moved because the change removed its twin elsewhere (the re-check: an `except ValueError:` and its
   `return None`), nor because its lines, each stripped, are an old definition's (the second
   re-check: a line re-nested into an `if` on the way, a string's text re-indented, a class's body
@@ -492,6 +500,70 @@ def incomplete(files: Mapping[str, Mapping[str, Any]], complete: Iterable[str]) 
             said.append(
                 f"{path}: coverage excludes lines {excluded} of the gate code, all of which is "
                 "to be measured"
+            )
+    return said
+
+
+def _no_code(node: ast.stmt) -> bool:
+    """Whether a statement is no code wherever it stands: Python's compiler makes no instruction
+    of it, and coverage.py counts it nowhere. A constant on its own (a docstring, `...`), a name's
+    annotation with no value, `global` and `nonlocal`: the package held 2,841, 3, 3 and 2 of them
+    on 2026-12-04, and no other statement coverage.py neither counts nor excludes."""
+    return (
+        (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
+        or (isinstance(node, ast.AnnAssign) and node.value is None)
+        or isinstance(node, ast.Global | ast.Nonlocal)
+    )
+
+
+def dropped(source: str | None, excluded: Iterable[int] = ()) -> list[ast.stmt]:
+    """The statements of `source` that are code and that coverage.py neither counts nor excludes,
+    each the outermost of the code it drops: what it counts is its own reading of the source
+    (`_parsed`: each line Python compiles to an instruction, by a statement's first line, a
+    definition's by its own or its first decorator's), what it excludes the lines `excluded`
+    names (the report's). Such code is code Python's compiler drops, since it cannot be reached
+    where it stands (after a `return`, a `raise`, a `continue` or a `break` of its block, under a
+    condition that is always false). None for a source that is not there or does not compile."""
+    from coverage.exceptions import NotPython
+
+    if source is None or not source.strip():
+        return []
+    try:
+        tree = ast.parse(source)
+        held = _parsed(source).statements | set(excluded)
+    except (SyntaxError, ValueError, NotPython):
+        return []
+    found: list[ast.stmt] = []
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if (
+                isinstance(child, ast.stmt)
+                and not _no_code(child)
+                and not {child.lineno, _first_line(child)} & held
+            ):
+                found.append(child)  # and none of what it holds: dropped with it
+            else:
+                walk(child)
+
+    walk(tree)
+    return found
+
+
+def unreachable(files: Mapping[str, Mapping[str, Any]], read: Reader = checkout) -> list[str]:
+    """Each piece of code in the package that cannot run where it stands (`dropped`, each file
+    as it is in the checkout, with the lines the report says coverage excludes), wherever it is
+    and whatever wrote it: coverage.py counts no statement of it, so neither a floor nor the
+    lines a change touched would measure it (the sixth re-check's finding 2: a definition moved
+    to after a `return`, a `return` moved above one)."""
+    said = []
+    for path, file in sorted(files.items()):
+        for node in dropped(read(path), file.get("excluded_lines", [])):
+            said.append(
+                f"{path}: line {_first_line(node)} is code that cannot run where it stands (after "
+                "a `return`, a `raise`, a `continue` or a `break`, or under a condition always "
+                "false): Python's compiler drops it, so coverage.py counts no statement of it, "
+                "and nothing would measure it"
             )
     return said
 
@@ -1389,7 +1461,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as error:  # what git wrote that `hunks_of` refuses to read otherwise
             print(f"check_coverage: the change cannot be read: {error}", file=sys.stderr)
             return 2
-    failures = [*unmeasured(files), *incomplete(files, baseline.complete)]
+    failures = [*unmeasured(files), *incomplete(files, baseline.complete), *unreachable(files)]
     for each in measured:
         said = judge_touched(each.touched, baseline)
         failures += [f"against {each.said()}: {line}" for line in said] if measured[1:] else said
