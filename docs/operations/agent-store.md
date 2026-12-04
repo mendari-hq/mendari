@@ -79,7 +79,12 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
   runs 5,000 at most, and `store_jobs` bounds the jobs an organization makes a day. A job's
   calls each count once against that quota, however its slices meet your model account's rate
   limit: there a slice keeps the cases it decided and its answer says the seconds to wait
-  before the next (`retry_after`), which the console waits.
+  before the next (`retry_after`), which the console waits. A call for a job whose slice
+  another call holds (a colleague's console, an advance whose answer was lost) does nothing
+  and says so the same way (`held`, with `retry_after`: 15 s, the time the `store` rate limit
+  takes to give one write back, or your own limit's interval where you set it lower), which
+  the console waits too, for as long as one call can hold a slice (250 s), before it gives the
+  job back to the person.
 - **Draft against current.** `GET /api/store/comparisons?draft=…&current=…` pairs two finished
   jobs on the same dataset: each side's figures as k of n with exact intervals, each difference
   with the exact McNemar test (Holm-adjusted over the family listed), the Brier difference with
