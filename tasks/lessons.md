@@ -1175,3 +1175,59 @@ each case's code compiled first;
 out of a renamed class or function, and
 `test_a_definition_moved_beside_another_of_its_own_name_is_new_code` holds the coarser side, as
 the record states it.
+
+## 2026-12-04 - testing
+
+### What happened
+The coverage check read `git diff` as git wrote it on the machine at hand. The sixth re-check of
+wave E0 found that a path git quotes (a name outside ASCII) was held by no file, so a module none
+of whose lines ran passed; that a name with a space failed as "not measured"; and that prefixes
+set in git's config held no line. Trying every setting git has for a diff found more: context
+between close hunks ended the check in a traceback; a `-diff` attribute, which a pull request's
+own `.gitattributes` can give, or a small `core.bigFileThreshold` made git write "Binary files
+differ" and hold nothing; a text conversion wrote other lines; another algorithm, or the indent
+heuristic off, took other lines as added than CI does. And `str.splitlines` split git's lines,
+and mutmut's, at characters neither splits at, ending the check in a traceback.
+
+### Root cause
+A reader of another program's output relied on that program's defaults where it ran, and on
+Python's idea of a line, instead of asking for the format it reads.
+
+### Rule
+When a check reads another program's output, list every setting and attribute that changes what
+it writes, ask for each explicitly (a flag overrides the program's config), split at the
+program's own line ending, refuse with words naming the input anything not in the format asked
+for, and hold each setting with a test made under it.
+
+### Verification
+`scripts/check_coverage.py`: `diff_arguments` and `_path_of`; `tests/test_coverage_floors.py`:
+`GIT_SETTINGS` (fifteen settings, each a change made for real under it),
+`test_a_file_is_held_by_its_name_whatever_git_would_quote_or_end_with_a_tab`,
+`test_a_line_is_what_git_ends_at_a_newline`; `scripts/check_mutants.py`: `mutation_of`.
+
+## 2026-12-04 - testing
+
+### What happened
+The coverage check's record said that the floors measure the code two of the move rule's limits
+let through after a `return`. Python's compiler drops code that cannot be reached, and
+coverage.py counts no statement of it, so nothing measured it, however much there was. In the
+same round, the annotations test followed a gate function through every module that imports it,
+and not a gate module: the same family, one level up, for the third review running.
+
+### Root cause
+A backstop was named in the record without being run on the case it was said to cover; and a
+rule that follows a value through names followed the value, not what holds it.
+
+### Rule
+When a record says something is measured or held by another check, run that check on the case
+once and keep the run as a test; where it cannot see the case, close it by a rule or say that
+nothing measures it. A rule that follows a value follows every name that can hold it, its
+containers too (a module that holds a function, a package that holds the module), and reads
+names as the language binds them, scope by scope, so that following more costs no honest code.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_code_that_cannot_be_reached_is_no_statement_to_coverage`
+reads the record's two cases with `statements_of`; `test_code_that_cannot_run_fails_wherever_it_stands`
+holds the rule that closed it (`unreachable`), which cost none of main's 177 changes.
+`tests/test_mutation_score.py`: `NAMED_SO` (the gate module named otherwise, a module of gate
+functions as a value) and `SHADOWED` (names a scope binds otherwise, which pass).

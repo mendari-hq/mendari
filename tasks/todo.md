@@ -55,8 +55,9 @@ automated.
     (2026-11-30) and those eleven fixed too; re-checked again (2026-11-30) and its nine
     findings fixed (2026-12-01 to 12-03, a session lost to an outage in between); re-checked a
     third time (2026-12-03) and its seven findings fixed (2026-12-03); re-checked a fourth time
-    (2026-12-03) and its five findings fixed (2026-12-03); draft pull request #397, not merged
-    yet. `core/` 96.77% of statements and 92.80% of branches, the
+    (2026-12-03) and its seven findings fixed (2026-12-03); a fifth time (2026-12-03) and its
+    five findings on the branch fixed (2026-12-03); a sixth time (2026-12-03 to 12-04) and its
+    nine findings fixed (2026-12-04); draft pull request #397, not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
     package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
     47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as
     before, untraced: in the eight runs of #397 whose jobs all ended (46405077805 to 47168921960,
@@ -72,8 +73,10 @@ automated.
     became and from all the change writes, whatever the change made of what it was in, under no
     block it was not under, each part by what decides it, a handler and a case by those before
     it too, and in no more functions), each move named (main's last 60
-    changes: median 95.7%, 11 under 90%); floors, threshold and records held against a pull
-    request's base and against main. The gate code's mutation score 100%: 2,134 mutants, 2,119 killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
+    changes: median 95.7%, 11 under 90%), the change read as git's own defaults write it
+    whatever a machine's git settings or the repository's attributes say; no statement of the
+    package that cannot run (code Python's compiler drops, which coverage.py counts nowhere);
+    floors, threshold and records held against a pull request's base and against main. The gate code's mutation score 100%: 2,134 mutants, 2,119 killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
     the validators' and properties' work included (the review found it covered none of it), and
     the arguments of `len` and `isinstance` and the words of an f-string, which mutmut alone
     leaves out (its 1,578; the job runs it through `scripts/run_mutmut.py`, and a `mutants/`

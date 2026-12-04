@@ -49,7 +49,10 @@ together. This reads the JSON report of that data and holds it to
   have failed, and the package held none. Neither mypy as the project configures it nor ruff
   refuses such code (tried).
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
-  modifies, against its merge base with `--base`: their share run must reach `changed.threshold`,
+  modifies, against its merge base with `--base`, as git's own defaults write the change, whatever
+  this machine's git settings or the repository's attributes say (`diff_arguments`; a path git
+  would still quote, or anything else it writes otherwise, is refused, exit status 2): their share
+  run must reach `changed.threshold`,
   and in the files `changed.complete` names, every one of them must run. Given more than one base
   (CI gives a pull request's base and main, since a pull request retargeted runs nothing again:
   GitHub's documented behaviour, not tried), the change must hold against each. A change to any line
