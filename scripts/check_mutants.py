@@ -269,10 +269,12 @@ RERUN_BUDGET_S = 600.0
 # The most mutants one check runs again; more, and it runs none: mutmut's limits or the machine
 # were wrong. On CI each mutant mutmut stops holds one of its four workers for about 165 s first,
 # so N of them make the job about 0.7 N minutes longer before the check, and about 0.5 N more in
-# it (the second re-check's measures): 15 make it about 18 minutes longer, which ends before
-# minute 28 while the job's own time when none stops is under 10 (the job's comment in `ci.yml`
-# gives that time, for the runs it names); many more would not.
-MOST_RUN_AGAIN = 15
+# it (the second re-check's measures). So many as this, added to the longest time the job's
+# comment in `ci.yml` names for a run in which none stopped, end before the minute the check's
+# budget ends at, and their 0.7 N minutes, added to the longest it names for mutmut's own step,
+# end within that step's limit; one more would not (`tests/test_mutation_score.py` holds both
+# sums to the times `ci.yml` names, and fails a slower run recorded there until this is lowered).
+MOST_RUN_AGAIN = 14
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
 Key = tuple[str, str, str, int]

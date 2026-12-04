@@ -371,7 +371,7 @@ jobs:
     # it (tests/support/mutant_sessions.py: pytest's exit status and how many tests failed), never
     # from an exit code alone. A mutant whose tests mutmut stopped at its limits, or whose verdict
     # nothing confirmed, is run again alone, and judged by that run, within what is left of the
-    # job's time (more than 15 stopped fail the run, each named); one that hangs there too fails
+    # job's time (more than 14 stopped fail the run, each named); one that hangs there too fails
     # unless a record names it with the loop it makes endless. On a pull request each record it
     # adds, against its base or against main (a pull request retargeted runs nothing again: GitHub's
     # documented behaviour, not tried), is listed in the summary for its reviewer, and fails unless

@@ -347,12 +347,14 @@ def test_a_recorded_hang_is_said_to_end_only_where_its_tests_ran_to_a_verdict() 
         "run again alone: each that ran again to its end is judged by that run, and each that did "
         "not fails, named with why."
     ) in text
+    most = check.MOST_RUN_AGAIN
     many = [
-        mutant(f"m.x_f__mutmut_{n}", "a" if n == 1 else f"a{n}", "b", -24) for n in range(1, 18)
+        mutant(f"m.x_f__mutmut_{n}", "a" if n == 1 else f"a{n}", "b", -24)
+        for n in range(1, most + 3)
     ]
     failures = check.judge(check.run_again(many, lambda name: ["t"]), held).failures(0.0)
     assert not [line for line in failures if line.startswith("recorded as hanging")]
-    assert failures[0].startswith("17 mutants to run again alone, more than 15")
+    assert failures[0].startswith(f"{most + 2} mutants to run again alone, more than {most}")
     no_verdict = check.rerun(mutant(STOPPED, "a", "b", -24), ["t"], scripted(ran(3.0, 1))[0])
     assert check.judge([no_verdict], held).failures(0.0) == [
         "no verdict that holds on any machine: m.f: a -> b (not run; run again alone, its tests "
@@ -510,18 +512,19 @@ def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> No
     found = check.run_again(mutants, lambda name: [f"{name}::test"], run)
     assert [m.verdict for m in found] == ["killed", "killed", "survived"]
     assert [name for name, _ in asked] == ["", "m.x_f__mutmut_2"]
-    many = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", -24) for n in range(1, 17)]
+    most = check.MOST_RUN_AGAIN
+    many = [mutant(f"m.x_f__mutmut_{n}", f"a{n}", "b", -24) for n in range(1, most + 2)]
     assert check.run_again(many, lambda name: ["t"], scripted()[0]) == many  # none run
     held = check.Baseline(floor=0.0, equivalent=[])
     assert check.judge(many, held).failures(0.0) == [
-        "16 mutants to run again alone, more than 15, and none was run again: 16 mutmut "
-        "stopped at its limits (its limits or the machine were wrong), 0 whose verdict no report "
-        "of this run of mutmut confirms (`mutants/` holds another run's): run mutmut again, on a "
-        "fresh `mutants/` and a quieter machine",
+        f"{most + 1} mutants to run again alone, more than {most}, and none was run again: "
+        f"{most + 1} mutmut stopped at its limits (its limits or the machine were wrong), 0 whose "
+        "verdict no report of this run of mutmut confirms (`mutants/` holds another run's): run "
+        "mutmut again, on a fresh `mutants/` and a quieter machine",
         *(
             "mutmut stopped its tests at its limits, and they were not run again alone: "
             f"m.f: a{n} -> b"
-            for n in range(1, 17)
+            for n in range(1, most + 2)
         ),
     ]
 
@@ -2694,8 +2697,30 @@ def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_i
     assert checking["if"] == "${{ !cancelled() }}"
 
 
-# A range of minutes, as the records give a job's time ("4.2 to 7.4 minutes").
+# A range of minutes, as the records give a job's time ("4.2 to 7.4 minutes"); a bound of them
+# ("under 10", "under 10 minutes": not "under 90%", nor "under 0." ending a sentence); and the
+# job's time in one run, by its id ("10.4 in 47236574004", "7.7 and 9.2 in 47231266226").
 RANGE = re.compile(r"(\d+(?:\.\d+)?) to (\d+(?:\.\d+)?) minutes")
+UNDER = re.compile(r"\bunder (\d+(?:\.\d+)?)(?: minutes?)?\b(?![.\d%])")
+IN_A_RUN = re.compile(r"(\d+\.\d+)(?: and (\d+\.\d+))? in \d{8,}")
+
+
+def the_job_s_comment() -> str:
+    """The comment above the job `mutation` in `ci.yml`, as one line of words."""
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    start = ci.index("\n  mutation:\n")
+    return prose(ci[start : ci.index("    runs-on:", start)])
+
+
+def the_job_s_times(comment: str) -> set[float]:
+    """Every time `ci.yml`'s comment gives for the job `mutation` in the runs it names, in
+    minutes: each end of a range, and each time in a run named by its id. Every other figure of
+    the comment but `test (3.12)`'s is one of them, or this fails: a figure it could not read."""
+    of_the_job = re.sub(r"`test \(3\.12\)` took [\d.]+(?:(?:,| and| to) [\d.]+)*", "", comment)
+    times = {float(end) for pair in RANGE.findall(of_the_job) for end in pair}
+    times |= {float(time) for pair in IN_A_RUN.findall(of_the_job) for time in pair if time}
+    assert {float(figure) for figure in re.findall(r"\d+\.\d+", of_the_job)} <= times
+    return times
 
 
 def prose(text: str) -> str:
@@ -2706,15 +2731,17 @@ def prose(text: str) -> str:
 def test_the_job_s_minutes_are_given_where_its_runs_are_named() -> None:
     """The job `mutation`'s minutes vary from run to run, so a range of them is a figure of the
     runs that gave it, which `ci.yml` names beside it. `scripts/check_mutants.py` gave one of its
-    own that no named runs gave ("4.4 to 7.4", the third re-check's finding 6). A script gives
-    none and points to `ci.yml`; every other record that gives one gives one of `ci.yml`'s."""
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    start = ci.index("\n  mutation:\n")
-    named = set(RANGE.findall(prose(ci[start : ci.index("    runs-on:", start)])))
-    assert named
+    own that no named runs gave ("4.4 to 7.4", the third re-check's finding 6), and then a bound
+    ("under 10") that a run `ci.yml` named passed (10.4: the fifth re-check's finding 5). A
+    script gives neither and points to `ci.yml`; every other record that gives a range gives one
+    of `ci.yml`'s, and a bound that no time `ci.yml` names reaches."""
+    comment = the_job_s_comment()
+    named = set(RANGE.findall(comment))
+    times = the_job_s_times(comment)
+    assert named and all(float(bound) > max(times) for bound in UNDER.findall(comment))
     for script in ("check_mutants.py", "check_coverage.py", "run_mutmut.py"):
-        text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
-        assert not RANGE.findall(prose(text)), script
+        text = prose((ROOT / "scripts" / script).read_text(encoding="utf-8"))
+        assert not RANGE.findall(text) and not UNDER.findall(text), script
     records = {
         "CLAUDE.md": "The gate code's mutation score (core/policy.py, core/spec.py; CI:",
         "tasks/todo.md": "The job `mutation` on every change:",
@@ -2723,6 +2750,43 @@ def test_the_job_s_minutes_are_given_where_its_runs_are_named() -> None:
         text = prose((ROOT / path).read_text(encoding="utf-8"))
         said = text[text.index(opening) :][:400]
         assert RANGE.findall(said) and set(RANGE.findall(said)) <= named, path
+        assert all(float(bound) > max(times) for bound in UNDER.findall(said)), path
+    assert UNDER.findall("the job's own time is under 10 (ci.yml)") == ["10"]
+    assert not UNDER.findall("11 under 90% and never under 0. None")
+
+
+def test_the_most_mutants_run_again_fit_the_job_at_every_time_ci_names() -> None:
+    """`MOST_RUN_AGAIN` mutants that mutmut stopped, each holding one of its workers before the
+    check and run again in it for the minutes `scripts/check_mutants.py` gives each, end before
+    the minute the check's budget ends at, from the longest time `ci.yml` names for the job when
+    none stopped, and within mutmut's step, from the longest time it names for mutmut. The
+    fifth re-check's finding 5: the reason given for 15 rested on a job "under 10" minutes, where
+    `ci.yml` named one of 10.4, and 15 then end at 28.4, past the 28 the check is given."""
+    comment = the_job_s_comment()
+    seconds = [int(s) for pair in re.findall(r"(\d+) s(?: and (\d+) s)? for mutmut", comment)
+               for s in pair if s]  # fmt: skip
+    job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"][
+        "mutation"
+    ]
+    mutmut = "uv run python scripts/run_mutmut.py"
+    (mutating,) = [step for step in job["steps"] if step.get("run") == mutmut]
+    (checking,) = [s for s in job["steps"] if "scripts/check_mutants.py" in s.get("run", "")]
+    budget = re.search(r"STARTED \+ (\d+) \* 60", checking["run"])
+    record = prose((ROOT / "scripts" / "check_mutants.py").read_text(encoding="utf-8"))
+    each = re.search(
+        r"about (\d+(?:\.\d+)?) N minutes longer before the check, and about (\d+(?:\.\d+)?) N "
+        r"more in it",
+        record,
+    )
+    assert seconds and budget and each
+    before, within = float(each[1]), float(each[2])
+    most = check.MOST_RUN_AGAIN
+    assert max(the_job_s_times(comment)) + most * (before + within) <= int(budget[1])
+    assert max(seconds) / 60 + most * before <= mutating["timeout-minutes"]
+    # The records that give the figure give this one.
+    readme = prose((ROOT / "tests" / "baselines" / "README.md").read_text(encoding="utf-8"))
+    for text in (comment, readme):
+        assert re.findall(r"more than (\d+) stopped", text) == [str(most)]
 
 
 def test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts(
