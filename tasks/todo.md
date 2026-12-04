@@ -146,10 +146,12 @@ automated.
     fails without it (81 parts taken out one at a time, each caught).
   - [ ] An independent re-check of the eighth round; merge; release 0.2.2 (the first signed
     release: the owner approves `ghcr`, then `pypi`).
-  - [ ] After 0.2.2, a decision of the owner's: whether a garbage collection that falls on the
-    deciding thread of a bounded agent's decision counts in its second for its patterns (it
-    does today; about a hundredth of the second on a server; taking it off changes which
-    decisions automate). `core/patterns.py` and ADR-0029, point 4, say where it stands.
+  - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
+    patterns counts only their own work. Today a garbage collection that falls on the deciding
+    thread counts in it (about a hundredth of the second on a server), and so does the pace of
+    a thread that has just slept (up to 2 ms after a wait or a model's answer); taking either
+    off changes which decisions automate. `core/patterns.py` and ADR-0029, point 4, say where
+    it stands.
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
   model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives

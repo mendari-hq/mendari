@@ -22,7 +22,10 @@ The CPU here is spent on purpose (`burn`): a wait whose steps cost the thread mo
 whole second in a moment of real time, where the real ones take half an hour to, so what is
 measured is far above its noise whatever the machine's load. The collector is off while a
 decision is measured: its work on the deciding thread is counted in the second too, which is
-left as it is (a decision for after 0.2.2, `core/patterns.py`), and is not what these measure."""
+left as it is (a decision for after 0.2.2, `core/patterns.py`), and is not what these measure.
+Nor does anything here sleep: a thread that has just slept runs its next milliseconds several
+times slower, which the second counts like any of its work (`core/patterns.py`), so a trial on
+the real clock passes or fails with the machine."""
 
 from __future__ import annotations
 
@@ -92,6 +95,28 @@ def test_the_cpu_of_a_block_of_mendari_s_own_is_not_the_patterns(in_a_run: bool)
         after_its_own = left()
     assert before - after_the_block < NOTHING_S, "a block of Mendari's own spent the second"
     assert 0.1 <= after_the_block - after_its_own < 0.1 + NOTHING_S
+
+
+def test_a_block_s_own_reads_of_the_clock_are_the_block_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A block of Mendari's own reads the deadline's clock at its two ends, to take its time off
+    the deadline: that bookkeeping is the block's too, inside the two reads of the thread's CPU,
+    so a block costs the agent's patterns nothing whatever its own reads cost the thread (a
+    thread just woken runs them many times slower: a slower core, nothing of it cached)."""
+    clock = Clock()
+
+    def slow_read() -> float:
+        burn(0.1)  # the deadline's clock, read: the block's own bookkeeping
+        return clock()
+
+    with deadline.agents_side_only(), patterns.time_budget():
+        before = left()
+        monkeypatch.setattr(deadline, "_now", slow_read)
+        with deadline.ours():
+            pass
+        monkeypatch.setattr(deadline, "_now", clock)
+        assert before - left() < NOTHING_S, "a block's own bookkeeping spent the second"
 
 
 def test_the_cpu_of_a_try_the_account_turned_away_is_not_the_patterns() -> None:

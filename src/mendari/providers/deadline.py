@@ -199,18 +199,20 @@ def ours() -> Iterator[None]:
 
     The block runs on the deciding thread, and its waits are stepped there: what it takes of
     that thread's CPU is not a bounded agent's patterns' either (`core/patterns.py`
-    `outside_the_budget`), in a run and in a live decision alike (re-check 5, R5-3)."""
+    `outside_the_budget`), in a run and in a live decision alike (re-check 5, R5-3). That
+    block is the outer one here, so the reads of the deadline's clock that take this one's time
+    off the deadline are inside it: its own bookkeeping is the block's too."""
     if _OURS.get():
         yield
         return
-    token = _OURS.set(True)
-    began = _now()
-    try:
-        with patterns.outside_the_budget():
+    with patterns.outside_the_budget():
+        token = _OURS.set(True)
+        began = _now()
+        try:
             yield
-    finally:
-        _OURS.reset(token)
-        not_the_agents(_now() - began)
+        finally:
+            _OURS.reset(token)
+            not_the_agents(_now() - began)
 
 
 def not_the_agents(seconds: float, cpu_s: float = 0.0) -> None:
