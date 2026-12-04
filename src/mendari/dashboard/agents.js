@@ -315,8 +315,10 @@ async function evaluate(digest, name) {
       }
       // The dialog asks for its job while it is open, and only then (`wanted`, before every
       // advance): closing it while the job waits is how its waits are cancelled. The job keeps
-      // every case it decided, and stays under Results with its own button.
-      const wanted = () => form.isConnected;
+      // every case it decided, and stays under Results with its own button. Its being open, not
+      // its form in the page: a dialog closed is taken out of the page by its `close` event, a
+      // moment later, and a wait that ends in that moment would ask once more.
+      const wanted = () => Boolean(form.closest("dialog")?.open);
       for (let i = 0; i < 2000 && jobGoesOn(job); i += 1) {
         const decided = `${job.done} of ${job.total} cases decided`;
         progress.textContent = `${decided}…`;
