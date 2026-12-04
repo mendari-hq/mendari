@@ -748,6 +748,15 @@ refused, refuse nothing) or `off` (the default in open mode), optionally followe
 every limit, `client_ip_source` and the address it saw for you. The client address must be
 right (§1, *Behind a proxy*).
 
+**A job advanced from two places.** A slice of an evaluation job is one call's. A second call
+for the same job meanwhile (a colleague's console, or an advance whose answer was lost) does
+nothing and is told to ask again in 15 s: the time the agent store's limit takes to give one
+write back at its default, so the console's waiting spends none of a person's 60 writes at
+once, for the 250 s one call can hold a slice at the most and beyond. Set `store` lower and
+that wait becomes your limit's own interval (`store=60/h`: a minute); set it higher and it
+stays 15 s. Under 52 an hour the wait is longer than the console makes (70 s), and it shows
+the job's words for the person to advance again.
+
 **Sign-in behind one address.** Sign-in and the SMART launch are counted per client address,
 because nobody has signed in yet. A hospital usually sends everyone from one egress address,
 so 300 a minute with bursts of 120 is shared by every clinician signing in and every EHR launch
@@ -779,7 +788,8 @@ your model account turned it away before it answered, and that holds for a job t
 slices may each meet the account's rate limit (the count of a call a slice gave up there is
 given back, and the job counts it when it makes it). A run that is refused at its account's
 limit (the evaluation route past its two minutes of waiting, a limit counted by the hour) has
-counted the one call it gave up beside the calls it made. Over a quota a decision is still made
+counted, beside the calls it made, the call each of its workers gave up: eight at the most on
+the evaluation route, one for a command run with one worker. Over a quota a decision is still made
 and recorded, but no provider runs and it goes to the review queue (`ABSTAIN` or `HUMAN_REVIEW`,
 with `quota_exhausted` in its errors), as over a daily budget: a quota never makes anything more
 automatic. When the call that reaches an organization's quota is counted, Mendari logs it and

@@ -145,7 +145,16 @@ automated.
     nits, ten parts no test held among them. Fixed in the eighth round, each with the test that
     fails without it (99 parts taken out one at a time, each caught; eight of them were found
     unheld by the round's own audit of its diff, after its first proof had passed).
-  - [ ] An independent re-check of the eighth round; merge; release 0.2.2 (the first signed
+  - [x] A sixth re-check (2026-12-03) found each of the fifth's findings closed as reported and
+    one family left open (R6-1, R5-5's: a job's slice another call holds was answered with
+    nothing to wait for, so the console asked again at once, spent a person's allowance of the
+    agent store's writes or its 2,000 advances, and then started a job over that was still
+    running), with six nits: a refused try's CPU counted in a live decision's second, two
+    figures of the record, a busy store's words after a job's call had kept cases, a figure
+    nothing read, and one part no test held. Fixed in the ninth round (2026-12-04), each with
+    the test that fails without it, on `main` as merged with Postgres 16.16 (#408). The
+    proof's list was made from the round's diff this time, hunk by hunk.
+  - [ ] An independent re-check of the ninth round; merge; release 0.2.2 (the first signed
     release: the owner approves `ghcr`, then `pypi`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
     patterns counts only their own work. Today a garbage collection that falls on the deciding

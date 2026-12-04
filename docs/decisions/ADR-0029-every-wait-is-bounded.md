@@ -458,7 +458,10 @@ Read from the code and measured on 2026-11-28:
     in that time stops the job with a refusal a person must act on. At the limit a job costs
     one refused call a window beyond its own calls, unbilled and counted against nothing: the
     call by which a slice learns its account is closed. A caller that advances the job before
-    the time it was told costs itself one more each time, counted against nothing either.
+    the time it was told costs itself one more each time, counted against nothing either. A
+    call that finds the job's slice held by another call is told to ask again in 15 s, and the
+    console does: a job advanced from two places goes at the pace of the one that has its
+    slice, and the other waits up to 15 s longer than it need for a slice that was free.
   - Live decisions on the same key pay for it. While a run waits at its account's limit the
     account is at its limit, and a live decision's call there is turned away, asks once more
     after 2 s at most, and the decision goes to a person: for as long as the run takes, where a
@@ -870,9 +873,10 @@ test first:
   is left: the collector's share, and the pace of a thread that has just slept.
 - **A job at its account's limit spent counts on calls never answered** (R5-4): two a window,
   against the day's budget and its organization's quota. At one call a minute a job of 12
-  calls spent 34 counts, and a quota sized to the job's own calls ended it with 5 of 12 cases
-  kept. Both halves are gone: the count of the call a slice gave up is given back, and a slice
-  that kept cases says when to advance the job again, so no second slice is turned away for
+  calls spent 34 counts, and a quota sized to the job's own calls ended it with 4 of 12 cases
+  kept (at five calls a minute, the re-check's own setting: 16 counts, and 5 of 12 cases).
+  Both halves are gone: the count of the call a slice gave up is given back, and a slice that
+  kept cases says when to advance the job again, so no second slice is turned away for
   nothing.
 - **A dialog that started a job over** (R5-5). The Agents view's "Evaluate" dialog made a new
   job each time it was pressed, so after a refusal the job says to advance from, pressing its
@@ -888,6 +892,43 @@ test first:
   held are each held by one. The round then read its own changes the same way, line by line,
   and took out 15 parts its proof had not named: eight more were held by no test, and each is
   held by one now (99 parts in all, each caught when taken out).
+
+**The sixth re-check.** An eighth engineer found every finding of the fifth closed as it was
+reported, three of their families holding under attacks of their own, and one family left
+open, with six nits. Each was fixed test first:
+
+- **A job's slice another call holds** (R6-1, the family of R5-5). A call that asks for a job
+  while another call has its slice was answered the job as it is and nothing else, so the
+  console's loops sent their next advance at once. With the agent store's rate limit on (240
+  writes an hour, 60 at once) the Evaluate dialog spent a person's whole allowance in under a
+  second, on a slice that would have ended by itself; with it off it spent its 2,000
+  advances, said the evaluation had stopped, forgot a job that was still running, and made
+  another on its next press, which paid for every case again. Three things changed. The
+  server says the slice is held, beside the job's progress, with the seconds to wait before
+  asking again: 15, the time that limit takes to give one write back, so that waiting costs
+  a caller nothing of its allowance however long the slice is held (a deployment that admits
+  fewer writes an hour is told its own interval; none is told less than 15 s). The console
+  waits them out, the dialog and the job's own button alike, seventeen times in a row at
+  most, as long as one call can hold a slice (250 s), and then gives the job back to the
+  person in the job's own words. And the dialog forgets a job only once it has ended failed:
+  one still running when its loop is spent is kept, and its action stays "Advance again".
+- **A refused try's CPU in a live decision** (n1). Point 4 said a try the account turned away
+  gives its CPU back to a bounded agent's second in a run and in a live decision alike; the
+  code read the CPU clock only for a run's call. The code was brought to the words: only the
+  agent's own work counts in its second.
+- **A busy store met after cases were kept** (n4). A job's call that kept cases, or wrote the
+  report, and then met a busy store was told "Nothing was changed". Such a call answers from
+  its own write now (the save of a slice's cases, the report's), so no read stands between
+  kept work and its answer; what is left, the report's step in the call that kept the last
+  cases, is refused in the job's own words: what the job keeps, and that advanced again it
+  writes its report. One rule holds the family: every session a job's calls open is refused
+  in turn, and no call that had changed the job by then is told that nothing was changed.
+- **The record and the proof.** A run its account's limit cut has counted a call for each of
+  its workers, not one (n2), and the fifth re-check's figure joined two settings (n3): both
+  are as measured now, above and below. A pace kept a figure nothing read (n5): it is gone,
+  and a rule holds each figure a pace keeps to a reader. And the check that keeps calls which
+  reach a job's report together from each writing one was held by no test (n6): it is held by
+  two, on both databases.
 
 Left as they are:
 
@@ -917,12 +958,25 @@ Left as they are:
   advances the job, a window apart, and once more for each advance a caller sends before the
   time it was told, whose call is turned away, and its count given back, in the same way.
 - A run its account's limit cut (the evaluation route past its 130 s, a command at a limit
-  counted by the hour) has counted the call it gave up, beside the calls it made: one count,
-  unbilled. Nothing of such a run is kept, so nothing gives that count back; a job gives it
-  back because it goes on.
+  counted by the hour) has counted, beside the calls it made, the call each of its workers
+  gave up: a worker counts its call before it waits for the account's turn, so one for each
+  worker at the most, unbilled (eight on the evaluation route; with eight workers a command
+  counted five in one run and eight in another, with one worker one). Nothing of such a run
+  is kept, so nothing gives those counts back; a job gives its one back because it goes on.
 - A slice killed while it waits part-way through a case (its function ended) holds its job for
   the claim it had renewed: up to 130 s longer than a slice that does not wait, 250 s in all,
   before another call may take the slice.
+- A call that finds a job's slice held is told to ask again in 15 s whatever is left of the
+  other call's claim (its words say how long that is at the most): a slice free a second
+  later is taken up to 15 s after it was free. The console asks seventeen times in a row,
+  255 s, and then shows the job's words and stops: where a colleague's console is advancing
+  the same job, slice after slice, the job goes on there, and the person advances it again
+  here when they choose. Each such ask is one write of the agent store, which the limit has
+  given back by the next. One person who advances a job from two windows has both draw on one
+  allowance: while the second waits (255 s at the most for each press), its asks take what
+  the limit gives back, and the first's advances, one a slice, come from the 60 at once. A
+  deployment that admits fewer than 52 such writes an hour is told a wait the console does
+  not make (over 70 s): it shows the job's words at once.
 - A garbage collection that falls on the deciding thread of a bounded agent's decision is
   counted in its second for its patterns (point 4): a decision for after 0.2.2.
 - So is the pace of a thread that has just slept (point 4): what follows a wait takes the

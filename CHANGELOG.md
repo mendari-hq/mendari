@@ -112,6 +112,20 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   and go to a person: give evaluations a key of their own where that matters, or run them when
   live traffic is low. A live decision is unchanged (one more try, after 2 s at most), and so is
   every answer of the agent's own service, its `429` too.
+- **A job advanced from two places waits for its slice, and is never started over.** A call
+  for a job whose slice another call holds (a colleague's console, or an advance whose answer
+  was lost while its slice still ran) did nothing and said nothing, so the console asked
+  again at once: with the rate limit on, a person's whole allowance of the agent store's
+  writes in under a second. The answer now says `held`, with `retry_after` beside the job's
+  progress and the words in `detail`: 15 s, the time that limit takes to give one write back
+  (your own interval where you set `store` lower), so waiting costs none of the allowance.
+  The console waits that out, from the Agents view's Evaluate dialog and from a job's own
+  button alike, and gives the job back to the person after as long as one call can hold a
+  slice. The dialog keeps the job it made until that job has ended: pressed again after a
+  refusal, or once its own advances are spent, it advances that job, where it made a new one
+  that decided, and paid for, every case again. And a job's call that kept cases and then
+  met a busy store at its report says what the job keeps and that advancing it again writes
+  the report, where it said that nothing was changed.
 - **In an evaluation, a decision's deadline and its latency count the agent's side only.** A
   slow store before a call (its budget's count, its organization's connection) used up the
   decision's deadline, and the call that was never made was counted as the agent's `timeout` in

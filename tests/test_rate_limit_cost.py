@@ -256,6 +256,45 @@ def test_a_limit_counted_by_the_hour_or_the_day_is_not_waited_for_by_the_route(
     assert account.answered == 4 and client.get("/api/evals").json() == []
 
 
+def test_the_route_cut_at_its_account_s_limit_has_counted_a_call_for_each_worker(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """What a run its account's limit cut has counted beside the calls it made (ADR-0029, "Left
+    as they are"; re-check 6, n2: the record said one count). A worker counts its call before
+    it waits for the account's turn, so the evaluation route, cut past its 130 s with its eight
+    cases each at a call, has counted one for each of them: eight calls the account never
+    answered, against the day's budget. Nothing of such a run is kept, so nothing gives them
+    back; they are billed by nobody."""
+    account = ByTheMinute(minute, 1)
+    gateway(monkeypatch, account)
+    client = unhurried(db_target, monkeypatch, providers=LLM, budget_limits={"llm": 100_000})
+    answer = client.post(EVALS, json=DATASET)
+    assert answer.status_code == 429 and answer.json()["error"] == EvaluationCut.__name__
+    with AuditStore(db_target) as store:
+        counted = store.usage("llm")
+    beside = counted - account.answered
+    assert account.answered == 3 and 1 < beside <= agent_routes.EVAL_WORKERS == 8, beside
+
+
+@pytest.mark.parametrize("workers", [1, 8])
+def test_a_command_cut_at_its_account_s_limit_has_counted_a_call_a_worker_at_the_most(
+    db_target: str, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """The same for `mendari eval` at a limit counted by the hour: one call beside those the
+    account answered with one worker, and with eight, one for each worker that had counted its
+    call when the first refusal cut the run (five in one run and eight in another, as measured)."""
+    account = InAll(4, after=3600)
+    gateway(monkeypatch, account)
+    with AuditStore(db_target) as store:
+        budget = CallBudget(store, {"llm": 100_000})
+        decision = Decision(triage_agent, providers=LLM, budget=budget.for_evaluation())
+        with pytest.raises(EvaluationCut):
+            evaluation(decision, resolve_dataset(triage_agent, "examples"), workers=workers)
+        counted = store.usage("llm")
+    beside = counted - account.answered
+    assert account.answered == 4 and 1 <= beside <= workers, (workers, beside)
+
+
 def test_what_the_route_says_names_each_road_only_where_it_exists() -> None:
     """The refusal's words belong to the road. The route asked eight cases at once (or one,
     where no provider is remote), asking again starts it over, and fewer cases can be asked for.

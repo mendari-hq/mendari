@@ -1,5 +1,82 @@
 # Lessons
 
+## 2026-12-04 - architecture
+
+### What happened
+Re-check 6 held a job's slice with another call's claim and pressed "Evaluate". The server
+answered each advance at once with the job as it is, and nothing else. The console's loop sent
+the next advance at once: 59 in 0.7 s with the rate limit on, a person's whole allowance of the
+agent store's writes; 2,000 with it off, after which the dialog took "not done" for "over",
+forgot a job that was still running, and started another. Fix 8 had closed the case re-check 5
+reported (a refusal, then a new job) and left this door of the same family.
+
+### Root cause
+Two halves of one mistake. The server had an answer that means "nothing happened, and it will
+be so for a while" and gave its caller nothing to wait for. And the client read the end of its
+own loop as the end of the job: a state the server never named.
+
+### Rule
+An answer that can leave a caller exactly where it was says why and when to ask again, in
+seconds, and those seconds are chosen against the limit the asking is counted by (here the
+time the limit takes to give one request back). A client's loop waits before it follows any
+answer that made no progress, whatever the server said, and treats a thing as over only on a
+state the server names as its end; when the loop itself gives up, it keeps what it was
+working on and says that it is still going. A fix for "the client starts over" is checked
+against every way its loop can end, not the one that was reported.
+
+### Verification
+`tests/test_job_held.py` (the answer, its seconds against the limiter's own arithmetic, a
+caller that waits what it is told for the longest a slice can be held);
+`tests/browser/test_agent_store.py` (the dialog and the job's button wait, give the job back
+in its words, keep it; two browsers on one job; an answer that says nothing).
+
+## 2026-12-04 - communication
+
+### What happened
+A job's call that kept its slice's cases and then met a busy store at the report was told
+"Nothing was changed: try again in a moment" (re-check 6, n4). The sentence belongs to the
+error's type, written for a request that is one transaction. A job's advance is several, and
+the error was raised after two of them had committed.
+
+### Root cause
+A refusal's words claimed something about the whole request from a place that knows one
+transaction. Fix 8 had given the job's slice its own words at two places and not asked where
+else the same error could be raised after something was kept.
+
+### Rule
+Where work commits in several transactions, no error raised after the first commit carries
+words about the request as a whole unless they are written there, by code that knows what was
+kept. Better, the work is shaped so the claim cannot arise: a step answers from its own write,
+so no read stands between what it kept and its answer. The family is held by refusing every
+session in turn and reading each refusal against what the call had changed by then.
+
+### Verification
+`tests/test_job_steps.py::test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothing_was_changed`,
+and the two tests beside it that make every later read busy.
+
+## 2026-12-04 - communication
+
+### What happened
+Three sentences fix 8 wrote in the record were not as the code is (re-check 6, n1 to n3): a
+try's CPU "given back in a run and in a live decision alike" (true of a run only); a cut run
+that "has counted the call it gave up: one count" (one for each worker, eight on the route);
+and a figure that joined the count measured at one setting with the cases kept at another.
+
+### Root cause
+Each sentence was written from the fix's intent, at the setting its author had in mind, and no
+test stood on it. "Alike", "one" and a figure are claims a test can hold.
+
+### Rule
+A sentence of the record that says two cases behave alike is held by one test run over both.
+A count it states is the one a test asserts, and a figure is written with the setting it was
+measured at, measured again when the sentence is written. Where the code and such a sentence
+differ, the lead decides which moves; here the code moved for n1 and the words for n2 and n3.
+
+### Verification
+`tests/test_bounded_second.py` (the refused try, in a run and live, and the last try);
+`tests/test_rate_limit_cost.py` (what a cut run has counted, by road and by workers);
+`logs/n3-at-01644573/` of the round's hand-over (the figure, measured on the tree before).
+
 ## 2026-12-03 - testing
 
 ### What happened

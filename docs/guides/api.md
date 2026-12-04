@@ -250,7 +250,16 @@ Do not send again:
   kept cases that is a `200` with the job's progress; where it kept none, `429` `JobWaiting`,
   with a `Retry-After` too. Advance it sooner and the job's next call is turned away again,
   unbilled. `429` `JobCaseUnfinished` has no `Retry-After`: the job dropped a case it had paid
-  calls for, and advancing it pays for them again, so do it only when you mean to;
+  calls for, and advancing it pays for them again, so do it only when you mean to. Where
+  another call holds the job's slice (the same job advanced from two places, or an advance
+  whose answer never came while its slice still runs), `advance` does nothing and says so
+  beside the job's progress, a `200` with `held: true`, `retry_after` and `detail`. The wait
+  is 15 s: the time the agent store's rate limit takes to give one write back at its default
+  (240 an hour, 60 at once), so a caller that waits what it is told has one write of its
+  allowance in use at any moment, the advance it just sent, however long the slice is held
+  (250 s at the most for one call: seventeen such waits). A deployment that admits fewer
+  writes an hour answers its own interval, and none answers less than 15 s. Advanced again
+  at once, the answer is the same, and sixty such advances spend the whole allowance;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
   can be a second decision.
