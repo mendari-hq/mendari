@@ -3386,16 +3386,18 @@ def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_i
 # ("4.2 to 7.4 minutes"), or in a run named by its id ("10.4 in 47236574004", "7.7 and 9.2 in
 # 47231266226": the minutes; the id is a run's); a bound of them ("under 10", "under 10 minutes":
 # not "under 90%", nor "under 0." ending a sentence); a step's seconds ("415 s and 509 s for
-# mutmut", "36 s for the check"), its thousands grouped or not; `test (3.12)`'s minutes
-# ("`test (3.12)` took 11.0 to 17.4"); a limit ("its limit 2 minutes", "timed out after 2
-# minutes", "The job's 30 minutes"), mutmut's step's ("stopped at 20") and the check's budget
-# ("until 28 (`--budget`)"); the most mutants run again ("more than 14 stopped"); and what is no
-# time: a run's id, a count with a comma, a date, a pull request, a commit. A form that begins
-# with a number begins where the number does (`AT_A_NUMBER`), and each reads a number whole, so
-# that no number is read in part, or by two forms (`unread_figures`: the eighth re-check's finding
-# 3, "1,200 s for mutmut" read as a count and, over its last digits, as a step's 200 seconds).
+# mutmut", "36 s for the check"); `test (3.12)`'s minutes ("`test (3.12)` took 11.0 to 17.4");
+# a limit ("its limit 2 minutes", "timed out after 2 minutes", "The job's 30 minutes"),
+# mutmut's step's ("stopped at 20") and the check's budget ("until 28 (`--budget`)"); the most
+# mutants run again ("more than 14 stopped"); and what is no time: a run's id, a count with a
+# comma, a date, a pull request, a commit. A form that begins with a number begins where the
+# number does (`AT_A_NUMBER`), and each reads a number whole, so that no number is read in
+# part, or by two forms (`unread_figures`: the eighth re-check's finding 3, "1,200 s for
+# mutmut" read as a count and, over its last digits, as a step's 200 seconds). A step's
+# seconds are read with their thousands grouped too (`SECONDS`), so that a grouped one, a count
+# as well, is read by two forms and fails: it is never read as a count alone, nor as seconds.
 AT_A_NUMBER = r"(?<![\d,.])"
-SECONDS = r"(\d{1,3}(?:,\d{3})+|\d+)"  # a whole number of seconds, its thousands grouped or not
+SECONDS = r"(\d{1,3}(?:,\d{3})+|\d+)"  # whole seconds, grouped or not: grouped, they fail
 RANGE = re.compile(AT_A_NUMBER + r"(\d+\.\d) to (\d+\.\d) minutes\b")
 UNDER = re.compile(r"\bunder (\d+(?:\.\d+)?)(?: minutes?)?\b(?![.\d%])")
 IN_A_RUN = re.compile(AT_A_NUMBER + r"(\d+\.\d)(?: and (\d+\.\d))?(?= in \d{8,}\b)")

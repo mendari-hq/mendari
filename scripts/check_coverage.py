@@ -1063,7 +1063,7 @@ def suites(source: str | None) -> tuple[Suite, ...]:
     the functions and blocks it sits in; none for a source that is not there or does not
     parse. Read once for each text (`decided_twice` reads every file of a change twice, and a
     pull request's run against two bases reads them again): on the largest of main's changes, a
-    file's parse is all the time the move rule takes."""
+    file's parse is nearly all the time the move rule takes."""
     if source is None:
         return ()
     try:
