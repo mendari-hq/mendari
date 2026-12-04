@@ -293,31 +293,18 @@ HANG_TOLERANCE = 1.5
 # How many times a mutant is run again while the machine keeps slowing, before it has no verdict.
 ATTEMPTS = 3
 # The time all the runs again of one check may take: ten minutes, by hand; CI's job `mutation`
-# gives what is left of its own 30 (`--budget`), so that what was not run again is named before
+# gives what is left of its own time (`--budget`), so that what was not run again is named before
 # the job is cancelled without a word. On CI a mutant's tests take about 14 s alone (the second
 # re-check), so a mutant run again takes about 28 s, and one that hangs about 100 (14, then 70
 # stopped, then 14).
 RERUN_BUDGET_S = 600.0
 # The most mutants one check runs again; more, and it runs none: mutmut's limits or the machine
-# were wrong. On CI each mutant mutmut stops holds one of its four workers for about 165 s first,
-# so N of them make the job about 0.7 N minutes longer before the check, and about 0.5 N more in
-# it (the second re-check's measures). So many as this, added to the longest time the job's
-# comment in `ci.yml` names for a run in which none stopped, end before the minute the check's
-# budget ends at, and their 0.7 N minutes, added to the longest it names for mutmut's own step,
-# end within that step's limit; on 2026-12-03, at the times it names, 15 would not
-# (`tests/test_mutation_score.py` holds both sums to the times `ci.yml` names, which its comment
-# writes in one form, the job's minutes with one decimal and a step's whole seconds, its digits
-# ungrouped; every number of that comment, in figures or in words, is read as one figure of one
-# form the test knows, each number whole, every unit of time after a number, written out or
-# abbreviated (`s`, `ms`, `m`, `h`, `min`, `sec`, `hr`), with its number by a form of time, and
-# every unit written out elsewhere, outside backticks, by a form, or it fails: a number no form
-# reads, one two forms read (the eighth re-check's finding 3: "1,200 s for mutmut" was read as a
-# count and, over its last digits, as 200 seconds), one a form reads only in part, and a unit
-# after a number that no form of time reads with it, since a count is a number with no unit after
-# it (the ninth re-check's finding 3: "mutmut's step took 1,640 s" was read as a count); so a
-# slower run recorded there in another form fails as one in the form does, until this is
-# lowered; a run recorded with no number and no unit, "it took long", is not read, and an ordinal
-# "second" there is read as a unit and fails).
+# were wrong. Each mutant mutmut stops holds one of its workers before the check and is run again
+# in it; so many as this, added to the longest job recorded in which none stopped, end before the
+# minute the check's budget ends at, and within mutmut's step's limit from the longest of its
+# steps: `tests/test_mutation_score.py` holds both sums to the runs recorded in
+# `tests/baselines/mutation_job.json` (with what one stopped mutant adds, measured) and to the
+# workflow's limits; on 2026-12-03, at the times recorded then, 15 would not.
 MOST_RUN_AGAIN = 14
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.

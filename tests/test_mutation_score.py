@@ -3381,174 +3381,41 @@ def test_ci_s_job_always_ends_in_words_mutmut_bounded_and_the_check_given_what_i
     assert checking["if"] == "${{ !cancelled() }}"
 
 
-# The forms of the figures the comment above the job `mutation` gives, each one way (the comment
-# names the forms of its times), as `prose` reads it: the job's minutes, one decimal, over runs
-# ("4.2 to 7.4 minutes"), or in a run named by its id ("10.4 in 47236574004", "7.7 and 9.2 in
-# 47231266226": the minutes; the id is a run's); a bound of them ("under 10", "under 10 minutes":
-# not "under 90%", nor "under 0." ending a sentence); a step's seconds ("415 s and 509 s for
-# mutmut", "36 s for the check"); `test (3.12)`'s minutes ("`test (3.12)` took 11.0 to 17.4");
-# a limit ("its limit 2 minutes", "timed out after 2 minutes", "The job's 30 minutes"),
-# mutmut's step's ("stopped at 20") and the check's budget ("until 28 (`--budget`)"); the most
-# mutants run again ("more than 14 stopped"); and what is no time: a run's id, a count with a
-# comma and no unit after it, a date, a pull request, a commit. A form that begins with a number
-# begins where the number does (`AT_A_NUMBER`), and each reads a number whole, so that no number
-# is read in part, or by two forms (`unread_figures`: the eighth re-check's finding 3, "1,200 s
-# for mutmut" read as a count and, over its last digits, as a step's 200 seconds). A unit of
-# time after a number, written out or abbreviated (`UNIT_AFTER`: `s`, `ms`, `m`, `h`, `min`,
-# `sec`, `hr`...), is read with its number by a form of time, or fails, so a count is a number
-# with no unit after it (the ninth re-check's finding 3: "mutmut's step took 1,640 s" was read
-# as a count, its `s` no unit the readers named). A step's seconds are read ungrouped
-# (`SECONDS`): grouped, no form reads them, and they fail.
-AT_A_NUMBER = r"(?<![\d,.])"
-SECONDS = r"(\d+)"  # whole seconds, their digits ungrouped: grouped, no form reads them
-# A unit of time, written out or abbreviated, as it may stand after a number: with a space, a
-# hyphen or nothing between them, and no letter after it ("10m40s" holds two; "2 more" none).
-UNIT = r"(?i:ms|s|m|h|mins?|minutes?|secs?|seconds?|hrs?|hours?|milliseconds?|millis?)(?![A-Za-z])"
-UNIT_AFTER = re.compile(r"\d[\s-]*" + UNIT)
-RANGE = re.compile(AT_A_NUMBER + r"(\d+\.\d) to (\d+\.\d) minutes\b")
-UNDER = re.compile(r"\bunder (\d+(?:\.\d+)?)(?: minutes?)?\b(?![.\d%])")
-IN_A_RUN = re.compile(AT_A_NUMBER + r"(\d+\.\d)(?: and (\d+\.\d))?(?= in \d{8,}\b)")
-OF_A_STEP = re.compile(
-    AT_A_NUMBER + SECONDS + r" s(?: and " + SECONDS + r" s)? for (mutmut|the check)\b"
-)
-TEST_TOOK = re.compile(r"`test \(3\.\d+\)`(?: took \d+\.\d(?:(?:,| and| to) \d+\.\d)*)?")
-LIMIT = re.compile(r"(?:\blimit|timed out after|The job's) (\d+) minutes\b")
-STOPPED_AT = re.compile(r"\bstopped at (\d+)\b(?![.\d])")
-BUDGET_UNTIL = re.compile(r"\buntil (\d+) \(`--budget`\)")
-MOST_STOPPED = re.compile(r"\bmore than (\d+) stopped\b")
-NO_TIME = re.compile(
-    r"\b\d{8,}\b"  # a run's id
-    r"|\b\d{1,3}(?:,\d{3})+\b(?![\s-]*" + UNIT + r")"  # a count with a comma, no unit after it
-    r"|\b\d{4}-\d{2}-\d{2}\b"  # a date
-    r"|#\d+\b"  # a pull request
-    r"|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"  # a commit
-)
-# The forms of time: every form but what is no time, each of which reads a unit after a number
-# only where it reads the number with it.
-TIMES = (
-    RANGE, UNDER, IN_A_RUN, OF_A_STEP, TEST_TOOK, LIMIT, STOPPED_AT, BUDGET_UNTIL, MOST_STOPPED,
-)  # fmt: skip
-FIGURES = (*TIMES, NO_TIME)
-# What is read for a figure: every number as written, its digits with a decimal point or a comma
-# between them; every unit of time, but in backticks, where the comment names a form; and every
-# number written in words (but "one", which is also a word).
-NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-UNITS = re.compile(r"\b(?:minutes?|mins?|seconds?|secs?|hours?|hrs?)\b", re.IGNORECASE)
-IN_BACKTICKS = re.compile(r"`[^`]*`")
-NUMBER_WORDS = re.compile(
-    r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen"
-    r"|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy"
-    r"|eighty|ninety|hundred|thousand|million|dozen|half)\b",
-    re.IGNORECASE,
-)
+# CI's job `mutation` in the runs recorded for its limits (tests/baselines/mutation_job.json, which
+# says how to record one): each run's times as GitHub records them, and what one mutant mutmut
+# stopped adds to the job.
+JOB_RUNS = json.loads((ROOT / "tests" / "baselines" / "mutation_job.json").read_text())
+RUN_FIELDS = {
+    "run", "date", "commit", "mutants", "job_seconds", "mutmut_seconds", "check_seconds", "stopped",
+}  # fmt: skip
+# What a run may say besides: `test (3.12)`'s seconds where it ended, and a trial's or a note.
+RUN_OPTIONAL = {"test_seconds", "not_run", "trial", "note"}
 
 
-def the_job_s_comment() -> str:
-    """The comment above the job `mutation` in `ci.yml`, as one line of words."""
-    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    start = ci.index("\n  mutation:\n")
-    return prose(ci[start : ci.index("    runs-on:", start)])
+def test_each_run_recorded_for_the_job_is_whole_and_in_seconds() -> None:
+    """Each run recorded for the job holds the figures `update` says how to read, as whole
+    numbers: the job's seconds, each step's within them, the mutants and those stopped; and at
+    least one run that is no trial and in which none stopped, from which the limits are held."""
+    assert JOB_RUNS["format"] == "mendari-mutation-job/1"
+    runs = JOB_RUNS["runs"]
+    assert len({run["run"] for run in runs}) == len(runs)
+    numbers = (RUN_FIELDS | {"test_seconds", "not_run"}) - {"date", "commit"}
+    for run in runs:
+        assert RUN_FIELDS <= set(run) <= RUN_FIELDS | RUN_OPTIONAL, run["run"]
+        held = numbers & set(run)
+        assert all(type(run[name]) is int and run[name] >= 0 for name in held), run["run"]
+        assert run["mutmut_seconds"] + run["check_seconds"] <= run["job_seconds"], run["run"]
+    assert [run for run in runs if "trial" not in run and run["stopped"] == 0]
 
 
-def unread_figures(text: str) -> list[str]:
-    """What `text` holds of a number or a time that is not read as one figure of one form of
-    `FIGURES`, where it stands: a number (`NUMBER`) that no form reads, that two forms read, or
-    that a form reads only part of; a unit of time after a number (`UNIT_AFTER`, written out or
-    abbreviated) that no form of time (`TIMES`) reads with its number; a unit of time written
-    out, outside backticks, that no form reads; a number in words. The seventh re-check's finding
-    7: the readers read a few spellings, and "12 min", "12m", "12:05", "twelve minutes", "a
-    640-second run" and "10m40s", a slower run, each passed unread. The eighth's finding 3:
-    "1,200 s for mutmut" was read twice, as a count and, over its last digits, as a step's 200
-    seconds, so a slower run passed as a faster one. The ninth's finding 3: "mutmut's step took
-    1,640 s" was read as a count, its `s` no unit the readers named, and passed."""
-    read = [match.span() for figure in FIGURES for match in figure.finditer(text)]
-    timed = [match.span() for figure in TIMES for match in figure.finditer(text)]
-    quoted = [match.span() for match in IN_BACKTICKS.finditer(text)]
-
-    def within(match: re.Match[str], spans: list[tuple[int, int]]) -> bool:
-        return any(start <= match.start() and match.end() <= end for start, end in spans)
-
-    def once(match: re.Match[str]) -> bool:
-        over = [(start, end) for start, end in read if start < match.end() and match.start() < end]
-        return len(over) == 1 and within(match, over)
-
-    left = [match[0] for match in NUMBER.finditer(text) if not once(match)]
-    left += [match[0] for match in UNIT_AFTER.finditer(text) if not within(match, timed)]
-    left += [match[0] for match in UNITS.finditer(text) if not within(match, read + quoted)]
-    return left + [match[0] for match in NUMBER_WORDS.finditer(text)]
-
-
-def the_job_s_times(comment: str) -> set[float]:
-    """Every time `ci.yml`'s comment gives for the job `mutation` in the runs it names, in
-    minutes: each end of a range, and each time in a run named by its id. Every number of the
-    comment, in figures or in words, and every unit of time, is read as one of the figures its
-    forms give, where it stands (`unread_figures`), or this fails: a time written otherwise (the
-    seventh re-check's finding 7), a whole minute, a figure read in one place and given again
-    unread in another (the sixth's finding 8)."""
-    left = unread_figures(comment)
-    assert not left, f"a number or a time in ci.yml's comment that is not read: {left}"
-    of_the_job = TEST_TOOK.sub("`test`", comment)  # `test (3.12)`'s minutes are another job's
-    times = {float(end) for pair in RANGE.findall(of_the_job) for end in pair}
-    times |= {float(time) for pair in IN_A_RUN.findall(of_the_job) for time in pair if time}
-    return times
-
-
-def the_job_s_seconds(comment: str) -> dict[str, list[int]]:
-    """Every time in seconds `ci.yml`'s comment gives for a step of the job `mutation`, by the
-    step: mutmut's, and the check's (`OF_A_STEP`); every number of the comment read or this fails
-    (`unread_figures`, as `the_job_s_times`)."""
-    left = unread_figures(comment)
-    assert not left, f"a number or a time in ci.yml's comment that is not read: {left}"
-    steps: dict[str, list[int]] = {"mutmut": [], "the check": []}
-    for match in OF_A_STEP.finditer(comment):
-        steps[match[3]] += [int(seconds) for seconds in match.groups()[:2] if seconds]
-    return steps
-
-
-def prose(text: str) -> str:
-    """Comments or Markdown as one line of words: each line's comment marker and the breaks gone."""
-    return " ".join(line.strip().removeprefix("#").strip() for line in text.splitlines())
-
-
-def test_the_job_s_minutes_are_given_where_its_runs_are_named() -> None:
-    """The job `mutation`'s minutes vary from run to run, so a range of them is a figure of the
-    runs that gave it, which `ci.yml` names beside it. `scripts/check_mutants.py` gave one of its
-    own that no named runs gave ("4.4 to 7.4", the third re-check's finding 6), and then a bound
-    ("under 10") that a run `ci.yml` named passed (10.4: the fifth re-check's finding 5). A
-    script gives neither and points to `ci.yml`; every other record that gives a range gives one
-    of `ci.yml`'s, and a bound that no time `ci.yml` names reaches."""
-    comment = the_job_s_comment()
-    named = set(RANGE.findall(comment))
-    times = the_job_s_times(comment)
-    assert named and all(float(bound) > max(times) for bound in UNDER.findall(comment))
-    for script in ("check_mutants.py", "check_coverage.py", "run_mutmut.py"):
-        text = prose((ROOT / "scripts" / script).read_text(encoding="utf-8"))
-        assert not RANGE.findall(text) and not UNDER.findall(text), script
-    records = {
-        "CLAUDE.md": "The gate code's mutation score (core/policy.py, core/spec.py; CI:",
-        "tasks/todo.md": "The job `mutation` on every change:",
-    }
-    for path, opening in records.items():
-        text = prose((ROOT / path).read_text(encoding="utf-8"))
-        said = text[text.index(opening) :][:400]
-        assert RANGE.findall(said) and set(RANGE.findall(said)) <= named, path
-        assert all(float(bound) > max(times) for bound in UNDER.findall(said)), path
-    assert UNDER.findall("the job's own time is under 10 (ci.yml)") == ["10"]
-    assert not UNDER.findall("11 under 90% and never under 0. None")
-
-
-def test_the_most_mutants_run_again_fit_the_job_at_every_time_ci_names() -> None:
+def test_the_most_mutants_run_again_fit_the_job_at_every_time_recorded() -> None:
     """`MOST_RUN_AGAIN` mutants that mutmut stopped, each holding one of its workers before the
-    check and run again in it for the minutes `scripts/check_mutants.py` gives each, end before
-    the minute the check's budget ends at, from the longest time `ci.yml` names for the job when
-    none stopped, and within mutmut's step, from the longest time it names for mutmut. The
-    fifth re-check's finding 5: the reason given for 15 rested on a job "under 10" minutes, where
-    `ci.yml` named one of 10.4, and 15 then end at 28.4, past the 28 the check is given. The
-    sixth re-check's finding 8 and the seventh's finding 7: every number the comment gives, in
-    figures or in words, and every unit of time, is read (`the_job_s_times`, `the_job_s_seconds`),
-    or this fails; and the limits it gives are the workflow's."""
-    comment = the_job_s_comment()
-    seconds = the_job_s_seconds(comment)["mutmut"]
+    check and run again alone in it (`per_stopped_mutant`), end before the minute the check's
+    budget ends at, from the longest job recorded in which none stopped; and within mutmut's
+    step's limit, from the longest of its steps (the fifth re-check's finding 5: the reason given
+    for 15 rested on a job "under 10" minutes, where a run of 10.4 was recorded, and 15 then end at
+    28.4, past the 28 the check is given). Read from the runs recorded and the workflow's own
+    limits, not from words."""
     job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"][
         "mutation"
     ]
@@ -3556,102 +3423,15 @@ def test_the_most_mutants_run_again_fit_the_job_at_every_time_ci_names() -> None
     (mutating,) = [step for step in job["steps"] if step.get("run") == mutmut]
     (checking,) = [s for s in job["steps"] if "scripts/check_mutants.py" in s.get("run", "")]
     budget = re.search(r"STARTED \+ (\d+) \* 60", checking["run"])
-    record = prose((ROOT / "scripts" / "check_mutants.py").read_text(encoding="utf-8"))
-    each = re.search(
-        r"about (\d+(?:\.\d+)?) N minutes longer before the check, and about (\d+(?:\.\d+)?) N "
-        r"more in it",
-        record,
-    )
-    assert seconds and budget and each
-    before, within = float(each[1]), float(each[2])
+    assert budget is not None
+    runs = [run for run in JOB_RUNS["runs"] if "trial" not in run and run["stopped"] == 0]
+    each = JOB_RUNS["per_stopped_mutant"]
+    before, within = each["before_the_check_minutes"], each["in_the_check_minutes"]
     most = check.MOST_RUN_AGAIN
-    assert max(the_job_s_times(comment)) + most * (before + within) <= int(budget[1])
-    assert max(seconds) / 60 + most * before <= mutating["timeout-minutes"]
-    # The limits the comment gives are the workflow's: the job's, mutmut's step's, the budget's.
-    assert re.findall(r"The job's (\d+) minutes", comment) == [str(job["timeout-minutes"])]
-    assert STOPPED_AT.findall(comment) == [str(mutating["timeout-minutes"])]
-    assert BUDGET_UNTIL.findall(comment) == [budget[1]]
-    # The records that give the figure give this one.
-    readme = prose((ROOT / "tests" / "baselines" / "README.md").read_text(encoding="utf-8"))
-    for text in (comment, readme):
-        assert MOST_STOPPED.findall(text) == [str(most)]
-
-
-def test_every_time_the_job_s_comment_gives_is_read() -> None:
-    """The readers of the job's times read every number and every unit of time, where each
-    stands, in the forms the comment names, or fail (the sixth re-check's finding 8, and the
-    seventh's finding 7: a slower run written in any other way passed unread). Each shape the
-    seventh re-check wrote a slower run in fails, and so does a whole minute, a time with no
-    run, a figure given again unread, and a unit of time after a number, abbreviated too, that no
-    form of time reads with it (the ninth re-check's finding 3: "mutmut's step took 1,640 s" was
-    read as a count, so a slower run passed): a count is a number with no unit after it."""
-    run = "10.4 in 47236574004 (572 s for mutmut, 36 s for the check)"
-    assert the_job_s_seconds(run) == {"mutmut": [572], "the check": [36]}
-    assert the_job_s_seconds("415 s and 509 s for mutmut") == {
-        "mutmut": [415, 509],
-        "the check": [],
-    }
-    assert the_job_s_times(run + "; and 11.0 in 47300000000") == {10.4, 11.0}
-    assert the_job_s_times("4.2 to 7.4 minutes; its limit 2 minutes; The job's 30 minutes") == {
-        4.2,
-        7.4,
-    }
-    named = "`M.M in RUN` or `A.A to B.B minutes in` the runs named; (8391c07f, 2026-12-04, #397)"
-    assert the_job_s_times(named + "; 1,080 mutants; more than 14 stopped") == set()
-    another = "`test (3.12)` took 14.7, 11.4 and 11.1 in those runs"
-    assert the_job_s_times(f"{run}; {another}") == {10.4}  # another job's minutes, read, not its
-    # A number two forms read, or one a form reads in part, is read as no figure (the eighth
-    # re-check's finding 3): another job's minutes in runs named as the job's are; and a slower run
-    # whose thousands are grouped as the comment groups its counts, which no form reads (a step's
-    # seconds are read ungrouped). And a unit of time after a number that no form of time reads
-    # with it (the ninth re-check's finding 3: grouped as a count is, and written in another form,
-    # "mutmut's step took 1,640 s" was read as a count): a count is a number with no unit after it.
-    for twice in (
-        "`test (3.12)` took 14.7, 11.4 and 11.1 in 47231266226, 47234614378 and 47236574004",
-        "Once, 1,200 s for mutmut.",
-        "Once, 1,020 s for mutmut and 36 s for the check.",
-        "it took 10.45 in 47300000000",
-        "stopped at 20,5",
-        "Once, mutmut's step took 1,640 s.",
-        "Once, mutmut took 1,640 s in 47300000000.",
-        "Once, the check took 1,640 s.",
-        "Once, mutmut's step took 1,640 ms.",
-        "Once, mutmut's step took 1,640 S.",
-        "Once, the job took 1,200 m in all.",
-        "Once, mutmut took 1,200-s.",
-        "Once, mutmut's step took 47300000000 s.",
-        "Once, 572 s for mutmut and 1,640 h in all.",
-    ):
-        for read in (the_job_s_times, the_job_s_seconds):
-            with pytest.raises(AssertionError, match="that is not read"):
-                read(f"{run}; {twice}")
-    assert the_job_s_seconds(f"{run}; Once, 1200 s for mutmut.")["mutmut"] == [572, 1200]
-    assert the_job_s_times(f"{run}; 1,080 mutants, 2,134 in all") == {10.4}  # counts, no unit
-    for slower in (
-        "it took 12 min once",
-        "and 12 min in 47300000000",
-        "it took 12m once",
-        "it took 12 mins once",
-        "it took 12:05 once",
-        "it took twelve minutes once",
-        "it was a 12-minute run once",
-        "a 640-second run of mutmut",
-        "mutmut: 10m40s",
-        "mutmut's step: 0:10:40",
-        "mutmut's step took 11 min",
-        "mutmut's step took 11 minutes",
-        "mutmut's step took 640 s",
-        "640s for mutmut",
-        "it took 640 seconds",
-        "it took 11.6 minutes once",
-        "it took 12 minutes once",
-        "11 in 47300000000",
-        "10.4 again",
-        "it took half an hour",
-    ):
-        for read in (the_job_s_times, the_job_s_seconds):
-            with pytest.raises(AssertionError, match="that is not read"):
-                read(f"{run}; {slower}")
+    longest_job = max(run["job_seconds"] for run in runs) / 60
+    longest_mutmut = max(run["mutmut_seconds"] for run in runs) / 60
+    assert longest_job + most * (before + within) <= int(budget[1])
+    assert longest_mutmut + most * before <= mutating["timeout-minutes"]
 
 
 def test_a_session_stopped_before_its_end_leaves_no_folder_once_another_starts(
