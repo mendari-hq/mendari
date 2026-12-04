@@ -550,10 +550,10 @@ class Advances:
         return [(status, body.get("held")) for status, body in self.answers]
 
 
-def paused(page: Page) -> None:
+def paused(page: Page, seconds: int = HELD_S) -> None:
     """The page's clock, stopped: a wait it begins ends when the test moves the clock
     (`page.clock.run_for`), so what the console waits for costs the test no time, and nothing
-    it does "at once" can hide behind a wait. The waits of `HELD_S` it begins are counted
+    it does "at once" can hide behind a wait. The waits of `seconds` it begins are counted
     (`waits_begun`)."""
     page.clock.install()
     page.clock.pause_at(datetime.now() + timedelta(seconds=1))
@@ -566,12 +566,12 @@ def paused(page: Page) -> None:
             return set(run, ms, ...more);
           };
         }""",
-        HELD_S,
+        seconds,
     )
 
 
 def waits_begun(page: Page, count: int) -> None:
-    """Wait until the page has begun its `count`-th wait of `HELD_S`."""
+    """Wait until the page has begun its `count`-th wait of the seconds `paused` counts."""
     for _ in range(1000):
         if page.evaluate("window.heldWaits") >= count:
             return
@@ -711,6 +711,38 @@ def test_the_job_s_own_button_waits_a_held_slice_out_and_then_says_the_job_s_wor
     assert sent.held() == [(200, True)] * (HELD_WAITS + 1)
     expect(page.locator("button[data-advance]")).to_have_count(1)  # still there, for a person
     assert job_row(site, job)["state"] == "running"
+
+
+def test_a_longer_wait_for_a_held_slice_is_made_for_as_long_not_as_often(site: Site) -> None:
+    """A deployment that admits fewer of the agent store's writes an hour names a longer wait
+    (a minute, at 60 an hour). The console's bound is the time one call can hold a slice, not a
+    number of asks: it gives the job back after five such waits, where seventeen would hold the
+    person's window for a quarter of an hour."""
+    page = a_job_to_run(site)
+    job = str(page.locator("button[data-advance]").get_attribute("data-advance"))
+    sent: list[int] = []
+
+    def held_a_minute(route: Any) -> None:
+        sent.append(1)
+        body = {"id": job, "state": "running", "done": 0, "total": 12, "held": True}
+        body |= {"retry_after": 60, "detail": f"{HELD_WORDS}. Advance it again in 60 s."}
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=200, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", held_a_minute)
+    paused(page, 60)
+    page.locator("button[data-advance]").click()
+    expect(page.locator("#toast")).to_have_text(
+        "Another call is running this job: asking again in 60 s"
+    )
+    for wait in range(1, 6):  # five minutes: the first such wait past 250 s
+        waits_begun(page, wait)
+        assert len(sent) == wait
+        page.clock.run_for(60_000)
+    expect(page.locator("#toast")).to_contain_text(HELD_WORDS)
+    expect(page.locator("#toast")).to_have_class(re.compile(r"\berror\b"))
+    page.wait_for_timeout(300)
+    assert len(sent) == 6 and page.evaluate("window.heldWaits") == 5
 
 
 def test_a_job_advanced_from_two_browsers_is_waited_for_by_the_one_without_its_slice(

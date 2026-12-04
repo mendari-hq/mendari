@@ -789,14 +789,14 @@ slices may each meet the account's rate limit (the count of a call a slice gave 
 given back, and the job counts it when it makes it). A run that is refused at its account's
 limit (the evaluation route past its two minutes of waiting, a limit counted by the hour) has
 counted, beside the calls it made, the call each of its workers gave up: eight at the most on
-the evaluation route, one for a command run with one worker. Over a quota a decision is still made
-and recorded, but no provider runs and it goes to the review queue (`ABSTAIN` or `HUMAN_REVIEW`,
-with `quota_exhausted` in its errors), as over a daily budget: a quota never makes anything more
-automatic. When the call that reaches an organization's quota is counted, Mendari logs it and
-posts one alert to `MENDARI_ALERT_WEBHOOK` (the organization, the quota and its limit; no case
-data): once a day, and once more each time a job at its model account's rate limit gave that
-very call up and reached the quota again when it made it. Quotas start over at local midnight
-(`MENDARI_TIMEZONE`).
+the evaluation route, one for a command run with one worker. Over a quota a decision is still
+made and recorded, but no provider runs and it goes to the review queue (`ABSTAIN` or
+`HUMAN_REVIEW`, with `quota_exhausted` in its errors), as over a daily budget: a quota never
+makes anything more automatic. When the call that reaches an organization's quota is counted,
+Mendari logs it and posts one alert to `MENDARI_ALERT_WEBHOOK` (the organization, the quota and
+its limit; no case data): once a day, and once more each time a job at its model account's rate
+limit gave that very call up and reached the quota again when it made it. Quotas start over at
+local midnight (`MENDARI_TIMEZONE`).
 
 **A daily cap per principal.** `MENDARI_PRINCIPAL_DAILY_LIMIT=1000` caps the decisions each
 principal asks for a day: a person, an API key, a Backend Services client, an EHR launch. Each

@@ -901,17 +901,17 @@ open, with six nits. Each was fixed test first:
   while another call has its slice was answered the job as it is and nothing else, so the
   console's loops sent their next advance at once. With the agent store's rate limit on (240
   writes an hour, 60 at once) the Evaluate dialog spent a person's whole allowance in under a
-  second, on a slice that would have ended by itself; with it off it spent its 2,000
-  advances, said the evaluation had stopped, forgot a job that was still running, and made
-  another on its next press, which paid for every case again. Three things changed. The
-  server says the slice is held, beside the job's progress, with the seconds to wait before
-  asking again: 15, the time that limit takes to give one write back, so that waiting costs
-  a caller nothing of its allowance however long the slice is held (a deployment that admits
-  fewer writes an hour is told its own interval; none is told less than 15 s). The console
-  waits them out, the dialog and the job's own button alike, seventeen times in a row at
-  most, as long as one call can hold a slice (250 s), and then gives the job back to the
-  person in the job's own words. And the dialog forgets a job only once it has ended failed:
-  one still running when its loop is spent is kept, and its action stays "Advance again".
+  second, on a slice that would have ended by itself; with it off it spent its 2,000 advances,
+  said the evaluation had stopped, forgot a job that was still running, and made another on its
+  next press, which paid for every case again. Three things changed. The server says the slice
+  is held, beside the job's progress, with the seconds to wait before asking again: 15, the time
+  that limit takes to give one write back, so that waiting costs a caller nothing of its
+  allowance however long the slice is held (a deployment that admits fewer writes an hour is
+  told its own interval; none is told less than 15 s). The console waits them out, the dialog
+  and the job's own button alike, for as long as one call can hold a slice (250 s: seventeen
+  waits of 15 s, 255 s in all), and then gives the job back to the person in the job's own
+  words. And the dialog forgets a job only once it has ended failed: one still running when its
+  loop is spent is kept, and its action stays "Advance again".
 - **A refused try's CPU in a live decision** (n1). Point 4 said a try the account turned away
   gives its CPU back to a bounded agent's second in a run and in a live decision alike; the
   code read the CPU clock only for a run's call. The code was brought to the words: only the
@@ -967,16 +967,16 @@ Left as they are:
   the claim it had renewed: up to 130 s longer than a slice that does not wait, 250 s in all,
   before another call may take the slice.
 - A call that finds a job's slice held is told to ask again in 15 s whatever is left of the
-  other call's claim (its words say how long that is at the most): a slice free a second
-  later is taken up to 15 s after it was free. The console asks seventeen times in a row,
-  255 s, and then shows the job's words and stops: where a colleague's console is advancing
-  the same job, slice after slice, the job goes on there, and the person advances it again
-  here when they choose. Each such ask is one write of the agent store, which the limit has
-  given back by the next. One person who advances a job from two windows has both draw on one
-  allowance: while the second waits (255 s at the most for each press), its asks take what
+  other call's claim (its words say how long that is at the most): a slice free a second later
+  is taken up to 15 s after it was free. The console asks until its waits come to 255 s
+  (seventeen at 15 s), and then shows the job's words and stops: where a colleague's console is
+  advancing the same job, slice after slice, the job goes on there, and the person advances it
+  again here when they choose. Each such ask is one write of the agent store, which the limit
+  has given back by the next. One person who advances a job from two windows has both draw on
+  one allowance: while the second waits (255 s at the most for each press), its asks take what
   the limit gives back, and the first's advances, one a slice, come from the 60 at once. A
-  deployment that admits fewer than 52 such writes an hour is told a wait the console does
-  not make (over 70 s): it shows the job's words at once.
+  deployment that admits fewer than 52 such writes an hour is told a wait the console does not
+  make (over 70 s): it shows the job's words at once.
 - A garbage collection that falls on the deciding thread of a bounded agent's decision is
   counted in its second for its patterns (point 4): a decision for after 0.2.2.
 - So is the pace of a thread that has just slept (point 4): what follows a wait takes the
