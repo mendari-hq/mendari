@@ -1057,16 +1057,19 @@ def _first_line(node: ast.stmt) -> int:
     return min([node.lineno, *(item.lineno for item in decorators)])
 
 
-def suites(source: str | None) -> list[Suite]:
+@functools.lru_cache(maxsize=4096)
+def suites(source: str | None) -> tuple[Suite, ...]:
     """Each function and class `source` defines, at any depth, each before what it holds, with
     the functions and blocks it sits in; none for a source that is not there or does not
-    parse."""
+    parse. Read once for each text (`decided_twice` reads every file of a change twice, and a
+    pull request's run against two bases reads them again): on the largest of main's changes, a
+    file's parse is all the time the move rule takes."""
     if source is None:
-        return []
+        return ()
     try:
         tree = _docstrings_cleaned(ast.parse(source))
     except (SyntaxError, ValueError):
-        return []
+        return ()
     found = []
 
     def walk(
@@ -1111,7 +1114,7 @@ def suites(source: str | None) -> list[Suite]:
                     walk(child, prefix, inside, earlier)
 
     walk(tree, "", ())
-    return sorted(found, key=lambda suite: (suite.first, -suite.last))
+    return tuple(sorted(found, key=lambda suite: (suite.first, -suite.last)))
 
 
 @dataclass(frozen=True)
@@ -1208,15 +1211,15 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     paired with the one of its own name, and is new code where no one of its name, or more than
     one, is there to pair it with. Two moves found are said by how they relate, and every line of
     each is excused (`_said_once`). A file that cannot be read, or does not parse, has no move."""
-    after: dict[str, list[Suite]] = {}
-    before: dict[str, list[Suite]] = {}
+    after: dict[str, Sequence[Suite]] = {}
+    before: dict[str, Sequence[Suite]] = {}
 
-    def suites_after(path: str) -> list[Suite]:
+    def suites_after(path: str) -> Sequence[Suite]:
         if path not in after:
             after[path] = suites(read(path))
         return after[path]
 
-    def suites_before(path: str) -> list[Suite]:
+    def suites_before(path: str) -> Sequence[Suite]:
         if path not in before:
             before[path] = suites(read_before(path))
         return before[path]
@@ -1228,9 +1231,15 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     took = _touching(hunks, "removed", lambda hunk: hunk.old_path, suites_before)
     # What each file the change takes lines out of became: renamed, its new name; deleted, none.
     became_of = {hunk.old_path: hunk.path for hunk in hunks if hunk.old_path is not None}
+    # Each body, and the definitions the change writes and takes out that hold it: `_paired` reads
+    # only those of a written definition's body, so pairing costs one lookup a definition.
+    holding: dict[str, tuple[list[tuple[str, Suite]], list[tuple[str, Suite]]]] = {}
+    for side, touched in enumerate((wrote, took)):
+        for each in touched:
+            holding.setdefault(each[1].inner, ([], []))[side].append(each)
     found: list[Move] = []
     for path, suite in wrote:
-        paired = _paired(suite, wrote, took)
+        paired = _paired(suite, *holding[suite.inner])
         if paired is None:
             continue
         old_path, was = paired
@@ -1303,7 +1312,7 @@ def _touching(
     hunks: Sequence[Hunk],
     side: str,
     path_of: Callable[[Hunk], str | None],
-    suites_of: Callable[[str], list[Suite]],
+    suites_of: Callable[[str], Sequence[Suite]],
 ) -> list[tuple[str, Suite]]:
     """Each definition, with its file, of which the change adds a line (`side` "added", in the
     file after it) or takes one out ("removed", in the file before it)."""
