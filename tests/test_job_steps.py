@@ -25,6 +25,7 @@ Each runs on SQLite and Postgres (`db_target`)."""
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -361,6 +362,108 @@ def test_whichever_session_a_busy_store_refuses_the_job_reaches_its_one_report(
         assert _ledger(world, ended["report_id"]) == wanted, nth  # each case in it once
         assert made.reports() == reports + 1, nth  # and written once
     busy.begin()
+    assert world.db.verify()["ok"]
+
+
+# -- callers at once (re-check 6, n6) ---------------------------------------------------------------
+
+CALLERS = 8
+JOBS_AT_ONCE = 12
+
+
+def test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-check 6's attack, kept (n6). The report's step holds no claim (`_report`), so several
+    calls may reach it together, each having put the job's report together: what keeps them
+    from each writing one is the check inside the report's own transaction (`_finish`: a job no
+    longer running, or with its report named, is answered as it is). No test held that line:
+    taken out, every test of a job's advance passed, and this one counted 54 reports for 12
+    jobs.
+
+    Eight callers advance one job at once, again and again, while a busy store refuses every
+    sixth session: each job still ends in one report, the report a job advanced by one caller
+    on a free store writes, each case in it once."""
+    made = Counted(world, monkeypatch)
+    wanted = _ledger(world, made.to_its_end(made.a_job())["report_id"])
+    backend = made.jobs.store._db
+    opened = [0]
+    count = threading.Lock()
+    busy = threading.Event()
+
+    def sometimes_busy(real: Any) -> Any:
+        @contextmanager
+        def session(*args: Any, **kwargs: Any) -> Iterator[Any]:
+            with count:
+                opened[0] += 1
+                refused = busy.is_set() and opened[0] % 6 == 0
+            if refused:
+                raise StoreBusy("lock")
+            with real(*args, **kwargs) as db:
+                yield db
+
+        return session
+
+    for name in ("session", "atomic", "snapshot"):
+        monkeypatch.setattr(backend, name, sometimes_busy(getattr(backend, name)))
+    reports_before = made.reports()
+    jobs = [made.a_job() for _ in range(JOBS_AT_ONCE)]
+    failures: list[BaseException] = []
+
+    def caller(job_id: str) -> None:
+        try:
+            with tenancy.acting_for(ORG_A):
+                for _ in range(400):
+                    try:
+                        shown = made.jobs.advance(ORG_A, job_id)
+                    except Unavailable:
+                        continue
+                    if shown["state"] in ("done", "failed"):
+                        return
+        except BaseException as error:  # noqa: BLE001 - reported below
+            failures.append(error)
+
+    busy.set()
+    for job_id in jobs:
+        threads = [threading.Thread(target=caller, args=(job_id,)) for _ in range(CALLERS)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(120)
+        assert not any(thread.is_alive() for thread in threads)
+    busy.clear()
+    assert not failures, failures
+    for job_id in jobs:
+        shown = made.jobs.job(ORG_A, job_id)
+        if shown["state"] != "done":  # a claim left behind by a refused release: it runs out
+            made.claim_runs_out(job_id)
+            shown = made.to_its_end(job_id)
+        assert shown["state"] == "done" and shown["done"] == CASES, shown
+        assert _ledger(world, shown["report_id"]) == wanted
+    assert made.reports() == reports_before + JOBS_AT_ONCE  # one report a job, however many call
+    assert world.db.verify()["ok"]
+
+
+def test_two_calls_that_reach_the_report_s_step_together_write_one_report(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same line, held without a race: two calls find every case kept and no report, each
+    reads the job's row and puts the report together, and one writes it. The other meets, in
+    its own transaction, a job that is done with its report named, and answers that job."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    refused_once(monkeypatch, AuditStore, "_insert_report")
+    made.advance(job_id)
+    with pytest.raises(StoreBusy):
+        made.advance(job_id)  # every case kept, and no report: the report's step is next
+    row, reports = made.row(job_id), made.reports()
+    assert (row["state"], row["done"], row["report_id"]) == ("running", CASES, None)
+    order = list(made.jobs._agent(ORG_A, row).manifest.questions)
+    with tenancy.acting_for(ORG_A):
+        first = made.jobs._finish(ORG_A, row, order)
+        second = made.jobs._finish(ORG_A, row, order)  # the row as it read it before the first
+    assert first["state"] == "done" and first["report_id"]
+    assert second == first and made.reports() == reports + 1
     assert world.db.verify()["ok"]
 
 
