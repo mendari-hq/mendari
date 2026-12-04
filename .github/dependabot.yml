@@ -61,6 +61,11 @@ updates:
       # Minor releases and digests still come.
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
+      # nginx's stable line is an even minor (1.30); an odd minor is its mainline. Without this,
+      # Dependabot proposed 1.31.0, an image built months before the stable one it would have
+      # replaced (#398). The stable line's patches still come; the next stable is moved to by hand.
+      - dependency-name: nginx
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   - package-ecosystem: npm # the Hub website
     directory: /hub
