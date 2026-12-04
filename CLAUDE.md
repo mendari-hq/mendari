@@ -18,10 +18,13 @@ uv run pytest -m slow                     # the structural R4 gate over HL7's 5,
 uv run pytest -m older
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
 uv run mendari migrate --db var/mendari.db --check   # what migrating a database would do
-# Postgres backend tests (Mendari's own container; never reuse another project's database).
-# "too many clients" there is the container's connection limit, not a bug: rerun that file alone.
+# Postgres backend tests (Mendari's own container; never reuse another project's database), on
+# the Postgres the installs ship: the suite stops unless the server is the one
+# tests/baselines/postgres.json records. "too many clients" there is the container's connection
+# limit, not a bug: rerun that file alone.
 docker run -d --name mendari-pg-test -e POSTGRES_PASSWORD=mendari-test \
-  -e POSTGRES_DB=mendari_test -p 127.0.0.1:56432:5432 postgres:16-alpine
+  -e POSTGRES_DB=mendari_test -p 127.0.0.1:56432:5432 \
+  postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
 MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test uv run pytest -n 6
 # What a request costs the database, held to baselines (tests/baselines/; CI's round-trips job).
 # Each needs MENDARI_TEST_DATABASE_URL as above; the pooler is PgBouncer in front of that container.

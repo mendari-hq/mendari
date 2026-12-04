@@ -92,6 +92,41 @@ def _worker_postgres(base_url: str, worker: str) -> tuple[str, str | None]:
 
 
 POSTGRES_URL, _WORKER_POSTGRES_DB = _worker_postgres(_BASE_POSTGRES_URL, _XDIST_WORKER)
+# The Postgres the installs ship, which CI's tests run on (tests/baselines/postgres.json, which
+# says how to move it). Wherever the suite runs on Postgres, each session first asks the server
+# what it is (`pytest_sessionstart`), so a CI job that runs tests on Postgres proves which server
+# they ran on, however the job started it.
+INSTALLS_POSTGRES = json.loads((ROOT / "tests" / "baselines" / "postgres.json").read_text())
+
+
+def not_the_installs_postgres(server_version: str, version: str) -> str:
+    """Why a server is not the Postgres the installs ship, from what it says of itself (`SHOW
+    server_version`, `SELECT version()`), each beside what is recorded; nothing when it is."""
+    recorded = INSTALLS_POSTGRES
+    wrong = []
+    if server_version != recorded["server_version"]:
+        wrong.append(f"its version is {server_version!r}, not {recorded['server_version']!r}")
+    if recorded["platform"] not in version:
+        wrong.append(f"its version() names no {recorded['platform']!r}: {version!r}")
+    if not wrong:
+        return ""
+    return (
+        "the Postgres MENDARI_TEST_DATABASE_URL reaches is not the one the installs ship, "
+        f"{recorded['image']} (tests/baselines/postgres.json): {'; '.join(wrong)}. Run the tests "
+        "on that image; or, where the installs moved, move that file with them, as it says"
+    )
+
+
+def _postgres_says(url: str) -> tuple[str, str]:
+    """What the server at `url` says of itself: `SHOW server_version` and `SELECT version()`."""
+    import psycopg
+
+    with psycopg.connect(url, autocommit=True, connect_timeout=10) as connection:
+        server_version = connection.execute("SHOW server_version").fetchone()
+        version = connection.execute("SELECT version()").fetchone()
+    return str(server_version[0] if server_version else ""), str(version[0] if version else "")
+
+
 # A developer's shell may hold a deployment's own systems: its database (Neon's integration
 # exports these), the AI Gateway's key or a Vercel OIDC token (`vercel env pull`), an LLM
 # endpoint and key (and the origins they may be at), the alert webhook, the registry,
@@ -152,8 +187,19 @@ CORE = {
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Every chained insert the suite's stores make is seen, for the pin of what a writer
-    writes (`tests/support/writer_pin.py`), in each process of the run."""
+    """Where the suite runs on Postgres, the server is the one the installs ship
+    (`not_the_installs_postgres`), or the session stops before any test, in words; and every
+    chained insert the suite's stores make is seen, for the pin of what a writer writes
+    (`tests/support/writer_pin.py`), in each process of the run."""
+    if _BASE_POSTGRES_URL:
+        import psycopg
+
+        try:
+            problem = not_the_installs_postgres(*_postgres_says(_BASE_POSTGRES_URL))
+        except psycopg.Error as error:
+            problem = f"MENDARI_TEST_DATABASE_URL names a Postgres that cannot be asked: {error}"
+        if problem:
+            pytest.exit(problem, returncode=pytest.ExitCode.USAGE_ERROR)
     writer_pin.install()
 
 

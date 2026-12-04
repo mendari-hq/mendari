@@ -10,10 +10,11 @@
 # own, to be read before merging (setup-uv and the artifact actions break between majors).
 # Images in workflow `services:` and `docker run` lines are invisible to Dependabot; they are
 # pinned by digest by hand (tests/test_supply_chain.py; CONTRIBUTING.md says how to bump them).
-# CI's Postgres and the installs' are one image (tests/test_supply_chain.py holds them so), so a
-# pull request of Dependabot's that moves only the compose files' Postgres fails until a person
-# moves CI's lines in it too. That cost is meant: Dependabot cannot see CI's images, and CI is
-# to test the Postgres that ships.
+# CI's Postgres and the installs' are one image, recorded in tests/baselines/postgres.json with
+# what the server says of itself (tests/test_supply_chain.py holds every file to it), so a pull
+# request of Dependabot's that moves only the compose files' Postgres fails until a person moves
+# CI's lines, CLAUDE.md's command and that file in it too. That cost is meant: Dependabot cannot
+# see CI's images, and CI is to test the Postgres that ships.
 version: 2
 updates:
   - package-ecosystem: uv # pyproject.toml and uv.lock

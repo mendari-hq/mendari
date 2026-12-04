@@ -98,29 +98,14 @@ hand:
   does not see images in workflow `services:` or `docker run` lines, or the images an action
   pulls for itself (`release.yml`'s emulator, `setup-qemu-action`'s `image`, and builder,
   `setup-buildx-action`'s `driver-opts`), or the secret scan's gitleaks (`scripts/secret_scan.sh`,
-  its one pin), so check those by hand. Postgres is one image in CI and in the installs: move
-  every Postgres of `.github/workflows/` and of `deploy/site` and `deploy/onprem`'s compose files
-  together, in one pull request (`tests/test_supply_chain.py` fails until they match, a pull
-  request of Dependabot's that moves only the compose files among them). Every image a workflow
-  starts, by any container tool, a job's `services:` or `container:`, an action or a compose
-  file it brings up, and every base of an image a workflow or a compose file builds (each
-  `FROM`, `COPY --from=` and `RUN --mount=...,from=` of its Dockerfile; a frontend named by
-  `# syntax=` or `BUILDKIT_SYNTAX` fails), is the installs' Postgres written as they write it,
-  or one of `OTHER_IMAGES` there, with why: a new image, a new base, a new way of starting one,
-  a new action or a workflow of another repository a job calls (`ACTIONS`), a Postgres of the
-  runner's own, and any other place a workflow names Postgres but a connection's address and
-  the client tools fail that test until a person reads them in. A compose command that starts
-  or builds names each file with `-f`, from a folder the test knows: no `cd` or `pushd` in its
-  step, no `defaults.run.working-directory` for its job or workflow, and none of Compose's own
-  `COMPOSE_` variables set. A name is a job's own image only once a build the test reads binds
-  it in that job (`docker build -t`, or `skopeo copy` into Docker of an archive a build of the
-  job wrote), never in another job or before it; any other command that binds a name (`docker
-  tag`, `image tag`, `load`, `import`, `commit`, a `pull` or `save` of a name the job built)
-  fails. A `shell:` other than GitHub's own (`bash`, `sh`, `pwsh`, `python`, `cmd`,
-  `powershell`), a step's or a job's or the workflow's `defaults.run`, fails; a local action
-  (`uses: ./...`) is read as the job's own steps, and one that is not composite fails. It reads a
-  workflow's own lines and its local actions', not a script a step runs or a command run
-  through another program (`bash -c`): start containers in a workflow's own lines.
+  its one pin), so check those by hand. Postgres is one image in CI and in the installs,
+  recorded with what it says of itself in `tests/baselines/postgres.json`: move every Postgres
+  of `.github/workflows/`, of `deploy/site` and `deploy/onprem`'s compose files and of
+  `CLAUDE.md`'s command for the test container, and that file, together, in one pull request
+  (the file says how to read its two figures from the image). `tests/test_supply_chain.py`
+  fails until every Postgres image they name is the one recorded, a pull request of
+  Dependabot's that moves only the compose files among them; and the suite, wherever it runs on
+  Postgres, stops unless the server says it is that one.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves
