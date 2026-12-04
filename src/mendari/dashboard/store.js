@@ -17,7 +17,7 @@
 //   version's author, with the reason.
 // Everything a person typed or uploaded (names, paths, notes, cards) is escaped; a card is text.
 
-import { views, wire } from "./router.js";
+import { route, views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
 import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, orgPin, OWN_REQUEST, state, time, toast, toastError, whileBusy } from "./ui.js";
 
@@ -308,7 +308,7 @@ async function showResults(body) {
     { html: j.agent ? `<code>${esc(j.agent)}</code>` : digestCode(j.digest) },
     { html: `<progress max="${esc(j.total)}" value="${esc(j.done)}" aria-label="${esc(j.done)} of ${esc(j.total)} cases"></progress> ${esc(j.done)} of ${esc(j.total)}` },
     { html: esc(j.state) },
-    { html: j.state === "queued" || j.state === "running" ? `<button type="button" data-advance="${esc(j.id)}">Run</button>` : "" },
+    { html: j.state === "queued" || j.state === "running" ? runButton(j.id) : "" },
   ]);
   body.innerHTML = `<section class="panel"><h2>Datasets</h2>${datasetRows.length
     ? cellTable({ id: "store-datasets", columns: ["Name", "Kind", "Cases", "Schema and label problems", "Added"], rows: datasetRows })
@@ -344,29 +344,51 @@ async function showResults(body) {
     body.dataset.resultsWired = "1";
     body.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-advance]");
-      if (button) {
-        whileBusy(button, "Running…", () => runJob(button.dataset.advance, body))
-          .then(() => (body.isConnected ? showResults(body).then(() => wire(body)) : undefined))
-          .catch((error) => toastError(error.message));
-      }
+      const id = button?.dataset.advance;
+      if (!id || running.has(id)) return; // one loop a job, whichever paint shows its button
+      running.add(id);
+      whileBusy(button, "Running…", () => runJob(id))
+        .finally(() => running.delete(id))
+        .then(() => resultsAgain())
+        .catch((error) => toastError(error.message));
     });
   }
 }
 
 // The job's own button: it asks for the job while its view is shown, and only then (`wanted`,
-// before every advance, after each wait too). Leaving the view stops the asks: the job keeps every
-// case it decided, and its button advances it again from them. The router takes the view's content
-// out of the page as the next view's frame is painted, before anything the next view awaits, so no
-// wait ends between the person's going and its view's going.
+// before every advance, after each wait too): the Agent store's Results tab, as the route says,
+// whatever paint of it is in the page. Choosing another agent in the header paints the view again
+// with the person still on it, and the job goes on (re-check 8, N8-1: the button read the element
+// of the paint that showed it, and stopped). Leaving the view stops the asks: the job keeps every
+// case it decided, and its button advances it again from them. The address changes as the person
+// leaves, before the router paints anything, so no wait ends between the person's going and the
+// route's saying so. The jobs this page runs (`running`) are shown running where the view is
+// painted again, their buttons busy, so that no second loop starts beside the first.
 const WAITING_WORDS = {
   limit: (seconds) => `Waiting ${seconds} s for the model account's rate limit: the job goes on after, while this view is open`,
   held: (seconds) => `Another call is running this job: asking again in ${seconds} s, while this view is open`,
   time: (seconds) => `The job's slice had not the time for a case: asking again in ${seconds} s, while this view is open`,
 };
+const running = new Set();
+const resultsShown = () => {
+  const { view, params } = route();
+  return view === "store" && (params[0] ?? defaultTab()) === "results";
+};
+const runButton = (id) => (running.has(id)
+  ? `<button type="button" data-advance="${esc(id)}" disabled aria-busy="true">Running…</button>`
+  : `<button type="button" data-advance="${esc(id)}">Run</button>`);
 
-async function runJob(id, anchor) {
+// The Results tab as the jobs are now, where it is still shown: after a job's run, in whichever
+// paint of it is in the page.
+function resultsAgain() {
+  const body = $("#store-body");
+  if (body && resultsShown()) return showResults(body).then(() => wire(body));
+  return undefined;
+}
+
+async function runJob(id) {
   let job = null;
-  const wanted = () => anchor.isConnected;
+  const wanted = resultsShown;
   for (let i = 0; i < 1000; i += 1) {
     // At the model account's rate limit the job waits the provider's own time and goes on; where
     // another call holds its slice, the seconds the server says pass before it is asked again.

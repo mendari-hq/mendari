@@ -197,9 +197,11 @@ class Account:
         self.turns_away, self.status = 1, 429
         self.try_cpu_s = 0.0
         self.tries = 0
+        self.lefts: list[float] = []  # what was left of the second as each try began
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.tries += 1
+        self.lefts.append(left())
         if self.turns_away_for is not None and self.tries <= self.turns_away:
             burn(self.try_cpu_s)
             wait = str(self.turns_away_for)
@@ -248,6 +250,7 @@ class Measured:
     ) -> DecisionResult:
         account = self.account
         account.turns_away_for, account.try_cpu_s, account.tries = turns_away_for, try_cpu_s, 0
+        account.lefts = []
         account.turns_away, account.status = turns_away, status
         self.step_cpu_s, self.steps, self.agents = step_cpu_s, 0, self.agents + 1
         agent = pulled(sorter(self.folder / str(self.agents), manifest=asks_a_model_first))
@@ -348,22 +351,39 @@ def test_a_live_decision_whose_every_try_was_turned_away_has_its_second_whole_to
     )
 
 
+NOISE_S = 0.001  # what a thread may spend that another's does not: a miss, a collection
+
+
+@pytest.mark.parametrize("noise", ["none", "an-earlier-decision", "this-decision-before-its-try"])
 @pytest.mark.parametrize("in_a_run", [True, False], ids=["in-a-run-that-waits", "live"])
 def test_a_try_the_provider_s_own_overload_refused_is_counted_as_any_try_is(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_a_run: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_a_run: bool, noise: str
 ) -> None:
     """The line the give-back is drawn on: only what the deployment's own account turned away
     (`429`). A provider's own overload (`529`) is no refusal of the account, and a run counts
     such a call as the agent's, like a live decision does: its try is the deciding thread's
-    work for the agent's call, counted in the second as an answered try's is."""
+    work for the agent's call, counted in the second as an answered try's is.
+
+    Measured inside the one decision, around the try: what was left of the second as the
+    overloaded try began, less what was left as the next began, which holds the try's CPU and
+    nothing of another decision's (re-check 8, N8-3: the difference of two decisions read a
+    collection or a cache miss in the first as a give-back, 0.15 ms short of 0.2 s)."""
     made = Measured(tmp_path, monkeypatch)
-    made.decide(in_a_run=in_a_run)
-    made.decide(in_a_run=in_a_run)
-    left_at_once = made.left
+    answer = Account.__call__
+    noisy = {"earlier": noise == "an-earlier-decision", "before": noise.startswith("this")}
+
+    def with_a_millisecond(self: Account, request: httpx.Request) -> httpx.Response:
+        if noisy["earlier"] or (noisy["before"] and self.turns_away_for is not None):
+            noisy["earlier"] = noisy["before"] = False
+            burn(NOISE_S)  # on the deciding thread, outside the try measured
+        return answer(self, request)
+
+    monkeypatch.setattr(Account, "__call__", with_a_millisecond)
+    made.decide(in_a_run=in_a_run)  # what a process loads once
     overloaded = made.decide(in_a_run=in_a_run, turns_away_for=1, try_cpu_s=TRY_CPU_S, status=529)
     assert overloaded.errors == {} and made.account.tries == 2  # asked once more, and answered
-    cost = left_at_once - made.left
-    assert TRY_CPU_S <= cost < TRY_CPU_S + NOTHING_S
+    cost = made.account.lefts[0] - made.account.lefts[1]
+    assert TRY_CPU_S <= cost < TRY_CPU_S + NOTHING_S, f"the try cost {cost * 1000:.1f} ms"
 
 
 def refused_then_answered(status: int = 429) -> httpx.Client:

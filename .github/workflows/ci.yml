@@ -107,10 +107,11 @@ jobs:
     # through PgBouncer in transaction mode (tests/test_round_trips.py); the same figure for
     # every exclusive session the suite runs (tests/lock_ratchet.py); and decisions a second
     # with the database 1 and 5 ms away (scripts/bench_chain.py). The counts are the same on
-    # any machine. Decisions a second are not: their baseline was taken on a developer's
-    # machine, so this job allows a runner far more room than the baseline's own tolerance
-    # until a baseline taken here replaces it (the measurement is kept as an artifact for that).
-    # Not a required check.
+    # any machine. Decisions a second are not: this job holds a runner to a runner's own
+    # baseline (tests/baselines/bench_chain_ci.json, merged from this job's own measurements,
+    # each kept as an artifact for that), each figure to its own runs' spread and never under
+    # the spread runners showed in a day of this job (13%); at 1 ms a 4-CPU runner's figures are
+    # not steady, and are reported only (tests/baselines/README.md). Not a required check.
     runs-on: ubuntu-latest
     timeout-minutes: 60  # the whole suite on Postgres under the ratchet, then the benchmark
     env:
@@ -178,7 +179,7 @@ jobs:
       - name: Decisions a second with the database 1 and 5 ms away, straight and through the pooler
         run: >-
           uv run python scripts/bench_chain.py
-          --check tests/baselines/bench_chain.json --tolerance 0.4
+          --check tests/baselines/bench_chain_ci.json
           --json bench-chain.json
       - name: Keep the measurement
         if: always()

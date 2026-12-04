@@ -33,16 +33,25 @@ PgBouncer does with it), and any takes a database's name.
 
 `--runs N` measures everything N times and reports each figure's median, with the spread of
 decisions a second over the runs; `--merge A.json B.json ...` puts measurements taken apart
-together the same way (runs of a busy machine's quiet moments, or of a CI runner).
+together the same way (runs of a busy machine's quiet moments, or of a CI runner), their runs
+one after another.
 
-`--check FILE` compares one measurement with a baseline (a `--json` file) and fails when a
+`--check FILE` compares a measurement with a baseline (a `--json` file) and fails when a
 round-trip count rose, or when decisions a second with the database 1 ms or 5 ms away, where
-the delay dominates and the figure is steady, fell below the baseline's by more than the
-tolerance: the baseline's own, which `--runs 5` (or `--merge` of five runs) takes from the
-spread of its runs (`spread_tolerance`), or `--tolerance`. At 0 ms the figure follows the
-machine and its load, and is reported only. `round trip` tells a busy machine from a slow
-change: when one round trip takes much longer than the baseline's on the same path, the
-machine is the cause.
+the delay dominates, fell below the baseline's by more than that figure's tolerance. It
+measures as a baseline is taken, the median of a few runs (`CHECK_RUNS`, unless `--runs` says
+otherwise), so that one run's dip on a shared machine is not read as the code's. Each figure is
+held to its own runs' spread in the baseline (`figure_tolerance`: re-check 8, N8-2, where every
+figure was held to the widest spread of any, and the eight-caller figures, which measure the
+chain's lock, could fall a fifth and pass), at least `MIN_TOLERANCE`; a figure whose runs spread
+wider than `STEADY_SPREAD` is not steady, and is reported only, as the 0 ms ones are, where the
+figure follows the machine and its load. `--tolerance` holds every figure at 1 and 5 ms to the
+one given instead. `round trip` tells a busy machine from a slow change: when one round trip
+takes much longer than the baseline's on the same path, the machine is the cause.
+
+Two baselines are kept (`tests/baselines/README.md`): this machine's (`bench_chain.json`), and
+a CI runner's (`bench_chain_ci.json`, merged from the CI job's own measurements), each with
+what it holds and lets pass written beside each figure (`tolerance`).
 
 Synthetic data only: the demo agent's own example message. Needs Postgres (never another
 project's: `docker ps` first) and, for the pooler rows, PgBouncer; CLAUDE.md has both commands.
@@ -99,13 +108,17 @@ PROCESSES = (1, 2)
 WARM, COUNTED = 6, 5
 # Where the delay dominates, so that decisions a second are steady enough to hold to a baseline.
 CHECKED_DELAYS_MS = (1.0, 5.0)
-# How far below the baseline decisions a second may fall there is the baseline's own tolerance,
-# taken from the spread of its runs (`spread_tolerance`): a baseline is this many runs at least.
+# How far below the baseline each figure there may fall is its own tolerance, taken from the
+# spread of its runs (`figure_tolerance`): a baseline is this many runs at least.
 BASELINE_RUNS = 5
-# However steady those runs were, a baseline allows this much.
+# However steady a figure's runs were, it is allowed this much.
 MIN_TOLERANCE = 0.05
+# A figure whose runs spread wider than this about their median is not steady: reported only.
+STEADY_SPREAD = 0.15
 # A measurement of fewer runs is no baseline; held to as one all the same, it allows this much.
 TOLERANCE = 0.15
+# How many runs `--check` measures, unless `--runs` says: their medians are held to the baseline.
+CHECK_RUNS = 3
 # A round trip this many times the baseline's on the same path says the machine is busier.
 SLOWER_PATH = 1.25
 # A rate nobody reaches: the limiter still takes from its bucket for every decision.
@@ -576,40 +589,70 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
         "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "machine": _machine(),
         "load": load,
-        "runs": args.runs,
+        "runs": len(runs),
         "seconds": args.seconds,
         "tolerance": TOLERANCE,
         "rows": [_median(list(same)) for same in zip(*runs, strict=True)],
     }
-    # Its own tolerance, as a baseline: one given to hold it to another baseline is not it.
-    result["tolerance"] = own_tolerance(result, None if args.check else args.tolerance)
+    # Its own tolerances, as a baseline: one given to hold it to another baseline is not one.
+    held_by(result, None if args.check else args.tolerance, args.floor)
     return result
 
 
-def spread_tolerance(result: dict[str, Any]) -> float | None:
-    """How far below a baseline decisions a second may fall where they are held: the widest
-    spread of those figures over the baseline's own runs, (max - min) / median, rounded up to
-    the next percent and never under MIN_TOLERANCE. A single run falls below the median by at
-    most about half that spread. None under BASELINE_RUNS runs: too few to take a spread from."""
-    if result["runs"] < BASELINE_RUNS:
+def spread(got: dict[str, Any]) -> float | None:
+    """How far a figure's runs spread about their median, (max - min) / median; None for one
+    measured once."""
+    each = got.get("decisions_per_s_runs", [])
+    if len(each) < 2 or not got["decisions_per_s"]:
         return None
-    widest = 0.0
+    return (max(each) - min(each)) / got["decisions_per_s"]
+
+
+def figure_tolerance(
+    result: dict[str, Any], got: dict[str, Any], floor: float = MIN_TOLERANCE
+) -> float | None:
+    """How far below a baseline (`result`) one of its figures (`got`, under a number of callers,
+    at 1 or 5 ms) may fall: the spread of its own runs, rounded up to the next percent and never
+    under `floor` (MIN_TOLERANCE, or a runner's own: CI's runners differ from one another more
+    than one runner's runs show); a single run falls below the median by at most about half the
+    spread, and a check holds a median of runs. None for a figure whose runs spread wider than
+    STEADY_SPREAD: it is not steady, and is reported only. Under BASELINE_RUNS runs there is no
+    spread to take: the baseline's own tolerance (`TOLERANCE`, or one given) holds every
+    figure."""
+    if result["runs"] < BASELINE_RUNS:
+        return float(result.get("tolerance", TOLERANCE))
+    wide = spread(got)
+    if wide is None or wide > STEADY_SPREAD:
+        return None
+    return max(floor, math.ceil(wide * 100 - 1e-9) / 100)
+
+
+def held_by(result: dict[str, Any], given: float | None, floor: float | None = None) -> None:
+    """Write a measurement's own tolerances, the ones it holds another to as a baseline: the one
+    given for every figure (`tolerance`), else each figure's own at 1 and 5 ms (its `tolerance`:
+    `figure_tolerance`, None where it is reported only), none under `floor` (written as the
+    file's `floor`)."""
+    result["tolerance"] = TOLERANCE if given is None else given
+    result["floor"] = MIN_TOLERANCE if floor is None else floor
     for row in result["rows"]:
-        if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
-            continue
         for got in row["callers"].values():
-            each = got["decisions_per_s_runs"]
-            widest = max(widest, (max(each) - min(each)) / got["decisions_per_s"])
-    return max(MIN_TOLERANCE, math.ceil(widest * 100 - 1e-9) / 100)
+            got.pop("tolerance", None)
+            if given is None and float(row["delay_ms"]) in CHECKED_DELAYS_MS:
+                got["tolerance"] = figure_tolerance(result, got, result["floor"])
 
 
-def own_tolerance(result: dict[str, Any], given: float | None) -> float:
-    """A measurement's own tolerance, the one it holds another to as a baseline: the one given,
-    else its runs' spread, else TOLERANCE."""
+def tolerance_of(
+    baseline: dict[str, Any], got: dict[str, Any], given: float | None
+) -> float | None:
+    """What a baseline's figure (`got`, at 1 or 5 ms) holds a measurement to: the tolerance given
+    (`--tolerance`), else its own (`held_by`), else the baseline's (one with no tolerance for
+    each figure: fewer than BASELINE_RUNS runs, or one tolerance given when it was written).
+    None: it is reported only."""
     if given is not None:
         return given
-    spread = spread_tolerance(result)
-    return TOLERANCE if spread is None else spread
+    if "tolerance" in got:
+        return None if got["tolerance"] is None else float(got["tolerance"])
+    return float(baseline.get("tolerance", TOLERANCE))
 
 
 def _median(rows: list[Any]) -> Any:
@@ -628,18 +671,32 @@ def _median(rows: list[Any]) -> Any:
 
 
 def merge(taken: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Measurements taken apart, each of one run of the same settings, as one of that many
-    runs: each figure the median, as `--runs` gives them."""
+    """Measurements taken apart, of the same settings, as one of all their runs: decisions a
+    second each figure's median over every run (each measurement's own runs one after another,
+    `decisions_per_s_runs`), every other figure the median of the measurements' (a measurement
+    of one run is that run; a check's, `CHECK_RUNS` runs, is their medians already)."""
     for each in taken:
-        if each.get("format") != FORMAT or each["runs"] != 1:
-            raise SystemExit(f"--merge takes {FORMAT} files of one run each")
+        if each.get("format") != FORMAT or each["runs"] < 1:
+            raise SystemExit(f"--merge takes {FORMAT} files")
         if [_key(row) for row in each["rows"]] != [_key(row) for row in taken[0]["rows"]]:
             raise SystemExit("--merge takes measurements of the same settings")
+    rows = [_median(list(same)) for same in zip(*(t["rows"] for t in taken), strict=True)]
+    for row, same in zip(rows, zip(*(t["rows"] for t in taken), strict=True), strict=True):
+        for callers, got in row["callers"].items():
+            every: list[float] = [
+                float(value)
+                for kept in same
+                for value in kept["callers"][callers].get(
+                    "decisions_per_s_runs", [kept["callers"][callers]["decisions_per_s"]]
+                )
+            ]
+            got["decisions_per_s_runs"] = every
+            got["decisions_per_s"] = round(statistics.median(every), 3)
     return {
         **taken[-1],
         "load": [run for each in taken for run in each["load"]],
-        "runs": len(taken),
-        "rows": [_median(list(same)) for same in zip(*(t["rows"] for t in taken), strict=True)],
+        "runs": sum(int(each["runs"]) for each in taken),
+        "rows": rows,
     }
 
 
@@ -690,14 +747,33 @@ def show(result: dict[str, Any]) -> None:
             _show(row)
     for row in result["rows"]:
         for callers, got in row["callers"].items():
-            each = got.get("decisions_per_s_runs", [])
-            if len(each) > 1 and got["decisions_per_s"]:
-                wide = (max(each) - min(each)) / got["decisions_per_s"]
+            each, wide = got.get("decisions_per_s_runs", []), spread(got)
+            if wide is not None:
                 print(
                     f"spread  {row['target']:7} {row['delay_ms']:3.0f} ms  {row['processes']} proc "
                     f"{callers:>2} callers: {min(each):8.1f} to {max(each):8.1f} decisions/s "
                     f"({wide:.1%} of the median)"
                 )
+
+
+def holds(baseline: dict[str, Any], given: float | None) -> list[str]:
+    """What a baseline holds a measurement to, figure by figure, and so what it lets pass: each
+    figure at 1 and 5 ms held to its tolerance, or reported only."""
+    said = []
+    for row in baseline["rows"]:
+        if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
+            continue
+        for callers, got in row["callers"].items():
+            allowed = tolerance_of(baseline, got, given)
+            name = f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} proc, {callers}"
+            if allowed is None:
+                said.append(
+                    f"{name} caller(s): reported only (its runs spread wider than "
+                    f"{STEADY_SPREAD:.0%}: not steady)"
+                )
+            else:
+                said.append(f"{name} caller(s): held, a fall of {allowed:.0%} passes")
+    return said
 
 
 # -- holding a measurement to a baseline --------------------------------------------------------
@@ -711,10 +787,10 @@ def check(
     baseline: dict[str, Any], measured: dict[str, Any], tolerance: float | None = None
 ) -> list[str]:
     """What a measurement does worse than the baseline: nothing when it holds. A round-trip
-    count that rose; decisions a second that fell by more than the tolerance where the delay
-    dominates; a setting of the baseline that was not measured; and, whatever the baseline, a
-    count the server and the wire disagree on, which is no count."""
-    allowed = baseline.get("tolerance", TOLERANCE) if tolerance is None else tolerance
+    count that rose; decisions a second that fell by more than the figure's tolerance where the
+    delay dominates (`tolerance_of`: its own, or the one given; a figure that is not steady is
+    reported only); a setting of the baseline that was not measured; and, whatever the
+    baseline, a count the server and the wire disagree on, which is no count."""
     now = {_key(row): row for row in measured["rows"]}
     said = []
     for row in measured["rows"]:
@@ -739,6 +815,9 @@ def check(
         if float(row["delay_ms"]) not in CHECKED_DELAYS_MS:
             continue
         for callers, held in row["callers"].items():
+            allowed = tolerance_of(baseline, held, tolerance)
+            if allowed is None:
+                continue
             was, is_now = held["decisions_per_s"], got["callers"][callers]["decisions_per_s"]
             if is_now < was * (1 - allowed):
                 said.append(
@@ -795,23 +874,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--delays", default=",".join(f"{delay:g}" for delay in DELAYS_MS))
     parser.add_argument("--seconds", type=float, default=8.0, help="each line's measured time")
-    parser.add_argument("--runs", type=int, default=1, help="measure this many times: medians")
+    parser.add_argument(
+        "--runs", type=int, help=f"measure this many times: medians (1; {CHECK_RUNS} to --check)"
+    )
     parser.add_argument(
         "--merge", type=Path, nargs="+", help="measure nothing: put these one-run files together"
     )
     parser.add_argument("--json", type=Path, help="write the measurement here")
     parser.add_argument("--check", type=Path, help="a baseline (a --json file) to hold it to")
     parser.add_argument("--tolerance", type=float, help="instead of the baseline's own")
+    parser.add_argument(
+        "--floor",
+        type=float,
+        help=f"as a baseline: no figure held tighter than this ({MIN_TOLERANCE:g}; a runner's own)",
+    )
     args = parser.parse_args(argv)
     if not args.database_url and not args.merge:
         parser.error("give --database-url (or MENDARI_TEST_DATABASE_URL)")
     args.delays = [float(delay) for delay in args.delays.split(",")]
+    if args.runs is None:  # a check measures as a baseline is taken: the median of a few runs
+        args.runs = CHECK_RUNS if args.check else 1
     baseline = json.loads(args.check.read_text(encoding="utf-8")) if args.check else None
     if baseline is not None and baseline.get("format") != FORMAT:
         parser.error(f"{args.check} is not a {FORMAT} file")
     if args.merge:
         result = merge([json.loads(path.read_text(encoding="utf-8")) for path in args.merge])
-        result["tolerance"] = own_tolerance(result, None if args.check else args.tolerance)
+        held_by(result, None if args.check else args.tolerance, args.floor)
     else:
         # Stopped from outside, it still stops its servers and drops its databases.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
@@ -824,6 +912,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     for line in lower(baseline, result) + busier(baseline, result):
         print(f"note: {line}")
+    for line in holds(baseline, args.tolerance):
+        print(f"held: {line}")
     said = check(baseline, result, args.tolerance)
     for line in said:
         print(f"FAIL: {line}")

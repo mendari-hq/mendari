@@ -124,9 +124,11 @@ class Counts:
         monkeypatch.setattr(AuditStore, "consume_call", count)
 
 
-def held_for(store: AuditStore, seconds: float) -> Callable[[Callable[[], Any]], Any]:
+def held_for(
+    store: AuditStore, seconds: float, org: str = ORG_A
+) -> Callable[[Callable[[], Any]], Any]:
     """A count made while another transaction holds the day's rows of the deployment's `llm`
-    budget and of clinic-a's `eval_llm` quota for `seconds`: another decision's count of its own
+    budget and of `org`'s `eval_llm` quota for `seconds`: another decision's count of its own
     call, on the deployment's one row for the day."""
 
     def act(count: Callable[[], Any]) -> Any:
@@ -138,7 +140,7 @@ def held_for(store: AuditStore, seconds: float) -> Callable[[Callable[[], Any]],
                 db.all(
                     "INSERT INTO org_usage (day, org, metric, count) VALUES (?, ?, ?, 0) "
                     "ON CONFLICT (day, org, metric) DO UPDATE SET count = org_usage.count",
-                    (day, ORG_A, "eval_llm"),
+                    (day, org, "eval_llm"),
                 )
                 db.all(
                     "INSERT INTO provider_usage (day, provider, calls) VALUES (?, ?, 0) "
@@ -218,7 +220,7 @@ class Way:
     kept: int = 2
     set_up: Callable[[pytest.MonkeyPatch], None] = lambda monkeypatch: None
     account: Callable[[Account], None] = lambda account: None
-    counts: Callable[[Counts, AuditStore], None] = lambda counts, store: None
+    counts: Callable[[Counts, AuditStore, str], None] = lambda counts, store, org: None
     on_its_clock: bool = False  # the slice's own time: a job's clock the test moves
     keep: Any = None  # the slice's save, where the way replaces it
     variants: dict[str, str] | None = field(default_factory=lambda: dict(LLM))
@@ -307,7 +309,7 @@ WAYS = [
         kept=3,
         said=("kept 3 cases, and its time ran out while its next case waited for the database",),
         set_up=at_the_edge,
-        counts=lambda counts, store: counts.at.update({10: held_for(store, 3.0)}),
+        counts=lambda counts, store, org: counts.at.update({10: held_for(store, 3.0, org)}),
         on_its_clock=True,
     ),
     Way(
@@ -323,7 +325,7 @@ WAYS = [
             "pays for those calls again, so nothing advances it by itself",
         ),
         set_up=at_the_edge,
-        counts=lambda counts, store: counts.at.update({11: held_for(store, 3.0)}),
+        counts=lambda counts, store, org: counts.at.update({11: held_for(store, 3.0, org)}),
         on_its_clock=True,
     ),
     Way(
@@ -334,7 +336,7 @@ WAYS = [
         lost=0,
         said=("the database was busy", KEPT_2, NOTHING_PAID, JOB_KEEPS_2),
         set_up=short_lock,
-        counts=lambda counts, store: counts.at.update({FIRST: held_for(store, 2.0)}),
+        counts=lambda counts, store, org: counts.at.update({FIRST: held_for(store, 2.0, org)}),
     ),
     Way(
         "a store busy past its own bound part-way through a case",
@@ -344,7 +346,7 @@ WAYS = [
         lost=1,
         said=("the database was busy", KEPT_2, PAYS_AGAIN, JOB_KEEPS_2),
         set_up=short_lock,
-        counts=lambda counts, store: counts.at.update({PART_WAY: held_for(store, 2.0)}),
+        counts=lambda counts, store, org: counts.at.update({PART_WAY: held_for(store, 2.0, org)}),
     ),
     Way(
         "a stop at a case's first call",
@@ -353,7 +355,7 @@ WAYS = [
         error="EvaluationCut",
         lost=0,
         said=("told to stop", KEPT_2, NOTHING_PAID, JOB_KEEPS_2),
-        counts=lambda counts, store: counts.at.update({FIRST: stopped_as_counted(30)}),
+        counts=lambda counts, store, org: counts.at.update({FIRST: stopped_as_counted(30)}),
     ),
     Way(
         "a stop part-way through a case",
@@ -362,7 +364,7 @@ WAYS = [
         error="EvaluationCut",
         lost=1,
         said=("told to stop", KEPT_2, PAYS_AGAIN, JOB_KEEPS_2),
-        counts=lambda counts, store: counts.at.update({PART_WAY: stopped_as_counted(30)}),
+        counts=lambda counts, store, org: counts.at.update({PART_WAY: stopped_as_counted(30)}),
     ),
     Way(
         "a stop whose drain the case under way ends inside",
@@ -550,7 +552,7 @@ def test_a_slice_never_throws_away_a_case_it_decided_whole(
         assert made.status_code == 201, made.text
         job_id = made.json()["id"]
         way.account(account)
-        way.counts(counts, world.db)
+        way.counts(counts, world.db, ORG_A)
         saves = JobStore._keep
         if way.keep is not None:
             monkeypatch.setattr(JobStore, "_keep", way.keep)

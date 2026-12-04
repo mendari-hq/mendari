@@ -922,6 +922,59 @@ def test_leaving_the_results_view_while_its_job_waits_stops_the_job_s_button(
 
 
 @pytest.mark.parametrize("wait", WAITS)
+def test_a_repaint_of_the_results_view_while_its_job_waits_keeps_the_job_s_button_asking(
+    site: Site, wait: str
+) -> None:
+    """Re-check 8's N8-1, kept: the job's own button stopped asking when its own view was painted
+    again with the person still on it (choosing another agent in the header paints the current
+    view again), its check of the view being the element of the paint that showed it. It asks
+    while its view is shown, the Agent store's Results tab, as the route says; and the job it
+    runs is shown running where the view is painted again, its button busy, so that no second
+    loop starts beside the first. After the wait, the console asks again."""
+    roles = ["agent_author", "viewer"]
+    page = site.window(
+        person(site, sub="aria", email="aria@example.org", org=CLINIC_B, roles=roles)
+    )
+    digest = copy(page)
+    store_tab(page, "results")
+    page.get_by_label("Version").select_option(digest)
+    page.get_by_label("Dataset").select_option("name:test")
+    page.get_by_role("button", name="Make the job").click()
+    expect(page.locator("button[data-advance]")).to_have_count(1)
+    job = str(page.locator("button[data-advance]").get_attribute("data-advance"))
+    sent = waiting_once(page, wait)
+    paused(page)
+    page.locator("button[data-advance]").click()
+    expect(page.locator("#toast")).to_contain_text("while this view is open")
+    waits_begun(page, 1)
+    picker = page.locator("#agent-select")
+    values = picker.locator("option").evaluate_all("options => options.map((o) => o.value)")
+    other = next(value for value in values if value and value != picker.input_value())
+    before = page.locator("#store-body").element_handle()
+    picker.select_option(other)
+    for _ in range(500):  # until the view has been painted again: its old body out of the page
+        if not before.evaluate("element => element.isConnected"):
+            break
+        page.wait_for_timeout(20)
+    assert not before.evaluate("element => element.isConnected"), "not painted again"
+    expect(page.locator("#store-body")).not_to_have_attribute("aria-busy", "true")
+    expect(page.locator('.tabs a[data-tab="results"]')).to_have_attribute("aria-current", "page")
+    # The job is shown running in the new paint: its button busy, and pressing it starts nothing.
+    shown = page.locator(f'button[data-advance="{job}"]')
+    expect(shown).to_have_attribute("aria-busy", "true")
+    expect(shown).to_be_disabled()
+    page.clock.run_for(HELD_S * 1000)
+    for _ in range(500):
+        if len(sent) > 1:
+            break
+        page.wait_for_timeout(20)
+    assert len(sent) > 1, "the job's button stopped asking with the person still on its view"
+    expect(page.locator('[data-table="store-jobs"]')).to_contain_text("done", timeout=60_000)
+    assert job_row(site, job)["state"] == "done"
+    expect(page.locator(f'button[data-advance="{job}"]')).to_have_count(0)
+
+
+@pytest.mark.parametrize("wait", WAITS)
 @pytest.mark.parametrize("closed_by", ["Cancel", "Escape", "leaving the view"])
 def test_closing_the_evaluate_dialog_while_its_job_waits_cancels_the_waits(
     site: Site, wait: str, closed_by: str
