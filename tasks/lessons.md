@@ -1322,3 +1322,28 @@ hold (lines two definitions share), measuring on history what the domain left ou
 `tests/test_coverage_floors.py`: `test_the_move_rule_s_verdict_is_the_one_its_record_gives` (it
 fails on b89c0fff's rule, on the reviewer's tried fix of it, and on the same rule with moves found
 by runs, and passes on 100,000 drawn changes of this rule).
+
+## 2026-12-04 - process
+
+### What happened
+The tenth fix round of E0 named the compose file in ci.yml's sandbox steps (`docker compose -f
+docker-compose.yml ...`, the eighth re-check's finding 4) and pushed it after running only the
+three test files it had changed. Two other tests pin those steps' commands word for word
+(`tests/test_ehr_baseline.py`, `tests/test_cds_client_sandbox.py`), and CI's `test (3.12)`,
+`coverage-run (1)` and `coverage-run (3)` failed on them at fc434ec5. The whole suite had been
+started locally twice since, and stopped each time before it ran.
+
+### Root cause
+The tests that read a workflow are not only the workflow's own: a feature's tests pin the steps
+that run that feature, in files named after the feature. A run of the changed files' tests, or of
+the 2026-10-07 lesson's repository-wide files, includes none of them.
+
+### Rule
+A commit that changes a line other files' tests may read (a workflow's step, a compose file, a
+command in the docs) is followed by the whole suite before it is pushed, or each changed line is
+looked for in `tests/` first (`git grep -F` on the line's words). A local run that was stopped
+counts as not run.
+
+### Verification
+Before such a push, the command log shows the whole suite passing at that commit, or the `git
+grep` of each changed line and the tests it found passing.
