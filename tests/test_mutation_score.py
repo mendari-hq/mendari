@@ -1192,6 +1192,23 @@ def annotation_readers(source: str) -> list[str]:
     return sorted(set(found), key=lambda said: (int(said.split()[1].rstrip(":")), said))
 
 
+@functools.cache
+def parsed(source: str) -> ast.Module:
+    """A module's source as `ast` reads it, read once: `handed_on` reads the whole package on
+    each call (nothing changes what it returns)."""
+    return ast.parse(source)
+
+
+@functools.cache
+def imported(source: str) -> tuple[ast.ImportFrom, ...]:
+    """Each `from <module> import ...` of a module's source, but a relative one."""
+    return tuple(
+        node
+        for node in ast.walk(parsed(source))
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level
+    )
+
+
 def module_of(path: str) -> str:
     """A file's module: `src/mendari/core/spec.py` is `mendari.core.spec`, and a package's
     `__init__.py` is the package."""
@@ -1224,7 +1241,8 @@ def handed_on(files: dict[str, str]) -> list[str]:
         path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((ROOT / "src" / "mendari").rglob("*.py"))
     }
-    trees = {path: ast.parse(source) for path, source in {**package, **files}.items()}
+    sources = {**package, **files}
+    trees = {path: parsed(source) for path, source in sources.items()}
     # What each module binds to a gate function, by name: a gate module, its own functions; any
     # module, each name it imports from a module that binds it so, at any remove.
     binds: dict[str, dict[str, str]] = {
@@ -1237,10 +1255,7 @@ def handed_on(files: dict[str, str]) -> list[str]:
         return binds.get(module, {}).get(attribute)
 
     imports = [
-        (module_of(path), node)
-        for path, tree in trees.items()
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module and not node.level
+        (module_of(path), node) for path, source in sources.items() for node in imported(source)
     ]
     while True:
         known = {module: dict(names) for module, names in binds.items()}

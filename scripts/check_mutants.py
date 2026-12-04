@@ -102,7 +102,12 @@ Each run of a string's words (and each f-string with none), each number and each
 function of the gate code is changed by a mutant the job's mutmut makes, and the gate code writes
 no words by an expression's `=`, which none changes (`tests/test_mutation_score.py`,
 `unchanged_literals`, names each): a kind of literal mutmut never mutates, wherever it sits in the
-gate code, fails there, named, as the two strings above and the `=` would have.
+gate code, fails there, named, as the two strings above and the `=` would have. What none of
+mutmut's operators changes anywhere (`MUTMUT_OPERATORS`, and the job's `fstring_words`), in this
+code or any other, no mutant changes here either: a handler's exception (`except ValueError:`), or
+an f-string's conversion (`!r`), say. The score measures what those operators change; the list
+above is of the places in the gate code where they would change something and mutmut makes no
+mutant, and what holds each instead.
 
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
