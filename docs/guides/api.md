@@ -279,7 +279,7 @@ Do not send again:
   (`EvaluationCut`, `EvaluationUnrecorded`, or `JobCaseUnfinished`: a `503` where the slice's
   own time ran out part-way through a case) carries no `Retry-After`, and advancing again pays
   for those calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
-  its `Retry-After`, and sent again pays for nothing twice;
+  its `Retry-After` where its cause has one, and sent again pays for nothing twice;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
   can be a second decision.
