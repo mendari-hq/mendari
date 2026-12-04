@@ -120,13 +120,30 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   progress and the words in `detail`: 15 s, the time that limit takes to give one write back
   (your own interval where you set `store` lower), so waiting costs none of the allowance.
   The console waits that out, from the Agents view's Evaluate dialog and from a job's own
-  button alike, and gives the job back to the person after as long as one call can hold a
-  slice. While it is open, the dialog keeps the job it made until that job has ended: pressed
-  again after a refusal, or once its own advances are spent, it advances that job, where it
-  made a new one that decided, and paid for, every case again. And a job's call that met a busy
-  store once it had the job's step says what the job keeps and what advancing it again does (a
-  `503` `StoreBusy` still, to send again), where it said that nothing was changed: false of a
-  call that had kept the job's last cases before its report's write was refused.
+  button alike, until the other call's claim has ended (`held_s`, in the answer), and then
+  gives the job back to the person. It asks only while the person is there: the job's button
+  while its view is shown, the dialog while it is open, and closing the dialog while it waits
+  cancels its waits; the job keeps what it decided. While it is open, the dialog keeps the job
+  it made until that job has ended: pressed again after a refusal, or once its own advances are
+  spent, it advances that job, where it made a new one that decided, and paid for, every case
+  again. And a job's call that met a busy store once it had the job's step says what the job
+  keeps and what advancing it again does (a `503` `StoreBusy` still, to send again), where it
+  said that nothing was changed: false of a call that had kept the job's last cases before its
+  report's write was refused.
+- **A job's slice holds its job for as long as it can run, and no longer.** A slice whose last
+  case ran to the decision's deadline outlived its claim of two minutes, and a second caller
+  took it, decided the same cases and paid for their calls twice. A slice is one request now,
+  with a time of its own, 290 s (`SLICE_REQUEST_S`: Vercel's 300 s for a request, less 10 s),
+  which its claim on the job covers; every wait of the slice ends inside it, so no slice
+  outlives its claim. It starts a case only where the decision's deadline and the room its
+  save needs still fit (with the deadline at its default, for 20 s; at 270 s, for 11.5 s), and
+  waits for its model account part-way through a case only where that wait fits too; a slice
+  that had no time left for one case starts none and says so, beside the job's progress. A call
+  whose own slice lost the job to another call says how many cases it decided and could not
+  keep (`lost`), never that it did nothing. The alert a reached quota posts from a slice is
+  waited for no longer than the slice's time leaves. And every time named to a person is said
+  as it is, rounded up to the second, where minutes were rounded to the nearest ("ends in 2 min
+  at the latest" of a claim of 150 s).
 - **In an evaluation, a decision's deadline and its latency count the agent's side only.** A
   slow store before a call (its budget's count, its organization's connection) used up the
   decision's deadline, and the call that was never made was counted as the agent's `timeout` in

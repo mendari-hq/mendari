@@ -83,8 +83,10 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
   another call holds (a colleague's console, an advance whose answer was lost) does nothing
   and says so the same way (`held`, with `retry_after`: 15 s, the time the `store` rate limit
   takes to give one write back, or your own limit's interval where you set it lower), which
-  the console waits too, for as long as one call can hold a slice (250 s), before it gives the
-  job back to the person.
+  the console waits too, until the other call's claim has ended (`held_s`; 290 s at the most,
+  the slice's own time, which its claim covers), before it gives the job back to the person. It
+  asks only while the person is on the job's view, or has its Evaluate dialog open: leaving, or
+  closing the dialog, stops the asks, and the job keeps what it decided.
 - **Draft against current.** `GET /api/store/comparisons?draft=…&current=…` pairs two finished
   jobs on the same dataset: each side's figures as k of n with exact intervals, each difference
   with the exact McNemar test (Holm-adjusted over the family listed), the Brier difference with

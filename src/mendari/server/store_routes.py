@@ -663,11 +663,16 @@ def add_store_routes(
         paid calls for: advanced again it pays for them again, so do it only when you mean to
         (ADR-0029). Where another call holds the job's slice (the same job advanced from two
         places, or a call whose answer never came while its slice still runs), this one does
-        nothing and says so beside the job's progress, a `200`: `held`, `retry_after` (15 s:
-        the time the agent store's rate limit takes to give one write back at its default, more
-        where this deployment sets it lower), and the words for a person in `detail`. Waiting
-        that out costs none of your allowance of the agent store's writes, however long the
-        slice is held; advanced at once again, the answer is the same."""
+        nothing and says so beside the job's progress, a `200`: `held`, `held_s` (how long that
+        call's claim still runs, in whole seconds rounded up: a slice's claim covers its whole
+        time and is never renewed, so the slice is free by then at the latest), `retry_after`
+        (15 s: the time the agent store's rate limit takes to give one write back at its
+        default, more where this deployment sets it lower), and the words for a person in
+        `detail`. Waiting that out costs none of your allowance of the agent store's writes,
+        however long the slice is held; advanced at once again, the answer is the same. A call
+        whose own slice lost the job to another call says so the same way, with `lost`, the
+        cases it decided and could not keep; a call whose slice had not the time for one case
+        starts none and answers `short_s`, `retry_after` and `detail`."""
         _, org = person(request)
         try:
             reader = None

@@ -261,7 +261,7 @@ def test_the_longest_a_job_is_held_is_one_figure_the_record_and_the_console_take
         text = path.read_text()
         if which == "the changelog":
             text = text.split("\n## ")[1]  # its newest section, 0.2.2's
-            assert text.startswith("[0.2.2]"), text[:40]
+            assert text.startswith("0.2.2\n"), text[:40]
         assert said in text, f"{which} does not name the figure as the code makes it"
         for each in re.finditer(r"`SLICE_REQUEST_S`", text):
             before = text[max(0, each.start() - 30) : each.start()]

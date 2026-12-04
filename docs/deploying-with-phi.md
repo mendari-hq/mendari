@@ -752,7 +752,9 @@ right (§1, *Behind a proxy*).
 for the same job meanwhile (a colleague's console, or an advance whose answer was lost) does
 nothing and is told to ask again in 15 s: the time the agent store's limit takes to give one
 write back at its default, so the console's waiting spends none of a person's 60 writes at
-once, for the 250 s one call can hold a slice at the most and beyond. Set `store` lower and
+once, for as long as one call can hold a slice, 290 s (`SLICE_REQUEST_S`) at the most, and
+beyond: the answer says when the other call's claim ends (`held_s`), and the console waits that
+long, while the person is on the job's view or has its Evaluate dialog open. Set `store` lower and
 that wait becomes your limit's own interval (`store=60/h`: a minute); set it higher and it
 stays 15 s. Under 52 an hour the wait is longer than the console makes (70 s), and it shows
 the job's words for the person to advance again.
@@ -787,7 +789,7 @@ an evaluation quota, count the calls: each call an evaluation makes counts once,
 your model account turned it away before it answered, and that holds for a job too, whose
 slices may each meet the account's rate limit (the count of a call a slice gave up there is
 given back, and the job counts it when it makes it). A run that is refused at its account's
-limit (the evaluation route past its two minutes of waiting, a limit counted by the hour) has
+limit (the evaluation route past its 130 s of waiting, a limit counted by the hour) has
 counted, beside the calls it made, the call each of its workers gave up: eight at the most on
 the evaluation route, one for a command run with one worker. Over a quota a decision is still
 made and recorded, but no provider runs and it goes to the review queue (`ABSTAIN` or
@@ -831,7 +833,13 @@ a call that would start after it is not made (no key fetched, no budget used), a
 way, its retry included, waits only for what remains. Either is recorded as `timeout`, so the
 decision goes to a person; the local providers still answer, so a keyword safety screen still
 flags a possible emergency. Keep it below your platform's limit on a request, with room for the
-audit write: on Vercel, `maxDuration` is 300 s (`vercel.json`). A request that makes several
+audit write: on Vercel, `maxDuration` is 300 s (`vercel.json`). An evaluation job's slice is one
+request too, of 290 s (`SLICE_REQUEST_S`: that limit less 10 s), which its claim on the job covers;
+it starts a case only where the deadline and 8.5 s for its save still fit, and waits for your
+model account part-way through a case only where that wait fits too. With the deadline at its
+default a slice starts cases for 20 s and may wait 130 s part-way through one; at 270 s it starts
+cases for its first 11.5 s and cannot wait part-way through one, so set a long deadline only
+where your agent needs it. A request that makes several
 decisions (a CDS Hooks order hook's draft orders) gives each its own deadline. On a CDS hook or a
 SMART launch, an agent's linked reads from the EHR (a note's Binary, a followed reference) use
 the same deadline first, and the remote calls get what they leave: set it with both in mind.
@@ -988,9 +996,10 @@ store, which keeps the cases it decides and goes on at the account's pace (the c
 the time the job says, beside its progress or as `JobWaiting`; a caller of your own that
 advances it sooner has that call turned away, unbilled). A job stops, with a refusal you must
 act on (`JobCaseUnfinished`), where it dropped a case it had paid calls for: most often because
-one case makes more calls than your account answers in the two minutes a slice may wait part-way
-through it (raise the limit), or because the limit is one counted by the hour or the day
-(advance the job again once it allows).
+one case makes more calls than your account answers in the 130 s a slice may wait part-way
+through it (raise the limit), or less where a long decision deadline leaves a slice no room to
+wait (below), or because the limit is one counted by the hour or the day (advance the job again
+once it allows).
 While an evaluation waits it uses your account's whole pace, so **live decisions on the same
 key are turned away and go to a person for as long as it runs**. If that matters, give
 evaluations a key of their own (`mendari eval` reads the same settings: another account behind

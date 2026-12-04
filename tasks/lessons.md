@@ -1,5 +1,58 @@
 # Lessons
 
+## 2026-12-04 - architecture
+
+### What happened
+A job's slice held its job by a claim of two minutes, renewed only for a wait part-way through a
+case. A slice decides for 20 s and then the case under way, which may take the decision's whole
+deadline and Mendari's own waits besides: alive and well, it outlived its claim, and a second
+caller took the slice and paid for its cases again (re-check 7, R7-1). The overlap was old; the
+fix of the round before (a caller that finds the slice held asks again every 15 s) made the
+second caller come at the claim's end, every time.
+
+### Root cause
+The claim's length was a figure of its own, chosen beside the work it guards, not derived from
+it. The work's waits were each bounded, but not in all, so nothing bounded the work under the
+claim. And a fix that brought a second caller was not checked against the end of every lease it
+could now meet.
+
+### Rule
+A lease covers the longest the work it guards can run, derived from that work's own bounds, in
+one place, and every other figure that rests on it (a client's patience, the record's number)
+is taken from that place, never restated. Where the work's waits are bounded each but not in
+all, the lease is the work's own time limit, and every wait inside the work is held to end
+inside it, the work starting nothing it has not the time to finish. A change that brings a new
+caller to a shared thing is checked against the end of every lease and claim it can now reach.
+
+### Verification
+`tests/test_job_claim.py` (the reviewer's reproduction; a slice past the old claim at the real
+figures with a caller every 15 s; each wait held; the one figure, restated nowhere).
+
+## 2026-12-04 - testing
+
+### What happened
+The Evaluate dialog's "still wanted" check was its form being in the page. A dialog closed is
+taken out of the page by its `close` event a moment later, and a wait that ended in that moment
+asked once more: the test of the fix caught it, on a stopped clock, where a real clock makes
+the moment rare. The same round's rule test for a pace's figures had held a figure by its name
+on any object (re-check 7, n4), and passed with the figure read nowhere.
+
+### Root cause
+Both checks read a state that follows the one that matters (the page after the dialog; a name
+after an object), and is true for a while, or for other things, when the one that matters is
+not.
+
+### Rule
+A check reads the state it is about, the one that changes at once (`dialog.open`, the address),
+never one that follows it on a later event. A rule test holds its property on the objects it is
+about, and a second test holds that every name those objects go by is one it reads; each is
+proven by taking out the one thing it guards.
+
+### Verification
+`tests/browser/test_agent_store.py` (each wait, the button and the dialog, closed by Cancel and
+by Escape); `tests/test_account_pace.py` (the rule, and the names), and the reviewer's
+`n5_rule_by_name.sh`, which fails at this head for `Pace.answered` and `Pace.began`.
+
 ## 2026-12-04 - testing
 
 ### What happened

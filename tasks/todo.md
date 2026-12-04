@@ -154,7 +154,19 @@ automated.
     nothing read, and one part no test held. Fixed in the ninth round (2026-12-04), each with
     the test that fails without it, on `main` as merged with Postgres 16.16 (#408). The
     proof's list was made from the round's diff this time, hunk by hunk.
-  - [ ] An independent re-check of the ninth round; merge; release 0.2.2 (the first signed
+  - [x] A seventh re-check (2026-12-04) found each of the sixth's findings closed as reported,
+    R6-1's family holding in Chromium against the real server, and one cost the ninth round made
+    the expected outcome of R6-1's own scenario (R7-1: a slice still running when its claim of
+    two minutes ran out was taken over by a second caller, which asks every 15 s since R6-1, and
+    its cases' calls paid for twice), with four nits: "this one did nothing" said of a call that
+    had paid for cases it lost, "at the latest" rounded down, the job's button asking after its
+    view was left, and a rule that held a figure by its name. Fixed in the tenth round, each
+    with the test that fails without it: a slice is one request with a time of its own, 290 s
+    (`SLICE_REQUEST_S`, Vercel's 300 s less 10 s), which its claim covers, never renewed, every
+    wait of the slice inside it; the console waits for the claim it found (`held_s`) and asks
+    only while the person is there. The benchmark's baseline was taken again (29 round trips a
+    decision, where it said 30).
+  - [ ] An independent re-check of the tenth round; merge; release 0.2.2 (the first signed
     release: the owner approves `ghcr`, then `pypi`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
     patterns counts only their own work. Today a garbage collection that falls on the deciding

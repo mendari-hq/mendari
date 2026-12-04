@@ -692,7 +692,7 @@ class JobStore:
         has no slice to hold, so a claim still on its row is one nobody gave back, never
         another call's work. A last step (`db.last_step`), as a claim given back is: a slice
         that fails as a stop's drain ends still writes it, where it was given a millisecond and
-        the claim held the slice for its two minutes."""
+        the claim held the slice for its whole time."""
         with last_step(), self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
             if claim is None:

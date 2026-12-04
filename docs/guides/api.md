@@ -253,13 +253,22 @@ Do not send again:
   calls for, and advancing it pays for them again, so do it only when you mean to. Where
   another call holds the job's slice (the same job advanced from two places, or an advance
   whose answer never came while its slice still runs), `advance` does nothing and says so
-  beside the job's progress, a `200` with `held: true`, `retry_after` and `detail`. The wait
-  is 15 s: the time the agent store's rate limit takes to give one write back at its default
-  (240 an hour, 60 at once), so a caller that waits what it is told has one write of its
-  allowance in use at any moment, the advance it just sent, however long the slice is held
-  (250 s at the most for one call: seventeen such waits). A deployment that admits fewer
-  writes an hour answers its own interval, and none answers less than 15 s. Advanced again
-  at once, the answer is the same, and sixty such advances spend the whole allowance;
+  beside the job's progress, a `200` with `held: true`, `held_s`, `retry_after` and `detail`.
+  `held_s` is how long that call's claim still runs, in whole seconds rounded up: a slice is
+  one request, and its claim covers the slice's whole time and is never renewed, so the slice
+  is free by then at the latest (290 s (`SLICE_REQUEST_S`) at the most). The wait is 15 s: the
+  time the agent store's rate limit takes to give one write back at its default (240 an hour,
+  60 at once), so a caller that waits what it is told has one write of its allowance in use at
+  any moment, the advance it just sent, however long the slice is held. A deployment that
+  admits fewer writes an hour answers its own interval, and none answers less than 15 s.
+  Advanced again at once, the answer is the same, and sixty such advances spend the whole
+  allowance. Two answers more leave the job as it was and say so beside its progress: a call
+  whose own slice lost the job to another call (it ran past its claim, on a machine too loaded
+  to run it) answers `lost`, the cases it decided and could not keep, whose calls are counted
+  and paid for again as the job goes on, with `held` as above while that call holds it; and a
+  call whose slice had not the time for one case (what it read first took the time a case may
+  need) starts none, gives the slice back, and answers `short_s` (what a case may take),
+  `retry_after` and `detail`;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
   can be a second decision.

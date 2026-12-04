@@ -229,7 +229,8 @@ Read from the code and measured on 2026-11-28:
      agent, the deployment's allow-list and its key are read before the call begins, and a wait
      there that runs out is `store_busy`. Where the count reaches an organization's quota the
      deployment says so on the call's path too, its alert posted to the webhook and recorded: all
-     the budget's hook does is such a wait, wherever a provider calls it. One that does not run
+     the budget's hook does is such a wait, wherever a provider calls it (in a job's slice, held
+     to the slice's time: below). One that does not run
      out (a pooled connection waited for ten seconds, inside its bound) marks nothing, and a
      deadline that counted it left the service less than its time, or none: past the deadline the
      call that was never made failed as `timeout`, the agent's, in a run that was kept. A live
@@ -303,14 +304,48 @@ Read from the code and measured on 2026-11-28:
      beside the job's progress where it kept cases (`retry_after`), as `JobWaiting`, a `429`,
      where it kept none. The console waits it out either way, so the next slice's call is
      answered. A refusal part-way through a case, which has calls paid for, is waited out for 130
-     s in all, the slice's claim renewed by each wait before it is made, so that a slice outlives
-     its claim no sooner for having waited and no other call takes it meanwhile. Where even that
-     does not fit, the case is dropped with its usage written, and the answer is
+     s in all, where the case, its wait made, still ends inside the slice's own time (below).
+     Where it does not fit, the case is dropped with its usage written, and the answer is
      `JobCaseUnfinished`, a `429` with no `Retry-After` that nothing advances the job from by
      itself: decided again, the case's calls are paid for again, so a person decides to. A job
      thus gets to its end, each call paid for once, or stops at such a refusal: it never pays for
      the same calls again unasked. And it counts each of its calls once, as one run does, however
-     its slices fall. A call is counted against the day's budget and its organization's quota
+     its slices fall.
+   - A slice's claim covers the slice, always. Another call that asks for the job finds the
+     slice held for as long as its claim runs, and a claim that runs out is the next call's to
+     take, which decides the same cases again and pays for their calls again. So no slice
+     outlives its claim: a slice is one request, and has a time of its own from its call's first
+     look at the job, 290 s (`SLICE_REQUEST_S`): what the platform lets one request take
+     (`REQUEST_LIMIT_S`: Vercel ends a function at 300 s, its `maxDuration`) less 10 s for what
+     the request does around the slice (sign-in, its rate limit and its slot before; its answer
+     after). Its claim holds the job for exactly that, and is never renewed, and every wait of
+     the slice ends inside it, leaving the case under way its agent's whole deadline and the
+     slice's last steps their room (8.5 s: the count of a call it gave up given back, the reads of
+     its cases' inputs chained and its cases kept, each a first try of 2 s and the pool's check of
+     a connection half a second more, and a second for the work between): a case is started only
+     where its agent's whole deadline and that room still fit; each wait of Mendari's own on the
+     database (its reads, the counts and reads before each call) ends by what is left
+     (`deadline.agents_left`, `db.within`), and one that would end later is a busy store's
+     (`store_busy`), which cuts the slice; a wait for the model account is made only where it
+     fits; and the alert a reached quota posts on a call's path is waited for no longer
+     (`db.time_left`), its post going on, on a thread of its own, recorded when it ends. A
+     deadline counts the agent's side only in a run, so a case's time is its agent's deadline
+     and Mendari's waits, each of them bounded but not in all: what bounds them in all is the
+     slice's time, which is the claim's. Renewing the claim before each case to cover that
+     case's worst case comes to the same, since the worst case of every case reaches the
+     slice's end; a smaller cover would need a bound on the store's waits in a case below their
+     own, which would cut a slice the store answered slowly, and pay for its cases again. The
+     arithmetic against the platform's limit: with the deadline at its default (120 s) a slice
+     starts cases for its first 20 s, and its last, begun at 20 s, ends by 140 s and Mendari's
+     waits, with up to 130 s of waiting for the account part-way through it: 270 s, inside the
+     slice's 290 s with its 8.5 s of last steps, and the request inside Vercel's 300 s. At the
+     longest deadline a deployment may set (270 s) a slice starts cases for its first 11.5 s
+     only, and a wait for the account part-way through a case has no room left (`JobCaseUnfinished`,
+     `time`); at any deadline, a slice whose first reads left no time for one case starts none,
+     gives its claim back, and says so (`short_s`, with the same 15 s to wait). So the longest one
+     call can hold a job is that one figure, 290 s, and a call that finds the slice held is told
+     when that claim ends (`held_s`): it ends the slice at the latest, and the console waits for
+     it and no longer. A call is counted against the day's budget and its organization's quota
      before it is sent, and the one the account turned away, which ended the slice and which the
      slice did not wait for, was never answered and is made again in a later slice: its count is
      given back when the slice ends, from the quota and the budget in one transaction, on the day
@@ -454,14 +489,22 @@ Read from the code and measured on 2026-11-28:
     refusal it asks one call at a time for a minute, so such a run takes longer than its cases
     over eight.
   - A job advances at the account's pace: a slice may last its 20 s, the case under way, and
-    130 s of waiting part-way through it. A case that makes more calls than the account answers
-    in that time stops the job with a refusal a person must act on. At the limit a job costs
-    one refused call a window beyond its own calls, unbilled and counted against nothing: the
-    call by which a slice learns its account is closed. A caller that advances the job before
-    the time it was told costs itself one more each time, counted against nothing either. A
-    call that finds the job's slice held by another call is told to ask again in 15 s, and the
-    console does: a job advanced from two places goes at the pace of the one that has its
-    slice, and the other waits up to 15 s longer than it need for a slice that was free.
+    130 s of waiting part-way through it, all inside its own time, 290 s (`SLICE_REQUEST_S`),
+    which its claim covers. A case that makes more calls than the account answers in that time
+    stops the job with a refusal a person must act on. At the limit a job costs one refused call
+    a window beyond its own calls, unbilled and counted against nothing: the call by which a
+    slice learns its account is closed. A caller that advances the job before the time it was
+    told costs itself one more each time, counted against nothing either. A call that finds the
+    job's slice held by another call is told to ask again in 15 s, and when that call's claim
+    ends, and the console waits: a job advanced from two places goes at the pace of the one that
+    has its slice, and the other waits up to 15 s longer than it need for a slice that was free.
+    Where the decision's deadline is set long, a slice has less of its time to start cases in
+    and to wait for its account: at 270 s, the longest, it starts cases for its first 11.5 s and
+    waits for its account part-way through a case not at all, so a job of quick cases takes more
+    slices (more of the agent store's writes) and one at its account's limit stops at a case it
+    had paid calls for where a shorter deadline would wait. A slice killed (its process gone)
+    holds its job for its claim, up to 290 s from its first look, where it held it 120 s, and 250
+    s where it had waited.
   - Live decisions on the same key pay for it. While a run waits at its account's limit the
     account is at its limit, and a live decision's call there is turned away, asks once more
     after 2 s at most, and the decision goes to a person: for as long as the run takes, where a
@@ -908,9 +951,9 @@ open, with six nits. Each was fixed test first:
   that limit takes to give one write back, so that waiting costs a caller nothing of its
   allowance however long the slice is held (a deployment that admits fewer writes an hour is
   told its own interval; none is told less than 15 s). The console waits them out, the dialog
-  and the job's own button alike, for as long as one call can hold a slice (250 s: seventeen
-  waits of 15 s, 255 s in all), and then gives the job back to the person in the job's own
-  words. And the dialog forgets a job only once it has ended failed: one still running when its
+  and the job's own button alike, for as long as one call can hold a slice (250 s then:
+  seventeen waits of 15 s, 255 s in all; the seventh re-check made it the claim's own end,
+  below), and then gives the job back to the person in the job's own words. And the dialog forgets a job only once it has ended failed: one still running when its
   loop is spent is kept, and its action stays "Advance again".
 - **A refused try's CPU in a live decision** (n1). Point 4 said a try the account turned away
   gives its CPU back to a bounded agent's second in a run and in a live decision alike; the
@@ -932,6 +975,51 @@ open, with six nits. Each was fixed test first:
   and a rule holds each figure a pace keeps to a reader. And the check that keeps calls which
   reach a job's report together from each writing one was held by no test (n6): it is held by
   two, on both databases.
+
+**The seventh re-check.** A ninth engineer found every finding of the sixth closed as it was
+reported, R6-1's family holding in Chromium against the real server for everything the brief
+named, one cost that the sixth's fix turned from a chance into the expected outcome of its own
+scenario, and four nits. Each was fixed test first:
+
+- **A live slice past its claim** (R7-1). A slice's claim held its job for two minutes, renewed
+  only for a wait part-way through a case, while a slice decides cases for 20 s and then the case
+  under way, which may take the deployment's whole deadline (up to 270 s) and Mendari's own
+  waits besides, which a run's deadline does not count. A slice alive and well ran past its
+  claim, and a second caller (who asks every 15 s since R6-1) took the slice, decided the same
+  cases and paid for their calls twice: reproduced scaled (a claim of a second, a call of a
+  second and a half, the second caller at 1.1 s), and at the real figures with the claims'
+  clock moved (the eighth ask, two minutes after the first look, took the slice). The claim
+  covers the slice now, always: a slice has a time of its own, 290 s (`SLICE_REQUEST_S`), the
+  platform's limit on a request less 10 s, which its claim covers, never renewed, and every
+  wait of the slice ends inside it (point 4). The longest one call holds a job is that one
+  figure: the console takes it from the server (`held_s`, the end of the claim it found) and
+  keeps no figure of its own, and a test holds that nothing restates it.
+- **"This one did nothing"** (n1), said of a call whose own slice had lost the job to another
+  call, having decided cases whose calls were paid for and counted. Such a call says what it
+  did now (`lost`: the cases it decided and could not keep, their calls counted, and paid for
+  again as the job goes on), and who holds the slice until when, or that it is free; "did
+  nothing" is said only where a call's first look found the slice held.
+- **"At the latest", rounded down** (n2). A time named to a person was rounded to the nearest
+  minute from two minutes on: a claim of 149 s or 150 s "ended in 2 min at the latest", and the
+  130 s a slice waits part-way through a case read "no more than 2 min in all". Every such time
+  is said as it is, to the second, rounded up (`errors.span`), held over every word a job and a
+  run say at 119, 121, 149, 150 and 250 s. The other times the package names to a person (a rate
+  limit's `Retry-After`, the seconds to midnight) were rounded up already.
+- **The console's waits outlived the person's view** (n3). The job's own button went on asking
+  after its view was left, while it waited for a held slice or for the account's limit, and
+  ran the job with nobody there. The console asks for a job only while the person is still
+  there: the button while its view is shown, the Evaluate dialog while it is open, and closing
+  the dialog while it waits (Cancel, Escape, leaving the view) is how its waits are cancelled.
+  The tests found two more doors of it: a dialog asked once more where its wait ended between
+  its closing and its taking out of the page, and the button now reads the address, which says
+  the view is left the moment the person goes.
+- **A rule that held a figure by its name** (n4). The rule that each figure a pace keeps is read
+  counted a read of the figure's name on any object, and seven of the thirteen names are read on
+  others: it counts a read only on the object that keeps the figure now, and a second test holds
+  every name the package binds a pace to. With the one read of `Pace.answered`, or of
+  `Pace.began`, taken out, it fails.
+- **The benchmark's baseline** held a decision to 30 round trips, where the code takes 29 since
+  a gain older than the round: taken again, so that a return to 30 fails.
 
 Left as they are:
 
@@ -966,20 +1054,47 @@ Left as they are:
   worker at the most, unbilled (eight on the evaluation route; with eight workers a command
   counted five in one run and eight in another, with one worker one). Nothing of such a run
   is kept, so nothing gives those counts back; a job gives its one back because it goes on.
-- A slice killed while it waits part-way through a case (its function ended) holds its job for
-  the claim it had renewed: up to 130 s longer than a slice that does not wait, 250 s in all,
-  before another call may take the slice.
+- A slice killed (its function ended, its process gone) holds its job for its claim, which
+  covers the slice's whole time from its first look: up to 290 s (`SLICE_REQUEST_S`) before
+  another call may take the slice, where the claim of 120 s held it that long, and up to 130 s
+  more for a slice that had waited part-way through a case. A stop gives the claim back as a
+  last step, as before.
+- A slice's own time is measured from its call's first look at the job. What the request did
+  before (sign-in, its rate limit, its slot, the route's read of the job) is outside it, in the
+  10 s the platform's limit keeps besides: on a store so slow there that it takes longer, the
+  platform may end the slice before its own time, its claim then running out at its end, as it
+  ends any request, with what its calls used unwritten.
+- Each wait of a slice ends inside its time, and a database wait that would end later is a busy
+  store's (`store_busy`): near the end of a slice's time a store that answers slowly cuts the
+  slice, which keeps none of its cases and gives its claim back, where it would have run past
+  its claim. The work between the slice's waits (its rules, its policy, its ledger) is not
+  waited and not bounded: the room its last steps keep has a second for it, which a machine
+  loaded past running it may not keep.
+- With a long decision deadline a slice has little of its time left to start cases in and none
+  to wait for its account part-way through a case (at 270 s: cases begun in its first 11.5 s,
+  and no such wait): a job of quick cases takes more slices, and one at its account's limit stops
+  at a case it had paid calls for, where a shorter deadline would wait (the refusal says so,
+  `time`). A slice whose first reads left it no time for one case starts none and says so.
+- The alert a reached quota posts from a job's slice is waited for no longer than the slice's
+  time leaves; its post goes on, on a thread of its own, and is recorded when it ends. A process
+  that ends before then loses it unrecorded, as one that ended during the post did.
 - A call that finds a job's slice held is told to ask again in 15 s whatever is left of the
-  other call's claim (its words say how long that is at the most): a slice free a second later
-  is taken up to 15 s after it was free. The console asks until its waits come to 255 s
-  (seventeen at 15 s), and then shows the job's words and stops: where a colleague's console is
-  advancing the same job, slice after slice, the job goes on there, and the person advances it
-  again here when they choose. Each such ask is one write of the agent store, which the limit
-  has given back by the next. One person who advances a job from two windows has both draw on
-  one allowance: while the second waits (255 s at the most for each press), its asks take what
-  the limit gives back, and the first's advances, one a slice, come from the 60 at once. A
-  deployment that admits fewer than 52 such writes an hour is told a wait the console does not
-  make (over 70 s): it shows the job's words at once.
+  other call's claim (its words and `held_s` say how long that is at the most): a slice free a
+  second later is taken up to 15 s after it was free. The console asks until its waits pass the
+  end of the claim it first found (290 s (`SLICE_REQUEST_S`) at the most), and then shows the
+  job's words and stops: where a colleague's console is advancing the same job, slice after
+  slice, the job goes on there, and the person advances it again here when they choose. Each
+  such ask is one write of the agent store, which the limit has given back by the next. One
+  person who advances a job from two windows has both draw on one allowance: while the second
+  waits (until that claim's end, for each press), its asks take what the limit gives back, and
+  the first's advances, one a slice, come from the 60 at once. A deployment that admits fewer
+  than 52 such writes an hour is told a wait the console does not make (over 70 s): it shows the
+  job's words at once.
+- The console asks for a job only while the person is still there: the job's own button while
+  its view is shown, the Evaluate dialog while it is open. Leaving the view, or closing the
+  dialog while its job waits (which is how its waits are cancelled), stops the asks; the job
+  keeps everything it kept, and is advanced again from it. A dialog closed and opened again
+  makes a new job, as before: the first stays under Results with its own button.
 - A garbage collection that falls on the deciding thread of a bounded agent's decision is
   counted in its second for its patterns (point 4): a decision for after 0.2.2.
 - So is the pace of a thread that has just slept (point 4): what follows a wait takes the
