@@ -953,8 +953,9 @@ open, with six nits. Each was fixed test first:
   told its own interval; none is told less than 15 s). The console waits them out, the dialog
   and the job's own button alike, for as long as one call can hold a slice (250 s then:
   seventeen waits of 15 s, 255 s in all; the seventh re-check made it the claim's own end,
-  below), and then gives the job back to the person in the job's own words. And the dialog forgets a job only once it has ended failed: one still running when its
-  loop is spent is kept, and its action stays "Advance again".
+  below), and then gives the job back to the person in the job's own words. And the dialog
+  forgets a job only once it has ended failed: one still running when its loop is spent is
+  kept, and its action stays "Advance again".
 - **A refused try's CPU in a live decision** (n1). Point 4 said a try the account turned away
   gives its CPU back to a bounded agent's second in a run and in a live decision alike; the
   code read the CPU clock only for a run's call. The code was brought to the words: only the

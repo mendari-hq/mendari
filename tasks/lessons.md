@@ -53,6 +53,25 @@ proven by taking out the one thing it guards.
 by Escape); `tests/test_account_pace.py` (the rule, and the names), and the reviewer's
 `n5_rule_by_name.sh`, which fails at this head for `Pace.answered` and `Pace.began`.
 
+## 2026-12-04 - process
+
+### What happened
+The same round changed the dialog's check a second time (from its form in the page to whether it
+is open), in the file that makes the check, and the action dialog's own comment in another file
+went on naming the first. Nothing ran it: it was found by reading the round's whole diff once
+more before the proof (fix 10, `635806f6`).
+
+### Root cause
+The second change was made where the mechanism is, and the words about it live elsewhere too;
+nobody searched for them.
+
+### Rule
+A change that replaces a mechanism searches the tree for the words that name the old one (its
+key phrase, `git grep`) and corrects each in the same commit: comments, docstrings, the record.
+
+### Verification
+`git grep -n "form no longer in the page"` finds nothing.
+
 ## 2026-12-04 - testing
 
 ### What happened
