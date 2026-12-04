@@ -262,6 +262,25 @@ class StoreBusy(Unavailable):
         super().__init__(message or f"{said}. Nothing was changed: try again in a moment.")
 
 
+class OutOfTime(StoreBusy):
+    """A wait on the store's database that the time of the work it was part of ended, before the
+    store's own bound for it would have (`core/db.py` `within(..., own=True)`: a job's slice,
+    whose claim covers its time). Not a busy store: the store may well have answered inside its
+    own bound, where the work had not that long left. A `StoreBusy` all the same to every place
+    a wait that ran out stops a call (`providers.base.store_busy` marks the run with it), so
+    that the work it was part of tells it apart where it ends, and says what it means there in
+    its own words (`evals/store_jobs.py`: the slice ends at the case under way, every case
+    before it kept; re-check 8, R8-1). Its own words are for anything else that meets it."""
+
+    def __init__(self, wait: StoreWait):
+        super().__init__(
+            wait,
+            message="The time of the work this was part of ran out while it waited for "
+            f"{_WAITED[wait]}, before the database's own bound for that wait: nothing of that "
+            "wait's transaction was changed.",
+        )
+
+
 def usage_said(calls_unkept: int, its: str = "its") -> str:
     """What the refusal of paid work that was not kept says of its remote calls' usage: written
     to the usage ledger, or how many calls it could not be written for either. `its` is the
@@ -382,11 +401,17 @@ class EvaluationUnrecorded(StoreBusy):
     """An evaluation was run, its model calls paid for, and it could not be kept (ADR-0029): a
     remote call's daily budget could not be counted while it ran (a busy store), so the call was
     not made and the run's figures would count it as an answer that failed, which reads safer
-    than the agent is; or its report (a job's slice: its cases) met a busy store and was tried
-    again for as long as its deadline allowed. No report is saved and none of its cases kept;
-    what its remote calls used is in the usage ledger (`calls_unkept` counts the calls whose
-    usage the ledger could not keep either). A route answers `503`, and the security log says
-    `eval.unrecorded`."""
+    than the agent is; or its report met a busy store and was tried again for as long as its
+    deadline allowed. No report is saved; what its remote calls used is in the usage ledger
+    (`calls_unkept` counts the calls whose usage the ledger could not keep either). A route
+    answers `503`, and the security log says `eval.unrecorded`.
+
+    A job's slice (`work` "slice") says it in the job's own words (`said`: `slice_cut`,
+    `slice_unkept`): a slice so cut keeps the cases it decided whole before the case under way,
+    and one whose save met the busy store keeps none of its own. `paid_again`: advancing the
+    job again would pay again for calls already paid (a case under way part-way through, cases
+    a save could not keep), so the route answers with no `Retry-After` and nothing sends it
+    again by itself (re-check 8, R8-2)."""
 
     def __init__(
         self,
@@ -395,13 +420,17 @@ class EvaluationUnrecorded(StoreBusy):
         calls_unkept: int = 0,
         work: FigureWork = "evaluation",
         kept: str | None = None,
+        said: str | None = None,
+        paid_again: bool = False,
     ):
         self.calls_unkept = calls_unkept
         self.work = work
+        self.paid_again = paid_again
         spoken = _FIGURE_WORK[work]
         super().__init__(
             wait,
-            message=f"{spoken.named} ran but could not be kept, so {spoken.nothing}: the "
+            message=said
+            or f"{spoken.named} ran but could not be kept, so {spoken.nothing}: the "
             f"database was busy. {usage_said(calls_unkept, spoken.its)} Try again in a moment."
             + (f" {kept}" if kept else ""),
         )
@@ -759,7 +788,13 @@ class EvaluationCut(Unavailable):
 
     The same holds for every other figure computed from an agent's answers, each a run too
     (`work`: an agent's behaviour tests, a written evaluation's texts, a probe, a calibration's
-    fit): the refusal names the work and says what keeping it would have said wrong."""
+    fit): the refusal names the work and says what keeping it would have said wrong.
+
+    A job's slice (`work` "slice") is cut at the case under way: the cases it decided whole
+    before that one are kept, and it says so in the job's own words (`said`: `slice_cut`).
+    `paid_again`: that case had calls paid for, which advancing the job again pays for again,
+    so the route answers with no `Retry-After` and nothing sends it again by itself (re-check
+    8, R8-2)."""
 
     def __init__(
         self,
@@ -768,15 +803,19 @@ class EvaluationCut(Unavailable):
         calls_unkept: int = 0,
         road: str | None = None,
         work: FigureWork = "evaluation",
+        said: str | None = None,
+        paid_again: bool = False,
     ):
         self.cause = cause
         self.reason: CutReason = cause.reason
         self.status = cause.status
         self.calls_unkept = calls_unkept
         self.work = work
+        self.paid_again = paid_again
         spoken, advice = _FIGURE_WORK[work], cause.advice_of(work)
         super().__init__(
-            f"{spoken.named} {spoken.was} cut short, so {spoken.nothing}: {spoken.wrong}. "
+            said
+            or f"{spoken.named} {spoken.was} cut short, so {spoken.nothing}: {spoken.wrong}. "
             f"{usage_said(calls_unkept, spoken.its)} {advice[0].upper()}{advice[1:]}."
             + (f" {road}" if road else "")
         )
@@ -801,6 +840,8 @@ def cut_refusal(
     road: str | None = None,
     work: FigureWork = "evaluation",
     kept: str | None = None,
+    said: str | None = None,
+    paid_again: bool = False,
 ) -> Unavailable:
     """The refusal of work whose figures are an agent's, which the deployment cut short
     (`refused`: what marked its run, `providers.base.Run.cut_short`): `EvaluationUnrecorded` for
@@ -809,19 +850,116 @@ def cut_refusal(
     kept. `road` is said only of a run that waited for its model account and gave a wait up
     (`AccountRefused.turned`), by the road that asked for it (None: that asking again starts
     the work over, `starts_over`). `kept` is said whatever cut the work: what stays all the
-    same (a job's slice: the cases the job decided before it)."""
+    same. A job's slice says all of it in its own words instead (`said`, `slice_cut`), and
+    whether advancing again pays again for calls already paid (`paid_again`)."""
     if isinstance(refused, StoreBusy):
-        return EvaluationUnrecorded(refused.wait, calls_unkept=calls_unkept, work=work, kept=kept)
+        return EvaluationUnrecorded(
+            refused.wait,
+            calls_unkept=calls_unkept,
+            work=work,
+            kept=kept,
+            said=said,
+            paid_again=paid_again,
+        )
     if isinstance(refused, Cut):
         waited = isinstance(refused, AccountRefused) and refused.turned is not None
-        said = [road or starts_over(work)] if waited else []
+        spoken = [road or starts_over(work)] if waited else []
         return EvaluationCut(
             refused,
             calls_unkept=calls_unkept,
-            road=" ".join([*said, *([kept] if kept else [])]) or None,
+            road=" ".join([*spoken, *([kept] if kept else [])]) or None,
             work=work,
+            said=said,
+            paid_again=paid_again,
         )
     return refused
+
+
+def _cases(count: int) -> str:
+    return "1 case" if count == 1 else f"{count} cases"
+
+
+def slice_cut(
+    refused: Unavailable,
+    *,
+    under_way: bool,
+    paid: bool,
+    kept: int,
+    done: int,
+    total: int,
+    calls_unkept: int,
+) -> str:
+    """What a job's slice the deployment cut short says (`evals/store_jobs.py`; re-check 8,
+    R8-2), in a person's words: where it was cut (at the case it was deciding, `under_way`, or
+    before its next case), what cut it (`refused`: a busy store, or a `Cut` and its advice), the
+    `kept` cases it decided whole before that and kept, whether the case under way had calls
+    paid for (`paid`: advanced again, the job pays for them again, so nothing advances it by
+    itself), what its calls used, and what the job keeps (`done` of `total`)."""
+    busy = isinstance(refused, StoreBusy)
+    if under_way:
+        why = (
+            "the database was busy, so a call that case needed was not made"
+            if busy
+            else "the deployment stopped a call that case needed"
+        )
+        said = [
+            f"This slice of the job was cut short at the case it was deciding, which is not "
+            f"kept: {why}, and its figures would count the calls it had left as answers that "
+            "failed, which reads safer than the agent is."
+        ]
+    else:
+        said = ["This slice of the job was cut short before its next case."]
+    if kept:
+        before = " before that one" if under_way else ""
+        said.append(f"The {_cases(kept)} it decided{before} {'is' if kept == 1 else 'are'} kept.")
+    elif under_way:
+        said.append("It had decided no case before that one.")
+    if under_way and paid:
+        said.append(
+            "That case had calls paid for: advanced again, the job decides it again from its "
+            "first call and pays for those calls again, so nothing advances it by itself."
+        )
+    elif under_way:
+        said.append("Nothing of that case was paid for.")
+    said.append(usage_said(calls_unkept))
+    if busy:
+        said.append("Advance the job again in a moment.")
+    else:
+        advice = refused.advice_of("slice") if isinstance(refused, Cut) else ""
+        if advice:
+            said.append(f"{advice[0].upper()}{advice[1:]}.")
+    said.append(
+        f"The job keeps the {done} of {total} cases it has decided: advanced again, it goes on "
+        "from them."
+    )
+    return " ".join(said)
+
+
+def slice_unkept(*, decided: int, paid: bool, done: int, total: int, calls_unkept: int) -> str:
+    """What a job's slice says whose save could not complete (`evals/store_jobs.py`; re-check 8,
+    R8-2): it decided `decided` cases whole and could not keep them, the database busy for as
+    long as its time allowed; whether their calls were paid for (`paid`: advanced again, the job
+    pays for them again, so nothing advances it by itself); what they used; what the job keeps
+    (`done` of `total`)."""
+    them, their = ("it", "its") if decided == 1 else ("them", "their")
+    cases = "that case" if decided == 1 else "those cases"
+    said = [
+        f"This slice of the job decided {_cases(decided)} and could not keep {them}: the "
+        f"database was busy while it saved {them}, for as long as its time allowed.",
+        usage_said(calls_unkept),
+    ]
+    if paid:
+        said.append(
+            f"{their.capitalize()} calls were paid for: advanced again, the job decides {cases} "
+            f"again and pays for {their} calls again, so nothing advances it by itself."
+        )
+    else:
+        said.append(f"Nothing of {them} was paid for: advance the job again in a moment.")
+    said.append(
+        f"The job keeps the {done} of {total} cases it has decided: advanced again, it goes on "
+        "from them."
+    )
+    return " ".join(said)
 
 
 def job_waits(turned: TurnedAway, *, done: int, total: int) -> str:
@@ -877,18 +1015,42 @@ def job_held(
     )
 
 
-def job_short(*, done: int, total: int, case_s: float, again_s: float) -> str:
-    """What a job's slice that started no case says (`evals/store_jobs.py` `_Slice.short_s`;
-    re-check 7, R7-1): what it read first left less of its time than one case may take with
-    the slice's last steps (`case_s`), so it decided nothing and paid for nothing; the job keeps
-    what it decided, and goes on when advanced again."""
+def job_short(
+    *,
+    done: int,
+    total: int,
+    case_s: float,
+    again_s: float,
+    ran_out: bool = False,
+    kept: int = 0,
+) -> str:
+    """What a job's slice that had not the time for its next case says (`evals/store_jobs.py`
+    `_Slice.short_s`): what it read first left less of its time than one case may take with its
+    first waits and the slice's last steps (`case_s`), so it started none (re-check 7, R7-1); or
+    (`ran_out`) its time ran out while its next case waited for the database, before any call of
+    that case was made, after it kept `kept` cases (re-check 8, R8-1). Either way nothing of
+    that case was decided or paid for; the job keeps what it decided, and goes on when advanced
+    again."""
+    if ran_out:
+        took = (
+            f"This call's slice kept {_cases(kept)}, and its"
+            if kept
+            else "This call took the job's slice, and its"
+        )
+        return (
+            f"{took} time ran out while its next case waited for the database, before any call "
+            "of that case was made (the database was slow to answer, and a slice is one "
+            "request). Nothing of that case was decided or paid for, and the slice is free "
+            f"again. The job keeps the {done} of {total} cases it has decided. Advance it again "
+            f"in {span(again_s)}: it goes on from them."
+        )
     return (
         "This call took the job's slice and started no case: a case may take "
-        f"{span(case_s)} with the slice's last steps, and what the slice read first had left it "
-        "less of its time than that (the server, or its database, was slow to answer). Nothing "
-        "was decided or paid for, and the slice is free again. The job keeps the "
-        f"{done} of {total} cases it has decided. Advance it again in {span(again_s)}: it goes "
-        "on from them."
+        f"{span(case_s)} with its first waits and the slice's last steps, and what the slice "
+        "read first had left it less of its time than that (the server, or its database, was "
+        "slow to answer). Nothing was decided or paid for, and the slice is free again. The job "
+        f"keeps the {done} of {total} cases it has decided. Advance it again in "
+        f"{span(again_s)}: it goes on from them."
     )
 
 
@@ -911,28 +1073,37 @@ class JobWaiting(Unavailable):
 
 class JobCaseUnfinished(Unavailable):
     """An evaluation job's slice that dropped a case it had paid calls for (ADR-0029, point 4;
-    `evals/store_jobs.py`): this deployment's own model account's rate limit turned a call away
-    part-way through the case, with a wait the slice could not make. `why` says which: the
-    provider named a time longer than a run waits for one refusal (`refusal`: a limit counted
-    by the hour or the day); the waits the slice made past its first 20 s, with this one, pass
-    what a request waits in all (`patience`); or the case, this wait made, would end past the
-    slice's own time, which its claim on the job covers (`time`: a slice is one request, and a
-    case may take its agent's whole deadline after the wait). The calls the case had made are
-    in the usage ledger (`calls_unkept` counts those it could not keep either) and the case is
-    not kept; the cases decided before it are. Advanced again, the job decides that case again
-    from its first call and pays for those calls again: so a route answers `429` with no
-    `Retry-After`, the provider's time in its words, and nothing advances the job again by
-    itself: a person decides to. `kept` is how many cases this slice kept: with none, and the
-    slice's patience or its time spent, one case of the job makes more calls than the account
-    answers in the time a slice may wait, and advancing again would pay the same and stop at the
-    same place. `slice_s` is a slice's own time (`store_jobs.SLICE_REQUEST_S`). `command`: the
-    job runs an agent this deployment serves from disk, which `mendari eval` can run too."""
+    `evals/store_jobs.py`): a wait part-way through the case that the slice could not make, or
+    that its own time ended.
+
+    Most often this deployment's own model account's rate limit turned a call away (`turned`).
+    `why` says which bound the wait was past: the provider named a time longer than a run waits
+    for one refusal (`refusal`: a limit counted by the hour or the day); the waits the slice
+    made past its first 20 s, with this one, pass what a request waits in all (`patience`); or
+    the case, this wait made, would end past the slice's own time, which its claim on the job
+    covers (`time`: a slice is one request, and a case may take its agent's whole deadline
+    after the wait). A route answers it `429`.
+
+    Or (`turned` None, `why` "time") the slice's own time ran out while the case waited for the
+    database (`core/db.py` `OutOfTime`): not a busy store, whose own bound had not run out, and
+    not the account's. A route answers it `503` (re-check 8, R8-1).
+
+    The calls the case had made are in the usage ledger (`calls_unkept` counts those it could
+    not keep either) and the case is not kept; the cases decided before it are. Advanced again,
+    the job decides that case again from its first call and pays for those calls again: so a
+    route answers with no `Retry-After`, the provider's time in its words, and nothing advances
+    the job again by itself: a person decides to. `kept` is how many cases this slice kept: with
+    none, and the slice's patience or its time spent at the account's limit, one case of the
+    job makes more calls than the account answers in the time a slice may wait, and advancing
+    again would pay the same and stop at the same place. `slice_s` is a slice's own time
+    (`store_jobs.SLICE_REQUEST_S`). `command`: the job runs an agent this deployment serves
+    from disk, which `mendari eval` can run too."""
 
     status = 429
 
     def __init__(
         self,
-        turned: TurnedAway,
+        turned: TurnedAway | None,
         *,
         done: int,
         total: int,
@@ -947,6 +1118,27 @@ class JobCaseUnfinished(Unavailable):
         self.kept = kept
         self.why = why
         self.calls_unkept = calls_unkept
+        if turned is None:
+            # The slice's own time, at a wait on its database (`OutOfTime`).
+            self.status = 503
+            kept_said = (
+                f"The {_cases(kept)} this slice decided before it "
+                f"{'is' if kept == 1 else 'are'} kept."
+                if kept
+                else "This slice had decided no case before it."
+            )
+            super().__init__(
+                "This job could not finish a case: the slice's own time ran out while the case "
+                f"waited for the database part-way through it (a slice is one request, of "
+                f"{span(slice_s)}, and the database did not answer in what was left of it). The "
+                f"case is not kept. {kept_said} {usage_said(calls_unkept)} Advanced again, the "
+                "job decides that case again from its first call and pays for those calls "
+                "again, so nothing advances it by itself. The job keeps the "
+                f"{done} of {total} cases it has decided. Advance it again when the database "
+                "answers in time: a shorter decision deadline (`MENDARI_DECISION_DEADLINE_S`) "
+                "leaves a slice more of its time to wait in."
+            )
+            return
         named = turned.named_s
         said = "" if named is None else f" and said to ask again in {span(named)}"
         limit = "the account's limit"

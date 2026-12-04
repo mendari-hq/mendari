@@ -219,7 +219,11 @@ def retry_headers(error: MendariError) -> dict[str, str]:
     to the services the server calls and a host short of what one needs (drawn between 1 and 3
     s: sent again, another instance takes it, or this one once it has room). None where asking
     again soon changes nothing (a store that writes nothing, the deployment's own egress or
-    credentials, which a person sets right)."""
+    credentials, which a person sets right), and none where it would pay again for calls already
+    paid (a job's slice cut part-way through a case, or whose save could not keep its cases:
+    `paid_again`), so that no client sends it again by itself (re-check 8, R8-2)."""
+    if isinstance(error, EvaluationCut | EvaluationUnrecorded) and error.paid_again:
+        return {}
     cause = error.cause if isinstance(error, EvaluationCut) else error
     spent = isinstance(error, ProviderError) and error.code in _SPENT
     if isinstance(error, RateLimited):
@@ -286,13 +290,13 @@ def log_job(error: JobWaiting | JobCaseUnfinished) -> None:
     the provider's own time (`log_waiting`; a slice that kept cases says the same from its
     route, `server/store_routes.py`), `eval.unrecorded` for a case it had paid calls for and
     dropped (`rate_limited`; as `count`, the remote calls whose usage the ledger could not keep
-    either)."""
+    either); and for one the slice's own time ended part-way, at a wait on its database
+    (`time`, re-check 8, R8-1)."""
     if isinstance(error, JobWaiting):
         log_waiting(provider_s(error.turned.named_s))
         return
-    security_log.event(
-        "eval.unrecorded", outcome="error", reason="rate_limited", count=error.calls_unkept
-    )
+    reason = "rate_limited" if error.turned is not None else "time"
+    security_log.event("eval.unrecorded", outcome="error", reason=reason, count=error.calls_unkept)
 
 
 def answered(error: Unavailable) -> Unavailable:

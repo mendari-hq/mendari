@@ -632,3 +632,96 @@ def test_store_busy_says_which_wait_ran_out_and_nothing_else() -> None:
         assert error.wait == wait
         assert isinstance(error, MendariError)
         assert "try again" in str(error)
+
+
+# -- the work's own time is not a busy store (re-check 8, R8-1) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "instant_s, own, wait_is",
+    [
+        (0.3, True, "OutOfTime"),  # the work's own time, shorter than the lock's bound
+        (0.3, False, "StoreBusy"),  # the same instant, a patience the work has with its store
+        (3.0, True, "StoreBusy"),  # its own time longer: the lock's own bound ran out first
+    ],
+    ids=["its-own-time-first", "a-patience-first", "the-store-s-bound-first"],
+)
+def test_a_wait_its_own_time_ended_is_that_time_s_and_not_a_busy_store(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, instant_s: float, own: bool, wait_is: str
+) -> None:
+    """A wait whose bound was the instant of the work it is part of (`within(..., own=True)`: a
+    job's slice), because that left it less than the store's own bound, and which ran out, is
+    that time's (`OutOfTime`), never a busy store's: here a count behind a row held, the lock's
+    own bound 1 s. Where the instant is a patience (`own` off), or where the store's own bound
+    comes first, it is a busy store's (`StoreBusy`), as it was. Either way it ends by the
+    sooner of the two."""
+    from mendari.errors import OutOfTime
+
+    bounded(monkeypatch, lock_wait_s="1", pool="1")
+    store = AuditStore(db_target)
+    try:
+        with (
+            budget_row_held(store, db_target),
+            timed() as took,
+            pytest.raises(StoreBusy) as busy,
+            db_module.within(time.monotonic() + instant_s, own=own),
+        ):
+            store.consume("llm", daily_limit=None)
+        # Postgres ends a statement waiting for a lock at whichever of its two bounds comes
+        # first, and the instant is each's where it is the sooner: the lock's, or the statement's.
+        assert type(busy.value).__name__ == wait_is and busy.value.wait in ("lock", "statement")
+        assert isinstance(busy.value, OutOfTime) == (wait_is == "OutOfTime")
+        assert min(instant_s, 1.0) - 0.1 <= took() < min(instant_s, 1.0) + MARGIN_S, took()
+    finally:
+        store.close()
+
+
+def test_a_statement_and_a_connection_its_own_time_ended_are_that_time_s(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same for a statement past what the work's own time left it, and for a connection of
+    the pool waited for past it (Postgres): `OutOfTime`; past the store's own bound, as before,
+    `StoreBusy`. A server that stops answering is the store's whatever the bound (`_WATCHDOG`)."""
+    from mendari.errors import OutOfTime
+
+    if not postgres(db_target):
+        pytest.skip("SQLite has no statement bound, and no pool")
+    bounded(monkeypatch, statement_s="30", pool="1", connect_wait_s="30")
+    store = AuditStore(db_target)
+    try:
+        with (
+            pytest.raises(StoreBusy) as busy,
+            db_module.within(time.monotonic() + 0.3, own=True),
+            store._db.session(exclusive=False) as db,
+        ):
+            db.all("SELECT pg_sleep(3)")
+        assert type(busy.value) is OutOfTime and busy.value.wait == "statement"
+        with (
+            pytest.raises(StoreBusy) as busy,
+            db_module.within(time.monotonic() + 0.3),
+            store._db.session(exclusive=False) as db,
+        ):
+            db.all("SELECT pg_sleep(3)")
+        assert type(busy.value) is StoreBusy and busy.value.wait == "statement"
+        release, holding = threading.Event(), threading.Event()
+
+        def holder() -> None:  # the one reader's connection, held
+            with store._db.session(exclusive=False):
+                holding.set()
+                release.wait(10)
+
+        thread, _ = in_thread(holder)
+        assert holding.wait(5)
+        try:
+            with (
+                pytest.raises(StoreBusy) as busy,
+                db_module.within(time.monotonic() + 0.3, own=True),
+                store._db.session(exclusive=False),
+            ):
+                pass
+            assert type(busy.value) is OutOfTime and busy.value.wait == "connection"
+        finally:
+            release.set()
+            thread.join(5)
+    finally:
+        store.close()

@@ -519,7 +519,9 @@ def test_a_slice_cut_short_says_what_the_job_keeps_never_that_nothing_was_saved(
     stop here; a quota, a full pool the same) was refused in the evaluation route's words: "The
     evaluation was cut short, so nothing of it was saved", and to "send it again". The job
     keeps every case its earlier slices decided, and advanced again it goes on from them: the
-    slice says so, and what to do is to advance the job."""
+    slice says so, and what to do is to advance the job. Told to stop before its first case, it
+    says it was cut short before its next case (re-check 8, R8-2: a slice cut keeps the cases it
+    decided whole before, and says which case it was cut at)."""
     made = Counted(world, monkeypatch)
     job_id = made.a_job()
     assert made.advance(job_id)["done"] == 1
@@ -529,11 +531,10 @@ def test_a_slice_cut_short_says_what_the_job_keeps_never_that_nothing_was_saved(
     monkeypatch.setattr(deadline, "_STOP", None)
     assert made.row(job_id)["done"] == 1
     assert str(refused.value) == (
-        "This slice of the job was cut short, so none of its cases was kept: its cases would "
-        "count the calls it had left as answers that failed, which reads safer than the agent "
-        "is. What its model calls used is counted. This server was told to stop while it ran: "
-        "advance the job again, and another instance takes it, or this one once it is back. "
-        "The job keeps the 1 of 2 cases it has decided: advanced again, it goes on from them."
+        "This slice of the job was cut short before its next case. What its model calls used is "
+        "counted. This server was told to stop while it ran: advance the job again, and another "
+        "instance takes it, or this one once it is back. The job keeps the 1 of 2 cases it has "
+        "decided: advanced again, it goes on from them."
     )
     assert (refused.value.work, refused.value.reason, refused.value.status) == (
         "slice",
@@ -551,11 +552,15 @@ def test_a_slice_a_busy_store_would_not_keep_says_what_the_job_keeps_too(
     monkeypatch.setattr(JobStore, "_keep", always_busy)
     with pytest.raises(EvaluationUnrecorded) as refused:
         made.advance(job_id)
+    # Its one case decided with local variants: nothing of it was paid for, so the refusal may
+    # be sent again as it is (re-check 8, R8-2).
     assert str(refused.value) == (
-        "This slice of the job ran but could not be kept, so none of its cases was kept: the "
-        "database was busy. What its model calls used is counted. Try again in a moment. The "
-        "job keeps the 1 of 2 cases it has decided: advanced again, it goes on from them."
+        "This slice of the job decided 1 case and could not keep it: the database was busy while "
+        "it saved it, for as long as its time allowed. What its model calls used is counted. "
+        "Nothing of it was paid for: advance the job again in a moment. The job keeps the 1 of "
+        "2 cases it has decided: advanced again, it goes on from them."
     )
+    assert not refused.value.paid_again
 
 
 # -- a busy store met after something was kept speaks the job's words (re-check 6, n4) -------------

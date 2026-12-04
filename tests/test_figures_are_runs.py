@@ -753,15 +753,33 @@ def test_every_place_an_agent_is_asked_is_inside_a_run_or_named_with_why_not() -
         assert opens, f"{file}: {opener} opens no run for {helper}"
 
 
+# A function that opens a run and hands the run's cause on, by the name it reads it with, to the
+# function of its file that ends in the refusal: a job's slice keeps the cases it decided whole
+# before the case under way (re-check 8, R8-2), so `_slice` returns its run's cut (`ended`,
+# `run.cut_short()`) and `advance`, which keeps those cases first, raises the refusal of every
+# cut but the two that end a slice with a wait to ask again (its account's limit, its own time).
+HANDED_ON = {"evals/store_jobs.py: _slice": "advance"}
+
+
+def _called(function: ast.AST) -> set[str]:
+    return {
+        str(getattr(node.func, "id", getattr(node.func, "attr", None)))
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+    }
+
+
 def test_every_figure_s_run_ends_in_its_refusal() -> None:
     """Each function that opens a run nobody waits on (`measuring(waits=True)`) hands the run
     to `not_cut_short` once its decisions are made (or raises `cut_refusal` itself: the fits',
-    which have no decisions, and a job's slice, which keeps what it decided before): a run that
+    which have no decisions), or hands the run's cut to the function that ends in the refusal
+    (`HANDED_ON`: a job's slice, which keeps what it decided whole before the cut): a run that
     was marked and whose figures were made all the same would be the defect over again."""
     ends = {"not_cut_short", "cut_refusal", "unrecorded"}
     missing = []
     for path in sorted(PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = {f.name: f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)}
         for function in ast.walk(tree):
             if not isinstance(function, ast.FunctionDef):
                 continue
@@ -775,11 +793,13 @@ def test_every_figure_s_run_ends_in_its_refusal() -> None:
                 )
                 for node in ast.walk(function)
             )
-            names = {
-                getattr(node.func, "id", getattr(node.func, "attr", None))
-                for node in ast.walk(function)
-                if isinstance(node, ast.Call)
-            }
+            where = f"{path.relative_to(PACKAGE).as_posix()}: {function.name}"
+            names = _called(function)
+            if where in HANDED_ON:  # its run's cut read, and ended in the refusal by its caller
+                caller = functions[HANDED_ON[where]]
+                assert "cut_short" in names, where
+                assert function.name in _called(caller) and _called(caller) & ends, where
+                continue
             if patient and not names & ends:
-                missing.append(f"{path.relative_to(PACKAGE).as_posix()}: {function.name}")
+                missing.append(where)
     assert missing == []

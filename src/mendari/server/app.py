@@ -43,7 +43,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.checkpoint import checkpoint_key
 from mendari.core.connections import ConnectionStore
 from mendari.core.connections import enabled as connections_enabled
-from mendari.core.db import time_left
+from mendari.core.db import WAIT_ROOM_S, time_left
 from mendari.core.decision import CallBudget, Decision, QuotaReached
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
@@ -1020,9 +1020,11 @@ def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached
 
     Where the call's waits have a time of their own to end by (`db.time_left`: a job's slice,
     whose claim covers its time, or a stop's drain), the call waits for the post no longer than
-    that: the post goes on, on a thread of its own, and is recorded when it ends (re-check 7,
-    R7-1: a webhook that said nothing held a slice past what its time left, and its name's
-    lookup is bounded by nothing of the post's own)."""
+    that, less a first try of a wait (`db.WAIT_ROOM_S`), which the call's own waits after it keep
+    (re-check 8, R8-1: an alert that took what was left of a slice's time left the next count of
+    its case a millisecond): the post goes on, on a thread of its own, and is recorded when it
+    ends (re-check 7, R7-1: a webhook that said nothing held a slice past what its time left,
+    and its name's lookup is bounded by nothing of the post's own)."""
 
     def alert(org: str, metric: str, limit: int) -> None:
         security_log.event("quota.reached", outcome="limited", reason=metric, org=org, count=limit)
@@ -1053,7 +1055,7 @@ def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached
             return
         posting = threading.Thread(target=post, name="mendari-quota-alert", daemon=True)
         posting.start()
-        posting.join(left)
+        posting.join(max(left - WAIT_ROOM_S, 0.0))
 
     return alert
 

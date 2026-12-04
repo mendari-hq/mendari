@@ -109,7 +109,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
-from mendari.errors import MendariError, NotMigrated, StoreBusy, WriterFenced, WritesRefused
+from mendari.errors import (
+    MendariError,
+    NotMigrated,
+    OutOfTime,
+    StoreBusy,
+    WriterFenced,
+    WritesRefused,
+)
 from mendari.providers.deadline import stops_at
 
 # A store's migration: brings the schema of the version it found (the argument) up to the
@@ -162,10 +169,13 @@ def _at_most(seconds: float, left: float | None) -> float:
 _UNTIL: ContextVar[Callable[[], float] | None] = ContextVar("mendari_db_until", default=None)
 # The least a wait is given once its instant has passed: Postgres's least bound, 1 ms.
 _LEAST_S = 0.001
+# Whether the instant of `within` is the time of the work its block is part of, not a patience
+# that work has with its store (`within(..., own=True)`: a job's slice).
+_OWN: ContextVar[bool] = ContextVar("mendari_db_own_time", default=False)
 
 
 @contextmanager
-def within(until: float | Callable[[], float] | None) -> Iterator[None]:
+def within(until: float | Callable[[], float] | None, *, own: bool = False) -> Iterator[None]:
     """Every wait of the sessions opened in the block ends by `until` (an instant of
     `time.monotonic`, or a function that says it when asked; None: no instant), as well as by
     its own bound: a pooled connection, a lock (the chain's included), a statement, on Postgres
@@ -174,13 +184,38 @@ def within(until: float | Callable[[], float] | None) -> Iterator[None]:
     wait begun just before `until` may end up to that much past it. What is left is read as each
     wait begins, so an instant that moves meanwhile holds from the next wait on; a wait already
     under way keeps the bound it began with. Outside any such block, a process told to stop
-    gives every wait that begins after the stop what is left of its drain (`_left`)."""
+    gives every wait that begins after the stop what is left of its drain (`_left`).
+
+    `own`: the instant is the time of the work the block is part of (a job's slice, which its
+    claim covers: `evals/store_jobs.py`), not a patience that work has with its store. A wait
+    whose bound was that instant, because it left the wait less than the store's own bound for
+    it, and which ran out, is that time running out: `OutOfTime`, never a busy store's
+    `StoreBusy`, which a wait that ran out at its own bound is (re-check 8, R8-1)."""
     instant = until if until is None or callable(until) else (lambda: until)
     token = _UNTIL.set(instant)
+    kind = _OWN.set(own and instant is not None)
     try:
         yield
     finally:
+        _OWN.reset(kind)
         _UNTIL.reset(token)
+
+
+def _instant_bounds(left: float | None, own_s: float) -> bool:
+    """Whether a wait given `left` seconds (what `within`'s instant left it as it began, `_left`)
+    is bounded by that instant, where the instant is its work's own time (`within(...,
+    own=True)`), rather than by the wait's own bound, `own_s` (0: none): so that, run out, it is
+    that time's (`OutOfTime`)."""
+    return left is not None and _OWN.get() and (not own_s or left < own_s)
+
+
+def _ran_out(refused: MendariError, timed: frozenset[str]) -> MendariError:
+    """`refused`, the refusal of a wait that ran out, as `OutOfTime` where it is a busy store's
+    and its wait was one of `timed`, the waits of the session its work's own time bounded
+    (`_instant_bounds`); as it is otherwise."""
+    if type(refused) is StoreBusy and refused.wait in timed:
+        return OutOfTime(refused.wait)
+    return refused
 
 
 def time_left() -> float | None:
@@ -692,6 +727,11 @@ def _handed_within(seconds: float) -> Iterator[None]:
 # lost a connection every second read). A server that stopped answering is still given up
 # within it.
 CHECK_FLOOR_S = 0.5
+# The room a first try of a wait takes at worst: `FIRST_TRY_S`, and the pool's check of a
+# connection half a second more (`CHECK_FLOOR_S`). What work bounded by a time of its own keeps for
+# each wait it must still make (a job's slice: its last steps, and the first waits of a case it
+# begins, `evals/store_jobs.py`; a quota's alert posted from it, `server/app.py`).
+WAIT_ROOM_S = FIRST_TRY_S + CHECK_FLOOR_S
 
 
 def _checked(connection: Any) -> None:
@@ -1043,27 +1083,30 @@ class Backend(ABC):
         """Release what the backend holds open: the in-memory database, the Postgres pools."""
 
 
-def _sqlite(connection: sqlite3.Connection, sql: str) -> None:
+def _sqlite(connection: sqlite3.Connection, sql: str, timed: frozenset[str] = frozenset()) -> None:
     """Run one statement of a session's own (`BEGIN`, `COMMIT`): a wait past the busy timeout
-    is `StoreBusy`."""
+    is `StoreBusy`, or `OutOfTime` where the work's own time was that timeout (`timed`,
+    `_ran_out`)."""
     try:
         connection.execute(sql)
     except sqlite3.Error as error:
         busy = _busy(error)
         if busy is None:
             raise
-        raise busy from None
+        raise _ran_out(busy, timed) from None
 
 
 @contextmanager
-def _immediate(connection: sqlite3.Connection) -> Iterator[None]:
+def _immediate(
+    connection: sqlite3.Connection, timed: frozenset[str] = frozenset()
+) -> Iterator[None]:
     """A SQLite transaction that takes the database's write lock up front (`BEGIN IMMEDIATE`,
     waited for the busy timeout at most): committed when the block ends, rolled back when it
     raises."""
-    _sqlite(connection, "BEGIN IMMEDIATE")
+    _sqlite(connection, "BEGIN IMMEDIATE", timed)
     try:
         yield
-        _sqlite(connection, "COMMIT")
+        _sqlite(connection, "COMMIT", timed)
     except BaseException:
         if connection.in_transaction:
             connection.execute("ROLLBACK")
@@ -1077,10 +1120,14 @@ class SqliteSession(Session):
         *,
         exclusive: bool = False,
         backend: Backend | None = None,
+        timed: frozenset[str] = frozenset(),
     ):
         self.connection = connection
         self.exclusive = exclusive
         self.backend = backend
+        # The waits of it that its work's own time bounds (`_instant_bounds`): run out, each is
+        # that time's (`OutOfTime`), not a busy store's.
+        self.timed = timed
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         try:
@@ -1089,7 +1136,7 @@ class SqliteSession(Session):
             refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
             if refused is None:
                 raise
-            raise refused from None
+            raise _ran_out(refused, self.timed) from None
 
     def columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA table_info({table})")}
@@ -1146,8 +1193,9 @@ class SqliteBackend(Backend):
         # not at all, waited for SCHEMA_LOCK_WAIT_S at most (with the lock's bound on). An older
         # store not told to migrate is left as it was: nothing is run.
         lock_s = self.bounds.lock_s
-        with self._connect(max(SCHEMA_LOCK_WAIT_S, lock_s) if lock_s else None) as connection:
-            _sqlite(connection, "BEGIN IMMEDIATE")
+        opening = self._connect(max(SCHEMA_LOCK_WAIT_S, lock_s) if lock_s else None)
+        with opening as (connection, timed):
+            _sqlite(connection, "BEGIN IMMEDIATE", timed)
             try:
                 db = SqliteSession(connection, exclusive=True)
 
@@ -1167,17 +1215,23 @@ class SqliteBackend(Backend):
             self.migrated = (found, baseline.version)
 
     @contextmanager
-    def _connect(self, busy_s: float | None = None) -> Iterator[sqlite3.Connection]:
-        """A connection whose waits for a lock are bounded: `busy_s`, else the lock's bound. The
+    def _connect(
+        self, busy_s: float | None = None
+    ) -> Iterator[tuple[sqlite3.Connection, frozenset[str]]]:
+        """A connection whose waits for a lock are bounded: `busy_s`, else the lock's bound, or
+        `within`'s instant where that comes first; and the waits of it that its work's own time
+        bounds (`_instant_bounds`: its lock's, or none), which run out as `OutOfTime`. The
         in-memory database is one connection, which a session holds whole: another waits for
         it as long, at most."""
-        waited = _at_most(busy_s or self.bounds.sqlite_busy_s, _left())  # `within`'s instant
+        own_s, left = busy_s or self.bounds.sqlite_busy_s, _left()
+        waited = _at_most(own_s, left)  # `within`'s instant
+        timed = frozenset({"lock"}) if _instant_bounds(left, own_s) else frozenset()
         if self._memory is not None:
             if not self._lock.acquire(timeout=waited):
-                raise StoreBusy("lock")
+                raise _ran_out(StoreBusy("lock"), timed)
             try:
                 self._memory.row_factory = sqlite3.Row
-                yield self._memory
+                yield self._memory, timed
             finally:
                 self._lock.release()
             return
@@ -1198,8 +1252,8 @@ class SqliteBackend(Backend):
                 # the journal mode is left as it is (every Mendari database is WAL already).
                 connection.execute("PRAGMA query_only=1")
             else:
-                _sqlite(connection, "PRAGMA journal_mode=WAL")
-            yield connection
+                _sqlite(connection, "PRAGMA journal_mode=WAL", timed)
+            yield connection, timed
         finally:
             connection.close()
 
@@ -1210,13 +1264,13 @@ class SqliteBackend(Backend):
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
             raise self.refusal
-        with self._connect() as connection:
+        with self._connect() as (connection, timed):
             if self.refusal is not None and self._memory is not None:
                 connection.execute("PRAGMA query_only=1")  # fenced since it was opened
             before = connection.total_changes
             if not exclusive:
                 try:
-                    yield SqliteSession(connection, backend=self)
+                    yield SqliteSession(connection, backend=self, timed=timed)
                 finally:
                     # Each write of a plain session commits as it runs: one that ran is kept,
                     # whatever the session does after it (`kept`).
@@ -1224,8 +1278,8 @@ class SqliteBackend(Backend):
                         _wrote()
                 return
             # IMMEDIATE takes the write lock up front so hash-chain appends are serialised.
-            with _immediate(connection):
-                yield SqliteSession(connection, exclusive=True, backend=self)
+            with _immediate(connection, timed):
+                yield SqliteSession(connection, exclusive=True, backend=self, timed=timed)
             if connection.total_changes > before:  # committed, and it wrote
                 _wrote()
 
@@ -1235,10 +1289,10 @@ class SqliteBackend(Backend):
             raise MendariError("this database was opened read-only: nothing is written to it")
         if self.refusal is not None:
             raise self.refusal
-        with self._connect() as connection:
+        with self._connect() as (connection, timed):
             before = connection.total_changes
-            with _immediate(connection):
-                yield SqliteSession(connection, backend=self)
+            with _immediate(connection, timed):
+                yield SqliteSession(connection, backend=self, timed=timed)
             if connection.total_changes > before:  # committed, and it wrote
                 _wrote()
 
@@ -1254,13 +1308,13 @@ class SqliteBackend(Backend):
 
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
-        with self._connect() as connection:
+        with self._connect() as (connection, timed):
             # Deferred: the first read starts the read transaction, and every read after it is
             # of that snapshot (WAL), while writers commit beside it. The in-memory database's
             # one connection is held for the whole session (`_connect`).
             connection.execute("BEGIN")
             try:
-                yield SqliteSession(connection, backend=self)
+                yield SqliteSession(connection, backend=self, timed=timed)
             finally:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
@@ -1342,6 +1396,7 @@ class PostgresSession(Session):
         exclusive: bool = False,
         backend: Backend | None = None,
         client_s: float | None = None,
+        timed: frozenset[str] = frozenset(),
     ):
         self.connection = connection
         self.exclusive = exclusive
@@ -1349,6 +1404,10 @@ class PostgresSession(Session):
         # How long one statement is waited for on the client (`_WATCHDOG`; None: as long as
         # it takes): its bound on the server and the client's margin.
         self.client_s = client_s
+        # The waits of its transaction that its work's own time bounds (`_instant_bounds`: its
+        # lock's, its statements'): run out on the server, each is that time's (`OutOfTime`).
+        # A server that stops answering is the store's, whatever its bound (`_WATCHDOG`).
+        self.timed = timed
         # Whether a statement of it changed the database (its command tag, `_changes`): its
         # transaction, once committed, is part of what the request kept (`kept`).
         self.changed = False
@@ -1385,7 +1444,7 @@ class PostgresSession(Session):
             refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
             if refused is None:
                 raise
-            raise refused from None
+            raise _ran_out(refused, self.timed) from None
         if armed is not None and _WATCHDOG.disarm(armed):
             # Answered as its bound ran out: the connection is gone, and its transaction with it.
             raise StoreBusy("statement")
@@ -1616,17 +1675,31 @@ class PostgresBackend(Backend):
         the client, which is raised as the driver raised it: whether it committed is unknown."""
         import psycopg
 
+        # The waits its work's own time bounds (`_instant_bounds`), as each begins: the wait for
+        # a connection, then its transaction's lock and statements. Run out, each is that time's.
+        timed: frozenset[str] = frozenset()
         try:
-            waited = _at_most(self.bounds.connect_wait_s, _left())
+            left = _left()
+            waited = _at_most(self.bounds.connect_wait_s, left)
+            if _instant_bounds(left, self.bounds.connect_s):
+                timed = frozenset({"connection"})
             with _handed_within(waited), pool.connection(timeout=waited) as connection:
                 left = _left()
+                timed |= {
+                    wait
+                    for wait, own_s in (
+                        ("lock", self.bounds.lock_s),
+                        ("statement", self.bounds.statement(long=long)),
+                    )
+                    if _instant_bounds(left, own_s)
+                }
                 client_s = _client_s(self.bounds.statement(long=long, left=left))
                 begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
                 session = PostgresSession(
-                    connection, exclusive=exclusive, backend=self, client_s=client_s
+                    connection, exclusive=exclusive, backend=self, client_s=client_s, timed=timed
                 )
                 try:
-                    PostgresSession(connection, client_s=client_s)._execute(begin)
+                    PostgresSession(connection, client_s=client_s, timed=timed)._execute(begin)
                     yield session
                 except BaseException:
                     _roll_back(connection)
@@ -1639,7 +1712,7 @@ class PostgresBackend(Backend):
             busy = _busy(error)
             if busy is None:
                 raise
-            raise busy from None
+            raise _ran_out(busy, timed) from None
 
     @contextmanager
     def session(self, *, exclusive: bool, long: bool = False) -> Iterator[Session]:

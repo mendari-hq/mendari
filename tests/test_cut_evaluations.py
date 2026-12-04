@@ -368,18 +368,23 @@ def test_an_evaluation_whose_budget_runs_out_part_way_is_not_kept(
 
 
 @pytest.mark.usefixtures("no_stop")
-def test_a_job_slice_whose_budget_runs_out_keeps_nothing_and_runs_on_once_it_allows(
+def test_a_job_slice_whose_budget_runs_out_keeps_the_cases_before_and_runs_on_once_it_allows(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A slice the budget cut keeps none of its cases and gives its claim back: the job waits
-    (`running`, nothing kept), and once the budget allows, it runs on to the agent's figures."""
+    """A slice the budget cut keeps the cases it decided whole before the case under way, and
+    gives its claim back (re-check 8, R8-2: it kept none). Each case is two calls of the agent's
+    service; the budget of three admits the first case's and the second case's first: the
+    first case is kept, the second dropped, its call counted, and the refusal, which would pay
+    for that call again, carries no wait to send it again. Once the budget allows, the job runs
+    on to the agent's figures."""
     jobs = jobs_on(world, monkeypatch, CallBudget(world.db, {"agent": 3}))
     job_id = a_job(jobs, world)
     with tenancy.acting_for(ORG_A), pytest.raises(EvaluationCut) as cut:
         jobs.advance(ORG_A, job_id)
     assert cut.value.reason == "budget_exhausted" and cut.value.status == 429
+    assert cut.value.paid_again  # the second case's first call: paid for, and paid again
     shown_job = jobs.job(ORG_A, job_id)
-    assert (shown_job["state"], shown_job["done"]) == ("running", 0)
+    assert (shown_job["state"], shown_job["done"]) == ("running", 1)
     raised = jobs_on(world, monkeypatch, CallBudget(world.db, {"agent": 1000}))
     assert shown(finished(raised, job_id)) == AGENTS_OWN
 

@@ -715,9 +715,12 @@ def add_store_routes(
                 again_s=held_wait_s,
                 lost=lost,
             )
-        # A slice that had not the time for one case: nothing was done, and the next advance,
-        # after the same wait, goes on (re-check 7, R7-1).
+        # A slice that had not the time for one case (re-check 7, R7-1), or whose time ran out
+        # as its next case waited for the database, before any call of that case was made
+        # (`ran_out`, after the cases it kept: re-check 8, R8-1): nothing of that case was done,
+        # and the next advance, after the same wait, goes on.
         case_s = job.get("short_s")
+        ran_out, kept_now = bool(job.pop("ran_out", False)), int(job.pop("kept_now", 0))
         if case_s is not None:
             job["short_s"] = math.ceil(case_s)
             job["retry_after"] = held_wait_s
@@ -726,6 +729,8 @@ def add_store_routes(
                 total=job["total"],
                 case_s=case_s,
                 again_s=held_wait_s,
+                ran_out=ran_out,
+                kept=kept_now,
             )
         return job
 

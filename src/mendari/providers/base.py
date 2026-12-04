@@ -182,13 +182,29 @@ class Run:
     fits: Callable[[float, bool], bool] | None = None
     paces: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     abandoned: bool = False  # given up from outside (`abandon`): its waits end, no call is made
+    # Whether the call the first mark stopped had been counted as sent by its case's meter
+    # (`Provider.sending`): a call that was not made, or that the account refused, which the
+    # case's meter counts all the same, and which is no call the case paid for (`paid_calls`).
+    cut_counted: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def mark(self, cause: Unavailable) -> None:
-        """The deployment cut one of the run's calls: the first cause is kept."""
+        """The deployment cut one of the run's calls: the first cause is kept, and whether that
+        call had been counted as sent (`cut_counted`), as the call's own context says it
+        (`Provider.sending`)."""
         with self._lock:
             if self.cut is None:
                 self.cut = cause
+                self.cut_counted = _SENDING.get()
+
+    def paid_calls(self, usage: Mapping[str, Metered]) -> int:
+        """The calls a case of the run paid for, or may have, where `usage` is what its meter
+        counted (`DecisionResult.usage`) and it is the case under way when the run was cut: every
+        call it counted as sent but the one the cut stopped, where that one was counted
+        (`cut_counted`). A job's slice that drops the case makes those calls again when it is
+        advanced again (`evals/store_jobs.py`)."""
+        sent = sum(metered.calls for metered in usage.values())
+        return max(0, sent - (1 if self.cut is not None and self.cut_counted else 0))
 
     def abandon(self) -> None:
         """The run was given up from outside its calls: an error, or Ctrl-C, ended it on another
@@ -220,6 +236,10 @@ class Run:
 # The run the decisions being made belong to (`measuring`), None for a live decision: every
 # thread of the run sees it (`parallel_map` copies the context it is set in).
 RUN: ContextVar[Run | None] = ContextVar("mendari_run", default=None)
+# Whether the call being made was counted as sent by its case's meter (`Provider.sending`), from
+# that count until the call returns or fails: what a mark made meanwhile records of it
+# (`Run.cut_counted`).
+_SENDING: ContextVar[bool] = ContextVar("mendari_call_sending", default=False)
 # What each call of a run the deployment cut fails with, from then on.
 RUN_CUT = "an earlier call of this run was cut short by the deployment: it makes no other"
 
@@ -554,12 +574,21 @@ class Provider(ABC):
         refuse_if_cut()
         return counted
 
-    def sending(self) -> None:
-        """Right before a charged call is sent: the decision's meter counts it. A call refused
-        before (a budget, a quota, the deadline, a request too large) is never counted."""
+    @contextmanager
+    def sending(self) -> Iterator[None]:
+        """Around a charged call, from right before it is sent until it returns or fails: the
+        decision's meter counts it as it begins. A call refused before (a budget, a quota, the
+        deadline, a request too large) is never counted. While the block runs, a mark of the
+        call's run (`Run.mark`) knows that the call it stops was counted (`Run.cut_counted`): one
+        the deployment did not make, or its account refused, which its case did not pay for."""
         meter = METER.get()
         if meter is not None:
             meter.call(self.info.type)
+        token = _SENDING.set(True)
+        try:
+            yield
+        finally:
+            _SENDING.reset(token)
 
     def metered(self, input_tokens: int, output_tokens: int, cost_usd: float | None) -> None:
         """Once a charged call answers: its tokens and its cost (None: not priced), whichever

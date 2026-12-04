@@ -271,18 +271,18 @@ class LlmProvider(Provider):
             raise ProviderError("invalid_input", "request exceeds the size limit")
         counted = self.charge()  # once it can be made: a call that cannot uses no budget
         deadline.refuse_if_past()  # the budget's count can take the rest of it
-        self.sending()
         headers = {"authorization": f"Bearer {token}"} if token else {}
-        raw = post_json(
-            self._client,
-            f"{self.base_url}/chat/completions",
-            body,
-            headers=headers,
-            timeout_s=self.settings.timeout_ms / 1000,
-            retries=1,
-            account=account,
-            counted=counted,
-        )
+        with self.sending():
+            raw = post_json(
+                self._client,
+                f"{self.base_url}/chat/completions",
+                body,
+                headers=headers,
+                timeout_s=self.settings.timeout_ms / 1000,
+                retries=1,
+                account=account,
+                counted=counted,
+            )
         distributions, usage, problems = parse_response(raw, questions)
         self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
         failed = {p for p in batch if any(key in problems for key in p.questions)}

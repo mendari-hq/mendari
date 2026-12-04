@@ -344,19 +344,21 @@ class Timed:
 def test_a_case_whose_whole_deadline_would_end_past_the_slice_s_time_is_not_started(
     world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
 ) -> None:
-    """A slice starts a case only where the case's agent may take its whole deadline and the
-    slice still keeps its last steps' room inside its time. With the longest deadline a
-    deployment may set (270 s), a slice of 290 s has 11.5 s in which to start cases: each case
-    takes 2 s here, on the test's clock, so it starts six (at 0, 2, 4, 6, 8 and 10 s), where it
-    started eleven (until 20 s) and its last could run 270 s past them."""
+    """A slice starts a case only where the case's agent may take its whole deadline, the case
+    keeps a first try of a wait for its own first waits (re-check 8, R8-1) and the slice still
+    keeps its last steps' room inside its time. With the longest deadline a deployment may set
+    (270 s), a slice of 290 s has 9 s in which to start cases: each case takes 2 s here, on the
+    test's clock, so it starts five (at 0, 2, 4, 6 and 8 s), where it started eleven (until
+    20 s) and its last could run 270 s past them, and then six, the last with no room for its
+    own first count."""
     gateway(monkeypatch, Timed(minute, 2.0))
     jobs = jobs_on(world, deadline_s=270, clock=minute)
     job_id = a_job(jobs, world)
     with tenancy.acting_for(ORG_A):
         first = jobs.advance(ORG_A, job_id)
-    assert first["done"] == 6, first
-    room = slice_time() - store_jobs.SAVE_ROOM_S - 270
-    assert room == 11.5 and first["done"] == int(room // 2) + 1
+    assert first["done"] == 5, first
+    room = slice_time() - store_jobs.SAVE_ROOM_S - db_module.WAIT_ROOM_S - 270
+    assert room == 9.0 and first["done"] == int(room // 2) + 1
 
 
 def test_a_wait_the_slice_s_time_cannot_hold_part_way_through_a_case_is_not_made(
@@ -436,8 +438,9 @@ def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
     path (`server/app.py` `quota_alert`), a wait of Mendari's own. A webhook that says nothing
     held the call for the post's own timeout, which a slice's time did not hold, and a name that
     does not resolve for longer: the call waits for the post no longer than the slice's time
-    leaves it (here, with a deadline of 280 s, about 1.5 s), and the post goes on, on a thread
-    of its own, and is recorded when it ends. The slice keeps its case."""
+    leaves it, less a first try of a wait that its own waits after the post keep (re-check 8,
+    R8-1: here, with a deadline of 277 s, 4.5 s left, and so 2 s), and the post goes on, on a
+    thread of its own, and is recorded when it ends. The slice keeps its case."""
     from mendari import alerts as alerts_module
 
     gateway(monkeypatch, Account(1000))
@@ -451,7 +454,7 @@ def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
 
     monkeypatch.setattr(alerts_module.httpx, "post", silent)
     alert = app_module.quota_alert(AlertSettings("https://alerts.example.org/hook"), world.db)
-    jobs = jobs_on(world, deadline_s=280, quota=1, on_quota=alert)
+    jobs = jobs_on(world, deadline_s=277, quota=1, on_quota=alert)
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)  # one case: the quota's one call
     job_id = a_job(jobs, world)
     began = time.monotonic()
@@ -462,9 +465,10 @@ def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
     finally:
         let_go.set()
     assert posted.is_set() and shown["done"] == 1
-    # The slice's time, 290 s, less its last steps' room, 8.5 s, less the deadline, 280 s: 1.5 s.
-    assert took < 3.0, f"the call waited {took:.1f} s for the alert, of about 1.5 s left"
-    assert slice_time() - store_jobs.SAVE_ROOM_S - 280 == 1.5
+    # The slice's time, 290 s, less its last steps' room, 8.5 s, less the deadline, 277 s: 4.5 s,
+    # of which the post is waited for 2 s, a first try of a wait (2.5 s) kept after it.
+    assert 1.5 < took < 3.5, f"the call waited {took:.1f} s for the alert, of 2 s"
+    assert slice_time() - store_jobs.SAVE_ROOM_S - 277 - db_module.WAIT_ROOM_S == 2.0
     for _ in range(200):  # the post, let go, ends on its thread and is recorded
         if world.db.alert_deliveries():
             break
@@ -493,15 +497,18 @@ def test_a_slice_that_has_not_the_time_for_one_case_starts_none_and_says_so(
     assert answer.status_code == 200, answer.text
     shown = answer.json()
     assert (shown["state"], shown["done"]) == ("running", 0), shown
-    case_s = 120 + store_jobs.SAVE_ROOM_S
+    # A case's whole deadline, a first try of a wait for its own first waits (re-check 8,
+    # R8-1), and the slice's last steps.
+    case_s = 120 + db_module.WAIT_ROOM_S + store_jobs.SAVE_ROOM_S
+    assert case_s == 131.0
     assert shown["short_s"] == int(-(-case_s // 1)) and shown["retry_after"] == 15
     assert "held" not in shown
     assert shown["detail"] == (
-        "This call took the job's slice and started no case: a case may take 2 min 9 s with the "
-        "slice's last steps, and what the slice read first had left it less of its time than "
-        "that (the server, or its database, was slow to answer). Nothing was decided or paid "
-        "for, and the slice is free again. The job keeps the 0 of 12 cases it has decided. "
-        "Advance it again in 15 s: it goes on from them."
+        "This call took the job's slice and started no case: a case may take 2 min 11 s with "
+        "its first waits and the slice's last steps, and what the slice read first had left it "
+        "less of its time than that (the server, or its database, was slow to answer). Nothing "
+        "was decided or paid for, and the slice is free again. The job keeps the 0 of 12 cases "
+        "it has decided. Advance it again in 15 s: it goes on from them."
     )
     with world.db._db.session(exclusive=False) as session:
         row = session.one("SELECT claim, claimed_until FROM store_jobs WHERE id = ?", (job["id"],))

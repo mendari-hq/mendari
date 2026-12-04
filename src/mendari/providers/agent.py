@@ -421,32 +421,32 @@ class AgentProvider(Provider):
 
         self.charge()
         deadline.refuse_if_past()
-        self.sending()
-
-        headers = {"idempotency-key": str(uuid.uuid4())}
-        if live.token:
-            token = live.token
-            if live.source == "deployment":
-                # The deployment's own token, read from its settings: one no header can carry is
-                # the deployment's, told apart before any call (ADR-0029, point 4). Whatever the
-                # service answers it is the agent's: the service is the agent under evaluation.
-                try:
-                    token = sendable(live.token, TOKEN_ENV)
-                except ProviderError as unsendable:
-                    raise account_refused(unsendable, TOKEN_ENV) from None
-            headers["authorization"] = f"Bearer {token}"
-        raw = post_json(
-            client,
-            live.url,
-            body,
-            headers=headers,
-            timeout_s=self.settings.timeout_seconds,
-            max_bytes=MAX_RESPONSE_BYTES,
-            retries=1,
-            # Off the deployment's list and allowed by an operator: `_secure` just read the
-            # list, checked the host, and gave the client that opens public addresses only.
-            allowed=live.source == "organization" and live.allowed,
-        )
+        with self.sending():
+            headers = {"idempotency-key": str(uuid.uuid4())}
+            if live.token:
+                token = live.token
+                if live.source == "deployment":
+                    # The deployment's own token, read from its settings: one no header can carry
+                    # is the deployment's, told apart before any call (ADR-0029, point 4).
+                    # Whatever the service answers it is the agent's: the service is the agent
+                    # under evaluation.
+                    try:
+                        token = sendable(live.token, TOKEN_ENV)
+                    except ProviderError as unsendable:
+                        raise account_refused(unsendable, TOKEN_ENV) from None
+                headers["authorization"] = f"Bearer {token}"
+            raw = post_json(
+                client,
+                live.url,
+                body,
+                headers=headers,
+                timeout_s=self.settings.timeout_seconds,
+                max_bytes=MAX_RESPONSE_BYTES,
+                retries=1,
+                # Off the deployment's list and allowed by an operator: `_secure` just read the
+                # list, checked the host, and gave the client that opens public addresses only.
+                allowed=live.source == "organization" and live.allowed,
+            )
         parsed = validate_response(raw, self.questions, actions=self.proposes, outputs=self.outputs)
         usage = parsed["usage"]
         self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
