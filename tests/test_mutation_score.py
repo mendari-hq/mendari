@@ -1541,6 +1541,7 @@ AT_RUN_TIME = (
     "a namespace read at run time, which `handed_on` does not follow: a gate function could be "
     "reached through it (`NAMESPACES_READ` allows one by its place, with why)"
 )
+RE2_SYNTAX = "src/mendari/core/re2_syntax.py"
 # Each namespace the package reads at run time on purpose, by its file and the text of its line,
 # with why no gate function can be reached through it. Nothing else of the kind is allowed.
 NAMESPACES_READ = {
@@ -1548,7 +1549,55 @@ NAMESPACES_READ = {
         "an exception's own attributes, copied to a new exception of its type (`_again`): no "
         "module's namespace, and an exception holds no gate function"
     ),
+    ("src/mendari/agent_kit.py", "type(handler).__call__"): (
+        "the `__call__` of an agent's handler's class, read to ask whether calling it awaits "
+        "(`inspect.iscoroutinefunction`, which reads no annotation); a function's class is "
+        "Python's own `function`"
+    ),
+    (RE2_SYNTAX, '_parser: Any = __import__("re._parser", fromlist=["parse"])'): (
+        "`re`'s own parser, imported by its name since `re` does not export it: a module of "
+        "the standard library, which holds no gate function"
+    ),
+    (RE2_SYNTAX, '_c: Any = __import__("re._constants", fromlist=["MAXREPEAT"])'): (
+        "`re`'s own constants, imported by their module's name since `re` does not export "
+        "them: a module of the standard library, which holds no gate function"
+    ),
+    (RE2_SYNTAX, 'extra: Any = __import__("re._casefix", fromlist=["_EXTRA_CASES"])'): (
+        "`re`'s own table of case folds, imported by its module's name since `re` does not "
+        "export it: a module of the standard library, which holds no gate function"
+    ),
+}  # fmt: skip
+# A name of Python's own form (`__x__`) that the package reads, read so anywhere, and why no gate
+# function is reached through it: each holds a name, a path, a version or a type, or reaches a
+# frame only by a frame's own attribute, which is named (`FRAMES`). Any other read of such a name
+# is named (the eighth re-check's finding 5: a function's `__globals__` reached the namespace of
+# the module that defines it, and nothing named it).
+DUNDERS_READ = {
+    "__name__": "a module's, a class's or a function's name: a string",
+    "__module__": "the name of the module a class or a function is defined in: a string",
+    "__file__": "the path of a module's file: a string",
+    "__version__": "the package's version, a string `mendari/__init__.py` defines",
+    "__main__": "the name Python gives the module it runs as a script, a string",
+    "__pycache__": "the name of the folder Python writes compiled modules to",
+    "__args__": "a type annotation's arguments, the types it is made of",
+    "__traceback__": "an exception's traceback, whose frames are reached by `tb_frame` (named)",
 }
+# A method of Python's own form that the package reads to call it there (`super().__init__(...)`,
+# `type(error).__new__(...)`): what is handed on is what the call returns, never the method.
+CALLED_WHERE_READ = {"__init__", "__new__"}
+DUNDER = re.compile(r"__\w+__")
+# What reaches a frame, through which a function's globals and locals are read by name: Python's
+# ways to a frame (`sys._getframe`, `inspect`'s, `traceback`'s walks), a traceback's, a
+# generator's and a coroutine's frame, and a frame's namespaces and the frame that called it.
+FRAMES = {
+    "_getframe", "currentframe", "getouterframes", "getinnerframes", "walk_stack", "walk_tb",
+    "f_globals", "f_locals", "f_builtins", "f_back", "tb_frame", "gi_frame", "cr_frame", "ag_frame",
+}  # fmt: skip
+INSPECT_FRAMES = {"stack", "trace"}  # each frame of the stack, where reached on `inspect`
+# Python's builtins that run code from a string, or import a module by its name: what they reach
+# is reached by no name `handed_on` reads. Each is named where its name is the builtin's (no scope
+# binds it, and no star import could); and the module of the builtins, imported, is named too.
+RUNS_CODE = {"eval", "exec", "compile", "__import__"}
 
 
 def class_imports(tree: ast.Module) -> list[tuple[int, str]]:
@@ -1576,30 +1625,70 @@ def class_imports(tree: ast.Module) -> list[tuple[int, str]]:
 
 
 def namespace_reads(tree: ast.Module) -> list[tuple[int, str]]:
-    """Each place a module reads a namespace at run time, by its line and what it is: `globals()`,
-    `locals()`, `vars()` with no argument, `__getattribute__` however it is named (an attribute,
-    a name, a method of that name, a string), and `__dict__` (an attribute, a string). Through any
-    of these a gate function can be reached by a name `handed_on` cannot read (the seventh
-    re-check's finding 6: `globals()['gate_of']`, `policy.__getattribute__('gate_of')`), so each
-    is named wherever it is, fail closed, and allowed only by its place (`NAMESPACES_READ`)."""
-    found = []
+    """Each place a module reads a namespace at run time, by its line and what it reads. Through
+    any of these a gate function can be reached by a name `handed_on` cannot read, so each is named
+    wherever it is, fail closed, by its kind, and allowed only by its place (`NAMESPACES_READ`):
+
+    - `globals()`, `locals()` and `vars()` with no argument (the seventh re-check's finding 6:
+      `globals()['gate_of']`);
+    - a name of Python's own form (`__x__`) read as an attribute, a name or a string (the eighth
+      re-check's finding 5: `helper.__globals__['gate_of']`; the seventh's:
+      `policy.__getattribute__('gate_of')`), and a method `__getattr__` or `__getattribute__`
+      defined, which serves attributes by a name made at run time; but the names that reach no
+      function and no namespace (`DUNDERS_READ`), and an initializer or a constructor called
+      where it is read (`CALLED_WHERE_READ`);
+    - what reaches a frame (`FRAMES`, and `inspect.stack` and `inspect.trace`), as an attribute,
+      a name or a string (`sys._getframe(0).f_globals['gate_of']`);
+    - a builtin that runs code or imports a module by its name (`RUNS_CODE`: `eval('gate_of')`),
+      where the name is the builtin's, and an import of `builtins`."""
+    found: list[tuple[int, str]] = []
+    module, uses = scopes_of(tree)
+    scope_of = {id(name): scope for name, scope in uses}
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    inspecting = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == "inspect"
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             bare = not node.args and not node.keywords
             if node.func.id in ("globals", "locals") or (node.func.id == "vars" and bare):
                 found.append((node.lineno, f"`{node.func.id}()`"))
-        if isinstance(node, ast.Attribute):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            imported = [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            imported += [alias.name for alias in node.names]
+            if "builtins" in imported:
+                found.append((node.lineno, "`builtins`"))
+            if isinstance(node, ast.ImportFrom) and node.module == "inspect":
+                found += [
+                    (node.lineno, f"`{a.name}`") for a in node.names if a.name in INSPECT_FRAMES
+                ]
+            continue
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            if node.name in ("__getattr__", "__getattribute__"):
+                found.append((node.lineno, f"`{node.name}`"))
+            continue
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
             name = node.attr
+            on_inspect = isinstance(node.value, ast.Name) and node.value.id in inspecting
+            if name in INSPECT_FRAMES and on_inspect:
+                found.append((node.lineno, f"`inspect.{name}`"))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            name = node.id
+            builtin = scope_of[id(node)].holding(name) is None and not module.stars
+            if name in RUNS_CODE and builtin:
+                found.append((node.lineno, f"`{name}`"))
+                continue
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             name = node.value
-        elif isinstance(node, ast.Name):
-            name = node.id
-        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            name = node.name
         else:
             continue
-        if name == "__getattribute__" or (
-            name == "__dict__" and isinstance(node, ast.Attribute | ast.Constant)
+        called_there = name in CALLED_WHERE_READ and id(node) in called
+        if name in FRAMES or (
+            DUNDER.fullmatch(name) and name not in DUNDERS_READ and not called_there
         ):
             found.append((node.lineno, f"`{name}`"))
     return found
@@ -1691,7 +1780,7 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     policy = ast.parse((ROOT / GATE[0]).read_text(encoding="utf-8")).body
     named = {node.name for node in policy if isinstance(node, ast.FunctionDef)}
     assert held.endswith(f"mendari.core.policy: {', '.join(sorted(named))})")
-    for case, source in {**NOT_FOLLOWED, **SHADOWED}.items():
+    for case, source in {**NOT_FOLLOWED, **SHADOWED, **NO_NAMESPACE}.items():
         compile(source, "x.py", "exec")
         assert handed_on({"src/mendari/server/x.py": source}) == [], case
     record = " ".join((ROOT / "scripts" / "check_mutants.py").read_text(encoding="utf-8").split())
@@ -1907,14 +1996,119 @@ NAMED_SO = {
         + ROUTE.format("sorted([], key=gate_of)"),
         "6: mendari.core.policy.gate_of",
     ),
+    # The eighth re-check's four (its `annotations/probe_handed_on8.py`, finding 5), and the rest
+    # of each kind they are of: a name of Python's own form, a frame, a builtin that runs code.
+    "a function's __globals__, the module's own namespace": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\ndef helper():\n"
+        "    pass\n\n\n" + ROUTE.format("helper.__globals__['gate_of']"),
+        f"11: `__globals__`, {AT_RUN_TIME}",
+    ),
+    "a frame's f_globals": (
+        "src/mendari/server/x.py",
+        "import sys\n\nfrom mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\n"
+        + ROUTE.format("sys._getframe(0).f_globals['gate_of']"),
+        f"9: `_getframe`, {AT_RUN_TIME}",
+        f"9: `f_globals`, {AT_RUN_TIME}",
+    ),
+    "a frame's f_locals": (
+        "src/mendari/server/x.py",
+        "import inspect\n\n\ndef add(app):\n    from mendari.core.policy import gate_of\n\n"
+        "    assert gate_of('read', vouched=True)\n    frame = inspect.currentframe()\n"
+        "    app.add_api_route('/g', frame.f_locals['gate_of'])\n",
+        f"8: `currentframe`, {AT_RUN_TIME}",
+        f"9: `f_locals`, {AT_RUN_TIME}",
+    ),
+    "eval of the name": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\n"
+        + ROUTE.format("eval('gate_of')"),
+        f"7: `eval`, {AT_RUN_TIME}",
+    ),
+    "__import__ of the gate module, by its name": (
+        "src/mendari/server/x.py",
+        ROUTE.format("__import__('mendari.core.policy', fromlist=['g']).gate_of"),
+        f"2: `__import__`, {AT_RUN_TIME}",
+    ),
+    "exec of an import, then the namespace it bound": (
+        "src/mendari/server/x.py",
+        "def add(app):\n    found = {}\n"
+        "    exec('from mendari.core.policy import gate_of', found)\n"
+        "    app.add_api_route('/g', found['gate_of'])\n",
+        f"3: `exec`, {AT_RUN_TIME}",
+    ),
+    "compile, then eval": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\n"
+        + ROUTE.format("eval(compile('gate_of', 'x', 'eval'))"),
+        f"7: `compile`, {AT_RUN_TIME}",
+        f"7: `eval`, {AT_RUN_TIME}",
+    ),
+    "the builtins module, imported": (
+        "src/mendari/server/x.py",
+        "import builtins\n\nfrom mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\n"
+        + ROUTE.format("builtins.eval('gate_of')"),
+        f"1: `builtins`, {AT_RUN_TIME}",
+    ),
+    "__builtins__, the builtins' own namespace": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\n"
+        + ROUTE.format("__builtins__['eval']('gate_of')"),
+        f"7: `__builtins__`, {AT_RUN_TIME}",
+    ),
+    "a function's __globals__ by getattr, its name written": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\ndef helper():\n"
+        "    pass\n\n\n" + ROUTE.format("getattr(helper, '__globals__')['gate_of']"),
+        f"11: `__globals__`, {AT_RUN_TIME}",
+    ),
+    "a traceback's frame": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\ndef add(app):\n"
+        "    try:\n        raise ValueError\n    except ValueError as error:\n"
+        "        frame = error.__traceback__.tb_frame\n"
+        "    app.add_api_route('/g', frame.f_globals['gate_of'])\n",
+        f"10: `tb_frame`, {AT_RUN_TIME}",
+        f"11: `f_globals`, {AT_RUN_TIME}",
+    ),
+    "inspect's stack, imported by name": (
+        "src/mendari/server/x.py",
+        "from inspect import stack as frames\n\nfrom mendari.core.policy import gate_of\n\n"
+        "__all__ = ['gate_of']\n\n\n" + ROUTE.format("frames()[0].frame.f_globals['gate_of']"),
+        f"1: `stack`, {AT_RUN_TIME}",
+        f"9: `f_globals`, {AT_RUN_TIME}",
+    ),
+    "inspect's stack, reached on inspect": (
+        "src/mendari/server/x.py",
+        "import inspect as look\n\n\n" + ROUTE.format("look.stack()[0].frame"),
+        f"5: `inspect.stack`, {AT_RUN_TIME}",
+    ),
+    "a module's __getattr__, which serves its names at run time": (
+        "src/mendari/server/x.py",
+        "def __getattr__(name):\n    return name\n",
+        f"1: `__getattr__`, {AT_RUN_TIME}",
+    ),
 }  # fmt: skip
 # What `handed_on` does not follow, which the record states as a reading: a gate function reached
 # through a module made at run time. Each passes, as the record says.
 NOT_FOLLOWED = {
     "importlib": "import importlib\n"
     + ROUTE.format("importlib.import_module('mendari.core.policy').gate_of"),
-    "__import__": ROUTE.format("__import__('mendari.core.policy', fromlist=['g']).gate_of"),
     "sys.modules": "import sys\n" + ROUTE.format("sys.modules['mendari.core.policy'].gate_of"),
+}
+# What reads no namespace, beside what `NAMED_SO` names of the kind: a name of Python's own form
+# that reaches no function (`DUNDERS_READ`), an initializer called where it is read, a `compile`
+# that is no builtin, `re`'s `compile`, and a `stack` reached on no `inspect`. Each passes.
+NO_NAMESPACE = {
+    "a name, a module's name, a path, an initializer called": (
+        "class Refused(ValueError):\n    def __init__(self, why):\n        super().__init__(why)\n"
+        "        self.kind = type(self).__name__, type(self).__module__, __file__, __name__\n"
+    ),
+    "a parameter named compile, and re's compile": (
+        "import re\n\n\ndef patterns(compile, source):\n"
+        "    return compile(source), re.compile(source)\n"
+    ),
+    "a stack of its own": "def walk(self):\n    return self.stack[-1], self.trace\n",
 }
 # A name a scope binds otherwise than by import, which shadows a gate module imported elsewhere in
 # the module: its own value, never the module (the seventh fix round dropped a rule that read

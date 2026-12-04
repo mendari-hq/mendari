@@ -63,19 +63,31 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   `handed_on` does not follow it names, fail closed (the seventh re-check's finding 6): an import
   in a class's body that binds a gate function or a module through which one is reached, since a
   class's attributes are not followed; and wherever it is in the package, a namespace read at run
-  time, `globals()`, `locals()`, `vars()` with no argument, `__getattribute__` and `__dict__`
-  however each is named, allowed only by its place, with why (`NAMESPACES_READ`: on 2026-12-04
-  the package held one, an exception's attributes copied in `server/serving.py`, and no import
-  in a class's body). The test also finds none of a list of readers by name (`get_type_hints`,
-  `inspect.signature`, `__annotations__`, pydantic's `validate_call`, FastAPI's `Depends`), but
-  no list is whole: FastAPI's route decorators read every handler's annotations, and the package
-  names them, so what holds is that no gate function is handed on. Not held, and a reading of
-  2026-12-04: that no method of a gate class is handed on bound (to FastAPI as a route's handler,
-  say); that no gate function is reached by a name made at run time, a module looked up by a
-  string (`importlib`, `__import__`, `sys.modules`), which `handed_on` does not follow and the
-  package does to no gate module (its three `__import__` are of `re`'s own modules); and that
-  pydantic reads a model's validators for their parameters alone, not what their annotations
-  say;
+  time, by its kind and not by a list of names (the eighth re-check's finding 5: a function's
+  `__globals__`, a frame's `f_globals` and `f_locals`, and `eval` reached a gate function, and
+  nothing named them): `globals()`, `locals()` and `vars()` with no argument; a name of Python's
+  own form (`__x__`) read as an attribute, a name or a string, and a `__getattr__` or
+  `__getattribute__` defined, but the names that reach no function and no namespace
+  (`DUNDERS_READ`: `__name__`, `__module__`, `__file__`, `__version__`, `__main__`,
+  `__pycache__`, `__args__`, and `__traceback__`, whose frames only a frame's attribute reaches)
+  and an initializer or a constructor called where it is read; what reaches a frame (`FRAMES`:
+  `sys._getframe`, `inspect`'s and `traceback`'s ways to one, a traceback's, a generator's and a
+  coroutine's frame, a frame's namespaces and its caller); and a builtin that runs code or imports
+  a module by its name (`eval`, `exec`, `compile` and `__import__`, where the name is the
+  builtin's) and the module of the builtins, imported. Each is allowed only by its place, with
+  why (`NAMESPACES_READ`: on 2026-12-04 the package held five, an exception's attributes copied
+  in `server/serving.py`, an agent's handler's `__call__` read in `agent_kit.py`, and `re`'s own
+  three modules imported by name in `core/re2_syntax.py`; and no import in a class's body). The
+  test also finds none of a list of readers by name (`get_type_hints`, `inspect.signature`,
+  `__annotations__`, pydantic's `validate_call`, FastAPI's `Depends`), but no list is whole:
+  FastAPI's route decorators read every handler's annotations, and the package names them, so
+  what holds is that no gate function is handed on. Not held, and a reading of 2026-12-04: that
+  no method of a gate class is handed on bound (to FastAPI as a route's handler, say); that no
+  gate function is reached by a name made at run time, a module looked up by a string otherwise
+  than by `__import__` (`importlib`, `sys.modules`, or another of the standard library's lookups
+  by name), which `handed_on` neither follows nor names, and the package does to no gate module;
+  and that pydantic reads a model's validators for their parameters alone, not what their
+  annotations say;
 - in a function's body, anything in the arguments of `len(...)` and `isinstance(...)`: 176
   mutants of the gate code, one a survivor no test of the whole suite noticed (the third
   re-check's finding 3);
