@@ -43,6 +43,12 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   (chained `eval.recorded`), and names it. Whichever call finds every case kept writes it
   (`_report`): the one that kept the last of them, or, where that one met a busy store at the
   report, the next, which has nothing to decide and runs no slice.
+- **A call answers from what it wrote.** A slice that kept cases answers the job as that save
+  left it, and the call that wrote the report the job as that write left it: no read stands
+  between kept work and its answer for a busy store to refuse. Where a busy store is met
+  after cases were kept all the same (at the report's step, in the call that kept the last
+  of them), the refusal is the job's own: what the job keeps, and what advancing it again
+  does, never "nothing was changed" (re-check 6, n4).
 - **The comparison** is `paired.compare` over two finished jobs on the same dataset SHA-256, with
   each side's figures (`figures.report`: k of n with exact intervals) and the changed cases by
   the dataset's own ids. A figure under the method's floor reads "insufficient evidence".
@@ -293,7 +299,9 @@ class JobStore:
         store at the report, or ended before it) has nothing to decide: its step is the report,
         with no slice claimed or run (`_report`).
 
-        Answers the job as it is then. A slice its model account's rate limit ended at a case's
+        Answers the job as its step left it: as the save of a slice's cases left it, or the
+        report's write, never from a read made after, which a busy store could refuse a call
+        that had kept something. A slice its model account's rate limit ended at a case's
         first call, with cases kept, adds what it met there (`turned`, a `TurnedAway`: the
         provider's own time among it): the job goes on after that time, and advanced before it,
         its next call is turned away again. A call that took no step because another holds the
@@ -314,7 +322,7 @@ class JobStore:
                     (RUNNING, claim, (now + timedelta(seconds=CLAIM_SECONDS)).isoformat(), job_id),
                 )
         if done >= total:
-            return self._report(org, job_id)
+            return self._report(org, job_id, total)
         try:
             part = self._slice(org, row, done, total, claim, now + timedelta(seconds=CLAIM_SECONDS))
         except Unavailable:
@@ -323,7 +331,13 @@ class JobStore:
             self._release(org, job_id, claim)
             raise
         except (MendariError, StoreError) as error:
-            return self._fail(org, job_id, claim, str(error))
+            try:
+                return self._fail(org, job_id, claim, str(error))
+            except Unavailable:
+                # Nor of this one, whose job could not be written failed: its claim is given
+                # back all the same, and the next call ends the job.
+                self._release(org, job_id, claim)
+                raise
         self._give_back(part)
         # Its cases are paid for: what is written of them meets a busy store and is tried again
         # while the claim holds (renewed by each wait it was held for), and the deadline its
@@ -333,6 +347,7 @@ class JobStore:
             until = min(until, time.monotonic() + part.deadline_s)
         instant = partial(within_stop, until)
         whole, unkept = part.whole, 0
+        shown: dict[str, Any] | None = None  # the job as this slice's save left it
         if whole is not None:
             try:
                 if reader is not None:
@@ -341,7 +356,7 @@ class JobStore:
                         until=instant,
                         first_s=RECORD_FIRST_S,
                     )
-                outlived = retried(
+                saved, shown = retried(
                     lambda: self._keep(org, job_id, claim, done, whole, part.usage),
                     until=instant,
                     first_s=RECORD_FIRST_S,
@@ -353,8 +368,8 @@ class JobStore:
                     raise unrecorded(
                         self.store, part.usage, busy, instant, work="slice", kept=said
                     ) from None
-            if outlived is not None:  # this slice outlived its claim: the next call has it
-                return outlived
+            if not saved:  # this slice outlived its claim: the next call has it
+                return shown
         else:
             # Its model account's rate limit ended it at its first case: no case to keep. What
             # that case's calls used is counted, and the claim given back.
@@ -376,13 +391,14 @@ class JobStore:
                     calls_unkept=unkept,
                     command="agent" in json.loads(row["target"]),  # an agent served here
                 )
-            if whole is None:  # nothing was paid for: after the provider's time, it goes on
+            if shown is None:  # nothing was paid for: after the provider's time, it goes on
                 raise JobWaiting(turned, done=kept, total=total)
-            # It kept cases: the same time, said beside the job's progress.
-            return {**self.job(org, job_id), "turned": turned}
+            # It kept cases: the same time, said beside the job's progress as its save left it.
+            return {**shown, "turned": turned}
         if kept >= total:
-            return self._report(org, job_id)
-        return self.job(org, job_id)
+            return self._report(org, job_id, total)
+        assert shown is not None  # a slice with no case to keep is one its account's limit ended
+        return shown
 
     def _give_back(self, part: _Slice) -> None:
         """Give back the count of the call a slice's model account turned away and the slice
@@ -408,16 +424,18 @@ class JobStore:
         done: int,
         whole: _Whole,
         usage: Mapping[str, Metered],
-    ) -> dict[str, Any] | None:
+    ) -> tuple[bool, dict[str, Any]]:
         """Keep a slice's cases with the job, and what its remote calls used in the usage
-        ledger, in one transaction: None once kept; the job as it is when the slice outlived
-        its claim (`_left_to`: another call's now, if that call holds it still), where its
-        calls are counted all the same (they were made)."""
+        ledger, in one transaction. Whether they were kept, and the job to answer with: as this
+        write left it once kept, read from no later transaction (what it changes of what a job
+        shows is its count of cases decided); as it is when the slice outlived its claim
+        (`_left_to`: another call's now, if that call holds it still), where its calls are
+        counted all the same (they were made)."""
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
             _add_usage(db, org, "evaluation", usage)
             if row["claim"] != claim:
-                return self._left_to(row)
+                return False, self._left_to(row)
             kept = json.loads(row["lines"]) + whole.lines
             timing = json.loads(row["latencies"] or "[]") + whole.latencies
             db.all(
@@ -426,7 +444,7 @@ class JobStore:
                 (done + len(whole.lines), _canonical(kept), _canonical(timing),
                  row["header"] or _canonical(whole.header), job_id),
             )  # fmt: skip
-        return None
+        return True, {**self._shown(row), "done": done + len(whole.lines)}
 
     def _release(self, org: str, job_id: str, claim: str) -> None:
         """Give back the claim of a slice that kept nothing, so that the next call takes it at
@@ -542,7 +560,7 @@ class JobStore:
             raise StoreError("the agent this job runs is no longer the one it was created for")
         return target
 
-    def _report(self, org: str, job_id: str) -> dict[str, Any]:
+    def _report(self, org: str, job_id: str, total: int) -> dict[str, Any]:
         """The step of a job whose every case is kept: its report (`_finish`), whichever call
         finds it so. The call that kept the last cases comes here, and so does any later one
         when that call met a busy store at the report, or ended before it: it has nothing to
@@ -554,23 +572,34 @@ class JobStore:
         slice happened to decide. A job whose agent is gone or changed by then cannot be
         reported as what it was made for: it is failed with that reason, as a slice that finds
         the same fails it, where a refusal would be met again by every later call and the job
-        never end."""
-        with self.store._db.session(exclusive=False) as db:
-            row = self._row(db, org, job_id)
-        if row["state"] != RUNNING or row["report_id"] is not None:
-            return self._shown(row)
+        never end.
+
+        A busy store met here is the job's to say, in its own words (`_busy_at_the_report`):
+        the call may be the one that kept the last cases, of which "nothing was changed" is
+        false, and whichever call it is, the job keeps its `total` cases and takes this step
+        when it is advanced again (re-check 6, n4)."""
+        cannot: str | None = None  # why the job cannot be reported, once that is known
         try:
-            order = list(self._agent(org, row).manifest.questions)
-        except Unavailable:
-            raise
-        except MendariError as error:
-            return self._fail(org, job_id, None, str(error))
-        return self._finish(org, row, order)
+            with self.store._db.session(exclusive=False) as db:
+                row = self._row(db, org, job_id)
+            if row["state"] != RUNNING or row["report_id"] is not None:
+                return self._shown(row)
+            try:
+                order = list(self._agent(org, row).manifest.questions)
+            except Unavailable:
+                raise
+            except MendariError as error:
+                cannot = str(error)
+                return self._fail(org, job_id, None, cannot)
+            return self._finish(org, row, order)
+        except StoreBusy as busy:
+            raise _busy_at_the_report(busy, total, cannot=cannot) from None
 
     def _finish(self, org: str, row: Mapping[str, Any], order: Sequence[str]) -> dict[str, Any]:
         """Write the report of a job whose every case is decided (`row`, as just read), once,
-        in one transaction with the job's own state. `order` is the manifest's question
-        order."""
+        in one transaction with the job's own state, and answer the job as that write left it
+        (`RETURNING`, as `_fail` does: no later read, which a busy store could refuse a call
+        whose job is done). `order` is the manifest's question order."""
         from mendari.evals import metrics
 
         job_id = str(row["id"])
@@ -592,12 +621,12 @@ class JobStore:
                 return self._shown(row)
             recorded = self.store.report_record(report, org)
             self.store._insert_report(db, report, run, recorded, org, joined.dumps(), None)
-            db.all(
+            (done,) = db.all(
                 "UPDATE store_jobs SET state = ?, report_id = ?, finished_at = ?, lines = ?, "
-                "claim = NULL, claimed_until = NULL WHERE id = ?",
+                "claim = NULL, claimed_until = NULL WHERE id = ? RETURNING *",
                 (DONE, run["id"], _now(), "[]", job_id),
             )
-        return self.job(org, job_id)
+        return self._shown(done)
 
     def _fail(self, org: str, job_id: str, claim: str | None, why: str) -> dict[str, Any]:
         """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
@@ -685,6 +714,27 @@ def _keeps(done: int, total: int) -> str:
         f"The job keeps the {done} of {total} cases it has decided: advanced again, it goes on "
         "from them."
     )
+
+
+def _busy_at_the_report(busy: StoreBusy, total: int, *, cannot: str | None = None) -> StoreBusy:
+    """A busy store met at the step of a job whose every case is kept (`JobStore._report`), as
+    the job says it: what it keeps, and what advancing it again does. The same wait, the same
+    `503` to send again (a job's step is repeated harmlessly), and none of any request's words
+    ("Nothing was changed"), which are false of the call that kept the job's last cases before
+    it came here (re-check 6, n4). `cannot`: why the job cannot be reported (its agent is gone
+    or changed), where what the store refused was the write that ends it."""
+    kept = f"The job keeps the {total} of {total} cases it has decided"
+    if cannot is None:
+        said = (
+            f"{kept}, and its report is not written yet: the database was busy. Advanced "
+            "again, it writes its report."
+        )
+    else:
+        said = (
+            f"{kept} and cannot be reported ({cannot}), and the database was too busy to end "
+            "it. Advanced again, it is ended, with that reason."
+        )
+    return StoreBusy(busy.wait, message=said)
 
 
 def _named(target: Mapping[str, Any]) -> tuple[str | None, str | None]:

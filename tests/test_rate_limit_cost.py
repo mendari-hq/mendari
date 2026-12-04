@@ -48,6 +48,7 @@ from mendari.errors import (
     EvaluationUnrecorded,
     JobCaseUnfinished,
     JobWaiting,
+    StoreBusy,
     TurnedAway,
     Unavailable,
 )
@@ -851,6 +852,32 @@ def test_a_slice_its_account_s_limit_ended_says_when_to_advance_again_beside_its
     assert waiting.value.turned.named_s == 30 and account.refused == 2
     assert counts(world) == (5, 5) and account.answered == 5
     assert ledger(world.db) == (7, 5)  # what was sent is in the usage ledger: 5 answered, 2 not
+
+
+def test_the_time_to_advance_again_is_said_whatever_a_read_after_the_save_would_meet(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """Re-check 6, n4's family. A slice that kept cases and then met the limit answered from a
+    read made after its save. A busy store at that read refused the call ("Nothing was changed",
+    of a call that kept five cases), and the provider's own time went with it: told to try again
+    in a moment, the caller advanced into the closed account and was turned away for nothing.
+    The slice answers the job as its save left it, the time beside it, and reads nothing."""
+    account = InAll(5, after=30)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, clock=minute)
+    job_id = a_job(jobs, world)
+    read: list[int] = []
+
+    def busy(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        read.append(1)
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(JobStore, "job", busy)
+    with tenancy.acting_for(ORG_A):
+        first = jobs.advance(ORG_A, job_id)
+    assert (first["state"], first["done"], first["total"]) == ("running", 5, CASES)
+    assert first["turned"].named_s == 30 and not read
+    assert account.refused == 1 and counts(world) == (5, 5)
 
 
 def test_a_case_dropped_part_way_keeps_the_counts_of_the_calls_the_account_answered(

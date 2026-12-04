@@ -236,7 +236,7 @@ def in_use(world: Store, now_ms: int) -> float:
     """How many of the agent store's writes the author's bucket has in use at `now_ms`, as the
     limiter counts them (GCRA: how far ahead of now the bucket runs, in requests)."""
     with world.db._db.session(exclusive=False) as db:
-        rows = db.all("SELECT tat FROM rate_limits WHERE bucket LIKE 'store|%'")
+        rows = db.all("SELECT tat FROM rate_limits WHERE bucket LIKE ?", ("store|%",))
     assert len(rows) == 1, "one person's bucket"
     return max(0, int(rows[0]["tat"]) - now_ms) / DEFAULT_RATES["store"].interval_ms
 

@@ -169,6 +169,12 @@ def test_a_job_whose_report_met_a_busy_store_is_finished_by_the_next_advance(
         answer = world.client.post(advance, headers=_author(world))
     assert refused and answer.status_code == 503, answer.text
     assert answer.json()["error"] == "StoreBusy" and "retry-after" in answer.headers
+    # In the job's own words (re-check 6, n4): this call kept cases, so "Nothing was changed",
+    # which a busy store says to any request, was false of it.
+    assert answer.json()["detail"] == (
+        "The job keeps the 12 of 12 cases it has decided, and its report is not written yet: "
+        "the database was busy. Advanced again, it writes its report."
+    )
     shown = world.client.get("/api/store/jobs", headers=_author(world)).json()[0]
     assert (shown["state"], shown["done"], shown["report_id"]) == ("running", shown["total"], None)
     again = world.client.post(advance, headers=_author(world))
@@ -180,6 +186,41 @@ def test_a_job_whose_report_met_a_busy_store_is_finished_by_the_next_advance(
     once_more = world.client.post(advance, headers=_author(world))
     assert once_more.json()["report_id"] == again.json()["report_id"]
     assert world.db.verify()["ok"]
+
+
+def test_a_job_whose_report_is_written_is_answered_whatever_a_later_read_would_meet(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-check 6's second case, through the routes (n4). The call that wrote the report read
+    the job once more to answer, and a busy store at that read told a caller whose job was
+    done, its report written, "Nothing was changed: try again in a moment". The call answers the
+    job as its own write left it: the store is busy for every read of a job from the report's
+    write on, and the caller has its report all the same."""
+    job = _job(world, version=_copy(world), dataset={"name": "examples"})
+    advance = f"/api/store/jobs/{job['id']}/advance"
+    finish, read = JobStore._finish, JobStore.job
+    refused: list[int] = []
+
+    def busy(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        refused.append(1)
+        raise StoreBusy("connection")
+
+    def busy_reads_from_the_report_on(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(JobStore, "job", busy)
+        return finish(self, *args, **kwargs)
+
+    monkeypatch.setattr(JobStore, "_finish", busy_reads_from_the_report_on)
+    answer = world.client.post(advance, headers=_author(world))
+    for _ in range(100):
+        if answer.status_code != 200 or answer.json()["state"] != "running":
+            break
+        answer = world.client.post(advance, headers=_author(world))
+    assert answer.status_code == 200, answer.text
+    done = answer.json()
+    assert (done["state"], done["done"], done["total"]) == ("done", 12, 12) and done["report_id"]
+    assert not refused  # no read stood between the report's write and its answer
+    monkeypatch.setattr(JobStore, "job", read)
+    assert world.client.get(advance.removesuffix("/advance"), headers=_author(world)).json() == done
 
 
 # -- each step, by name --------------------------------------------------------------------------
@@ -365,7 +406,7 @@ def test_whichever_session_a_busy_store_refuses_the_job_reaches_its_one_report(
     assert world.db.verify()["ok"]
 
 
-# -- callers at once (re-check 6, n6) ---------------------------------------------------------------
+# -- callers at once (re-check 6, n6) --------------------------------------------------------------
 
 CALLERS = 8
 JOBS_AT_ONCE = 12
@@ -420,7 +461,7 @@ def test_callers_at_once_and_a_busy_store_still_leave_one_report_a_job(
                         continue
                     if shown["state"] in ("done", "failed"):
                         return
-        except BaseException as error:  # noqa: BLE001 - reported below
+        except BaseException as error:  # reported below, on the test's own thread
             failures.append(error)
 
     busy.set()
@@ -514,6 +555,221 @@ def test_a_slice_a_busy_store_would_not_keep_says_what_the_job_keeps_too(
         "database was busy. What its model calls used is counted. Try again in a moment. The "
         "job keeps the 1 of 2 cases it has decided: advanced again, it goes on from them."
     )
+
+
+# -- a busy store met after something was kept speaks the job's words (re-check 6, n4) -------------
+
+REPORT_NEXT = (
+    "The job keeps the 2 of 2 cases it has decided, and its report is not written yet: the "
+    "database was busy. Advanced again, it writes its report."
+)
+
+
+def busy_from(monkeypatch: pytest.MonkeyPatch, owner: type, method: str) -> list[int]:
+    """`owner.method` meets a busy store each time it is called from here on. The list counts
+    the calls."""
+    calls: list[int] = []
+
+    def busy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(owner, method, busy)
+    return calls
+
+
+def test_a_call_that_kept_its_last_cases_and_met_a_busy_store_at_the_report_says_so(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A busy store's refusal says "Nothing was changed: try again in a moment", which is any
+    request's word and false of this one: the call kept the job's last case, and then its
+    report's write was refused. The job road says what the job keeps and what advancing it
+    again does. A call that finds every case kept and meets the same says the same, which is
+    true of it too."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    refused_once(monkeypatch, AuditStore, "_insert_report", times=2)
+    assert made.advance(job_id)["done"] == 1
+    with pytest.raises(StoreBusy) as kept_then_busy:
+        made.advance(job_id)  # its last case kept, its report refused
+    assert made.row(job_id)["done"] == CASES and made.row(job_id)["report_id"] is None
+    assert str(kept_then_busy.value) == REPORT_NEXT
+    assert type(kept_then_busy.value) is StoreBusy and kept_then_busy.value.wait == "lock"
+    with pytest.raises(StoreBusy) as nothing_to_decide:
+        made.advance(job_id)  # nothing to decide: its step is the report, refused again
+    assert str(nothing_to_decide.value) == REPORT_NEXT
+    done = made.advance(job_id)
+    assert done["state"] == "done" and done["report_id"]
+
+
+@pytest.mark.parametrize("step", ["the report's read", "the agent's read", "the report's write"])
+def test_whatever_of_the_report_s_step_a_busy_store_refuses_the_job_says_what_it_keeps(
+    world: Store, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Each wait of the report's step, refused in the call that kept the last case: the row's
+    read, the read of the job's agent, the report's write."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    assert made.advance(job_id)["done"] == 1
+    if step == "the report's read":
+        row = JobStore._row
+        looked: list[int] = []
+
+        def busy_at_the_report(self: JobStore, db: Any, org: str, job: str) -> Any:
+            looked.append(1)
+            if len(looked) == 3:  # the claim's look, the save's, then the report's own
+                raise StoreBusy("connection")
+            return row(self, db, org, job)
+
+        monkeypatch.setattr(JobStore, "_row", busy_at_the_report)
+    elif step == "the agent's read":
+        agent = JobStore._agent
+        loaded: list[int] = []
+
+        def busy_at_the_agent(self: JobStore, org: str, row: Any) -> Any:
+            loaded.append(1)
+            if len(loaded) == 2:  # the slice's own, then the report's
+                raise StoreBusy("statement")
+            return agent(self, org, row)
+
+        monkeypatch.setattr(JobStore, "_agent", busy_at_the_agent)
+    else:
+        refused_once(monkeypatch, AuditStore, "_insert_report")
+    with pytest.raises(StoreBusy) as refused:
+        made.advance(job_id)
+    assert made.row(job_id)["done"] == CASES  # this very call kept the job's last case
+    assert str(refused.value) == REPORT_NEXT
+    monkeypatch.undo()
+    assert Counted.advance(made, job_id)["state"] == "done"
+
+
+def test_a_slice_s_cases_are_answered_from_their_own_save_whatever_a_later_read_would_meet(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice that kept its cases answered from a read made after the save, which a busy store
+    could refuse: the call then said nothing was changed, having kept cases. It answers the job
+    as its own save left it, so no read stands between kept cases and their answer."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    read = busy_from(monkeypatch, JobStore, "job")
+    shown = made.advance(job_id)
+    assert (shown["state"], shown["done"], shown["total"]) == ("running", 1, CASES)
+    assert shown["id"] == job_id and shown["report_id"] is None and not read
+    monkeypatch.undo()
+    assert made.jobs.job(ORG_A, job_id) == shown  # what a read of the job answers
+
+
+def test_a_report_s_write_is_answered_from_itself_whatever_a_later_read_would_meet(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same for the report: the call that wrote it answered from a read made after, and a
+    busy store there told a caller whose job was done, its report written, that nothing was
+    changed. It answers the job as that write left it."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    assert made.advance(job_id)["done"] == 1
+    read = busy_from(monkeypatch, JobStore, "job")
+    done = made.advance(job_id)
+    assert (done["state"], done["done"]) == ("done", CASES) and done["report_id"] and not read
+    assert done["finished_at"]
+    monkeypatch.undo()
+    assert made.jobs.job(ORG_A, job_id) == done  # every later read answers the same
+
+
+def test_a_job_that_could_not_be_ended_for_a_busy_store_says_so_and_is_ended_by_the_next_call(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every case kept, the job's agent gone before its report, and the write that ends the job
+    refused: the job is not reported by the next call either, so the refusal says what that
+    call does, never that it writes a report."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    refused_once(monkeypatch, AuditStore, "_insert_report")
+    made.advance(job_id)
+    with pytest.raises(StoreBusy):
+        made.advance(job_id)
+    withdrawn = world.client.delete(f"/api/store/versions/{made.digest}", headers=_author(world))
+    assert withdrawn.status_code == 200, withdrawn.text
+    refused_once(monkeypatch, JobStore, "_fail")
+    with pytest.raises(StoreBusy) as refused:
+        made.advance(job_id)
+    said = str(refused.value)
+    assert said.startswith(
+        "The job keeps the 2 of 2 cases it has decided and cannot be reported (version sha256:"
+    )
+    assert said.endswith(
+        " is withdrawn), and the database was too busy to end it. Advanced again, it is ended, "
+        "with that reason."
+    )
+    assert made.row(job_id)["state"] == "running"
+    failed = made.advance(job_id)
+    assert failed["state"] == "failed" and "withdrawn" in failed["error"]
+
+
+def test_a_slice_that_could_not_write_its_job_failed_gives_its_claim_back(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice that finds its job's agent gone fails the job. Where that write meets a busy
+    store, nothing of the call is kept, and it says so; its claim is given back, as that of
+    any slice of which nothing was kept, so the next call ends the job at once. It was left on
+    the job, which then read as another call's for two minutes."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    assert made.advance(job_id)["done"] == 1
+    withdrawn = world.client.delete(f"/api/store/versions/{made.digest}", headers=_author(world))
+    assert withdrawn.status_code == 200, withdrawn.text
+    refused_once(monkeypatch, JobStore, "_fail")
+    with pytest.raises(StoreBusy) as refused:
+        made.advance(job_id)
+    assert "Nothing was changed" in str(refused.value)  # true of this call: nothing was kept
+    row = made.row(job_id)
+    assert (row["state"], row["done"], row["claim"]) == ("running", 1, None)
+    failed = made.advance(job_id)
+    assert failed["state"] == "failed" and "withdrawn" in failed["error"]
+    assert "held_s" not in failed
+
+
+def test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothing_was_changed(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule that holds the family (n4): every session a job's calls open is refused in
+    turn, and whatever call met the refusal is told the truth of itself. One that had kept
+    cases, or written the report, by then is never told "Nothing was changed"; it is told what
+    the job keeps. (One that changed nothing may be told either.)"""
+    made = Counted(world, monkeypatch)
+    busy = Busy(monkeypatch, made.jobs.store._db)
+    made.to_its_end(made.a_job())  # what a process reads once (its agent) is read
+    job_id = made.a_job()
+    busy.begin()
+    free = made.to_its_end(job_id)
+    sessions = busy.opened
+    assert free["state"] == "done"
+    told: list[str] = []  # each refusal of a call that had changed its job
+    for nth in range(1, sessions + 1):
+        job_id = made.a_job()
+        busy.begin(nth)
+        for _ in range(20 * CASES):
+            before = made.row(job_id)
+            ended = False
+            try:
+                ended = made.advance(job_id)["state"] in ("done", "failed")
+            except Unavailable as refused:
+                after = made.row(job_id)
+                was = (before["done"], before["report_id"], before["state"] == "done")
+                now = (after["done"], after["report_id"], after["state"] == "done")
+                if now != was:
+                    told.append(str(refused))
+                    assert "Nothing was changed" not in str(refused), (nth, str(refused))
+                    assert f"The job keeps the {after['done']} of {CASES} cases" in str(refused)
+            busy.calm()
+            if ended:
+                break
+            made.claim_runs_out(job_id)
+        assert busy.refused, f"session {nth} of {sessions} was never opened"
+        assert made.row(job_id)["state"] == "done", nth
+    busy.begin()
+    # Such calls there are: those that kept the last case and met the busy store at the report.
+    assert told and set(told) == {REPORT_NEXT}
 
 
 # -- an `advance` with nothing to decide -----------------------------------------------------------
