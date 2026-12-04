@@ -172,8 +172,9 @@ def test_a_job_whose_report_met_a_busy_store_is_finished_by_the_next_advance(
     # In the job's own words (re-check 6, n4): this call kept cases, so "Nothing was changed",
     # which a busy store says to any request, was false of it.
     assert answer.json()["detail"] == (
-        "The job keeps the 12 of 12 cases it has decided, and its report is not written yet: "
-        "the database was busy. Advanced again, it writes its report."
+        "The job keeps the 12 of 12 cases it has decided, and this call did not write its "
+        "report: the database was busy. Advanced again, it writes its report, or answers the "
+        "one another call wrote meanwhile."
     )
     shown = world.client.get("/api/store/jobs", headers=_author(world)).json()[0]
     assert (shown["state"], shown["done"], shown["report_id"]) == ("running", shown["total"], None)
@@ -560,8 +561,9 @@ def test_a_slice_a_busy_store_would_not_keep_says_what_the_job_keeps_too(
 # -- a busy store met after something was kept speaks the job's words (re-check 6, n4) -------------
 
 REPORT_NEXT = (
-    "The job keeps the 2 of 2 cases it has decided, and its report is not written yet: the "
-    "database was busy. Advanced again, it writes its report."
+    "The job keeps the 2 of 2 cases it has decided, and this call did not write its report: "
+    "the database was busy. Advanced again, it writes its report, or answers the one another "
+    "call wrote meanwhile."
 )
 
 

@@ -733,7 +733,9 @@ def _busy_step(busy: StoreBusy, done: int, total: int, *, cannot: str | None = N
     repeated harmlessly), and none of any request's words ("Nothing was changed"), which are
     false of the call that kept the job's last cases before it came to the report (re-check 6,
     n4). `cannot`: why the job cannot go on, or be reported (its agent or its dataset is gone
-    or changed), where what the store refused was the write that ends it."""
+    or changed), where what the store refused was the write that ends it. Each sentence says
+    what this call did and what the next one finds, so it holds whatever another call does
+    meanwhile: the report's step holds no claim, and two calls may be at it together."""
     kept = f"The job keeps the {done} of {total} cases it has decided"
     reported = done >= total
     if cannot is not None:
@@ -743,8 +745,8 @@ def _busy_step(busy: StoreBusy, done: int, total: int, *, cannot: str | None = N
         )
     elif reported:
         said = (
-            f"{kept}, and its report is not written yet: the database was busy. Advanced "
-            "again, it writes its report."
+            f"{kept}, and this call did not write its report: the database was busy. Advanced "
+            "again, it writes its report, or answers the one another call wrote meanwhile."
         )
     else:
         said = f"The database was busy, so this slice of the job did not run. {_keeps(done, total)}"

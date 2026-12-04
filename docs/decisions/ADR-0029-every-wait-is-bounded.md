@@ -927,7 +927,7 @@ open, with six nits. Each was fixed test first:
   twice running, or for the rest of the call), and no call that changed anything of the job's
   row is told that nothing was changed.
 - **The record and the proof.** A run its account's limit cut has counted a call for each of
-  its workers, not one (n2), and the fifth re-check's figure joined two settings (n3): both
+  its workers, not one (n2), and this record's figure for R5-4 joined two settings (n3): both
   are as measured now, above and below. A pace kept a figure nothing read (n5): it is gone,
   and a rule holds each figure a pace keeps to a reader. And the check that keeps calls which
   reach a job's report together from each writing one was held by no test (n6): it is held by
