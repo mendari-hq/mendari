@@ -1266,3 +1266,55 @@ and `read_in_every_order` (every change the move tests make), `test_git_runs_in_
 `test_a_line_git_does_not_write_between_hunks_is_refused`; `tests/test_mutation_score.py`:
 `unread_figures`, `namespace_reads` and `NAMESPACES_READ`; `tests/test_supply_chain.py`:
 `test_another_postgres_started_any_way_fails_and_a_mention_that_starts_none_passes`.
+
+## 2026-12-04 - testing
+
+### What happened
+A commit stated a property test's power as measured in twenty random local runs: "the 2,000 a run
+find the first in every run and the second in about seven runs in ten". On GitHub, Hypothesis
+loads its `ci` profile, which sets `derandomize`: every run of CI draws one fixed set of examples,
+seeded from the test's own source, the same set until the source changes. CI's power was not a
+rate but one draw, made when the source last changed: that set found the first rule at draw 165,
+and never the second (the eighth re-check's finding 2).
+
+### Root cause
+A figure measured in one kind of run (random, local) was written as a figure of every run, CI's
+included, without saying which runs it described.
+
+### Rule
+A property test's power measured in random local runs does not describe CI, where Hypothesis
+derandomizes. State what CI draws: one fixed set, seeded from the test's source, its decorators and
+docstring included, until any of it changes. Measure that set with `CI=true`, and record the figure
+where the record does not change the seed it describes (a comment above the decorators); label every
+other figure with the runs it describes. Where a class of defect matters on every real input, hold
+it there too, not only in a sample: the coverage check decides every change it reads in two orders
+of its files.
+
+### Verification
+`tests/test_coverage_floors.py`: the docstrings of the two property tests and the comments above
+them; `test_a_verdict_bound_to_the_order_or_the_names_of_the_files_ends_the_check_in_words`
+(`decided_twice`).
+
+## 2026-12-04 - testing
+
+### What happened
+The move rule's property test held that no order and no naming of a change's files changes the
+verdict, and nothing held that the verdict was right: two moves of the same lines dropped each
+other in every order alike, and an honest move counted as new code (the eighth re-check's finding
+1). A property test that holds the verdict to an oracle then found, in its first runs, a defect no
+review had: two definitions moved together, their order swapped, and one of them counted as new
+code, since a matcher's blocks keep the order of both sides.
+
+### Root cause
+A rule was tested for an invariant of its output, never for its output.
+
+### Rule
+Hold a rule's output to an oracle written from its record, for inputs drawn so that the right
+answer is known by construction (each definition's identity, not the rule's own machinery), and
+state the oracle's domain: what it draws, and what it does not. An invariant (order, naming) is
+held beside it, never instead of it.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_the_move_rule_s_verdict_is_the_one_its_record_gives` (it
+fails on b89c0fff's rule and on the reviewer's tried fix of it, and passes on 100,000 drawn changes
+of this rule).
