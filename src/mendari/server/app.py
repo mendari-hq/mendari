@@ -898,7 +898,7 @@ def create_app(
             jobs=store_jobs,
             limits=lambda: org_limits,
             on_promotion=forget_promoted,
-            held_retry_s=held_retry_s(rate_limits.rates["store"]),
+            held_wait_s=held_retry_s(rate_limits.rates["store"]),
         )
     # Finding an agent in the deployment's registry and adding it to an organization's store
     # (`server/hub_routes.py`): `GET /api/hub` always; the rest where a registry is named.

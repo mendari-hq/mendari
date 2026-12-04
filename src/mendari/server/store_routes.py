@@ -175,11 +175,11 @@ def add_store_routes(
     jobs: Any = None,
     limits: Callable[[], Mapping[str, int]] = dict,
     on_promotion: Callable[[], None] = lambda: None,
-    held_retry_s: int = HELD_RETRY_S,
+    held_wait_s: int = HELD_RETRY_S,
 ) -> None:
     """Mount the store's routes. `served`: the agents this deployment serves from disk (what a
     copy is made from); `claimed(org, namespace)`: whether an approved registry claim lets
-    `org` use another namespace than its id (with the registry mounted); `held_retry_s`: the
+    `org` use another namespace than its id (with the registry mounted); `held_wait_s`: the
     seconds a call that found a job's slice held is told to wait (`held_retry_s`, of the
     deployment's own `store` rate limit)."""
 
@@ -695,9 +695,9 @@ def add_store_routes(
         claim_s = job.pop("held_s", None)
         if claim_s is not None:
             job["held"] = True
-            job["retry_after"] = held_retry_s
+            job["retry_after"] = held_wait_s
             job["detail"] = job_held(
-                done=job["done"], total=job["total"], claim_s=claim_s, again_s=held_retry_s
+                done=job["done"], total=job["total"], claim_s=claim_s, again_s=held_wait_s
             )
         return job
 
