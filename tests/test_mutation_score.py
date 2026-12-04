@@ -1123,23 +1123,36 @@ def annotations_unevaluated(source: str) -> bool:
 
 
 # What reads a function's annotations, by the module it is imported from (None: all of it):
-# Python's own, and a library's that reads those of a function it is handed.
+# Python's own, and a library's that reads those of a function it is handed. A list, which no list
+# makes whole: FastAPI's route decorators read every handler's, and the package names them; and
+# pydantic's `TypeAdapter`, given a function, reads its, where the package gives it `int` and
+# `float`. What holds that nothing reads a gate function's is that none is handed on
+# (`handed_on`).
 ANNOTATION_READERS: dict[str, frozenset[str] | None] = {
     "typing": frozenset({"get_type_hints"}),
     "typing_extensions": frozenset({"get_type_hints", "get_annotations"}),
     "inspect": frozenset({"get_annotations", "getfullargspec", "signature", "Signature"}),
     "annotationlib": None,
+    "functools": frozenset({"singledispatch", "singledispatchmethod"}),
     "pydantic": frozenset({"validate_call", "validate_arguments"}),
+    "pydantic.validate_call_decorator": frozenset({"validate_call"}),
+    "pydantic.v1": frozenset({"validate_arguments"}),
+    "pydantic.deprecated.decorator": frozenset({"validate_arguments"}),
     "fastapi": frozenset({"Depends", "Security"}),
     "fastapi.params": frozenset({"Depends", "Security"}),
     "fastapi.param_functions": frozenset({"Depends", "Security"}),
 }
 
 
+# A function's annotations, and the function that makes them (Python 3.14).
+ANNOTATIONS = frozenset({"__annotations__", "__annotate__"})
+
+
 def annotation_readers(source: str) -> list[str]:
     """Each place `source` names a reader of annotations (`ANNOTATION_READERS`): imported by name,
-    or reached on its module (`inspect.signature`), and `__annotations__` however it is reached
-    (an attribute, or a name given to `getattr`)."""
+    or reached on its module (`inspect.signature`, `params.Depends` after `from fastapi import
+    params`), and `__annotations__` or `__annotate__` (Python 3.14's) however it is reached (an
+    attribute, or a name given to `getattr`)."""
     found = []
     modules: dict[str, str] = {}  # a name bound to a module of readers, and that module
     tree = ast.parse(source)
@@ -1149,6 +1162,12 @@ def annotation_readers(source: str) -> list[str]:
             for alias in node.names:
                 if readers is None or alias.name in readers:
                     found.append(f"line {node.lineno}: {node.module}.{alias.name}")
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:  # a module of readers, imported from its package
+                if (submodule := f"{node.module}.{alias.name}") in ANNOTATION_READERS:
+                    modules[alias.asname or alias.name] = submodule
+                    if ANNOTATION_READERS[submodule] is None:
+                        found.append(f"line {node.lineno}: {submodule}")
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in ANNOTATION_READERS:
@@ -1158,10 +1177,10 @@ def annotation_readers(source: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.expr):
             continue
-        if (isinstance(node, ast.Attribute) and node.attr == "__annotations__") or (
-            isinstance(node, ast.Constant) and node.value == "__annotations__"
-        ):
-            found.append(f"line {node.lineno}: __annotations__")
+        if isinstance(node, ast.Attribute) and node.attr in ANNOTATIONS:
+            found.append(f"line {node.lineno}: {node.attr}")
+        elif isinstance(node, ast.Constant) and node.value in ANNOTATIONS:
+            found.append(f"line {node.lineno}: {node.value}")
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             module = modules.get(node.value.id)
             readers = ANNOTATION_READERS.get(module or "", frozenset())
@@ -1170,11 +1189,26 @@ def annotation_readers(source: str) -> list[str]:
     return sorted(set(found), key=lambda said: (int(said.split()[1].rstrip(":")), said))
 
 
+def module_of(path: str) -> str:
+    """A file's module: `src/mendari/core/spec.py` is `mendari.core.spec`, and a package's
+    `__init__.py` is the package."""
+    return check.module_name(path).removesuffix(".__init__")
+
+
 def handed_on(files: dict[str, str]) -> list[str]:
     """Each place a function at the top level of the gate code (`GATE`) is named as a value, not
-    called, in `files` (each a module's path and source): handed on so, its annotations could be
-    read by what it is handed to (FastAPI, of a route's handler). Given to `sorted` as its key is
-    no such place: `sorted` reads none."""
+    called, in `files` (each a module's path and source, read over the package as it is on disk):
+    handed on so, its annotations could be read by what it is handed to (FastAPI, of a route's
+    handler). Given to `sorted` as its key is no such place: `sorted` reads none. A gate function
+    is followed however a module names it, by what each name the module binds by import is bound
+    to: imported from its module, or from any module that binds it by importing it (`decision`
+    imports `gate_of`), at any remove, by name or by a star; reached on its module, on such a
+    module, or on any package on the way to one (`from mendari import core`, `import mendari as
+    m`), or by its whole dotted name, or by `getattr` with its name written. A relative import is
+    named, whatever it imports, and not followed: the package has none, and ruff refuses one
+    (TID252). A name made at run time is not followed (`NOT_FOLLOWED`: `getattr` with a name it
+    computes, `vars`, a module's `__dict__`, `importlib`), nor a name bound otherwise than by
+    import (`g = gate_of` is a hand-on where it is written, `gate_of` named as a value)."""
     functions = {
         check.module_name(path): {
             node.name
@@ -1183,24 +1217,60 @@ def handed_on(files: dict[str, str]) -> list[str]:
         }
         for path in GATE
     }
+    package = {
+        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "src" / "mendari").rglob("*.py"))
+    }
+    trees = {path: ast.parse(source) for path, source in {**package, **files}.items()}
+    # What each module binds to a gate function, by name: a gate module, its own functions; any
+    # module, each name it imports from a module that binds it so, at any remove.
+    binds: dict[str, dict[str, str]] = {
+        module: {name: f"{module}.{name}" for name in names} for module, names in functions.items()
+    }
+
+    def gate_function(name: str) -> str | None:
+        """The gate function a dotted name is (`mendari.core.decision.gate_of`), if it is one."""
+        module, _, attribute = name.rpartition(".")
+        return binds.get(module, {}).get(attribute)
+
+    imports = [
+        (module_of(path), node)
+        for path, tree in trees.items()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level
+    ]
+    while True:
+        known = {module: dict(names) for module, names in binds.items()}
+        for module, statement in imports:
+            held = binds.setdefault(module, {})
+            for alias in statement.names:
+                if alias.name == "*":
+                    held |= binds.get(str(statement.module), {})
+                elif target := gate_function(f"{statement.module}.{alias.name}"):
+                    held[alias.asname or alias.name] = target
+        if binds == known:
+            break
     found: list[tuple[str, int, str]] = []
-    for path, source in files.items():
-        tree = ast.parse(source)
-        names: dict[str, str] = {}  # a local name, and the gate function it is
-        modules: dict[str, str] = {}  # a local name bound to a gate module, and that module
-        own = check.module_name(path) if path.startswith("src/") else ""
-        names |= {name: f"{own}.{name}" for name in functions.get(own, ())}
+    for path in files:
+        tree = trees[path]
+        own = module_of(path) if path.startswith("src/") else ""
+        bound = {name: f"{own}.{name}" for name in functions.get(own, ())}  # a name, and what it is
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
+            if isinstance(node, ast.ImportFrom) and node.level:
+                refused = "a relative import, which the package refuses (ruff's TID252)"
+                found.append((path, node.lineno, refused))
+            elif isinstance(node, ast.ImportFrom) and node.module:
                 for alias in node.names:
-                    if alias.name in functions.get(node.module, ()):
-                        names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-                    elif f"{node.module}.{alias.name}" in functions:
-                        modules[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                    if alias.name == "*":
+                        bound |= {
+                            name: f"{node.module}.{name}" for name in binds.get(node.module, {})
+                        }
+                    else:
+                        bound[alias.asname or alias.name] = f"{node.module}.{alias.name}"
             elif isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name in functions and alias.asname:
-                        modules[alias.asname] = alias.name
+                    top = alias.name.partition(".")[0]  # `import a.b` binds `a`
+                    bound[alias.asname or top] = alias.name if alias.asname else top
         called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
         keys = {
             id(keyword.value)
@@ -1213,14 +1283,24 @@ def handed_on(files: dict[str, str]) -> list[str]:
         for node in ast.walk(tree):
             if not isinstance(node, ast.expr):
                 continue
-            named = None
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                named = names.get(node.id)
-            elif isinstance(node, ast.Attribute):
-                base = dotted(node.value)  # an alias of a gate module, or its whole name
-                module = modules.get(base) or (base if base in functions else None)
-                if module and node.attr in functions[module]:
-                    named = f"{module}.{node.attr}"
+            # The dotted name it spells; `getattr(policy, "gate_of")` spells `policy.gate_of`.
+            spelled = ""
+            if isinstance(node, ast.Name | ast.Attribute) and isinstance(node.ctx, ast.Load):
+                spelled = dotted(node)
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+                and dotted(node.args[0])
+            ):
+                spelled = f"{dotted(node.args[0])}.{node.args[1].value}"
+            first, _, rest = spelled.partition(".")
+            if first not in bound:
+                continue  # not a name the module binds by import, nor an attribute of one
+            named = gate_function(f"{bound[first]}.{rest}" if rest else bound[first])
             if named and id(node) not in called | keys:
                 found.append((path, node.lineno, named))
     return [f"{path}:{line}: {named}" for path, line, named in sorted(found)]
@@ -1240,11 +1320,14 @@ def dotted(node: ast.expr) -> str:
 def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     """mutmut never mutates an annotation, and none runs (`annotations_unevaluated`); the record
     also said nothing reads one, and nothing held it (the fourth re-check's finding 6): a reader
-    added later would let an annotation decide something nothing mutates. The package names no
-    reader of annotations, Python's or a library's that reads those of a function it is handed
-    (`annotation_readers`), and hands no function of the gate code on but to `sorted`, as its
-    key (`handed_on`). A method of a gate class handed on as a bound method no test sees by name:
-    that none is, is a reading (`scripts/check_mutants.py` says so)."""
+    added later would let an annotation decide something nothing mutates. What holds it is that
+    the package hands no function of the gate code on but to `sorted`, as its key, however a
+    module names it (`handed_on`; the fifth re-check's finding 3: imported relatively, through
+    its package, or from a module that imports it, `NAMED_SO`): what reads a function's
+    annotations must be handed it. The package also names none of a list of readers
+    (`annotation_readers`), which no list makes whole. What `handed_on` does not follow, a name
+    made at run time, and a method of a gate class handed on bound, are readings, as
+    `scripts/check_mutants.py` says."""
     package = {
         path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((ROOT / "src" / "mendari").rglob("*.py"))
@@ -1262,6 +1345,12 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         "    return g.__annotations__, getattr(g, '__annotations__')\n"
         "def signature(secret):\n"
         "    return secret\n"
+        "from fastapi import params\n"
+        "from pydantic.validate_call_decorator import validate_call as checked\n"
+        "import functools, pydantic.v1\n"
+        "def h(g):\n"
+        "    params.Depends(g); functools.singledispatch(g); functools.wraps(g)\n"
+        "    return g.__annotate__\n"
     )
     assert annotation_readers(readers) == [
         "line 2: typing.get_type_hints",
@@ -1272,7 +1361,11 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         "line 7: inspect.signature",
         "line 7: typing.get_type_hints",
         "line 8: __annotations__",
-    ]  # not line 9's own `signature`, an HMAC's, as `mendari.alerts` has one
+        "line 12: pydantic.validate_call_decorator.validate_call",
+        "line 15: fastapi.params.Depends",
+        "line 15: functools.singledispatch",
+        "line 16: __annotate__",
+    ]  # not line 9's own `signature`, an HMAC's, as `mendari.alerts` has one, nor `wraps`
     routes = {
         "src/mendari/server/x.py": (
             "from mendari.core.policy import apply_policy, gate_of\n"
@@ -1291,6 +1384,97 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         "src/mendari/server/x.py:6: mendari.core.spec.version_key",
         "src/mendari/server/x.py:7: mendari.core.policy.gate_of",
     ]
+    for case, (path, source, said) in NAMED_SO.items():
+        assert handed_on({**BESIDE.get(case, {}), path: source}) == [f"{path}:{said}"], case
+    for case, source in NOT_FOLLOWED.items():
+        assert handed_on({"src/mendari/server/x.py": source}) == [], case
+    record = " ".join((ROOT / "scripts" / "check_mutants.py").read_text(encoding="utf-8").split())
+    assert "that no gate function is reached by a name made at run time" in record
+
+
+# Each way a module can name a gate function it hands on (the fifth re-check's
+# `annotations/repro_handed_on.py`, finding 3, its seven first), each handing `gate_of` to FastAPI
+# as a route's handler, which reads its annotations: the module's path, its source, and what
+# `handed_on` names there. A relative import is named whatever it imports: the package has none,
+# and ruff refuses one (TID252). A module that holds a gate function, used other than as the base
+# of an attribute (given to `getattr` or `vars`, its `__dict__` read), is named too: what is done
+# with it is not followed.
+ROUTE = "def add(app):\n    app.add_api_route('/g', {})\n"
+NAMED_SO = {
+    "a relative import of the name, from a module beside the gate's": (
+        "src/mendari/core/decision.py",
+        "from .policy import gate_of\n" + ROUTE.format("gate_of"),
+        "1: a relative import, which the package refuses (ruff's TID252)",
+    ),
+    "a relative import of the module": (
+        "src/mendari/core/decision.py",
+        "from . import policy\n" + ROUTE.format("policy.gate_of"),
+        "1: a relative import, which the package refuses (ruff's TID252)",
+    ),
+    "a relative import from the package above": (
+        "src/mendari/server/x.py",
+        "from ..core.policy import gate_of\n" + ROUTE.format("gate_of"),
+        "1: a relative import, which the package refuses (ruff's TID252)",
+    ),
+    "the package imported, the module reached on it": (
+        "src/mendari/server/x.py",
+        "from mendari import core\n" + ROUTE.format("core.policy.gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "the package imported under another name": (
+        "src/mendari/server/x.py",
+        "import mendari.core as gates\n" + ROUTE.format("gates.policy.gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "the top package imported under another name": (
+        "src/mendari/server/x.py",
+        "import mendari as m\nimport mendari.core.policy\n" + ROUTE.format("m.core.policy.gate_of"),
+        "4: mendari.core.policy.gate_of",
+    ),
+    "imported from a module that imports it (`decision` does)": (
+        "src/mendari/server/x.py",
+        "from mendari.core.decision import gate_of\n" + ROUTE.format("gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "reached on a module that imports it": (
+        "src/mendari/server/x.py",
+        "from mendari.core import decision\n" + ROUTE.format("decision.gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "imported under another name from a module that imports it from one that imports it": (
+        "src/mendari/server/x.py",
+        "from mendari.server.y import check as g\n" + ROUTE.format("g"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "a star import of its module": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import *\n" + ROUTE.format("gate_of"),
+        "3: mendari.core.policy.gate_of",
+    ),
+    "by getattr with its name written (ruff refuses it too: B009)": (
+        "src/mendari/server/x.py",
+        "from mendari.core import policy\n" + ROUTE.format("getattr(policy, 'gate_of')"),
+        "3: mendari.core.policy.gate_of",
+    ),
+}
+# What `handed_on` does not follow, which the record states as a reading: a gate function reached
+# by a name made at run time. Each passes, as the record says.
+NOT_FOLLOWED = {
+    "getattr with a name it computes": "from mendari.core import policy\n"
+    + ROUTE.format("getattr(policy, 'gate' + '_of')"),
+    "vars": "import mendari.core.policy as p\n" + ROUTE.format("vars(p)['gate_of']"),
+    "a module's __dict__": "from mendari.core import policy\n"
+    + ROUTE.format("policy.__dict__['gate_of']"),
+    "importlib": "import importlib\n"
+    + ROUTE.format("importlib.import_module('mendari.core.policy').gate_of"),
+}
+# The modules a case of `NAMED_SO` also plants: one that imports `gate_of` from `decision`, which
+# imports it from `policy`.
+BESIDE = {
+    "imported under another name from a module that imports it from one that imports it": {
+        "src/mendari/server/y.py": "from mendari.core.decision import gate_of as check\n"
+    },
+}
 
 
 def lambdas(tree: ast.AST) -> list[int]:
