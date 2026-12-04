@@ -1366,7 +1366,7 @@ def test_code_a_change_leaves_unrun_without_writing_it_is_not_a_line_it_touched(
 ) -> None:
     """The fourth re-check's D5, as it built it: a `return` moved above a nested function, which is
     then never defined. git's diff moves the one line, not the function, so no line of the
-    function is one the change wrote, moved or not; the floors measure it, as the record says."""
+    function is one the change wrote, moved or not, as the record says."""
     before = "def create_app(app):\n" + indented(HANDLER) + "    return app\n"
     after = "def create_app(app):\n    return app\n" + indented(HANDLER)
     hunks, read, read_before = committed(tmp_path, {"app.py": before}, {"app.py": after})
@@ -1374,6 +1374,28 @@ def test_code_a_change_leaves_unrun_without_writing_it_is_not_a_line_it_touched(
     assert check.lines_left(hunks, []) == {"src/mendari/app.py": {2}}  # the `return` alone
     said = " ".join((ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8").split())
     assert "Code a change leaves unrun without writing a line of it" in said
+
+
+def test_code_that_cannot_be_reached_is_no_statement_to_coverage() -> None:
+    """The sixth re-check's finding 2: the record said the floors measure the two of the move
+    rule's limits that leave code after a `return`, a definition moved there and a `return` moved
+    above one. Python's compiler drops code that cannot be reached, and coverage.py counts no
+    statement of it (`statements_of`, coverage.py's own reading): no floor can fall for it, and
+    the record says so."""
+    lines = range(1, 8)
+    moved_after = STILL_MOVES["into another function's body, after its return"][1]["routes.py"]
+    returned_above = "def create_app(app):\n    return app\n" + indented(HANDLER)
+    assert check.statements_of(moved_after, lines) == {1, 2}  # the handler's 5 lines: none
+    assert check.statements_of(returned_above, lines) == {1, 2}
+    was = "def create_app(app):\n" + indented(HANDLER) + "    return app\n"
+    assert check.statements_of(was, lines) == set(lines)  # each a statement while it could run
+    assert check.statements_of(was, [0, 8]) == set()  # no line of the file, nor a blank one
+    said = " ".join((ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8").split())
+    assert "the floors measure it too" not in said
+    assert "Such code is measured by the floors of its part of the package, and by nothing" not in (
+        said
+    )
+    assert "Code that cannot be reached where it stands" in said
 
 
 def test_a_definition_moved_out_of_or_within_a_renamed_file_is_still_moved(tmp_path: Path) -> None:

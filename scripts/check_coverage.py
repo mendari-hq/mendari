@@ -81,11 +81,17 @@ together. This reads the JSON report of that data and holds it to
   same, wherever it is, so a definition moved under the `if ENABLED:` of another module stays a
   move, though `ENABLED` is bound otherwise there; and where in a body it sits is not read, so one
   moved to after a `return` of the function it lands in stays a move, though it is never defined
-  there. Such code is measured by the floors of its part of the package, and by nothing else: a
-  floor leaves under what the suite runs `margin`, and at most `slack` more (on 2026-12-03, 2 to 11
-  statements a part, 7 of `server`'s 7,152: the fourth re-check). Code a change leaves unrun without
-  writing a line of it (a `return` moved above a function: git's diff moves the one line) is no line
-  it touched, and the floors measure it too. Nothing else is a move, so new code cannot pass as
+  there. Such code, where coverage.py counts it, is measured by the floors of its part of the
+  package, as statements that did not run, and by nothing else: a floor leaves under what the suite
+  runs `margin`, and at most `slack` more (on 2026-12-03, 2 to 11 statements a part, 7 of
+  `server`'s 7,152: the fourth re-check). Code that cannot be reached where it stands (after a
+  `return` or a `raise` of its block, under `if False:`) is no statement to coverage.py, since
+  Python's compiler drops it, so neither the lines a change touched nor a floor counts any of it,
+  however much there is (the sixth re-check's finding 2): the definition moved to after a
+  `return` above is such code. Code a change leaves unrun without writing a line of it is no line
+  it touched: the floors measure it where it is a statement coverage.py counts, and nothing does
+  where the change left it unreachable (a `return` moved above a function: git's diff moves the
+  one line, and the function is dropped). Nothing else is a move, so new code cannot pass as
   moved because the change removed its twin elsewhere (the re-check: an `except ValueError:` and its
   `return None`), nor because its lines, each stripped, are an old definition's (the second
   re-check: a line re-nested into an `if` on the way, a string's text re-indented, a class's body
@@ -998,8 +1004,10 @@ def git_diff(merge_base: str) -> str:
 def statements_of(source: str, lines: Iterable[int]) -> set[int]:
     """The statements `lines` are in, each by its first line: coverage.py counts a statement,
     and the branches out of it, by its first line, and a change to any line of a statement (the
-    third of a call written on five) changes it."""
-    return set(_parsed(source).first_lines(lines))
+    third of a call written on five) changes it. A line in no statement (a blank, a comment, code
+    Python's compiler drops as unreachable) is none."""
+    parsed = _parsed(source)
+    return set(parsed.first_lines(lines)) & parsed.statements
 
 
 @functools.lru_cache(maxsize=1024)
