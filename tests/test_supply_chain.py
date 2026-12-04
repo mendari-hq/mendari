@@ -30,6 +30,11 @@ COMPOSE_FILES = [
     ROOT / "deploy" / "site" / "docker-compose.yml",
     SCRIPTED / "docker-compose.yml",
 ]
+# The installs an operator runs, whose Postgres CI is to test (`test_ci_tests_the_postgres_...`).
+INSTALLS = [
+    ROOT / "deploy" / "site" / "docker-compose.yml",
+    ROOT / "deploy" / "onprem" / "docker-compose.yml",
+]
 # Each Dockerfile, with the least number of FROM lines it has (the engine's is multi-stage).
 DOCKERFILES = {ROOT / "Dockerfile": 2, SCRIPTED / "Dockerfile": 1}
 # Each Inferno image: its folder, the kit it builds from source (the one gem of its lock
@@ -330,6 +335,38 @@ def test_every_compose_image_is_pinned_by_digest(path: Path) -> None:
         if image.startswith("${"):
             continue  # the operator's own image; .env.example says to pin it by digest
         assert DIGEST_PIN.search(image), f"{path.name}: {name} uses {image}"
+
+
+def _is_postgres(image: str) -> bool:
+    """Whether an image is Postgres's (`postgres:16-alpine@sha256:...`)."""
+    return image.partition("@")[0].partition(":")[0] == "postgres"
+
+
+def test_ci_tests_the_postgres_the_installs_ship() -> None:
+    """Every Postgres a workflow starts (a `docker run` line, a job's `services:`) is one image,
+    the one the installs pin (`INSTALLS`), so the suite passes on the Postgres an operator runs.
+    The sixth re-check's finding 9: main moved the jobs `test`, `round-trips` and
+    `older-releases` and the installs to 16.16 (#408), and `coverage-run` still started 16.15.
+    Dependabot reads the compose files and none of CI's lines, so a pull request of its own that
+    moves only the installs fails here until a person moves CI's lines with them
+    (`.github/dependabot.yml` says so)."""
+    in_ci = {
+        image for path in WORKFLOWS for image, _ in _workflow_images(path) if _is_postgres(image)
+    }
+    shipped = {
+        service["image"]
+        for path in INSTALLS
+        for service in yaml.safe_load(path.read_text())["services"].values()
+        if _is_postgres(service.get("image", ""))
+    }
+    assert in_ci and len(shipped) == 1 and in_ci == shipped, (
+        f"CI starts {sorted(in_ci)} and the installs pin {sorted(shipped)}: CI is to test the "
+        "Postgres that ships. Bump them together, in one pull request: the new tag's multi-arch "
+        "index digest (`docker buildx imagetools inspect postgres:16-alpine`), written as "
+        "`postgres:16-alpine@sha256:<digest>` in every Postgres of .github/workflows/ and of "
+        + " and ".join(str(path.relative_to(ROOT)) for path in INSTALLS)
+        + " (CONTRIBUTING.md, 'Pinned actions and images')"
+    )
 
 
 @pytest.mark.parametrize("path", DOCKERFILES, ids=lambda p: str(p.relative_to(ROOT)))

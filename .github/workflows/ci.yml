@@ -257,7 +257,7 @@ jobs:
             -p 127.0.0.1:5432:5432 \
             -e POSTGRES_PASSWORD=mendari-test \
             -e POSTGRES_DB=mendari_test \
-            postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
             postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
             -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
             -c max_connections=400

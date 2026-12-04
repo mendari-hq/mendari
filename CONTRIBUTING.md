@@ -98,7 +98,10 @@ hand:
   does not see images in workflow `services:` or `docker run` lines, or the images an action
   pulls for itself (`release.yml`'s emulator, `setup-qemu-action`'s `image`, and builder,
   `setup-buildx-action`'s `driver-opts`), or the secret scan's gitleaks (`scripts/secret_scan.sh`,
-  its one pin), so check those by hand.
+  its one pin), so check those by hand. Postgres is one image in CI and in the installs: move
+  every Postgres of `.github/workflows/` and of `deploy/site` and `deploy/onprem`'s compose files
+  together, in one pull request (`tests/test_supply_chain.py` fails until they match, a pull
+  request of Dependabot's that moves only the compose files among them).
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves
