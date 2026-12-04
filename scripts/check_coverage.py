@@ -60,50 +60,52 @@ together. This reads the JSON report of that data and holds it to
   enters; a `case`, by its pattern), and in no more functions than it did, since code moved under a
   new `def` or `if` runs later, or never; into a class, or out of a function or a block, it runs as
   soon as it did (`moves`), so that splitting a file is not new code. What stays a move though it
-  may never run where it lands (`tests/test_coverage_floors.py` holds each): a function counts by
-  its kind, not its name, so a definition moved from one function's body into another's stays a
-  move, though nothing may call the new function, since #388's split of `server/app.py` moved its
-  handlers so, from `create_app` into the `add_*_routes` it calls (held to the function's name,
-  2,064 of the 7,473 lines below would have counted as new); a block is the same where its kind, its
-  part and its header read the same, wherever it is, so a definition moved under the `if ENABLED:`
-  of another module stays a move, though `ENABLED` is bound otherwise there; and where in a body it
-  sits is not read, so one moved to after a `return` of the function it lands in stays a move,
-  though it is never defined there. Such code is measured by the floors of its part of the package,
-  and by nothing else: a floor leaves under what the suite runs `margin`, and at most `slack` more
-  (on 2026-12-03, 2 to 11 statements a part, 7 of `server`'s 7,152: the fourth re-check). Code a
-  change leaves unrun without writing a line of it (a `return` moved above a function: git's diff
-  moves the one line) is no line it touched, and the floors measure it too. Nothing else is a move,
-  so new code cannot pass as moved because the change removed its twin elsewhere (the re-check: an
-  `except ValueError:` and its `return None`), nor because its lines, each stripped, are an old
-  definition's (the second re-check: a line re-nested into an `if` on the way, a string's text
-  re-indented, a class's body under a function's header, a rewritten function's old body given to a
-  new one), nor because a definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or
-  with its old definition left in its file, rewritten (the third re-check: a class moved into a
-  function, a function under a false `if`, a rewritten function's old definition added whole
-  elsewhere, a body under a nested function's header), nor because the one that took its place is in
-  its file under the file's new name (the fourth re-check: the file renamed in the same change), in
-  a file renamed past what git reads as a rename (to git, one removed and another added), or in
-  another file the change writes it in. On main's last 60 changes (2026-11-30) this kept the moves
-  of the two refactors that only moved code, 4,721 of the 5,489 lines matched by content alone in
-  `core/audit.py`'s split into a package (#387) and 2,524 of 2,910 in `server/app.py`'s into route
-  modules (#388), the rest code at module level, which runs on import, and functions edited as they
-  moved; and of the 614 lines content alone matched in 17 other changes, feature work, it kept 11,
-  the rest lines of functions those changes wrote or edited, matched to lines removed elsewhere
-  (twins, and code reworked as it moved), and code at module level: each now counted where it lands.
-  Held to the same code on both sides (the second re-check's finding 3), it excuses the same 7,473
-  of the 76,090 lines those 60 changes added, and the same 11 of them fail; and held to where the
-  code sits, each block by its header, and to its old definition being gone (the third re-check's
-  finding 1), the same again, 342 whole definitions and 16 bodies moved, none of them deeper, under
-  another block or left behind (2026-12-03, the third re-check's `cost_whole_rule.py`); and with
-  what is left behind looked for in the file the old one became and in all that the change writes
-  (the fourth re-check's finding 1), the same again on main's last 60 changes of 2026-12-03 (74,194
-  lines added; the same script). The threshold is set from evidence that `--history N` reproduces:
-  what the suite runs of the statements and branches each of main's last N changes left standing
-  (`git blame`, each line of a statement counted with it). On 2026-11-30, of the last 60 (the newest
-  this change's own move of the validators): the median ran 95.74%, a tenth under 86.34%; 11 under
-  90% (most of them feature work of October and early November), 2 under 85%, and each of the last
-  15 at 95.26% or more. 90% holds a change to what the suite does now and fails one that leaves a
-  tenth of its code unrun, as those 11 did; 85% would have failed 2.
+  may never run where it lands (`tests/test_coverage_floors.py` holds each): whether anything calls
+  a moved definition is not read, so a function moved to a module nothing imports stays a move,
+  though its callers now call another of a new name; a function counts by its kind, not its name, so
+  a definition moved from one function's body into another's stays a move, though nothing may call
+  the new function, since #388's split of `server/app.py` moved its handlers so, from `create_app`
+  into the `add_*_routes` it calls (held to the function's name, 2,064 of the 7,473 lines below
+  would have counted as new); a block is the same where its kind, its part and its header read the
+  same, wherever it is, so a definition moved under the `if ENABLED:` of another module stays a
+  move, though `ENABLED` is bound otherwise there; and where in a body it sits is not read, so one
+  moved to after a `return` of the function it lands in stays a move, though it is never defined
+  there. Such code is measured by the floors of its part of the package, and by nothing else: a
+  floor leaves under what the suite runs `margin`, and at most `slack` more (on 2026-12-03, 2 to 11
+  statements a part, 7 of `server`'s 7,152: the fourth re-check). Code a change leaves unrun without
+  writing a line of it (a `return` moved above a function: git's diff moves the one line) is no line
+  it touched, and the floors measure it too. Nothing else is a move, so new code cannot pass as
+  moved because the change removed its twin elsewhere (the re-check: an `except ValueError:` and its
+  `return None`), nor because its lines, each stripped, are an old definition's (the second
+  re-check: a line re-nested into an `if` on the way, a string's text re-indented, a class's body
+  under a function's header, a rewritten function's old body given to a new one), nor because a
+  definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or with its old definition
+  left in its file, rewritten (the third re-check: a class moved into a function, a function under a
+  false `if`, a rewritten function's old definition added whole elsewhere, a body under a nested
+  function's header), nor because the one that took its place is in its file under the file's new
+  name (the fourth re-check: the file renamed in the same change), in a file renamed past what git
+  reads as a rename (to git, one removed and another added), or in another file the change writes it
+  in. On main's last 60 changes (2026-11-30) this kept the moves of the two refactors that only
+  moved code, 4,721 of the 5,489 lines matched by content alone in `core/audit.py`'s split into a
+  package (#387) and 2,524 of 2,910 in `server/app.py`'s into route modules (#388), the rest code at
+  module level, which runs on import, and functions edited as they moved; and of the 614 lines
+  content alone matched in 17 other changes, feature work, it kept 11, the rest lines of functions
+  those changes wrote or edited, matched to lines removed elsewhere (twins, and code reworked as it
+  moved), and code at module level: each now counted where it lands. Held to the same code on both
+  sides (the second re-check's finding 3), it excuses the same 7,473 of the 76,090 lines those 60
+  changes added, and the same 11 of them fail; and held to where the code sits, each block by its
+  header, and to its old definition being gone (the third re-check's finding 1), the same again, 342
+  whole definitions and 16 bodies moved, none of them deeper, under another block or left behind
+  (2026-12-03, the third re-check's `cost_whole_rule.py`); and with what is left behind looked for
+  in the file the old one became and in all that the change writes (the fourth re-check's finding
+  1), the same again on main's last 60 changes of 2026-12-03 (74,194 lines added; the same script).
+  The threshold is set from evidence that `--history N` reproduces: what the suite runs of the
+  statements and branches each of main's last N changes left standing (`git blame`, each line of a
+  statement counted with it). On 2026-11-30, of the last 60 (the newest this change's own move of
+  the validators): the median ran 95.74%, a tenth under 86.34%; 11 under 90% (most of them feature
+  work of October and early November), 2 under 85%, and each of the last 15 at 95.26% or more. 90%
+  holds a change to what the suite does now and fails one that leaves a tenth of its code unrun, as
+  those 11 did; 85% would have failed 2.
 
 `--update` writes the floors from this report: each figure less its margin, rounded down, and
 never under the floor already there. A floor only rises: `tests/test_coverage_floors.py` fails

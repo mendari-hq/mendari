@@ -1044,6 +1044,13 @@ HANDLER = text(
 # stays a move, though it may never run where it lands, each as the fourth re-check tried it
 # (its `moves/probe_moves4.py`, D1, D2 and D5): the files before, and the files after.
 STILL_MOVES = {
+    "to a module nothing imports, its callers now calling one of a new name": (
+        {"doses.py": NUMBER + DOSE + UNITS},
+        {
+            "doses.py": NUMBER + REWRITTEN.replace("parse_dose", "parse_amount") + UNITS,
+            "orphans.py": DOSE,
+        },
+    ),
     "from one function's body into another's, which nothing calls": (
         {"app.py": "def create_app(app):\n" + indented(HANDLER) + "    return app\n"},
         {
@@ -1071,16 +1078,18 @@ STILL_MOVES = {
 @pytest.mark.parametrize("case", list(STILL_MOVES))
 def test_the_move_rule_s_stated_limits_are_what_it_takes(tmp_path: Path, case: str) -> None:
     """What the record says stays a move though it may never run where it lands (the fourth
-    re-check's finding 4: the record stated a function's limit and not a block's): a function
-    counts by its kind, a block by its header as written, wherever it is, and where in a body the
-    code sits is not read. Each is taken as moved, as the record says; a rule that holds one
-    of them fails here until the record says so too."""
+    re-check's finding 4: the record stated a function's limit and not a block's): whether
+    anything calls it is not read, a function counts by its kind, a block by its header as
+    written, wherever it is, and where in a body the code sits is not read. Each is taken as
+    moved, as the record says; a rule that holds one of them fails here until the record says so
+    too."""
     before, after = STILL_MOVES[case]
     hunks, read, read_before = committed(tmp_path, before, after)
     (move,) = check.moves(hunks, read, read_before)
     assert move.whole
     text_ = (ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8")
     said = " ".join(text_.split())
+    assert "whether anything calls a moved definition is not read" in said
     assert "a definition moved from one function's body into another's stays a move" in said
     assert "moved under the `if ENABLED:` of another module stays a move" in said
     assert "moved to after a `return` of the function it lands in stays a move" in said
