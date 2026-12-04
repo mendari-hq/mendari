@@ -77,17 +77,21 @@ together. This reads the JSON report of that data and holds it to
   in an environment built from nothing, `git_environment`, and its output is read as bytes; what it
   writes otherwise than asked, a path it would still quote, a line it does not write so, a carriage
   return no newline follows, a symlink's or a submodule's mode, is refused, exit status 2), with
-  the package's Python on disk as HEAD holds it (`as_committed`: a file changed, added, renamed or
-  ignored and not committed is refused, exit status 2, since the check reads the change from git
-  and the code from the disk; the eighth re-check's finding 7): their
-  share run must reach `changed.threshold`, and in the files `changed.complete` names, every one of
-  them must run. Given more than one base (CI gives a pull request's base and main, since a pull
-  request retargeted runs nothing again: GitHub's documented behaviour, not tried), the change must
-  hold against each. A change to any line of a statement changes the statement (coverage.py counts
-  it, and the branches out of it, by its first line). A file the change touched that the report does
-  not hold fails. What coverage does not measure of them is named and not counted: a statement it
-  excludes (`# pragma: no cover`, `exclude_also`), whichever of its lines changed, and one marked `#
-  pragma: no branch`, whose branches it does not measure; in the gate code each fails. Code a move
+  the package's Python on disk as HEAD holds it, byte for byte (`as_committed`: each `.py` file on
+  disk hashed as git hashes a blob, with no filter, and held to HEAD's tree, whatever git's index,
+  configuration or ignore rules say; a file changed, added, renamed, deleted or ignored and not
+  committed is refused, exit status 2, since the check reads the change from git and the code
+  from the disk; the eighth re-check's finding 7, and the ninth's finding 4: `git status`, read
+  until the eleventh fix round, says nothing of a file the index marks `--assume-unchanged` or
+  `--skip-worktree`): their share run must reach `changed.threshold`, and in the files
+  `changed.complete` names, every one of them must run. Given more than one base (CI gives a pull
+  request's base and main, since a pull request retargeted runs nothing again: GitHub's documented
+  behaviour, not tried), the change must hold against each. A change to any line of a statement
+  changes the statement (coverage.py counts it, and the branches out of it, by its first line). A
+  file the change touched that the report does not hold fails. What coverage does not measure of
+  them is named and not counted: a statement it excludes (`# pragma: no cover`, `exclude_also`),
+  whichever of its lines changed, and one marked `# pragma: no branch`, whose branches it does not
+  measure; in the gate code each fails. Code a move
   brought is not counted, and each move is named: a whole definition (a function or a class, its
   decorators included), or the whole body of one whose header changed, that the change removed in
   one place and added in another, the same code on both sides as `ast` reads it (re-indented whole,
@@ -220,7 +224,8 @@ together. This reads the JSON report of that data and holds it to
   not (the tenth fix round's `missed_by_runs_177.py`: the runs missed those 14, 99 lines). The
   threshold is set from evidence that `--history N` reproduces: what the suite runs of the
   statements and branches each of main's last N changes left standing (`git blame`, each line of
-  a statement counted with it). On
+  a statement counted with it), the package on disk held to HEAD as above (`as_committed`: blame
+  gives HEAD's lines, and the report the disk's; the ninth re-check's finding 4). On
   2026-11-30, of the last 60 (the newest this change's own move of the validators): the median ran
   95.74%, a tenth under 86.34%; 11 under 90% (most of them feature work of October and early
   November), 2 under 85%, and each of the last 15 at 95.26% or more. 90% holds a change to what the
@@ -353,12 +358,17 @@ def git_environment() -> dict[str, str]:
     }
 
 
-def run_git(*arguments: str) -> bytes:
-    """What git writes for `arguments`, run in the repository with `git_environment`, as bytes:
-    read as text, Python's universal newlines would end a line at a carriage return, where git
-    does not. `subprocess.CalledProcessError` where git fails."""
+def run_git(*arguments: str, given: bytes | None = None) -> bytes:
+    """What git writes for `arguments` (`given` on its standard input), run in the repository with
+    `git_environment`, as bytes: read as text, Python's universal newlines would end a line at a
+    carriage return, where git does not. `subprocess.CalledProcessError` where git fails."""
     return subprocess.run(
-        ["git", *arguments], cwd=ROOT, env=git_environment(), capture_output=True, check=True
+        ["git", *arguments],
+        cwd=ROOT,
+        env=git_environment(),
+        input=given,
+        capture_output=True,
+        check=True,
     ).stdout
 
 
@@ -1717,27 +1727,66 @@ class Against:
 
 
 def as_committed() -> None:
-    """Refuses (`ValueError`, in words) a package whose Python on disk is not HEAD's: a Python
-    file changed, added, deleted or renamed and not committed, one git does not track, and one git
-    ignores (in a folder named `build`, say), or a folder of them. The check reads the change from
-    git, between the merge base and HEAD, and the code from the disk, as coverage.py measured it;
-    where the two differ, a line of git's diff is another line on disk (the eighth re-check's
-    finding 7: nine lines not committed, above a committed change, moved git's line numbers onto
-    code that ran, and a function nothing ran passed). Other files (`__pycache__/`, a template)
-    move no line of the check's. CI's checkout is HEAD; a developer commits or stashes first. Read
-    in `git_environment`, as every git command of the check."""
-    listed = run_git(
-        "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
-        "--", str(PACKAGE),
-    ).decode("utf-8", errors="replace")  # fmt: skip
-    differs = []
-    entries = iter(listed.split("\0"))
-    for entry in entries:
-        path = entry[3:]
-        if entry[:1] in ("R", "C"):
-            next(entries, None)  # where a renamed or copied file was
-        if entry and (path.endswith(".py") or any((ROOT / path).rglob("*.py"))):
-            differs.append(f"`{path}`")  # but no file or folder that holds no Python
+    """Refuses (`ValueError`, in words) a package whose Python on disk is not HEAD's, byte for
+    byte. The check reads the change from git, between the merge base and HEAD, and the code from
+    the disk, as coverage.py measured it; where the two differ, a line of git's diff is another
+    line on disk (the eighth re-check's finding 7: nine lines not committed, above a committed
+    change, moved git's line numbers onto code that ran, and a function nothing ran passed). So
+    each `.py` file under `src/mendari` on disk, at any depth (in a folder git ignores, `build/`,
+    or does not track, too), is hashed as git hashes a blob, from its bytes as they are (`git
+    hash-object --no-filters --stdin-paths`: no clean filter and no conversion of line ends that
+    the repository's configuration or attributes would apply), and held to HEAD's tree (`git
+    ls-tree -r HEAD`): a file on disk that the tree does not hold, a file of the tree that is not
+    on disk or is no file, one whose bytes differ, a name with a line break (which `--stdin-paths`
+    cannot read) and a symbolic link (whose bytes are another file's) are each refused, whatever
+    git's index, its configuration or its ignore rules say. The ninth re-check's finding 4: the
+    tenth fix round read `git status`, which reports nothing of a file whose index entry is
+    marked `--assume-unchanged` or `--skip-worktree` (git's documented behaviour), so the
+    eighth's nine lines passed again so marked; a clean filter the repository sets passes them
+    to `git status` as well. Of what `git status` named, what holds no Python (`__pycache__/`, a
+    template) moves no line of the check's and is read past, as before (a limit), and so is a
+    Python file's executable bit, which moves none. A checkout whose line ends git converted
+    (`core.autocrlf`) is refused; CI's converts none. CI's checkout is HEAD; a developer commits
+    or stashes first. Read in `git_environment`, as every git command of the check,
+    wherever the check reads git against the disk: the change against a base (`against`), and
+    `git blame` of HEAD for the threshold's evidence (`history`)."""
+    tree: dict[str, tuple[str, str]] = {}  # each `.py` file HEAD holds: its mode and its blob
+    for entry in run_git("ls-tree", "-r", "-z", "HEAD", "--", str(PACKAGE)).split(b"\0"):
+        meta, _, listed = entry.partition(b"\t")
+        path = nfc(listed.decode("utf-8", errors="surrogateescape"))
+        if path.endswith(".py"):
+            mode, _, blob = meta.decode("ascii").split()
+            tree[path] = (mode, blob)
+    differs: list[str] = []
+    disk: dict[str, str] = {}  # each `.py` file on disk, by its name as compared and as it is
+    unreadable = functools.partial(_unreadable, differs)
+    for folder, folders, names in os.walk(ROOT / PACKAGE, onerror=unreadable):
+        for name in sorted([*folders, *names]):
+            whole = Path(folder, name)
+            path = whole.relative_to(ROOT).as_posix()
+            if whole.is_symlink():
+                differs.append(f"`{nfc(path)}`, a symbolic link")
+            elif name.endswith(".py") and name in names:
+                disk[nfc(path)] = path
+    differs += [f"`{path}`, which HEAD does not hold" for path in sorted(set(disk) - set(tree))]
+    differs += [f"`{path}`, which is not on disk" for path in sorted(set(tree) - set(disk))]
+    differs += [
+        f"`{path}`, which HEAD holds as no file (mode {mode})"
+        for path, (mode, _) in sorted(tree.items())
+        if mode not in _FILE_MODES
+    ]
+    both = sorted(path for path in set(disk) & set(tree) if tree[path][0] in _FILE_MODES)
+    differs += [
+        f"`{path}`, a name with a line break" for path in both if "\n" in path or "\r" in path
+    ]
+    both = [path for path in both if "\n" not in path and "\r" not in path]
+    given = b"".join(os.fsencode(disk[path]) + b"\n" for path in both)
+    hashed = run_git("hash-object", "--no-filters", "--stdin-paths", given=given).split()
+    differs += [
+        f"`{path}`, whose bytes differ from HEAD's"
+        for path, blob in zip(both, hashed, strict=True)
+        if blob.decode("ascii") != tree[path][1]
+    ]
     if differs:
         raise ValueError(
             f"the package on disk is not HEAD ({', '.join(differs[:5])}"
@@ -1745,6 +1794,13 @@ def as_committed() -> None:
             "and the code from the disk, which would then be read against each other; commit "
             "or stash first"
         )
+
+
+def _unreadable(differs: list[str], error: OSError) -> None:
+    """A folder of the package the walk of `as_committed` cannot read, said and refused."""
+    folder = Path(str(error.filename))
+    named = folder.relative_to(ROOT).as_posix() if folder.is_relative_to(ROOT) else str(folder)
+    differs.append(f"`{nfc(named)}`, a folder that cannot be read")
 
 
 def against(refs: Sequence[str], files: Mapping[str, Mapping[str, Any]]) -> list[Against]:
@@ -1781,8 +1837,11 @@ def blamed(porcelain: str) -> dict[str, set[int]]:
 def history(files: Mapping[str, Mapping[str, Any]], count: int) -> list[tuple[str, Figure]]:
     """What `changed.threshold` is set from: the last `count` changes on HEAD's first-parent
     line (on main, each pull request merged) that left statements or branches of the package
-    standing (`git blame`), each with what of those ran, by the report of HEAD's tree. Newest
-    first; a change none of whose lines stand (one to the tests or the notes) is passed over."""
+    standing (`git blame`), each with what of those ran, by the report of HEAD's tree, the
+    package on disk held to it (`as_committed`: blame's line numbers are HEAD's, and the report's
+    the disk's; the ninth re-check's finding 4). Newest first; a change none of whose lines stand
+    (one to the tests or the notes) is passed over."""
+    as_committed()
 
     def git(*arguments: str) -> str:
         return run_git(*arguments).decode("utf-8", errors="replace")  # bytes: no "\r" is a newline

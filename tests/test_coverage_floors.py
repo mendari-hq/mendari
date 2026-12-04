@@ -3979,16 +3979,98 @@ def test_the_lines_a_change_touched_are_held_against_each_base_it_is_given(
         assert "### The lines this change touched, against origin/weak (merge base" in said
 
 
-@pytest.mark.parametrize(
-    "on_disk",
-    [
-        "a function not committed above the change",
-        "a module git does not track",
-        "a module git ignores, in a folder named build",
-        "none of it Python: compiled modules git does not track",
-        "nothing but HEAD",
-    ],
-)
+# Each way the package on disk can differ from HEAD's tree, made for real on a change whose new
+# function nothing runs: the file the check names and why, or None where it reads the change (the
+# disk is HEAD's, or what differs holds no Python). The eighth re-check's finding 7 (a function
+# not committed above the change, a module git does not track or ignores) and the ninth's finding
+# 4: `git status`, which the tenth fix round read, reports nothing of a file whose index entry is
+# marked `--assume-unchanged` or `--skip-worktree`, nor of one a clean filter the repository sets
+# makes look as committed.
+NOT_HEAD: dict[str, tuple[str, str] | None] = {
+    "a function not committed above the change": ("doses.py", "whose bytes differ from HEAD's"),
+    "a module git does not track": ("loose.py", "which HEAD does not hold"),
+    "a module git ignores, in a folder named build": ("build/loose.py", "which HEAD does not hold"),
+    "the function not committed, the file marked --assume-unchanged": (
+        "doses.py",
+        "whose bytes differ from HEAD's",
+    ),
+    "the function not committed, the file marked --skip-worktree": (
+        "doses.py",
+        "whose bytes differ from HEAD's",
+    ),
+    "a module of HEAD's taken off the disk, marked --skip-worktree": (
+        "units.py",
+        "which is not on disk",
+    ),
+    "the function not committed, a clean filter of the repository's taking it out": (
+        "doses.py",
+        "whose bytes differ from HEAD's",
+    ),
+    "a folder of the package the check cannot read": ("locked", "a folder that cannot be read"),
+    "none of it Python: compiled modules git does not track": None,
+    "nothing but HEAD": None,
+}
+ABOVE = "def above(x):\n    return x\n"  # two lines not committed, above the change
+
+
+def made_not_head(tmp_path: Path, on_disk: str) -> list[str]:
+    """A repository at `tmp_path` whose HEAD adds `parse` (`UNRUN`) beside `used`, `units.py`
+    beside it, the package on disk made to differ from HEAD as `on_disk` says, its report and
+    floors written, and the check's arguments but for `--base` or `--history`."""
+    git = git_in(tmp_path)
+    package = tmp_path / "src" / "mendari"
+    package.mkdir(parents=True)
+    (tmp_path / ".gitignore").write_text("build/\n")
+    (package / "doses.py").write_text("def used(x):\n    return x + 1\n")
+    (package / "units.py").write_text("X = 1\n")
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    (package / "doses.py").write_text("def used(x):\n    return x + 1\n" + "\n\n" + UNRUN)
+    git("commit", "-q", "-am", "parse, which no test runs")
+    doses = package / "doses.py"
+    if "function not committed" in on_disk:
+        doses.write_text(ABOVE + doses.read_text())
+    if on_disk.endswith(("--assume-unchanged", "--skip-worktree")):
+        name = "units.py" if "taken off" in on_disk else "doses.py"
+        git("update-index", on_disk.rpartition(" ")[2], f"src/mendari/{name}")
+        if "taken off" in on_disk:
+            (package / name).unlink()
+    if "clean filter" in on_disk:  # its two new lines taken out, as git reads the file
+        git("config", "filter.strip.clean", "sed 1,2d")
+        attributes = tmp_path / ".git" / "info" / "attributes"
+        attributes.write_text("src/mendari/doses.py filter=strip\n")
+        git("read-tree", "HEAD")  # the index's stat data reset: git reads the content, filtered
+        assert git("status", "--porcelain", "--", "src/mendari") == ""
+        assert git("hash-object", "src/mendari/doses.py") == git(
+            "rev-parse", "HEAD:" + "src/mendari/doses.py"
+        )
+    loose = {
+        "a module git does not track": ("loose.py", "X = 1\n"),
+        "a module git ignores, in a folder named build": ("build/loose.py", "X = 1\n"),
+        "none of it Python: compiled modules git does not track": ("__pycache__/a.pyc", "x"),
+    }.get(on_disk)
+    if loose:
+        (package / loose[0]).parent.mkdir(exist_ok=True)
+        (package / loose[0]).write_text(loose[1])
+    if "cannot read" in on_disk:  # what it holds no walk can see
+        (package / "locked").mkdir()
+        (package / "locked" / "hidden.py").write_text("X = 1\n")
+        (package / "locked").chmod(0)
+    if on_disk.endswith(("--assume-unchanged", "--skip-worktree")):
+        assert git("status", "--porcelain", "--", "src/mendari") == ""  # git says nothing
+    measured = {
+        "src/mendari/doses.py": file([1, 2], [5, 6, 7, 8], [], [[6, 7], [6, 8]]),
+        "src/mendari/units.py": file([1], []),
+    }
+    (tmp_path / "report.json").write_text(json.dumps(report(measured)))
+    floors = {"total": {"lines": 0.0, "branches": 0.0}, "mendari": {"lines": 0.0, "branches": 0.0}}
+    baseline(floors, complete=[]).write(tmp_path / "floors.json")
+    return ["--report", str(tmp_path / "report.json"), "--baseline", str(tmp_path / "floors.json")]
+
+
+@pytest.mark.parametrize("on_disk", list(NOT_HEAD))
 def test_a_package_on_disk_that_is_not_head_is_refused_in_words(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3997,51 +4079,54 @@ def test_a_package_on_disk_that_is_not_head_is_refused_in_words(
 ) -> None:
     """The eighth re-check's finding 7: the check reads the change from git's HEAD and the code
     from the disk, so an edit not committed moved git's lines onto code that ran, and a function
-    nothing ran passed. Where the package's Python on disk is not HEAD's, a file changed, one git
-    does not track or one it ignores, the check ends in words, exit status 2; what holds no
-    Python (`__pycache__/`) moves no line, and is read past."""
-    git = git_in(tmp_path)
-    package = tmp_path / "src" / "mendari"
-    package.mkdir(parents=True)
-    (tmp_path / ".gitignore").write_text("build/\n")
-    (package / "doses.py").write_text("def used(x):\n    return x + 1\n")
-    git("init", "-q", "-b", "main")
-    git("add", ".")
-    git("commit", "-q", "-m", "base")
-    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
-    (package / "doses.py").write_text("def used(x):\n    return x + 1\n" + "\n\n" + UNRUN)
-    git("commit", "-q", "-am", "parse, which no test runs")
-    written = {
-        "a function not committed above the change": ("doses.py", "def above(x):\n    return x\n"),
-        "a module git does not track": ("loose.py", "X = 1\n"),
-        "a module git ignores, in a folder named build": ("build/loose.py", "X = 1\n"),
-        "none of it Python: compiled modules git does not track": ("__pycache__/a.pyc", "x"),
-    }.get(on_disk)
-    if written:
-        name, text = written
-        (package / name).parent.mkdir(exist_ok=True)
-        (package / name).write_text(
-            text + (package / name).read_text() if name == "doses.py" else text
-        )
+    nothing ran passed. The ninth's finding 4: the tenth fix round held the disk to HEAD by `git
+    status`, which says nothing of a file git's index marks `--assume-unchanged` or
+    `--skip-worktree`. Each `.py` file on disk is held to HEAD's tree byte for byte, whatever git's
+    index, configuration or ignore rules say: a file whose bytes differ, one HEAD does not hold
+    (untracked, or in a folder git ignores), one of HEAD's not on disk, each named, and the check
+    ends in words, exit status 2; what holds no Python (`__pycache__/`) moves no line, and is read
+    past."""
+    if "cannot read" in on_disk and os.geteuid() == 0:
+        pytest.skip("a folder's mode keeps no folder from root (CI's runner is not root)")
+    arguments = made_not_head(tmp_path, on_disk)
     monkeypatch.setattr(check, "ROOT", tmp_path)
-    measured = {"src/mendari/doses.py": file([1, 2], [5, 6, 7, 8], [], [[6, 7], [6, 8]])}
-    (tmp_path / "report.json").write_text(json.dumps(report(measured)))
-    floors = {"total": {"lines": 0.0, "branches": 0.0}, "mendari": {"lines": 0.0, "branches": 0.0}}
-    baseline(floors, complete=[]).write(tmp_path / "floors.json")
-    arguments = [
-        *("--report", str(tmp_path / "report.json"), "--baseline", str(tmp_path / "floors.json")),
-        *("--base", "origin/main", "--pull-request"),
-    ]
-    status = check.main(arguments)
+    try:
+        status = check.main([*arguments, "--base", "origin/main", "--pull-request"])
+    finally:
+        if (tmp_path / "src" / "mendari" / "locked").exists():
+            (tmp_path / "src" / "mendari" / "locked").chmod(0o755)
     said = " ".join(capsys.readouterr().err.split())
-    if on_disk in ("nothing but HEAD", "none of it Python: compiled modules git does not track"):
+    named = NOT_HEAD[on_disk]
+    if named is None:
         assert status == 1, said  # read, and `parse` failed as unrun
         return
     assert status == 2
     assert said.startswith("check_coverage: the change cannot be read: the package on disk is not ")
-    named = {"build/loose.py": "build/"}.get(written[0], written[0]) if written else ""
-    assert f"(`src/mendari/{named}`)" in said  # a folder git ignores, by the folder
+    assert f"(`src/mendari/{named[0]}`, {named[1]})" in said
     assert said.endswith("commit or stash first")
+
+
+def test_the_threshold_s_evidence_is_read_only_with_the_package_on_disk_as_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ninth re-check's finding 4: `--history N`, the evidence `changed.threshold` is set
+    from, reads `git blame` of HEAD against a report of the disk, and nothing held the disk to HEAD
+    there: two lines not committed above a committed change moved blame's line numbers onto code
+    that ran. The same guard as a change's (`as_committed`) refuses it in words, exit status 2; as
+    committed, the change is given as nothing of it ran."""
+    arguments = made_not_head(tmp_path / "head", "nothing but HEAD")
+    monkeypatch.setattr(check, "ROOT", tmp_path / "head")
+    assert check.main([*arguments, "--history", "1"]) == 0
+    said = capsys.readouterr().out
+    assert said.split()[:4] == ["0.00%", "0", "of", "6"], said
+    arguments = made_not_head(tmp_path / "not-head", "a function not committed above the change")
+    monkeypatch.setattr(check, "ROOT", tmp_path / "not-head")
+    assert check.main([*arguments, "--history", "1"]) == 2
+    said = " ".join(capsys.readouterr().err.split())
+    assert said.startswith(
+        "check_coverage: the history cannot be read: the package on disk is not HEAD "
+        "(`src/mendari/doses.py`, whose bytes differ from HEAD's)"
+    ), said
 
 
 def test_no_floor_is_lower_than_the_merge_base_held() -> None:
