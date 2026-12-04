@@ -95,7 +95,9 @@ POSTGRES_URL, _WORKER_POSTGRES_DB = _worker_postgres(_BASE_POSTGRES_URL, _XDIST_
 # The Postgres the installs ship, which CI's tests run on (tests/baselines/postgres.json, which
 # says how to move it). Wherever the suite runs on Postgres, each session first asks the server
 # what it is (`pytest_sessionstart`), so a CI job that runs tests on Postgres proves which server
-# they ran on, however the job started it.
+# they ran on, however the job started it. A server is known by what it says of itself, its
+# version and its platform; no server can say its image's digest, so another build of the same
+# version on musl would pass (a limit).
 INSTALLS_POSTGRES = json.loads((ROOT / "tests" / "baselines" / "postgres.json").read_text())
 
 
