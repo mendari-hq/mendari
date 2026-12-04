@@ -89,7 +89,16 @@ together. This reads the JSON report of that data and holds it to
   handlers before it; a `with`, by what it enters; a `case`, by its pattern and guard and those of
   the cases before it), and in no more functions than it did, since code moved under a
   new `def` or `if` runs later, or never; into a class, or out of a function or a block, it runs as
-  soon as it did (`moves`), so that splitting a file is not new code. What stays a move though it
+  soon as it did (`moves`), so that splitting a file is not new code. Which definition a moved one
+  was is told from what the change takes out and writes, never from the order of the diff's files,
+  which git gives by their names (the seventh re-check's finding 1: a body taken out of one function
+  and given to two, the copy nothing ran passed as moved where its file came first, and renaming a
+  file changed the verdict): code whose body the change takes out of as many definitions as it
+  writes it in moved, and code copied too (taken out of one, written in two) or that could have come
+  from either of two (taken out of two, written in one) is new code in each place; of several
+  definitions of one body, each is paired with the one of its own name, or is new code (`_paired`;
+  `tests/test_coverage_floors.py` holds every order of each change it makes, and draws changes whose
+  verdict no order and no naming of their files changes). What stays a move though it
   may never run where it lands (`tests/test_coverage_floors.py` holds each): whether anything calls
   a moved definition is not read, so a function moved to a module nothing imports stays a move,
   though its callers now call another of a new name, or what its name is bound to in its place
@@ -142,7 +151,14 @@ together. This reads the JSON report of that data and holds it to
   1), the same again on main's last 60 changes of 2026-12-03 (74,194 lines added; the same script);
   and with it looked for by its own name, and a handler or a case held by those before it too (the
   fifth re-check's findings 1 and 2), the same again, the same 342 whole definitions and 16 bodies
-  (the seventh fix round's `rules_compared.py`, move by move against the rule before it).
+  (the seventh fix round's `rules_compared.py`, move by move against the rule before it). Read from
+  every run whatever the order of the diff's files (the seventh re-check's finding 1), it excuses
+  8,060 lines, 382 whole definitions and 16 bodies, and the same 11 of the 60 fail (2026-12-04, the
+  same script): the 40 more are each a definition the two refactors moved unchanged (a class of
+  `server/app.py` moved to `agent_routes.py`; `_Retention`'s methods moved to `_retention.py`),
+  which the rule before missed, since a run it refused kept the lines from any other run. On all
+  177 of main's changes of the package's Python, 8,175 lines, 393 whole definitions and 16 bodies,
+  where the rule before took 7,579, 352 and 16 (the sixth re-check's `moves_all_history.py`).
   The threshold is set from evidence that `--history N` reproduces: what the suite runs of the
   statements and branches each of main's last N changes left standing (`git blame`, each line of a
   statement counted with it). On 2026-11-30, of the last 60 (the newest this change's own move of
@@ -921,12 +937,20 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     run holds is a move: a statement or a clause equal to one removed elsewhere (an `except
     ValueError:` and its `return None`), or a function whose one statement is, is new code where
     it is added, so a change cannot pass new code as moved by removing its twin. A line
-    re-indented in place is not a move (the same hunk), and a removed line accounts for one
-    added line at most: code moved and also copied is new in each of its places, since either
-    could stand in the old one's place, and the one taken as moved could be the one nothing runs
-    (each is a definition of its name the change writes). Longest runs
-    first, and in each the outermost definitions. A file that cannot be read, or does not parse,
-    has no move."""
+    re-indented in place is not a move (the same hunk).
+
+    Which definition a moved one was is decided by what the change takes out and writes, never by
+    the order of the diff's files, which is their names' (the seventh re-check's finding 1: a body
+    taken out of one function and given to two, the copy nothing ran passed as moved where its
+    file came first, and renaming a file changed the verdict): `_paired`, from every run found,
+    each read whatever the others hold. Code whose body (`Suite.inner`) the change takes out of
+    as many definitions as it writes it in moved; taken out of one and written in two, it was
+    copied too, and written in one from two, either could be where it came from, so none of it is
+    moved, since the one taken as moved could be the one nothing runs. Where several definitions
+    the change takes out hold one body, each the change writes is paired with the one of its own
+    name, and is new code where no one of its name, or more than one, is there to pair it with. A
+    move inside another the change moved is part of it. A file that cannot be read, or does not
+    parse, has no move."""
     removed = [[line.strip() for _, line in hunk.removed] for hunk in hunks]
     where: dict[str, set[int]] = {}
     for index, lines in enumerate(removed):
@@ -943,9 +967,6 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
                 text = added[block.b : block.b + block.size]
                 if sum(c.isalnum() for line in text for c in line) >= MOVED_CHARACTERS:
                     candidates.append((block.size, index, block.b, source, block.a))
-    used_added: set[tuple[int, int]] = set()
-    used_removed: set[tuple[int, int]] = set()
-    found: list[Move] = []
     after: dict[str, list[Suite]] = {}
     before: dict[str, list[Suite]] = {}
 
@@ -954,68 +975,116 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
             after[path] = suites(read(path))
         return after[path]
 
-    written: dict[str, list[int]] = {}  # each file the change writes in, and the lines it adds
-    for hunk in hunks:
-        if hunk.path is not None and hunk.added:
-            written.setdefault(hunk.path, []).extend(number for number, _ in hunk.added)
-    # Each definition, in any file, of which the change writes a line: one may stand in the
-    # place of a definition the change removed, under its name (`_where_moved`).
-    wrote = []
-    for path, numbers in sorted(written.items()):
-        numbers.sort()
-        for suite in suites_after(path):
-            at = bisect.bisect_left(numbers, suite.first)
-            if at < len(numbers) and numbers[at] <= suite.last:
-                wrote.append((path, suite))
+    def suites_before(path: str) -> list[Suite]:
+        if path not in before:
+            before[path] = suites(read_before(path))
+        return before[path]
 
-    for size, index, at, source, start in sorted(candidates, key=lambda c: (-c[0], c[1:])):
-        into_lines = {(index, at + k) for k in range(size)}
-        out_lines = {(source, start + k) for k in range(size)}
-        if into_lines & used_added or out_lines & used_removed:
-            continue
-        used_added |= into_lines
-        used_removed |= out_lines
+    # Each definition, in any file, of which the change writes a line (one may stand in the place
+    # of a definition the change removed, under its name: `_where_moved`), and each of which it
+    # takes a line out, as it was.
+    wrote = _touching(hunks, "added", lambda hunk: hunk.path, suites_after)
+    took = _touching(hunks, "removed", lambda hunk: hunk.old_path, suites_before)
+    # What each file the change takes lines out of became: renamed, its new name; deleted, none.
+    became_of = {hunk.old_path: hunk.path for hunk in hunks if hunk.old_path is not None}
+    # Each definition a run of the change holds whole, or whose body it holds whole, that is the
+    # same code as the definition (or the body) the run's lines were taken out of: by the file it
+    # was in and what it was, the move it would be, whole before body.
+    offered: dict[tuple[str, Suite], dict[tuple[str, Suite], Move]] = {}
+
+    def offer(path: str, suite: Suite, old_path: str, was: Suite, move: Move) -> None:
+        held = offered.setdefault((path, suite), {})
+        if (old_path, was) not in held or move.whole:
+            held[(old_path, was)] = move
+
+    for size, index, at, source, start in candidates:
         into, out = hunks[index], hunks[source]
         if into.path is None or out.old_path is None:
             continue
-        old_path = out.old_path
-        if old_path not in before:
-            before[old_path] = suites(read_before(old_path))
         first, last = into.added[at][0], into.added[at + size - 1][0]
         shift = out.removed[start][0] - first  # a line here, as a line there
-        wholes = {(suite.first, suite.last): suite for suite in before[old_path]}
-        bodies = {(suite.body, suite.last): suite for suite in before[old_path] if suite.body}
-        # What could stand in the place of what the change removed from the old file: each
-        # definition of the file it became (the removed lines' file after the change: renamed,
-        # by its new name; none where the change deletes it), and each the change writes.
-        became = [] if out.path is None else [(out.path, held) for held in suites_after(out.path)]
-        standing = [*became, *wrote]
-        taken: list[tuple[int, int]] = []
+        wholes = {(held.first, held.last): held for held in suites_before(out.old_path)}
+        bodies = {(held.body, held.last): held for held in suites_before(out.old_path)}
         for suite in suites_after(into.path):
-            if any(low <= suite.first and suite.last <= high for low, high in taken):
-                continue  # in a definition or a body already moved
-            whole = first <= suite.first and suite.last <= last
-            was = wholes.get((suite.first + shift, suite.last + shift)) if whole else None
-            if (
-                was is not None
-                and was.whole == suite.whole
-                and _where_moved(suite, was, into.path, standing)
-            ):
-                span = (suite.first, suite.last)
-            elif suite.body is None or not (first <= suite.body and suite.last <= last):
-                continue
-            else:
-                whole = False
+            if first <= suite.first and suite.last <= last:
+                was = wholes.get((suite.first + shift, suite.last + shift))
+                if was is not None and was.whole == suite.whole:
+                    span = (suite.first, suite.last, out.old_path, was.first, was.last, True)
+                    offer(into.path, suite, out.old_path, was, Move(into.path, *span))
+            if suite.body is not None and first <= suite.body and suite.last <= last:
                 was = bodies.get((suite.body + shift, suite.last + shift))
-                if was is None or was.kind != suite.kind or was.inner != suite.inner:
-                    continue
-                if not _where_moved(suite, was, into.path, standing):
-                    continue
-                span = (suite.body, suite.last)
-            taken.append(span)
-            low, high = span
-            found.append(Move(into.path, low, high, old_path, low + shift, high + shift, whole))
-    return sorted(found, key=lambda move: (move.path, move.first))
+                if (
+                    was is not None
+                    and was.body is not None
+                    and was.kind == suite.kind
+                    and was.inner == suite.inner
+                ):
+                    span = (suite.body, suite.last, out.old_path, was.body, was.last, False)
+                    offer(into.path, suite, out.old_path, was, Move(into.path, *span))
+    found: list[Move] = []
+    for (path, suite), offers in offered.items():
+        paired = _paired(suite, wrote, took)
+        move = None if paired is None else offers.get(paired)
+        if paired is None or move is None:
+            continue
+        new_path = became_of.get(paired[0])
+        held_now = [] if new_path is None else [(new_path, held) for held in suites_after(new_path)]
+        if _where_moved(suite, paired[1], path, [*held_now, *wrote]):
+            found.append(move)
+    kept = [
+        move
+        for move in found
+        if not any(
+            other is not move
+            and other.path == move.path
+            and other.first <= move.first
+            and move.last <= other.last
+            for other in found
+        )
+    ]  # a move inside another is part of it
+    return sorted(kept, key=lambda move: (move.path, move.first))
+
+
+def _touching(
+    hunks: Sequence[Hunk],
+    side: str,
+    path_of: Callable[[Hunk], str | None],
+    suites_of: Callable[[str], list[Suite]],
+) -> list[tuple[str, Suite]]:
+    """Each definition, with its file, of which the change adds a line (`side` "added", in the
+    file after it) or takes one out ("removed", in the file before it)."""
+    numbers_of: dict[str, list[int]] = {}
+    for hunk in hunks:
+        path = path_of(hunk)
+        if path is not None:
+            numbers_of.setdefault(path, []).extend(number for number, _ in getattr(hunk, side))
+    found = []
+    for path, numbers in sorted(numbers_of.items()):
+        numbers.sort()
+        for suite in suites_of(path):
+            at = bisect.bisect_left(numbers, suite.first)
+            if at < len(numbers) and numbers[at] <= suite.last:
+                found.append((path, suite))
+    return found
+
+
+def _paired(
+    suite: Suite, wrote: Sequence[tuple[str, Suite]], took: Sequence[tuple[str, Suite]]
+) -> tuple[str, Suite] | None:
+    """The definition the change took out that `suite`, which it writes, may have been, with its
+    file; None where none can be told. Of the definitions holding its body (`Suite.inner`), the
+    change must take out as many as it writes: more written is code copied, more taken out is code
+    that could have come from either. One taken out is the one; of several, the one of its own
+    name (`Suite.own`), where exactly one taken out and one written bear it."""
+    taken = [(path, held) for path, held in took if held.inner == suite.inner]
+    written = [held for _, held in wrote if held.inner == suite.inner]
+    if len(taken) != len(written):
+        return None
+    if len(taken) == 1:
+        return taken[0]
+    named = [(path, held) for path, held in taken if held.own == suite.own]
+    alike = [held for held in written if held.own == suite.own]
+    return named[0] if len(named) == 1 and len(alike) == 1 else None
 
 
 def lines_left(hunks: Sequence[Hunk], found: Iterable[Move]) -> dict[str, set[int]]:

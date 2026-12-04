@@ -9,7 +9,9 @@ check."""
 from __future__ import annotations
 
 import ast
+import difflib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -21,6 +23,8 @@ from typing import Any
 
 import pytest
 import yaml
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from tests.support import merge_base
 from tests.support.git_repo import git_in
@@ -618,7 +622,30 @@ def committed(folder: Path, before: dict[str, str], after: dict[str, str]) -> An
         )
         return shown.stdout if shown.returncode == 0 else None
 
-    return check.hunks_of(diff), read, read_before
+    hunks = check.hunks_of(diff)
+    read_in_every_order(hunks, read, read_before)  # each change these tests make, in any order
+    return hunks, read, read_before
+
+
+def read_in_every_order(hunks: list[Any], read: Any, read_before: Any) -> None:
+    """The move rule's verdict on a change is the same whatever the order of the diff's files,
+    which git gives by their names (the seventh re-check's finding 1: the first pair of identical
+    code in that order was taken, so a copy nothing ran passed as moved where its file came first,
+    and renaming a file changed the verdict): every order of up to four files, and of more, each
+    rotation of git's order and of its reverse. The moves and the lines left are compared."""
+    files = list(dict.fromkeys((hunk.old_path, hunk.path) for hunk in hunks))
+    if len(files) <= 4:
+        orders = [list(order) for order in itertools.permutations(files)]
+    else:
+        orders = [files[n:] + files[:n] for n in range(len(files))]
+        orders += [order[::-1] for order in orders]
+    verdicts = set()
+    for order in orders:
+        ordered = [hunk for key in order for hunk in hunks if (hunk.old_path, hunk.path) == key]
+        found = check.moves(ordered, read, read_before)
+        left = check.lines_left(ordered, found)
+        verdicts.add((tuple(found), tuple(sorted((p, tuple(sorted(n))) for p, n in left.items()))))
+    assert len(verdicts) == 1, f"the order of the diff's files changes the verdict: {verdicts}"
 
 
 GATE = text(
@@ -658,6 +685,11 @@ UNITS = "".join(
 )
 WRAPPER = '"""The gate."""\nfrom mendari.routing import decide as _moved\n\n\n'
 WRAPPER += "def decide(*arguments):\n    return _moved(*arguments)\n"
+# A function whose body the seventh re-check's finding 1 gives to others (its `moves/`).
+RATE = (
+    "def to_rate(dose, hours):\n    total = float(dose)\n    per_hour = total / max(hours, 1)\n"
+    "    return round(per_hour, 3)\n"
+)
 
 
 def indented(source: str) -> str:
@@ -1139,6 +1171,55 @@ NOT_MOVED = {
             "rates.py": NESTED,
         },
         "rates.py",
+    ),
+    # Code taken out of as many definitions as the change writes it in, or not (the seventh
+    # re-check's finding 1, its `moves/repro_copied_body.py` and `repro_order_of_files.py`): the
+    # first pair in the order of the diff's files was taken, so the copy nothing ran passed as
+    # moved where its file came first, and renaming a file changed the verdict.
+    "a function's body given to two functions of other names, the function removed": (
+        {"rates.py": "LIMIT = 3\n\n\n" + RATE},
+        {
+            "rates.py": "LIMIT = 3\n",
+            "a_first.py": RATE.replace("to_rate", "hourly"),
+            "z_last.py": RATE.replace("to_rate", "per_hour"),
+        },
+        "z_last.py",
+    ),
+    "the same, the copy that nothing runs in the file that comes last": (
+        {"rates.py": "LIMIT = 3\n\n\n" + RATE},
+        {
+            "rates.py": "LIMIT = 3\n",
+            "a_first.py": RATE.replace("to_rate", "per_hour"),
+            "z_last.py": RATE.replace("to_rate", "hourly"),
+        },
+        "z_last.py",
+    ),
+    "a function moved whole, its body also given to a function of another name": (
+        {"rates.py": "LIMIT = 3\n\n\n" + RATE},
+        {
+            "rates.py": "LIMIT = 3\n",
+            "a_first.py": RATE,
+            "z_last.py": RATE.replace("to_rate", "per_hour"),
+        },
+        "a_first.py",
+    ),
+    "a function rewritten in place, another of its body removed, their body under a new name": (
+        {"a_doses.py": RATE.replace("to_rate", "f"), "b_rates.py": "LIMIT = 3\n\n\n" + RATE},
+        {
+            "a_doses.py": "def f(dose, hours):\n    return 0\n",
+            "b_rates.py": "LIMIT = 3\n",
+            "numbers.py": RATE.replace("to_rate", "h"),
+        },
+        "numbers.py",
+    ),
+    "the same, the rewritten one's file named to come after the other's": (
+        {"c_doses.py": RATE.replace("to_rate", "f"), "b_rates.py": "LIMIT = 3\n\n\n" + RATE},
+        {
+            "c_doses.py": "def f(dose, hours):\n    return 0\n",
+            "b_rates.py": "LIMIT = 3\n",
+            "numbers.py": RATE.replace("to_rate", "h"),
+        },
+        "numbers.py",
     ),
 }
 # The cases above whose file git reads as renamed: from its old name to its new one.
@@ -1727,6 +1808,132 @@ def test_a_body_moved_within_its_file_is_moved_and_one_left_behind_is_not(tmp_pa
     stays += "\n    def tally():\n" + counts + "    return app\n"
     hunks, read, read_before = committed(tmp_path / "stays", {"app.py": before}, {"app.py": stays})
     assert check.moves(hunks, read, read_before) == []
+
+
+# The pieces of the changes the property below draws: bodies, names, and where a definition sits.
+DRAWN_BODIES = (
+    "total = float(dose)\nper_hour = total / max(hours, 1)\nreturn round(per_hour, 3)\n",
+    "held = [item for item in items if item]\nreturn {'count': len(held), 'first': held[:1]}\n",
+    "found = store.other_things()\nfound.update(store.more_things())\nreturn found\n",
+)
+DRAWN_IN = ("the module", "a class", "an if", "a function")
+DRAWN_FILES = ("a.py", "b.py", "c.py", "d.py")
+# A file: its definitions, each a name, a body (by its place in DRAWN_BODIES) and where it sits.
+Drawn = dict[str, list[tuple[str, int, str]]]
+DRAWN = st.dictionaries(
+    st.sampled_from(DRAWN_FILES),
+    st.lists(
+        st.tuples(
+            st.sampled_from("fgh"), st.integers(0, len(DRAWN_BODIES) - 1), st.sampled_from(DRAWN_IN)
+        ),
+        max_size=3,
+    ),
+    max_size=4,
+)
+
+
+def drawn_module(definitions: list[tuple[str, int, str]]) -> str:
+    """A module of the drawn definitions, after a line of its own."""
+    out = ["X = 1\n"]
+    for name, body, sits in definitions:
+        header = f"def {name}(dose, hours, items, store):\n"
+        lines = DRAWN_BODIES[body].splitlines()
+        if sits == "the module":
+            out.append("\n\n" + header + "".join(f"    {line}\n" for line in lines))
+            continue
+        around = {
+            "a class": f"class C{name}:",
+            "an if": "if FLAG:",
+            "a function": f"def outer_{name}():",
+        }
+        method = header.replace("(dose", "(self, dose") if sits == "a class" else header
+        out.append(
+            f"\n\n{around[sits]}\n    {method}" + "".join(f"        {line}\n" for line in lines)
+        )
+        if sits == "a function":
+            out.append(f"    return {name}\n")
+    return "".join(out)
+
+
+def hunks_between(before: dict[str, str], after: dict[str, str]) -> list[Any]:
+    """A `--unified=0` diff of each file from `before` to `after`, as hunks, in the files' order."""
+    found = []
+    for path in sorted(set(before) | set(after)):
+        old, new = before.get(path, "").splitlines(), after.get(path, "").splitlines()
+        matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag != "equal":
+                hunk = check.Hunk(path if path in after else None, path if path in before else None)
+                hunk.removed = [(n + 1, old[n]) for n in range(i1, i2)]
+                hunk.added = [(n + 1, new[n]) for n in range(j1, j2)]
+                found.append(hunk)
+    return found
+
+
+def drawn_verdict(before: Drawn, after: Drawn, order: list[str], names: dict[str, str]) -> Any:
+    """What the move rule takes of a drawn change, its files named by `names` and its hunks in the
+    order of `order` (of the names they had): the moves and the lines left, by the files' own
+    names."""
+    was = {f"src/mendari/{names[p]}": drawn_module(d) for p, d in before.items()}
+    now = {f"src/mendari/{names[p]}": drawn_module(d) for p, d in after.items()}
+    hunks = hunks_between(was, now)
+    rank = {f"src/mendari/{names[p]}": at for at, p in enumerate(order)}
+    hunks.sort(key=lambda hunk: rank[hunk.path or hunk.old_path])
+    found = check.moves(hunks, now.get, was.get)
+    own = {f"src/mendari/{new}": f"src/mendari/{old}" for old, new in names.items()}
+    left = check.lines_left(hunks, found)
+    return (
+        sorted((own[m.path], m.first, m.last, own[m.old_path], m.whole) for m in found),
+        sorted((own[path], sorted(lines)) for path, lines in left.items()),
+    )
+
+
+@settings(max_examples=150, deadline=None)
+@given(before=DRAWN, after=DRAWN, data=st.data())
+# The seventh re-check's two reproductions, and what the round's first try left order-bound.
+@example(
+    before={"a.py": [("f", 0, "the module")]},
+    after={"a.py": [], "b.py": [("g", 0, "the module")], "c.py": [("h", 0, "the module")]},
+    data=None,
+)
+@example(
+    before={"a.py": [("f", 0, "the module")], "b.py": [("g", 0, "the module")]},
+    after={"a.py": [("f", 1, "the module")], "b.py": [], "c.py": [("h", 0, "the module")]},
+    data=None,
+)
+@example(  # as many taken out as written, two of one body: the pair by the order, at that try
+    before={"a.py": [("f", 0, "a class"), ("g", 0, "a class")]},
+    after={
+        "a.py": [("f", 1, "the module"), ("f", 0, "the module")],
+        "b.py": [("f", 0, "the module")],
+    },
+    data=None,
+)
+def test_no_order_and_no_name_of_the_diff_s_files_changes_a_verdict(
+    before: Drawn, after: Drawn, data: Any
+) -> None:
+    """The move rule's verdict on a change drawn from small pieces (functions of a few bodies,
+    each at the top of its module, in a class, under an `if` or in a function; files kept,
+    added, emptied or deleted) is the same in every order of the diff's files and whatever the
+    files are named (the seventh re-check's finding 1: the first pair of identical code in the
+    files' order was taken, so a copy nothing ran passed as moved where its file came first, and
+    renaming a file changed the verdict)."""
+    files = sorted(set(before) | set(after))
+    same = {name: name for name in DRAWN_FILES}
+    first = drawn_verdict(before, after, files, same)
+    orders = [list(order) for order in itertools.permutations(files)]
+    renamings = [
+        dict(zip(DRAWN_FILES, names, strict=True)) for names in itertools.permutations(DRAWN_FILES)
+    ]
+    if data is not None:  # a drawn order and naming; else, for the examples, every one
+        orders = [data.draw(st.permutations(files))]
+        renamings = [dict(zip(DRAWN_FILES, data.draw(st.permutations(DRAWN_FILES)), strict=True))]
+    for order in orders:
+        assert drawn_verdict(before, after, order, same) == first, order
+    for names in renamings:
+        assert drawn_verdict(before, after, files, names) == first, names
+    said = " ".join((ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8").split())
+    assert "never from the order of the diff's files, which git gives by their names" in said
 
 
 def test_a_line_of_code_that_looks_like_a_header_is_read_as_code() -> None:
