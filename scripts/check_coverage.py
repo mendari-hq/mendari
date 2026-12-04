@@ -43,11 +43,11 @@ together. This reads the JSON report of that data and holds it to
   change touched would measure any of it, however much there is (the sixth re-check's finding 2:
   a definition moved to after a `return`, and a `return` moved above one). Each statement of the
   package that is code and that coverage.py neither counts nor excludes fails, wherever it is and
-  whatever wrote it, named by its file and line (`unreachable`); what is no code wherever it
-  stands is none (a constant on its own, a docstring or `...`; a name's annotation with no value;
-  `global`, `nonlocal`). Of main's 177 changes of the package's Python (2026-12-04), none would
-  have failed, and the package held none. Neither mypy as the project configures it nor ruff
-  refuses such code (tried).
+  whatever wrote it, named by its file and line (`unreachable`); what coverage.py may leave
+  uncounted wherever it stands is none (a constant on its own, as a docstring is; a name's
+  annotation with no value; `global`, `nonlocal`). Of main's 177 changes of the package's Python
+  (2026-12-04), none would have failed, and the package held none. Neither mypy as the project
+  configures it nor ruff refuses such code (tried).
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`, as git's own defaults write the change, whatever
   this machine's git settings or the repository's attributes say (`diff_arguments`; a path git
@@ -516,10 +516,12 @@ def incomplete(files: Mapping[str, Mapping[str, Any]], complete: Iterable[str]) 
 
 
 def _no_code(node: ast.stmt) -> bool:
-    """Whether a statement is no code wherever it stands: Python's compiler makes no instruction
-    of it, and coverage.py counts it nowhere. A constant on its own (a docstring, `...`), a name's
-    annotation with no value, `global` and `nonlocal`: the package held 2,841, 3, 3 and 2 of them
-    on 2026-12-04, and no other statement coverage.py neither counts nor excludes."""
+    """Whether a statement is one coverage.py may leave uncounted wherever it stands, which is no
+    code that cannot run: a constant on its own (coverage.py counts no docstring, and a constant
+    elsewhere does nothing), a name's annotation with no value (Python makes no instruction of
+    one in a function), `global` and `nonlocal`. On 2026-12-04 the package held 2,841 docstrings,
+    3 such annotations, 3 `global` and 2 `nonlocal` uncounted, and no other statement coverage.py
+    neither counts nor excludes."""
     return (
         (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
         or (isinstance(node, ast.AnnAssign) and node.value is None)

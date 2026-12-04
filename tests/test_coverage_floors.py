@@ -1439,7 +1439,7 @@ CANNOT_RUN = {
         "def f(x):\n    return 1\n    if x:\n        y = 2\n        print(y)\n",
         [3],
     ),
-    "no code wherever it stands (a docstring, ..., an annotation alone, global, nonlocal)": (
+    "uncounted wherever it stands (a docstring, an annotation alone, global, nonlocal)": (
         '"""A module."""\n\n\ndef f():\n    """A function."""\n    global G\n    total: int\n'
         "    ...\n\n    def g():\n        nonlocal total\n        total = 1\n\n    return g\n",
         [],
