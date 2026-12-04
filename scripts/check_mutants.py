@@ -49,16 +49,24 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   function's annotation runs, since both modules import `annotations` from `__future__` (the
   shape rule holds it), and nothing in the package reads one, since what reads a function's
   annotations must be handed it, and the package hands no function of the gate code on but to
-  `sorted`, as its key, however a module names it (`tests/test_mutation_score.py`,
-  `handed_on`, which reads a module's names scope by scope, as Python does: imported from its
-  module or from any module that binds it, by name or by a star; reached on its module, on any
-  module that binds it or binds a gate module, under any name, or on any package on the way; by
-  its whole name; by `getattr` with its name written), nor hands on as a value a module through
-  which one is reached (a gate module, a package on the way to one, or a module that binds one
-  of these or a gate function: bound to another name, a parameter's default, a loop's iterable,
-  an argument, to `getattr` with a name it computes or to `vars`, or its `__dict__` read: the
-  sixth re-check's finding 3), and holds no relative import, which ruff refuses (TID252) and the
-  test names. The test also finds none of a list of readers by name (`get_type_hints`,
+  the builtin `sorted`, as its key, however a module names it (`tests/test_mutation_score.py`,
+  `handed_on`, which reads a module's names scope by scope, as Python does: a `nonlocal` name
+  where the nearest function around that binds it binds it, at any depth, and `sorted` only where
+  no scope binds the name and no star import could; imported from its module or from any module
+  that binds it, by name or by a star; reached on its module, on any module that binds it or
+  binds a gate module, under any name, or on any package on the way; by its whole name; by
+  `getattr` with its name written), nor hands on as a value a module through which one is reached
+  (a gate module, a package on the way to one, or a module that binds one of these or a gate
+  function: bound to another name, a parameter's default, a loop's iterable, an argument, to
+  `getattr` with a name it computes or to `vars`, or its `__dict__` read: the sixth re-check's
+  finding 3), and holds no relative import, which ruff refuses (TID252) and the test names. What
+  `handed_on` does not follow it names, fail closed (the seventh re-check's finding 6): an import
+  in a class's body that binds a gate function or a module through which one is reached, since a
+  class's attributes are not followed; and wherever it is in the package, a namespace read at run
+  time, `globals()`, `locals()`, `vars()` with no argument, `__getattribute__` and `__dict__`
+  however each is named, allowed only by its place, with why (`NAMESPACES_READ`: on 2026-12-04
+  the package held one, an exception's attributes copied in `server/serving.py`, and no import
+  in a class's body). The test also finds none of a list of readers by name (`get_type_hints`,
   `inspect.signature`, `__annotations__`, pydantic's `validate_call`, FastAPI's `Depends`), but
   no list is whole: FastAPI's route decorators read every handler's annotations, and the package
   names them, so what holds is that no gate function is handed on. Not held, and a reading of

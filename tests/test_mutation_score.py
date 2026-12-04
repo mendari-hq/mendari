@@ -22,7 +22,7 @@ import sys
 import time
 import tokenize
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -1228,15 +1228,22 @@ class Scope:
     def module(self) -> Scope:
         return self if self.parent is None else self.parent.module()
 
-    def bind(self, name: str, imported: str | None) -> None:
-        """A binding of `name` made here, in the scope it binds in (`global`, `nonlocal`)."""
+    def bind(self, name: str, imported: str | None, binders: Mapping[int, set[str]]) -> None:
+        """A binding of `name` made here, in the scope it binds in: the module for `global`; for
+        `nonlocal`, the nearest function around this one that binds the name itself (`binders`:
+        each scope's own bindings and parameters), past a class's body and past any that declares
+        it `nonlocal` too, as Python reads it (the seventh re-check's finding 6: two functions in,
+        it was bound one function up, which binds no such name)."""
         scope = self
         while (outer := scope.parent) is not None and name in scope.declared:
             if scope.declared[name] == "global":
                 scope = scope.module()
                 break
-            while outer.kind == "class" and (above := outer.parent) is not None:
-                outer = above
+            while outer.parent is not None and (
+                outer.kind == "class"
+                or (name not in outer.declared and name not in binders.get(id(outer), set()))
+            ):
+                outer = outer.parent
             scope = outer
         if imported is None:
             scope.others.add(name)
@@ -1269,6 +1276,7 @@ def scopes_of(tree: ast.Module) -> tuple[Scope, list[tuple[ast.Name, Scope]]]:
     Python binds a name for a whole scope, wherever in it the binding is, so the module is read
     whole before any name is looked up (`Scope.holding`)."""
     module = Scope("module")
+    made = [module]
     uses: list[tuple[ast.Name, Scope]] = []
     bindings: list[tuple[Scope, str, str | None]] = []
     todo: list[tuple[ast.AST, Scope]] = [(child, module) for child in tree.body]
@@ -1283,6 +1291,7 @@ def scopes_of(tree: ast.Module) -> tuple[Scope, list[tuple[ast.Name, Scope]]]:
             around += [each for each in arguments.kw_defaults if each]
             around += [each.annotation for each in every if each.annotation]
             inner = Scope("function", scope)
+            made.append(inner)
             if not isinstance(node, ast.Lambda):
                 bindings.append((scope, node.name, None))
                 around += [*node.decorator_list, *([node.returns] if node.returns else [])]
@@ -1293,9 +1302,11 @@ def scopes_of(tree: ast.Module) -> tuple[Scope, list[tuple[ast.Name, Scope]]]:
             bindings.append((scope, node.name, None))
             around = [*node.decorator_list, *node.bases, *(each.value for each in node.keywords)]
             inner = Scope("class", scope)
+            made.append(inner)
             later += [(each, scope) for each in around] + [(each, inner) for each in node.body]
         elif isinstance(node, _COMPREHENSIONS):
             inner = Scope("comprehension", scope)
+            made.append(inner)
             later.append((node.generators[0].iter, scope))
             for at, generator in enumerate(node.generators):
                 later += [(generator.target, inner), *((each, inner) for each in generator.ifs)]
@@ -1336,8 +1347,14 @@ def scopes_of(tree: ast.Module) -> tuple[Scope, list[tuple[ast.Name, Scope]]]:
                 bindings.append((scope, node.rest, None))
             later += [(child, scope) for child in ast.iter_child_nodes(node)]
         todo += later
+    # What each scope binds itself, before any binding is placed: its parameters, and each name
+    # it binds that it does not declare `global` or `nonlocal`.
+    binders = {id(scope): set(scope.others) for scope in made}
+    for scope, name, _ in bindings:
+        if name not in scope.declared:
+            binders[id(scope)].add(name)
     for scope, name, imported in bindings:
-        scope.bind(name, imported)
+        scope.bind(name, imported, binders)
     return module, uses
 
 
@@ -1451,14 +1468,28 @@ def handed_on(files: dict[str, str]) -> list[str]:
             id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
         }
         called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        # `sorted`'s key, where `sorted` is the builtin: no scope around the call binds the name,
+        # and no star import could (the seventh re-check's finding 6: a module's own `sorted`, or
+        # one imported, was taken for it).
+        scope_of = {id(name): scope for name, scope in uses}
         keys = {
             id(keyword.value)
             for node in ast.walk(tree)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             and node.func.id == "sorted"
+            and scope_of[id(node.func)].holding("sorted") is None and not module_scope.stars
             for keyword in node.keywords
             if keyword.arg == "key"
         }  # fmt: skip
+        for line, imported in class_imports(tree):
+            for value in resolve(imported):
+                if value in gates or (value in modules and holds(value)):
+                    said = f"{value}, imported in a class's body, {IN_A_CLASS}"
+                    found.add((path, line, said))
+        for line, read in namespace_reads(tree):
+            text = files[path].splitlines()[line - 1].strip()
+            if (path, text) not in NAMESPACES_READ:
+                found.add((path, line, f"{read}, {AT_RUN_TIME}"))
         for name, scope in uses:
             held = scope.holding(name.id)
             targets = set() if held is None else set(held.imports.get(name.id, ()))
@@ -1503,6 +1534,77 @@ def handed_on(files: dict[str, str]) -> list[str]:
     return [f"{path}:{line}: {named}" for path, line, named in sorted(found)]
 
 
+# What `handed_on` says of an import in a class's body that binds gate code, and of a namespace
+# read at run time.
+IN_A_CLASS = "an attribute of the class, which `handed_on` does not follow"
+AT_RUN_TIME = (
+    "a namespace read at run time, which `handed_on` does not follow: a gate function could be "
+    "reached through it (`NAMESPACES_READ` allows one by its place, with why)"
+)
+# Each namespace the package reads at run time on purpose, by its file and the text of its line,
+# with why no gate function can be reached through it. Nothing else of the kind is allowed.
+NAMESPACES_READ = {
+    ("src/mendari/server/serving.py", "fresh.__dict__.update(vars(error))"): (
+        "an exception's own attributes, copied to a new exception of its type (`_again`): no "
+        "module's namespace, and an exception holds no gate function"
+    ),
+}
+
+
+def class_imports(tree: ast.Module) -> list[tuple[int, str]]:
+    """Each import in a class's body (not in a function of it), by its line and what it binds
+    the name to: an attribute of the class, which `handed_on` does not follow (the seventh
+    re-check's finding 6: `class Routes: from mendari.core.policy import gate_of`, then
+    `Routes.gate_of` handed on)."""
+    found: list[tuple[int, str]] = []
+
+    def walk(node: ast.AST, in_class: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if in_class and isinstance(child, ast.Import):
+                for alias in child.names:
+                    bound = alias.name if alias.asname else alias.name.partition(".")[0]
+                    found.append((child.lineno, bound))
+            elif in_class and isinstance(child, ast.ImportFrom) and child.module:
+                found.extend((child.lineno, f"{child.module}.{each.name}") for each in child.names)
+            inside = isinstance(child, ast.ClassDef) or (
+                in_class and not isinstance(child, (*_FUNCTIONS, *_COMPREHENSIONS))
+            )
+            walk(child, inside)
+
+    walk(tree, False)
+    return found
+
+
+def namespace_reads(tree: ast.Module) -> list[tuple[int, str]]:
+    """Each place a module reads a namespace at run time, by its line and what it is: `globals()`,
+    `locals()`, `vars()` with no argument, `__getattribute__` however it is named (an attribute,
+    a name, a method of that name, a string), and `__dict__` (an attribute, a string). Through any
+    of these a gate function can be reached by a name `handed_on` cannot read (the seventh
+    re-check's finding 6: `globals()['gate_of']`, `policy.__getattribute__('gate_of')`), so each
+    is named wherever it is, fail closed, and allowed only by its place (`NAMESPACES_READ`)."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            bare = not node.args and not node.keywords
+            if node.func.id in ("globals", "locals") or (node.func.id == "vars" and bare):
+                found.append((node.lineno, f"`{node.func.id}()`"))
+        if isinstance(node, ast.Attribute):
+            name = node.attr
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            name = node.value
+        elif isinstance(node, ast.Name):
+            name = node.id
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            name = node.name
+        else:
+            continue
+        if name == "__getattribute__" or (
+            name == "__dict__" and isinstance(node, ast.Attribute | ast.Constant)
+        ):
+            found.append((node.lineno, f"`{name}`"))
+    return found
+
+
 def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     """mutmut never mutates an annotation, and none runs (`annotations_unevaluated`); the record
     also said nothing reads one, and nothing held it (the fourth re-check's finding 6): a reader
@@ -1521,6 +1623,12 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     }
     assert {path: found for path, s in package.items() if (found := annotation_readers(s))} == {}
     assert handed_on(package) == []
+    # Each namespace read allowed is one place in the package, which reads one there, and says why.
+    for (path, text), reason in NAMESPACES_READ.items():
+        lines = package[path].splitlines()
+        places = [at for at, line in enumerate(lines, 1) if line.strip() == text]
+        reads = [line for line, _ in namespace_reads(parsed(package[path]))]
+        assert len(places) == 1 and places[0] in reads and len(reason) >= 40, (path, text)
     readers = (
         "import inspect as look, typing\n"
         "from typing import get_type_hints, Any\n"
@@ -1589,6 +1697,8 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
     record = " ".join((ROOT / "scripts" / "check_mutants.py").read_text(encoding="utf-8").split())
     assert "which reads a module's names scope by scope, as Python does" in record
     assert "that no gate function is reached by a name made at run time, a module" in record
+    assert "What `handed_on` does not follow it names, fail closed" in record
+    assert "allowed only by its place, with why (`NAMESPACES_READ`" in record
 
 
 # Each way a module can name a gate function it hands on, each handing `gate_of` to FastAPI as a
@@ -1708,6 +1818,7 @@ NAMED_SO = {
     "the gate module's __dict__": (
         "src/mendari/server/x.py",
         "from mendari.core import policy\n" + ROUTE.format("policy.__dict__['gate_of']"),
+        f"3: `__dict__`, {AT_RUN_TIME}",
         f"3: mendari.core.policy.__dict__, {HOLDS}",
     ),
     "the package on the way as a value": (
@@ -1724,6 +1835,77 @@ NAMED_SO = {
         "src/mendari/server/x.py",
         "from mendari.server import y\n\nkept = [y]\n" + ROUTE.format("kept[0].policy.gate_of"),
         f"3: mendari.server.y, {HOLDS}",
+    ),
+    # The seventh re-check's eleven (its `annotations/probe_handed_on.py`, finding 6): an import in
+    # a class's body, whose attributes are not followed, is named where it binds gate code; a
+    # `nonlocal` name is bound where Python binds it; `sorted`'s key is exempt only where `sorted`
+    # is the builtin; and a namespace read at run time is named wherever it is.
+    "a gate function imported in a class's body, reached on the class": (
+        "src/mendari/server/x.py",
+        "class Routes:\n    from mendari.core.policy import gate_of\n\n\n"
+        + ROUTE.format("Routes.gate_of"),
+        f"2: mendari.core.policy.gate_of, imported in a class's body, {IN_A_CLASS}",
+    ),
+    "the same, read from vars() of the class": (
+        "src/mendari/server/x.py",
+        "class Routes:\n    from mendari.core.policy import gate_of\n\n\n"
+        + ROUTE.format("vars(Routes)['gate_of']"),
+        f"2: mendari.core.policy.gate_of, imported in a class's body, {IN_A_CLASS}",
+    ),
+    "the gate module imported in a class's body": (
+        "src/mendari/server/x.py",
+        "class Routes:\n    from mendari.core import policy\n\n\n"
+        + ROUTE.format("Routes.policy.gate_of"),
+        f"2: mendari.core.policy, imported in a class's body, {IN_A_CLASS}",
+    ),
+    "a gate function imported in a class's body of another module, reached there": (
+        "src/mendari/server/y.py",
+        "class Routes:\n    from mendari.core.policy import gate_of\n",
+        f"2: mendari.core.policy.gate_of, imported in a class's body, {IN_A_CLASS}",
+    ),
+    "nonlocal, two functions in": (
+        "src/mendari/server/x.py",
+        "def add(app):\n    policy = None\n\n    def middle():\n        def load():\n"
+        "            nonlocal policy\n            from mendari.core import policy\n\n"
+        "        load()\n\n    middle()\n    app.add_api_route('/g', policy.gate_of)\n",
+        "12: mendari.core.policy.gate_of",
+    ),
+    "the module's own globals()": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\n\n\n"
+        + ROUTE.format("globals()['gate_of']"),
+        f"7: `globals()`, {AT_RUN_TIME}",
+    ),
+    "a function's locals()": (
+        "src/mendari/server/x.py",
+        "def add(app):\n    from mendari.core.policy import gate_of\n\n"
+        "    assert gate_of('read', vouched=True)\n"
+        "    app.add_api_route('/g', locals()['gate_of'])\n",
+        f"5: `locals()`, {AT_RUN_TIME}",
+    ),
+    "vars() with no argument, at the top": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n__all__ = ['gate_of']\nNAMES = vars()\n\n\n"
+        + ROUTE.format("NAMES['gate_of']"),
+        f"4: `vars()`, {AT_RUN_TIME}",
+    ),
+    "the module's __getattribute__, the name written": (
+        "src/mendari/server/x.py",
+        "from mendari.core import policy\n\n\n"
+        + ROUTE.format("policy.__getattribute__('gate_of')"),
+        f"5: `__getattribute__`, {AT_RUN_TIME}",
+    ),
+    "a key to the module's own function named sorted": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\n\n\ndef sorted(items, key):\n    return key\n\n\n"
+        + ROUTE.format("sorted([], key=gate_of)"),
+        "9: mendari.core.policy.gate_of",
+    ),
+    "a key to a sorted imported from another module": (
+        "src/mendari/server/x.py",
+        "from mendari.core.policy import gate_of\nfrom mendari.server.y import sorted\n\n\n"
+        + ROUTE.format("sorted([], key=gate_of)"),
+        "6: mendari.core.policy.gate_of",
     ),
 }  # fmt: skip
 # What `handed_on` does not follow, which the record states as a reading: a gate function reached
@@ -1775,6 +1957,13 @@ BESIDE = {
     },
     "a module that imports a gate module, as a value, from a third": {
         "src/mendari/server/y.py": "from mendari.core import policy\n"
+    },
+    "a gate function imported in a class's body of another module, reached there": {
+        "src/mendari/server/x.py": "from mendari.server.y import Routes\n\n\n"
+        + ROUTE.format("Routes.gate_of")
+    },
+    "a key to a sorted imported from another module": {
+        "src/mendari/server/y.py": "def sorted(items, key):\n    return key\n"
     },
 }
 
