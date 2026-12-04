@@ -805,3 +805,49 @@ def test_the_in_memory_database_waited_for_past_its_work_s_own_time_is_that_time
             thread.join(5)
     finally:
         store.close()
+
+
+def test_the_work_s_own_time_leaves_no_trace_once_its_block_ends(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once a block of the work's own time ends, nothing of it stays: a wait the process's stop
+    later ends by its drain (no `within` around it) is a busy store's as it was, never the
+    finished work's time."""
+    from mendari.errors import OutOfTime
+    from mendari.providers import deadline
+
+    bounded(monkeypatch, lock_wait_s="5", pool="1")
+    store = AuditStore(db_target)
+    try:
+        with db_module.within(time.monotonic() + 60, own=True):
+            store.usage("llm")  # a session in the block: the work's own time held it
+        monkeypatch.setattr(deadline, "_STOP", time.monotonic() + 0.3)  # told to stop
+        with budget_row_held(store, db_target), pytest.raises(StoreBusy) as busy:
+            store.consume("llm", daily_limit=None)
+        assert not isinstance(busy.value, OutOfTime)
+    finally:
+        monkeypatch.setattr(deadline, "_STOP", None)
+        store.close()
+
+
+def test_a_write_of_a_plain_session_its_work_s_own_time_ended_is_that_time_s(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write made in a plain session (each statement its own transaction on SQLite, which takes
+    the database's write lock as it runs) behind another writer, inside the work's own time
+    and past it, is that time's (`OutOfTime`) too, as a session's `BEGIN` is."""
+    from mendari.errors import OutOfTime
+
+    bounded(monkeypatch, lock_wait_s="5", pool="1")
+    store = AuditStore(db_target)
+    try:
+        with (
+            budget_row_held(store, db_target),
+            pytest.raises(StoreBusy) as busy,
+            db_module.within(time.monotonic() + 0.3, own=True),
+            store._db.session(exclusive=False) as db,
+        ):
+            db.all("UPDATE provider_usage SET calls = calls WHERE provider = ?", ("llm",))
+        assert type(busy.value) is OutOfTime and busy.value.wait in ("lock", "statement")
+    finally:
+        store.close()

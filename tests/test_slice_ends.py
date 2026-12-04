@@ -277,6 +277,16 @@ def at_the_edge(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "decision_deadline_s", lambda: 270.0)
 
 
+def no_room_but_the_first_case_s(deadline_s: float) -> Callable[[pytest.MonkeyPatch], None]:
+    """A decision deadline that leaves a slice's first case no more than a first try's room for
+    its own waits (at 279 s: 290 less 8.5 and 279, 2.5 s)."""
+
+    def set_up(monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "decision_deadline_s", lambda: deadline_s)
+
+    return set_up
+
+
 def a_second(monkeypatch: pytest.MonkeyPatch) -> None:
     """A decision deadline of a second, so that a save refused every time is tried for a second
     and not two minutes (it is tried while its decisions' deadline allows)."""
@@ -332,6 +342,35 @@ WAYS = [
         ),
         set_up=at_the_edge,
         counts=lambda counts, store, org: counts.at.update({11: held_for(store, 3.0, org)}),
+        on_its_clock=True,
+    ),
+    Way(
+        "the slice's own time at its first case's first call",
+        # The deadline leaves the first case a first try's room, 2.5 s, and the count of its
+        # first call is held 3 s: the slice decided no case, and nothing of this one was paid.
+        status=200,
+        again=False,
+        error=None,
+        lost=0,
+        kept=0,
+        said=("This call took the job's slice, and its time ran out while its next case",),
+        set_up=no_room_but_the_first_case_s(279.0),
+        counts=lambda counts, store, org: counts.at.update({1: held_for(store, 3.0, org)}),
+        on_its_clock=True,
+    ),
+    Way(
+        "the slice's own time part-way through its first case",
+        status=503,
+        again=False,
+        error="JobCaseUnfinished",
+        lost=1,
+        kept=0,
+        said=(
+            "the slice's own time ran out while the case waited for the database part-way",
+            "This slice had decided no case before it.",
+        ),
+        set_up=no_room_but_the_first_case_s(279.0),
+        counts=lambda counts, store, org: counts.at.update({2: held_for(store, 3.0, org)}),
         on_its_clock=True,
     ),
     Way(
@@ -585,7 +624,8 @@ def test_a_slice_never_throws_away_a_case_it_decided_whole(
         else:
             assert said["error"] == way.error, said
         if way.on_its_clock and way.status == 200:  # what a case may take, as a short slice says
-            assert said["short_s"] == math.ceil(270 + WAIT_ROOM_S + store_jobs.SAVE_ROOM_S) == 281
+            took = settings.decision_deadline_s() + WAIT_ROOM_S + store_jobs.SAVE_ROOM_S
+            assert said["short_s"] == math.ceil(took) and said["state"] == "running", said
         for words in way.said:
             assert words in detail, (words, detail)
         assert "none of its cases was kept" not in detail

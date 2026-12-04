@@ -272,8 +272,11 @@ def test_a_job_s_slice_whose_calls_cannot_be_counted_keeps_nothing_and_is_tried_
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(AuditStore, "consume_call", busy_once)
-    with tenancy.acting_for(ORG_A), pytest.raises(EvaluationUnrecorded):
+    with tenancy.acting_for(ORG_A), pytest.raises(EvaluationUnrecorded) as refused:
         jobs.advance(ORG_A, job_id)
+    said = str(refused.value)
+    assert "It had decided no case before that one." in said
+    assert "Nothing of that case was paid for." in said and not refused.value.paid_again
     shown = jobs.job(ORG_A, job_id)
     assert shown["done"] == 0  # none of its cases kept
     assert figures(ran(jobs, job_id)) == figures(free)  # taken again at once, and the same
