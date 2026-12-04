@@ -284,8 +284,9 @@ RERUN_BUDGET_S = 600.0
 # comment in `ci.yml` names for a run in which none stopped, end before the minute the check's
 # budget ends at, and their 0.7 N minutes, added to the longest it names for mutmut's own step,
 # end within that step's limit; on 2026-12-03, at the times it names, 15 would not
-# (`tests/test_mutation_score.py` holds both sums to the times `ci.yml` names, and fails a slower
-# run recorded there until this is lowered).
+# (`tests/test_mutation_score.py` holds both sums to the times `ci.yml` names, each it gives in
+# minutes or in seconds read or the test fails, so a slower run recorded there, in whatever words,
+# fails until this is lowered).
 MOST_RUN_AGAIN = 14
 # A mutant's name here: its function, the lines it takes out, the lines it puts in, and which of
 # the identical mutations of that function it is.
