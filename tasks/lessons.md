@@ -1347,3 +1347,87 @@ counts as not run.
 ### Verification
 Before such a push, the command log shows the whole suite passing at that commit, or the `git
 grep` of each changed line and the tests it found passing.
+
+## 2026-12-04 - testing
+
+### What happened
+The tenth fix round widened the move rule's verdict property to what real changes hold (lines two
+definitions share) and found two defects with it. The ninth re-check then found a third the
+property could not draw: a new definition whose short body (`return None`, `pass`) equalled a
+deleted one's, under any name, passed as moved. Every drawn body held its own definition's tag, so
+no two definitions of different identity ever shared a body, and that is exactly where a rule that
+decides by the body can be wrong.
+
+### Root cause
+The domain was widened toward the cases the rule was built for (moves git lines up otherwise), not
+toward the cases where the rule's reading and the truth part: inputs the rule reads alike whose
+identities differ.
+
+### Rule
+When a property's domain is drawn or widened, draw the cases where the rule under test and the
+truth can part: for each thing the rule reads (a body, a name, a line), draw inputs of different
+identity that read alike there, and inputs of the same identity that read otherwise. The oracle
+knows each input by what the draw made it, and gives the record's verdict, stated limits included,
+where the record says the rule cannot tell them apart.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_the_move_rule_s_verdict_is_the_one_its_record_gives` draws
+two shapes under the least size whose bodies hold no tag, and definitions written from nowhere as
+twins of found ones; it fails on eb5628d5's rule.
+
+## 2026-12-04 - process
+
+### What happened
+410bd39b replaced the move rule's runs of lines with a pairing by code. Its message named one guard
+of the runs it removed (a run held a definition whole), and the others went with the mechanism
+unnamed: among them the least size a move held (`MOVED_CHARACTERS`, 20 letters and digits), whose
+loss let three new definitions pass as moved (the ninth re-check's finding 1, a Low).
+
+The eleventh fix round, writing that rule down, then did the same once more: its first reading of
+skopeo, per command, dropped two guards of the token scan it replaced (a command naming Postgres
+failed; `skopeo copy` was read after another program, `xargs`), and running each new case through
+the old reading and the new, before the push, showed it.
+
+### Root cause
+The new mechanism was checked against what it was built to fix, not against what the old one
+refused.
+
+### Rule
+When a mechanism is replaced, list every guard of the old one (each condition that made it refuse
+something) and, in the commit, carry each across by name or remove it in words with its reason.
+Then hold each carried guard by a case that fails without it, and run every case either reading
+has through both: a case the old reading fails and the new one passes is a guard dropped.
+
+### Verification
+The eleventh fix round's commit messages list the guards of the runs (the move rule's least
+size), of `git status` (the disk held to HEAD) and of the scan of a script's words for `skopeo
+copy`, each with what became of it; `LEAST_SIZE` and the not-HEAD table in
+`tests/test_coverage_floors.py`, and `ANOTHER_POSTGRES` in `tests/test_supply_chain.py`, hold
+them; `fails-before/old_functions_f2.py` in the round's hand-over runs the new cases through the
+old reading.
+
+## 2026-12-04 - architecture
+
+### What happened
+Two readings trusted a tool's account of a thing instead of the thing. The coverage check held the
+package on disk to HEAD by `git status`, which says nothing of a file the index marks
+`--assume-unchanged` or `--skip-worktree`, nor of one a clean filter makes look committed (the
+ninth re-check's finding 4). And the one-Postgres test split a step's script with `shlex`, which
+reads a comment with `readline` and takes its newline too: the command on the line after a comment
+was read as words of the commented one, so a `docker run` of another Postgres there passed, and a
+build in `release.yml` was never read (found in the eleventh fix round).
+
+### Root cause
+Each reading relied on another program's summary or splitting, whose own state, configuration and
+corner cases were not the reading's.
+
+### Rule
+Hold a thing by its content where it can be read (hash the bytes and compare them with the
+commit's), and where a library splits it, hold the library's reading at each seam the language has
+(a comment's line end, an escaped newline, a quote) with a case that would hide a command there.
+
+### Verification
+`tests/test_coverage_floors.py`: the not-HEAD table (the two bits, a deleted file under
+`--skip-worktree`, a clean filter, each asserting `git status` says nothing); `tests/test_supply_chain.py`:
+"16.15 started on the line after a comment", and the control whose `skopeo --version  # ...` is
+followed by the build it reads.

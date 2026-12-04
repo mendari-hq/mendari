@@ -59,13 +59,18 @@ automated.
     five findings on the branch fixed (2026-12-03); a sixth time (2026-12-03 to 12-04) and its
     nine findings fixed (2026-12-04); a seventh time (2026-12-04) and its nine findings fixed
     (2026-12-04); an eighth time (2026-12-04) and its seven findings fixed (2026-12-04), by the
-    tenth fix round. What the tests hold of each family, and no more: the move rule's verdict held
-    to its record by a property test over drawn changes, beside the one that holds no order
-    changes it, every way two moves relate held by a case, and every change the check reads
-    decided in two orders; each number of the mutation job's times read by one form, whole; every
-    compose file and Dockerfile a workflow reads, read; every run-time namespace read named by its
-    kind; code only `python -O` runs passed by one rule; the package on disk held to HEAD. What is
-    left is stated as a limit in each check's record. Draft pull request #397, not merged yet.
+    tenth fix round; a ninth time (2026-12-04) and its four findings fixed (2026-12-04), by the
+    eleventh fix round. What the tests hold of each family, and no more: the move rule's verdict
+    held to its record by a property test over drawn changes, definitions of different identity
+    sharing a body among them, beside the one that holds no order changes it, every way two moves
+    relate held by a case, a move's least size held where it falls, and every change the check
+    reads decided in two orders; each number of the mutation job's times read by one form, whole,
+    and each unit of time after a number read with it; every compose file and Dockerfile a
+    workflow reads, read, every name a job runs bound by a build it reads, every shell GitHub's
+    own, every local action read; every run-time namespace read named by its kind; code only
+    `python -O` runs passed by one rule; the package on disk held to HEAD byte for byte, for a
+    change and for the threshold's evidence. What is left is stated as a limit in each check's
+    record. Draft pull request #397, not merged yet.
     `core/` 96.77% of statements and 92.80% of branches, the
     package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
     47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as
@@ -77,8 +82,8 @@ automated.
     statements or branches under its figure, whichever is more, and `slack` and `margin` held
     as floors are; every file measured; the gate code run whole; the lines a change touches at
     90%, by any line of a statement, what coverage does not measure named, and with no whole
-    definition or body a move brought (the same code on both sides as `ast` reads it, a body
-    under the same kind of definition, either's old one gone, by its own name, from the file it
+    definition or body a move brought (the same code on both sides as `ast` reads it, 20 letters
+    and digits of it or more, a body under the same kind of definition, either's old one gone, by its own name, from the file it
     became and from all the change writes, whatever the change made of what it was in, under no
     block it was not under, each part by what decides it, a handler and a case by those before
     it too, and in no more functions), which definition a moved one was told from what the

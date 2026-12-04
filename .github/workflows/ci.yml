@@ -303,11 +303,12 @@ jobs:
     # against its base and against main as git's own defaults write them (a pull request
     # retargeted runs nothing again: GitHub's documented behaviour, not tried), git run in an
     # environment of its own and read as bytes, and the code it only moved, found by its code and
-    # told from what it takes out and writes, not counted, must run at the threshold, and every
-    # one in the gate code. What git writes, or a file holds, otherwise than git and Python both
-    # read it is refused in words, and so are a package on disk that is not HEAD's, a change the
-    # move rule would give two verdicts (it decides each in two orders of its files), and a run
-    # with Python's optimizations on. A floor that could rise more than `slack` fails on
+    # told from what it takes out and writes, 20 letters and digits of it or more, not counted,
+    # must run at the threshold, and every one in the gate code. What git writes, or a file holds,
+    # otherwise than git and Python both read it is refused in words, and so are a package whose
+    # Python on disk is not HEAD's byte for byte (whatever git's index says), a change the move
+    # rule would give two verdicts (it decides each in two orders of its files), and a run with
+    # Python's optimizations on. A floor that could rise more than `slack` fails on
     # main and is a notice on a pull request (main's protection is not strict, as its ruleset said
     # on 2026-12-03: two pull requests measured apart can together put main over it). The report
     # is the job's summary; the HTML report, file by file, and the JSON one that `--update` writes
