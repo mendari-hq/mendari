@@ -226,11 +226,11 @@ export async function api(path, options = {}, asked = false) {
 // `waiting(seconds, job)` saying so meanwhile (`job`: the job as that slice left it, where the
 // answer was its progress), so that the next advance is answered and no call is turned away for
 // nothing: then the job is advanced again (after a `JobWaiting`), or handed back with its
-// progress. `waiting`'s third argument says why it waits: "limit", "held" or "time". Only a wait a limit counted by the minute can ask for, and JOB_WAITS
-// `JobWaiting` in a row at most: a longer one (a limit by the hour or the day), and every other
-// refusal, is the caller's to show. A case the job had paid for and dropped (`JobCaseUnfinished`)
-// is one of those: advanced again the job pays for its calls again, so nothing here does that
-// unasked.
+// progress. `waiting`'s third argument says why it waits: "limit", "held" or "time". Only a wait
+// a limit counted by the minute can ask for, and JOB_WAITS `JobWaiting` in a row at most: a
+// longer one (a limit by the hour or the day), and every other refusal, is the caller's to show.
+// A case the job had paid for and dropped (`JobCaseUnfinished`) is one of those: advanced again
+// the job pays for its calls again, so nothing here does that unasked.
 //
 // No advance follows at once one that did nothing. Where another call holds the job's slice (the
 // same job advanced from two places, or an advance whose answer never came while its slice still
@@ -242,8 +242,9 @@ export async function api(path, options = {}, asked = false) {
 // again, until they come to the first such claim's end. Still held then, another caller is
 // advancing the job slice after slice: its own words are the caller's to show, and the job is
 // still running. A slice that had not the time for a case (`short_s`) says a wait too, and so is
-// advanced again after it (`waiting(seconds, job, "time")`). And an answer that leaves the job as the caller last saw it (`before`) with no
-// word of a wait at all is not followed at once either: JOB_HELD_S pass first.
+// advanced again after it (`waiting(seconds, job, "time")`). And an answer that leaves the job as
+// the caller last saw it (`before`) with no word of a wait at all is not followed at once either:
+// JOB_HELD_S pass first.
 //
 // The console asks for a job only while the person is still there: `wanted()` is asked before
 // every advance, and once it says no nothing more is asked and the answer is null. The job keeps
@@ -613,8 +614,8 @@ export async function whileBusy(button, busyText, task) {
 // Cancel or Escape gives null. Leaving the view closes it, unless its request is running
 // (`data-busy`): then it closes with the answer. A run that waits between its requests says so
 // (`pausing(true)`, then `pausing(false)` as it asks again): while it waits, Cancel, Escape and
-// leaving the view close the dialog, and the run sees that it is closed (its form no longer in the
-// page) and asks nothing more.
+// leaving the view close the dialog, and the run sees that it is closed (`open` is false at once,
+// before its `close` event takes it out of the page) and asks nothing more.
 let dialogs = 0;
 
 export function actionDialog({ title, body, action, danger = false, run }) {
