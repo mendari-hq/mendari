@@ -594,9 +594,11 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     of it, by `docker container run` or `podman run`, the runner's own). It fails closed now:
     every image a workflow starts, by any tool, action or compose file, is accounted for, as
     written; every command that could start a Postgres or name one is read (`_started`), and so
-    is every other place a workflow names one (`_named_otherwise`). Dependabot reads the compose
-    files and none of CI's lines, so a pull request of its own that moves only the installs fails
-    here until a person moves CI's lines with them (`.github/dependabot.yml` says so)."""
+    is every other place a workflow names one (`_named_otherwise`). It reads a workflow's own
+    lines: a command run through another program (`bash -c`, `xargs`, a script the step runs) is
+    not read, nor a program its lists do not name (a limit). Dependabot reads the compose files
+    and none of CI's lines, so a pull request of its own that moves only the installs fails here
+    until a person moves CI's lines with them (`.github/dependabot.yml` says so)."""
     shipped = {
         service["image"]
         for path in INSTALLS

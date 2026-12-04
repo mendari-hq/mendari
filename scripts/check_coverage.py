@@ -38,7 +38,10 @@ together. This reads the JSON report of that data and holds it to
   symlink in the package, whatever it links to: git's diff writes the link, not the code, and
   coverage.py names the code by where it really is (the seventh re-check's finding 3; the package
   holds none). Paths are compared in Unicode's composed form (`nfc`), the report's, git's and the
-  disk's alike.
+  disk's alike. A name the disk holds decomposed, on a filesystem that tells the two forms apart
+  (Linux's), is then no file of the checkout by its composed name, and is refused, exit status 2,
+  as a file the report holds and the checkout does not (a limit; on 2026-12-04 every name in the
+  package was ASCII).
 - **The gate code is complete.** Every statement and branch of the files `changed.complete`
   names (`core/policy.py`, `core/spec.py`) runs, and coverage excludes none of their lines.
 - **Every statement can run.** Code that cannot be reached where it stands (after a `return`, a
@@ -65,124 +68,123 @@ together. This reads the JSON report of that data and holds it to
 - **The lines a change touched.** The statements and branches in `src/` that a change adds or
   modifies, against its merge base with `--base`, as git's own defaults write the change, whatever
   this machine's git settings, the repository's attributes or this machine's environment say
-  (`diff_arguments`; git runs in an environment built from nothing, `git_environment`, and its
-  output is read as bytes; what it writes otherwise than asked, a path it would still quote, a
-  line it does not write so, a carriage return no newline follows, a symlink's or a submodule's
-  mode, is refused, exit status 2): their share
-  run must reach `changed.threshold`, and in the files `changed.complete` names, every one of them
-  must run. Given more than one base (CI gives a pull request's base and main, since a pull
-  request retargeted runs nothing again: GitHub's documented behaviour, not tried), the change
-  must hold against each. A change to any line
-  of a statement changes the statement (coverage.py counts it, and the branches out of it, by its
-  first line). A file the change touched that the report does not hold fails. What coverage does not
-  measure of them is named and not counted: a statement it excludes (`# pragma: no cover`,
-  `exclude_also`), whichever of its lines changed, and one marked `# pragma: no branch`, whose
-  branches it does not measure; in the gate code each fails. Code a move brought is not counted, and
-  each move is named: a whole definition (a function or a class, its decorators included), or the
-  whole body of one whose header changed, that the change removed in one place and added in another,
-  the same code on both sides as `ast` reads it (re-indented whole, its docstrings as Python 3.13
-  compiles them), a body under a header of the same kind of definition; either only where its old
-  definition is gone (no definition of its own name, the last part of its name in its file, `parse`
-  of `DoseParser.parse`, stands after the change in the file the old one became, nor anywhere the
-  change writes one, whatever the change made of that file, of the class or the function it was
-  defined in, or of a block around it: renamed, as git reads a rename or past it, removed, added,
-  rewritten or moved; so that one rewritten in place, under its class's new name too, is not moved,
-  nor one whose twin of its name stays, and a definition added twice is new in both places; and a
-  definition of its own name that the change leaves standing there, another class's `parse`, makes
-  the move new code as well, and so does one the change writes anywhere, another class's `parse`
-  edited or moved in the same change, or a method of a class the change moves, since a class moved
-  whole writes every line of it: both halves fail closed. On 2026-12-04, 146 of the package's
-  3,957 definitions share their own name with another in their file, 55 of them `__init__`, and
-  1,216 with another somewhere in the package, 86 of them `__init__`; four refactors that only
-  move code count as new code so (the sixth re-check's `moves/probe_honest6.py`: two classes'
-  methods of one name, each moved to a mixin; a method moved to a base class, beside an edit to
-  another class's method of its name; a function moved apart from a class moved whole that holds a
-  method of its name; a function moved out of a file in which a class keeps a method of its
-  name), and none of main's 177 changes of the package's Python paid it), and where it sits in no
-  block it did not sit in,
-  each part of a block held by what decides whether it runs (`_HEADERS`: an `if`'s body or its
-  `else`, by its condition; a loop's body, by what it loops over, and its `else` by its body too; a
-  `try`'s handlers and its `else`, by its body; a handler, by its exception and those of the
-  handlers before it; a `with`, by what it enters; a `case`, by its pattern and guard and those of
-  the cases before it), and in no more functions than it did, since code moved under a
-  new `def` or `if` runs later, or never; into a class, or out of a function or a block, it runs as
-  soon as it did (`moves`), so that splitting a file is not new code. Which definition a moved one
-  was is told from what the change takes out and writes, never from the order of the diff's files,
-  which git gives by their names (the seventh re-check's finding 1: a body taken out of one function
-  and given to two, the copy nothing ran passed as moved where its file came first, and renaming a
-  file changed the verdict): code whose body the change takes out of as many definitions as it
-  writes it in moved, and code copied too (taken out of one, written in two) or that could have come
-  from either of two (taken out of two, written in one) is new code in each place; of several
-  definitions of one body, each is paired with the one of its own name, or is new code (`_paired`;
-  `tests/test_coverage_floors.py` holds every order of each change it makes, and draws changes whose
-  verdict no order and no naming of their files changes). What stays a move though it
-  may never run where it lands (`tests/test_coverage_floors.py` holds each): whether anything calls
-  a moved definition is not read, so a function moved to a module nothing imports stays a move,
-  though its callers now call another of a new name, or what its name is bound to in its place
-  otherwise than by a definition (`parse_dose = float`): only a definition of its own name is read
-  as standing there, since an import of the moved code back into its old file binds its name too,
-  and is a move and its re-export; a function counts by its kind, not its name, so
-  a definition moved from one function's body into another's stays a move, though nothing may call
-  the new function, since #388's split of `server/app.py` moved its handlers so, from `create_app`
-  into the `add_*_routes` it calls (held to the function's name, 2,064 of the 7,473 lines below
-  would have counted as new); a block is the same where its kind, its part and its header read the
-  same, wherever it is, so a definition moved under the `if ENABLED:` of another module stays a
-  move, though `ENABLED` is bound otherwise there; and where in a body it sits is not read, so one
-  moved to after a `return` of the function it lands in is taken as moved, and fails as code that
-  cannot run (above). What the other limits let through, which can run and may never, is measured
-  by the floors of its part of the package, as statements coverage.py counts that the suite did
-  not run, and by nothing else: a floor leaves under what the suite runs `margin`, and at most
-  `slack` more (on 2026-12-03, 2 to 11 statements a part, 7 of `server`'s 7,152: the fourth
-  re-check). Code a change leaves unrun without writing a line of it is no line it touched: the
-  floors measure it where it can run, and where the change left it unable to run at all (a
-  `return` moved above a function: git's diff moves the one line), it fails as code that cannot
-  run. Nothing else is a move, so new code cannot pass as
-  moved because the change removed its twin elsewhere (the re-check: an `except ValueError:` and its
-  `return None`), nor because its lines, each stripped, are an old definition's (the second
-  re-check: a line re-nested into an `if` on the way, a string's text re-indented, a class's body
-  under a function's header, a rewritten function's old body given to a new one), nor because a
-  definition moved whole, under a new `def`, `if`, `try`, `with` or loop, or with its old definition
-  left in its file, rewritten (the third re-check: a class moved into a function, a function under a
-  false `if`, a rewritten function's old definition added whole elsewhere, a body under a nested
-  function's header), nor because the one that took its place is in its file under the file's new
-  name (the fourth re-check: the file renamed in the same change), in a file renamed past what git
-  reads as a rename (to git, one removed and another added), or in another file the change writes it
-  in, nor because it is there under its class's or its function's new name, or in none, or its twin
-  is (the fifth re-check: the class around it renamed in the same change; its family, each shape
-  in `tests/test_coverage_floors.py`'s `NOT_MOVED`: the class or the function around it renamed,
+  (`diff_arguments`, which answers each setting git has for a diff today: git still reads the
+  repository's own configuration, and a setting it adds later, set there, is not asked for; git runs
+  in an environment built from nothing, `git_environment`, and its output is read as bytes; what it
+  writes otherwise than asked, a path it would still quote, a line it does not write so, a carriage
+  return no newline follows, a symlink's or a submodule's mode, is refused, exit status 2): their
+  share run must reach `changed.threshold`, and in the files `changed.complete` names, every one of
+  them must run. Given more than one base (CI gives a pull request's base and main, since a pull
+  request retargeted runs nothing again: GitHub's documented behaviour, not tried), the change must
+  hold against each. A change to any line of a statement changes the statement (coverage.py counts
+  it, and the branches out of it, by its first line). A file the change touched that the report does
+  not hold fails. What coverage does not measure of them is named and not counted: a statement it
+  excludes (`# pragma: no cover`, `exclude_also`), whichever of its lines changed, and one marked `#
+  pragma: no branch`, whose branches it does not measure; in the gate code each fails. Code a move
+  brought is not counted, and each move is named: a whole definition (a function or a class, its
+  decorators included), or the whole body of one whose header changed, that the change removed in
+  one place and added in another, the same code on both sides as `ast` reads it (re-indented whole,
+  its docstrings as Python 3.13 compiles them), a body under a header of the same kind of
+  definition; either only where its old definition is gone (no definition of its own name, the last
+  part of its name in its file, `parse` of `DoseParser.parse`, stands after the change in the file
+  the old one became, nor anywhere the change writes one, whatever the change made of that file, of
+  the class or the function it was defined in, or of a block around it: renamed, as git reads a
+  rename or past it, removed, added, rewritten or moved; so that one rewritten in place, under its
+  class's new name too, is not moved, nor one whose twin of its name stays, and a definition added
+  twice is new in both places; and a definition of its own name that the change leaves standing
+  there, another class's `parse`, makes the move new code as well, and so does one the change writes
+  anywhere, another class's `parse` edited or moved in the same change, or a method of a class the
+  change moves, since a class moved whole writes every line of it: both halves fail closed. On
+  2026-12-04, 146 of the package's 3,957 definitions share their own name with another in their
+  file, 55 of them `__init__`, and 1,216 with another somewhere in the package, 86 of them
+  `__init__`; four refactors that only move code count as new code so (the sixth re-check's
+  `moves/probe_honest6.py`: two classes' methods of one name, each moved to a mixin; a method moved
+  to a base class, beside an edit to another class's method of its name; a function moved apart from
+  a class moved whole that holds a method of its name; a function moved out of a file in which a
+  class keeps a method of its name), and none of main's 177 changes of the package's Python paid
+  it), and where it sits in no block it did not sit in, each part of a block held by what decides
+  whether it runs (`_HEADERS`: an `if`'s body or its `else`, by its condition; a loop's body, by
+  what it loops over, and its `else` by its body too; a `try`'s handlers and its `else`, by its
+  body; a handler, by its exception and those of the handlers before it; a `with`, by what it
+  enters; a `case`, by its pattern and guard and those of the cases before it), and in no more
+  functions than it did, since code moved under a new `def` or `if` runs later, or never; into a
+  class, or out of a function or a block, it runs as soon as it did (`moves`), so that splitting a
+  file is not new code. Which definition a moved one was is told from what the change takes out and
+  writes, never from the order of the diff's files, which git gives by their names (the seventh
+  re-check's finding 1: a body taken out of one function and given to two, the copy nothing ran
+  passed as moved where its file came first, and renaming a file changed the verdict): code whose
+  body the change takes out of as many definitions as it writes it in moved, and code copied too
+  (taken out of one, written in two) or that could have come from either of two (taken out of two,
+  written in one) is new code in each place; of several definitions of one body, each is paired with
+  the one of its own name, or is new code (`_paired`; `tests/test_coverage_floors.py` holds every
+  order of each change it makes, and draws changes whose verdict no order and no naming of their
+  files changes). What stays a move though it may never run where it lands
+  (`tests/test_coverage_floors.py` holds each): whether anything calls a moved definition is not
+  read, so a function moved to a module nothing imports stays a move, though its callers now call
+  another of a new name, or what its name is bound to in its place otherwise than by a definition
+  (`parse_dose = float`): only a definition of its own name is read as standing there, since an
+  import of the moved code back into its old file binds its name too, and is a move and its
+  re-export; a function counts by its kind, not its name, so a definition moved from one function's
+  body into another's stays a move, though nothing may call the new function, since #388's split of
+  `server/app.py` moved its handlers so, from `create_app` into the `add_*_routes` it calls (held to
+  the function's name, 2,064 of the 7,473 lines below would have counted as new); a block is the
+  same where its kind, its part and its header read the same, wherever it is, so a definition moved
+  under the `if ENABLED:` of another module stays a move, though `ENABLED` is bound otherwise there;
+  and where in a body it sits is not read, so one moved to after a `return` of the function it lands
+  in is taken as moved, and fails as code that cannot run (above). What the other limits let
+  through, which can run and may never, is measured by the floors of its part of the package, as
+  statements coverage.py counts that the suite did not run, and by nothing else: a floor leaves
+  under what the suite runs `margin`, and at most `slack` more (on 2026-12-03, 2 to 11 statements a
+  part, 7 of `server`'s 7,152: the fourth re-check). Code a change leaves unrun without writing a
+  line of it is no line it touched: the floors measure it where it can run, and where the change
+  left it unable to run at all (a `return` moved above a function: git's diff moves the one line),
+  it fails as code that cannot run. Nothing else is a move, so new code cannot pass as moved because
+  the change removed its twin elsewhere (the re-check: an `except ValueError:` and its `return
+  None`), nor because its lines, each stripped, are an old definition's (the second re-check: a line
+  re-nested into an `if` on the way, a string's text re-indented, a class's body under a function's
+  header, a rewritten function's old body given to a new one), nor because a definition moved whole,
+  under a new `def`, `if`, `try`, `with` or loop, or with its old definition left in its file,
+  rewritten (the third re-check: a class moved into a function, a function under a false `if`, a
+  rewritten function's old definition added whole elsewhere, a body under a nested function's
+  header), nor because the one that took its place is in its file under the file's new name (the
+  fourth re-check: the file renamed in the same change), in a file renamed past what git reads as a
+  rename (to git, one removed and another added), or in another file the change writes it in, nor
+  because it is there under its class's or its function's new name, or in none, or its twin is (the
+  fifth re-check: the class around it renamed in the same change; its family, each shape in
+  `tests/test_coverage_floors.py`'s `NOT_MOVED`: the class or the function around it renamed,
   removed, added, made the other kind, rewritten, or moved to another file under a new name, with
-  its file renamed or not, and a block around it rewritten, taken away or added).
-  On main's last 60 changes (2026-11-30) this kept the moves of the two refactors that only
-  moved code, 4,721 of the 5,489 lines matched by content alone in `core/audit.py`'s split into a
-  package (#387) and 2,524 of 2,910 in `server/app.py`'s into route modules (#388), the rest code at
-  module level, which runs on import, and functions edited as they moved; and of the 614 lines
-  content alone matched in 17 other changes, feature work, it kept 11, the rest lines of functions
-  those changes wrote or edited, matched to lines removed elsewhere (twins, and code reworked as it
-  moved), and code at module level: each now counted where it lands. Held to the same code on both
-  sides (the second re-check's finding 3), it excuses the same 7,473 of the 76,090 lines those 60
-  changes added, and the same 11 of them fail; and held to where the code sits, each block by its
-  header, and to its old definition being gone (the third re-check's finding 1), the same again, 342
-  whole definitions and 16 bodies moved, none of them deeper, under another block or left behind
-  (2026-12-03, the third re-check's `cost_whole_rule.py`); and with what is left behind looked for
-  in the file the old one became and in all that the change writes (the fourth re-check's finding
-  1), the same again on main's last 60 changes of 2026-12-03 (74,194 lines added; the same script);
-  and with it looked for by its own name, and a handler or a case held by those before it too (the
-  fifth re-check's findings 1 and 2), the same again, the same 342 whole definitions and 16 bodies
-  (the seventh fix round's `rules_compared.py`, move by move against the rule before it). Read from
-  every run whatever the order of the diff's files (the seventh re-check's finding 1), it excuses
-  8,060 lines, 382 whole definitions and 16 bodies, and the same 11 of the 60 fail (2026-12-04, the
-  same script): the 40 more are each a definition the two refactors moved unchanged (a class of
-  `server/app.py` moved to `agent_routes.py`; `_Retention`'s methods moved to `_retention.py`),
-  which the rule before missed, since a run it refused kept the lines from any other run. On all
-  177 of main's changes of the package's Python, 8,175 lines, 393 whole definitions and 16 bodies,
-  where the rule before took 7,579, 352 and 16 (the sixth re-check's `moves_all_history.py`).
-  The threshold is set from evidence that `--history N` reproduces: what the suite runs of the
-  statements and branches each of main's last N changes left standing (`git blame`, each line of a
-  statement counted with it). On 2026-11-30, of the last 60 (the newest this change's own move of
-  the validators): the median ran 95.74%, a tenth under 86.34%; 11 under 90% (most of them feature
-  work of October and early November), 2 under 85%, and each of the last 15 at 95.26% or more. 90%
-  holds a change to what the suite does now and fails one that leaves a tenth of its code unrun, as
-  those 11 did; 85% would have failed 2.
+  its file renamed or not, and a block around it rewritten, taken away or added). On main's last 60
+  changes (2026-11-30) this kept the moves of the two refactors that only moved code, 4,721 of the
+  5,489 lines matched by content alone in `core/audit.py`'s split into a package (#387) and 2,524 of
+  2,910 in `server/app.py`'s into route modules (#388), the rest code at module level, which runs on
+  import, and functions edited as they moved; and of the 614 lines content alone matched in 17 other
+  changes, feature work, it kept 11, the rest lines of functions those changes wrote or edited,
+  matched to lines removed elsewhere (twins, and code reworked as it moved), and code at module
+  level: each now counted where it lands. Held to the same code on both sides (the second re-check's
+  finding 3), it excuses the same 7,473 of the 76,090 lines those 60 changes added, and the same 11
+  of them fail; and held to where the code sits, each block by its header, and to its old definition
+  being gone (the third re-check's finding 1), the same again, 342 whole definitions and 16 bodies
+  moved, none of them deeper, under another block or left behind (2026-12-03, the third re-check's
+  `cost_whole_rule.py`); and with what is left behind looked for in the file the old one became and
+  in all that the change writes (the fourth re-check's finding 1), the same again on main's last 60
+  changes of 2026-12-03 (74,194 lines added; the same script); and with it looked for by its own
+  name, and a handler or a case held by those before it too (the fifth re-check's findings 1 and 2),
+  the same again, the same 342 whole definitions and 16 bodies (the seventh fix round's
+  `rules_compared.py`, move by move against the rule before it). Read from every run whatever the
+  order of the diff's files (the seventh re-check's finding 1), it excuses 8,060 lines, 382 whole
+  definitions and 16 bodies, and the same 11 of the 60 fail (2026-12-04, the same script): the 40
+  more are each a definition the two refactors moved unchanged (a class of `server/app.py` moved to
+  `agent_routes.py`; `_Retention`'s methods moved to `_retention.py`), which the rule before missed,
+  since a run it refused kept the lines from any other run. On all 177 of main's changes of the
+  package's Python, 8,175 lines, 393 whole definitions and 16 bodies, where the rule before took
+  7,579, 352 and 16 (the sixth re-check's `moves_all_history.py`). The threshold is set from
+  evidence that `--history N` reproduces: what the suite runs of the statements and branches each of
+  main's last N changes left standing (`git blame`, each line of a statement counted with it). On
+  2026-11-30, of the last 60 (the newest this change's own move of the validators): the median ran
+  95.74%, a tenth under 86.34%; 11 under 90% (most of them feature work of October and early
+  November), 2 under 85%, and each of the last 15 at 95.26% or more. 90% holds a change to what the
+  suite does now and fails one that leaves a tenth of its code unrun, as those 11 did; 85% would
+  have failed 2.
 
 `--update` writes the floors from this report: each figure less its margin, rounded down, and
 never under the floor already there. A floor only rises: `tests/test_coverage_floors.py` fails

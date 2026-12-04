@@ -107,6 +107,8 @@ hand:
   `OTHER_IMAGES` there, with why: a new image, a new way of starting one, a new action
   (`ACTIONS`), a Postgres of the runner's own, and any other place a workflow names Postgres
   but a connection's address and the client tools fail that test until a person reads them in.
+  It reads a workflow's own lines, not a script a step runs or a command run through another
+  program (`bash -c`): start containers in a workflow's own lines.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves
