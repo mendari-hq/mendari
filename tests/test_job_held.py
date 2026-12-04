@@ -404,3 +404,24 @@ def test_a_job_s_slice_is_a_case_at_least_so_a_call_that_takes_one_never_leaves_
         seen.append((shown["state"], shown["done"]))
     assert seen == [("running", 1), ("done", 2)]
     assert store_jobs.SLICE_SECONDS == 0.0  # a case a slice, here: the least a slice decides
+
+
+@pytest.mark.parametrize("claim_s", [119, 121, 149, 150, 250])
+def test_the_latest_a_held_slice_s_claim_ends_is_never_said_sooner_than_it_is(
+    world: Store, claim_s: int
+) -> None:
+    """Re-check 7's n2 reproduction, kept: the words said the other call's claim "ends in X at
+    the latest", X rounded to the nearest minute from two minutes on (149 s, 150 s: "2 min";
+    250 s: "4 min"). A person who waits X and advances again finds the slice held still. Said
+    now as it is, to the second, rounded up (`errors.span`; `tests/test_spans.py`)."""
+    from tests.test_spans import read_back
+
+    job = _job(world, version=_copy(world), dataset={"name": "examples"})
+    held_by_another_call(world, job["id"], claim_s)
+    answer = world.client.post(f"/api/store/jobs/{job['id']}/advance", headers=_author(world))
+    assert answer.status_code == 200 and answer.json()["held"] is True, answer.text
+    found = re.search(r"its claim ends in (.+?) at the latest", answer.json()["detail"])
+    assert found is not None, answer.json()["detail"]
+    said = read_back(found[1])
+    assert claim_s - 1 <= said <= claim_s, f"a claim that ends in {claim_s} s: {found[1]}"
+    assert said == answer.json()["held_s"]  # the words and the number name the same end
