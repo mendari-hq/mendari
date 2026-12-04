@@ -108,11 +108,11 @@ in the security log. Count the lines by event and `reason` for the window:
   `unreadable` is an organization's saved token for the agent's connection that the deployment's
   keys cannot open: its administrator sets it again, or the key it was sealed with is restored.
   A refusal of the agent's own service is never one of these: it is the agent's, and kept.
-  Nothing of an evaluation's run was saved either way. A job's slice keeps every case it decided
-  whole before the case it was deciding, drops that one, and is advanced again from them; where
-  that case had calls paid for, its answer carried no `Retry-After` and a person advances it,
-  paying for those calls again. Its model calls are in the usage ledger, the dropped case's
-  too.
+  Nothing of an evaluation's run was saved either way, and its model calls are in the usage
+  ledger. A job's slice keeps every case it decided whole before the case it was deciding, drops
+  that one, its calls in the usage ledger too, and is advanced again from them; where that case
+  had calls paid for, its answer carried no `Retry-After` and a person advances it, paying for
+  those calls again.
 - `eval.waiting`: an evaluation job's slice ended at the model account's rate limit, at a
   case's first call, with nothing paid for that case, and the job goes on once the provider's
   time has passed (`count`: those seconds). The slice's answer says that time: beside the job's
