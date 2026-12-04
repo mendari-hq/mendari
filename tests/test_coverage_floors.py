@@ -1825,6 +1825,68 @@ def test_a_blame_s_lines_are_what_git_ends_at_a_newline() -> None:
     assert check.blamed(porcelain) == {sha: {1}}
 
 
+DECORATED_BODY = (
+    "    @property\n"
+    "    def amount(self):\n"
+    "        try:\n"
+    "            return float(self.text)\n"
+    "        except ValueError:\n"
+    "            return None\n"
+    "\n"
+    "    @amount.setter\n"
+    "    def amount(self, value):\n"
+    "        self.text = str(value)\n"
+)
+DECORATED_ROUTES = (
+    "    @app.get('/health')\n"
+    "    def health():\n"
+    "        found = ['database', 'queue']\n"
+    "        return {'ok': True, 'checked': found}\n"
+    "    return health\n"
+)
+
+
+PLAIN_ROUTES = DECORATED_ROUTES.replace("    @app.get('/health')\n", "")
+# A body that begins with a decorated definition, moved under a header that changed: the header
+# before, the header after, and the body (the sixth re-check's `moves/repro_decorated_body.py`).
+BODIES = {
+    "a class's that begins with a property": (
+        "class Dose:\n",
+        "class Dose(Base):\n",
+        DECORATED_BODY,
+    ),
+    "a function's that begins with a decorated one": (
+        "def make_app(app):\n",
+        "def add_routes(app, prefix=''):\n",
+        DECORATED_ROUTES,
+    ),
+    "control: a function's that begins with a plain one": (
+        "def make_app(app):\n",
+        "def add_routes(app, prefix=''):\n",
+        PLAIN_ROUTES,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(BODIES))
+def test_a_body_that_begins_with_a_decorated_definition_is_moved_from_its_decorator(
+    tmp_path: Path, case: str
+) -> None:
+    """The sixth re-check's finding 5: a body's first line was its first statement's `lineno`, a
+    decorated definition's `def` line, so a class's body that began with a property, moved under
+    a header that changed, left the `@property` line as new code, and a function's body that began
+    with a decorated function was named as two moves that overlap. A body begins at its first
+    statement's first decorator, as a definition does: one move, of every line under the header."""
+    old_header, new_header, body = BODIES[case]
+    hunks, read, read_before = committed(
+        tmp_path, {"old.py": old_header + body}, {"old.py": "X = 1\n", "new.py": new_header + body}
+    )
+    (move,) = check.moves(hunks, read, read_before)
+    last = 1 + len(body.splitlines())
+    assert (move.path, move.first, move.last, move.whole) == ("src/mendari/new.py", 2, last, False)
+    assert check.lines_left(hunks, [move])["src/mendari/new.py"] == {1}  # its header alone
+
+
 # -- a pull request's run --------------------------------------------------------------------------
 
 

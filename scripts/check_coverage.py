@@ -691,6 +691,14 @@ def _docstrings_cleaned(tree: ast.Module) -> ast.Module:
     return tree
 
 
+def _first_line(node: ast.stmt) -> int:
+    """A statement's first line: a decorated definition's is its first decorator's, whether it
+    is a definition moved whole or the first statement of a body (the sixth re-check's finding
+    5: a body that began with a property was taken from its `def`, one line in)."""
+    decorators = getattr(node, "decorator_list", [])
+    return min([node.lineno, *(item.lineno for item in decorators)])
+
+
 def suites(source: str | None) -> list[Suite]:
     """Each function and class `source` defines, at any depth, each before what it holds, with
     the functions and blocks it sits in; none for a source that is not there or does not
@@ -725,8 +733,8 @@ def suites(source: str | None) -> list[Suite]:
                 if not isinstance(child, ast.AST):
                     continue
                 if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                    first = min([child.lineno, *(item.lineno for item in child.decorator_list)])
-                    body = child.body[0].lineno
+                    first = _first_line(child)
+                    body = _first_line(child.body[0])
                     found.append(
                         Suite(
                             first,
