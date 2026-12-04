@@ -58,18 +58,19 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
 - in a function's body, anything in the arguments of `len(...)` and `isinstance(...)`: 176
   mutants of the gate code, one a survivor no test of the whole suite noticed (the third
   re-check's finding 3);
-- in a function, the words of an f-string: mutmut's operator for a string takes a plain string
-  only (`operator_string`: "XX" around its text, its text in lower case, in upper case). 375
-  mutants of the gate code, 45 of them survivors, which changed the wording of 17 f-strings, each
-  now pinned whole by a test (the fourth re-check's finding 2). A format's letters (`.2f` in
-  `{x:.2f}`) are no words and are not changed: the gate code formats with `.2f` and `,` only
-  (`tests/test_mutation_score.py` holds it), and `.2F` gives the same digits for every finite
-  number, `NAN` or `INF` only for one that is not, which no confidence or threshold the gate is
-  given is (a reading, not a test: a provider's probabilities are numbers from 0 to 1 or its
-  answer is refused, `providers/agent.py` and `softmax`, and a manifest allows no NaN);
+- in a function, the words of an f-string: mutmut's operator for a string takes a plain string only
+  (`operator_string`: "XX" around its text, its text in lower case, in upper case). 375 mutants of
+  the gate code, 45 of them survivors, which changed the wording of 17 f-strings, each now pinned
+  whole by a test (the fourth re-check's finding 2); and 5 more of an f-string with no words
+  (`f"{reason}{PERSON_DECIDES}"`), "XX" around it, as mutmut makes "XXXX" of an empty plain string.
+  A format's letters (`.2f` in `{x:.2f}`) are no words and are not changed: the gate code formats
+  with `.2f` and `,` only (`tests/test_mutation_score.py` holds it), and `.2F` gives the same digits
+  for every finite number, `NAN` or `INF` only for one that is not, which no confidence or threshold
+  the gate is given is (a reading, not a test: a provider's probabilities are numbers from 0 to 1 or
+  its answer is refused, `providers/agent.py` and `softmax`, and a manifest allows no NaN);
 - the job's mutmut makes both: `scripts/run_mutmut.py` runs `mutmut run` with that set emptied
   and an operator for an f-string's words added (`unskipped`, `fstring_words`; on 2026-12-03
-  2,129 mutants where `mutmut run` alone made 1,578), and a `mutants/` that is not what it
+  2,134 mutants where `mutmut run` alone made 1,578), and a `mutants/` that is not what it
   makes of this checkout as it is now fails (`made_otherwise`: each mutated file whole, and each
   file mutmut copies beside it, the tests among them, byte for byte);
 - a triple-quoted string, which mutmut takes for a docstring (its operator returns at once):
@@ -85,10 +86,10 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
   two and pins the others off, and the gate code holds no line coverage excludes
   (`scripts/check_coverage.py`).
 
-Each run of a string's words, each number and each truth value in a function of the gate code is
-changed by a mutant the job's mutmut makes (`tests/test_mutation_score.py`, `unchanged_literals`):
-a kind of literal mutmut never mutates, wherever it sits in the gate code, fails there, named, as
-the two strings above would have.
+Each run of a string's words (and each f-string with none), each number and each truth value in a
+function of the gate code is changed by a mutant the job's mutmut makes
+(`tests/test_mutation_score.py`, `unchanged_literals`): a kind of literal mutmut never mutates,
+wherever it sits in the gate code, fails there, named, as the two strings above would have.
 
 A mutant is named here by what it changes, never by mutmut's running number: the function
 (`module.function`, or `module.Class.method`) and the mutation, the lines it takes out and the
@@ -514,7 +515,8 @@ def fstring_words(node: Any) -> Iterator[Any]:
     its letters in lower case, then in upper case, each only where it changes the text, escapes
     kept as mutmut keeps them, a raw string's as a raw string's), made to each run of words of an
     f-string (`libcst.FormattedString`), one mutant for each change: the text between its
-    expressions, which mutmut mutates already. Not a format's letters (`.2f` in `{x:.2f}`, a
+    expressions, which mutmut mutates already; and "XX" around one with no words, as mutmut makes
+    "XXXX" of an empty plain string. Not a format's letters (`.2f` in `{x:.2f}`, a
     part of an expression, not of the f-string): upper case gives the same digits for every
     finite number (`tests/test_mutation_score.py` holds the gate code's to `.2f` and `,`; "What
     the score covers", above, says why no other number reaches them)."""
@@ -528,6 +530,12 @@ def fstring_words(node: Any) -> Iterator[Any]:
     def cased(text: str, case: Callable[[str], str]) -> str:
         return runs.sub(lambda m: case(m.group(words)) if m.group(words) else m.group(0), text)
 
+    if not any(isinstance(part, cst.FormattedStringText) for part in node.parts):
+        # No words (`f"{reason}{PERSON_DECIDES}"`): its text is empty, as an empty plain string's
+        # is, of which mutmut makes "XXXX"; so "XX" around it.
+        xx = cst.FormattedStringText("XX")
+        yield node.with_changes(parts=[xx, *node.parts, xx])
+        return
     for at, part in enumerate(node.parts):
         if not isinstance(part, cst.FormattedStringText):
             continue

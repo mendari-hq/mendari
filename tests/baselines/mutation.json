@@ -141,11 +141,6 @@
   ],
   "unmutated": [
     {
-      "function": "mendari.core.policy.canned_reason",
-      "reason": "one f-string of its argument and `PERSON_DECIDES`, which none of mutmut's operators changes; the reasons the canned cap gives are held word for word by tests/test_policy_reasons.py",
-      "hash": "80decc374e52"
-    },
-    {
       "function": "mendari.core.spec.ActionSpec._arguments_schema",
       "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_arguments_schema`, which mutmut mutates",
       "hash": "66ceed910ad7"

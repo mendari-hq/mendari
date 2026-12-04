@@ -71,8 +71,7 @@ automated.
     all the change writes, under no block it was not under, each part by what decides it, and
     in no more functions), each move named (main's last 60
     changes: median 95.7%, 11 under 90%); floors, threshold and records held against a pull
-    request's base and against main. The gate code's mutation score 100%: 2,129 mutants, 2,114
-    killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
+    request's base and against main. The gate code's mutation score 100%: 2,134 mutants, 2,119 killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
     the validators' and properties' work included (the review found it covered none of it), and
     the arguments of `len` and `isinstance` and the words of an f-string, which mutmut alone
     leaves out (its 1,578; the job runs it through `scripts/run_mutmut.py`, and a `mutants/`
@@ -80,7 +79,7 @@ automated.
     verdict taken from a session only as its own report confirms it, never from an exit code;
     a mutant mutmut stops at its time limits, or whose verdict nothing confirms, run again
     alone within the job's time and judged by that run, and one that hangs failing unless
-    recorded with its loop; 25 functions with no mutant recorded with why; each record tied by
+    recorded with its loop; 24 functions with no mutant recorded with why; each record tied by
     a hash to the code its reason rests on, which its function must reach or be reached by,
     and each one a pull request adds listed for its reviewer; the code at module and class
     level held by `tests/test_gate_constants.py`, each class whole as written (each field's
@@ -90,9 +89,9 @@ automated.
     runs, and what a field's type decides held by behaviour too; all that mutmut never mutates, and
     what holds each, in `scripts/check_mutants.py`. The job `mutation` on every change: 4.2 to 7.4
     minutes in seven of those runs, and 9.2 in one whose new tests mutmut then ran (it no longer
-    does), with the 1,578 mutants; with the 1,754, 5.8 in run 47201670173, and with the 2,129 it
-    makes now, 7.7 in run 47231266226. Still to do: `coverage` and `mutation` made required checks
-    of main once this merges.
+    does), with the 1,578 mutants; with the 1,754, 5.8 in run 47201670173, and with 2,129, 7.7 in
+    run 47231266226 (it makes 2,134 now). Still to do: `coverage` and `mutation` made required
+    checks of main once this merges.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
   - [x] The standard as a test: each statement names its checks (#386,

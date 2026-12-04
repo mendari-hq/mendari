@@ -284,7 +284,7 @@ def test_a_mutant_that_hangs_fails_unless_a_record_names_it_with_its_loop() -> N
     """A mutant whose tests ran past their limit alone too, the machine no slower, was counted a
     kill on timing alone, no test having failed: a session given no time at all read as a hang,
     and so as killed, at 100% (the second re-check's finding 4). None of the gate code's
-    mutants hangs (2,129 on 2026-12-03, `hangs` empty), so a hang is held as an equivalent is:
+    mutants hangs (2,134 on 2026-12-03, `hangs` empty), so a hang is held as an equivalent is:
     it fails unless `hangs` in the file names it, with its reason (the loop it makes endless),
     and no kill rests on time. A record of a hang whose tests end, or that matches no mutant,
     fails too."""
@@ -1692,7 +1692,7 @@ def test_the_job_s_mutmut_makes_the_mutants_it_skips_in_len_and_isinstance() -> 
 FSTRINGS = (
     "def f(c, t):\n"
     "    held = f'confidence {c:.2f} is below {t:,}' if c else rf'\\d+ items {t!r}'\n"
-    "    return held\n"
+    "    return held, f'{c}{t}'\n"
 )
 
 
@@ -1709,12 +1709,13 @@ def made_by(source: str) -> set[str]:
 
 def test_the_job_s_mutmut_makes_the_changes_of_an_f_string_s_words() -> None:
     """mutmut 3.8.1 changes a plain string's text three ways ("XX" around it, lower case, upper
-    case), and never an f-string's: 389 changes of the gate code, 45 of them survivors that
-    changed the wording of 17 f-strings (the fourth re-check's finding 2). The job's mutmut adds
-    an operator that makes those changes to each run of an f-string's words (`fstring_words`,
-    added by `unskipped`), escapes and a raw string's backslashes kept as mutmut keeps them;
-    never to a format's letters (`.2f`, `,`). It is taken away after, and operators other than
-    3.8.1's are refused, so that another version's are never added to unseen."""
+    case), and never an f-string's: 389 changes of the gate code, 45 of them survivors that changed
+    the wording of 17 f-strings (the fourth re-check's finding 2). The job's mutmut adds an operator
+    that makes those changes to each run of an f-string's words (`fstring_words`, added by
+    `unskipped`), escapes and a raw string's backslashes kept as mutmut keeps them; never to a
+    format's letters (`.2f`, `,`); and "XX" around an f-string with no words, as mutmut makes "XXXX"
+    of an empty plain string. It is taken away after, and operators other than 3.8.1's are refused,
+    so that another version's are never added to unseen."""
     from mutmut.mutation import mutators
 
     operators = cast(list[Any], mutators.mutation_operators)  # a list, typed as a sequence
@@ -1731,6 +1732,7 @@ def test_the_job_s_mutmut_makes_the_changes_of_an_f_string_s_words() -> None:
         held.replace(" is below ", " IS BELOW "),
         held.replace("\\d+ items ", "XX\\d+ items XX"),
         held.replace("\\d+ items ", "\\d+ ITEMS "),  # its escape as written: a raw string's
+        "return held, f'XX{c}{t}XX'",  # no words: "XX" around it, as mutmut's "" makes "XXXX"
     }
     assert alone < every
     operators.append(operators[0])  # as another version might add one
@@ -1745,13 +1747,13 @@ def test_the_job_s_mutmut_makes_the_changes_of_an_f_string_s_words() -> None:
 
 def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) -> list[str]:
     """Each literal in a function of `source` that no mutant the job's mutmut makes changes
-    (`unskipped`), by mutmut's own reading of the code (`create_mutations`): each run of a
-    string's words (a docstring apart, and a format's letters, which are no words), each number
-    and each truth value, wherever mutmut looks in a function (its body, and a default that is a
-    name, a number or a string: not a decorator, an annotation or another default, which the
-    records list and hold as written). A kind of literal mutmut never mutates, wherever it is in
-    the gate code, is named here, as the text of an f-string and a triple-quoted string were by
-    the fourth re-check (finding 2). With `words` false, an f-string's words are left alone, as
+    (`unskipped`), by mutmut's own reading of the code (`create_mutations`): each run of a string's
+    words (a docstring apart, and a format's letters, which are no words), an f-string with no
+    words, each number and each truth value, wherever mutmut looks in a function (its body, and a
+    default that is a name, a number or a string: not a decorator, an annotation or another default,
+    which the records list and hold as written). A kind of literal mutmut never mutates, wherever it
+    is in the gate code, is named here, as the text of an f-string and a triple-quoted string were
+    by the fourth re-check (finding 2). With `words` false, an f-string's words are left alone, as
     mutmut alone leaves them."""
     import libcst as cst
     from libcst.metadata import MetadataWrapper, PositionProvider
@@ -1772,7 +1774,11 @@ def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) 
     for mutation in mutations:
         before, after = mutation.original_node, mutation.mutated_node
         changed.add(id(before))
-        if isinstance(before, cst.FormattedString) and isinstance(after, cst.FormattedString):
+        if (
+            isinstance(before, cst.FormattedString)
+            and isinstance(after, cst.FormattedString)
+            and len(before.parts) == len(after.parts)  # a run of words; else "XX" around it
+        ):
             pairs = zip(before.parts, after.parts, strict=True)
             changed |= {id(old) for old, new in pairs if new is not old}
     where = MetadataWrapper(module, unsafe_skip_copy=True).resolve(PositionProvider)
@@ -1836,10 +1842,13 @@ def unchanged_literals(source: str, path: str = "src/m.py", words: bool = True) 
                 said(node, f"the string {node.value}")
 
         def visit_FormattedString(self, node: cst.FormattedString) -> None:
-            if self.inside:
-                for part in node.parts:
-                    if isinstance(part, cst.FormattedStringText):
-                        said(part, f"the words {part.value!r} of an f-string")
+            if not self.inside:
+                return
+            texts = [part for part in node.parts if isinstance(part, cst.FormattedStringText)]
+            for part in texts:
+                said(part, f"the words {part.value!r} of an f-string")
+            if not texts:  # its text is empty, as an empty plain string's is
+                said(node, f"an f-string with no words, {cst.Module([]).code_for_node(node)}")
 
         def visit_Integer(self, node: cst.Integer) -> None:
             if self.inside:
@@ -1875,7 +1884,8 @@ def test_every_literal_in_a_function_of_the_gate_code_is_changed_by_a_mutant() -
         "    '''Its docstring, which no mutant changes.'''\n"
         "    pattern = '''^confidence (?:>=|<) '''\n"
         "    reason = f'confidence {c:.2f} is below {t:,}' if c > 0.5 else 1e999\n"
-        "    return isinstance(c, bool) or (reason, pattern, unit, strict, len('abc'))\n"
+        "    joined = f'{c}{t}'\n"
+        "    return isinstance(c, bool) or (reason, pattern, unit, strict, joined, len('abc'))\n"
     )
     assert unchanged_literals(shapes) == [
         "line 3: the string '''^confidence (?:>=|<) '''",  # the shape rule refuses it
@@ -1896,6 +1906,7 @@ def test_every_literal_in_a_function_of_the_gate_code_is_changed_by_a_mutant() -
         "line 4: the words 'confidence ' of an f-string",
         "line 4: the words ' is below ' of an f-string",
         "line 4: the number 1e999",
+        "line 5: an f-string with no words, f'{c}{t}'",
     ]
 
 
