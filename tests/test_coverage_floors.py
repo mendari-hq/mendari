@@ -937,11 +937,11 @@ NOT_MOVED = {
         },
         "routing.py",
     ),
-    "a whole function moved into a handler behind a bare except": (
+    "a whole function moved into a handler behind one of every exception": (
         {"gate.py": "try:\n    import nothing_of_it\nexcept ImportError:\n" + indented(GATE)},
         {
             "gate.py": "X = 1\n",
-            "routing.py": "try:\n    import nothing_of_it\nexcept:\n    X = 0\n"
+            "routing.py": "try:\n    import nothing_of_it\nexcept BaseException:\n    X = 0\n"
             "except ImportError:\n" + indented(GATE),
         },
         "routing.py",
@@ -1175,6 +1175,8 @@ def test_code_changed_on_the_way_or_under_another_header_is_not_moved(
     the old one became, whatever its name now (the fourth re-check's finding 1), and from every
     file the change writes a definition of its name in."""
     before, after, landed = NOT_MOVED[case]
+    for name, source in {**before, **after}.items():
+        compile(source, name, "exec")  # code Python takes, each shape a change could make
     hunks, read, read_before = committed(tmp_path, before, after)
     renamed = {
         (hunk.old_path, hunk.path)
@@ -1333,6 +1335,8 @@ def test_the_move_rule_s_stated_limits_are_what_it_takes(tmp_path: Path, case: s
     moved, as the record says; a rule that holds one of them fails here until the record says so
     too."""
     before, after = STILL_MOVES[case]
+    for name, source in {**before, **after}.items():
+        compile(source, name, "exec")
     hunks, read, read_before = committed(tmp_path, before, after)
     (move,) = check.moves(hunks, read, read_before)
     assert move.whole
