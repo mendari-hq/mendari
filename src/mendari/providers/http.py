@@ -661,7 +661,14 @@ def _posted(
     waits the account's own time out and asks again, in turn, as often as it takes within its
     bounds (`providers/pace.py`), where any other call asks once more after 2 s at most
     (`retries`, `MAX_RETRY_WAIT_S`): a live decision's, a call to the agent's own service
-    whatever the run, and the provider's own overload (`529`)."""
+    whatever the run, and the provider's own overload (`529`).
+
+    A try the deployment's own account turned away at its rate limit is the account's, never
+    the agent's, wherever it is met: what it took of the deciding thread's CPU is given back to
+    a bounded agent's second (`core/patterns.py`), in a run and in a live decision alike, the
+    try asked again and the last one too (`deadline.not_the_agents`; re-check 6, n1: a live
+    decision's was counted). Its time is taken off the deadline in a run that waits only: a
+    live decision's deadline is one clock."""
     buildable(endpoint)
     if not allowed:
         require_allowed(endpoint, "Provider")
@@ -690,14 +697,16 @@ def _posted(
                 if asking is not None:
                     asking.wait()
                 began = deadline.now()
-                cpu = patterns.cpu() if asking is not None else 0.0
+                cpu = patterns.cpu() if account is not None else 0.0
                 try:
                     answer = _post_once(session, endpoint, content, headers, timeout_s, max_bytes)
                 except _Retryable as retry:
-                    if asking is not None and retry.error.code == "rate_limited":
+                    if account is not None and retry.error.code == "rate_limited":
                         took, cpu_s = deadline.now() - began, patterns.cpu() - cpu
-                        asking.turned_away(retry.delay, took, cpu_s)
-                        continue
+                        if asking is not None:
+                            asking.turned_away(retry.delay, took, cpu_s)
+                            continue
+                        deadline.not_the_agents(took, cpu_s)  # one clock: its CPU alone
                     delay = retry.delay if retry.delay is not None else BACKOFF_S * 2**tried
                     left = deadline.remaining()
                     if (

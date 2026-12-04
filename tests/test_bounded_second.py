@@ -16,7 +16,9 @@ has no bound but the run's length. The agent's rules then stopped for nothing th
 a run that was kept. So what a decision's deadline does not count in a run, its second does not
 count either, in a run and in a live decision alike: the CPU of a block of Mendari's own
 (`deadline.ours`) and of a try its own account turned away (`deadline.not_the_agents`) moves the
-budget's instant.
+budget's instant. A live decision's deadline is one clock and stays so; its second is its
+agent's patterns' all the same, so a try its account turned away, the one asked once more after
+2 s and the last one alike, gives its CPU back there too (re-check 6, n1: it did not).
 
 The CPU here is spent on purpose (`burn`): a wait whose steps cost the thread more than its
 whole second in a moment of real time, where the real ones take half an hour to, so what is
@@ -185,20 +187,23 @@ def asks_a_model_first(manifest: dict[str, Any]) -> None:
 
 
 class Account:
-    """The deployment's model account: it answers at once, or turns a decision's first try away
-    naming `turns_away_for` seconds, the refused try costing the deciding thread `try_cpu_s`."""
+    """The deployment's model account: it answers at once, or turns a decision's first tries
+    away (`turns_away` of them, with `status`: 429, the account's rate limit, or 529, the
+    provider's own overload) naming `turns_away_for` seconds, each refused try costing the
+    deciding thread `try_cpu_s`."""
 
     def __init__(self) -> None:
         self.turns_away_for: float | None = None
+        self.turns_away, self.status = 1, 429
         self.try_cpu_s = 0.0
         self.tries = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.tries += 1
-        if self.turns_away_for is not None and self.tries == 1:
+        if self.turns_away_for is not None and self.tries <= self.turns_away:
             burn(self.try_cpu_s)
             wait = str(self.turns_away_for)
-            return httpx.Response(429, headers={"retry-after": wait}, json={})
+            return httpx.Response(self.status, headers={"retry-after": wait}, json={})
         return httpx.Response(200, json=completion(even(request)))
 
 
@@ -238,9 +243,12 @@ class Measured:
         turns_away_for: float | None = None,
         try_cpu_s: float = 0.0,
         step_cpu_s: float = 0.0,
+        turns_away: int = 1,
+        status: int = 429,
     ) -> DecisionResult:
         account = self.account
         account.turns_away_for, account.try_cpu_s, account.tries = turns_away_for, try_cpu_s, 0
+        account.turns_away, account.status = turns_away, status
         self.step_cpu_s, self.steps, self.agents = step_cpu_s, 0, self.agents + 1
         agent = pulled(sorter(self.folder / str(self.agents), manifest=asks_a_model_first))
         assert agent.bounded and list(agent.manifest.providers) == ["asker", "reader"]
@@ -291,3 +299,67 @@ def test_a_live_decision_s_second_is_its_patterns_too(
     monkeypatch.setattr(llm, "bearer_token", slow_key)
     decided = made.decide(in_a_run=False)
     assert decided.errors == {} and left_at_once - made.left < NOTHING_S
+
+
+# -- a try the account turned away, in a run and live (re-check 6, n1) ---------------------------
+
+TRY_CPU_S = 0.2
+
+
+@pytest.mark.parametrize("in_a_run", [True, False], ids=["in-a-run-that-waits", "live"])
+def test_a_try_the_account_turned_away_costs_the_patterns_nothing_in_a_run_and_live_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_a_run: bool
+) -> None:
+    """Re-check 6's trial, kept. The deployment's model account turns a decision's first try
+    away, the refused try costing the deciding thread 0.2 s of CPU on purpose, and names one
+    second: a run waits it out, a live decision asks once more after it. Either way the agent's
+    rules begin with the second they have when the model answers at once. In a live decision
+    the refused try cost them 201 ms of 1,000: the CPU clock was read only for a run's call."""
+    made = Measured(tmp_path, monkeypatch)
+    made.decide(in_a_run=in_a_run)  # what a process loads once
+    at_once = made.decide(in_a_run=in_a_run)
+    left_at_once = made.left
+    assert at_once.errors == {} and made.account.tries == 1
+    turned = made.decide(in_a_run=in_a_run, turns_away_for=1, try_cpu_s=TRY_CPU_S)
+    assert turned.errors == {} and made.account.tries == 2  # asked again, and answered
+    cost = left_at_once - made.left
+    assert cost < NOTHING_S, (
+        f"the refused try cost the agent's patterns {cost * 1000:.0f} ms of 1,000"
+    )
+
+
+def test_a_live_decision_whose_every_try_was_turned_away_has_its_second_whole_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last try is the account's as much as the first: a live decision asked once more and
+    turned away again fails its model's slot (`rate_limited`, the deployment's), and its agent's
+    own rules still read the message, with the second they have when the model answers at
+    once. Neither refused try, 0.2 s of the thread's CPU each, is counted in it."""
+    made = Measured(tmp_path, monkeypatch)
+    made.decide(in_a_run=False)
+    made.decide(in_a_run=False)
+    left_at_once = made.left
+    refused = made.decide(in_a_run=False, turns_away_for=1, try_cpu_s=TRY_CPU_S, turns_away=2)
+    assert made.account.tries == 2 and refused.errors == {"kind": "rate_limited"}
+    cost = left_at_once - made.left
+    assert cost < NOTHING_S, (
+        f"two refused tries cost the agent's patterns {cost * 1000:.0f} ms of 1,000"
+    )
+
+
+@pytest.mark.parametrize("in_a_run", [True, False], ids=["in-a-run-that-waits", "live"])
+def test_a_try_the_provider_s_own_overload_refused_is_counted_as_any_try_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_a_run: bool
+) -> None:
+    """The line the give-back is drawn on: only what the deployment's own account turned away
+    (`429`). A provider's own overload (`529`) is no refusal of the account, and a run counts
+    such a call as the agent's, like a live decision does: its try is the deciding thread's
+    work for the agent's call, counted in the second as an answered try's is."""
+    made = Measured(tmp_path, monkeypatch)
+    made.decide(in_a_run=in_a_run)
+    made.decide(in_a_run=in_a_run)
+    left_at_once = made.left
+    overloaded = made.decide(in_a_run=in_a_run, turns_away_for=1, try_cpu_s=TRY_CPU_S, status=529)
+    assert overloaded.errors == {} and made.account.tries == 2  # asked once more, and answered
+    cost = left_at_once - made.left
+    assert TRY_CPU_S <= cost < TRY_CPU_S + NOTHING_S
