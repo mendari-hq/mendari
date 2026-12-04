@@ -874,10 +874,10 @@ test first:
 - **A job at its account's limit spent counts on calls never answered** (R5-4): two a window,
   against the day's budget and its organization's quota. At one call a minute a job of 12
   calls spent 34 counts, and a quota sized to the job's own calls ended it with 4 of 12 cases
-  kept (at five calls a minute, the re-check's own setting: 16 counts, and 5 of 12 cases).
-  Both halves are gone: the count of the call a slice gave up is given back, and a slice that
-  kept cases says when to advance the job again, so no second slice is turned away for
-  nothing.
+  kept. At five calls a minute, the re-check's own setting, it spent 16, and such a quota
+  ended it with 5 of 12. Both halves are gone: the count of the call a slice gave up is given
+  back, and a slice that kept cases says when to advance the job again, so no second slice is
+  turned away for nothing.
 - **A dialog that started a job over** (R5-5). The Agents view's "Evaluate" dialog made a new
   job each time it was pressed, so after a refusal the job says to advance from, pressing its
   one action paid for every kept case again. It keeps the job it made, and its action reads
