@@ -1627,6 +1627,82 @@ def test_a_definition_moved_beside_another_of_its_own_name_is_new_code(tmp_path:
     assert "a definition of its own name that the change leaves standing there" in said
 
 
+def a_class(name: str, *methods: str) -> str:
+    return f"class {name}:\n" + "\n".join(indented(method) for method in methods)
+
+
+CLOSE = (
+    "def close(self):\n    for each in self.handles:\n        each.close()\n    self.handles = []\n"
+)
+OTHER_CLOSE = "def close(self):\n    self.pool.close()\n    self.pool = None\n"
+OPENED = "def __init__(self, opened=()):\n    self.handles = list(opened)\n"
+POOLED = "def __init__(self):\n    self.pool = make()\n"
+VERIFY = "def verify(record):\n    held = record.get('hash')\n    return held == digest(record)\n"
+READER = a_class("Reader", "def verify(self, row):\n    return bool(row and row.get('id'))\n")
+TO_DICT = (
+    "def to_dict(self):\n    held = {{'{0}': self.{0}, 'unit': self.unit}}\n"
+    "    return {{k: v for k, v in held.items() if v}}\n"
+)
+DOSE_DICT, RATE_DICT = TO_DICT.format("dose"), TO_DICT.format("rate")
+MIXINS = "from mendari.mixins import DoseDict, RateDict\n\n\n"
+IMPORTS = "from mendari.reading import Reader\nfrom mendari.verifying import verify\n"
+# The other half of the rule's fail-closed side (the sixth re-check's finding 4, its
+# `moves/probe_honest6.py`): a definition of the moved one's own name that the change writes
+# anywhere, in a refactor that only moves code. The files before, after, and the moves taken.
+WRITTEN_BESIDE = {
+    "two classes' methods of one name, each moved to a mixin of its own": (
+        {"models.py": a_class("Dose", DOSE_DICT) + "\n\n" + a_class("Rate", RATE_DICT)},
+        {
+            "models.py": MIXINS + a_class("Dose(DoseDict)", "pass\n") + "\n\n"
+            + a_class("Rate(RateDict)", "pass\n"),
+            "mixins.py": a_class("DoseDict", DOSE_DICT) + "\n\n" + a_class("RateDict", RATE_DICT),
+        },
+        [],
+    ),
+    "a method moved to a base class, and another class's method of its name edited elsewhere": (
+        {
+            "store.py": a_class("Store", OPENED, CLOSE) + UNITS,
+            "pool.py": a_class("Pool", POOLED, OTHER_CLOSE),
+        },
+        {
+            "store.py": "from mendari.base import Closing\n\n\n" + a_class("Store(Closing)", OPENED)
+            + UNITS,
+            "base.py": a_class("Closing", CLOSE),
+            "pool.py": a_class("Pool", POOLED, OTHER_CLOSE.replace("= None", "= CLOSED")),
+        },
+        [],
+    ),
+    "a class moved whole, which writes its methods, and a function of one's name moved apart": (
+        {"audit.py": READER + "\n\n" + VERIFY + UNITS},
+        {"audit.py": IMPORTS + UNITS, "reading.py": READER, "verifying.py": VERIFY},
+        [("src/mendari/reading.py", 1, 3)],  # the class; the function is new code
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", list(WRITTEN_BESIDE))
+def test_a_definition_moved_beside_one_of_its_own_name_the_change_writes_is_new_code(
+    tmp_path: Path, case: str
+) -> None:
+    """The fail-closed side's other half, which the record now states with its figure: a
+    definition of the moved one's own name that the change writes anywhere (another class's
+    method of that name, edited or moved in the same change, or a method of a class moved whole,
+    every line of which the change writes) could be the one rewritten in the moved one's place,
+    so the move is new code, though the refactor only moved code. 1,216 of the package's 3,957
+    definitions share their own name with another somewhere in it, where 146 share it in their
+    file; none of main's 177 changes of its Python paid it."""
+    before, after, taken = WRITTEN_BESIDE[case]
+    for name, source in {**before, **after}.items():
+        compile(source, name, "exec")
+    hunks, read, read_before = committed(tmp_path, before, after)
+    moves = check.moves(hunks, read, read_before)
+    assert [(move.path, move.first, move.last) for move in moves] == taken
+    said = " ".join((ROOT / "scripts" / "check_coverage.py").read_text(encoding="utf-8").split())
+    assert "a class moved whole writes every line of it" in said
+    assert "1,216 with another somewhere in the package" in said
+    assert "none of main's 177 changes of the package's Python paid it" in said
+
+
 def test_a_body_moved_within_its_file_is_moved_and_one_left_behind_is_not(tmp_path: Path) -> None:
     """A body moved within its own file, past other code, under a header that changed (a route
     registered otherwise, as two of #388's were) is moved: its old definition is gone but for

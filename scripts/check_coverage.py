@@ -69,9 +69,17 @@ together. This reads the JSON report of that data and holds it to
   rewritten or moved; so that one rewritten in place, under its class's new name too, is not moved,
   nor one whose twin of its name stays, and a definition added twice is new in both places; and a
   definition of its own name that the change leaves standing there, another class's `parse`, makes
-  the move new code as well, which fails closed: on 2026-12-03, 146 of the package's 3,957
-  definitions share their own name with another in their file, 55 of them `__init__`, and none of
-  main's last 60 changes paid it), and where it sits in no block it did not sit in,
+  the move new code as well, and so does one the change writes anywhere, another class's `parse`
+  edited or moved in the same change, or a method of a class the change moves, since a class moved
+  whole writes every line of it: both halves fail closed. On 2026-12-04, 146 of the package's
+  3,957 definitions share their own name with another in their file, 55 of them `__init__`, and
+  1,216 with another somewhere in the package, 86 of them `__init__`; four refactors that only
+  move code count as new code so (the sixth re-check's `moves/probe_honest6.py`: two classes'
+  methods of one name, each moved to a mixin; a method moved to a base class, beside an edit to
+  another class's method of its name; a function moved apart from a class moved whole that holds a
+  method of its name; a function moved out of a file in which a class keeps a method of its
+  name), and none of main's 177 changes of the package's Python paid it), and where it sits in no
+  block it did not sit in,
   each part of a block held by what decides whether it runs (`_HEADERS`: an `if`'s body or its
   `else`, by its condition; a loop's body, by what it loops over, and its `else` by its body too; a
   `try`'s handlers and its `else`, by its body; a handler, by its exception and those of the
