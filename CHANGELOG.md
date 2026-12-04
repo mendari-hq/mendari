@@ -121,12 +121,12 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   (your own interval where you set `store` lower), so waiting costs none of the allowance.
   The console waits that out, from the Agents view's Evaluate dialog and from a job's own
   button alike, and gives the job back to the person after as long as one call can hold a
-  slice. The dialog keeps the job it made until that job has ended: pressed again after a
-  refusal, or once its own advances are spent, it advances that job, where it made a new one
-  that decided, and paid for, every case again. And a job's call that met a busy store once
-  it had the job's step says what the job keeps and what advancing it again does (a `503`
-  `StoreBusy` still, to send again), where it said that nothing was changed: false of a call
-  that had kept the job's last cases before its report's write was refused.
+  slice. While it is open, the dialog keeps the job it made until that job has ended: pressed
+  again after a refusal, or once its own advances are spent, it advances that job, where it
+  made a new one that decided, and paid for, every case again. And a job's call that met a busy
+  store once it had the job's step says what the job keeps and what advancing it again does (a
+  `503` `StoreBusy` still, to send again), where it said that nothing was changed: false of a
+  call that had kept the job's last cases before its report's write was refused.
 - **In an evaluation, a decision's deadline and its latency count the agent's side only.** A
   slow store before a call (its budget's count, its organization's connection) used up the
   decision's deadline, and the call that was never made was counted as the agent's `timeout` in
