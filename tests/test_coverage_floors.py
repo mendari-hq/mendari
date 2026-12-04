@@ -1079,6 +1079,12 @@ NOT_MOVED = {
         {"doses.py": NUMBER + in_function("make_parser()", NESTED_NEW) + UNITS, "rates.py": NESTED},
         "rates.py",
     ),
+    "a nested function rewritten in place as a method, its old definition added elsewhere, the "
+    "function around it made a class": (
+        {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
+        {"doses.py": NUMBER + in_class("DoseParser", METHOD_NEW) + UNITS, "rates.py": NESTED},
+        "rates.py",
+    ),
     "a nested function rewritten in place, its old definition added elsewhere, the function "
     "around it given a parameter": (
         {"doses.py": NUMBER + in_function("make_parser()", NESTED) + UNITS},
