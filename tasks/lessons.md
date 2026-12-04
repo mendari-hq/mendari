@@ -1,5 +1,31 @@
 # Lessons
 
+## 2026-12-04 - testing
+
+### What happened
+The last push of fix 9 changed words in a record, and CI's Postgres suite failed on it:
+`tests/test_bounded_budget.py::test_a_bounded_agents_input_holds_a_bounded_number_of_values`
+took 4.002 s of its thread's CPU against a bound of 4.0. The same code had passed twice that
+day. The test refuses an input of two million values, and nine tenths of what it times is the
+engine's own pass over the input, which no budget cuts short: a second on the machine the
+bound was chosen on, four on a runner a third as fast.
+
+### Root cause
+The bound was written for work a budget caps (a second of CPU and one step), and applied to
+work that is linear in the input. Measuring in the thread's CPU time took the machine's load
+out of the figure, not its speed.
+
+### Rule
+A bound in seconds holds only work that a budget of the product's own cuts short. Work that
+grows with the input is held to a reference measured in the same test, on the same input and
+the same machine (the pass itself, timed alone), times a factor that still fails what the
+test is there to catch. A test that fails once in CI and passes when run again is fixed, not
+run again: its bound is read against the runner's speed first.
+
+### Verification
+The test times `decision._not_finite` on its input and holds the decision to three such
+passes and the budget's second, where the defect it guards took sixteen.
+
 ## 2026-12-04 - architecture
 
 ### What happened

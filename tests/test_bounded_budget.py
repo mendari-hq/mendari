@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from mendari import Decision, load_agent
-from mendari.core import patterns
+from mendari.core import decision, patterns
 from mendari.core.origin import Origin
 from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError
@@ -308,14 +308,25 @@ def test_a_property_named_like_a_keyword_is_allowed(tmp_path: Path) -> None:
 
 def test_a_bounded_agents_input_holds_a_bounded_number_of_values(tmp_path: Path) -> None:
     """Its schema applies to every value: a subschema with no keyword on 2 million items took
-    15.7 s before (the budget never checked)."""
+    15.7 s before (the budget never checked).
+
+    Refused before any keyword, what the decision takes is the engine's own look at its input
+    (`decision._not_finite`: one pass over every value, half a microsecond each here), whatever
+    the agent's schema says: nine tenths of the decision's CPU. That pass is the machine's speed
+    and no bound of the budget's. It is a second here and was 4.002 s on a CI runner, against
+    the 4.0 s this test held the decision to (2026-12-04). So the pass is measured here, on the
+    same input, and the decision is held to three of them and the budget's own second, where the
+    schema applied to every value took sixteen."""
 
     def many(schema: dict[str, Any]) -> None:
         schema["properties"]["xs"] = {"type": "array", "items": {"x-note": 1}}
 
     agent = pulled(sorter(tmp_path, schema=many))
-    result, took = timed(agent, {"message": "my bill", "xs": [1] * 2_000_000})
-    assert took < BOUND_S and result.outcome is Outcome.BLOCK  # refused before any keyword
+    huge = {"message": "my bill", "xs": [1] * 2_000_000}
+    _, look = thread_time(lambda: decision._not_finite(huge))
+    result, took = timed(agent, huge)
+    assert took < 3 * look + patterns.BOUNDED_TIME_BUDGET_S  # refused before any keyword
+    assert result.outcome is Outcome.BLOCK
     assert result.reasons == (
         "input rejected: (root): more than 10,000 values, the most an agent from a registry reads",
     )
