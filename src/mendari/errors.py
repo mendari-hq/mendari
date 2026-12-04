@@ -834,6 +834,19 @@ def job_waits(turned: TurnedAway, *, done: int, total: int) -> str:
     )
 
 
+def job_held(*, done: int, total: int, claim_s: float, again_s: float) -> str:
+    """What a job whose slice another call holds says to a call that asked for it, in a person's
+    words (`evals/store_jobs.py` `_left_to`; re-check 6, R6-1): the call did nothing, why, how
+    long the other call's claim still runs at the most (`claim_s`), what the job keeps, and
+    when to advance it again (`again_s`: `server/store_routes.py` `HELD_RETRY_S`)."""
+    return (
+        "Another call holds this job's slice, so this one did nothing: it is running the slice "
+        "now, or ended without giving it back, and its claim ends in "
+        f"{span(claim_s)} at the latest. The job keeps the {done} of {total} cases it has "
+        f"decided. Advance it again in {span(again_s)}: it goes on once the slice is free."
+    )
+
+
 class JobWaiting(Unavailable):
     """An evaluation job's slice that ended at this deployment's own model account's rate limit
     with nothing of its own to keep (ADR-0029, point 4; `evals/store_jobs.py`): the provider

@@ -11,7 +11,10 @@ request an author (or the command line) makes, and nothing runs when nobody asks
 - **A slice** is claimed in one transaction (`claimed_until`), runs as many cases as fit
   `SLICE_SECONDS`, each decision under the bounded engine's budget and the deployment's
   deadline, and keeps its ledger lines with the job. A slice asked for while another holds the
-  claim does nothing; a claim that outlived its function expires and the next call repeats it.
+  claim does nothing, and its call is answered how long that claim still runs (`held_s`:
+  `_left_to`), so that its caller waits before it asks again (re-check 6, R6-1: answered the
+  job alone, a console advanced it again at once, 2,000 times, and then started another); a
+  claim that outlived its function expires and the next call repeats it.
   The lines are those `ledger.build` writes, with each model named instead of numbered, so the
   joined ledger is byte for byte the one a single run would write.
 - **At its model account's rate limit** (ADR-0029, point 4; `providers/pace.py`) a slice goes at
@@ -293,7 +296,9 @@ class JobStore:
         Answers the job as it is then. A slice its model account's rate limit ended at a case's
         first call, with cases kept, adds what it met there (`turned`, a `TurnedAway`: the
         provider's own time among it): the job goes on after that time, and advanced before it,
-        its next call is turned away again."""
+        its next call is turned away again. A call that took no step because another holds the
+        job's slice adds how long that call's claim still runs (`held_s`, `_left_to`): asked
+        again at once, it is answered the same."""
         claim, now, claimed = uuid.uuid4().hex, datetime.now(UTC), time.monotonic()
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
@@ -301,7 +306,7 @@ class JobStore:
                 return self._shown(row)
             until = row["claimed_until"]
             if until is not None and datetime.fromisoformat(str(until)) > now:
-                return self._shown(row)  # another call holds this slice
+                return self._left_to(row, now)  # another call holds this slice
             done, total = int(row["done"]), int(row["total"])
             if done < total:
                 db.all(
@@ -406,12 +411,13 @@ class JobStore:
     ) -> dict[str, Any] | None:
         """Keep a slice's cases with the job, and what its remote calls used in the usage
         ledger, in one transaction: None once kept; the job as it is when the slice outlived
-        its claim, where its calls are counted all the same (they were made)."""
+        its claim (`_left_to`: another call's now, if that call holds it still), where its
+        calls are counted all the same (they were made)."""
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
             _add_usage(db, org, "evaluation", usage)
             if row["claim"] != claim:
-                return self._shown(row)
+                return self._left_to(row)
             kept = json.loads(row["lines"]) + whole.lines
             timing = json.loads(row["latencies"] or "[]") + whole.latencies
             db.all(
@@ -610,7 +616,7 @@ class JobStore:
             else:
                 its_step = row["claim"] == claim
             if not its_step or row["state"] != RUNNING:
-                return self._shown(row)
+                return self._left_to(row)
             (failed,) = db.all(
                 "UPDATE store_jobs SET state = ?, error = ?, finished_at = ?, claim = NULL, "
                 "claimed_until = NULL WHERE id = ? RETURNING *",
@@ -625,6 +631,21 @@ class JobStore:
         if found is None:
             raise StoreError("no such job in this organization", 404)
         return found
+
+    def _left_to(self, row: Mapping[str, Any], now: datetime | None = None) -> dict[str, Any]:
+        """The job as `row` holds it, as a call answers that took no step of its own and leaves
+        the job to whichever call has it: with how long that call's claim on the job's slice
+        still runs (`held_s`, seconds), where the job has not ended and a claim holds it at
+        `now`. Every answer of `advance` that leaves a job with cases to decide as it was is
+        made here, so each says why and for how long at the most (re-check 6, R6-1). Said by the
+        call, never kept with the job: a claim is given back long before it ends."""
+        shown = self._shown(row)
+        until = row["claimed_until"]
+        if until is not None and shown["state"] in (QUEUED, RUNNING):
+            held = datetime.fromisoformat(str(until)) - (now or datetime.now(UTC))
+            if held.total_seconds() > 0:
+                shown["held_s"] = held.total_seconds()
+        return shown
 
     def _shown(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {

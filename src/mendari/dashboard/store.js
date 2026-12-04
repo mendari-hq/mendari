@@ -19,7 +19,7 @@
 
 import { views, wire } from "./router.js";
 import { tableHtml } from "./table.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, may, orgPin, OWN_REQUEST, state, time, toast, toastError, whileBusy } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, figureHtml, focusHeading, jobGoesOn, may, orgPin, OWN_REQUEST, state, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A table of rows of cells, each `{ html, sort? }` (the html already escaped), as `tableHtml`
 // takes it: a column sorts where its cells carry a sort value.
@@ -354,11 +354,15 @@ async function showResults(body) {
 }
 
 async function runJob(id, anchor) {
+  let job = null;
   for (let i = 0; i < 1000; i += 1) {
     if (anchor && !anchor.isConnected) return;
-    // At the model account's rate limit the job waits the provider's own time and goes on.
-    const job = await advanceJob(id, (seconds) => toast(`Waiting ${seconds} s for the model account's rate limit: the job goes on after`));
-    if (job.state !== "queued" && job.state !== "running") {
+    // At the model account's rate limit the job waits the provider's own time and goes on; where
+    // another call holds its slice, the seconds the server says pass before it is asked again.
+    job = await advanceJob(id, (seconds, now, held) => toast(held
+      ? `Another call is running this job: asking again in ${seconds} s`
+      : `Waiting ${seconds} s for the model account's rate limit: the job goes on after`), job);
+    if (!jobGoesOn(job)) {
       toast(job.state === "done" ? "Job done: its report is kept" : `Job ${job.state}: ${job.error ?? ""}`);
       return;
     }

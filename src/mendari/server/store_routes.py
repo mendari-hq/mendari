@@ -20,6 +20,7 @@ names ids, digests and counts only; the access line names the route's template."
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -34,18 +35,34 @@ from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
 from mendari.core.db import repeatable
 from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import HubError, MendariError, Unavailable, job_waits
+from mendari.errors import HubError, MendariError, Unavailable, job_held, job_waits
 from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
 from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
 from mendari.server.errors import log_waiting, provider_s
+from mendari.server.limits import DEFAULT_RATES, Rate
 
 TAG = "Agent store"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 MAX_EDITED_FILES = 20
 MAX_TEST_CASES = 500
 _TOP_LEVEL_ID = re.compile(r"^id:[^\n]*$", re.MULTILINE)
+# How soon a call that found a job's slice held by another call is told to ask again
+# (`advance_job`; re-check 6, R6-1): the time the `store` rate limit takes to give one write back
+# at its default, 240 an hour, so 15 s (`server/limits.py`). A caller that waits what it is told
+# then has one write of its allowance in use at any moment, the advance it just sent, however
+# long the slice is held: for the 250 s one call can hold a slice at the most (a claim of 120 s,
+# renewed for 130 s of waiting part-way through a case), seventeen such waits, and beyond.
+HELD_RETRY_S = math.ceil(DEFAULT_RATES["store"].interval_ms / 1000)
+
+
+def held_retry_s(rate: Rate) -> int:
+    """The same for a deployment's own `store` limit (`rate`): its interval where it admits
+    fewer writes an hour, so that waiting is within that limit too, and never under the
+    default's. Each advance takes the chain's lock for its first look at the job, and a held
+    slice is not asked for more often because a limit was raised."""
+    return max(HELD_RETRY_S, math.ceil(rate.interval_ms / 1000))
 
 
 class UploadRequest(BaseModel):
@@ -158,10 +175,13 @@ def add_store_routes(
     jobs: Any = None,
     limits: Callable[[], Mapping[str, int]] = dict,
     on_promotion: Callable[[], None] = lambda: None,
+    held_retry_s: int = HELD_RETRY_S,
 ) -> None:
     """Mount the store's routes. `served`: the agents this deployment serves from disk (what a
     copy is made from); `claimed(org, namespace)`: whether an approved registry claim lets
-    `org` use another namespace than its id (with the registry mounted)."""
+    `org` use another namespace than its id (with the registry mounted); `held_retry_s`: the
+    seconds a call that found a job's slice held is told to wait (`held_retry_s`, of the
+    deployment's own `store` rate limit)."""
 
     def person(request: Request) -> tuple[str, str]:
         """Who the guard let through, by id, and the organization they act for."""
@@ -641,7 +661,13 @@ def add_store_routes(
         it kept none. Advanced before that time, the job's next call is turned away again.
         `429` `JobCaseUnfinished`, with no `Retry-After`, when the job dropped a case it had
         paid calls for: advanced again it pays for them again, so do it only when you mean to
-        (ADR-0029)."""
+        (ADR-0029). Where another call holds the job's slice (the same job advanced from two
+        places, or a call whose answer never came while its slice still runs), this one does
+        nothing and says so beside the job's progress, a `200`: `held`, `retry_after` (15 s:
+        the time the agent store's rate limit takes to give one write back at its default, more
+        where this deployment sets it lower), and the words for a person in `detail`. Waiting
+        that out costs none of your allowance of the agent store's writes, however long the
+        slice is held; advanced at once again, the answer is the same."""
         _, org = person(request)
         try:
             reader = None
@@ -663,6 +689,16 @@ def add_store_routes(
             job["retry_after"] = provider_s(turned.named_s)
             job["detail"] = job_waits(turned, done=job["done"], total=job["total"])
             log_waiting(job["retry_after"])
+        # Another call holds the job's slice, and this one did nothing: said beside the job's
+        # progress with the seconds to wait before asking again, so that no caller's loop sends
+        # its next advance at once (`JobStore._left_to`; re-check 6, R6-1).
+        claim_s = job.pop("held_s", None)
+        if claim_s is not None:
+            job["held"] = True
+            job["retry_after"] = held_retry_s
+            job["detail"] = job_held(
+                done=job["done"], total=job["total"], claim_s=claim_s, again_s=held_retry_s
+            )
         return job
 
     @app.get("/api/store/comparisons", tags=[TAG], summary="Draft against current")

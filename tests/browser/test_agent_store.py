@@ -13,19 +13,23 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 import yaml
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Locator, Page, expect
 
 from mendari.core.agent import load_agent
 from mendari.core.registry import resolve_agent
+from mendari.evals.store_jobs import JobStore
 from mendari.hub import archive
+from mendari.server import limits
 from tests.browser.access_site import Site, dialog, memberships, person, running
 from tests.browser.conftest import TRIAGE
 from tests.browser.test_accessibility import violations
@@ -433,6 +437,417 @@ def test_the_evaluate_dialog_says_how_far_the_job_is_while_it_waits(site: Site) 
     )
     expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
     assert len(sent) >= 2 and sent[1] - sent[0] >= 2  # waited, then advanced again
+
+
+# -- a job's slice another call holds (re-check 6, R6-1) -----------------------------------------
+
+# What the server says to wait while another call holds a job's slice (`HELD_RETRY_S`), and how
+# many such waits in a row the console makes before it gives the job back to the person: as
+# long as one call can hold a slice (250 s).
+HELD_S = 15
+HELD_WAITS = 17
+HELD_WORDS = "Another call holds this job's slice, so this one did nothing"
+
+
+def claimed_by_another_call(site: Site, job_id: str, seconds: float = 120) -> None:
+    """The job's slice, claimed as a call under way claims it (`JobStore.advance`): its claim on
+    the job's row, ending `seconds` from now."""
+    until = (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
+    with site.store._db.session(exclusive=True) as db:
+        db.all(
+            "UPDATE store_jobs SET state = 'running', claim = 'another-call', claimed_until = ? "
+            "WHERE id = ?",
+            (until, job_id),
+        )
+
+
+def claim_given_back(site: Site, job_id: str) -> None:
+    """That call's slice has ended: its claim is given back."""
+    with site.store._db.session(exclusive=True) as db:
+        db.all("UPDATE store_jobs SET claim = NULL, claimed_until = NULL WHERE id = ?", (job_id,))
+
+
+def job_row(site: Site, job_id: str) -> dict[str, Any]:
+    with site.store._db.session(exclusive=False) as db:
+        found = db.one("SELECT state, done, total FROM store_jobs WHERE id = ?", (job_id,))
+    assert found is not None
+    return dict(found)
+
+
+def evaluate_dialog(site: Site) -> tuple[Page, Locator]:
+    """An author's Agents view with the "Evaluate" dialog open on a copy they made, its dataset
+    chosen and nothing pressed yet."""
+    roles = ["agent_author", "viewer"]  # an author who reads the Agents view
+    page = site.window(
+        person(site, sub="aria", email="aria@example.org", org=CLINIC_B, roles=roles)
+    )
+    digest = copy(page)
+    page.goto("about:blank")
+    page.goto("/#agents")
+    expect(page.locator("#agents-body")).not_to_have_attribute("aria-busy", "true")
+    page.locator(f'article[data-waiting="{digest}"]').get_by_role(
+        "button", name="Evaluate…"
+    ).click()
+    asked = dialog(page)
+    asked.get_by_label("Dataset").select_option("test")
+    return page, asked
+
+
+def jobs_made(page: Page, then: Callable[[str], None] = lambda job_id: None) -> list[str]:
+    """Each job the page makes, by its id; `then` runs once the server has made it and before
+    the page has its answer."""
+    made: list[str] = []
+
+    def a_job_made(route: Any) -> None:
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        answer = route.fetch()
+        made.append(str(answer.json()["id"]))
+        then(made[-1])
+        route.fulfill(response=answer)
+
+    page.route("**/api/store/jobs", a_job_made)
+    return made
+
+
+class Advances:
+    """Every `advance` a page sends, with what the server answered each: its status and body.
+    `before(nth)` runs before the nth reaches the server."""
+
+    def __init__(self, page: Page, before: Callable[[int], None] = lambda nth: None) -> None:
+        self.page, self.before = page, before
+        self.jobs: list[str] = []
+        self.answers: list[tuple[int, dict[str, Any]]] = []
+        page.route("**/api/store/jobs/*/advance", self._seen)
+
+    def _seen(self, route: Any) -> None:
+        self.before(len(self.answers) + 1)
+        answer = route.fetch()
+        self.jobs.append(route.request.url.split("/jobs/")[1].split("/")[0])
+        self.answers.append((answer.status, dict(answer.json())))
+        route.fulfill(response=answer)
+
+    def answered(self, count: int) -> None:
+        """Wait until the page has sent `count` advances and each was answered."""
+        for _ in range(1000):
+            if len(self.answers) >= count:
+                return
+            self.page.wait_for_timeout(20)
+        raise AssertionError(f"{len(self.answers)} advances were sent, not {count}")
+
+    def held(self) -> list[tuple[int, object]]:
+        """Each answer's status, and whether it said another call holds the slice."""
+        return [(status, body.get("held")) for status, body in self.answers]
+
+
+def paused(page: Page) -> None:
+    """The page's clock, stopped: a wait it begins ends when the test moves the clock
+    (`page.clock.run_for`), so what the console waits for costs the test no time, and nothing
+    it does "at once" can hide behind a wait. The waits of `HELD_S` it begins are counted
+    (`waits_begun`)."""
+    page.clock.install()
+    page.clock.pause_at(datetime.now() + timedelta(seconds=1))
+    page.evaluate(
+        """(held) => {
+          const set = window.setTimeout;
+          window.heldWaits = 0;
+          window.setTimeout = (run, ms, ...more) => {
+            if (ms === held * 1000) window.heldWaits += 1;
+            return set(run, ms, ...more);
+          };
+        }""",
+        HELD_S,
+    )
+
+
+def waits_begun(page: Page, count: int) -> None:
+    """Wait until the page has begun its `count`-th wait of `HELD_S`."""
+    for _ in range(1000):
+        if page.evaluate("window.heldWaits") >= count:
+            return
+        page.wait_for_timeout(20)
+    raise AssertionError(f"the page began {page.evaluate('window.heldWaits')} waits, not {count}")
+
+
+def test_the_evaluate_dialog_keeps_a_job_that_is_still_running_when_it_gives_it_up(
+    site: Site,
+) -> None:
+    """Re-check 6's reproduction, kept (R6-1). Another call holds the slice of the job the
+    dialog made: its own first advance whose answer never came, or the job's button under
+    Results pressed in another window. Each advance was answered at once with the job as it is,
+    the dialog sent the next at once, and after 2,000 of them it said "The evaluation stopped:
+    running.", forgot the job and read "Evaluate" again: pressed, it made a second job, which
+    paid for every case again.
+
+    The dialog waits the seconds the server says before it asks again, for as long as one call
+    can hold a slice. Then it gives the job back to the person, in the job's own words, and
+    keeps it: its action stays "Advance again", and pressed once the slice is free, it advances
+    that job to its report."""
+    page, asked = evaluate_dialog(site)
+    made = jobs_made(page, then=lambda job: claimed_by_another_call(site, job, 86_400))
+    sent = Advances(page)
+    paused(page)
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    sent.answered(1)
+    total = job_row(site, made[0])["total"]
+    waiting = f"Another call is running this job: asking again in {HELD_S} s…"
+    expect(asked.locator("[data-progress]")).to_have_text(f"0 of {total} cases decided. {waiting}")
+    waits_begun(page, 1)
+    page.wait_for_timeout(300)  # long enough for a loop that did not wait to have asked again
+    assert sent.held() == [(200, True)], "the next advance followed at once"
+    for wait in range(1, HELD_WAITS + 1):
+        waits_begun(page, wait)
+        page.clock.run_for(HELD_S * 1000)
+        sent.answered(wait + 1)
+    # As long as a call can hold a slice, and the slice is still another's: the person's now.
+    expect(asked.locator(".error")).to_contain_text(HELD_WORDS)
+    expect(asked.locator(".error")).to_contain_text(f"The job keeps the 0 of {total} cases")
+    assert sent.held() == [(200, True)] * (HELD_WAITS + 1) and len(made) == 1
+    assert job_row(site, made[0])["state"] == "running"  # not over: its slice is under way
+    again = asked.get_by_role("button", name="Advance again", exact=True)
+    expect(again).to_be_enabled()
+    expect(asked.get_by_role("button", name="Evaluate", exact=True)).to_have_count(0)
+    expect(asked.get_by_label("Dataset")).to_be_disabled()
+    # The other call's slice ends, and the person presses the dialog's one action.
+    claim_given_back(site, made[0])
+    again.click()
+    expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
+    expect(dialog(page)).to_have_count(0)
+    assert len(made) == 1, "the dialog forgot a job still running and made a second"
+    assert set(sent.jobs) == {made[0]} and job_row(site, made[0])["state"] == "done"
+
+
+def test_the_evaluate_dialog_goes_on_with_its_job_once_the_other_call_s_slice_has_ended(
+    site: Site,
+) -> None:
+    """The usual end: the other call's slice ends while the dialog waits, and the dialog's next
+    advance takes the job on to its report, with nobody pressing anything."""
+    page, asked = evaluate_dialog(site)
+    made = jobs_made(page, then=lambda job: claimed_by_another_call(site, job))
+    sent = Advances(page)
+    paused(page)
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    waits_begun(page, 1)
+    claim_given_back(site, made[0])
+    page.clock.run_for(HELD_S * 1000)
+    expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
+    assert sent.held()[0] == (200, True) and len(made) == 1
+    assert all(held is None for _, held in sent.held()[1:])  # asked again once, and it went on
+    assert sent.answers[-1][1]["state"] == "done" and set(sent.jobs) == {made[0]}
+
+
+def test_the_evaluate_dialog_keeps_a_job_its_two_thousand_advances_did_not_end(
+    site: Site,
+) -> None:
+    """The other way the dialog's loop ends on a job that has not: its 2,000 advances are
+    spent, each having decided cases. A job still running is not over, whatever ended the
+    loop: the dialog says how far it is, keeps it, and its action advances it again."""
+    page, asked = evaluate_dialog(site)
+    made = jobs_made(page)
+    advanced: list[str] = []
+    real = [False]
+
+    def a_case_more(route: Any) -> None:
+        job = route.request.url.split("/jobs/")[1].split("/")[0]
+        advanced.append(job)
+        if real[0]:
+            route.continue_()
+            return
+        body = {"id": job, "state": "running", "done": len(advanced), "total": 5000}
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=200, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", a_case_more)
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    expect(asked.locator(".error")).to_have_text(
+        "The evaluation is still running: 2000 of 5000 cases decided. Advance it again to go on.",
+        timeout=300_000,
+    )
+    assert len(advanced) == 2000 and len(made) == 1
+    again = asked.get_by_role("button", name="Advance again", exact=True)
+    expect(again).to_be_enabled()
+    expect(asked.get_by_role("button", name="Evaluate", exact=True)).to_have_count(0)
+    expect(asked.get_by_label("Dataset")).to_be_disabled()
+    real[0] = True  # from here the job's own advances: the one it made, to its report
+    again.click()
+    expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
+    assert len(made) == 1 and set(advanced) == {made[0]}
+
+
+def test_the_job_s_own_button_waits_a_held_slice_out_and_then_says_the_job_s_words(
+    site: Site,
+) -> None:
+    """The job's own button under Results is the same loop (R6-1): it waits what the server
+    says while another call holds the slice, says so, and after as long as a call can hold one
+    shows the job's words and stops, the job and its button still there."""
+    page = a_job_to_run(site)
+    job = str(page.locator("button[data-advance]").get_attribute("data-advance"))
+    claimed_by_another_call(site, job, 86_400)
+    sent = Advances(page)
+    paused(page)
+    page.locator("button[data-advance]").click()
+    expect(page.locator("#toast")).to_have_text(
+        f"Another call is running this job: asking again in {HELD_S} s"
+    )
+    waits_begun(page, 1)
+    page.wait_for_timeout(300)
+    assert sent.held() == [(200, True)], "the next advance followed at once"
+    for wait in range(1, HELD_WAITS + 1):
+        waits_begun(page, wait)
+        page.clock.run_for(HELD_S * 1000)
+        sent.answered(wait + 1)
+    expect(page.locator("#toast")).to_contain_text(HELD_WORDS)
+    expect(page.locator("#toast")).to_have_class(re.compile(r"\berror\b"))
+    assert sent.held() == [(200, True)] * (HELD_WAITS + 1)
+    expect(page.locator("button[data-advance]")).to_have_count(1)  # still there, for a person
+    assert job_row(site, job)["state"] == "running"
+
+
+def test_a_job_advanced_from_two_browsers_is_waited_for_by_the_one_without_its_slice(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real second caller (R6-1): two people, two browsers, one job. The first evaluates
+    from the Agents view, and her advance has the job's slice, under way on the server. A
+    colleague sees the job under Results, where every job of the organization is listed, and
+    runs it. His advance is answered at once: another call holds the slice. His console says
+    so and waits; hers ends in the job's report; his next advance, after the wait, finds the job
+    done. One job, each case decided once, and no advance sent at once after one that did
+    nothing."""
+    under_way, ends = threading.Event(), threading.Event()
+    slice_ = JobStore._slice
+
+    def held_open(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        under_way.set()
+        assert ends.wait(120), "the test never let the slice end"
+        return slice_(self, *args, **kwargs)
+
+    monkeypatch.setattr(JobStore, "_slice", held_open)
+    first, asked = evaluate_dialog(site)
+    made = jobs_made(first)
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    for _ in range(600):  # her advance has claimed the slice and is deciding its cases
+        if under_way.is_set():
+            break
+        first.wait_for_timeout(50)
+    assert under_way.is_set() and len(made) == 1
+    colleague = person(site, sub="bo", email="bo@example.org", org=CLINIC_B, roles=["agent_author"])
+    second = site.window(colleague)
+    store_tab(second, "results")
+    sent = Advances(second)
+    paused(second)
+    second.locator(f'button[data-advance="{made[0]}"]').click()
+    expect(second.locator("#toast")).to_have_text(
+        f"Another call is running this job: asking again in {HELD_S} s"
+    )
+    waits_begun(second, 1)
+    second.wait_for_timeout(300)
+    assert sent.held() == [(200, True)], "the next advance followed at once"
+    assert job_row(site, made[0])["done"] == 0  # and nothing of it was decided twice
+    ends.set()
+    expect(first.locator("#toast")).to_contain_text(
+        "Evaluated: its report is kept", timeout=120_000
+    )
+    second.clock.run_for(HELD_S * 1000)
+    expect(second.locator("#toast")).to_have_text("Job done: its report is kept")
+    assert len(sent.answers) == 2 and sent.answers[1][1]["state"] == "done"
+    assert len(made) == 1 and set(sent.jobs) == {made[0]}
+    with site.store._db.session(exclusive=False) as db:
+        assert db.one("SELECT COUNT(*) AS n FROM eval_reports")["n"] == 1
+
+
+def test_an_advance_that_left_the_job_as_it_was_and_said_nothing_is_not_followed_at_once(
+    site: Site,
+) -> None:
+    """The console's own rule, whatever the server says: an advance answered with the job as
+    it was (no case more, and no word of a wait) is not followed at once by another. Here the
+    answers say nothing, as a server before this one answered a held slice."""
+    page = a_job_to_run(site)
+    sent: list[float] = []
+
+    def as_it_was(route: Any) -> None:
+        sent.append(time.monotonic())
+        if len(sent) > 2:
+            route.continue_()
+            return
+        job = route.request.url.split("/jobs/")[1].split("/")[0]
+        body = {"id": job, "state": "running", "done": 0, "total": 12}
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=200, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", as_it_was)
+    paused(page)
+    page.locator("button[data-advance]").click()
+    # The first answer has nothing to be compared with; the second leaves the job as it was.
+    waits_begun(page, 1)
+    page.wait_for_timeout(300)
+    assert len(sent) == 2, "an advance followed at once one that left the job as it was"
+    page.clock.run_for(HELD_S * 1000)
+    expect(page.locator("#toast")).to_have_text("Job done: its report is kept", timeout=120_000)
+    assert len(sent) >= 3
+
+
+@pytest.fixture
+def limited_site(
+    browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Site]:
+    """The same site with the rate limits as a deployment with sign-in has them by default
+    (`store`: 240 an hour, 60 at once)."""
+    memberships(monkeypatch)
+    monkeypatch.setenv("MENDARI_AGENT_STORE", "on")
+    monkeypatch.setenv("MENDARI_RATE_LIMITS", "on")
+    with running(browser, tmp_path / "a.db") as here:
+        yield here
+
+
+def store_writes_in_use(site: Site, now_ms: int) -> float:
+    """How many of the agent store's writes the author's bucket has in use at `now_ms`, as the
+    limiter counts them (GCRA: how far ahead of now the bucket runs, in requests)."""
+    with site.store._db.session(exclusive=False) as db:
+        rows = db.all("SELECT tat FROM rate_limits WHERE bucket LIKE 'store|%'")
+    assert len(rows) == 1, "one person's bucket"
+    return max(0, int(rows[0]["tat"]) - now_ms) / limits.DEFAULT_RATES["store"].interval_ms
+
+
+def test_the_console_waits_a_held_slice_out_within_the_store_s_rate_limit(
+    limited_site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-check 6's second reproduction, kept, with the limit on (R6-1). The dialog sent 59
+    advances in 0.7 s, each answered at once, and was then refused by the limiter: the person's
+    whole allowance of the agent store's writes, spent on a slice that would have ended by
+    itself, and every such write refused from then on but one each 15 s.
+
+    The slice is held here for the longest one call can hold it, 250 s, the limiter's clock
+    moving with the page's. The dialog asks every 15 s, the time the limit takes to give one
+    write back: no advance is refused, and after each the person has one write in use, the
+    advance just sent. When the dialog gives the job back, the allowance is as it was."""
+    site = limited_site
+    now = [int(time.time() * 1000)]  # the limiter's clock: moved with the page's, below
+    monkeypatch.setattr(limits, "_now_ms", lambda: now[0])
+    page, asked = evaluate_dialog(site)
+    made = jobs_made(page, then=lambda job: claimed_by_another_call(site, job, 86_400))
+
+    def an_hour_on(nth: int) -> None:
+        if nth == 1:  # whatever the copy and the job's making spent has been given back
+            now[0] += 3_600_000
+
+    sent = Advances(page, before=an_hour_on)
+    paused(page)
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    sent.answered(1)
+    in_use = [store_writes_in_use(site, now[0])]
+    for wait in range(1, HELD_WAITS + 1):
+        waits_begun(page, wait)
+        now[0] += HELD_S * 1000
+        page.clock.run_for(HELD_S * 1000)
+        sent.answered(wait + 1)
+        in_use.append(store_writes_in_use(site, now[0]))
+    expect(asked.locator(".error")).to_contain_text(HELD_WORDS)
+    assert HELD_WAITS * HELD_S >= 250  # as long as one call can hold a slice
+    assert sent.held() == [(200, True)] * (HELD_WAITS + 1), "an advance was refused, or went on"
+    assert in_use == [1] * (HELD_WAITS + 1), "the waits spent the person's allowance"
+    assert len(made) == 1
+    expect(asked.get_by_role("button", name="Advance again", exact=True)).to_be_enabled()
 
 
 def test_the_author_sees_no_promote_control_and_why(site: Site) -> None:

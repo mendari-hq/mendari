@@ -842,7 +842,7 @@ def create_app(
     if store_on:
         # An organization's agent store (LP-20f): its authors' routes. A namespace an
         # organization holds by an approved registry claim is its too.
-        from mendari.server.store_routes import add_store_routes
+        from mendari.server.store_routes import add_store_routes, held_retry_s
 
         def claimed_namespace(org: str, namespace: str) -> bool:
             if not registry_on:
@@ -898,6 +898,7 @@ def create_app(
             jobs=store_jobs,
             limits=lambda: org_limits,
             on_promotion=forget_promoted,
+            held_retry_s=held_retry_s(rate_limits.rates["store"]),
         )
     # Finding an agent in the deployment's registry and adding it to an organization's store
     # (`server/hub_routes.py`): `GET /api/hub` always; the rest where a registry is named.

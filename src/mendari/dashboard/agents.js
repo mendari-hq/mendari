@@ -17,7 +17,7 @@
 import { connectionDialog, connectionWords } from "./connection.js";
 import { holdsFor, originBadge, agentOptions } from "./manifest.js";
 import { views, wire } from "./router.js";
-import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, may, signedIn, state, time, toast, toastError } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, time, toast, toastError } from "./ui.js";
 
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 const short = (digest) => esc(String(digest ?? "").replace("sha256:", "").slice(0, 12));
@@ -313,18 +313,26 @@ async function evaluate(digest, name) {
         form.labelled.disabled = true; // the job's dataset now: advanced again, it evaluates no other
         relabel("Advance again");
       }
-      for (let i = 0; i < 2000 && (job.state === "queued" || job.state === "running"); i += 1) {
+      for (let i = 0; i < 2000 && jobGoesOn(job); i += 1) {
         const decided = `${job.done} of ${job.total} cases decided`;
         progress.textContent = `${decided}…`;
         // At the model account's rate limit the job waits the provider's own time and goes on:
-        // said with how far it is now, where the slice that met the limit kept cases.
-        job = await advanceJob(job.id, (seconds, now) => {
+        // said with how far it is now, where the slice that met the limit kept cases. Where
+        // another call holds its slice, the seconds the server says pass before it is asked again.
+        job = await advanceJob(job.id, (seconds, now, held) => {
           const far = now ? `${now.done} of ${now.total} cases decided` : decided;
-          progress.textContent = `${far}. Waiting ${seconds} s for the model account's rate limit…`;
-        });
+          progress.textContent = held
+            ? `${far}. Another call is running this job: asking again in ${seconds} s…`
+            : `${far}. Waiting ${seconds} s for the model account's rate limit…`;
+        }, job);
+      }
+      if (jobGoesOn(job)) {
+        // The loop is spent and the job has not ended: it keeps every case it decided, and the
+        // dialog keeps the job. Its action advances it again, where a new job paid for them all.
+        throw new Error(`The evaluation is still running: ${job.done} of ${job.total} cases decided. Advance it again to go on.`);
       }
       if (job.state !== "done") {
-        // A job that ended otherwise is over: the next press makes a new one.
+        // A job that ended failed is over: the next press makes a new one.
         const stopped = `The evaluation stopped: ${job.error ?? job.state}.`;
         job = null;
         form.labelled.disabled = false;

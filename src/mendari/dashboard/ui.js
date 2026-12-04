@@ -231,14 +231,30 @@ export async function api(path, options = {}, asked = false) {
 // refusal, is the caller's to show. A case the job had paid for and dropped (`JobCaseUnfinished`)
 // is one of those: advanced again the job pays for its calls again, so nothing here does that
 // unasked.
+//
+// No advance follows at once one that did nothing. Where another call holds the job's slice (the
+// same job advanced from two places, or an advance whose answer never came while its slice still
+// runs) the server answers the job as it is, with `held` and the seconds to wait (`retry_after`:
+// 15, the time the agent store's rate limit takes to give one write back, so the waiting costs
+// the person none of their allowance). Those are waited here too, `waiting(seconds, job, true)`
+// saying so, and the job advanced again: JOB_HELD_WAITS times in a row at most, as long as one
+// call can hold a slice (250 s). Still held then, another caller is advancing the job: its own
+// words are the caller's to show, and the job is still running. And an answer that leaves the
+// job as the caller last saw it (`before`) with no word of a wait at all is not followed at once
+// either: JOB_HELD_S pass first.
 const JOB_WAIT_MOST_S = 70;
 const JOB_WAITS = 10;
+const JOB_HELD_WAITS = 17;
+const JOB_HELD_S = 15;
 
 const jobWait = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
 const waitedHere = (seconds) => seconds > 0 && seconds <= JOB_WAIT_MOST_S;
 
-export async function advanceJob(id, waiting = () => {}) {
-  for (let waited = 0; ; waited += 1) {
+// Whether a job has cases to decide or a report to write still: it has not ended.
+export const jobGoesOn = (job) => job?.state === "queued" || job?.state === "running";
+
+export async function advanceJob(id, waiting = () => {}, before = null) {
+  for (let waited = 0, held = 0; ; ) {
     let job;
     try {
       job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, { method: "POST", body: "{}" });
@@ -247,10 +263,23 @@ export async function advanceJob(id, waiting = () => {}) {
       if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;
       waiting(seconds);
       await jobWait(seconds);
+      waited += 1;
       continue;
     }
-    const seconds = Number(job?.retry_after);
-    if (!(seconds > 0) || (job.state !== "queued" && job.state !== "running")) return job;
+    if (!jobGoesOn(job)) return job;
+    const seconds = Number(job.retry_after);
+    if (job.held) {
+      // Another call holds its slice, and this one did nothing: waited out, then asked again.
+      if (!waitedHere(seconds) || held >= JOB_HELD_WAITS) throw Object.assign(new Error(job.detail), { status: 409, code: "JobHeld", body: job });
+      waiting(seconds, job, true);
+      await jobWait(seconds);
+      held += 1;
+      continue;
+    }
+    if (!(seconds > 0)) {
+      if (before && job.done === before.done) await jobWait(JOB_HELD_S); // as it was, and no word why
+      return job;
+    }
     // Its slice kept cases and then met the limit. A wait this loop does not make is a person's:
     // the job's own words, as its `JobWaiting` says them, where advancing at once would be turned
     // away again.
