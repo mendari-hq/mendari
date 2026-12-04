@@ -667,8 +667,9 @@ def test_a_wait_longer_than_a_window_part_way_through_a_case_drops_it_and_says_s
 def test_a_slice_waits_part_way_through_a_case_no_longer_than_a_request_may(
     world: Store, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch, minute: Clock
 ) -> None:
-    """A slice is a request too: the waits it renews its claim for are bounded in all, as a
-    request's run's are (`REQUEST_PATIENCE_S`, 130 s). One call a minute and four calls a case,
+    """A slice is a request too: the waits it makes part-way through a case past its first 20 s
+    are bounded in all, as a request's run's are (`REQUEST_PATIENCE_S`, 130 s). One call a
+    minute and four calls a case,
     on the test's clock: two waits of a minute are made, the third would pass the bound, and the
     case is dropped, counted, and refused as above. A slice that kept no case then says that one
     case does not fit this account, and what to do: raise the limit, and, for a job on an agent
@@ -694,6 +695,46 @@ def test_a_slice_waits_part_way_through_a_case_no_longer_than_a_request_may(
         assert "one case of this job makes more calls than the account answers" in words
         assert "Raise the account's limit" in words
     assert "`mendari eval`" in said[True] and "mendari eval" not in said[False]
+
+
+class Told:
+    """A model account that turns away the asks whose numbers it is given, each told to wait the
+    seconds given for it (on the test's clock), and answers every other ask."""
+
+    def __init__(self, waits: dict[int, float]) -> None:
+        self.waits = dict(waits)
+        self.lock = threading.Lock()
+        self.asked = 0
+        self.answered = 0  # the calls it answered, and bills
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        with self.lock:
+            self.asked += 1
+            wait = self.waits.pop(self.asked, None)
+            if wait is not None:
+                return httpx.Response(429, headers={"retry-after-ms": str(int(wait * 1000))})
+            self.answered += 1
+        return httpx.Response(200, json=completion(even(request)))
+
+
+def test_a_wait_inside_a_slice_s_first_twenty_seconds_is_not_counted_against_its_patience(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """What a slice may wait part-way through a case (`REQUEST_PATIENCE_S`, 130 s) counts the
+    waits it makes past its first 20 s (`SLICE_SECONDS`), as it did before re-check 7's rework
+    of `fits`: a wait that ends inside them is in the time every slice has to start cases. The
+    first case's first call is told 15 s (inside the 20 s), and two of its calls after it 60 s
+    each, 120 s past them: the case is decided and the job goes on to its end, where counting
+    the first wait too (135 s) would drop the case, its calls paid for, and refuse the job."""
+    account = Told({1: 15.0, 3: 60.0, 5: 60.0})
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, calls_a_case=CALLS_A_CASE, clock=minute)
+    began = minute()
+    job, refusals = advanced(jobs, a_job(jobs, world), sleep=minute.sleep)
+    assert refusals == []
+    assert (job["state"], job["done"]) == ("done", CASES)
+    assert account.answered == CASES * CALLS_A_CASE  # each call billed once
+    assert minute.since(began) >= 15 + 60 + 60  # every wait it was told, made
 
 
 def test_a_slice_s_cases_are_saved_while_its_claim_holds(

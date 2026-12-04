@@ -253,8 +253,18 @@ def test_a_slice_that_kept_cases_and_met_the_limit_is_waited_out_before_the_next
         (429, {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 3600}),
         # The same wait, said beside the progress of a slice that kept cases.
         (200, None),
-        # A slice another call holds, on a deployment whose own limit makes the wait two minutes.
-        (200, {"held": True, "retry_after": 120, "detail": "Another call holds this job's slice."}),
+        # A slice another call holds, on a deployment whose own limit makes the wait two minutes:
+        # its claim ends as late as a claim can (`held_s`, which the server says with `held`), so
+        # the wait is refused for its length, a person's, and not for the claim's end.
+        (
+            200,
+            {
+                "held": True,
+                "held_s": math.ceil(SLICE_REQUEST_S),
+                "retry_after": 120,
+                "detail": "Another call holds this job's slice.",
+            },
+        ),
     ],
     ids=[
         "a case it paid for",

@@ -32,6 +32,7 @@ Each runs on SQLite and Postgres (`db_target`). The console's side is in
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Iterator
@@ -406,14 +407,16 @@ def test_a_job_s_slice_is_a_case_at_least_so_a_call_that_takes_one_never_leaves_
     assert store_jobs.SLICE_SECONDS == 0.0  # a case a slice, here: the least a slice decides
 
 
-@pytest.mark.parametrize("claim_s", [119, 121, 149, 150, 250])
+@pytest.mark.parametrize("claim_s", [119, 121, 149, 149.4, 150, 250])
 def test_the_latest_a_held_slice_s_claim_ends_is_never_said_sooner_than_it_is(
-    world: Store, claim_s: int
+    world: Store, claim_s: float
 ) -> None:
     """Re-check 7's n2 reproduction, kept: the words said the other call's claim "ends in X at
     the latest", X rounded to the nearest minute from two minutes on (149 s, 150 s: "2 min";
     250 s: "4 min"). A person who waits X and advances again finds the slice held still. Said
-    now as it is, to the second, rounded up (`errors.span`; `tests/test_spans.py`)."""
+    now as it is, to the second, rounded up (`errors.span`; `tests/test_spans.py`), in the words
+    and in `held_s` alike: a claim that ends in 149.4 s ends in 150 s at the latest, where the
+    nearest second, 149 s, is sooner than it ends."""
     from tests.test_spans import read_back
 
     job = _job(world, version=_copy(world), dataset={"name": "examples"})
@@ -423,5 +426,6 @@ def test_the_latest_a_held_slice_s_claim_ends_is_never_said_sooner_than_it_is(
     found = re.search(r"its claim ends in (.+?) at the latest", answer.json()["detail"])
     assert found is not None, answer.json()["detail"]
     said = read_back(found[1])
-    assert claim_s - 1 <= said <= claim_s, f"a claim that ends in {claim_s} s: {found[1]}"
+    whole = math.ceil(claim_s)  # the claim ends less than a second sooner: the call took that
+    assert whole - 1 <= said <= whole, f"a claim that ends in {claim_s} s: {found[1]}"
     assert said == answer.json()["held_s"]  # the words and the number name the same end

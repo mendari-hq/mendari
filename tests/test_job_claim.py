@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -273,6 +275,27 @@ def test_the_longest_a_job_is_held_is_one_figure_the_record_and_the_console_take
     adr = records["ADR-0029"].read_text()
     left = adr.split("\nLeft as they are:\n")[1].split("\nThe numbers after the fixes")[0]
     assert "250 s" not in left and "255 s" not in left
+
+
+def test_a_slice_s_time_follows_the_platform_s_limit_on_a_request() -> None:
+    """A slice's time is made from the platform's limit on a request (`settings.REQUEST_LIMIT_S`),
+    never written beside it: on a platform that let a request run 500 s longer, a slice, and the
+    claim that covers it, would have 500 s more. Read in a process of its own, the limit set
+    there before the job store is imported, so that nothing here is imported again."""
+    from mendari import settings
+
+    longer = settings.REQUEST_LIMIT_S + 500.0
+    code = (
+        "import mendari.settings as settings\n"
+        f"settings.REQUEST_LIMIT_S = {longer!r}\n"
+        "from mendari.evals import store_jobs\n"
+        "print(repr(store_jobs.SLICE_REQUEST_S))\n"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert float(ran.stdout) - slice_time() == longer - settings.REQUEST_LIMIT_S
 
 
 # -- every wait of a slice ends inside its time ---------------------------------------------------
