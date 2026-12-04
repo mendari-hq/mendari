@@ -278,6 +278,34 @@ def test_a_job_s_refusal_that_is_a_person_s_to_decide_is_not_advanced_past(
     expect(page.locator("button[data-advance]")).to_have_count(1)  # still there, for a person
 
 
+def test_a_job_that_waits_ten_times_in_a_row_is_the_person_s_at_the_eleventh(site: Site) -> None:
+    """The console waits a job at its model account's rate limit out by itself ten times in a
+    row, and no more: the eleventh `JobWaiting` is shown, the job still to run when someone
+    decides to. (The count is the loop's own, which this round's rework of the loop touched.)"""
+    page = a_job_to_run(site)
+    sent: list[int] = []
+
+    def waiting_again(route: Any) -> None:
+        sent.append(1)
+        body = {"error": "JobWaiting", "detail": "This job is waiting.", "retry_after": 1}
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        headers["retry-after"] = "1"
+        route.fulfill(status=429, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", waiting_again)
+    paused(page, 1)
+    page.locator("button[data-advance]").click()
+    for wait in range(1, 11):
+        waits_begun(page, wait)
+        assert len(sent) == wait
+        page.clock.run_for(1_000)
+    expect(page.locator("#toast")).to_have_text("This job is waiting.")
+    expect(page.locator("#toast")).to_have_class(re.compile(r"\berror\b"))
+    page.wait_for_timeout(300)
+    assert len(sent) == 11 and page.evaluate("window.heldWaits") == 10
+    expect(page.locator("button[data-advance]")).to_have_count(1)
+
+
 CASE_UNFINISHED = {
     "error": "JobCaseUnfinished",
     "detail": (
