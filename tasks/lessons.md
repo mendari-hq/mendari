@@ -1,5 +1,61 @@
 # Lessons
 
+## 2026-12-03 - testing
+
+### What happened
+Re-check 5 took parts of fix 7's work out one at a time and found ten that no test held (n7).
+Fix 8 gave each a test, then wrote its own proof the same way fix 7 had: a list of the parts it
+remembered, each beside the test written for it. All of it came back proven. Read hunk by hunk
+afterwards, the round's own source diff held 15 more parts the list did not name, and 8 of them
+were held by no test: a give-back at a busy store, its bound of two seconds, its place before
+the save, the day a count is made on, a give-back as spending and not kept work, a fit's total,
+and two parts of a dialog.
+
+### Root cause
+A proof written from the tests proves the tests. Its list is what its author thought of while
+writing them, which is what they already hold; the parts nobody tested are the parts nobody
+listed.
+
+### Rule
+Before a hand-over the proof's list is made from the diff, not from the tests. Every changed
+hunk of source is read, and each line that could be wrong in a way someone would see is taken
+out against the whole tests of its area, not the one test written for it. What comes back with
+every test passing gets a test, and its entry joins the proof. A part that can only be taken
+out by moving a line is moved, not deleted: deleting it is another part.
+
+### Verification
+The round's hand-over holds the audit beside the proof (`prove/candidates.py` and its runs,
+`prove/mutations.py`); every part the audit found is an entry of the proof, with its test.
+
+## 2026-12-03 - testing
+
+### What happened
+R5-3's fix gives the CPU of Mendari's own waits back to a bounded agent's second. The
+reviewer's trial of it sleeps 20 s for real and holds the wait to one millisecond of the
+second against a model that answers at once. After the fix it measured 3.3, 0.1, 1.8 and 1.6
+ms. Taken apart, the wait's own steps were given back every time, to under a fifth of a
+millisecond; the rest was the next milliseconds of work costing a thread that had just slept
+several times their usual CPU, which a model that takes 20 s to answer costs it too.
+
+### Root cause
+CPU time is not work done. The same code takes a thread more of it right after a sleep (a
+slower core, nothing of its own cached), so two CPU budgets compared across a real sleep
+measure the machine, and a decision that never slept is not what any decision on a real model
+is.
+
+### Rule
+A test of what a CPU budget counts spends the CPU on purpose, on a clock of its own, far above
+the noise, and sleeps nowhere. A trial on the real clock is a measurement: it is reported with
+the machine's load and taken apart (what the block took, how far the budget moved, what the
+code after it cost, and the same for a control that slept for another reason), never a line to
+pass. What a budget in CPU time counts beside the work it is for is said where the budget is
+described.
+
+### Verification
+`tests/test_bounded_second.py` sleeps nowhere and switches the collector off while it
+measures. `core/patterns.py` names the two things still counted that are not the agent's, with
+what each was measured to take.
+
 ## 2026-12-03 - architecture
 
 ### What happened

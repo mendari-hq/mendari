@@ -143,7 +143,8 @@ automated.
     deadline, the waits' steps in a bounded agent's second, a job's counts spent on calls never
     answered, a dialog that started a job over, a test that lost a race under load), and seven
     nits, ten parts no test held among them. Fixed in the eighth round, each with the test that
-    fails without it (81 parts taken out one at a time, each caught).
+    fails without it (99 parts taken out one at a time, each caught; eight of them were found
+    unheld by the round's own audit of its diff, after its first proof had passed).
   - [ ] An independent re-check of the eighth round; merge; release 0.2.2 (the first signed
     release: the owner approves `ghcr`, then `pypi`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its

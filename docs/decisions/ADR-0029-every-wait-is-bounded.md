@@ -884,7 +884,9 @@ test first:
   together), and a job's slice speaks the job's words: what the job keeps, and that it is
   advanced again. A request that is several runs has one patience for its model account. Each
   record of a calibration's fit is a case of its own. And ten parts of the wave that no test
-  held are each held by one.
+  held are each held by one. The round then read its own changes the same way, line by line,
+  and took out 15 parts its proof had not named: eight more were held by no test, and each is
+  held by one now (99 parts in all, each caught when taken out).
 
 Left as they are:
 
@@ -926,7 +928,7 @@ Left as they are:
   own answer, takes the thread up to 4 ms more of its CPU than the same work otherwise, whatever
   the wait's length. The fifth re-check's own trial of R5-3 holds a real wait of 20 s to one
   millisecond of the second against a model that answers at once, so it passes or fails with
-  the machine: 3.3, 0.1 and 1.8 ms in three runs after the fix (the first at a load of 26),
+  the machine: 3.3, 0.1, 1.8 and 1.6 ms in four runs after the fix (the first at a load of 26),
   under a fifth of a millisecond of each the wait's own steps, where it was 9.4 ms before. A
   model that takes those 20 s to answer, with no wait, costs the same 2 to 4 ms at that load.
   The suite's test spends the CPU on purpose, on a clock of its own, and does not sleep.
@@ -971,7 +973,17 @@ runs at a quiet moment (the database 1 ms away: 17.0, 56.9 and 56.8 a second str
 straight to Postgres within 2.0% below and 1.7% above the commit before these fixes, the two
 measured one after the other; the demo agent at 326 of 600 automated. A run's waiting adds
 nothing to a live decision but two reads of the time that was Mendari's own, which its latency
-leaves out.
+leaves out. After the fifth re-check's fixes, on the same machine: the whole suite on Postgres
+as CI runs it (9,763 passed) and on SQLite (8,345 passed), one after the other, the machine's
+load 22 falling to 6; the lock's ratchet holding over its 102 sites, none new and none with a
+statement more (a count is given back in a transaction of its own, outside the chain's lock, and
+the report's step of a job reads in a session that is not exclusive); a decision's round trips
+29, and 10 under the chain's lock, every scenario's as its baseline, straight and through
+PgBouncer; decisions a second holding to the benchmark's baseline in one run at a quiet moment
+(the database 1 ms away: 16.8, 56.7 and 56.0 a second straight, 20.5, 56.2 and 55.7 through
+PgBouncer; 5 ms away: 5.3, 15.0 and 15.1, and 5.2, 15.3 and 15.7); the demo agent at 326 of 600
+automated. For an agent the deployment owns, a block of Mendari's own looks once for a budget
+and reads no clock; point 4 says what a wait leaves of a bounded agent's second.
 
 ## Not decided here
 
