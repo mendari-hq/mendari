@@ -1183,7 +1183,7 @@ def handed_on(files: dict[str, str]) -> list[str]:
         }
         for path in GATE
     }
-    found = []
+    found: list[tuple[str, int, str]] = []
     for path, source in files.items():
         tree = ast.parse(source)
         names: dict[str, str] = {}  # a local name, and the gate function it is
@@ -1216,13 +1216,25 @@ def handed_on(files: dict[str, str]) -> list[str]:
             named = None
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 named = names.get(node.id)
-            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                module = modules.get(node.value.id)
+            elif isinstance(node, ast.Attribute):
+                base = dotted(node.value)  # an alias of a gate module, or its whole name
+                module = modules.get(base) or (base if base in functions else None)
                 if module and node.attr in functions[module]:
                     named = f"{module}.{node.attr}"
             if named and id(node) not in called | keys:
-                found.append(f"{path}:{node.lineno}: {named}")
-    return found
+                found.append((path, node.lineno, named))
+    return [f"{path}:{line}: {named}" for path, line, named in sorted(found)]
+
+
+def dotted(node: ast.expr) -> str:
+    """The dotted name an expression of names and attributes spells (`mendari.core.policy`), or
+    "" for any other expression."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = dotted(node.value)
+        return f"{base}.{node.attr}" if base else ""
+    return ""
 
 
 def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
@@ -1265,16 +1277,19 @@ def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:
         "src/mendari/server/x.py": (
             "from mendari.core.policy import apply_policy, gate_of\n"
             "from mendari.core import spec as gate_spec\n"
+            "import mendari.core.policy\n"
             "def add(app):\n"
             "    app.add_api_route('/policy', apply_policy)\n"
             "    app.get('/key')(gate_spec.version_key)\n"
-            "    gate_of('read', vouched=True)\n"
+            "    app.add_api_route('/gate', mendari.core.policy.gate_of)\n"
+            "    gate_of('read', vouched=True), mendari.core.policy.gate_of('read', vouched=True)\n"
             "    return sorted(['1.0.0'], key=gate_spec.version_key)\n"
         )
     }
     assert handed_on(routes) == [
-        "src/mendari/server/x.py:4: mendari.core.policy.apply_policy",
-        "src/mendari/server/x.py:5: mendari.core.spec.version_key",
+        "src/mendari/server/x.py:5: mendari.core.policy.apply_policy",
+        "src/mendari/server/x.py:6: mendari.core.spec.version_key",
+        "src/mendari/server/x.py:7: mendari.core.policy.gate_of",
     ]
 
 
