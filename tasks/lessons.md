@@ -1146,3 +1146,30 @@ the gate code, names none of its places; without the f-string operator (`words=F
 199. `test_an_f_string_s_words_are_changed_as_mutmut_changes_a_plain_string_s_text` compares the
 operator's texts with `operator_string`'s for each run of words of the gate code's f-strings, and
 for each of its plain strings that could be such words.
+
+## 2026-12-03 - testing
+
+### What happened
+The move rule of `scripts/check_coverage.py` takes moved code as moved only where its old
+definition is gone, looked for by name. Each re-check of wave E0 found one more way a change
+hides the old one under another name: its file renamed (the fourth re-check), then the class
+around it renamed (the fifth). Each fix followed the one rename it was shown.
+
+### Root cause
+The rule identified a definition by its whole dotted name in its file, every part of which the
+same change can rename, remove, add or move; a fix that follows one part leaves the others.
+
+### Rule
+Before fixing a check that identifies a thing by a name, write down every way one change can
+alter each part of that name (here: the file, each class or function around the definition,
+each block around it; renamed, removed, added, rewritten or moved, alone or together), choose
+the identity none of them alters (here: the definition's own name, in the file the old one
+became or wherever the change writes one), say where that is coarser and fails closed, and make
+each shape a test case, so that the next review finds the family closed, not one more case of it.
+
+### Verification
+`tests/test_coverage_floors.py`: `NOT_MOVED` names the family's 20 shapes (14 of them passed as
+moves at d84de3a0), `test_a_definition_moved_out_of_a_renamed_class_or_function_is_still_moved`
+holds an honest move under a renamed class, and
+`test_a_definition_moved_beside_another_of_its_own_name_is_new_code` holds the coarser side, as
+the record states it.

@@ -54,8 +54,9 @@ automated.
     and finished; reviewed again (2026-11-30) and its eleven findings fixed; re-checked
     (2026-11-30) and those eleven fixed too; re-checked again (2026-11-30) and its nine
     findings fixed (2026-12-01 to 12-03, a session lost to an outage in between); re-checked a
-    third time (2026-12-03) and its seven findings fixed (2026-12-03); draft pull request #397,
-    not merged yet. `core/` 96.77% of statements and 92.80% of branches, the
+    third time (2026-12-03) and its seven findings fixed (2026-12-03); re-checked a fourth time
+    (2026-12-03) and its five findings fixed (2026-12-03); draft pull request #397, not merged
+    yet. `core/` 96.77% of statements and 92.80% of branches, the
     package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
     47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as
     before, untraced: in the eight runs of #397 whose jobs all ended (46405077805 to 47168921960,
@@ -67,9 +68,10 @@ automated.
     as floors are; every file measured; the gate code run whole; the lines a change touches at
     90%, by any line of a statement, what coverage does not measure named, and with no whole
     definition or body a move brought (the same code on both sides as `ast` reads it, a body
-    under the same kind of definition, either's old one gone from the file it became and from
-    all the change writes, under no block it was not under, each part by what decides it, and
-    in no more functions), each move named (main's last 60
+    under the same kind of definition, either's old one gone, by its own name, from the file it
+    became and from all the change writes, whatever the change made of what it was in, under no
+    block it was not under, each part by what decides it, a handler and a case by those before
+    it too, and in no more functions), each move named (main's last 60
     changes: median 95.7%, 11 under 90%); floors, threshold and records held against a pull
     request's base and against main. The gate code's mutation score 100%: 2,134 mutants, 2,119 killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
     the validators' and properties' work included (the review found it covered none of it), and
