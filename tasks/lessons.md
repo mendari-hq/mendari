@@ -32,8 +32,8 @@ The round's hand-over holds the audit beside the proof (`prove/candidates.py` an
 ### What happened
 R5-3's fix gives the CPU of Mendari's own waits back to a bounded agent's second. The
 reviewer's trial of it sleeps 20 s for real and holds the wait to one millisecond of the
-second against a model that answers at once. After the fix it measured 3.3, 0.1, 1.8 and 1.6
-ms. Taken apart, the wait's own steps were given back every time, to under a fifth of a
+second against a model that answers at once. After the fix it measured 3.3, 0.1, 1.8, 1.6, 1.2
+and 1.3 ms. Taken apart, the wait's own steps were given back every time, to under a third of a
 millisecond; the rest was the next milliseconds of work costing a thread that had just slept
 several times their usual CPU, which a model that takes 20 s to answer costs it too.
 

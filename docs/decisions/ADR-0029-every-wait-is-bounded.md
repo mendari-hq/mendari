@@ -243,7 +243,7 @@ Read from the code and measured on 2026-11-28:
      agent took. Nor is any of it spent from a bounded agent's second. An agent from a registry
      or the agent store has one second of the deciding thread's CPU for its patterns and schema
      checks (ADR-0009), past which its rules stop and the decision goes to a person; a run's
-     waits are stepped on that thread (0.3 to 0.5 ms of its CPU a second waited, and a call's
+     waits are stepped on that thread (0.1 to 1.2 ms of its CPU a second waited, and a call's
      time waiting for its turn has no bound but the run's length), so the rules could stop for
      nothing the agent did, in a run that was kept. What a block of Mendari's own takes of that
      thread's CPU, and what a try the account turned away takes, is given back to that budget, in
@@ -256,18 +256,19 @@ Read from the code and measured on 2026-11-28:
      for after 0.2.2. The other is the pace of a thread that has just slept. The second is CPU
      time, and the first milliseconds of work after a sleep take a thread several times what
      they take it otherwise (a slower core, nothing of its own cached), after a wait of
-     Mendari's as after a model's own answer. A wait's own steps are given back to under a fifth
-     of a millisecond whatever its length (0.005 to 0.17 ms, for waits of 0.01 to 40 s whose
-     steps took the thread 0.02 to 17 ms). The call made after the wait and its answer read,
-     0.15 ms where the thread did not sleep, took 0.3 to 3.6 ms; reading the answer of a model
-     that took 20 s, with no wait at all, 0.2 to 4 ms where it takes 0.1 (the least with the
-     machine at a load of 4, the most at 26). That does not grow with the wait, and stays under
-     what a full collection takes. A run also looks for a stop, or a mark, once a call's budget is
-     counted, since the count is a wait during which either may come: a call so counted is not made.
-     So a run the deployment cut may have counted, against the day's budget and the organization's
-     quota, one call for each of its workers that it never made (eight, for a server's evaluation);
-     the usage ledger counts only calls made, since a marked run makes no call it would be billed
-     for.
+     Mendari's as after a model's own answer. A wait's own steps are given back to under a third
+     of a millisecond whatever its length (0.003 to 0.27 ms, for waits of 0.01 to 65 s, the
+     longest one wait, whose steps took the thread 0.01 to 66 ms). The call made after the wait
+     and its answer read, 0.15 ms where the thread did not sleep, took 0.3 to 6.4 ms; reading
+     the answer of a model that took 20 s, with no wait at all, 0.2 to 4 ms where it takes 0.1
+     (one machine, at loads of 1 to 26, no faster idle than busy). That is one piece of work at
+     the pace of a thread just woken: it varies from one wait to the next, and is not counted by
+     the second waited, as the steps were. A run also looks for a stop, or a mark, once a call's
+     budget is counted, since the count is a wait during which either may come: a call so counted is
+     not made. So a run the deployment cut may have counted, against the day's budget and the
+     organization's quota, one call for each of its workers that it never made (eight, for a
+     server's evaluation); the usage ledger counts only calls made, since a marked run makes no call
+     it would be billed for.
    - A run waits its own model account's rate limit out. A model provider's `429` on the
      deployment's account says nothing of the agent, and says when to ask again. A live decision
      asks once more, after 2 s at most, and goes to a person. A run ended at the first such
@@ -924,14 +925,14 @@ Left as they are:
   before another call may take the slice.
 - A garbage collection that falls on the deciding thread of a bounded agent's decision is
   counted in its second for its patterns (point 4): a decision for after 0.2.2.
-- So is the pace of a thread that has just slept (point 4): what follows a wait, or a model's
-  own answer, takes the thread up to 4 ms more of its CPU than the same work otherwise, whatever
-  the wait's length. The fifth re-check's own trial of R5-3 holds a real wait of 20 s to one
-  millisecond of the second against a model that answers at once, so it passes or fails with
-  the machine: 3.3, 0.1, 1.8 and 1.6 ms in four runs after the fix (the first at a load of 26),
-  under a fifth of a millisecond of each the wait's own steps, where it was 9.4 ms before. A
-  model that takes those 20 s to answer, with no wait, costs the same 2 to 4 ms at that load.
-  The suite's test spends the CPU on purpose, on a clock of its own, and does not sleep.
+- So is the pace of a thread that has just slept (point 4): what follows a wait takes the
+  thread up to 6 ms more of its CPU than the same work otherwise (seven waits of 65 s: 0.2 to
+  6.5 ms), and what follows a model's own answer of 20 s up to 4 ms. The fifth re-check's own
+  trial of R5-3 holds a real wait of 20 s to one millisecond of the second against a model that
+  answers at once, so it passes or fails with the machine: 3.3, 0.1, 1.8, 1.6, 1.2 and 1.3 ms
+  in six runs after the fix, at loads of 26 down to 4, under a third of a millisecond of each
+  the wait's own steps, where it was 9.4 ms before. The suite's test spends the CPU on purpose,
+  on a clock of its own, and does not sleep.
 - While a run waits at its account's limit, live decisions on the same key are turned away
   ("What it costs"). Nothing but asking in turn leaves them room.
 - A hang seen once in four local Postgres runs was not reproduced in nine whole runs since,

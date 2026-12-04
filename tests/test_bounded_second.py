@@ -10,11 +10,11 @@ thread does between two instants, so "the same input decides the same way on a b
 holds only where nothing the server does for itself on that thread is counted.
 
 A run that waits steps its waits on the deciding thread (`providers/pace.py`: a look for a stop
-or a mark, a look at the clock, a sleep, every 0.05 s): 0.3 to 0.5 ms of CPU a second waited, a
-tenth of the second for one call's waits in all, and a call's time waiting for its turn has no
-bound but the run's length. The agent's rules then stopped for nothing the agent did, in a run
-that was kept. So what a decision's deadline does not count in a run, its second does not count
-either, in a run and in a live decision alike: the CPU of a block of Mendari's own
+or a mark, a look at the clock, a sleep, every 0.05 s): 0.1 to 1.2 ms of CPU a second waited, up
+to a quarter of the second for one call's waits in all, and a call's time waiting for its turn
+has no bound but the run's length. The agent's rules then stopped for nothing the agent did, in
+a run that was kept. So what a decision's deadline does not count in a run, its second does not
+count either, in a run and in a live decision alike: the CPU of a block of Mendari's own
 (`deadline.ours`) and of a try its own account turned away (`deadline.not_the_agents`) moves the
 budget's instant.
 

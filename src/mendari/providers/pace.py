@@ -60,7 +60,7 @@ agent's side left, and the case's latency counts none of them (`deadline.own_s`)
 
 **Nor a bounded agent's second.** The waits are stepped on the deciding thread, and an agent
 the deployment does not own has one second of that thread's CPU for its patterns
-(`core/patterns.py`). What the steps take of it (0.3 to 0.5 ms a second waited, with no bound
+(`core/patterns.py`). What the steps take of it (0.1 to 1.2 ms a second waited, with no bound
 on a call's time waiting for its turn) and what a try the account turned away takes are given
 back to that budget, as the block and the span give their time back to the deadline: the agent's
 rules never stop for what Mendari's own waiting took (re-check 5, R5-3).
