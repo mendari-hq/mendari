@@ -173,6 +173,20 @@ def test_every_action_is_pinned_to_a_commit_with_its_version(path: Path) -> None
     assert pinned == sum(1 for action in used if not action.startswith("./")), path.name
 
 
+def test_a_workflow_a_job_calls_is_pinned_as_an_action_is(tmp_path: Path) -> None:
+    """A job that calls a workflow of another repository (`uses:` at the job's level) is pinned
+    to a commit with its version, as an action is, and counted with the actions (the eighth
+    re-check's finding 4: the count of `uses:` lines read only steps, so a pinned call failed it
+    for the count, and the one-Postgres test did not read it)."""
+    call = f"example/db-tests/.github/workflows/db.yml@{SHA}"
+    workflow = tmp_path / "called.yml"
+    workflow.write_text(f"on: push\njobs:\n  database-tests:\n    uses: {call}  # v1.0.0\n")
+    test_every_action_is_pinned_to_a_commit_with_its_version(workflow)
+    workflow.write_text("on: push\njobs:\n  database-tests:\n    uses: example/db/x.yml@v1\n")
+    with pytest.raises(AssertionError, match="is not pinned to a commit"):
+        test_every_action_is_pinned_to_a_commit_with_its_version(workflow)
+
+
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
 def test_checkouts_leave_no_credentials_behind(path: Path) -> None:
     # No workflow pushes, so no later step (or a compromised dependency) needs the token.
