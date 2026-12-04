@@ -557,8 +557,7 @@ def test_new_code_is_not_passed_as_moved_by_removing_its_twin(tmp_path: Path) ->
     (package / "rates.py").write_text(rates)
     git("add", ".")
     git("commit", "-q", "-m", "doses by pattern; rates, new")
-    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", base, "HEAD", "--",
-               "src/mendari/*.py", "src/mendari/**/*.py")  # fmt: skip
+    diff = git(*check.diff_arguments(base))  # as the script asks git for a change
 
     def after(path: str) -> str | None:
         file = tmp_path / path
@@ -607,8 +606,7 @@ def committed(folder: Path, before: dict[str, str], after: dict[str, str]) -> An
         (package / name).write_text(source)
     git("add", "-A", ".")
     git("commit", "-q", "-m", "the change")
-    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", base, "HEAD", "--",
-               "src/mendari/*.py", "src/mendari/**/*.py")  # fmt: skip
+    diff = git(*check.diff_arguments(base))  # as the script asks git for a change
 
     def read(path: str) -> str | None:
         file = folder / path
@@ -1563,8 +1561,7 @@ def test_a_function_moved_into_a_new_module_with_git_changes_nothing(tmp_path: P
     (package / "small.py").write_text("\n".join(split) + "\n")
     git("add", ".")
     git("commit", "-q", "-m", "a function moved")
-    diff = git("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", base, "HEAD", "--",
-               "src/mendari/*.py", "src/mendari/**/*.py")  # fmt: skip
+    diff = git(*check.diff_arguments(base))  # as the script asks git for a change
 
     def after(path: str) -> str | None:
         return (tmp_path / path).read_text() if (tmp_path / path).is_file() else None
@@ -1576,6 +1573,256 @@ def test_a_function_moved_into_a_new_module_with_git_changes_nothing(tmp_path: P
         return shown.stdout if shown.returncode == 0 else None
 
     assert check.changed_lines(diff, after, before) == {"src/mendari/small.py": {1, 2, 3}}
+
+
+# -- what git writes of a change, as the script asks for it ----------------------------------------
+
+UNRUN = "def parse(text):\n    if text:\n        return float(text)\n    return None\n"
+NUMBERED = "".join(f"x{n} = {n}\n" for n in range(1, 21))
+# Eight functions each of two modules, of names apart, so that git reads each renamed with them
+# as renamed (`-M`: at least half of it the same).
+UNITS_A = "".join(f"\n\ndef a_{n}(value):\n    return value * {n} + 1\n" for n in range(1, 9))
+UNITS_B = "".join(f"\n\ndef b_{n}(value):\n    return value * {n} + 2\n" for n in range(1, 9))
+
+
+def made(
+    folder: Path,
+    before: dict[str, str],
+    after: dict[str, str],
+    settings: dict[str, str] | None = None,
+) -> dict[str, set[int]]:
+    """The lines a change touched (`changed_lines`), made for real in a new repository at
+    `folder` from the package's files `before` to those `after` (a name may hold a `/`; a file
+    left out of `after` is deleted; `.gitattributes`, at the repository's root, is the
+    repository's own), read as the script reads a pull request's: git's diff as
+    `diff_arguments` asks for it, with `settings` in the repository's git configuration
+    (`info/attributes`: that file's text)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    git = git_in(folder)
+    git("init", "-q", "-b", "main")
+
+    def write(files: dict[str, str]) -> None:
+        for name, source in files.items():
+            path = folder / name if name == ".gitattributes" else folder / "src" / "mendari" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(source.encode())
+
+    write(before)
+    git("add", "-A", ".")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    for name in set(before) - set(after):
+        (folder / "src" / "mendari" / name).unlink()
+    write(after)
+    git("add", "-A", ".")
+    git("commit", "-q", "-m", "the change")
+    for key, value in (settings or {}).items():
+        if key == "info/attributes":
+            (folder / ".git" / "info").mkdir(exist_ok=True)
+            (folder / ".git" / "info" / "attributes").write_text(value)
+        else:
+            git("config", key, value)
+
+    def read(path: str) -> str | None:
+        file = folder / path
+        return file.read_text(encoding="utf-8") if file.is_file() else None
+
+    def read_before(path: str) -> str | None:
+        shown = subprocess.run(["git", "show", f"{base}:{path}"], cwd=folder, capture_output=True)
+        return shown.stdout.decode() if shown.returncode == 0 else None
+
+    return check.changed_lines(git(*check.diff_arguments(base)), read, read_before)
+
+
+@pytest.mark.parametrize("name", ["dosé.py", "my rates.py", "naïve rates.py"])
+def test_a_file_is_held_by_its_name_whatever_git_would_quote_or_end_with_a_tab(
+    tmp_path: Path, name: str
+) -> None:
+    """The sixth re-check's finding 1: git quotes a path that holds a byte outside ASCII
+    (`core.quotePath`, on by default), `+++ "b/src/mendari/dos\\303\\251.py"`, and the script held
+    the change's lines under that quoted text, which is no file of the package: a module none of
+    whose statements ran passed. A name with a space, git ends with a tab, and the change failed
+    as "not measured". Each is now held by its name, and a module of it that nothing ran fails."""
+    held = made(tmp_path, {}, {name: UNRUN})
+    assert held == {f"src/mendari/{name}": {1, 2, 3, 4}}
+    found = check.touched(
+        {f"src/mendari/{name}": file([], [1, 2, 3, 4], [], [[2, 3], [2, 4]])}, held
+    )
+    assert check.judge_touched(found, baseline({}, complete=[])) == [
+        "the lines this change touched: 0.00% run, under 90%"
+    ]
+
+
+# The change most cases below read: two lines of a module changed three apart, and a module added.
+EDITED = NUMBERED.replace("x3 = 3", "x3 = 300").replace("x6 = 6", "x6 = 600")
+CHANGE = (
+    {"doses.py": NUMBERED},
+    {"doses.py": EDITED, "rates.py": UNRUN},
+    {"src/mendari/doses.py": {3, 6}, "src/mendari/rates.py": {1, 2, 3, 4}},
+)
+# Two functions, and two other modules in which git's default algorithm and another take other
+# lines as added, and in which the indent heuristic slides a hunk.
+B_TWICE = "def b():\n    return 2\n\n\ndef b():\n    return 2\n"
+C_AND_B = "def c():\n    if x:\n        return 3\n    return 4\n\n\ndef b():\n    return 2\n"
+ONES = "def b():\n    return 2\n\n\nx = 1\n\n\nx = 1\n"
+# Each git setting that makes git write a change otherwise (the sixth re-check's finding 1, its
+# siblings: a prefix of git's config, a name it quotes; and what this round found beside them),
+# with the change it is tried on: the settings (`info/attributes`: the repository's own
+# attributes file), the files before and after, and the lines the change touched as git's own
+# defaults read it, which the script reads whatever the settings say. The last six were read
+# rightly before: they are here so that the family is held in one place.
+GIT_SETTINGS = {
+    "the prefixes set (diff.srcPrefix, diff.dstPrefix)": (
+        {"diff.srcPrefix": "x/", "diff.dstPrefix": "y/"},
+        *CHANGE,
+    ),
+    "context between hunks three lines apart (diff.interHunkContext)": (
+        {"diff.interHunkContext": "3"},
+        *CHANGE,
+    ),
+    "every Python file without a diff (an attribute, -diff)": (
+        {"info/attributes": "*.py -diff\n"},
+        *CHANGE,
+    ),
+    "the same, by a .gitattributes the change itself brings": (
+        {},
+        CHANGE[0],
+        {**CHANGE[1], ".gitattributes": "src/mendari/*.py -diff\n"},
+        CHANGE[2],
+    ),
+    "every file a big one, which git does not diff (core.bigFileThreshold)": (
+        {"core.bigFileThreshold": "10"},
+        *CHANGE,
+    ),
+    "a text conversion, of a file's first line (diff.<driver>.textconv)": (
+        {"info/attributes": "*.py diff=first\n", "diff.first.textconv": "head -n 1"},
+        *CHANGE,
+    ),
+    "another algorithm, which takes other lines as added (diff.algorithm)": (
+        {"diff.algorithm": "histogram"},
+        {"twice.py": B_TWICE},
+        {"twice.py": C_AND_B + "\n\n" + C_AND_B},
+        {"src/mendari/twice.py": {1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16}},
+    ),
+    "the indent heuristic off, which slides a hunk (diff.indentHeuristic)": (
+        {"diff.indentHeuristic": "false"},
+        {"ones.py": ONES},
+        {"ones.py": ONES + "\n\nx = 1\n"},
+        {"src/mendari/ones.py": {8, 9, 10}},
+    ),
+    "two files renamed with an edit, past the limit of renames (diff.renameLimit)": (
+        {"diff.renameLimit": "1"},
+        {"units_a.py": UNITS_A, "units_b.py": UNITS_B},
+        {
+            "scaled_a.py": UNITS_A.replace("* 3 + 1", "* 33 + 1"),
+            "scaled_b.py": UNITS_B.replace("* 3 + 2", "* 33 + 2"),
+        },
+        {"src/mendari/scaled_a.py": {12}, "src/mendari/scaled_b.py": {12}},
+    ),
+    "no prefixes (diff.noprefix)": ({"diff.noprefix": "true"}, *CHANGE),
+    "prefixes by what is compared (diff.mnemonicPrefix)": (
+        {"diff.mnemonicPrefix": "true"},
+        *CHANGE,
+    ),
+    "context (diff.context)": ({"diff.context": "5"}, *CHANGE),
+    "renames off (diff.renames)": ({"diff.renames": "false"}, *CHANGE),
+    "colour always (color.diff)": ({"color.diff": "always"}, *CHANGE),
+    "an external diff (diff.external)": ({"diff.external": "echo"}, *CHANGE),
+}
+
+
+@pytest.mark.parametrize("setting", list(GIT_SETTINGS))
+def test_a_change_is_read_alike_whatever_git_s_settings_say(tmp_path: Path, setting: str) -> None:
+    """A machine's git settings, or the repository's attributes (a `.gitattributes` a pull request
+    itself brings among them), make git write a change otherwise: the script asks for what it
+    reads (`diff_arguments`), and reads the change as git's own defaults read it, whatever they
+    say. Before, the prefixes set held no line of the change, an attribute or a big file's
+    threshold none of a file's (git wrote "Binary files differ"), a text conversion others,
+    context between hunks ended the check in a traceback, and another algorithm, the indent
+    heuristic off or a limit of renames held other lines than CI's."""
+    settings, before, after, held = GIT_SETTINGS[setting]
+    assert made(tmp_path / "defaults", before, after) == held
+    assert made(tmp_path / "set", before, after, settings) == held
+
+
+def test_a_path_git_still_quotes_or_writes_without_its_prefix_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With `core.quotePath` off, git still quotes a name that holds a quote, a backslash or a
+    control character; read as it is written, its lines would be held under no file's name. It is
+    refused, and so is a path without the prefix asked for, by `hunks_of`, naming it; the check
+    then ends in words, exit status 2, not a traceback."""
+    added = "\n@@ -0,0 +1 @@\n+x = 1"
+    for header in ('+++ "b/src/mendari/a\\"b.py"', "+++ y/src/mendari/a.py"):
+        with pytest.raises(ValueError, match="a path git wrote otherwise than `diff_arguments`"):
+            check.hunks_of("--- /dev/null\n" + header + added)
+    assert check.hunks_of("--- /dev/null\n+++ b/src/mendari/a b.py\t" + added)[0].path == (
+        "src/mendari/a b.py"
+    )
+    git = git_in(tmp_path)
+    (tmp_path / "src" / "mendari").mkdir(parents=True)
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "src" / "mendari" / 'quote"d.py').write_text(UNRUN)
+    git("add", ".")
+    git("commit", "-q", "-m", "a module whose name git quotes")
+    measured = report({'src/mendari/quote"d.py': file([], [1, 2, 3, 4])})
+    (tmp_path / "report.json").write_text(json.dumps(measured))
+    baseline({"total": {"lines": 0.0}, "mendari": {"lines": 0.0}}, complete=[]).write(
+        tmp_path / "floors.json"
+    )
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    arguments = [
+        "--report",
+        str(tmp_path / "report.json"),
+        "--baseline",
+        str(tmp_path / "floors.json"),
+    ]
+    assert check.main([*arguments, "--base", base, "--pull-request"]) == 2
+    said = capsys.readouterr().err
+    assert said.startswith("check_coverage: the change cannot be read: a path git wrote otherwise")
+    assert '"b/src/mendari/quote\\"d.py"' in said
+
+
+# Each character `str.splitlines` ends a line at and git and Python do not, in a string; and a
+# form feed in a comment (the sixth re-check's finding 6: each passes ruff, and the check died).
+SEPARATORS = {
+    "a vertical tab": "\x0b",
+    "a form feed": "\x0c",
+    "U+001C (file separator)": "\x1c",
+    "U+001D (group separator)": "\x1d",
+    "U+001E (record separator)": "\x1e",
+    "U+0085 (next line)": "\x85",
+    "U+2028 (line separator)": "\u2028",
+    "U+2029 (paragraph separator)": "\u2029",
+}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [f'SEPARATOR = "a{c}b"\n' for c in SEPARATORS.values()] + ["LIMIT = 3  # page\x0cbreak\n"],
+    ids=[*(f"{name} in a string" for name in SEPARATORS), "a form feed in a comment"],
+)
+def test_a_line_is_what_git_ends_at_a_newline(tmp_path: Path, source: str) -> None:
+    """A change that adds a module whose first line holds a character `str.splitlines` ends a line
+    at, and git and Python do not, is read line by line as git writes it, each line by the number
+    Python gives it: before, `hunks_of` split git's line in two and the check ended in "a hunk git
+    did not write", naming neither the file nor the cause."""
+    added = source + "\n\n" + UNRUN
+    lines = len(added.split("\n")) - 1
+    assert ast.parse(added).body[-1].end_lineno == lines  # Python's lines are git's
+    assert made(tmp_path, {}, {"added.py": added}) == {
+        "src/mendari/added.py": set(range(1, lines + 1))
+    }
+
+
+def test_a_blame_s_lines_are_what_git_ends_at_a_newline() -> None:
+    """`--history` reads `git blame --line-porcelain` as `hunks_of` reads a diff: a line of the file
+    that holds U+0085 and then what reads as a header of git's is the file's line, not a header."""
+    sha = "a" * 40
+    porcelain = f'{sha} 1 1 1\nauthor t\nfilename src/mendari/a.py\n\tX = "\x85{"b" * 40} 7 9"\n'
+    assert check.blamed(porcelain) == {sha: {1}}
 
 
 # -- a pull request's run --------------------------------------------------------------------------

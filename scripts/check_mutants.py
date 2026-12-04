@@ -421,9 +421,11 @@ def one_line(text: str) -> str:
 
 def mutation_of(diff: str) -> tuple[str, str]:
     """The lines a unified diff takes out and puts in, each stripped of its indentation, so that
-    re-indenting a function changes no mutant's name."""
+    re-indenting a function changes no mutant's name. A line is what mutmut ends at a newline
+    (`get_diff_for_mutant` splits and joins its lines at "\n"), and nowhere else: a form feed or
+    U+0085 in a string ends none (`str.splitlines` would)."""
     before, after = [], []
-    for line in diff.splitlines():
+    for line in diff.split("\n"):
         if line.startswith(("---", "+++", "@@")):
             continue
         if line.startswith("-"):

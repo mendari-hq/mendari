@@ -135,8 +135,8 @@ and until then a reason the merge base already held excuses no further lowering.
 JSON report the job `coverage` keeps as its artifact, so that floors are CI's figures.
 `--summary` writes the report as Markdown (CI gives it the job's summary).
 
-Exit status: 0 when every figure holds, 1 when one does not, 2 when the report or the baseline
-cannot be read.
+Exit status: 0 when every figure holds, 1 when one does not, 2 when the report, the baseline or
+the change cannot be read.
 """
 
 from __future__ import annotations
@@ -506,15 +506,19 @@ class Hunk:
 
 
 def hunks_of(diff: str) -> list[Hunk]:
-    """The hunks of a `git diff --unified=0`, in order. A hunk is read by the counts its header
-    gives (with no context, its removed lines and then its added ones), so that a line of code
-    that begins `++ ` or `-- ` is never taken for a file's header."""
+    """The hunks of a `git diff --unified=0`, as `diff_arguments` asks git for it, in order. A
+    hunk is read by the counts its header gives (with no context, its removed lines and then its
+    added ones), so that a line of code that begins `++ ` or `-- ` is never taken for a file's
+    header. A line is what git ends at a newline, and nowhere else: a form feed, U+0085 or U+2028
+    in a string or a comment ends no line of git's, nor of Python's (`str.splitlines` would end
+    one there, the sixth re-check's finding 6). What git did not write as `diff_arguments` asks
+    is refused (`ValueError`, naming the file), never read otherwise."""
     found: list[Hunk] = []
     path: str | None = None
     old_path: str | None = None
     current = Hunk(None)
     removing = adding = number = old_number = 0
-    for line in diff.splitlines():
+    for line in diff.split("\n"):
         if line.startswith("\\"):  # "\ No newline at end of file"
             continue
         if removing and line.startswith("-"):
@@ -526,17 +530,15 @@ def hunks_of(diff: str) -> list[Hunk]:
             number += 1
             adding -= 1
         elif removing or adding:
-            raise ValueError(f"a hunk git did not write: {line!r}")
+            raise ValueError(f"`{path or old_path}`: a hunk git did not write: {line!r}")
         elif line.startswith("--- "):
-            name = line[4:]
-            old_path = None if name == "/dev/null" else name.removeprefix("a/")
+            old_path = _path_of(line[4:], "a/")
         elif line.startswith("+++ "):
-            name = line[4:]
-            path = None if name == "/dev/null" else name.removeprefix("b/")
+            path = _path_of(line[4:], "b/")
         elif line.startswith("@@"):
             hunk = _HUNK.match(line)
             if hunk is None:
-                raise ValueError(f"a hunk header git did not write: {line!r}")
+                raise ValueError(f"`{path or old_path}`: a hunk header git did not write: {line!r}")
             removing = 1 if hunk["old"] is None else int(hunk["old"])
             adding = 1 if hunk["count"] is None else int(hunk["count"])
             old_number = int(hunk["old_start"])
@@ -544,6 +546,22 @@ def hunks_of(diff: str) -> list[Hunk]:
             current = Hunk(path, old_path)
             found.append(current)
     return found
+
+
+def _path_of(name: str, prefix: str) -> str | None:
+    """A file's path, as a header line of git's diff gives it (`--- a/...`, `+++ b/...`, with
+    the prefixes `diff_arguments` asks for); None for `/dev/null`. git ends the line with a tab
+    where the name holds a space. A name it still quotes with `core.quotePath` off (one that
+    holds a quote, a backslash or a control character), and one without its prefix, are refused:
+    read so, their lines would be held under a name that is no file of the package, which
+    `touched` passes over (the sixth re-check's finding 1: `dosé.py`, quoted, was held by
+    nothing)."""
+    if name == "/dev/null":
+        return None
+    name = name.removesuffix("\t")
+    if name.startswith('"') or not name.startswith(prefix):
+        raise ValueError(f"a path git wrote otherwise than `diff_arguments` asks: {name}")
+    return name.removeprefix(prefix)
 
 
 @dataclass(frozen=True)
@@ -929,20 +947,43 @@ def merge_base_of(base: str) -> str:
 
 
 def shown(commit: str, path: str) -> str | None:
-    """A file as `commit` holds it, by its path relative to the repository; None if none."""
+    """A file as `commit` holds it, by its path relative to the repository, as UTF-8 (as
+    `checkout` reads one, whatever the locale); None if none."""
     found = subprocess.run(
-        ["git", "show", f"{commit}:{path}"], cwd=ROOT, capture_output=True, text=True
+        ["git", "show", f"{commit}:{path}"], cwd=ROOT, capture_output=True, encoding="utf-8"
     )
     return found.stdout if found.returncode == 0 else None
 
 
+def diff_arguments(merge_base: str) -> list[str]:
+    """git's arguments (after `git`) for the change from `merge_base` to HEAD in the package's
+    Python files, as `hunks_of` reads it, whatever this machine's git settings or the
+    repository's attributes say, each of which can make git write otherwise (the sixth
+    re-check's finding 1 and its family): a path as it is, not quoted (`core.quotePath`), under
+    `a/` and `b/` (`diff.noprefix`, `diff.mnemonicPrefix`, `diff.srcPrefix`, `diff.dstPrefix`); no
+    line of context, however close two hunks are (`diff.context`, `diff.interHunkContext`); every
+    file as text and as it is (a `-diff` or `binary` attribute, which a `.gitattributes` the
+    change itself brings can give, or `core.bigFileThreshold`, would leave a file's lines
+    unwritten, "Binary files differ"; a `textconv` driver or an external diff would write other
+    lines); git's own default reading of what changed (`diff.algorithm`, `diff.indentHeuristic`:
+    another algorithm takes other lines as added); and files moved followed, however many
+    (`diff.renames`, `diff.renameLimit`): a file moved and not changed adds no line."""
+    return [
+        "-c", "core.quotePath=false", "diff",
+        "--unified=0", "--inter-hunk-context=0",
+        "--text", "--no-textconv", "--no-ext-diff", "--no-color",
+        "--diff-algorithm=myers", "--indent-heuristic",
+        "-M", "-l0", "--src-prefix=a/", "--dst-prefix=b/",
+        merge_base, "HEAD", "--", f"{PACKAGE}/*.py", f"{PACKAGE}/**/*.py",
+    ]  # fmt: skip
+
+
 def git_diff(merge_base: str) -> str:
-    """The change from `merge_base` to HEAD, in the package's Python files, with moved files
-    followed (a file moved and not changed adds no line)."""
+    """The change from `merge_base` to HEAD (`diff_arguments`), as UTF-8 whatever the locale:
+    with `core.quotePath` off, git writes a path's bytes as they are."""
     return subprocess.run(
-        ["git", "diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", merge_base, "HEAD",
-         "--", f"{PACKAGE}/*.py", f"{PACKAGE}/**/*.py"],
-        cwd=ROOT, capture_output=True, text=True, check=True,
+        ["git", *diff_arguments(merge_base)],
+        cwd=ROOT, capture_output=True, encoding="utf-8", check=True,
     ).stdout  # fmt: skip
 
 
@@ -1111,7 +1152,7 @@ def blamed(porcelain: str) -> dict[str, set[int]]:
     """The lines of one file each commit last changed, from `git blame --line-porcelain`: each
     line's entry opens with the commit, its line in that commit and its line now."""
     found: dict[str, set[int]] = {}
-    for row in porcelain.splitlines():
+    for row in porcelain.split("\n"):  # git's lines, as `hunks_of` reads them
         head = _BLAME.match(row)
         if head:
             found.setdefault(head["commit"], set()).add(int(head["line"]))
@@ -1135,7 +1176,7 @@ def history(files: Mapping[str, Mapping[str, Any]], count: int) -> list[tuple[st
         for commit, lines in blamed(porcelain).items():
             lines_of.setdefault(commit, {})[path] = lines
     found: list[tuple[str, Figure]] = []
-    for change in git("log", "--first-parent", "--format=%H%x09%s", "HEAD").splitlines():
+    for change in git("log", "--first-parent", "--format=%H%x09%s", "HEAD").split("\n"):
         commit, _, subject = change.partition("\t")
         whole = Figure()
         for item in touched(files, lines_of.get(commit, {})):
@@ -1328,6 +1369,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{error.stderr}",
                 file=sys.stderr,
             )
+            return 2
+        except ValueError as error:  # what git wrote that `hunks_of` refuses to read otherwise
+            print(f"check_coverage: the change cannot be read: {error}", file=sys.stderr)
             return 2
     failures = [*unmeasured(files), *incomplete(files, baseline.complete)]
     for each in measured:

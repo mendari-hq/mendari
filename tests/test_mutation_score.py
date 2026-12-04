@@ -103,6 +103,14 @@ def test_a_mutant_is_named_by_its_function_and_its_mutation_not_its_number() -> 
     one = mutant("mendari.core.policy.x_stricter__mutmut_1", "a", "b", 1)
     two = mutant("mendari.core.policy.x_stricter__mutmut_9", "a", "b", 1)
     assert one.key == two.key  # renumbered by an edit above it: still the same mutant
+    # A line is what mutmut ends at a newline: a form feed or U+0085 in a string ends none
+    # (`str.splitlines` ended one there, and a mutation's words after it were lost).
+    for separator in ("\x0c", "\x85", "\u2028"):
+        split = diff.replace("GATES.index", f"'a{separator}b'")
+        assert check.mutation_of(split) == (
+            f"return max(one, other, key='a{separator}b')",
+            "return max(one, other, key=None)",
+        ), repr(separator)
 
 
 def test_identical_mutations_of_one_function_are_told_apart_by_their_order() -> None:
