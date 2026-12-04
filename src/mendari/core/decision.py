@@ -278,9 +278,10 @@ class CallBudget:
     its organization's quota fails its remote calls (`quota_exhausted`, `providers/base.py`
     `OVER_QUOTA`): local providers still answer, and the policy holds the decision for a
     person. `on_quota_reached` hears of each quota when the call that reaches it is counted:
-    once a day per organization, and once more only where that call's count was given back and
+    once a day per organization, and once more each time that call's count was given back and
     the quota reached again (an evaluation job at its model account's rate limit, at the
-    quota's last call: `AuditStore.give_back_call`).
+    quota's last call, each time its account turned that call away:
+    `AuditStore.give_back_call`).
     """
 
     def __init__(

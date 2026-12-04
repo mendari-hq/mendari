@@ -39,12 +39,13 @@ from typing import Any
 import httpx
 import pytest
 
-from mendari.core import tenancy
+from mendari.core import db, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import CallBudget, Decision
 from mendari.errors import (
     EvaluationCut,
+    EvaluationUnrecorded,
     JobCaseUnfinished,
     JobWaiting,
     TurnedAway,
@@ -58,6 +59,7 @@ from mendari.providers.llm import LlmProvider
 from mendari.server import agent_routes
 from tests.conftest import security_lines
 from tests.test_account_pace import Clock, steadied
+from tests.test_job_steps import always_busy
 from tests.test_store_busy import unhurried
 from tests.test_store_jobs import _copy
 from tests.test_store_uploads import ORG_A, Store, store_world
@@ -343,19 +345,25 @@ def jobs_on(
     served: Agent | None = None,
     clock: Any = time.monotonic,
     quota: int = 100_000,
+    on_quota: Callable[[str, str, int], None] | None = None,
+    deadline_s: float = 15,
 ) -> JobStore:
     """Jobs whose decisions ask the model account: one call a case, or `calls_a_case` (the
     router asked that many times less one, `repeat`, and the screen once). `served`: an agent
     this deployment serves from disk, which a job may run by its id. `quota`: the evaluation
-    calls of a model its organization may make a day (`eval_llm`)."""
-    budget = CallBudget(world.db, {"llm": 100_000}, org_limits={"eval_llm": quota})
+    calls of a model its organization may make a day (`eval_llm`), and `on_quota` hears when
+    the call that reaches it is counted, as a server's alert does. `deadline_s`: a decision's
+    deadline, which is also how long the save of a slice's cases is tried."""
+    budget = CallBudget(
+        world.db, {"llm": 100_000}, org_limits={"eval_llm": quota}, on_quota_reached=on_quota
+    )
 
     def decision_for(agent: Agent, variants: Any) -> Decision:
         decision = Decision(
             agent,
             providers=dict(variants),
             budget=budget.for_evaluation(),
-            deadline_s=15,
+            deadline_s=deadline_s,
             origin_cap=False,
         )
         if calls_a_case > 1:
@@ -858,6 +866,92 @@ def test_a_case_dropped_part_way_keeps_the_counts_of_the_calls_the_account_answe
     (refused,) = refusals
     assert isinstance(refused, JobCaseUnfinished) and account.answered == 1
     assert counts(world) == (1, 1)
+
+
+def test_a_store_too_busy_to_take_a_count_back_leaves_it_spent_and_the_slice_ends_as_it_would(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """A stated cost (ADR-0029, "Left as they are"). The count of the call a slice gave up is
+    given back before its cases are saved. A store too busy for that leaves the count spent and
+    takes nothing else from the slice: its five cases are kept, and it says when to advance
+    again, as it would have."""
+    account = InAll(5, after=30)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, clock=minute)
+    job_id = a_job(jobs, world)
+    monkeypatch.setattr(AuditStore, "give_back_call", always_busy)
+    with tenancy.acting_for(ORG_A):
+        first = jobs.advance(ORG_A, job_id)
+    assert (first["state"], first["done"]) == ("running", 5)
+    assert first["turned"].named_s == 30
+    assert counts(world) == (6, 6)  # the five answered, and the sixth's, left spent
+
+
+def test_the_count_of_a_call_given_up_is_given_back_whatever_becomes_of_the_slice_s_cases(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """The count is given back once the slice's run has ended, before its cases are saved: it
+    is no call's by then, whatever becomes of the slice. Here the save meets a busy store for
+    as long as it is tried (a writer holds the chain's lock, which the give-back does not
+    take): the slice is refused, its five cases will be decided again, and the sixth's count,
+    the call the account turned away, is given back all the same."""
+    account = InAll(5, after=30)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, clock=minute, deadline_s=0.2)
+    job_id = a_job(jobs, world)
+    monkeypatch.setattr(JobStore, "_keep", always_busy)
+    with tenancy.acting_for(ORG_A), pytest.raises(EvaluationUnrecorded) as refused:
+        jobs.advance(ORG_A, job_id)
+    assert refused.value.work == "slice" and account.answered == 5
+    assert counts(world) == (5, 5)  # the five calls made; the sixth's was given back
+
+
+def test_a_count_is_given_back_in_a_first_try_s_time_and_no_more(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock
+) -> None:
+    """The give-back comes before the save of the slice's cases, in the time that save has: its
+    waits end as a first try's do (two seconds), whatever the slice had left, so a busy store
+    costs the cases next to nothing of their own time."""
+    account = InAll(5, after=30)
+    gateway(monkeypatch, account)
+    jobs = jobs_on(world, clock=minute)
+    job_id = a_job(jobs, world)
+    given_back = AuditStore.give_back_call
+    had: list[float | None] = []
+
+    def timed(self: AuditStore, counted: Any) -> None:
+        had.append(db._left())  # how long a wait that begins now may last
+        given_back(self, counted)
+
+    monkeypatch.setattr(AuditStore, "give_back_call", timed)
+    with tenancy.acting_for(ORG_A):
+        jobs.advance(ORG_A, job_id)
+    (left,) = had
+    assert left is not None and 0 < left <= db.FIRST_TRY_S
+    assert counts(world) == (5, 5)
+
+
+@pytest.mark.parametrize(
+    ("at_once", "said"), [(False, 2), (True, 3)], ids=["as-the-console", "advanced-too-soon"]
+)
+def test_a_quota_reached_by_a_count_given_back_is_said_again_each_time_it_is_reached(
+    world: Store, monkeypatch: pytest.MonkeyPatch, minute: Clock, at_once: bool, said: int
+) -> None:
+    """A stated cost of giving a count back (ADR-0029, "Left as they are"). The quota's hook, a
+    server's alert, hears when the call that reaches the quota is counted. Here 12 cases, a
+    quota of 12 and an account that answers 11 a minute: the twelfth call reaches the quota as
+    it is counted, the account turns it away, and its count is given back; made a window later
+    it reaches the quota again, and the hook hears again. Twice as the console advances the
+    job, and once more for each advance a caller sends before the time it was told, whose call
+    is turned away, and its count given back, in the same way."""
+    account = ByTheMinute(minute, CASES - 1)
+    gateway(monkeypatch, account)
+    reached: list[tuple[str, str, int]] = []
+    jobs = jobs_on(world, clock=minute, quota=CASES, on_quota=lambda *named: reached.append(named))
+    job, refusals = advanced(jobs, a_job(jobs, world), sleep=minute.sleep, at_once=at_once)
+    assert (job["state"], job["done"]) == ("done", CASES), refusals
+    assert counts(world) == (CASES, CASES)  # each call counted once, in the end
+    assert reached == [(ORG_A, "eval_llm", CASES)] * said
 
 
 @pytest.fixture

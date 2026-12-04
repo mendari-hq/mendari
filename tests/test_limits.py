@@ -766,6 +766,27 @@ def test_a_count_made_just_before_midnight_is_given_back_on_its_own_day(
         assert store.org_usage("north") == {"llm": 0} and store.usage("llm") == 0
 
 
+def test_a_count_is_made_on_the_day_its_budget_read_whatever_day_it_is_a_moment_later(
+    store: AuditStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Midnight falls between the budget's read of the day and the store's count. The count is
+    made on the day the budget read, the one it names in what it counted (`Counted.day`), never
+    on a day the store reads for itself a moment later: what is given back is then taken off
+    the row the count is on."""
+    from datetime import date
+
+    days = iter([date(2026, 12, 3)])  # the budget's one read; midnight has passed at any later
+    monkeypatch.setattr(clock, "today", lambda: next(days, date(2026, 12, 4)))
+    budget = CallBudget(store, {"llm": 10}, org_limits={"llm": 5})
+    with tenancy.acting_for("north"):
+        counted = budget.acquire("llm")
+    assert counted is not None and counted.day == "2026-12-03"
+    assert store.org_usage("north") == {} and store.usage("llm") == 0  # nothing on the 4th
+    store.give_back_call(counted)
+    monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 3))
+    assert store.org_usage("north") == {"llm": 0} and store.usage("llm") == 0
+
+
 def test_a_call_the_budget_refuses_spends_no_quota(store: AuditStore) -> None:
     """A remote call is counted against its organization's quota and the deployment's daily
     budget together, before it is made: refused by either, it is counted by neither. Before,

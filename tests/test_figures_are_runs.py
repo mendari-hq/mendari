@@ -419,6 +419,10 @@ def test_an_llm_variant_s_temperature_was_fitted_on_the_cases_the_deployment_let
         fitted()
     cut(refused, "calibration")
     assert "is not the one these cases give" in str(refused.value)
+    # Each record has a meter of its own (re-check 5, n6) and the fit still adds them up: its
+    # refusal counts every call it began, the six the model answered and the one the deployment
+    # stopped as it was sent.
+    assert refused.value.calls_unkept == 7
     kept_all_the_same()
     kept = fitted()
     assert kept["failures"] == {"unavailable": 4}

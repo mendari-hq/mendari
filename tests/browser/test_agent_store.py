@@ -293,6 +293,7 @@ def test_evaluate_pressed_again_after_a_job_s_refusal_goes_on_with_that_job(site
     digest = copy(page)
     made: list[str] = []  # each job the console made
     advanced: list[str] = []  # each advance it sent, by the job's id
+    held: list[Any] = []  # the second advance, until the test has read the button meanwhile
 
     def a_job_made(route: Any) -> None:
         if route.request.method == "POST":
@@ -301,11 +302,13 @@ def test_evaluate_pressed_again_after_a_job_s_refusal_goes_on_with_that_job(site
 
     def refused_once(route: Any) -> None:
         advanced.append(route.request.url.split("/jobs/")[1].split("/")[0])
-        if len(advanced) > 1:
+        if len(advanced) == 2:
+            held.append(route)
+        elif len(advanced) > 2:
             route.continue_()
-            return
-        headers = {"content-type": "application/json", "cache-control": "no-store"}
-        route.fulfill(status=429, headers=headers, body=json.dumps(CASE_UNFINISHED))
+        else:
+            headers = {"content-type": "application/json", "cache-control": "no-store"}
+            route.fulfill(status=429, headers=headers, body=json.dumps(CASE_UNFINISHED))
 
     page.route("**/api/store/jobs", a_job_made)
     page.route("**/api/store/jobs/*/advance", refused_once)
@@ -326,10 +329,71 @@ def test_evaluate_pressed_again_after_a_job_s_refusal_goes_on_with_that_job(site
     expect(asked.get_by_role("button", name="Evaluate", exact=True)).to_have_count(0)
     expect(asked.get_by_label("Dataset")).to_be_disabled()
     again.click()
+    # While it advances the job, the action says so in its own name, not in its first one.
+    expect(asked.get_by_role("button", name="Advance again…", exact=True)).to_be_disabled()
+    for _ in range(200):
+        if held:
+            break
+        page.wait_for_timeout(25)
+    held.pop().continue_()
     expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
     expect(dialog(page)).to_have_count(0)
     assert len(made) == 1, "pressed again, the dialog made a second job, which starts over"
     assert len(set(advanced)) == 1 and len(advanced) >= 2  # the one job, advanced again
+
+
+def test_a_job_that_ended_failed_leaves_the_evaluate_dialog_to_start_another(site: Site) -> None:
+    """The other end of R5-5. A job that ended failed is over, and nothing advances it: the
+    dialog says why, its action reads "Evaluate" again, on a dataset that can be chosen again,
+    and pressed, it makes a new job, which runs to its report."""
+    roles = ["agent_author", "viewer"]
+    page = site.window(
+        person(site, sub="aria", email="aria@example.org", org=CLINIC_B, roles=roles)
+    )
+    digest = copy(page)
+    made: list[str] = []  # each job the console made
+    advanced: list[str] = []  # each advance it sent, by the job's id
+
+    def a_job_made(route: Any) -> None:
+        if route.request.method == "POST":
+            made.append(route.request.url)
+        route.continue_()
+
+    def failed_at_first(route: Any) -> None:
+        job = route.request.url.split("/jobs/")[1].split("/")[0]
+        advanced.append(job)
+        if len(advanced) > 1:
+            route.continue_()
+            return
+        ended = {"id": job, "state": "failed", "done": 0, "total": 12}
+        ended["error"] = "its agent is no longer in the store"
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=200, headers=headers, body=json.dumps(ended))
+
+    page.route("**/api/store/jobs", a_job_made)
+    page.route("**/api/store/jobs/*/advance", failed_at_first)
+    page.goto("about:blank")
+    page.goto("/#agents")
+    expect(page.locator("#agents-body")).not_to_have_attribute("aria-busy", "true")
+    card = page.locator(f'article[data-waiting="{digest}"]')
+    card.get_by_role("button", name="Evaluate…").click()
+    asked = dialog(page)
+    asked.get_by_label("Dataset").select_option("test")
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    expect(asked.locator(".error")).to_contain_text(
+        "The evaluation stopped: its agent is no longer in the store."
+    )
+    assert len(made) == 1 and len(advanced) == 1
+    # The job is over: the action is to evaluate again, and the dataset can be chosen again.
+    again = asked.get_by_role("button", name="Evaluate", exact=True)
+    expect(again).to_be_visible()
+    expect(asked.get_by_role("button", name="Advance again", exact=True)).to_have_count(0)
+    expect(asked.get_by_label("Dataset")).to_be_enabled()
+    again.click()
+    expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
+    expect(dialog(page)).to_have_count(0)
+    assert len(made) == 2, "a job that had ended was advanced again, where a new one was due"
+    assert len(set(advanced)) == 2  # the job that ended, and the new one
 
 
 def test_the_evaluate_dialog_says_how_far_the_job_is_while_it_waits(site: Site) -> None:

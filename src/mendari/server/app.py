@@ -1006,8 +1006,9 @@ def watch_store(store: AuditStore | Any) -> None:
 
 
 def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached:
-    """What happens the first time an organization reaches a daily quota (once a day, whichever
-    instance counts that call): a `quota.reached` line in the security log (the limit as its
+    """What happens when an organization reaches a daily quota (once a day, whichever instance
+    counts that call; again only where that call's count was given back and the quota reached
+    again, `CallBudget`): a `quota.reached` line in the security log (the limit as its
     `count`) and, with `MENDARI_ALERT_WEBHOOK`, one alert (`mendari.alerts`) with the
     organization, the metric and the limit (no case data), recorded. One try on the decision's
     path (its timeout QUOTA_ALERT_TIMEOUT_S); one that fails stays `pending` for `retry_due`

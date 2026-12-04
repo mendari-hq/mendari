@@ -910,7 +910,9 @@ Left as they are:
   tried) leaves it spent.
 - The quota's alert is said when the call that reaches the quota is counted. Where that call's
   count is given back (a job at its account's limit, at the quota's last call) and the quota is
-  reached again when the job makes the call, it is said again: twice in a day, a window apart.
+  reached again when the job makes the call, it is said again: twice in a day as the console
+  advances the job, a window apart, and once more for each advance a caller sends before the
+  time it was told, whose call is turned away, and its count given back, in the same way.
 - A run its account's limit cut (the evaluation route past its 130 s, a command at a limit
   counted by the hour) has counted the call it gave up, beside the calls it made: one count,
   unbilled. Nothing of such a run is kept, so nothing gives that count back; a job gives it

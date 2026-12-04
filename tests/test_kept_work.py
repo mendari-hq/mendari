@@ -36,7 +36,8 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from mendari.core.audit import AuditStore
+from mendari.core import clock
+from mendari.core.audit import AuditStore, Counted
 from mendari.core.db import keeping, kept, repeatable
 from mendari.errors import (
     EvaluationCut,
@@ -125,10 +126,16 @@ def test_a_statement_that_changes_no_row_keeps_nothing(store: AuditStore) -> Non
 
 def test_what_counts_a_request_s_spending_is_no_part_of_what_it_kept(store: AuditStore) -> None:
     """A rate's bucket, a budget and an organization's quota, a principal's daily cap, the usage
-    ledger: asked again, the request spends again, and keeps nothing twice."""
+    ledger: asked again, the request spends again, and keeps nothing twice. Nor is a count
+    given back anything kept (a job's slice gives back the count of the call its account
+    turned away, and a busy store met after that is still one to send the request again to)."""
     with keeping():
         assert store.rate_take("kept-bucket", 1000, 10_000, now=1) is None
+        day = clock.today().isoformat()
         store.consume_call("llm", budget=True, daily_limit=None, quota=("default", "llm", 5))
+        store.consume_call("llm", budget=True, daily_limit=None, quota=("default", "llm", 5))
+        store.give_back_call(Counted(day, "llm", ("default", "llm")))
+        assert store.usage("llm") == 1 and store.org_usage("default") == {"llm": 1}
         assert store.consume_org("default", "decisions", daily_limit=5) == 1
         assert store.consume_principal("someone", daily_limit=5) == 1
         store.add_usage("decision", {"llm": Metered(calls=1, priced=1)})
