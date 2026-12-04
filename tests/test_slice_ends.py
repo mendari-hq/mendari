@@ -694,3 +694,28 @@ def test_every_refusal_of_a_slice_says_it_in_the_job_s_own_words() -> None:
         work = named.get("work")
         assert isinstance(work, ast.Constant) and work.value == "slice"
         assert "said" in named and "paid_again" in named
+
+
+def test_a_stop_after_a_slice_s_last_case_writes_the_job_s_report(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+) -> None:
+    """A stop that came as the job's last case was answered, its decision returning before the
+    drain ended: every case was decided whole, so nothing was cut, and the report, the job's
+    next step, is written then, where the slice said it was "cut short before its next case"
+    (there was none) and left the report to the next call."""
+    way = Way("a stop as the job's last case is answered", status=200, again=False, error=None,
+              lost=0, said=())  # fmt: skip
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, account, _):
+        author = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": LLM}
+        made = world.client.post("/api/store/jobs", json=body, headers=author)
+        account.at.update({CASES * CALLS_A_CASE: stopped_as_answered(30)})
+        first = world.client.post(ADVANCE.format(made.json()["id"]), headers=author)
+        deadline._STOP = None
+        assert first.status_code == 200, first.text
+        job = first.json()
+        assert (job["state"], job["done"]) == ("done", CASES) and job["report_id"], job
+        assert account.answered == CASES * CALLS_A_CASE  # each call paid for once

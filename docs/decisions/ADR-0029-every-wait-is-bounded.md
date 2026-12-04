@@ -1166,7 +1166,8 @@ Left as they are:
   calls, where it had any paid for, the job pays for again when a person advances it. A stop
   drops the case under way at the signal unless its decision returned before the drain ended,
   and a case whose decision returned after (its call perhaps cut at the drain's end) is dropped,
-  with every call it made. A save that cannot complete (the database busy until the slice's
+  with every call it made; a stop that came once the slice had decided every case the job had
+  left, each whole, cut nothing, and the slice writes the job's report. A save that cannot complete (the database busy until the slice's
   claim ends) keeps none of the slice's cases, and where they had calls paid for, the job pays
   for them again when a person advances it.
 - With a long decision deadline a slice has little of its time left to start cases in and none

@@ -496,7 +496,9 @@ class JobStore:
         kept_now = 0 if whole is None else len(whole.lines)
         kept = done + kept_now
         ended, turned = part.ended, part.turned
-        if ended is None:
+        if ended is None or (not part.under_way and kept >= total):
+            # Nothing of it was cut: it ended at its time, or a stop came once it had decided
+            # every case the job had left, each whole, and the report is the job's next step.
             if kept >= total:
                 return self._report(org, job_id, total)
             assert shown is not None  # a slice that ended at its time decided a case at least
