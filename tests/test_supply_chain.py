@@ -415,7 +415,14 @@ BY_NAME = {"pull", "save"}
 # `defaults.run.shell` of `docker run ... {0}` started another Postgres unread).
 GITHUB_SHELLS = {"bash", "sh", "pwsh", "python", "cmd", "powershell"}
 # The commands of skopeo a workflow runs: a copy is read (`_copied`), and the others start nothing.
+# A copy's options that take a value, and those that take none: any other fails, so that the two
+# images a copy reads are never taken from an option's value.
 SKOPEO_COMMANDS = {"copy", "inspect", "--version"}
+SKOPEO_VALUE_OPTIONS = {
+    "--override-arch", "--override-os", "--override-variant", "--digestfile", "--authfile",
+    "--format",
+}  # fmt: skip
+SKOPEO_FLAGS = {"--all", "-a", "--quiet", "-q", "--preserve-digests"}
 # Where a step's local action (`uses: ./...`) is read from: the repository's root.
 REPOSITORY = ROOT
 COMPOSE_QUIET = {"logs", "exec", "down", "ps", "config", "pull", "stop", "rm", "kill"}
@@ -720,9 +727,17 @@ def _step_started(
                     yield image, where
             built.update(_bound(arguments))
             archives.update(_written(arguments))
-        elif program == "skopeo":
+            continue
+        if program == "skopeo":  # read, and held as any other command naming Postgres is
             yield from ((image, where) for image in _copied(arguments, said, built, archives))
-        elif POSTGRES_WORD.search(" ".join(words)) and program not in POSTGRES_CLIENTS:
+        # A copy after another program (`xargs skopeo copy`), read as eb5628d5's scan of a script's
+        # words read one, wherever its two words stood.
+        for at in range(1, len(words) - 1):
+            named = words[at].rsplit("/", 1)[-1] == "skopeo" and words[at + 1] == "copy"
+            if program != "skopeo" and named:
+                copied = _copied(words[at + 1 :], said, built, archives)
+                yield from ((image, where) for image in copied)
+        if POSTGRES_WORD.search(" ".join(words)) and program not in POSTGRES_CLIENTS:
             assert (program, " ".join(arguments)) in CLIENT_TOOLS, (
                 f"{said}: names Postgres in a command this test does not read"
             )
@@ -800,8 +815,10 @@ def _bound(arguments: list[str]) -> set[str]:
 
 
 def _written(arguments: list[str]) -> set[str]:
-    """The archives a build writes (`--output` or `-o`, its `dest=`), each as the shell names it."""
-    if not ("build" in arguments[:1] or arguments[1:2] == ["build"]):
+    """The archives a build writes (`--output` or `-o`, its `dest=`), each as the shell names it: a
+    build as `_tool_images` reads one (`build`, `buildx build`, `image build`)."""
+    command = arguments[0] if arguments else ""
+    if not (command == "build" or (command in ("buildx", "image") and arguments[1:2] == ["build"])):
         return set()
     found = set()
     for at, word in enumerate(arguments):
@@ -825,7 +842,18 @@ def _copied(arguments: list[str], said: str, built: set[str], archives: set[str]
     assert command in SKOPEO_COMMANDS, f"{said}: a command of skopeo's this test does not read"
     if command != "copy":
         return
-    source, destination = [word for word in arguments[1:] if not word.startswith("-")][-2:]
+    images, at = [], 1
+    while at < len(arguments):
+        option = arguments[at].partition("=")[0]
+        if not option.startswith("-"):
+            images.append(arguments[at])
+        elif option in SKOPEO_VALUE_OPTIONS and "=" not in arguments[at]:
+            at += 1
+        elif option not in SKOPEO_VALUE_OPTIONS | SKOPEO_FLAGS:
+            pytest.fail(f"{said}: skopeo copy option {option!r}: read it here")
+        at += 1
+    assert len(images) == 2, f"{said}: a copy of {images}, not from one image to one"
+    source, destination = images
     if source.startswith("docker://"):
         yield source.removeprefix("docker://")
     if destination.startswith("docker-daemon:"):
@@ -1123,6 +1151,21 @@ ANOTHER_POSTGRES: dict[str, str | dict[str, Any]] = {
         "docker run -d mendari-engine:x"
     ),
     "a command of skopeo's this test does not read": "skopeo sync --src docker --dest dir pg /tmp",
+    "pgvector copied by skopeo, an option's value written after its two images": (
+        f"skopeo copy docker://{PGVECTOR} docker://python:3.12 --digestfile /tmp/d"
+    ),
+    "16.15 copied by skopeo, an option's value written after its two images": (
+        f"skopeo copy docker://postgres:16-alpine{OLD} docker://python:3.12 --digestfile /tmp/d"
+    ),
+    "pgvector copied by skopeo, run through xargs": (
+        f"echo x | xargs skopeo copy docker://{PGVECTOR} docker://ghcr.io/example/pg:1"
+    ),
+    "Postgres named in a skopeo command that starts nothing": (
+        f"skopeo inspect docker://postgres:16-alpine{OLD}"
+    ),
+    "a skopeo copy option this test does not read": (
+        "skopeo copy --src-cert-dir /certs docker://python:3.12 docker://ghcr.io/example/py:1"
+    ),
     "pgvector started by the step's shell": {
         "steps": [{"run": "pg_isready -h 127.0.0.1", "shell": f"docker run -d {PGVECTOR} {{0}}"}]
     },
