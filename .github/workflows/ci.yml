@@ -580,10 +580,10 @@ jobs:
             echo "::add-mask::$key"
             echo "$name=$key" >> "$GITHUB_ENV"
           done
-      - run: docker compose --profile signin up -d --build --wait engine launcher engine-signin
+      - run: docker compose -f docker-compose.yml --profile signin up -d --build --wait engine launcher engine-signin
       - name: Wait until the workflow has seeded the demo agent's portal messages
         run: |
-          docker compose up -d workflow
+          docker compose -f docker-compose.yml up -d workflow
           for i in $(seq 1 60); do
             total=$(curl -s -H 'cache-control: no-cache' \
               'http://127.0.0.1:8080/fhir/Communication?_tag=https%3A%2F%2Fmendari.co%2Ffhir%2Fsandbox%7Csynthetic&_summary=count' \
@@ -612,7 +612,7 @@ jobs:
         # hook for the seeded messages with its own ES384 tokens, as an EHR does. Any answer but
         # a 200, a hook answer that is not CDS Hooks', or a card saying a read failed, fails the
         # job.
-        run: docker compose --profile signin run --rm -T --use-aliases cds-client
+        run: docker compose -f docker-compose.yml --profile signin run --rm -T --use-aliases cds-client
       - if: failure()
         run: docker compose --profile signin logs --tail 200
 

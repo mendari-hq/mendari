@@ -168,7 +168,8 @@ def test_every_action_is_pinned_to_a_commit_with_its_version(path: Path) -> None
     # The line scan saw every step that uses an action (none hides in YAML flow style): each
     # but the local one (`uses: ./`, the repository's own action.yml, whose own steps
     # tests/test_ci_action.py holds to the same rule).
-    used = [step["uses"] for step in _steps(path) if "uses" in step]
+    jobs = _workflow(path)["jobs"].values()  # a job that calls a workflow `uses:` it too
+    used = [held["uses"] for held in [*_steps(path), *jobs] if "uses" in held]
     assert pinned == sum(1 for action in used if not action.startswith("./")), path.name
 
 
@@ -335,11 +336,16 @@ def test_every_compose_image_is_pinned_by_digest(path: Path) -> None:
 
 # Each image a workflow is meant to start, by its repository as the workflow writes it, and why.
 # Started by a container tool, a job's `services:` or `container:`, an action, BuildKit (an SBOM's
-# generator) or a compose file a workflow brings up. Postgres is none of them: CI starts the
-# installs' (`INSTALLS`), written as they write it. Any other image a workflow starts fails, so
-# another Postgres, by any name, from any registry or mirror, or another build of it, fails (the
-# seventh re-check's finding 8).
+# generator) or a compose file a workflow brings up; and each base an image a workflow or a
+# compose file builds is built from, as its Dockerfile writes it (the eighth re-check's finding 4).
+# Postgres is none of them: CI starts the installs' (`INSTALLS`), written as they write it. Any
+# other image a workflow starts fails, so another Postgres, by any name, from any registry or
+# mirror, or another build of it, fails (the seventh re-check's finding 8).
 OTHER_IMAGES = {
+    "python": "the engine image's base, Python on Debian (`Dockerfile`)",
+    "ghcr.io/astral-sh/uv": "uv, whose binary the engine image's build copies (`Dockerfile`)",
+    "ruby": "the scripted Inferno image's base (`sandbox/inferno/scripted/Dockerfile`)",
+    "scratch": "no image: the sources image's empty base (`licenses/image/sources.Dockerfile`)",
     "edoburu/pgbouncer": "PgBouncer, in front of the test Postgres for the round trips' pooled run",
     "ghcr.io/zaproxy/zaproxy": "the ZAP scanner the security jobs run",
     "ghcr.io/navikt/mock-oauth2-server": "an OpenID provider for the sign-in tests",
@@ -358,12 +364,28 @@ OTHER_IMAGES = {
 # 8: `docker container run` and `podman run` started an image unread).
 CONTAINER_TOOLS = {"docker", "podman", "nerdctl"}
 QUIET = {
-    "build", "buildx", "logs", "exec", "ps", "inspect", "network", "stop", "rm", "rmi", "images",
-    "image", "pull", "push", "tag", "login", "logout", "save", "load", "volume", "version", "info",
-    "cp", "kill", "wait",
+    "logs", "exec", "ps", "inspect", "network", "stop", "rm", "rmi", "images", "image", "pull",
+    "push", "tag", "login", "logout", "save", "load", "volume", "version", "info", "cp", "kill",
+    "wait",
 }  # fmt: skip
-COMPOSE_QUIET = {"build", "logs", "exec", "down", "ps", "config", "pull", "stop", "rm", "kill"}
+COMPOSE_QUIET = {"logs", "exec", "down", "ps", "config", "pull", "stop", "rm", "kill"}
 COMPOSE_OPTIONS = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--ansi"}
+# A compose command that starts containers or builds images: it names each file it reads with
+# `-f` (the eighth re-check's finding 4: with none, Compose reads `compose.yaml` before
+# `docker-compose.yml`, and `COMPOSE_FILE`, its documented behaviour).
+COMPOSE_STARTS = ("up", "run", "create", "start")
+COMPOSE_READS = (*COMPOSE_STARTS, "build")
+# The options of a build (`docker build`, `docker buildx build`, `docker image build`) that take a
+# value, and those that take none. Any other fails, so that no base is named where this test does
+# not read it (`--build-context`, which can name an image, fails so).
+BUILD_VALUE_OPTIONS = {
+    "-f", "--file", "-t", "--tag", "--platform", "--build-arg", "--attest", "--output", "-o",
+    "--target", "--label", "--progress", "--provenance", "--sbom", "--iidfile", "--metadata-file",
+}  # fmt: skip
+BUILD_FLAGS = {"--push", "--load", "--pull", "--no-cache", "-q", "--quiet", "--rm"}
+# What moves a script to another folder, from which the files a compose command or a build reads
+# would be others (the eighth re-check's finding 4: `cd deploy/pg-old && docker compose up -d`).
+FOLDER_MOVERS = {"cd", "pushd", "popd"}
 # Programs that start containers, clusters or databases otherwise, which no workflow runs; one
 # that does fails until this test reads it. And Postgres's own programs that start a server, the
 # runner's service managers, and its package managers, whose installs of Postgres are held to the
@@ -457,11 +479,17 @@ def _container_image(arguments: list[str]) -> str:
     return arguments[at]
 
 
-def _compose_images(arguments: list[str], folder: Path) -> Iterator[tuple[str, bool]]:
+def _compose_images(
+    arguments: list[str], folder: Path, said: str, unknown: str
+) -> Iterator[tuple[str, bool]]:
     """The images `docker compose ARGUMENTS` starts, each with whether the compose file builds
-    it: every service of each file it is given (`-f`; `docker-compose.yml` in `folder` if none),
-    where its command starts containers (`up`, `run`, `create`, `start`); none where it does not
-    (`COMPOSE_QUIET`). Any other command, option or file the test does not read fails."""
+    it: every service of each file it names with `-f`, from `folder`, where its command starts
+    containers (`COMPOSE_STARTS`); and where it starts or builds them (`COMPOSE_READS`), every
+    base each service it builds is built from (`_built_from`), as images it starts. A command
+    that starts none (`COMPOSE_QUIET`) is not read. One that reads a file and names none with
+    `-f`, or runs where the folder is not known (`unknown`: the step moved, or its job or the
+    workflow has a default folder), fails; so does any other command, option or file the test
+    does not read."""
     files: list[str] = []
     at = 0
     while at < len(arguments) and arguments[at].startswith("-"):
@@ -472,19 +500,95 @@ def _compose_images(arguments: list[str], folder: Path) -> Iterator[tuple[str, b
     command = arguments[at] if at < len(arguments) else ""
     if command in COMPOSE_QUIET:
         return
-    assert command in ("up", "run", "create", "start"), f"compose {command!r}: read it here"
-    for name in files or ["docker-compose.yml"]:
-        compose = yaml.safe_load((folder / name).read_text())
+    assert command in COMPOSE_READS, f"compose {command!r}: read it here"
+    assert files, (
+        f"{said}: names no compose file with -f, so which it reads is Compose's choice "
+        "(`compose.yaml` before `docker-compose.yml`, or `COMPOSE_FILE`): name each, from the "
+        "repository's root"
+    )
+    assert not unknown, (
+        f"{said}: {unknown}, so the files it reads are not known: name them from the "
+        "repository's root"
+    )
+    for name in files:
+        path = folder / name
+        compose = yaml.safe_load(path.read_text())
         assert "include" not in compose, f"{name}: an included file, which this test does not read"
         services = compose["services"]
         built = {held["image"] for held in services.values() if "build" in held and "image" in held}
         for service, held in services.items():
             assert "extends" not in held, f"{name}: {service} extends another, unread here"
+            if "build" in held:
+                build = held["build"]
+                build = {"context": build} if isinstance(build, str) else build
+                unread = set(build) - {"context", "dockerfile", "args", "target"}
+                assert not unread, f"{name}: {service} builds with {sorted(unread)}, unread here"
+                context = path.parent / build.get("context", ".")
+                said_ = f"{said}: {name}: {service}"
+                for base in _built_from(context / build.get("dockerfile", "Dockerfile"), said_):
+                    yield base, False
+            if command not in COMPOSE_STARTS:
+                continue
             if "image" in held or "build" in held:
                 image = held.get("image", f"{name}:{service}")
                 yield image, "build" in held or image in built  # one a service of the file builds
             else:
                 pytest.fail(f"{name}: {service} names no image and builds none")
+
+
+def _built_from(dockerfile: Path, said: str) -> list[str]:
+    """The images a Dockerfile builds from: each `FROM` base but a stage of its own, and each image
+    a `COPY --from=` or a `RUN --mount=...,from=` takes files from (the eighth re-check's finding
+    4: an image a workflow built from another Postgres passed, as built). One written with a
+    variable is given as written, and fails as no image the lists name."""
+    path = dockerfile.resolve()
+    assert path.is_file(), f"{said}: builds from {dockerfile}, which this test cannot read"
+    stages: set[str] = set()
+    found: list[str] = []
+    for line in path.read_text().replace("\\\n", " ").splitlines():
+        words = line.split()
+        instruction = words[0].upper() if words else ""
+        options = [word for word in words[1:] if word.startswith("--")]
+        if instruction == "FROM":
+            rest = [word for word in words[1:] if not word.startswith("--")]
+            found += [rest[0]] if rest[0] not in stages else []
+            if len(rest) == 3 and rest[1].upper() == "AS":
+                stages.add(rest[2])
+        sources = [
+            option.removeprefix("--from=") for option in options if option.startswith("--from=")
+        ]
+        sources += [
+            part.removeprefix("from=")
+            for option in options
+            if option.startswith("--mount=")
+            for part in option.removeprefix("--mount=").split(",")
+            if part.startswith("from=")
+        ]
+        found += [source for source in sources if source not in stages and not source.isdigit()]
+    return found
+
+
+def _build_images(arguments: list[str], folder: Path, said: str, unknown: str) -> list[str]:
+    """The images a build (`docker build`, `docker buildx build`, `docker image build`, past its
+    command) builds from (`_built_from`): its Dockerfile, named with `-f` from `folder`, or its
+    context's own. Each option is read as `BUILD_VALUE_OPTIONS` or `BUILD_FLAGS` says, or the
+    test fails, and so does a build where the folder is not known (`unknown`)."""
+    assert not unknown, f"{said}: {unknown}, so the Dockerfile it reads is not known"
+    dockerfile, contexts, at = "", [], 0
+    while at < len(arguments):
+        option, _, value = arguments[at].partition("=")
+        if not option.startswith("-"):
+            contexts.append(arguments[at])
+        elif option in BUILD_VALUE_OPTIONS:
+            if not value:
+                at += 1
+                value = arguments[at]
+            dockerfile = value if option in ("-f", "--file") else dockerfile
+        elif option not in BUILD_FLAGS:
+            pytest.fail(f"{said}: build option {option!r}: read it here")
+        at += 1
+    assert len(contexts) == 1, f"{said}: a build of {contexts}, not of one context"
+    return _built_from(folder / (dockerfile or f"{contexts[0]}/Dockerfile"), said)
 
 
 def _started(path: Path) -> Iterator[tuple[str, str]]:
@@ -495,16 +599,24 @@ def _started(path: Path) -> Iterator[tuple[str, str]]:
     (`UNREAD_TOOLS`), Postgres's server, a service manager, and a package manager's install of
     Postgres beyond its client tools each fail, or are read."""
     built = {_shell_name(tag) for script in _scripts(path) for tag in _docker_built_tags(script)}
-    for job_name, job in _workflow(path)["jobs"].items():
+    workflow = _workflow(path)
+    for job_name, job in workflow["jobs"].items():
         where = f"{path.name}: {job_name}"
         for image, _ in _job_images(job):
             if _shell_name(image) not in built:
                 yield image, where
+        defaults = [
+            f"{level}'s `defaults.run.working-directory`"
+            for level, held in (("the workflow", workflow), ("the job", job))
+            if "working-directory" in held.get("defaults", {}).get("run", {})
+        ]
         for step in job.get("steps", []):
             folder = ROOT / step.get("working-directory", ".")
             script = step.get("run", "")
             for generator in re.findall(r"type=sbom,generator=([^\s\",]+)", script):
                 yield generator, where
+            moves = [" ".join(w) for w in _commands(script) if _program(w)[0] in FOLDER_MOVERS]
+            unknown = f"`{moves[0]}` moves the step" if moves else ", ".join(defaults)
             for words in _commands(script):
                 program, arguments = _program(words)
                 said = f"{where}: `{' '.join(words)}`"
@@ -514,7 +626,7 @@ def _started(path: Path) -> Iterator[tuple[str, str]]:
                 if program in PACKAGE_MANAGERS and POSTGRES_WORD.search(" ".join(arguments)):
                     assert (program, " ".join(arguments)) in CLIENT_TOOLS, f"{said}: not a client"
                 if program in CONTAINER_TOOLS:
-                    for image, builds in _tool_images(arguments, folder, said):
+                    for image, builds in _tool_images(arguments, folder, said, unknown):
                         if not builds and _shell_name(image) not in built:
                             yield image, where
                 elif POSTGRES_WORD.search(" ".join(words)) and program not in POSTGRES_CLIENTS:
@@ -523,19 +635,29 @@ def _started(path: Path) -> Iterator[tuple[str, str]]:
                     )
 
 
-def _tool_images(arguments: list[str], folder: Path, said: str) -> Iterator[tuple[str, bool]]:
+def _tool_images(
+    arguments: list[str], folder: Path, said: str, unknown: str
+) -> Iterator[tuple[str, bool]]:
     """The images a container tool's command starts, each with whether it is built there: a
-    `run` or a `create`, as itself or under `container`; a compose file brought up; none for a
-    command that starts none (`QUIET`). Any other command fails."""
+    `run` or a `create`, as itself or under `container`; a compose file brought up; and what a
+    build builds from (`docker build`, `buildx build`, `image build`: each base is an image it
+    starts); none for a command that starts none (`QUIET`). Any other command fails, and so does
+    one that reads a file where the folder is not known (`unknown`)."""
     if arguments[:1] == ["container"]:
         arguments = arguments[1:]
     command = arguments[0] if arguments else ""
     if command in ("run", "create"):
         yield _container_image(arguments[1:]), False
     elif command == "compose":
-        yield from _compose_images(arguments[1:], folder)
+        yield from _compose_images(arguments[1:], folder, said, unknown)
+    elif command == "build" or (command in ("buildx", "image") and arguments[1:2] == ["build"]):
+        start = 1 if command == "build" else 2
+        for base in _build_images(arguments[start:], folder, said, unknown):
+            yield base, False
     else:
-        assert command in QUIET, f"{said}: a command of a container tool this test does not read"
+        assert command in QUIET and command != "buildx", (
+            f"{said}: a command of a container tool this test does not read"
+        )
 
 
 def _job_images(job: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -594,9 +716,15 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     of it, by `docker container run` or `podman run`, the runner's own). It fails closed now:
     every image a workflow starts, by any tool, action or compose file, is accounted for, as
     written; every command that could start a Postgres or name one is read (`_started`), and so
-    is every other place a workflow names one (`_named_otherwise`). It reads a workflow's own
-    lines: a command run through another program (`bash -c`, `xargs`, a script the step runs) is
-    not read, nor a program its lists do not name (a limit). Dependabot reads the compose files
+    is every other place a workflow names one (`_named_otherwise`). The eighth's finding 4: it
+    read a compose file Compose would not, and passed whatever a workflow built. A compose command
+    that starts containers or builds names each file with `-f` from a folder the test knows (no
+    `cd` or `pushd` in its step, no default folder for its job or workflow, none of Compose's own
+    `COMPOSE_` variables set); every base of every image a workflow or a compose file builds is
+    an image it starts (`_built_from`); and a job that calls a workflow of another repository
+    calls an action of `ACTIONS`. It reads a workflow's own lines: a command run through another
+    program (`bash -c`, `xargs`, a script the step runs) is not read, nor a program its lists do
+    not name (a limit). Dependabot reads the compose files
     and none of CI's lines, so a pull request of its own that moves only the installs fails here
     until a person moves CI's lines with them (`.github/dependabot.yml` says so)."""
     shipped = {
@@ -605,6 +733,14 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
         for service in yaml.safe_load(path.read_text())["services"].values()
         if _repository(service.get("image", "")) == "postgres"
     }
+    # Compose's own variables change which file it reads, and what: none is set in a workflow, in
+    # an `env:` at any level, a script's assignment, or a line written to `$GITHUB_ENV`.
+    composing = [
+        f"{path.name}: {each}"
+        for path in WORKFLOWS
+        for each in re.findall(r"\bCOMPOSE_[A-Z_]+", json.dumps(_workflow(path)))
+    ]
+    assert not composing, f"a workflow sets Compose's own variables: {composing}"
     assert len(shipped) == 1, shipped
     started = [(image, where) for path in WORKFLOWS for image, where in _started(path)]
     unknown = [
@@ -626,10 +762,10 @@ def test_ci_tests_the_postgres_the_installs_ship() -> None:
     named = [each for path in WORKFLOWS for each in _named_otherwise(path)]
     assert not named, f"a workflow names Postgres where this test does not read it: {named}"
     used = {
-        step["uses"].partition("@")[0]
+        held["uses"].partition("@")[0]
         for path in WORKFLOWS
-        for step in _steps(path)
-        if "uses" in step and not step["uses"].startswith(("./", "docker://"))
+        for held in [*_steps(path), *_workflow(path)["jobs"].values()]  # a job: a workflow it calls
+        if "uses" in held and not held["uses"].startswith(("./", "docker://"))
     }
     assert used <= ACTIONS, f"actions this test does not know start no database: {used - ACTIONS}"
     postgres_like = re.compile(r"postgres|pgvector|postgis|timescale|pgbase", re.IGNORECASE)
@@ -642,6 +778,8 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 INSTALLS_POSTGRES = (
     "postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
 )
+# The key of a case below that holds the workflow's own keys, not its job's.
+WORKFLOW_KEYS = "the workflow's own"
 # Each way the seventh re-check (its `ci/repro_one_postgres.py`, finding 8) and the lead's list
 # start another Postgres, or one of the runner's: a job added to CI's workflow, a step that runs a
 # script or the job's own keys. The one-Postgres test fails each. `{compose}` is a compose file
@@ -668,6 +806,39 @@ ANOTHER_POSTGRES: dict[str, str | dict[str, Any]] = {
     "16.15 as a job's container": {"container": f"postgres:16-alpine{OLD}"},
     "an action that sets up Postgres": {"steps": [{"uses": f"example/setup-postgres@{SHA}"}]},
     "Postgres named in a setting": {"env": {"DATABASE_IMAGE": "postgres:16"}},
+    # The eighth re-check's (its `ci/repro_one_postgres8.py`, finding 4): Compose reading a file
+    # the test did not, and an image built from another Postgres.
+    "16.15 brought up by compose after cd into its folder": (
+        "cd {folder} && docker compose -f compose.yml up -d"
+    ),
+    "16.15 brought up by compose in the job's default folder": {
+        "defaults": {"run": {"working-directory": "deploy"}},
+        "steps": [{"run": "docker compose -f docker-compose.yml up -d"}],
+    },
+    "16.15 brought up by compose in the workflow's default folder": {
+        WORKFLOW_KEYS: {"defaults": {"run": {"working-directory": "deploy"}}},
+        "steps": [{"run": "docker compose -f docker-compose.yml up -d"}],
+    },
+    "16.15 brought up by compose, its file named by COMPOSE_FILE": {
+        "steps": [{"run": "docker compose up -d", "env": {"COMPOSE_FILE": "deploy/pg.yml"}}],
+    },
+    "COMPOSE_FILE written to GITHUB_ENV for a later step": (
+        'echo "COMPOSE_FILE=deploy/pg.yml" >> "$GITHUB_ENV"'
+    ),
+    "16.15 in compose.yaml, which Compose reads before docker-compose.yml": "docker compose up -d",
+    "an image built from 16.15, then run": (
+        "docker build -t mendari-pg-old -f {dockerfile} {folder}\ndocker run -d mendari-pg-old"
+    ),
+    "an image built by buildx from 16.15": "docker buildx build -f {dockerfile} --load {folder}",
+    "a compose service built from 16.15, brought up": "docker compose -f {built} up -d --build",
+    "a compose service built from 16.15, built": "docker compose -f {built} build",
+    "an image that copies files from 16.15": "docker build -t copies -f {copies} {folder}",
+    "a build given another image as a context": (
+        f"docker buildx build --build-context pg=docker-image://postgres:16{OLD} ."
+    ),
+    "a workflow of another repository, called by a job": {
+        "uses": f"example/db-tests/.github/workflows/db.yml@{SHA}"
+    },
 }  # fmt: skip
 # What names Postgres and starts none, or starts the installs' own: each passes.
 NAMED_AND_NOTHING_STARTED: dict[str, str | dict[str, Any]] = {
@@ -679,20 +850,45 @@ NAMED_AND_NOTHING_STARTED: dict[str, str | dict[str, Any]] = {
         f"docker run -d -e POSTGRES_PASSWORD=x {INSTALLS_POSTGRES}"
     ),
     "a client's check of it": "docker exec mendari-pg pg_isready -U postgres",
+    "the engine built from the repository's Dockerfile, then run": (
+        "docker build -t mendari-engine:x .\ndocker run --rm mendari-engine:x mendari demo"
+    ),
+    "a step that moves to another folder and reads no compose file or Dockerfile": (
+        "cd hub && npm ci"
+    ),
+    "a compose command that starts nothing, its file not named": "docker compose logs --tail 200",
 }
 
 
 def ci_with(tmp_path: Path, job: str | dict[str, Any]) -> list[Path]:
-    """The workflows, CI's with one job more: a step that runs `job`, or a job of `job`'s keys."""
-    compose = tmp_path / "compose.yml"
-    compose.write_text(f"services:\n  pg:\n    image: postgres:16{OLD}\n")
-    keys = {"steps": [{"run": job.format(compose=compose)}]} if isinstance(job, str) else job
+    """The workflows, CI's with one job more: a step that runs `job`, or a job of `job`'s keys.
+    Beside them, in `{folder}`: a compose file that starts 16.15 (`{compose}`), a Dockerfile that
+    builds from it (`{dockerfile}`), a compose file whose service is built from that
+    (`{built}`), and a Dockerfile that copies files from 16.15 (`{copies}`)."""
+    files = {
+        "compose": ("compose.yml", f"services:\n  pg:\n    image: postgres:16{OLD}\n"),
+        "dockerfile": ("Dockerfile", f"FROM postgres:16-alpine{OLD}\n"),
+        "built": ("built.yml", "services:\n  pg:\n    build: .\n"),
+        "copies": (
+            "Copies.Dockerfile",
+            f"FROM {INSTALLS_POSTGRES}\nCOPY --from=postgres:16-alpine{OLD} /usr/local /opt\n",
+        ),
+    }
+    named: dict[str, Path] = {"folder": tmp_path}
+    for key, (name, text) in files.items():
+        named[key] = tmp_path / name
+        named[key].write_text(text)
+    keys: dict[str, Any] = (
+        {"steps": [{"run": job.format(**named)}]} if isinstance(job, str) else dict(job)
+    )
+    workflow = keys.pop(WORKFLOW_KEYS, {})  # the workflow's own, beside its jobs
     extra = yaml.safe_dump(
         {"extra": {"runs-on": "ubuntu-24.04", "steps": [{"run": "true"}], **keys}}
     )
     copy = tmp_path / "ci.yml"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    copy.write_text(ci + "".join(f"  {line}\n" for line in extra.splitlines()))
+    lines = "".join(f"  {line}\n" for line in extra.splitlines())
+    copy.write_text(ci + lines + (yaml.safe_dump(workflow) if workflow else ""))
     return [copy if path.name == "ci.yml" else path for path in WORKFLOWS]
 
 
