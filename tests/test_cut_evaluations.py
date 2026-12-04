@@ -216,8 +216,9 @@ def finished(jobs: JobStore, job_id: str) -> dict[str, Any]:
 @pytest.mark.usefixtures("no_stop")
 def test_a_job_slice_a_stop_cut_is_not_kept(world: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     """Re-check 2's reproduction for a job, kept: every slice inside the stop. Its report was
-    kept with 1 automated and 1 missed. The slice keeps none of its cases now and gives its
-    claim back, so another instance takes it at once; there, the job's report is the agent's."""
+    kept with 1 automated and 1 missed. Told to stop before its first case, the slice decides
+    none now and gives its claim back, so another instance takes it at once; there, the job's
+    report is the agent's."""
     jobs = jobs_on(world, monkeypatch, CallBudget(world.db, {"agent": 1000}))
     job_id = a_job(jobs, world)
     # Told to stop: from the signal a slice makes no call, whatever is left of the drain; the drain

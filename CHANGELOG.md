@@ -70,14 +70,15 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   refusing its key, its credit or its rate, or a key or a sealed token it cannot send. An
   evaluation would count each call not made as an answer that failed, and so read safer than the
   agent is: it makes no call after the cut, the route saves nothing, and a store job's slice
-  keeps none of its cases and gives its claim back, so the next call, another instance's after a
-  stop, takes it at once. The answer says what to do: a busy store's is a `503`
-  (`EvaluationUnrecorded`: run it again in a moment), a stop's, a full pool's and a host's a
-  `503` (`EvaluationCut`: run it again), each with its `Retry-After`; a count's a `429` until
-  midnight (raise the budget or the quota, or run it again tomorrow), the model provider's rate
-  limit, where the run could not wait it out (below), a `429` with the provider's own time; the
-  deployment's egress, keys, credit or a sealed token a `503` with no `Retry-After`, which says
-  who sets it right. An evaluation over its quota used to be kept, its
+  keeps the cases it decided whole before the one it was deciding, drops that one and gives its
+  claim back, so the next call, another instance's after a stop, takes it at once (below). The
+  answer says what to do: a busy store's is a `503` (`EvaluationUnrecorded`: run it again in a
+  moment), a stop's, a full pool's and a host's a `503` (`EvaluationCut`: run it again), each
+  with its `Retry-After`; a count's a `429` until midnight (raise the budget or the quota, or run
+  it again tomorrow), the model provider's rate limit, where the run could not wait it out
+  (below), a `429` with the provider's own time; the deployment's egress, keys, credit or a
+  sealed token a `503` with no `Retry-After`, which says who sets it right. An evaluation over
+  its quota used to be kept, its
   calls left counted as `quota_exhausted` failures, and one its model provider turned away, its
   cases counted as the agent's failures. What is the agent's is kept as it is: every answer of
   the agent's own service, whatever its status and whoever holds its token, a connection that
@@ -130,20 +131,43 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   keeps and what advancing it again does (a `503` `StoreBusy` still, to send again), where it
   said that nothing was changed: false of a call that had kept the job's last cases before its
   report's write was refused.
+- **A job's slice never throws away a case it decided whole, and never invites a resend that
+  pays again.** A slice the deployment cut short (a store busy past its own bound, a stop,
+  connections all in use, a host short of resources) kept none of its cases, though their
+  figures were the agent's own, and its `503` with a `Retry-After` was sent again by the console
+  within 15 s: the next slice decided those cases again and paid for their calls again, with no
+  word to the person. Whatever ends a slice early now (its account's limit, its own time, a busy
+  store, a stop, connections, the host, a daily count, its way out, its account refused), it
+  keeps every case it decided whole and drops only the one it was deciding, its calls counted
+  in the usage ledger; a stop keeps the case under way at the signal too where its decision
+  returned before the drain ended. Where advancing again would pay again for calls already paid
+  (that case had some, or a save could not keep the slice's cases), the answer carries no
+  `Retry-After` and says what advancing again pays for, so nothing sends it again by itself; a
+  slice that paid for nothing it cannot keep keeps its `Retry-After`. And the slice's own time is
+  not a busy store: a case begins only with room for its own first waits on the database (a
+  first try of a wait, 2.5 s), so that another decision counting its call beside it no longer
+  cuts the slice as "the database was busy"; a wait whose bound was what the slice's time left,
+  not the store's own, ends the slice at the case under way, with a wait to ask again
+  (`short_s`) at its first call and `JobCaseUnfinished` (`time`, a `503` with no `Retry-After`)
+  part-way through.
 - **A job's slice holds its job for as long as it can run, and no longer.** A slice whose last
   case ran to the decision's deadline outlived its claim of two minutes, and a second caller
   took it, decided the same cases and paid for their calls twice. A slice is one request now,
   with a time of its own, 290 s (`SLICE_REQUEST_S`: Vercel's 300 s for a request, less 10 s),
   which its claim on the job covers; every wait of the slice ends inside it, so no slice
-  outlives its claim. It starts a case only where the decision's deadline and the room its
-  save needs still fit (with the deadline at its default, for 20 s; at 270 s, for 11.5 s), and
-  waits for its model account part-way through a case only where that wait fits too; a slice
-  that had no time left for one case starts none and says so, beside the job's progress. A call
+  outlives its claim. It starts a case only where the decision's deadline, the case's own
+  first waits and the room its save needs still fit (with the deadline at its default, for
+  20 s; at 270 s, for 9 s), and waits for its model account part-way through a case only where
+  that wait fits too; a slice that had no time left for one case starts none and says so,
+  beside the job's progress. A call
   whose own slice lost the job to another call says how many cases it decided and could not
   keep (`lost`), never that it did nothing. The alert a reached quota posts from a slice is
-  waited for no longer than the slice's time leaves. And every time named to a person is said
-  as it is, rounded up to the second, where minutes were rounded to the nearest ("ends in 2 min
-  at the latest" of a claim of 150 s).
+  waited for no longer than the slice's time leaves, less the room the call's own waits after it
+  keep. The job's own button asks while the Agent store's Results tab is shown, however often
+  the view is painted again (choosing another agent in the header paints it again: the button
+  stopped there), and a job it runs is shown running on the new paint. And every time named to
+  a person is said as it is, rounded up to the second, where minutes were rounded to the
+  nearest ("ends in 2 min at the latest" of a claim of 150 s).
 - **In an evaluation, a decision's deadline and its latency count the agent's side only.** A
   slow store before a call (its budget's count, its organization's connection) used up the
   decision's deadline, and the call that was never made was counted as the agent's `timeout` in

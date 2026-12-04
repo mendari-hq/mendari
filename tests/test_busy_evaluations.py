@@ -8,7 +8,9 @@ one whose remote calls could not be counted is never kept.
   read safer than the agent is (review B, finding 1: a calm agent that missed every urgent
   case read 0 automated misses). So an evaluation that could not count a call makes no more
   calls, and is never kept: the route answers `503` and saves nothing, a job's slice keeps
-  none of its cases and is tried again, and what the calls made used is in the usage ledger.
+  the cases it decided whole before the case it stopped (none, where that is its first:
+  `tests/test_slice_ends.py` holds the rest) and is tried again, and what the calls made used
+  is in the usage ledger.
   Once the store answers, the same evaluation's figures are the free store's.
 - **A report that meets a busy store is tried again,** as a decision's record is, until its
   deadline (the deployment's decision deadline, from the end of the run), and a job's slice's
@@ -253,8 +255,9 @@ def test_a_job_s_slice_whose_calls_cannot_be_counted_keeps_nothing_and_is_tried_
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The store refuses the budget's count of the slice's first call (the busy store a
-    decision meets): the slice keeps none of its cases and says so (`503`), and the next call
-    takes the slice again at once. The job's report then reads as a free store's run does."""
+    decision meets): the slice, which decided no case before it, keeps none and says so
+    (`503`), and the next call takes the slice again at once. The job's report then reads as a
+    free store's run does."""
     jobs = jobs_on_the_service(world, monkeypatch)
     digest = _copy(world)
     free = ran(jobs, a_job(jobs, digest))
@@ -478,9 +481,10 @@ def jobs_with_connections(world: Store, monkeypatch: pytest.MonkeyPatch) -> JobS
 def test_a_job_s_slice_whose_connection_cannot_be_read_keeps_nothing_and_is_tried_again(
     world: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The slice's first connection read meets a busy store: it keeps none of its cases and
-    says so (`503`), and the next call takes the slice again. The job's report then reads as
-    a free store's run does. It used to finish, every case abstaining, its report kept."""
+    """The slice's first connection read meets a busy store: it decided no case before it, so
+    it keeps none and says so (`503`), and the next call takes the slice again. The job's
+    report then reads as a free store's run does. It used to finish, every case abstaining, its
+    report kept."""
     monkeypatch.setattr(serving, "HOLD_SECONDS", 0.0)  # every case reads the connection
     jobs = jobs_with_connections(world, monkeypatch)
     digest = _copy(world)

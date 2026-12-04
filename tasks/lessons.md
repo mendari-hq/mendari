@@ -1,5 +1,64 @@
 # Lessons
 
+## 2026-12-04 - architecture
+
+### What happened
+Re-check 8 found two ways a job's slice was cut and its cases paid for twice (R8-1, R8-2). A
+slice the deployment cut (a busy store, a stop, connections, the host) kept none of the cases it
+had decided whole, and answered a `503` with a `Retry-After`, which the console sends again by
+itself: the next slice paid for those cases again. Only the account's rate limit kept the cases
+before the case under way, because its round had asked for it; each other way had been reviewed
+for whether the run was marked, never for what the slice threw away. And the tenth round gave
+the slice's time a bound on every wait of a case without keeping that case room for its own
+waits, so the slice's time, not the store, cut the case begun last, as "the database was busy".
+
+### Root cause
+One rule ("a run the deployment cut short is never kept") was right for a single run's report,
+which is one whole, and carried over to a slice, whose cases are each whole, without asking
+which of them the cut touched. And a bound was added (the slice's time) without telling its
+running out apart from the bound that was already there (the store's), so the old answer, and
+its old words, were given for a new cause.
+
+### Rule
+Where work is kept in parts, a failure throws away the part it touched and no other: keep every
+part finished before it, and hold that with one test over every way the work can end early,
+listed from the code (every cause that marks it), not from the review. Where a new bound is laid
+over an old one, its running out is told apart at the place the wait is bounded (which bound was
+the binding one as the wait began), and answered in its own words. An answer that a client sends
+again by itself (`Retry-After`) is given only where sending it again costs nothing already paid.
+
+### Verification
+`tests/test_slice_ends.py` and `tests/browser/test_slice_ends.py`: every way a slice ends early,
+through the route on both databases and in Chromium, the cases decided whole kept, no call paid
+twice unasked, the answer's headers and words true. `tests/test_bounds.py`: `OutOfTime` only
+where the work's own time was the binding bound.
+
+## 2026-12-04 - testing
+
+### What happened
+The benchmark held every figure to the widest spread of any (one caller at 1 ms, a fifth), so the
+figures that measure the chain's lock, whose runs agree within a few percent, could fall a fifth
+and pass; and CI held a runner of four processors to a developer machine's baseline at 40%
+(re-check 8, N8-2). A test of the bounded second held the CPU of one try as the difference of
+two decisions, with no room below, and a millisecond of noise in the first failed it (N8-3).
+
+### Root cause
+A tolerance was taken once for the whole file, from its least steady figure, and a measure was
+taken across two runs, where everything one run does that the other does not lands in it.
+
+### Rule
+Hold each figure to its own spread, and report a figure that is not steady rather than hold
+everything else to its noise. A check measures as the baseline was taken (the median of a few
+runs), and a machine other than the baseline's is held to a baseline of its own, its floor
+measured from its own spread across machines. A figure a test holds is measured inside the one
+run, around the work it is about; where it cannot be, the bound has room on both sides.
+
+### Verification
+`tests/test_bench_chain.py` (each figure to its own spread; every eight-caller figure a fifth
+lower fails; `--check` measures three runs; both baselines hold every setting with their own
+tolerances). `tests/test_bounded_second.py` measures the overloaded try around the try, and holds
+against a millisecond of noise outside it.
+
 ## 2026-12-04 - testing
 
 ### What happened

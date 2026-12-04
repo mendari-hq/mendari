@@ -169,7 +169,23 @@ automated.
     were found unheld by the round's own first whole run of its proof (three of this round's,
     and two of the ninth's that this round had left a test passing for another reason or made
     equivalent), each given its test, or retired with the entry that holds it.
-  - [ ] An independent re-check of the tenth round; merge; release 0.2.2 (the first signed
+  - [x] An eighth re-check (2026-12-04) found each of the seventh's findings closed as
+    reported, and two ways a slice was cut and its cases paid for twice: a case begun at the
+    edge of a slice's time had nothing for its own waits on the database, so another count
+    holding the day's row for 20 ms cut the slice as "the database was busy" (R8-1, the tenth
+    round's); and a slice the deployment cut (a busy store, a stop, connections, the host) kept
+    none of the cases it had decided whole, and its `503` with a `Retry-After` was sent again by
+    the console, paying for them again (R8-2, older than the round). With three nits: the job's
+    button stopped on a repaint of its own view, the benchmark held every figure to the widest
+    spread of any, and a test read a millisecond of noise as a give-back. Fixed in the eleventh
+    round by one rule, held by one test over every way a slice can end early, through the route
+    on both databases and in Chromium: a slice never throws away a case it decided whole, no
+    answer invites a resend that would pay again, its own time is not a busy store
+    (`OutOfTime`), and a case begins only with room for its own first waits. The benchmark
+    holds each figure to its own runs' spread, and CI holds a runner to a runner's own
+    baseline. Each part taken out one at a time, and a test fails: the eleventh round's
+    hand-over (`e1b-fix11/REPORT.md`) says how many.
+  - [ ] An independent re-check of the eleventh round; merge; release 0.2.2 (the first signed
     release: the owner approves `ghcr`, then `pypi`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
     patterns counts only their own work. Today a garbage collection that falls on the deciding

@@ -661,7 +661,13 @@ def add_store_routes(
         it kept none. Advanced before that time, the job's next call is turned away again.
         `429` `JobCaseUnfinished`, with no `Retry-After`, when the job dropped a case it had
         paid calls for: advanced again it pays for them again, so do it only when you mean to
-        (ADR-0029). Where another call holds the job's slice (the same job advanced from two
+        (ADR-0029). A slice ended early in any other way (its own time, a busy database, a
+        stop, connections all in use, a host short of resources, a daily count, this
+        deployment's egress or account) keeps every case it decided whole and drops only the one
+        it was deciding: its refusal carries no `Retry-After` where that case had calls paid for
+        (or a save could not keep the cases it paid for), and advancing again pays for them
+        again; `JobCaseUnfinished` is a `503` where the slice's own time ran out part-way
+        through a case. Where another call holds the job's slice (the same job advanced from two
         places, or a call whose answer never came while its slice still runs), this one does
         nothing and says so beside the job's progress, a `200`: `held`, `held_s` (how long that
         call's claim still runs, in whole seconds rounded up: a slice's claim covers its whole
@@ -672,7 +678,8 @@ def add_store_routes(
         however long the slice is held; advanced at once again, the answer is the same. A call
         whose own slice lost the job to another call says so the same way, with `lost`, the
         cases it decided and could not keep; a call whose slice had not the time for one case
-        starts none and answers `short_s`, `retry_after` and `detail`."""
+        starts none and answers `short_s`, `retry_after` and `detail`, and so does one whose
+        time ran out while its next case waited for the database, beside the cases it kept."""
         _, org = person(request)
         try:
             reader = None

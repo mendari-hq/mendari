@@ -24,11 +24,29 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   their room (`SAVE_ROOM_S`): its database's waits (`within`, by what is left: `_slice`), a
   wait for its model account (`fits`), the post of a quota's alert on a call's path
   (`server/app.py` `quota_alert`, `db.time_left`); and a case is started only where the agent's
-  whole deadline still ends inside it. A deadline counts the agent's side only in a run, so a
-  case's own time is its agent's deadline and Mendari's waits, each bounded but not in all:
-  what bounds them in all is the slice's time, which is the claim's. So the longest one call
-  holds a job is `SLICE_REQUEST_S`, and a call told that another holds the slice is told when
-  that claim ends: it ends the slice at the latest.
+  whole deadline still ends inside it, a first try of a wait kept for the case's own first
+  waits (`WAIT_ROOM_S`; re-check 8, R8-1). A deadline counts the agent's side only in a run,
+  so a case's own time is its agent's deadline and Mendari's waits, each bounded but not in
+  all: what bounds them in all is the slice's time, which is the claim's. So the longest one
+  call holds a job is `SLICE_REQUEST_S`, and a call told that another holds the slice is told
+  when that claim ends: it ends the slice at the latest. A wait on its database whose bound was
+  the slice's time, not the store's own, and which ran out, is that time's (`OutOfTime`),
+  never a busy store's: the slice ends at the case under way (below).
+- **A slice never throws away a case it decided whole** (re-check 8, R8-2). Whatever ends it
+  before its time and its first 20 s (its model account's rate limit, its own time, a store
+  busy past its own bound, a stop's drain, connections all in use, a host short of what a
+  connection needs, a daily count, its way out, its own account refused), it keeps every case
+  it decided whole before the case under way and drops that one only, what its calls used
+  counted in the usage ledger (`_slice`, `advance`): the figures of a case the deployment cut
+  would count the call it stopped as an answer that failed, and those of the cases before it
+  are the agent's own. A save that cannot complete keeps none, as it cannot. No answer invites
+  a resend that would pay again: where advancing again pays again for calls already paid (a
+  case dropped part-way through, cases a save could not keep), the refusal carries no
+  `Retry-After` (`paid_again`) and says what advancing again pays for; one that paid for
+  nothing it cannot keep keeps its `Retry-After` where its cause has one. The slice's own time
+  ends it with a wait to ask again at a case's first call (`short_s`), `JobCaseUnfinished`
+  part-way through. A single run's report (the evaluation route, `mendari eval`) is one whole,
+  and stays unkept when the deployment cuts it.
   The lines are those `ledger.build` writes, with each model named instead of numbered, so the
   joined ledger is byte for byte the one a single run would write.
 - **At its model account's rate limit** (ADR-0029, point 4; `providers/pace.py`) a slice goes at
@@ -43,7 +61,8 @@ request an author (or the command line) makes, and nothing runs when nobody asks
   a platform may end), where the case, its wait made, still ends inside the slice's time.
   Where it does not fit, the case is dropped with what it paid counted, the cases before it
   kept, and the answer is `JobCaseUnfinished`, which nothing advances the job from by itself:
-  decided again, the case's calls are paid for again.
+  decided again, the case's calls are paid for again. So a job pays for no call twice unasked,
+  whatever ends a slice (above).
 - **A job counts each of its calls once**, as one run does, however its slices fall. A call is
   counted against the day's budget and its organization's quota before it is sent. The one the
   account turned away, which ended the slice and which the slice did not wait for, was never
@@ -535,7 +554,7 @@ class JobStore:
 
     def _give_back(self, part: _Slice) -> None:
         """Give back the count of the call a slice's model account turned away and the slice
-        did not wait for (`_Slice.limited`): counted before it was sent, as every call is, and
+        did not wait for (`_Slice.turned`): counted before it was sent, as every call is, and
         never answered, and the job makes it again in a later slice, counted then (the module's
         docstring). In a transaction of its own, outside the chain's lock, as it was counted
         (`AuditStore.give_back_call`), before the slice's cases are saved: once the slice's
@@ -624,10 +643,9 @@ class JobStore:
         is made where it fits and leaves the case a first try of a wait after it (`fits`):
         where it does not, the slice ends at the case that was turned away.
 
-        Before its first case, its reads have the slice's whole time less its last steps, and
-        each its own bound: the slice's time is the bound of one only after the store has held
-        the slice for over four minutes (its own bounds are 30 s at the most), which is a busy
-        store's, said as one (`advance`, `_busy_step`)."""
+        Before its first case, its reads have the slice's whole time less its last steps: the
+        slice's time can end one only once the store has kept the slice waiting for over four
+        and a half minutes, which is a busy store's, said as one (`advance`, `_busy_step`)."""
         case_s = 0.0  # what a case may take: its agent's whole deadline, once that is known
 
         def room() -> float:

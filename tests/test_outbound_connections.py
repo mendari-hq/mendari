@@ -394,9 +394,9 @@ def world(
 def test_a_job_slice_whose_calls_waited_for_a_connection_keeps_nothing_and_runs_on(
     world: Store, service: Service
 ) -> None:
-    """The slice decides no case after the wait, keeps none of its cases and gives its claim
-    back: the next call takes it at once, and once a connection is free the job's report is the
-    agent's."""
+    """The slice's first call finds every connection in use: it decides no case after it, and,
+    having decided none before it, keeps none and gives its claim back: the next call takes it
+    at once, and once a connection is free the job's report is the agent's."""
     budget = CallBudget(world.db, {"agent": 1000})
     jobs = JobStore(
         world.client.app.state.agent_store,  # type: ignore[attr-defined]

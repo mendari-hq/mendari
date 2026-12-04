@@ -385,7 +385,7 @@ _FIGURE_WORK: dict[str, _Work] = {
         "This slice of the job",
         "its cases would count the calls it had left as answers that failed, which reads safer "
         "than the agent is",
-        nothing="none of its cases was kept",
+        nothing="the case it was deciding was not kept",
         again="advance the job again",
     ),
 }
@@ -778,8 +778,9 @@ class EvaluationCut(Unavailable):
     connection needs, its own way out failed, or a service it calls on its own account refused
     that account. The calls it had left were not made, or were cut, and an evaluation counts a
     missing answer as wrong and a case that does not automate as no automated miss, so its
-    report would read safer than the agent is: no report is saved and none of its cases kept, a
-    job's slice gives its claim back, and what its remote calls used is in the usage ledger
+    report would read safer than the agent is: no report is saved (a job's slice keeps the cases
+    it decided whole before the case it was cut at, and gives its claim back), and what its
+    remote calls used is in the usage ledger
     (`calls_unkept` counts the calls whose usage the ledger could not keep either). A route
     answers as its cause does (`503`, or `429` for a count or a rate limit, with a `Retry-After`
     where asking again can work), and the security log says `eval.unrecorded` with the

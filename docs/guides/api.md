@@ -228,14 +228,16 @@ Do not send again:
   deployment's own egress proxy, keys or model provider's credit, or by a connection's token its
   keys cannot open: `EvaluationCut`, whose `detail` says who sets what), or the request changed
   something before the database became busy (`PartlyDone`), and sent again it could do twice
-  what it did: look at what it was to change first. Its `detail` says which. A `503` with a
-  `Retry-After` is never one of these: the server records what each request commits, and answers
-  so only a request that kept nothing but what sending it again repeats harmlessly. That is what
-  it spends (a rate limit's bucket, a daily budget or quota, the usage ledger, a token's day of
-  use), what it records once (this server's record of an agent it serves, a key's pin, the
-  database's protection marks), a read of an input, recorded as the read it is, an evaluation
-  job's step (sent again, the job takes up its next one), a scheduled job's progress and an
-  alert's delivery;
+  what it did, or an evaluation job's slice ended early having paid for calls it could not keep
+  (below), and advanced again the job pays for them again: look at what it was to change first.
+  Its `detail` says which. A `503` with a `Retry-After` is never one of these: the server
+  records what each request commits, and answers so only a request that kept nothing but what
+  sending it again repeats harmlessly, and that spent nothing sending it again would spend
+  twice. That is what it spends (a rate limit's bucket, a daily budget or quota, the usage
+  ledger, a token's day of use), what it records once (this server's record of an agent it
+  serves, a key's pin, the database's protection marks), a read of an input, recorded as the
+  read it is, an evaluation job's step (sent again, the job takes up its next one, and pays for
+  no call it paid for before), a scheduled job's progress and an alert's delivery;
 - **another refusal**: a `429` says when its limit has room again (`Retry-After`, up to the
   day's end for a daily cap, a quota or a budget: an evaluation one of those cut short is a
   `429` too, `EvaluationCut`, whose `detail` says what to raise), and a `4xx` will be refused
@@ -267,8 +269,17 @@ Do not send again:
   to run it) answers `lost`, the cases it decided and could not keep, whose calls are counted
   and paid for again as the job goes on, with `held` as above while that call holds it; and a
   call whose slice had not the time for one case (what it read first took the time a case may
-  need) starts none, gives the slice back, and answers `short_s` (what a case may take),
-  `retry_after` and `detail`;
+  need, or its time ran out while its next case waited for the database, before any call of
+  that case was made) starts none, gives the slice back, and answers `short_s` (what a case may
+  take), `retry_after` and `detail`. A slice ended early keeps every case it decided whole and
+  drops only the one it was deciding, whatever ended it: this deployment's model account's rate
+  limit (above), its own time, its database busy past its own bound, a stop, connections all in
+  use, its host short of resources, a daily count, its egress, its own account. Where that case
+  had calls paid for, or the slice's save could not keep the cases it paid for, the refusal
+  (`EvaluationCut`, `EvaluationUnrecorded`, or `JobCaseUnfinished`: a `503` where the slice's
+  own time ran out part-way through a case) carries no `Retry-After`, and advancing again pays
+  for those calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
+  its `Retry-After`, and sent again pays for nothing twice;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
   can be a second decision.

@@ -101,11 +101,18 @@ in the security log. Count the lines by event and `reason` for the window:
   fewer cases). For a job's slice it is a case dropped part-way (`JobCaseUnfinished`): one
   case makes more calls than the account answers in the time a slice may wait, or, with a long
   decision deadline, the slice's own time had no room for the wait (its words say which).
+  `time` is a job's slice whose own time ran out while a case waited for the database part-way
+  through it (`JobCaseUnfinished`): not a busy store, whose own bound had not run out, but a
+  store slower than what the case begun last had left, at a long decision deadline; a run of
+  them says the database answers slowly, or the deadline leaves slices too little time.
   `unreadable` is an organization's saved token for the agent's connection that the deployment's
   keys cannot open: its administrator sets it again, or the key it was sealed with is restored.
   A refusal of the agent's own service is never one of these: it is the agent's, and kept.
-  Nothing of the run was saved either way (a job keeps the cases its earlier slices decided,
-  and is advanced again from them), and its model calls are in the usage ledger.
+  Nothing of an evaluation's run was saved either way. A job's slice keeps every case it decided
+  whole before the case it was deciding, drops that one, and is advanced again from them; where
+  that case had calls paid for, its answer carried no `Retry-After` and a person advances it,
+  paying for those calls again. Its model calls are in the usage ledger, the dropped case's
+  too.
 - `eval.waiting`: an evaluation job's slice ended at the model account's rate limit, at a
   case's first call, with nothing paid for that case, and the job goes on once the provider's
   time has passed (`count`: those seconds). The slice's answer says that time: beside the job's

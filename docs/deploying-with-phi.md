@@ -835,11 +835,12 @@ decision goes to a person; the local providers still answer, so a keyword safety
 flags a possible emergency. Keep it below your platform's limit on a request, with room for the
 audit write: on Vercel, `maxDuration` is 300 s (`vercel.json`). An evaluation job's slice is one
 request too, of 290 s (`SLICE_REQUEST_S`: that limit less 10 s), which its claim on the job covers;
-it starts a case only where the deadline and 8.5 s for its save still fit, and waits for your
-model account part-way through a case only where that wait fits too. With the deadline at its
-default a slice starts cases for 20 s and may wait 130 s part-way through one; at 270 s it starts
-cases for its first 11.5 s and cannot wait part-way through one, so set a long deadline only
-where your agent needs it. A request that makes several
+it starts a case only where the deadline, 2.5 s for the case's own first waits on the database
+and 8.5 s for its save still fit, and waits for your model account part-way through a case only
+where that wait fits too. With the deadline at its default a slice starts cases for 20 s and may
+wait 130 s part-way through one; at 270 s it starts cases for its first 9 s and cannot wait
+part-way through one, and the case it begins last has seconds for its own waits on the
+database, so set a long deadline only where your agent needs it. A request that makes several
 decisions (a CDS Hooks order hook's draft orders) gives each its own deadline. On a CDS hook or a
 SMART launch, an agent's linked reads from the EHR (a note's Binary, a followed reference) use
 the same deadline first, and the remote calls get what they leave: set it with both in mind.
@@ -976,13 +977,19 @@ daily count that ran out part-way (above), its connections to the services it ca
 its host short of what a connection needs at every address of the service (open files, memory),
 its own egress proxy out of reach or outbound settings that make no call, and its own account at
 an `llm` variant's model provider refusing its key, its credit or its rate, or a key or a
-connection's sealed token it cannot send. The evaluation route saves nothing, and a store job's
-slice keeps none of its cases and gives its claim back, so the next call takes it at once. A
-busy store's answer is a `503` (`EvaluationUnrecorded`): run it again once the database answers;
-a stop's, a full pool's and a host's are a `503` (`EvaluationCut`): run it again, and another
-instance, or this one once it has room, takes it. Your egress proxy, a key, the credit and a
-token that cannot be opened are a `503` with no `Retry-After`: they fail the same until you set
-them right (a token, its organization's administrator sets again).
+connection's sealed token it cannot send. The evaluation route saves nothing. A store job's
+slice keeps the cases it decided whole before the one it was deciding, drops that one and gives
+its claim back, so the next call takes it at once and pays at most for that case again, and only
+when someone advances the job: where that case had calls paid for, the answer carries no
+`Retry-After`, and says so. A busy store's answer is a `503` (`EvaluationUnrecorded`): run it
+again once the database answers; a stop's, a full pool's and a host's are a `503`
+(`EvaluationCut`): run it again, and another instance, or this one once it has room, takes it.
+Your egress proxy, a key, the credit and a token that cannot be opened are a `503` with no
+`Retry-After`: they fail the same until you set them right (a token, its organization's
+administrator sets again). A slice's own time running out is not a busy database: where the
+case it was deciding waited for the database longer than the slice had left, the slice keeps
+its cases and says so (a wait to advance again, or `JobCaseUnfinished`, `time`, where that case
+had paid calls).
 
 **At your model account's rate limit an evaluation waits, and takes the account's pace.** The
 provider's `429` on your account says nothing of the agent, and says when to ask again: an
@@ -1011,8 +1018,9 @@ agent's, and kept as it is: every answer it gives, whatever its status and whoev
 token, and a connection that fails, or runs past its own timeout or the decision's deadline,
 would do so for a live decision too. An evaluation that was paid for is kept as a decision's
 record is: its report, or a slice's cases, tried again until the decision deadline, else what
-its calls used is in the usage ledger, the answer is a `503` (`EvaluationUnrecorded`), and the
-security log says `eval.unrecorded`, with the reason.
+its calls used is in the usage ledger, the answer is a `503` (`EvaluationUnrecorded`; with no
+`Retry-After` for a slice whose cases' calls were paid for, which advancing again pays for
+again), and the security log says `eval.unrecorded`, with the reason.
 
 **Liveness** is `GET /api/health/live`: answered with no thread, no credential and no database,
 so neither slow models nor a database outage make a liveness probe restart a server that is
