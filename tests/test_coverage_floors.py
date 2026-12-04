@@ -460,11 +460,11 @@ def text(*lines: str) -> str:
 
 def test_a_definition_moved_unchanged_is_not_new_and_one_edited_is() -> None:
     """A whole definition removed in one place and added in another, the same but for its
-    indentation, is a move (found as `git diff --color-moved` finds a moved block): splitting a
-    file adds no line to measure. A definition edited on the way is new where it lands; a line
-    re-indented in place and a short run are not moves, and a definition added twice is new in
-    both places: either could stand in the old one's place, and the one taken as moved could be
-    the one nothing runs."""
+    indentation, is a move (found by its code, `moves`): splitting a file adds no line to
+    measure. A definition edited on the way is new where it lands; a line re-indented in place
+    and a statement moved alone are not moves, and a definition added twice is new in both
+    places: either could stand in the old one's place, and the one taken as moved could be the
+    one nothing runs."""
     into_class = ["    " + line for line in FUNCTION]
     gates = text("import re", "", "", "class Gates:", *into_class)
     moved = diff_of(
@@ -2092,9 +2092,11 @@ def test_no_order_and_no_name_of_the_diff_s_files_changes_a_verdict(
 
 # The definitions the verdict's property draws: each a header, written with its name `{n}` (a
 # class's base `{b}`, a function's added parameter `{h}`, where its header changed), and a body,
-# each line of which holds the definition's own tag `{t}`, so that no line of one is another's and
-# a diff aligns none of them with another's line. Five shapes are classes, of the ways a class's
-# body can be one definition (the eighth re-check's finding 1) and two beside them.
+# each line of which holds the definition's own tag `{t}` but in two shapes, whose decorator or
+# blank line others share, so that a diff can align a line of one definition with another's (the
+# tenth fix round: git's diff so cut a moved definition, and the rule counted it as new code).
+# Five shapes are classes, of the ways a class's body can be one definition (the eighth re-check's
+# finding 1), and three beside them.
 DEFINITIONS = {
     "a function": (
         "def f{n}(dose, hours{h}):",
@@ -2123,7 +2125,28 @@ DEFINITIONS = {
         "class K{n}({b}):",
         ['"""Handles {t}."""', "def m{t}(self, dose):", "    return dose.store.lookup({t})"],
     ),
+    "a class of a method under a decorator others share": (
+        "class K{n}({b}):",
+        ["@staticmethod", "def m{t}(dose):", "    return dose.store.lookup({t})"],
+    ),
+    "a class of two methods, a blank line between": (
+        "class K{n}({b}):",
+        ["def m{t}(self, dose):", "    return dose.store.lookup({t})", "",
+         "def n{t}(self, dose):", "    return dose.store.count({t})"],
+    ),
 }  # fmt: skip
+# The definitions each shape's body holds, each by its first and last line of the body (counted
+# from 0): a method, decorators and all, or a nested class.
+HOLDS = {
+    "a function": [],
+    "a class of one method": [(0, 2)],
+    "a class of one decorated method": [(0, 3)],
+    "a class of one nested class": [(0, 2)],
+    "a class of two methods": [(0, 1), (2, 3)],
+    "a class of a docstring and a method": [(1, 2)],
+    "a class of a method under a decorator others share": [(0, 2)],
+    "a class of two methods, a blank line between": [(0, 1), (3, 4)],
+}
 # What a change does with a definition it found: leaves it (kept: in its file, where the drawn
 # order puts it); moves it to a file and a place drawn, as it is or with its header changed (a
 # class given another base, a function another parameter) or its name; takes it out; or keeps it
@@ -2154,21 +2177,28 @@ def drawn_definition(shape: str, name: int, tag: int, changed: bool, sits: str) 
     head = header.format(
         n=name, h=", strict=False" if changed else "", b=("Other", "Base")[not changed]
     )
-    lines = [head, *(f"    {line.format(t=tag)}" for line in body)]
-    return ["if FLAG:", *(f"    {line}" for line in lines)] if sits == "an if" else lines
+    lines = [head, *(f"    {line.format(t=tag)}" if line else "" for line in body)]
+    return (
+        ["if FLAG:", *(f"    {line}" if line else "" for line in lines)]
+        if sits == "an if"
+        else lines
+    )
 
 
-Landed = tuple[str, set[int], bool, str, tuple[str, int] | None]
+# A definition a drawn change leaves: its file, every line of it, why the oracle says what it
+# says, the file it was in, and the moves the record gives it: for each, the lines it excuses, and
+# the lines of the definition it is of, now and before (which say whether it is in place).
+Landed = tuple[str, set[int], str, str | None, list[tuple[set[int], set[int], set[int]]]]
 
 
 def drawn_change(
     found: list[tuple[str, str, str, str, str, str, int]], written: list[tuple[str, str, str, int]]
 ) -> tuple[dict[str, str], dict[str, str], list[Landed]]:
     """A drawn change's files before and after it, and what the move rule is to do with each
-    line of each definition it leaves (the oracle): the lines, by their file and number, whether
-    each the diff adds is excused or none is, why, and where the definition's header was before
-    (its file and line), if it was. A definition is told by its body (its shape and tag); the
-    oracle, as the rule's record gives it:
+    line of each definition it leaves (the oracle): its lines, by their file and number, why, and
+    the moves the record gives it, each with the lines it was, which `excused` holds to the hunks.
+    A definition is told by its body (its shape and tag); the oracle, as the rule's record gives
+    it:
 
     - **written from nowhere** (no definition before held its body): none of its lines is
       excused, nor of one written as a copy, or as one of several copies, of a body the change
@@ -2179,9 +2209,11 @@ def drawn_change(
       of its lines the diff adds is excused;
     - **moved under a header that changed** (another base, parameter or name): each line of its
       body the diff adds is excused, and its header's line, which the diff adds, is not;
-    - and either of the last two, **re-indented in place** (the diff takes its old lines out and
-      writes the new ones in one hunk: moved in its file under an `if`, or out of one, where it
-      stood), none: a line re-indented in place is not a move (`in_place`)."""
+    - and each definition it holds (a method, a nested class) is moved as it was, itself;
+    - but of these moves, one of a definition **in place** (one hunk of the diff takes a line of
+      what it was out and writes a line of it in: moved in its file under an `if`, or out of one,
+      where it stood, or its header rewritten there) is none (`excused`), and the record says so
+      of each definition, so a class the diff cuts can be in place and a method of it not."""
     before: dict[str, list[tuple[int, list[str]]]] = {}
     after: dict[str, list[tuple[tuple[int, int], tuple[str, int, int, bool, str]]]] = {}
     fresh = iter(range(100, 200))
@@ -2217,44 +2249,58 @@ def drawn_change(
             lines = drawn_definition(shape, name, tag, changed, place)
             first = len(text) + 3 + (place == "an if")  # its header's line, as above
             text += ["", "", *lines]
-            span = set(range(first, len(text) + 1))
-            path_, old = f"src/mendari/{path}", header_was.get(tag)
+            span, path_ = set(range(first, len(text) + 1)), f"src/mendari/{path}"
             if tag >= 100 or held[(shape, tag)] > 1:
-                oracle.append((path_, span, False, "written from nowhere, or copied", None))
-            elif sat[tag] == "the module" and place == "an if":
-                oracle.append((path_, span, False, "moved under a block it did not sit in", old))
+                oracle.append((path_, span, "written from nowhere, or copied", None, []))
+                continue
+            old_path, old_first = header_was[tag]
+            old_span = set(range(old_first, old_first + len(span)))
+            moved = []  # what it holds, each a definition moved as it was
+            for top, end in HOLDS[shape]:
+                inner = set(range(first + 1 + top, first + 2 + end))
+                moved.append((inner, inner, set(range(old_first + 1 + top, old_first + 2 + end))))
+            if sat[tag] == "the module" and place == "an if":
+                oracle.append((path_, span, "moved under a block it did not sit in", None, []))
             elif name == tag and not changed:
-                oracle.append((path_, span, True, "moved as it was", old))
+                whole = (span, span, old_span)
+                oracle.append((path_, span, "moved as it was", old_path, [whole, *moved]))
             else:
-                body = span - {first}
-                oracle.append((path_, body, True, "moved under a header that changed", old))
-                oracle.append((path_, {first}, False, "the header that changed", None))
+                body = (span - {first}, span, old_span)
+                why = "moved under a header that changed"
+                oracle.append((path_, span, why, old_path, [body, *moved]))
         now[f"src/mendari/{path}"] = "\n".join(text) + "\n"
     return was, now, oracle
 
 
-def in_place(hunks: list[Any], path: str, first: int, old: tuple[str, int] | None) -> bool:
-    """Whether one hunk takes a definition's old header (`old`: its file and line) out and
-    writes its header (`first` in `path`) in, re-indented where it stood."""
-    return old is not None and any(
-        hunk.path == path
-        and hunk.old_path == old[0]
-        and first in {number for number, _ in hunk.added}
-        and old[1] in {number for number, _ in hunk.removed}
-        for hunk in hunks
-    )
+def excused(hunks: list[Any], landed: Landed) -> set[int]:
+    """The lines of a definition a drawn change leaves that the record excuses: those of each
+    move it gives the definition, but a move re-indented in place, one hunk of the diff taking a
+    line of what it was out and writing a line of it in."""
+    path, _, _, old_path, moved = landed
+    found: set[int] = set()
+    for lines, now, was in moved:
+        in_place = any(
+            hunk.path == path
+            and hunk.old_path == old_path
+            and now & {number for number, _ in hunk.added}
+            and was & {number for number, _ in hunk.removed}
+            for hunk in hunks
+        )
+        found |= set() if in_place else lines
+    return found
 
 
 # CI's draws at this test's source, measured with `CI=true` on 2026-12-04 (the tenth fix round's
 # `f2/power_ci_verdict.py`, which runs this test with another rule for the drawn changes): 2,000
 # changes, none with a wrong verdict under this rule; under the rule of b89c0fff, the first at draw
-# 7, and under the eighth re-check's tried fix of it, at draw 46. No part of the source the seed is
-# drawn from, as above.
+# 7; under the eighth re-check's tried fix of it, at draw 77; and under the same rule with moves
+# found by runs in any order, at draw 209. No part of the source the seed is drawn from, as above.
 @settings(max_examples=2000, deadline=None)
 @given(found=st.lists(FOUND, min_size=1, max_size=5), written=st.lists(WRITTEN, max_size=2))
 # The eighth re-check's finding 1: a class whose body is one method, moved to another module and
 # given another base, its two moves the same lines; and what the tenth fix round found: two
-# definitions moved together, their order swapped.
+# definitions moved together, their order swapped, and a definition the diff cut where it aligned
+# a line of it with another's.
 @example(
     found=[
         (
@@ -2276,29 +2322,41 @@ def in_place(hunks: list[Any], path: str, first: int, old: tuple[str, int] | Non
     ],
     written=[],
 )
+@example(  # and a class moved into a file whose class of a decorator they share moved out
+    found=[
+        ("a class of a method under a decorator others share", "the module", "a.py", "moved",
+         "b.py", "the module", 0),
+        ("a class of a method under a decorator others share", "the module", "c.py", "moved",
+         "a.py", "the module", 0),
+    ],
+    written=[],
+)  # fmt: skip
 def test_the_move_rule_s_verdict_is_the_one_its_record_gives(
     found: list[tuple[str, str, str, str, str, str, int]], written: list[tuple[str, str, str, int]]
 ) -> None:
     """The move rule's verdict is right, not only the same in every order (the eighth re-check's
     finding 1: two moves of the same lines dropped each other, so an honest move counted as new
     code, and the property above, which holds that no order changes a verdict, could not see it).
-    A change is drawn from definitions of six shapes, each of its own name and lines, at a
-    module's top or under an `if`, in three files: each kept, moved, moved under a header that
-    changed or under a new name, taken out, or copied, and new ones written. Its files are read by
-    a diff (`hunks_between`), and what the rule excuses is held to what its record says
-    (`drawn_change`, the oracle): a definition moved as it was, every line the diff adds; one
-    moved under a header that changed, every line of its body, and not its header's; one written
-    from nowhere, copied, moved under a block it did not sit in, or re-indented in place, none. A
-    diff that aligns a line of one definition with another's line is not drawn: each line is its
-    own. The explicit examples hold the two known cases in every run. What the draws find:
+    A change is drawn from definitions of eight shapes, each of its own name, at a module's top or
+    under an `if`, in three files: each kept, moved, moved under a header that changed or under a
+    new name, taken out, or copied, and new ones written; two shapes share a line with others (a
+    decorator, a blank line), so that the diff may align it with another's and cut a definition
+    (the tenth fix round). Its files are read by a diff (`hunks_between`), and what the rule
+    excuses is held to what its record says (`drawn_change`, the oracle): a definition moved as it
+    was, every line the diff adds; one moved under a header that changed, every line of its body,
+    and not its header's; one written from nowhere, copied, moved under a block it did not sit in,
+    or in place (re-indented, or its header rewritten, where it stood), none, each definition a
+    class holds judged as itself. The explicit examples hold the three known cases in every run.
+    What the draws find:
 
     - **On CI** (Hypothesis's `ci` profile: `derandomize`), one fixed set of changes, seeded from
       this test's source, the same until any of it changes; what it finds at this source,
       measured with `CI=true`, is in the comment above the test, no part of that source.
     - **In random local runs**, measured on 2026-12-04 in twenty seeds of 2,000 draws: a wrong
-      verdict of the rule of b89c0fff came first after 3 to 47 draws, in every seed; one of the
-      reviewer's tried fix of it (the order of two moves swapped), after 11 to 272, in every seed;
-      and none of this rule's in 100,000 (twenty seeds of 5,000)."""
+      verdict of the rule of b89c0fff came first after 3 to 48 draws, in every seed; of the eighth
+      re-check's tried fix of it, after 3 to 270, in every seed; of the same rule with moves found
+      by runs in any order, as the tenth fix round first had it, after 3 to 270, in every seed
+      (a definition the diff cut); and none of this rule's in 100,000 (twenty seeds of 5,000)."""
     was, now, oracle = drawn_change(found, written)
     for source in (*was.values(), *now.values()):
         compile(source, "m.py", "exec")
@@ -2308,12 +2366,11 @@ def test_the_move_rule_s_verdict_is_the_one_its_record_gives(
     for hunk in hunks:
         if hunk.path is not None:
             added.setdefault(hunk.path, set()).update(number for number, _ in hunk.added)
-    for path, lines, excused, why, old in oracle:
-        if excused and in_place(hunks, path, min(lines) - (why != "moved as it was"), old):
-            excused, why = False, f"{why}, re-indented in place"
+    for landed in oracle:
+        path, lines, why, _, _ = landed
         written_now = lines & added.get(path, set())
         unexcused = written_now & left.get(path, set())
-        assert unexcused == (set() if excused else written_now), (path, sorted(lines), why)
+        assert unexcused == written_now - excused(hunks, landed), (path, sorted(lines), why)
 
 
 def a_move(path: str, first: int, last: int, whole: bool = True, old: int = 1) -> Any:

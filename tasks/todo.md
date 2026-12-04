@@ -82,8 +82,8 @@ automated.
     became and from all the change writes, whatever the change made of what it was in, under no
     block it was not under, each part by what decides it, a handler and a case by those before
     it too, and in no more functions), which definition a moved one was told from what the
-    change takes out and writes, whatever the order or the names of its files, every run of it
-    found in any order, and every change decided in two orders, each move named
+    change takes out and writes, whatever the order or the names of its files, found by its code
+    and not by how git's diff lines it up, and every change decided in two orders, each move named
     (main's last 60 changes: median 95.7%, 11 under 90%), the change read as git's own defaults
     write it whatever a machine's git settings, the repository's attributes or the machine's
     environment say, git's output read as bytes, and what git or a file of the package holds

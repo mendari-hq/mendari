@@ -1303,7 +1303,10 @@ verdict, and nothing held that the verdict was right: two moves of the same line
 other in every order alike, and an honest move counted as new code (the eighth re-check's finding
 1). A property test that holds the verdict to an oracle then found, in its first runs, a defect no
 review had: two definitions moved together, their order swapped, and one of them counted as new
-code, since a matcher's blocks keep the order of both sides.
+code, since a matcher's blocks keep the order of both sides. Its domain left out what a diff does
+with lines definitions share; a probe made with git found that too (a decorator two classes share,
+aligned as unchanged, cut a moved class, and 14 of #388's moves counted in part as new code), and
+the rule now finds a move by its code, not by how the diff lines it up.
 
 ### Root cause
 A rule was tested for an invariant of its output, never for its output.
@@ -1311,10 +1314,11 @@ A rule was tested for an invariant of its output, never for its output.
 ### Rule
 Hold a rule's output to an oracle written from its record, for inputs drawn so that the right
 answer is known by construction (each definition's identity, not the rule's own machinery), and
-state the oracle's domain: what it draws, and what it does not. An invariant (order, naming) is
-held beside it, never instead of it.
+state the oracle's domain: what it draws, and what it does not, and widen it to what real inputs
+hold (lines two definitions share), measuring on history what the domain left out. An invariant
+(order, naming) is held beside it, never instead of it.
 
 ### Verification
 `tests/test_coverage_floors.py`: `test_the_move_rule_s_verdict_is_the_one_its_record_gives` (it
-fails on b89c0fff's rule and on the reviewer's tried fix of it, and passes on 100,000 drawn changes
-of this rule).
+fails on b89c0fff's rule, on the reviewer's tried fix of it, and on the same rule with moves found
+by runs, and passes on 100,000 drawn changes of this rule).

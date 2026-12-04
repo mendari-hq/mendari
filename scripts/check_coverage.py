@@ -129,10 +129,12 @@ together. This reads the JSON report of that data and holds it to
   decides every change twice, in git's order of its files and in the reverse with the files named
   so that their names sort the other way, and two verdicts end it in words, exit status 2, a
   defect of the check and not of the change (`decided_twice`; the eighth re-check's finding 2: on
-  CI the property test draws one fixed set). A move is found from every run of lines one hunk
-  adds and another takes out, in whatever order the runs are on either side (`_runs`: a
-  matcher's blocks keep both sides' order, so of two definitions moved together whose order the
-  change swapped, one counted as new code; found by the tenth fix round). Two moves found in one
+  CI the property test draws one fixed set). A move is found by its code, each definition the
+  change writes paired with the one it takes out of the same body, not by how git's diff lines
+  its lines up (until the tenth fix round, a move was a run of lines one hunk adds equal to a run
+  another takes out: of two definitions moved together whose order the change swapped, one
+  counted as new code, and so did a definition git cut where it aligned a line of it with an
+  unchanged one, a decorator two classes share, 14 of #388's moves in part). Two moves found in one
   file are said by how they relate: of the same lines, one (the whole one, then the one from the
   first file and line); one strictly inside another, the other; partly over each other or apart,
   each. Every line of every move found is excused (`_said_once`; the eighth re-check's finding 1:
@@ -196,14 +198,18 @@ together. This reads the JSON report of that data and holds it to
   `agent_routes.py`; `_Retention`'s methods moved to `_retention.py`), which the rule before missed,
   since a run it refused kept the lines from any other run. On all 177 of main's changes of the
   package's Python, 8,175 lines, 393 whole definitions and 16 bodies, where the rule before took
-  7,579, 352 and 16 (the sixth re-check's `moves_all_history.py`). With every run found in any
-  order, and moves of the same lines said once (2026-12-04, the tenth fix round, the same two
-  scripts), 8,106 lines, 387 whole definitions and 16 bodies on the 60, the same 11 failing, and
-  8,221, 398 and 16 on the 177: the 5 more are each a function #388 moved with others whose order
-  it swapped (`newest_signed`, `_takes_json`, `_media_type`, `_refuse`, `require_cron`), and no
-  move taken before is lost. The threshold is set from
-  evidence that `--history N` reproduces: what the suite runs of the statements and branches each of
-  main's last N changes left standing (`git blame`, each line of a statement counted with it). On
+  7,579, 352 and 16 (the sixth re-check's `moves_all_history.py`). With moves found by their code,
+  and those of the same lines said once (2026-12-04, the tenth fix round, the same two scripts),
+  8,208 lines, 401 whole definitions and 2 bodies on the 60, the same 11 failing, and 8,323, 412
+  and 2 on the 177, every difference in #388: 5 functions it moved with others whose order it
+  swapped (`newest_signed`, `_takes_json`, `_media_type`, `_refuse`, `require_cron`), and 14
+  taken whole where the rule before took their bodies, git's diff having aligned a decorator line
+  of each with an unchanged one; every line excused before is excused still, and none of main's
+  177 changes holds a definition the rule's own conditions take as moved by its code and it does
+  not (the tenth fix round's `missed_by_runs_177.py`: the runs missed those 14, 99 lines). The
+  threshold is set from evidence that `--history N` reproduces: what the suite runs of the
+  statements and branches each of main's last N changes left standing (`git blame`, each line of
+  a statement counted with it). On
   2026-11-30, of the last 60 (the newest this change's own move of the validators): the median ran
   95.74%, a tenth under 86.34%; 11 under 90% (most of them feature work of October and early
   November), 2 under 85%, and each of the last 15 at 95.26% or more. 90% holds a change to what the
@@ -270,9 +276,6 @@ ABOUT = (
 _HUNK = re.compile(
     r"^@@ -(?P<old_start>\d+)(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@"
 )
-# The fewest letters and digits a run of lines holds to count as moved, as `git diff
-# --color-moved` counts them: fewer (a `return None`, a closing bracket) is no move.
-MOVED_CHARACTERS = 20
 # How a file of the checkout is read, by its path relative to the repository; None if none.
 Reader = Callable[[str], str | None]
 # A carriage return that ends a line to Python (and to coverage.py) and not to git: one that no
@@ -1162,17 +1165,21 @@ def _where_moved(
 def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move]:
     """What a change moved: a whole definition (a function or a class, its decorators included),
     or the whole body of one whose header changed, that the change removed in one place and
-    added in another, and that is the same code there as it was. Found as `git diff
-    --color-moved` finds a moved block (a run of consecutive lines one hunk adds that equals a
-    run another hunk removes, each line stripped, in any file of the change, holding
-    `MOVED_CHARACTERS` letters and digits or more; every such run, as far as it goes, in whatever
-    order the runs are on either side: `_runs`), and then held to what the run holds on both
-    sides: a whole definition, or a whole body, of the file after the change (`read`), that is a
-    whole definition, or a whole body, of the file before it (`read_before`), and the same code
-    as `ast` reads it (`_meaning`): re-indented whole, it is the same; with a line now under
-    another `if`, an `else` now another `if`'s, a string's text changed, it is not. A body moved
-    is one of the same kind of definition (a class's body under a function's header runs on a
-    call, not on import). Either, a whole definition or a body, is moved only where its old
+    added in another, and that is the same code there as it was. Found by its code, not by how
+    git's diff lines its lines up: each definition of the file after the change (`read`) of
+    which the change writes a line is paired with the definition of the file before it
+    (`read_before`) of which the change takes a line out, that holds the same body (`_paired`, by
+    `Suite.inner`), and is moved whole where it is the same code whole, or as its body where only
+    its header changed, as `ast` reads it (`_meaning`): re-indented whole, it is the same; with a
+    line now under another `if`, an `else` now another `if`'s, a string's text changed, it is
+    not. (The rule found a move as `git diff --color-moved` finds a moved block, a run of lines
+    one hunk adds equal to a run another takes out, until the tenth fix round: a matcher's runs
+    keep both sides' order, so of two definitions moved together whose order the change swapped
+    one counted as new code; and where git's diff aligns a line of a moved definition with an
+    unchanged line, a decorator two classes share, no run holds it whole, so 14 definitions
+    #388 moved whole counted in part as new code, 99 lines.) A body moved is one of the same
+    kind of definition (a class's body under a function's header runs on a call, not on
+    import). Either, a whole definition or a body, is moved only where its old
     definition is gone (`_where_moved`): no definition of its own name (`Suite.own`) stands after
     the change in the file the old one became (the removed lines' file: renamed, by its new name;
     none where the change deletes it), nor anywhere the change writes one (a function rewritten in
@@ -1181,42 +1188,26 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     and whatever the class or the function around it is now called, or whether there is one), and
     where it sits in no block it did not sit in, each part by what decides whether it runs, and in
     no more functions than it did (`Suite.within`, `_deeper`): a class moved into a function, or
-    a function under another `if`, runs later, or never, and is new code there. Nothing else a
-    run holds is a move: a statement or a clause equal to one removed elsewhere (an `except
-    ValueError:` and its `return None`), or a function whose one statement is, is new code where
-    it is added, so a change cannot pass new code as moved by removing its twin. A line
-    re-indented in place is not a move (the same hunk).
+    a function under another `if`, runs later, or never, and is new code there. Nothing but a
+    definition is a move: a statement or a clause equal to one removed elsewhere (an `except
+    ValueError:` and its `return None`) is new code where it is added, and so is a function whose
+    one statement is, whose own code is new, so a change cannot pass new code as moved by
+    removing its twin. A definition re-indented, or whose header the change rewrote, where it
+    stood, one hunk writing a line of it and taking a line of what it was out, is not a move
+    (`_in_place`).
 
     Which definition a moved one was is decided by what the change takes out and writes, never by
     the order of the diff's files, which is their names' (the seventh re-check's finding 1: a body
     taken out of one function and given to two, the copy nothing ran passed as moved where its
-    file came first, and renaming a file changed the verdict): `_paired`, from every run found,
-    each read whatever the others hold. Code whose body (`Suite.inner`) the change takes out of
-    as many definitions as it writes it in moved; taken out of one and written in two, it was
-    copied too, and written in one from two, either could be where it came from, so none of it is
-    moved, since the one taken as moved could be the one nothing runs. Where several definitions
-    the change takes out hold one body, each the change writes is paired with the one of its own
-    name, and is new code where no one of its name, or more than one, is there to pair it with.
-    Two moves found are said by how they relate, and every line of each is excused
-    (`_said_once`). A file that cannot be read, or does not parse, has no move."""
-    removed = [[line.strip() for _, line in hunk.removed] for hunk in hunks]
-    where: dict[str, set[int]] = {}
-    worded: list[dict[str, list[int]]] = []  # where each hunk takes out each line with a word
-    for index, lines in enumerate(removed):
-        worded.append({})
-        for number, line in enumerate(lines):
-            if _worded(line):
-                where.setdefault(line, set()).add(index)
-                worded[index].setdefault(line, []).append(number)
-    candidates = []
-    for index, hunk in enumerate(hunks):
-        added = [line.strip() for _, line in hunk.added]
-        sources = set().union(*(where.get(line, set()) for line in added)) - {index}
-        for source in sorted(sources):
-            for start, begins, size in _runs(removed[source], worded[source], added):
-                text = added[begins : begins + size]
-                if sum(c.isalnum() for line in text for c in line) >= MOVED_CHARACTERS:
-                    candidates.append((size, index, begins, source, start))
+    file came first, and renaming a file changed the verdict): `_paired`, from the definitions
+    the change touches, each read whatever the others hold. Code whose body (`Suite.inner`) the
+    change takes out of as many definitions as it writes it in moved; taken out of one and
+    written in two, it was copied too, and written in one from two, either could be where it came
+    from, so none of it is moved, since the one taken as moved could be the one nothing runs.
+    Where several definitions the change takes out hold one body, each the change writes is
+    paired with the one of its own name, and is new code where no one of its name, or more than
+    one, is there to pair it with. Two moves found are said by how they relate, and every line of
+    each is excused (`_said_once`). A file that cannot be read, or does not parse, has no move."""
     after: dict[str, list[Suite]] = {}
     before: dict[str, list[Suite]] = {}
 
@@ -1237,87 +1228,39 @@ def moves(hunks: Sequence[Hunk], read: Reader, read_before: Reader) -> list[Move
     took = _touching(hunks, "removed", lambda hunk: hunk.old_path, suites_before)
     # What each file the change takes lines out of became: renamed, its new name; deleted, none.
     became_of = {hunk.old_path: hunk.path for hunk in hunks if hunk.old_path is not None}
-    # Each definition a run of the change holds whole, or whose body it holds whole, that is the
-    # same code as the definition (or the body) the run's lines were taken out of: by the file it
-    # was in and what it was, the move it would be, whole before body.
-    offered: dict[tuple[str, Suite], dict[tuple[str, Suite], Move]] = {}
-
-    def offer(path: str, suite: Suite, old_path: str, was: Suite, move: Move) -> None:
-        held = offered.setdefault((path, suite), {})
-        if (old_path, was) not in held or move.whole:
-            held[(old_path, was)] = move
-
-    for size, index, at, source, start in candidates:
-        into, out = hunks[index], hunks[source]
-        if into.path is None or out.old_path is None:
-            continue
-        first, last = into.added[at][0], into.added[at + size - 1][0]
-        shift = out.removed[start][0] - first  # a line here, as a line there
-        wholes = {(held.first, held.last): held for held in suites_before(out.old_path)}
-        bodies = {(held.body, held.last): held for held in suites_before(out.old_path)}
-        for suite in suites_after(into.path):
-            if first <= suite.first and suite.last <= last:
-                was = wholes.get((suite.first + shift, suite.last + shift))
-                if was is not None and was.whole == suite.whole:
-                    span = (suite.first, suite.last, out.old_path, was.first, was.last, True)
-                    offer(into.path, suite, out.old_path, was, Move(into.path, *span))
-            if suite.body is not None and first <= suite.body and suite.last <= last:
-                was = bodies.get((suite.body + shift, suite.last + shift))
-                if (
-                    was is not None
-                    and was.body is not None
-                    and was.kind == suite.kind
-                    and was.inner == suite.inner
-                ):
-                    span = (suite.body, suite.last, out.old_path, was.body, was.last, False)
-                    offer(into.path, suite, out.old_path, was, Move(into.path, *span))
     found: list[Move] = []
-    for (path, suite), offers in offered.items():
+    for path, suite in wrote:
         paired = _paired(suite, wrote, took)
-        move = None if paired is None else offers.get(paired)
-        if paired is None or move is None:
+        if paired is None:
             continue
-        new_path = became_of.get(paired[0])
+        old_path, was = paired
+        if was.whole == suite.whole:
+            move = Move(path, suite.first, suite.last, old_path, was.first, was.last, True)
+        elif suite.body is not None and was.body is not None and was.kind == suite.kind:
+            move = Move(path, suite.body, suite.last, old_path, was.body, was.last, False)
+        else:
+            continue  # a body under the header of another kind of definition
+        if _in_place(hunks, path, suite, old_path, was):
+            continue  # re-indented where it stood, or its header rewritten there: no move
+        new_path = became_of.get(old_path)
         held_now = [] if new_path is None else [(new_path, held) for held in suites_after(new_path)]
-        if _where_moved(suite, paired[1], path, [*held_now, *wrote]):
+        if _where_moved(suite, was, path, [*held_now, *wrote]):
             found.append(move)
     return _said_once(found)
 
 
-def _worded(line: str) -> bool:
-    """Whether a line holds a letter or a digit: a run is found from its first such line
-    (`_runs`), and a run of lines that hold none (blank lines, brackets) is no move."""
-    return any(character.isalnum() for character in line)
-
-
-def _runs(
-    removed: Sequence[str], at: Mapping[str, list[int]], added: Sequence[str]
-) -> list[tuple[int, int, int]]:
-    """Every run of consecutive lines that `added` holds and `removed` holds too, each as far as
-    it goes on both sides: where it starts in `removed`, where in `added`, and how many lines it
-    holds, in whatever order the runs are on either side (`at`: where each line of `removed`
-    with a letter or a digit is). A matcher's blocks keep the order of both sides, so of two
-    definitions moved together whose order the change swapped, only one was found, and the other
-    counted as new code (found in the tenth fix round, by the property that holds the rule's
-    verdict right). Each run is found once, from its first line with a letter or a digit."""
-    found = []
-    for begins, line in enumerate(added):
-        for start in at.get(line, ()):
-            back = 1  # back past the lines with no letter or digit, to where the run starts
-            while back <= min(start, begins) and removed[start - back] == added[begins - back]:
-                if _worded(removed[start - back]):
-                    break  # the run is found from an earlier line
-                back += 1
-            else:
-                first, size = start - back + 1, back
-                while (
-                    first + size < len(removed)
-                    and begins - back + 1 + size < len(added)
-                    and removed[first + size] == added[begins - back + 1 + size]
-                ):
-                    size += 1
-                found.append((first, begins - back + 1, size))
-    return found
+def _in_place(hunks: Sequence[Hunk], path: str, suite: Suite, old_path: str, was: Suite) -> bool:
+    """Whether one hunk both writes a line of a definition (`suite`, in `path`) and takes a line of
+    what it was (`was`, in `old_path`) out: a definition re-indented where it stood (taken out of
+    an `if` there, say), or one whose header the change rewrote there, its body left as it was,
+    is no move, and each line of it the change writes is new code."""
+    return any(
+        hunk.path == path
+        and hunk.old_path == old_path
+        and any(suite.first <= number <= suite.last for number, _ in hunk.added)
+        and any(was.first <= number <= was.last for number, _ in hunk.removed)
+        for hunk in hunks
+    )
 
 
 def _said_once(found: Iterable[Move]) -> list[Move]:
