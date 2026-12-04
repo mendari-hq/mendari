@@ -45,11 +45,12 @@ uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage c
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, 4.2 to 7.4
 # minutes in seven runs of #397, 2026-11-30 to 12-03, with 1,578 mutants, and 5.8 in one with the
-# 1,754 run_mutmut.py makes, ci.yml names them; a Mac at load 2 to 3 about 2, 2026-12-03): every
-# survivor is killed by a test or recorded as equivalent, and every function with no mutant
-# recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its
-# reason rests on, and check_mutants.py says the new one when that code changes. A verdict counts
-# only as the session's own report confirms it; a mutant mutmut stopped at its limits (a busy
+# 1,754 run_mutmut.py made, and 7.7 in one with the 2,129 it makes now, ci.yml names them; a Mac
+# about 2 with the 1,754 at load 2 to 3, and 2.3 and 3.9 with the 2,129 at load 5 rising to 20,
+# 2026-12-03): every survivor is killed by a test or recorded as equivalent, and every function with
+# no mutant recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the
+# code its reason rests on, and check_mutants.py says the new one when that code changes. A verdict
+# counts only as the session's own report confirms it; a mutant mutmut stopped at its limits (a busy
 # machine), or whose verdict nothing confirms, is run again alone by check_mutants.py (--budget),
 # and one that hangs fails unless recorded under `hangs`. --base, once for each branch a change
 # merges into, lists the records it adds. mutants/ keeps verdicts between runs, and no session's

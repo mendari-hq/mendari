@@ -86,13 +86,13 @@ automated.
     level held by `tests/test_gate_constants.py`, each class whole as written (each field's
     type and constraints among it) and each value at module level as plain data of exactly its
     kind, no lambda outside a function's body, no function, class or lambda's default in a
-    function's body, no triple-quoted string in a function but its docstring, no annotation
-    that runs, and what a field's type decides held by behaviour
-    too; all that mutmut never mutates, and what holds each, in `scripts/check_mutants.py`. The job
-    `mutation` on every change: 4.2 to 7.4 minutes in seven of those runs, and 9.2 in one whose
-    new tests mutmut then ran (it no longer does), with the 1,578 mutants; with the 1,754, 5.8 in
-    run 47201670173. Still to do:
-    `coverage` and `mutation` made required checks of main once this merges.
+    function's body, no triple-quoted string in a function but its docstring, no annotation that
+    runs, and what a field's type decides held by behaviour too; all that mutmut never mutates, and
+    what holds each, in `scripts/check_mutants.py`. The job `mutation` on every change: 4.2 to 7.4
+    minutes in seven of those runs, and 9.2 in one whose new tests mutmut then ran (it no longer
+    does), with the 1,578 mutants; with the 1,754, 5.8 in run 47201670173, and with the 2,129 it
+    makes now, 7.7 in run 47231266226. Still to do: `coverage` and `mutation` made required checks
+    of main once this merges.
   - [ ] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes.
   - [x] The standard as a test: each statement names its checks (#386,
