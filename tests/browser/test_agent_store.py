@@ -332,6 +332,45 @@ def test_evaluate_pressed_again_after_a_job_s_refusal_goes_on_with_that_job(site
     assert len(set(advanced)) == 1 and len(advanced) >= 2  # the one job, advanced again
 
 
+def test_the_evaluate_dialog_says_how_far_the_job_is_while_it_waits(site: Site) -> None:
+    """A slice that kept cases and then met the limit: the dialog waits the seconds it is told,
+    saying how far the job is now (what that slice kept), then advances the same job to its
+    report."""
+    roles = ["agent_author", "viewer"]
+    page = site.window(
+        person(site, sub="aria", email="aria@example.org", org=CLINIC_B, roles=roles)
+    )
+    digest = copy(page)
+    sent: list[float] = []
+
+    def kept_then_waiting(route: Any) -> None:
+        sent.append(time.monotonic())
+        if len(sent) > 1:
+            route.continue_()
+            return
+        job = route.request.url.split("/jobs/")[1].split("/")[0]
+        body = {"id": job, "state": "running", "done": 3, "total": 12, "retry_after": 2}
+        body["detail"] = "This job is waiting: it keeps the 3 of 12 cases it has decided."
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=200, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", kept_then_waiting)
+    page.goto("about:blank")
+    page.goto("/#agents")
+    expect(page.locator("#agents-body")).not_to_have_attribute("aria-busy", "true")
+    page.locator(f'article[data-waiting="{digest}"]').get_by_role(
+        "button", name="Evaluate…"
+    ).click()
+    asked = dialog(page)
+    asked.get_by_label("Dataset").select_option("test")
+    asked.get_by_role("button", name="Evaluate", exact=True).click()
+    expect(asked.locator("[data-progress]")).to_have_text(
+        "3 of 12 cases decided. Waiting 2 s for the model account's rate limit…"
+    )
+    expect(page.locator("#toast")).to_contain_text("Evaluated: its report is kept", timeout=120_000)
+    assert len(sent) >= 2 and sent[1] - sent[0] >= 2  # waited, then advanced again
+
+
 def test_the_author_sees_no_promote_control_and_why(site: Site) -> None:
     both = person(
         site,

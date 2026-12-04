@@ -316,9 +316,11 @@ async function evaluate(digest, name) {
       for (let i = 0; i < 2000 && (job.state === "queued" || job.state === "running"); i += 1) {
         const decided = `${job.done} of ${job.total} cases decided`;
         progress.textContent = `${decided}…`;
-        // At the model account's rate limit the job waits the provider's own time and goes on.
-        job = await advanceJob(job.id, (seconds) => {
-          progress.textContent = `${decided}. Waiting ${seconds} s for the model account's rate limit…`;
+        // At the model account's rate limit the job waits the provider's own time and goes on:
+        // said with how far it is now, where the slice that met the limit kept cases.
+        job = await advanceJob(job.id, (seconds, now) => {
+          const far = now ? `${now.done} of ${now.total} cases decided` : decided;
+          progress.textContent = `${far}. Waiting ${seconds} s for the model account's rate limit…`;
         });
       }
       if (job.state !== "done") {

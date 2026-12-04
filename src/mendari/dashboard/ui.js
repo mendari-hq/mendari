@@ -223,9 +223,10 @@ export async function api(path, options = {}, asked = false) {
 // (`retry_after`): nothing was paid for the case turned away and the job keeps what it decided.
 // A slice that kept nothing answers 429 `JobWaiting`; one that kept cases answers its progress,
 // with the same seconds and the same words (`detail`). Either way those seconds are waited here,
-// `waiting(seconds)` saying so meanwhile, so that the next advance is answered and no call is
-// turned away for nothing: then the job is advanced again (after a `JobWaiting`), or handed back
-// with its progress. Only a wait a limit counted by the minute can ask for, and JOB_WAITS
+// `waiting(seconds, job)` saying so meanwhile (`job`: the job as that slice left it, where the
+// answer was its progress), so that the next advance is answered and no call is turned away for
+// nothing: then the job is advanced again (after a `JobWaiting`), or handed back with its
+// progress. Only a wait a limit counted by the minute can ask for, and JOB_WAITS
 // `JobWaiting` in a row at most: a longer one (a limit by the hour or the day), and every other
 // refusal, is the caller's to show. A case the job had paid for and dropped (`JobCaseUnfinished`)
 // is one of those: advanced again the job pays for its calls again, so nothing here does that
@@ -254,7 +255,7 @@ export async function advanceJob(id, waiting = () => {}) {
     // the job's own words, as its `JobWaiting` says them, where advancing at once would be turned
     // away again.
     if (!waitedHere(seconds)) throw Object.assign(new Error(job.detail), { status: 429, code: "JobWaiting", body: job });
-    waiting(seconds);
+    waiting(seconds, job);
     await jobWait(seconds);
     return job;
   }
