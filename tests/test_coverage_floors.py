@@ -2534,9 +2534,11 @@ def excused(hunks: list[Any], landed: Landed) -> set[int]:
 
 # CI's draws at this test's source, measured with `CI=true` on 2026-12-04 (the tenth fix round's
 # `f2/power_ci_verdict.py`, which runs this test with another rule for the drawn changes): 2,000
-# changes, none with a wrong verdict under this rule; under the rule of b89c0fff, the first at draw
-# 7; under the eighth re-check's tried fix of it, at draw 77; and under the same rule with moves
-# found by runs in any order, at draw 209. No part of the source the seed is drawn from, as above.
+# changes, none with a wrong verdict under this rule; under each of the rules of eb5628d5 and of
+# b89c0fff, the eighth re-check's tried fix of it, and the same rule with moves found by runs in
+# any order, the first at draw 7: a function under the least size moved with the `if` around it,
+# taken as moved (eb5628d5 held no floor; the others counted theirs on a run of lines, the `if`'s
+# line with it). No part of the source the seed is drawn from, as above.
 @settings(max_examples=2000, deadline=None)
 @given(found=st.lists(FOUND, min_size=1, max_size=5), written=st.lists(WRITTEN, max_size=2))
 # The eighth re-check's finding 1: a class whose body is one method, moved to another module and
