@@ -1239,6 +1239,22 @@ NOT_MOVED = {
         },
         "numbers.py",
     ),
+    # The tenth fix round's: a definition re-indented where it stood, or whose header the change
+    # rewrote there, one hunk writing a line of it and taking one of what it was out, is no move
+    # (`_in_place`); found by the property test of the verdict, whose draws are a sample.
+    "a function taken out of an if where it stood": (
+        {"rates.py": '"""Rates."""\n\n\nif FLAG:\n\n' + indented(RATE)},
+        {"rates.py": '"""Rates."""\n\n\n' + RATE},
+        "rates.py",
+    ),
+    "a class given another base where it stood, its method put in a class of its own there": (
+        {"handlers.py": '"""Handlers."""\n\n\nclass Handler(Base):\n' + indented(RATE)},
+        {
+            "handlers.py": '"""Handlers."""\n\n\nclass Handler(Other):\n    class Inner:\n'
+            + indented(indented(RATE))
+        },
+        "handlers.py",
+    ),
 }
 # The cases above whose file git reads as renamed: from its old name to its new one.
 RENAMED = {
@@ -1287,6 +1303,61 @@ def test_code_changed_on_the_way_or_under_another_header_is_not_moved(
     code = {number for number, line in enumerate(after[landed].splitlines(), 1) if line.strip()}
     assert code - {1} <= check.lines_left(hunks, [])[path]  # all of it new, but its docstring
     assert check.lines_left(hunks, check.moves(hunks, read, read_before))[path] >= code - {1}
+
+
+# The tenth fix round's: honest moves that git's diff lines up otherwise than a run of lines
+# holds them, each made with git. Two functions moved together, their order swapped: the rule of
+# b89c0fff found a move as its matcher's runs, which keep both sides' order, so one counted as new
+# code (five of #388's did). And a class moved into a file whose class of a decorator they share
+# moved out: git aligns the decorator with the unchanged one and cuts the class across two hunks,
+# so no run held it whole (14 of #388's counted in part as new code).
+ALPHA = (
+    "def alpha(dose, hours):\n    total = float(dose) * 11\n"
+    "    return round(total / max(hours, 1), 3)\n"
+)
+BETA = (
+    "def beta(items, store):\n    held = [item for item in items if item]\n"
+    "    return store.count(held) + 22\n"
+)
+ALPHA_CLASS = (
+    "class Alpha:\n    @staticmethod\n    def alpha(dose):\n"
+    "        total = float(dose) * 11\n        return round(total, 3)\n"
+)
+GAMMA_CLASS = (
+    "class Gamma:\n    @staticmethod\n    def gamma(items):\n"
+    "        held = [item for item in items if item]\n        return len(held) + 33\n"
+)
+LINED_UP_OTHERWISE = {
+    "two functions moved together, their order swapped": (
+        {"a.py": "X = 1\n\n\n" + ALPHA + "\n\n" + BETA, "b.py": "Y = 2\n"},
+        {"a.py": "X = 1\n", "b.py": "Y = 2\n\n\n" + BETA + "\n\n" + ALPHA},
+    ),
+    "a class moved into a file whose class of a decorator they share moved out": (
+        {"a.py": "X = 1\n\n\n" + ALPHA_CLASS, "c.py": "Y = 2\n\n\n" + GAMMA_CLASS},
+        {"a.py": "X = 1\n\n\n" + GAMMA_CLASS, "b.py": ALPHA_CLASS, "c.py": "Y = 2\n"},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(LINED_UP_OTHERWISE))
+def test_a_move_is_found_by_its_code_however_git_lines_it_up(tmp_path: Path, case: str) -> None:
+    """A move is found by its code, each definition the change writes paired with the one it
+    takes out of the same body, not by how git's diff lines its lines up (the tenth fix round:
+    two definitions moved together in swapped order, and a class git cut where it aligned a
+    decorator with an unchanged one, each counted as new code): both moves are taken, whole, and
+    no line of code the change writes is left to measure."""
+    before, after = LINED_UP_OTHERWISE[case]
+    hunks, read, read_before = committed(tmp_path, before, after)
+    found = check.moves(hunks, read, read_before)
+    assert len(found) == 2 and all(move.whole for move in found), [m.said() for m in found]
+    left = check.lines_left(hunks, found)
+    code = {
+        (f"src/mendari/{name}", number)
+        for name, source in after.items()
+        for number, line in enumerate(source.splitlines(), 1)
+        if line.strip()
+    }
+    assert {(path, n) for path, lines in left.items() for n in lines} & code == set(), left
 
 
 def test_code_moved_whole_and_re_indented_whole_is_still_moved(tmp_path: Path) -> None:
