@@ -377,15 +377,19 @@ jobs:
     # unless a record names it with the loop it makes endless. On a pull request each record it
     # adds, against its base or against main (a pull request retargeted runs nothing again: GitHub's
     # documented behaviour, not tried), is listed in the summary for its reviewer, and fails unless
-    # it rests on code changed since that base. For the 1,578 mutants it took 4.2 to 7.4 minutes in
-    # seven of the eight runs of pull request #397 the job `coverage-run` names, and 9.2 in
-    # 47165065389, whose new tests mutmut then ran (it no longer does:
+    # it rests on code changed since that base. Its times are written in one form, the job's as
+    # `M.M in RUN` or `A.A to B.B minutes in` the runs named and a step's as `S s for mutmut` or
+    # `S s for the check`, and tests/test_mutation_score.py reads every number here, in figures or
+    # in words, and every unit of time, as a figure of a form it knows, or fails. For the 1,578
+    # mutants it took 4.2 to 7.4 minutes in the runs of pull request #397 the job `coverage-run`
+    # names, but for 9.2 in 47165065389, whose new tests mutmut then ran (it no longer does:
     # tests/test_manifest_kinds.py); `test (3.12)` took 11.0 to 17.4 in the same runs, so it runs on
     # every change. For the 1,754 that mutmut made through scripts/run_mutmut.py before it changed
     # an f-string's words, it took 5.8 in 47201670173; for the 2,129 it made then, 7.7 and 9.2 in
     # 47231266226 and 47234614378 (415 s and 509 s for mutmut, 30 s and 32 s for the check); and for
     # the 2,134 it makes now, an f-string with no words changed too, 10.4 in 47236574004 (572 s for
-    # mutmut, 36 s for the check), where `test (3.12)` took 14.7, 11.4 and 11.1 in those three. Not
+    # mutmut, 36 s for the check). `test (3.12)` took 14.7, 11.4 and 11.1 in 47231266226,
+    # 47234614378 and 47236574004. Not
     # yet a required check: main's protection is to require it, with `coverage`, once both are
     # merged, and until then a pull request they fail can still merge. The job's 30 minutes are
     # shared so that it always ends in words: mutmut's run is stopped at 20, and the check, which
