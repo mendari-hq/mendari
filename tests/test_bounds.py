@@ -734,10 +734,15 @@ def test_a_wait_with_no_bound_of_its_own_or_for_the_chain_s_lock_is_its_time_s_t
     """Two waits more the work's own time may end: one whose own bound is off (its setting 0:
     then the instant is the only bound, and always the one that ends it), and an exclusive
     session's wait for the chain's lock behind another writer (its `BEGIN` on Postgres takes the
-    lock; SQLite's `BEGIN IMMEDIATE`). Each is `OutOfTime`, by the same instant."""
+    lock; SQLite's `BEGIN IMMEDIATE`). Each is `OutOfTime`, by the same instant. With no bound of
+    its own, the lock and the statement both off: on Postgres each is then the instant's alone,
+    and either may be the one the server says ended the wait."""
     from mendari.errors import OutOfTime
 
-    bounded(monkeypatch, lock_wait_s="0" if held_by.startswith("a-held-row") else "5", pool="2")
+    if held_by.startswith("a-held-row"):
+        bounded(monkeypatch, lock_wait_s="0", statement_s="0", pool="2")
+    else:
+        bounded(monkeypatch, lock_wait_s="5", pool="2")
     store = AuditStore(db_target)
     try:
         if held_by.startswith("a-held-row"):
