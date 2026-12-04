@@ -38,11 +38,13 @@ import pytest
 from mendari.alerts import AlertSettings
 from mendari.core import db as db_module
 from mendari.core import tenancy
+from mendari.core.agent_store import StoreError
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision
 from mendari.errors import JobCaseUnfinished, span
 from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
+from mendari.providers import deadline
 from mendari.server import app as app_module
 from tests.test_account_pace import Clock, steadied
 from tests.test_rate_limit_cost import (  # noqa: F401 (`as_it_comes`: the file's own setting)
@@ -276,6 +278,32 @@ def test_the_longest_a_job_is_held_is_one_figure_the_record_and_the_console_take
 # -- every wait of a slice ends inside its time ---------------------------------------------------
 
 
+def test_what_a_decision_owes_its_agent_counts_a_block_of_mendari_s_own_as_mendari_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a slice holds its own waits by (`deadline.agents_left`): the agent's side still owed
+    in the decision under way. In a run, a block of Mendari's own under way is Mendari's from its
+    start, since the deadline's instant moves by its whole time once it ends: inside one, what is
+    owed is what was left as it began, however long it has run, and after it, the same. In a
+    live decision the deadline is one clock: a block's time is the agent's lost."""
+    clock = Clock()
+    monkeypatch.setattr(deadline, "_now", clock)
+    assert deadline.agents_left() is None  # outside a decision
+    with deadline.agents_side_only(), deadline.decision_deadline(100):
+        clock.sleep(10)  # the agent's side
+        assert deadline.agents_left() == 90
+        with deadline.ours():
+            clock.sleep(30)  # Mendari's own, under way
+            assert deadline.agents_left() == 90
+        assert deadline.agents_left() == 90  # the block has moved the instant by its 30 s
+    with deadline.decision_deadline(100):  # a live decision: one clock
+        clock.sleep(10)
+        with deadline.ours():
+            clock.sleep(30)
+            assert deadline.agents_left() == 60
+        assert deadline.agents_left() == 60
+
+
 class Timed:
     """A model account whose every call takes `seconds` of the test's clock (`minute`): the
     agent's side of a case, under its deadline."""
@@ -343,7 +371,7 @@ def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
     code before the fix gave each its own bound only. A slice of one case here, so that the
     job's report, a step of its own that holds no claim, is not due."""
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
-    gateway(monkeypatch, Account(1000))
+    gateway(monkeypatch, Slow(1000, 1.0))  # each call a second of the agent's side
     given: dict[str, list[float | None]] = {"read": [], "count": []}
     version = type(world.client.app.state.agent_store).version  # type: ignore[attr-defined]
     consume_call = AuditStore.consume_call
@@ -356,7 +384,7 @@ def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
         given["count"].append(db_module._left())
         return consume_call(self, *args, **kwargs)
 
-    jobs = jobs_on(world, deadline_s=270)
+    jobs = jobs_on(world, deadline_s=270, calls_a_case=2)
     job_id = a_job(jobs, world)
     monkeypatch.setattr(type(jobs.agents), "version", read)
     monkeypatch.setattr(AuditStore, "consume_call", count)
@@ -372,6 +400,10 @@ def test_every_wait_of_a_slice_on_its_database_ends_inside_its_time(
     assert given["count"] and all(left is not None for left in given["count"]), given
     room = slice_time() - store_jobs.SAVE_ROOM_S - 270
     assert all(0 < left <= room for left in given["count"]), (given["count"], room, took)  # type: ignore[operator]
+    # The case's second call comes after a second of the agent's side: what the agent is owed is
+    # a second less, so the store's waits are given what they were (that second was not theirs).
+    first, second = given["count"]
+    assert abs(first - second) < 0.5, given["count"]  # type: ignore[operator]
 
 
 def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
@@ -461,6 +493,78 @@ def model_world(db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     """A server whose organizations may run jobs on a model: 100 evaluation calls a day."""
     monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "eval_llm=100")
     yield from store_world(db_target, tmp_path, monkeypatch)
+
+
+def test_a_call_whose_slice_decided_nothing_and_lost_the_job_says_so(
+    model_world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice that would have failed its job (its dataset changed since it was made) finds that
+    another call holds the slice by then, and leaves the job to it: the call took the slice and
+    decided no case, and says that, never that it did nothing (re-check 7, n1)."""
+    world = model_world
+    author = world.as_(ORG_A, "agent_author")
+    made = world.client.post(
+        "/api/store/jobs",
+        json={"version": _copy(world), "dataset": {"name": "examples"}},
+        headers=author,
+    )
+    job_id = made.json()["id"]
+
+    def changed(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        until = (datetime.now(UTC) + timedelta(seconds=100)).isoformat()
+        with world.db._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE store_jobs SET claim = 'another-call', claimed_until = ? WHERE id = ?",
+                (until, job_id),
+            )
+        raise StoreError("the job's dataset changed since it was created")
+
+    monkeypatch.setattr(JobStore, "_slice", changed)
+    answer = world.client.post(f"/api/store/jobs/{job_id}/advance", headers=author)
+    assert answer.status_code == 200, answer.text
+    shown = answer.json()
+    assert (shown["state"], shown["done"], shown["lost"], shown["held"]) == ("running", 0, 0, True)
+    assert shown["detail"] == (
+        "This call took the job's slice and decided no case: another call took the slice "
+        f"meanwhile, and that call's claim ends in {shown['held_s']} s at the latest. The job "
+        "keeps the 0 of 12 cases it has decided. Advance it again in 15 s: it goes on once the "
+        "slice is free."
+    )
+
+
+def test_a_call_whose_slice_lost_a_job_that_has_ended_names_no_wait(
+    model_world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the call that took the slice has ended the job by then, the job's end is the answer:
+    `lost` says what this call decided and could not keep, and no words of a wait or of advancing
+    again are said of a job that is over."""
+    world = model_world
+    gateway(monkeypatch, Account(1000))
+    author = world.as_(ORG_A, "agent_author")
+    made = world.client.post(
+        "/api/store/jobs",
+        json={"version": _copy(world), "dataset": {"name": "examples"}, "variants": LLM},
+        headers=author,
+    )
+    job_id = made.json()["id"]
+    real = JobStore._slice
+
+    def outlived(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+        part = real(self, *args, **kwargs)
+        with world.db._db.session(exclusive=True) as db:  # another call ended the job meanwhile
+            db.all(
+                "UPDATE store_jobs SET state = 'failed', error = 'ended elsewhere', claim = NULL, "
+                "claimed_until = NULL WHERE id = ?",
+                (job_id,),
+            )
+        return part
+
+    monkeypatch.setattr(JobStore, "_slice", outlived)
+    answer = world.client.post(f"/api/store/jobs/{job_id}/advance", headers=author)
+    assert answer.status_code == 200, answer.text
+    shown = answer.json()
+    assert (shown["state"], shown["lost"]) == ("failed", CASES)
+    assert not {"held", "held_s", "retry_after", "detail"} & set(shown)
 
 
 @pytest.mark.parametrize("the_other_call", ["holds it", "has ended it"])

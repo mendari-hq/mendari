@@ -43,8 +43,8 @@ after an object), and is true for a while, or for other things, when the one tha
 not.
 
 ### Rule
-A check reads the state it is about, the one that changes at once (`dialog.open`, the address),
-never one that follows it on a later event. A rule test holds its property on the objects it is
+A check reads the state it is about, the one that changes at once (`dialog.open`), never one
+that follows it on a later event. A rule test holds its property on the objects it is
 about, and a second test holds that every name those objects go by is one it reads; each is
 proven by taking out the one thing it guards.
 

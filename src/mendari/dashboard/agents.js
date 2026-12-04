@@ -318,7 +318,7 @@ async function evaluate(digest, name) {
       // every case it decided, and stays under Results with its own button. Its being open, not
       // its form in the page: a dialog closed is taken out of the page by its `close` event, a
       // moment later, and a wait that ends in that moment would ask once more.
-      const wanted = () => Boolean(form.closest("dialog")?.open);
+      const wanted = () => form.closest("dialog").open;
       for (let i = 0; i < 2000 && jobGoesOn(job); i += 1) {
         const decided = `${job.done} of ${job.total} cases decided`;
         progress.textContent = `${decided}…`;

@@ -1010,9 +1010,9 @@ scenario, and four nits. Each was fixed test first:
   ran the job with nobody there. The console asks for a job only while the person is still
   there: the button while its view is shown, the Evaluate dialog while it is open, and closing
   the dialog while it waits (Cancel, Escape, leaving the view) is how its waits are cancelled.
-  The tests found two more doors of it: a dialog asked once more where its wait ended between
-  its closing and its taking out of the page, and the button now reads the address, which says
-  the view is left the moment the person goes.
+  The tests found one more door of it: a dialog asked once more where its wait ended between
+  its closing and its taking out of the page, so it asks whether it is open, which closing it
+  changes at once.
 - **A rule that held a figure by its name** (n4). The rule that each figure a pace keeps is read
   counted a read of the figure's name on any object, and seven of the thirteen names are read on
   others: it counts a read only on the object that keeps the figure now, and a second test holds

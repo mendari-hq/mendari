@@ -355,8 +355,9 @@ async function showResults(body) {
 
 // The job's own button: it asks for the job while its view is shown, and only then (`wanted`,
 // before every advance, after each wait too). Leaving the view stops the asks: the job keeps every
-// case it decided, and its button advances it again from them. The address says the view is left
-// the moment the person goes; the view's content is taken out of the page as the next one renders.
+// case it decided, and its button advances it again from them. The router takes the view's content
+// out of the page as the next view's frame is painted, before anything the next view awaits, so no
+// wait ends between the person's going and its view's going.
 const WAITING_WORDS = {
   limit: (seconds) => `Waiting ${seconds} s for the model account's rate limit: the job goes on after, while this view is open`,
   held: (seconds) => `Another call is running this job: asking again in ${seconds} s, while this view is open`,
@@ -365,7 +366,7 @@ const WAITING_WORDS = {
 
 async function runJob(id, anchor) {
   let job = null;
-  const wanted = () => location.hash.startsWith("#store/results") && (!anchor || anchor.isConnected);
+  const wanted = () => anchor.isConnected;
   for (let i = 0; i < 1000; i += 1) {
     // At the model account's rate limit the job waits the provider's own time and goes on; where
     // another call holds its slice, the seconds the server says pass before it is asked again.

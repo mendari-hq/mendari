@@ -912,7 +912,7 @@ def test_leaving_the_results_view_while_its_job_waits_stops_the_job_s_button(
 
 
 @pytest.mark.parametrize("wait", WAITS)
-@pytest.mark.parametrize("closed_by", ["Cancel", "Escape"])
+@pytest.mark.parametrize("closed_by", ["Cancel", "Escape", "leaving the view"])
 def test_closing_the_evaluate_dialog_while_its_job_waits_cancels_the_waits(
     site: Site, wait: str, closed_by: str
 ) -> None:
@@ -937,8 +937,11 @@ def test_closing_the_evaluate_dialog_while_its_job_waits_cancels_the_waits(
     expect(cancel).to_be_enabled()  # waiting, nothing under way: it may be closed
     if closed_by == "Cancel":
         cancel.click()
-    else:
+    elif closed_by == "Escape":
         page.keyboard.press("Escape")
+    else:  # the Agent store, with the dialog open: the view's leaving closes what is not busy
+        page.evaluate("location.hash = '#store/results'")
+        expect(page.locator("main h1")).to_have_text("Agent store")
     expect(dialog(page)).to_have_count(0)
     for _ in range(4):
         page.clock.run_for(HELD_S * 1000)
@@ -949,12 +952,61 @@ def test_closing_the_evaluate_dialog_while_its_job_waits_cancels_the_waits(
     expect(page.locator(f'button[data-advance="{made[0]}"]')).to_have_count(1)
 
 
+@pytest.mark.parametrize("by", ["the job's own button", "the Evaluate dialog"])
+def test_a_slice_that_had_not_the_time_for_a_case_is_waited_out_in_its_own_words(
+    site: Site, by: str
+) -> None:
+    """A slice whose first reads left it no time for one case starts none and says so beside the
+    job's progress, with the seconds to wait (`short_s`, `retry_after`): the console says it in
+    those words, not the rate limit's, waits them out, and advances the job again (re-check 7,
+    R7-1)."""
+    if by == "the Evaluate dialog":
+        page, asked = evaluate_dialog(site)
+    else:
+        page = a_job_to_run(site)
+    sent: list[int] = []
+
+    def short_once(route: Any) -> None:
+        sent.append(1)
+        if len(sent) > 1:
+            route.continue_()
+            return
+        job = route.request.url.split("/jobs/")[1].split("/")[0]
+        body = {"id": job, "state": "running", "done": 0, "total": 12, "short_s": 129}
+        body |= {
+            "retry_after": HELD_S,
+            "detail": "This call took the job's slice and started no case.",
+        }
+        headers = {"content-type": "application/json", "cache-control": "no-store"}
+        route.fulfill(status=200, headers=headers, body=json.dumps(body))
+
+    page.route("**/api/store/jobs/*/advance", short_once)
+    paused(page)
+    said = f"The job's slice had not the time for a case: asking again in {HELD_S} s"
+    if by == "the Evaluate dialog":
+        asked.get_by_role("button", name="Evaluate", exact=True).click()
+        expect(asked.locator("[data-progress]")).to_contain_text(said)
+    else:
+        page.locator("button[data-advance]").click()
+        expect(page.locator("#toast")).to_contain_text(said)
+    waits_begun(page, 1)
+    page.wait_for_timeout(300)
+    assert len(sent) == 1, "the next advance followed at once"
+    page.clock.run_for(HELD_S * 1000)
+    page.clock.resume()
+    done = "Evaluated: its report is kept" if by == "the Evaluate dialog" else "Job done"
+    expect(page.locator("#toast")).to_contain_text(done, timeout=120_000)
+    assert len(sent) > 1
+
+
+@pytest.mark.parametrize("after", ["its first advance", "a wait"])
 def test_the_evaluate_dialog_is_not_closed_while_its_advance_is_under_way(
-    site: Site, monkeypatch: pytest.MonkeyPatch
+    site: Site, monkeypatch: pytest.MonkeyPatch, after: str
 ) -> None:
     """The other half of the dialog's rule: while an advance is under way on the server, its
     answer is to come, and the dialog keeps Cancel off and stays open, as every action dialog
-    does while its request runs (`data-busy`)."""
+    does while its request runs (`data-busy`): its first advance, and one that follows a wait,
+    once the wait has ended (the dialog may be closed during the wait, and not after it)."""
     under_way, ends = threading.Event(), threading.Event()
     slice_ = JobStore._slice
 
@@ -965,7 +1017,13 @@ def test_the_evaluate_dialog_is_not_closed_while_its_advance_is_under_way(
 
     monkeypatch.setattr(JobStore, "_slice", held_open)
     page, asked = evaluate_dialog(site)
+    if after == "a wait":
+        waiting_once(page, "a held slice")
+        paused(page)
     asked.get_by_role("button", name="Evaluate", exact=True).click()
+    if after == "a wait":
+        waits_begun(page, 1)
+        page.clock.run_for(HELD_S * 1000)  # the wait ends: the next advance goes to the server
     for _ in range(600):
         if under_way.is_set():
             break
