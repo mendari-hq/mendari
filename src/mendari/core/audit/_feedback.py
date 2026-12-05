@@ -5,11 +5,10 @@ thumbs-down, and what a clinician did with a CDS Hooks card."""
 from __future__ import annotations
 
 import json
-import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from mendari.core import tenancy
+from mendari.core import ids, tenancy
 from mendari.core.audit._base import _now, _scope
 from mendari.core.audit._decisions import _Decisions
 from mendari.core.audit._schema import Rating
@@ -98,7 +97,7 @@ class _Feedback(_Decisions):
             raise ReviewError("only a thumbs-down carries the right answer")
         reporter = (reporter or "").strip() or None
         note = self._may_keep(note)
-        feedback_id = str(uuid.uuid4())
+        feedback_id = str(ids.uuid4())
         created_at = _now()
         with self._db.session(exclusive=True) as db:
             scope, scoped = _scope()

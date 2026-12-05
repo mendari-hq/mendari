@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import json
 import re
-import secrets
 from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
+from mendari.core import ids
 from mendari.core.audit._base import _canonical, _just_after, _now
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import (
@@ -252,7 +252,7 @@ class _Operations(_Chain):
         """Records that this agent runs here, unless the latest record for the environment already
         says so (same digest, providers and release). Returns the new record, or None."""
         deployment = {
-            "id": secrets.token_hex(8),
+            "id": ids.token_hex(8),
             "environment": environment,
             "release": release,
             "agent_id": agent_id,

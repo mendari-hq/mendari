@@ -5,10 +5,9 @@ notice."""
 
 from __future__ import annotations
 
-import secrets
 from typing import Any
 
-from mendari.core import tenancy
+from mendari.core import ids, tenancy
 from mendari.core.audit._base import _now
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import NOTICE_EVENT
@@ -42,7 +41,7 @@ class _Governance(_Chain):
         if not approver.strip() or not reference.strip():
             raise ReviewError("an approval needs an approver and a reference")
         approval = {
-            "id": secrets.token_hex(8),
+            "id": ids.token_hex(8),
             "org": tenancy.current() or tenancy.DEFAULT_ORG,
             "agent_id": agent_id,
             "agent_digest": agent_digest,
@@ -105,7 +104,7 @@ class _Governance(_Chain):
         if agent_digest is not None and agent_id is None:
             raise ReviewError("a hold on a digest names its agent")
         hold = {
-            "id": secrets.token_hex(8),
+            "id": ids.token_hex(8),
             "org": org,
             "agent_id": agent_id,
             "agent_digest": agent_digest,
@@ -202,7 +201,7 @@ class _Governance(_Chain):
         if not approver.strip() or not reference.strip():
             raise ReviewError("an approval needs an approver and a reference")
         approval = {
-            "id": secrets.token_hex(8),
+            "id": ids.token_hex(8),
             "org": tenancy.current() or tenancy.DEFAULT_ORG,
             "agent_id": agent_id,
             "agent_digest": agent_digest,

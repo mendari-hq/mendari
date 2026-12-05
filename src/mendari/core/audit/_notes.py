@@ -7,12 +7,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import secrets
-import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from mendari.core import tenancy
+from mendari.core import ids, tenancy
 from mendari.core.audit._base import _canonical, _now
 from mendari.core.audit._chain import _Chain
 from mendari.core.db import Session as _Session
@@ -54,8 +52,8 @@ class _Notes(_Chain):
         self._refuse_plaintext(db)  # under `off` a note is kept as it is (on the open session)
         if self.phi.mode == "encrypt":
             self._refuse_retired(db)
-        note_id = note_id or str(uuid.uuid4())
-        salt = secrets.token_bytes(32)
+        note_id = note_id or str(ids.uuid4())
+        salt = ids.token_bytes(32)
         body = {"salt": base64.b64encode(salt).decode(), "text": text}
         sealed = (
             self.phi.seal_note(note_id, decision_id, body)
