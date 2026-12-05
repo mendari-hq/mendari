@@ -10,12 +10,13 @@ import hashlib
 import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from mendari.core import audit
+from mendari.core import audit, clock
 from mendari.core.audit import AuditStore
 from mendari.server.app import create_app
 from tests.conftest import encrypt_mode
@@ -115,9 +116,7 @@ def test_a_kind_is_a_short_lowercase_name(store: AuditStore, kind: str) -> None:
         store.smart_read("v", kind)
 
 
-def test_a_claim_works_once_until_it_expires(
-    store: AuditStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_claim_works_once_until_it_expires(store: AuditStore) -> None:
     now = int(time.time())
     assert store.smart_claim("jti", "client-1\njti-abc", now + 60) is True
     assert store.smart_claim("jti", "client-1\njti-abc", now + 60) is False  # a replay
@@ -129,9 +128,9 @@ def test_a_claim_works_once_until_it_expires(
     with pytest.raises(ValueError, match="future"):
         store.smart_claim("jti", "late", now - 1)
     later = now + 61
-    monkeypatch.setattr("mendari.core.audit.time.time", lambda: later)
-    assert store.smart_claim("jti", "client-1\njti-abc", later + 60) is True  # reclaimed
-    assert store.smart_claim("jti", "client-1\njti-abc", later + 60) is False
+    with clock.override(utc=lambda: datetime.fromtimestamp(later, UTC), monotonic=time.monotonic):
+        assert store.smart_claim("jti", "client-1\njti-abc", later + 60) is True  # reclaimed
+        assert store.smart_claim("jti", "client-1\njti-abc", later + 60) is False
 
 
 def test_a_claim_is_atomic_across_connections(store: AuditStore, db_target: str) -> None:

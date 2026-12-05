@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -249,12 +250,12 @@ def test_without_a_key_nothing_is_signed_or_published(
 
 
 def test_the_published_checkpoint_is_read_once_a_minute_whoever_asks(
-    tmp_path: Path, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    clock_override: Callable[..., None],
 ) -> None:
-    import time as real_time
-
     from mendari.core.audit import AuditStore as Store
-    from mendari.server import audit_routes
     from tests.conftest import encrypted_store
 
     class Clock:
@@ -263,11 +264,8 @@ def test_the_published_checkpoint_is_read_once_a_minute_whoever_asks(
         def monotonic(self) -> float:
             return self.now
 
-        def __getattr__(self, name: str) -> Any:
-            return getattr(real_time, name)
-
     clock = Clock()
-    monkeypatch.setattr(audit_routes.clock, "monotonic", clock.monotonic)
+    clock_override(monotonic=clock.monotonic)
     client = serving(tmp_path, monkeypatch)
     decide(encrypted_store(tmp_path / "a.db"), triage_agent, 1)
     client.get("/api/internal/checkpoint", headers={"authorization": f"Bearer {CRON}"})

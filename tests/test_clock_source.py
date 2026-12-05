@@ -6,63 +6,143 @@ from __future__ import annotations
 import ast
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from mendari import AuditStore
 from mendari.core import clock
 
+# What reads the operating system's clock, whatever it is given: `time.gmtime`, `time.localtime`,
+# `time.strftime`, `time.ctime` and `time.asctime` read it when they are given no time, and a
+# call that passes one converts a number, which `datetime.fromtimestamp` does without the doubt.
+BANNED = {
+    "datetime.datetime.now",
+    "datetime.datetime.utcnow",
+    "datetime.datetime.today",
+    "datetime.date.today",
+    "time.time",
+    "time.time_ns",
+    "time.monotonic",
+    "time.monotonic_ns",
+    "time.perf_counter",
+    "time.perf_counter_ns",
+    "time.thread_time",
+    "time.gmtime",
+    "time.localtime",
+    "time.strftime",
+    "time.ctime",
+    "time.asctime",
+}
+# The two exemptions (ADR-0031), each by file, name, function and count: a read anywhere else in
+# the file fails, and so does one more in a function listed here.
+EXEMPT = {
+    # The watchdog cancels a stuck socket on the OS clock: a virtual one would cut live sockets.
+    ("core/db.py", "time.monotonic"): {"_Watchdog.arm": 1, "_Watchdog._run": 1},
+    # A bounded agent's patterns are metered in this thread's CPU time, which is not a clock.
+    ("core/patterns.py", "time.thread_time"): {
+        "time_budget": 1,
+        "cpu": 1,
+        "outside_the_budget": 2,
+        "check_time": 1,
+    },
+}
+
+
+def clock_reads(tree: ast.Module) -> list[tuple[int, str, str]]:
+    """Each reference to a banned name in `tree`: its line, the name, and the function that
+    holds it (`Class.method` for a method, "" at module or class level)."""
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases.update({a.asname or a.name: a.name for a in node.names})
+        elif isinstance(node, ast.ImportFrom) and node.module in {"datetime", "time"}:
+            aliases.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+    owner: dict[int, str] = {}
+
+    def claim(scope: list[ast.stmt], prefix: str) -> None:
+        for item in scope:
+            if isinstance(item, ast.ClassDef):
+                claim(item.body, f"{prefix}{item.name}.")
+            elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner.update({id(n): prefix + item.name for n in ast.walk(item)})
+
+    claim(tree.body, "")
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name, dot, suffix = ast.unparse(node).partition(".")
+            symbol = aliases.get(name, name) + dot + suffix
+            if symbol in BANNED:
+                found.append((node.lineno, symbol, owner.get(id(node), "")))
+    return found
+
+
+def unexempt(rel: str, tree: ast.Module, seen: dict[tuple[str, str], dict[str, int]]) -> list[Any]:
+    """The banned reads of one file that no exemption covers; those one does are counted."""
+    failures = []
+    for line, symbol, function in clock_reads(tree):
+        if function in EXEMPT.get((rel, symbol), {}):
+            counts = seen.setdefault((rel, symbol), {})
+            counts[function] = counts.get(function, 0) + 1
+        else:
+            failures.append((rel, line, symbol))
+    return failures
+
 
 def test_stdlib_clock_reads_are_confined_to_the_clock_and_os_meters() -> None:
     root = Path(__file__).resolve().parents[1] / "src/mendari"
-    banned = {
-        "datetime.datetime.now",
-        "datetime.datetime.utcnow",
-        "datetime.datetime.today",
-        "datetime.date.today",
-        "time.time",
-        "time.time_ns",
-        "time.monotonic",
-        "time.monotonic_ns",
-        "time.perf_counter",
-        "time.perf_counter_ns",
-        "time.thread_time",
-    }
     failures = []
-    os_reads: dict[str, int] = {}
+    seen: dict[tuple[str, str], dict[str, int]] = {}
     for path in root.rglob("*.py"):
         rel = path.relative_to(root).as_posix()
-        if rel == "core/clock.py":
-            continue
-        tree = ast.parse(path.read_text())
-        aliases = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                aliases.update({a.asname or a.name: a.name for a in node.names})
-            elif isinstance(node, ast.ImportFrom) and node.module in {"datetime", "time"}:
-                aliases.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
-        watchdog = {
-            id(n): method.name
-            for cls in tree.body
-            if isinstance(cls, ast.ClassDef) and cls.name == "_Watchdog"
-            for method in cls.body
-            if isinstance(method, ast.FunctionDef) and method.name in {"arm", "_run"}
-            for n in ast.walk(method)
-        }
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.Name, ast.Attribute)):
-                continue
-            name, dot, suffix = ast.unparse(node).partition(".")
-            symbol = aliases.get(name, name) + dot + suffix
-            if symbol not in banned:
-                continue
-            if rel == "core/db.py" and id(node) in watchdog and symbol == "time.monotonic":
-                method_name = watchdog[id(node)]
-                os_reads[method_name] = os_reads.get(method_name, 0) + 1
-                continue
-            if rel == "core/patterns.py" and symbol == "time.thread_time":
-                continue
-            failures.append((rel, node.lineno, symbol))
+        if rel != "core/clock.py":
+            failures += unexempt(rel, ast.parse(path.read_text()), seen)
     assert failures == []
-    assert os_reads == {"arm": 1, "_run": 1}
+    assert seen == EXEMPT
+
+
+@pytest.mark.parametrize(
+    ("rel", "source", "symbol"),
+    [
+        # The names ADR-0031 lists that the guard once let through (the review's F8).
+        ("server/limits.py", "import time\n\ndef f():\n    return time.gmtime()\n", "time.gmtime"),
+        ("hub/yank.py", "import time\n\ndef f():\n    time.localtime()\n", "time.localtime"),
+        ("hub/yank.py", "import time\n\ndef f():\n    time.strftime('%Y')\n", "time.strftime"),
+        ("hub/yank.py", "from time import ctime as c\n\ndef f():\n    c()\n", "time.ctime"),
+        ("hub/yank.py", "import time as t\n\nstamp = t.asctime\n", "time.asctime"),
+        # An exemption holds for its functions only: the same read elsewhere in the file fails.
+        (
+            "core/patterns.py",
+            "import time\n\ndef search():\n    time.thread_time()\n",
+            "time.thread_time",
+        ),
+        ("core/patterns.py", "import time\n\nBEGAN = time.thread_time()\n", "time.thread_time"),
+        (
+            "core/db.py",
+            "import time\n\nclass _Watchdog:\n    def stop(self):\n        time.monotonic()\n",
+            "time.monotonic",
+        ),
+        ("core/db.py", "import time\n\ndef arm():\n    time.monotonic()\n", "time.monotonic"),
+    ],
+)
+def test_the_guard_refuses_a_read_outside_an_exempt_function(
+    rel: str, source: str, symbol: str
+) -> None:
+    assert [(r, s) for r, _, s in unexempt(rel, ast.parse(source), {})] == [(rel, symbol)]
+
+
+def test_the_guard_counts_the_reads_of_an_exempt_function() -> None:
+    """One more read in an exempt function is counted, so the pinned counts no longer match."""
+    source = (
+        "import time\n\ndef cpu():\n    return time.thread_time() + time.thread_time()\n"
+        "\nclass _Watchdog:\n    def arm(self):\n        time.monotonic()\n"
+    )
+    seen: dict[tuple[str, str], dict[str, int]] = {}
+    assert unexempt("core/patterns.py", ast.parse(source), seen) == [
+        ("core/patterns.py", 8, "time.monotonic")
+    ]
+    assert seen == {("core/patterns.py", "time.thread_time"): {"cpu": 2}}
 
 
 def test_database_clock_survives_process_skew_and_backwards_steps(db_target: str) -> None:

@@ -289,27 +289,56 @@ def clock_imports(module: Any) -> list[tuple[str, str | None]]:
     return found
 
 
+def clock_reads(module: Any) -> list[tuple[str, str]]:
+    """Each use of the engine's clock in `module`'s source: the function that holds it, and what
+    it reads there (`("_now", "clock.monotonic")`)."""
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    found = []
+    for function in ast.walk(tree):
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for node in ast.walk(function):
+                if isinstance(node, ast.Attribute) and ast.unparse(node.value) == "clock":
+                    found.append((function.name, ast.unparse(node)))
+    names = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "clock"]
+    assert len(names) == len(found), "the clock is used outside a function, or passed whole"
+    return found
+
+
 def test_the_deadlines_clock_has_one_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every deadline is read on one clock, which `providers/deadline.py` holds under one name,
-    `_now`: a test that moves time replaces it there, and every other module reads it through
-    `deadline.now()`. The module holds no other way to the time. It does not import `time`
-    itself, so nothing in it can read another clock, and a test that replaces another name fails
-    where it patches instead of moving nothing. One moved nothing while the module held both:
-    it replaced the module's `time`, the deadline it meant to move was read on the real clock
-    through `_now`, and its linked reads never met it (`tests/test_epic_data_fit.py`, the
-    suite's one failure at `24423170`). What waits on the deadlines' behalf, a run's pace on its
-    model account (`providers/pace.py`), holds one name the same way, for its sleep, and reads
-    the time on the deadlines' clock only."""
+    `_now`, and every other module reads it through `deadline.now()`. `_now` asks the engine's
+    clock when it is called (`clock.monotonic()`), not when the module is imported: whatever
+    moves that clock moves the deadlines with every other reader, `clock.override` and a test
+    that replaces `clock.monotonic` alike. Bound at import, `_now` kept the function it was
+    given, and a test that replaced the clock's moved every reader but the deadlines (the
+    review of wave E2's first phase, F12). The module holds no other way to the time: it does
+    not import `time`, and `_now` is its one use of the clock. A test that replaces another
+    name fails where it patches instead of moving nothing. One moved nothing while the module
+    held both: it replaced the module's `time`, the deadline it meant to move was read on the
+    real clock through `_now`, and its linked reads never met it
+    (`tests/test_epic_data_fit.py`, the suite's one failure at `24423170`). What waits on the
+    deadlines' behalf, a run's pace on its model account (`providers/pace.py`), holds one name
+    the same way, for its sleep, and reads the time on the deadlines' clock only."""
+    from datetime import UTC, datetime
+
     from mendari.core import clock
 
-    assert clock_imports(deadline) == []
-    assert deadline._now is clock.monotonic and not hasattr(deadline, "time")
+    assert clock_imports(deadline) == [] and not hasattr(deadline, "time")
+    assert clock_reads(deadline) == [("_now", "clock.monotonic")]
     assert clock_imports(pace) == [("sleep", "_sleep")]
     assert pace._sleep is time.sleep and not hasattr(pace, "time")
+    assert clock_reads(pace) == []
     real = time.monotonic
     with deadline.decision_deadline(5):
         left = deadline.remaining()
         assert left is not None and 4 < left <= 5
+        with clock.override(utc=lambda: datetime.now(UTC), monotonic=lambda: real() + 7):
+            assert deadline.past() and deadline.now() == pytest.approx(real() + 7, abs=1)
+        assert not deadline.past()
+        with monkeypatch.context() as patched:  # the clock's own function, replaced
+            patched.setattr(clock, "monotonic", lambda: real() + 7)
+            assert deadline.past() and deadline.now() == pytest.approx(real() + 7, abs=1)
+        assert not deadline.past()
         monkeypatch.setattr(deadline, "_now", lambda: real() + 7)  # seven seconds on
         assert deadline.past() and deadline.now() == pytest.approx(real() + 7, abs=1)
 

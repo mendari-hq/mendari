@@ -14,8 +14,9 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -365,14 +366,13 @@ def test_a_launch_on_another_name_moves_to_the_public_url_first(
 
 
 def test_a_launch_session_ends_when_idle(
-    app: TestClient, ehr: FakeEhr, monkeypatch: pytest.MonkeyPatch
+    app: TestClient, ehr: FakeEhr, clock_override: Callable[..., None]
 ) -> None:
     done = full_launch(app, ehr)
     cookie = next(c for c in done.headers.get_list("set-cookie") if "mendari_smart" in c)
     assert "max-age" not in cookie.lower()  # ends with the browser too
     assert app.get("/api/smart/session").json()["active"] is True
-    later = time.time() + 31 * 60
-    monkeypatch.setattr("mendari.core.audit.time.time", lambda: later)
+    clock_override(utc=lambda: datetime.now(UTC) + timedelta(minutes=31))
     assert app.get("/api/smart/session").json() == {"active": False}
 
 
@@ -525,11 +525,10 @@ def test_launch_state_and_session_ids_are_stored_hashed(
 
 
 def test_an_expired_session_is_gone(
-    app: TestClient, ehr: FakeEhr, monkeypatch: pytest.MonkeyPatch
+    app: TestClient, ehr: FakeEhr, clock_override: Callable[..., None]
 ) -> None:
     full_launch(app, ehr)
-    later = time.time() + 7200
-    monkeypatch.setattr("mendari.core.audit.time.time", lambda: later)
+    clock_override(utc=lambda: datetime.now(UTC) + timedelta(hours=2))
     assert app.get("/api/smart/session").json() == {"active": False}
 
 

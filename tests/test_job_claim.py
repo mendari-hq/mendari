@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -175,7 +175,7 @@ def test_a_live_slice_whose_case_runs_past_a_short_claim_is_not_decided_again(
 
 
 def test_a_slice_whose_last_case_outlasts_two_minutes_is_held_and_each_case_paid_for_once(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+    world: Store, monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]
 ) -> None:
     """A slice whose last case (its only one: a slice of one case) is still being decided two
     minutes and a half after its call's first look, the claim's old length and then some, with
@@ -187,15 +187,8 @@ def test_a_slice_whose_last_case_outlasts_two_minutes_is_held_and_each_case_paid
     account = FirstHeld()
     gateway(monkeypatch, account)
     ahead = [timedelta(0)]
-
-    class Moved(datetime):
-        """The claims' clock: real time, and the waits the second caller has made."""
-
-        @classmethod
-        def now(cls, tz: Any = None) -> Any:
-            return datetime.now(tz) + ahead[0]
-
-    monkeypatch.setattr(store_jobs.engine_clock, "utc_now", lambda: Moved.now(UTC))
+    # The claims' clock: real time, and the waits the second caller has made.
+    clock_override(utc=lambda: datetime.now(UTC) + ahead[0])
     jobs = jobs_on(world, deadline_s=15)
     job_id = a_job(jobs, world)
     answers: list[dict[str, Any]] = []

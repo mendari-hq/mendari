@@ -60,18 +60,22 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from mendari.core import patterns
-
-# The clock the deadlines are read on, under its one name here (a test that moves time replaces
-# `_now`): this module holds no other way to the time, so nothing in it reads another clock, and
-# every other module reads this one through `now` (`tests/test_decision_deadline.py`).
-from mendari.core.clock import monotonic as _now
+from mendari.core import clock, patterns
 from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)
 PASSED = "the decision's deadline passed"
 # When this process stops (`stop_by`), an instant of `time.monotonic`; None while it serves.
 _STOP: float | None = None
+
+
+def _now() -> float:
+    """The clock the deadlines are read on, under its one name here: this module holds no other
+    way to the time, so nothing in it reads another clock, and every other module reads this one
+    through `now` (`tests/test_decision_deadline.py`). It asks the engine's clock each time it is
+    called, so whatever moves that clock (`clock.override`, a test that replaces
+    `clock.monotonic`) moves the deadlines with every other reader."""
+    return clock.monotonic()
 
 
 def now() -> float:

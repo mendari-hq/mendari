@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -751,16 +751,13 @@ def test_the_command_writes_the_page_or_the_json_and_records_nothing(
     assert "give 14 to 180" in capsys.readouterr().err
 
 
-class _Noon(datetime):
+def _noon() -> datetime:
     """The clock the packet reads, stopped: a packet made twice is then the same bytes."""
-
-    @classmethod
-    def now(cls, tz: Any = None) -> _Noon:
-        return cls(2026, 11, 23, 12, 0, tzinfo=tz)
+    return datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
 
 
 def test_with_a_database_the_command_writes_what_the_deployment_holds_as_before(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], clock_override: Callable[..., None]
 ) -> None:
     """`--db` is the packet it always was: `packet.build` over that database, with this
     environment's settings, 90 days unless told, byte for byte, as JSON and as a page. Nothing
@@ -770,7 +767,7 @@ def test_with_a_database_the_command_writes_what_the_deployment_holds_as_before(
     from mendari.providers import provider_allow_list
     from mendari.settings import retention_days
 
-    monkeypatch.setattr(packet.clock, "utc_now", lambda: _Noon.now(UTC))
+    clock_override(utc=_noon)
     db = tmp_path / "audit.db"
     agent = load_agent(DEMO_AGENT_DIR)
     with AuditStore(db) as store:

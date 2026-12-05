@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import subprocess
-import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -65,8 +65,8 @@ def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Clock:
-    """The route's and the alerts' monotonic clock, moved only by what the test says takes time
-    (a post's timeout, a wait between tries); everything else of `time` as it is."""
+    """The engine's monotonic clock (the route's and the alerts'), moved only by what the test
+    says takes time (a post's timeout, a wait between tries); the wall clock as it is."""
 
     def __init__(self) -> None:
         self.now = 0.0
@@ -74,14 +74,11 @@ class Clock:
     def monotonic(self) -> float:
         return self.now
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(time, name)
-
 
 @pytest.fixture
-def fake_clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+def fake_clock(monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]) -> Clock:
     clock = Clock()
-    monkeypatch.setattr(scheduled_routes.clock, "monotonic", clock.monotonic)
+    clock_override(monotonic=clock.monotonic)
 
     def wait(seconds: float) -> None:
         clock.now += seconds

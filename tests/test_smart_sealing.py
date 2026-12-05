@@ -11,7 +11,8 @@ from __future__ import annotations
 import functools
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -234,7 +235,7 @@ def test_a_tampered_or_plaintext_launch_row_ends_the_launch(
 
 
 def test_a_launch_ends_at_its_sealed_absolute_limit(
-    app: TestClient, ehr: FakeEhr, db_target: str, monkeypatch: pytest.MonkeyPatch
+    app: TestClient, ehr: FakeEhr, db_target: str, clock_override: Callable[..., None]
 ) -> None:
     """A database writer can move a row's clear `expires_at`, never the sealed `absolute_at`."""
     full_launch(app, ehr)
@@ -244,9 +245,7 @@ def test_a_launch_ends_at_its_sealed_absolute_limit(
             "UPDATE smart_sessions SET expires_at = ? WHERE key_sha256 = ?",
             (int(time.time()) + 30 * 24 * 3600, row["key_sha256"]),
         )
-    later = time.time() + 2 * 3600  # past the EHR token's hour
-    monkeypatch.setattr("mendari.core.audit.time.time", lambda: later)
-    monkeypatch.setattr("mendari.server.sessions.clock.epoch_s", lambda: later)
+    clock_override(utc=lambda: datetime.now(UTC) + timedelta(hours=2))  # past the EHR token's
     assert app.get("/api/smart/session").json() == {"active": False}
     assert app.get("/api/smart/patient").status_code == 401
 

@@ -832,6 +832,37 @@ def encrypted_store(target: str | Path) -> AuditStore:
     return AuditStore(target, phi=PhiPolicy(mode="encrypt", key=PHI_KEY, hash_key=INPUT_HASH_KEY))
 
 
+@pytest.fixture
+def clock_override() -> Iterator[Callable[..., None]]:
+    """Move the engine's one clock (`mendari.core.clock`) for the rest of a test, in every thread:
+    `clock.override`, process-wide, since a `TestClient` answers on another thread, which an
+    override made in the test's own context does not reach. `utc` and `monotonic` are callables,
+    as `override` takes them, and the one left out stays on the operating system's clock. Called
+    again, the new clocks hold; all end with the test. A test that stays on its own thread uses
+    `clock.override` itself, as a block."""
+    from contextlib import ExitStack
+    from datetime import UTC, datetime
+
+    from mendari.core import clock
+
+    with ExitStack() as overrides:
+
+        def move(
+            *,
+            utc: Callable[[], datetime] | None = None,
+            monotonic: Callable[[], float] | None = None,
+        ) -> None:
+            overrides.enter_context(
+                clock.override(
+                    utc=utc or (lambda: datetime.now(UTC)),
+                    monotonic=monotonic or time.monotonic,
+                    process_wide=True,
+                )
+            )
+
+        yield move
+
+
 def set_in_store(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
     """Set a module-level name of the audit store for a test (its clock, `_now`; a limit; a
     helper), wherever the store's code reads it. The store is a package (`mendari.core.audit`)
