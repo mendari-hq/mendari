@@ -23,9 +23,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import Request
 
 from mendari import Decision, load_agent
 from mendari.cli import main
@@ -265,6 +268,7 @@ def through_asgi(
 
     async def receive() -> dict[str, Any]:
         nonlocal read
+        await anyio.sleep(0)  # as a server's does, it waits: an app that gave up waiting gets none
         read += 1
         return left.pop(0) if left else {"type": "http.disconnect"}
 
@@ -356,6 +360,36 @@ def test_after_its_body_an_app_hears_from_the_server_itself() -> None:
     assert through_asgi(capped, "/x", [part(b'{"a": ', True), part(b"1}", False)]) == (None, b"", 4)
     gone = {"type": "http.disconnect"}
     assert heard == [part(b'{"a": 1}', False), gone, gone]
+
+
+@pytest.mark.parametrize(
+    ("limit", "refused"),
+    [(4096, (422, BODY_REFUSED)), (64, (413, "a request body is 64 bytes at most"))],
+    ids=["depth", "size"],
+)
+def test_asking_whether_the_client_left_takes_no_bound_off_the_body(
+    limit: int, refused: tuple[int, str]
+) -> None:
+    """Starlette asks whether the client left by asking for the next message and giving up at
+    once (`Request.is_disconnected`). An app that asks before it reads its body reads the body
+    under both bounds all the same: a read given up part-way is taken up where it was."""
+    heard: dict[str, Any] = {}
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        request = Request(scope, receive)
+        heard["gone"] = await request.is_disconnected()
+        try:
+            heard["body"] = await request.body()
+        except StarletteHTTPException as said:
+            heard["refused"] = (said.status_code, said.detail)
+
+    deep = json.dumps(nested(MAX_DEPTH + 1)).encode()
+    capped = guard.BodyCap(app, limit=limit)
+    through_asgi(capped, "/x", [part(deep[:30], True), part(deep[30:], False)])
+    assert heard == {"gone": False, "refused": refused}
+    heard.clear()
+    through_asgi(guard.BodyCap(app, limit=4096), "/x", [part(b'{"a": ', True), part(b"1}", False)])
+    assert heard == {"gone": False, "body": b'{"a": 1}'}
 
 
 def test_a_fhir_route_refuses_it_as_an_operation_outcome(tmp_path: Path) -> None:

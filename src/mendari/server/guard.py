@@ -88,27 +88,33 @@ class BodyCap:
         if self.counted_within and scope["path"].startswith(self.counted_within):
             await self.app(scope, receive, send)
             return
+        chunks: list[bytes] = []
+        received = 0
         handed_over = False
 
         async def checked() -> Message:
             """The body, read whole and checked, the first time the route asks for any of it; a
-            refusal is raised here, where a route's handler answers it (`_http_error`)."""
-            nonlocal handed_over
+            refusal is raised here, where a route's handler answers it (`_http_error`). A read
+            given up part-way (an app that asks whether the client left gives up at once) is
+            taken up where it was the next time: what was read is kept, and counted."""
+            nonlocal received, handed_over
             if handed_over:
                 return await receive()
-            handed_over = True
-            chunks, received = [], 0
-            while True:
+            more = True
+            while more:
                 message = await receive()
                 if message["type"] != "http.request":
-                    return message  # the client left: the route's to meet
+                    break  # the client left: the route's to meet
                 chunks.append(message.get("body", b""))
                 received += len(chunks[-1])
-                if received > self.limit:
-                    raise StarletteHTTPException(413, self.detail)
-                if not message.get("more_body", False):
-                    break
+                more = received <= self.limit and message.get("more_body", False)
+            handed_over = True
             body = b"".join(chunks)
+            chunks.clear()  # the route holds the body from here on, or nothing does
+            if message["type"] != "http.request":
+                return message
+            if received > self.limit:
+                raise StarletteHTTPException(413, self.detail)
             if text_too_deep(body):
                 raise StarletteHTTPException(422, TOO_DEEP_BODY)
             return {"type": "http.request", "body": body, "more_body": False}
