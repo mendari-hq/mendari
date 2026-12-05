@@ -422,22 +422,17 @@ def load_agent(path: str | Path, *, origin: Origin = "local") -> Agent:
         relative: parse_yaml(_read(root, relative, label, digested), relative, manifest.id)
         for relative in _rules_files(manifest)
     }
-    # Compiled as they run (on the engine `bounded` says), before jsonschema compiles the
-    # schema's too.
-    refused = _pattern_problems(input_schema, parsed, bounded=bounded)
+    # Every pattern the author wrote, before jsonschema compiles the schema's too. An owned
+    # agent's are compiled here as they run, on `re`. Those of an agent on the bounded engine
+    # are read and written out for RE2 here, and compiled only once its caps have passed, below:
+    # compiling holds the interpreter, and no cap is a reason to pay for it first.
+    authored = _authored_patterns(input_schema, parsed)
+    refused = _pattern_problems(authored, bounded=bounded, compiled=not bounded)
     problems = list(refused)
     if bounded:
         problems += schema_rules.bounded_problems(input_schema)
     if refused:
-        namespace = manifest.id.partition("/")[0]
-        if bounded and namespace in RESERVED_NAMESPACES:
-            problems.append(
-                f"{manifest.id}@{manifest.version} is not the copy of it in this release, so it "
-                "runs on the engine for agents from a registry, which cannot run the patterns "
-                "above: use the copy this release bundles, or a version published for this "
-                "release"
-            )
-        raise PatternsRefused(manifest.id, problems, refused)
+        raise _patterns_refused(manifest, problems, refused, bounded=bounded)
     if problems:
         raise AgentValidationError(manifest.id, problems)
     try:
@@ -451,6 +446,9 @@ def load_agent(path: str | Path, *, origin: Origin = "local") -> Agent:
         problems = _bounded_caps(manifest, input_schema, parsed)
         if problems:
             raise AgentValidationError(manifest.id, problems)
+        refused = _pattern_problems(authored, bounded=True)  # compiled, as they run
+        if refused:
+            raise _patterns_refused(manifest, list(refused), refused, bounded=True)
     # An agent the deployment owns has no time budget: its schema's shape is bounded instead (one
     # on the bounded engine keeps the caps above and the budget, ADR-0009).
     elif problems := schema_rules.expansion_problems(input_schema):
@@ -693,22 +691,40 @@ def _authored_patterns(input_schema: Any, rules: dict[str, Any]) -> list[tuple[s
 
 
 def _pattern_problems(
-    input_schema: Any, rules: dict[str, Any], *, bounded: bool = False
+    found: list[tuple[str, str, int]], *, bounded: bool = False, compiled: bool = True
 ) -> list[str]:
-    """Every agent-authored pattern compiled as it will run (`core/patterns.py`: on RE2 for an
-    agent on the bounded engine, `bounded`), after counting them, so an agent over the cap is
-    refused before any is compiled."""
-    found = _authored_patterns(input_schema, rules)
+    """Why the patterns an agent's author wrote (`_authored_patterns`) may not be an agent's:
+    each compiled as it will run (`core/patterns.py`: on RE2 for an agent on the bounded engine,
+    `bounded`), after counting them, so an agent over the cap is refused before any is compiled.
+    Without `compiled`, each is only read (`patterns.read_problem`): nothing is compiled."""
     if len(found) > patterns.MAX_AGENT_PATTERNS:
         return [
             f"{len(found)} patterns; an agent holds at most {patterns.MAX_AGENT_PATTERNS} patterns"
         ]
+    check = patterns.problem if compiled else patterns.read_problem
     problems = []
     for where, text, flags in found:
-        problem = patterns.problem(text, flags, bounded=bounded)
+        problem = check(text, flags, bounded=bounded)
         if problem is not None:
             problems.append(f"{where}: {problem}")
     return problems
+
+
+def _patterns_refused(
+    manifest: AgentManifest, problems: list[str], refused: list[str], *, bounded: bool
+) -> PatternsRefused:
+    """The refusal of an agent for its own patterns (`refused`, among `problems`). A changed copy
+    of an agent this release bundles is told why its patterns meet another engine."""
+    namespace = manifest.id.partition("/")[0]
+    if bounded and namespace in RESERVED_NAMESPACES:
+        problems = [
+            *problems,
+            f"{manifest.id}@{manifest.version} is not the copy of it in this release, so it "
+            "runs on the engine for agents from a registry, which cannot run the patterns "
+            "above: use the copy this release bundles, or a version published for this "
+            "release",
+        ]
+    return PatternsRefused(manifest.id, problems, refused)
 
 
 class PatternsRefused(AgentValidationError):

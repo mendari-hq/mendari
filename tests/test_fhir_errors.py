@@ -240,18 +240,29 @@ def test_the_checks_walk_deeply_nested_fhir_without_recursion() -> None:
 
 def test_deeply_nested_fhir_over_http_is_never_a_500(client: TestClient) -> None:
     """The JSON is built as text: before 3.12, Python's JSON encoder and parser share the
-    recursion limit. Then the parser refuses the body (a 400); from 3.12 it is decided."""
-    leaf = '{"url":"https://mendari.co/fhir/test/leaf","valueString":"x"}'
-    nested = leaf
-    for depth in range(DEPTH):
-        nested = f'{{"url":"https://mendari.co/fhir/test/{depth}","extension":[{nested}]}}'
-    bundle = message_bundle()
-    communication(bundle)["extension"] = ["PLACEHOLDER"]
-    body = json.dumps(bundle).replace('"PLACEHOLDER"', nested)
-    response = client.post(
-        f"{TRIAGE}/fhir/decide", content=body, headers={"content-type": "application/fhir+json"}
-    )
-    if response.status_code == 400:
-        assert outcome_of(response, 400)[0]["code"] == "invalid"
-    else:
-        assert response.status_code == 200, response.text
+    recursion limit. Until a request's body was bounded in depth (`core/nesting.py`), the
+    parser refused this one there (a 400) and from 3.12 it was decided; now it is refused in
+    words on every Python, before it is parsed, and extensions nested as deep as the bound
+    allows are decided as before."""
+
+    def posted(levels: int) -> Any:
+        nested = '{"url":"https://mendari.co/fhir/test/leaf","valueString":"x"}'
+        for depth in range(levels):
+            nested = f'{{"url":"https://mendari.co/fhir/test/{depth}","extension":[{nested}]}}'
+        bundle = message_bundle()
+        communication(bundle)["extension"] = ["PLACEHOLDER"]
+        body = json.dumps(bundle).replace('"PLACEHOLDER"', nested)
+        fhir = {"content-type": "application/fhir+json"}
+        return client.post(f"{TRIAGE}/fhir/decide", content=body, headers=fhir)
+
+    (refused,) = outcome_of(posted(DEPTH), 422)
+    assert refused == {
+        "severity": "error",
+        "code": "processing",
+        "diagnostics": "a request body nests more than 64 deep (objects and lists inside each "
+        "other)",
+    }
+    # The bundle, its entries, an entry, the resource and its extensions: 5, and 2 for each
+    # level of extension inside extension.
+    assert posted(29).status_code == 200  # 63 of 64
+    assert posted(30).status_code == 422  # 65

@@ -38,6 +38,7 @@ from mendari import __version__
 from mendari.core.agent import Agent, not_json
 from mendari.core.db import retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
+from mendari.core.nesting import TOO_DEEP, too_deep
 from mendari.core.spec import AgentManifest
 from mendari.errors import (
     FigureWork,
@@ -90,8 +91,9 @@ def load_dataset(
 ) -> Dataset:
     """A JSONL dataset: the file at `path`, or `raw` (an agent's dataset, as its digest covers
     it). A line that is not UTF-8 or not JSON (an integer over Python's 4,300 digits, nested too
-    deep), or holds what a JSON report cannot (a lone surrogate, NaN), is a `MendariError`
-    naming the file (`label`, or `path`) and the line, never the line's text."""
+    deep), or holds what a JSON report cannot (a lone surrogate, NaN), or a case whose input
+    nests deeper than a decision takes (`core/nesting.py`), is a `MendariError` naming the file
+    (`label`, or `path`) and the line, never the line's text."""
     path = Path(path)
     where = label or str(path)
     if raw is None:
@@ -115,6 +117,8 @@ def load_dataset(
             raise MendariError(f"{where}:{number}: invalid JSON ({type(error).__name__})") from None
         if not isinstance(record, dict) or not isinstance(record.get("input"), dict):
             raise MendariError(f"{where}:{number}: each case needs an 'input' object")
+        if too_deep(record["input"]):  # as a decision refuses it: here, by the case's line
+            raise MendariError(f"{where}:{number}: its input {TOO_DEEP}")
         what = not_json(record)
         if what is not None:
             raise MendariError(f"{where}:{number}: not JSON, it holds {what}")

@@ -10,7 +10,7 @@ from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core import actions, tenancy
-from mendari.core.audit._base import _canonical, _scope, _sha
+from mendari.core.audit._base import _canonical, _record, _scope, _sha
 from mendari.core.audit._notes import _Notes
 from mendari.core.audit._schema import (
     _PRIORITY_ORDER,
@@ -22,7 +22,9 @@ from mendari.core.audit._schema import (
 from mendari.core.audit._usage import _add_usage
 from mendari.core.db import Session as _Session
 from mendari.core.db import repeatable
+from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.query import Atom, Page, Query, Within
+from mendari.errors import InputRefused
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
@@ -80,6 +82,8 @@ class _Decisions(_Notes):
         (AUTO, BLOCK) chains and keeps nothing of its texts."""
         from mendari.core.decision import kept_as_json  # here: decision's imports load this module
 
+        if too_deep(inputs):  # the last place before a record is written, whoever calls it
+            raise InputRefused(f"the input {TOO_DEEP}: nothing of it is kept")
         inputs = kept_as_json(inputs)  # as a decision keeps a refused NaN: null, so JSON
         record = result.to_record()
         keep = store_input == "full" and self.phi.mode != "hash"
@@ -301,7 +305,7 @@ class _Decisions(_Notes):
             )
         sealed = {row["decision_id"]: row["ciphertext"] for row in rows}
         readable = bool(reader) and self.phi.mode == "encrypt"
-        opened = {k: self.phi.decrypt(k, v) for k, v in sealed.items()} if readable else {}
+        opened = {k: self._opened(k, v) for k, v in sealed.items()} if readable else {}
         details = {
             row["decision_id"]: self.phi.open_details(row["decision_id"], row["details"])
             for row in rows
@@ -373,6 +377,15 @@ class _Decisions(_Notes):
                     if event["decision_id"] == decision_id
                 ]
         return items
+
+    def _opened(self, decision_id: str, token: str) -> Any:
+        """A sealed input, opened for a reader and shown as a record's own input is (`_record`):
+        one kept before inputs were bounded in depth, down to the bound; one nested deeper than
+        this interpreter's parser reads (kept by another), as the words alone."""
+        try:
+            return shown(self.phi.decrypt(decision_id, token))
+        except RecursionError:
+            return NOT_SHOWN
 
     def withhold_inputs(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Lists show no input. Outside mode `off`, a record that holds input values itself (its
@@ -602,7 +615,7 @@ _JOINED = (
 
 
 def _joined(row: Mapping[str, Any]) -> dict[str, Any]:
-    return {**row, "payload": json.loads(row["payload"]), "record": json.loads(row["record"])}
+    return {**row, "payload": json.loads(row["payload"]), "record": _record(row["record"])}
 
 
 # -- searches (core/query.py) ----------------------------------------------------------------
@@ -729,7 +742,7 @@ def _followed_by(db: _Session, decision_ids: Sequence[str]) -> dict[str, int]:
 
 def _row(row: Mapping[str, Any]) -> dict[str, Any]:
     item = dict(row)
-    item["record"] = json.loads(item["record"])
+    item["record"] = _record(item["record"])
     if item["human_override"] is not None:
         item["human_override"] = bool(item["human_override"])
     if item.get("after_ids") is not None:

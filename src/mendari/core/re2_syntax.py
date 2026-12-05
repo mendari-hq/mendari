@@ -43,7 +43,14 @@ lookbehind, back references, conditional groups, atomic groups and possessive qu
 `$` (not multi-line) with more of the pattern after it (`pain$\W` finds "pain\n" in `re`).
 
 `size` is how much of RE2's work a pattern can make on each character of a text
-(`core/caps.py` caps a bounded agent's total).
+(`core/caps.py` caps a bounded agent's total). `copies` is how many parts a pattern is written
+out as, anchors and boundaries included, which `size` counts as nothing: what RE2's time to
+compile it grows with (`core/patterns.py` bounds it before anything is written or compiled).
+And the writing itself stops at `MAX_WRITTEN` characters: a pattern is a few characters, and
+what it is written out as need not be. A count over 1,000 is spelt out once for each thousand,
+a `\w` is some 12,000 characters wherever it stands, and a boundary beside a count writes what
+the count holds once for each side, so that a few hundred characters of counts inside each
+other, between two `\b`, came to megabytes.
 """  # noqa: RUF002 (the letters the differences are about)
 
 from __future__ import annotations
@@ -51,7 +58,7 @@ from __future__ import annotations
 import functools
 import re
 import warnings
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 # The parser `re.compile` uses; private, so imported by name.
@@ -59,6 +66,12 @@ _parser: Any = __import__("re._parser", fromlist=["parse"])
 _c: Any = __import__("re._constants", fromlist=["MAXREPEAT"])
 
 MAX_COUNT = 1_000  # RE2's largest count in `{m,n}`
+# The most characters a pattern may be written out as for RE2 (`translate`): past it the writing
+# stops (`Unsupported`), so that no pattern is written out as more than this, whatever its counts
+# and boundaries make of it. The longest any pattern of the demo agent or a fixture agent is
+# written as is 2,617 characters; `\b\w+\b`, four copies of the word class, is 47,186 (with
+# Python 3.12's tables of which characters are letters: each Python's differ by a few hundred).
+MAX_WRITTEN = 1_000_000
 _TOP = 0x10FFFF
 _SURROGATES = (0xD800, 0xDFFF)
 Ranges = tuple[tuple[int, int], ...]  # sorted, disjoint, without surrogates
@@ -71,7 +84,8 @@ class Unsupported(ValueError):
 
 def translate(pattern: str, flags: int = 0) -> str:
     """The RE2 pattern for a `re` pattern compiled with `flags` (module docstring). Raises
-    `re.error` for a pattern `re` refuses, and `Unsupported` for one RE2 cannot run."""
+    `re.error` for a pattern `re` refuses, and `Unsupported` for one RE2 cannot run or one that
+    would be written out as more than `MAX_WRITTEN` characters."""
     tree = _parser.parse(pattern, flags)
     _ends(list(tree), tree.state.flags)
     return _Writer().sequence(list(tree), tree.state.flags)
@@ -102,6 +116,34 @@ def _size(items: Sequence[Item]) -> int:
             copies = low if high == _c.MAXREPEAT else high
             total += max(copies, 1) * _size(list(body))
     return total  # what RE2 cannot run counts nothing: such a pattern is refused anyway
+
+
+def copies(pattern: str, flags: int = 0) -> int:
+    """How many parts `pattern` is written out as for RE2, at most: every character, class, `.`,
+    anchor and boundary it holds, each as often as the counts around it repeat it (`a{1,50}` is
+    50, `(?:\\bno\\b ?){1,10}` is 50, `x*` is 1), alternatives added together. A count around
+    nothing but anchors and boundaries counts too, which `size` leaves at 0: RE2 compiles a copy
+    for each (`(?:(?:\\b\\B)|(?:^\\b)){0,30000}`, of size 0, 150,000 instructions). RE2's time
+    to compile a pattern grows with this number, and for a count of one character or class with
+    its square (`a{1,99999}` took 13 s). Raises `re.error` for a pattern `re` refuses."""
+    return _copies(list(_parsed(pattern, flags)))
+
+
+def _copies(items: Sequence[Item]) -> int:
+    total = 0
+    for op, av in items:
+        name = str(op)
+        if name == "SUBPATTERN":
+            total += _copies(list(av[3]))
+        elif name == "BRANCH":
+            total += sum(_copies(list(a)) for a in av[1])
+        elif name in _REPEATS:
+            low, high, body = av
+            times = low if high == _c.MAXREPEAT else high
+            total += max(times, 1) * max(_copies(list(body)), 1)
+        else:  # a character, a class, a `.`, an anchor or a boundary; what RE2 cannot run, too
+            total += 1
+    return total
 
 
 def _parsed(pattern: str, flags: int) -> Any:
@@ -148,7 +190,20 @@ def _complement(ranges: Ranges) -> Ranges:
 
 
 def _intersection(a: Ranges, b: Ranges) -> Ranges:
-    return _complement(_merged(_complement(a) + _complement(b)))
+    """The characters in both: one walk along the two, each sorted and disjoint with a gap
+    between its ranges (as `_merged` leaves them), so the result is too. The boundaries of a
+    pattern ask for it at every character beside one, against tables of hundreds of ranges."""
+    out = []
+    i = j = 0
+    while i < len(a) and j < len(b):
+        low, high = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if low <= high:
+            out.append((low, high))
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return tuple(out)
 
 
 @functools.cache
@@ -181,6 +236,12 @@ def _category(name: str, ascii_only: bool) -> Ranges:
 def _non_ascii_word() -> Ranges:
     """Word characters RE2's ASCII `\\b` does not count as word characters."""
     return _intersection(_table(r"\w"), _complement(_ASCII_WORD))
+
+
+@functools.cache
+def _not_non_ascii_word() -> Ranges:
+    """Every other character: the ones RE2's `\\b` reads as `re` does."""
+    return _complement(_non_ascii_word())
 
 
 @functools.cache
@@ -224,8 +285,13 @@ _CATEGORY_SOURCE = {
 }
 
 
+_NEGATED, _POSITIVE = "[^", "["  # how `_source` begins a class that says what it leaves out
+
+
 def _source(item: Item) -> str:
-    """A one-character `re` pattern that parses to `item` (a LITERAL, NOT_LITERAL or IN)."""
+    """A one-character `re` pattern that parses to `item` (a LITERAL, NOT_LITERAL or IN): a
+    class that says what it leaves out begins `[^`, and no other does (a character is written
+    as its escape)."""
     op, av = item
     name = str(op)
     if name == "LITERAL":
@@ -288,6 +354,13 @@ _NOT_AFTER = (
     "negation_cues; otherwise write a second rule for what must not come before"
 )
 _GUIDE = 'see "Patterns run on RE2" in docs/guides/authoring-an-agent.md'
+_TOO_LONG = (
+    f"too large for RE2 (the engine agents from a registry or a store run on): written out for "
+    f"it, the pattern is longer than {MAX_WRITTEN:,} characters (a \\w or \\W is about 12,000 "
+    "wherever it stands, a count over 1,000 is written once for each thousand, and a \\b beside "
+    "a count writes what the count holds again): use fewer of them, or split it into several "
+    "rules"
+)
 _SINGLE = ("LITERAL", "NOT_LITERAL", "ANY", "IN")
 _REPEATS = ("MAX_REPEAT", "MIN_REPEAT")
 
@@ -295,7 +368,32 @@ _REPEATS = ("MAX_REPEAT", "MIN_REPEAT")
 class _Writer:
     """Writes parse items as RE2 text. A Unicode word boundary next to an item travels into
     it as `lead` (before it) or `trail` (after it), down to the single characters at its edge,
-    where it becomes RE2's ASCII `\\b` or `\\B`, whichever is right for that character."""
+    where it becomes RE2's ASCII `\\b` or `\\B`, whichever is right for that character.
+
+    Nothing it writes is longer than `MAX_WRITTEN` characters: every text it puts together goes
+    through `_joined`, which stops the writing (`Unsupported`) at the first one that would be,
+    before the text is made. So the work of writing a pattern out is bounded with what is
+    written, whatever the pattern's counts and boundaries multiply. And nothing is worked out
+    twice: a part of the pattern written again the same way (the same boundaries around it) is
+    the text it was (`_items`, by the part itself: a boundary on each side of counts inside
+    each other writes what they hold at every level), and so is a single character like one
+    written before (`_singles`, by what it is: the same class at many places)."""
+
+    def __init__(self) -> None:
+        self._items: dict[tuple[int, int, str, str], str] = {}
+        self._singles: dict[tuple[Any, ...], str] = {}
+
+    def _joined(self, parts: Iterable[str], between: str = "", around: int = 0) -> str:
+        """`parts` put together with `between`, `around` more characters to come around them;
+        `Unsupported` at the first part that takes the whole past `MAX_WRITTEN`."""
+        taken: list[str] = []
+        length = around
+        for part in parts:
+            length += len(part) + (len(between) if taken else 0)
+            if length > MAX_WRITTEN:
+                raise Unsupported(_TOO_LONG)
+            taken.append(part)
+        return between.join(taken)
 
     def sequence(self, items: Sequence[Item], flags: int, lead: str = "", trail: str = "") -> str:
         leads, trails = [""] * len(items), [""] * len(items)
@@ -312,7 +410,7 @@ class _Writer:
             leads[0], lead = lead, ""
         if items and trail and _movable(items[-1]):
             trails[-1], trail = trail, ""
-        out = "".join(
+        out = self._joined(
             self.item(item, flags, leads[i], trails[i]) for i, item in enumerate(items) if kept[i]
         )
         return _plain(lead) + out + _plain(trail)
@@ -337,6 +435,14 @@ class _Writer:
         return "next" if can_after else "previous" if can_before else ""
 
     def item(self, item: Item, flags: int, lead: str = "", trail: str = "") -> str:
+        # By the part itself: the parse holds each part for as long as it is written out.
+        key = (id(item), flags, lead, trail)
+        written = self._items.get(key)
+        if written is None:
+            written = self._items[key] = self._item(item, flags, lead, trail)
+        return written
+
+    def _item(self, item: Item, flags: int, lead: str, trail: str) -> str:
         op, av = item
         name = str(op)
         if name in _REFUSED:
@@ -356,26 +462,35 @@ class _Writer:
             inside = (flags | added) & ~removed
             return f"(?:{self.sequence(list(inner), inside, lead, trail)})"
         if name == "BRANCH":
-            return "(?:" + "|".join(self.sequence(list(a), flags, lead, trail) for a in av[1]) + ")"
+            alternatives = (self.sequence(list(a), flags, lead, trail) for a in av[1])
+            return "(?:" + self._joined(alternatives, "|", around=4) + ")"
         if name in _REPEATS:
             return self._repeat(av, flags, lead, trail, lazy=name == "MIN_REPEAT")
         raise Unsupported(f"uses {name}, which RE2 does not have")
 
     def _single(self, item: Item, flags: int, lead: str, trail: str) -> str:
+        op, av = item
+        key = (str(op), tuple(av) if isinstance(av, list) else av, flags, lead, trail)
+        written = self._singles.get(key)
+        if written is None:
+            written = self._singles[key] = self._single_written(item, flags, lead, trail)
+        return written
+
+    def _single_written(self, item: Item, flags: int, lead: str, trail: str) -> str:
         negated, chars = _exact(item, flags)
         if not lead and not trail:
             if not negated and len(chars) == 1 and chars[0][0] == chars[0][1]:
                 return _char(chars[0][0])
             return _class(chars, negated)
-        wide = _non_ascii_word()
+        wide, narrow = _non_ascii_word(), _not_non_ascii_word()
         if negated:  # each part's complement: what RE2 negates
             parts = [
                 (_merged(chars + wide), True, False),
-                (_merged(chars + _complement(wide)), True, True),
+                (_merged(chars + narrow), True, True),
             ]
         else:
             parts = [
-                (_intersection(chars, _complement(wide)), False, False),
+                (_intersection(chars, narrow), False, False),
                 (_intersection(chars, wide), False, True),
             ]
         written = [
@@ -395,21 +510,39 @@ class _Writer:
             return high if unbounded else high - count
 
         if low == 0 or not (lead or trail):
-            return (
-                _plain(lead) + _counted(self.sequence(body, flags), low, high, lazy) + _plain(trail)
-            )
+            counted = self._counted(self.sequence(body, flags), low, high, lazy)
+            return _plain(lead) + counted + _plain(trail)
         if lead and trail and low == 1 and high == 1:
             return self.sequence(body, flags, lead, trail)
         if lead and trail and low == 1:  # one copy holding both, or a first and a last
             both = self.sequence(body, flags, lead, trail)
-            rest = _counted(self.sequence(body, flags), 0, less(2), lazy)
-            ends = self.sequence(body, flags, lead) + rest + self.sequence(body, flags, "", trail)
+            rest = self._counted(self.sequence(body, flags), 0, less(2), lazy)
+            ends = self._joined(
+                (self.sequence(body, flags, lead), rest, self.sequence(body, flags, "", trail)),
+                around=len(both) + 5,
+            )
             return f"(?:{both}|{ends})" if lazy else f"(?:{ends}|{both})"
         first = self.sequence(body, flags, lead) if lead else ""
         last = self.sequence(body, flags, "", trail) if trail else ""
         peeled = (1 if lead else 0) + (1 if trail else 0)
-        middle = _counted(self.sequence(body, flags), low - peeled, less(peeled), lazy)
-        return first + middle + last
+        middle = self._counted(self.sequence(body, flags), low - peeled, less(peeled), lazy)
+        return self._joined((first, middle, last))
+
+    def _counted(self, body: str, low: int, high: int, lazy: bool) -> str:
+        """`body` repeated from `low` to `high` times (`high` MAXREPEAT: unbounded), as counts of
+        at most `MAX_COUNT` one after another."""
+        lazy_mark = "?" if lazy else ""
+        unbounded = high == _c.MAXREPEAT
+        if body == "":
+            return ""
+        if unbounded and low <= MAX_COUNT:
+            return f"(?:{body}){{{low},}}{lazy_mark}"
+        if not unbounded and high <= MAX_COUNT:
+            if low == high == 0:
+                return ""
+            exact = f"{{{low}}}" if low == high else f"{{{low},{high}}}"
+            return f"(?:{body}){exact}{lazy_mark}"
+        return self._joined(_counts(body, low, high, lazy_mark))
 
 
 def _boundary(op: Any, av: Any) -> str:
@@ -449,12 +582,15 @@ def _exact(item: Item, flags: int) -> tuple[bool, Ranges]:
 def _folded(source: str, flags: int) -> tuple[bool, Ranges]:
     """`_exact` for the one-character `re` pattern `source`, with case ignored."""
     negated, chars = _chars(next(iter(_parser.parse(source, flags))), flags)
-    _, cased = _cased()
     kept = _intersection(chars, _uncased())  # case changes nothing for these
-    matched = _matched_cased(source, flags)
-    if negated:  # the characters not matched: as written, and the cased ones `re` refuses
-        return True, _merged(kept + _intersection(cased, _complement(matched)))
-    return False, _merged(kept + matched)
+    if negated:
+        # The characters not matched: as written, and the cased ones `re` refuses. `re` refuses
+        # a character for `[^...]` exactly where it matches `[...]` (its class is one test of a
+        # character, turned round), so the class is asked without its `^`: the few characters
+        # it names, where asking the negated class finds nearly every cased character there is
+        # (500 different `[^x]` in one pattern took 0.6 s).
+        return True, _merged(kept + _matched_cased(_POSITIVE + source[len(_NEGATED) :], flags))
+    return False, _merged(kept + _matched_cased(source, flags))
 
 
 @functools.cache
@@ -562,32 +698,19 @@ def _at(av: Any, flags: int) -> str:
     raise Unsupported(f"uses {where}, which RE2 does not have")
 
 
-def _counted(body: str, low: int, high: int, lazy: bool) -> str:
-    """`body` repeated from `low` to `high` times (`high` MAXREPEAT: unbounded), as counts of
-    at most `MAX_COUNT` one after another."""
-    lazy_mark = "?" if lazy else ""
-    unbounded = high == _c.MAXREPEAT
-    if body == "":
-        return ""
-    if unbounded and low <= MAX_COUNT:
-        return f"(?:{body}){{{low},}}{lazy_mark}"
-    if not unbounded and high <= MAX_COUNT:
-        if low == high == 0:
-            return ""
-        exact = f"{{{low}}}" if low == high else f"{{{low},{high}}}"
-        return f"(?:{body}){exact}{lazy_mark}"
-    parts = []
+def _counts(body: str, low: int, high: int, lazy_mark: str) -> Iterator[str]:
+    """A count over `MAX_COUNT` as counts of at most `MAX_COUNT`, one at a time: `low` copies,
+    then up to `high` (MAXREPEAT: any number) more."""
     required = low
     while required > 0:
         count = min(required, MAX_COUNT)
-        parts.append(f"(?:{body}){{{count}}}")
+        yield f"(?:{body}){{{count}}}"
         required -= count
-    if unbounded:
-        parts.append(f"(?:{body})*{lazy_mark}")
-    else:
-        optional = high - low
-        while optional > 0:
-            count = min(optional, MAX_COUNT)
-            parts.append(f"(?:{body}){{0,{count}}}{lazy_mark}")
-            optional -= count
-    return "".join(parts)
+    if high == _c.MAXREPEAT:
+        yield f"(?:{body})*{lazy_mark}"
+        return
+    optional = high - low
+    while optional > 0:
+        count = min(optional, MAX_COUNT)
+        yield f"(?:{body}){{0,{count}}}{lazy_mark}"
+        optional -= count
