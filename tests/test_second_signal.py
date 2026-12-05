@@ -10,7 +10,6 @@ import json
 import re
 import shutil
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -237,7 +236,7 @@ def test_the_runs_share_the_decisions_one_deadline(
     the tests mutation testing runs, where such a failure read a mutant no test kills as
     killed."""
     clock = [0.0]
-    monkeypatch.setattr(deadline, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(deadline, "_now", lambda: clock[0])
 
     def slow(body: dict[str, Any]) -> dict[str, Any]:
         clock[0] += 0.08  # the first run takes past the decision's deadline of 0.05 s
