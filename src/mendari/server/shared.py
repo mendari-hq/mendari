@@ -92,13 +92,14 @@ def links(request: Request) -> list[str]:
 
 def shadow_mode(request: Request) -> bool:
     """Whether this request asks for shadow mode, reading every `shadow` query value and every
-    `X-Mendari-Shadow` header line (stripped and lowercased). Any unrecognised or empty value is
-    a 422 (`WorkflowRunRefused`), never echoed; any yes wins over a no."""
+    `X-Mendari-Shadow` header value (header lines split on commas per RFC 9110 §5.3 so a proxy
+    folding duplicate lines still works; each value stripped and lowercased). Any unrecognised or
+    empty value is a 422 (`WorkflowRunRefused`), never echoed; any yes wins over a no."""
+    values = list(request.query_params.getlist("shadow"))
+    for line in request.headers.getlist("x-mendari-shadow"):
+        values.extend(line.split(","))
     shadow = False
-    for raw in (
-        *request.query_params.getlist("shadow"),
-        *request.headers.getlist("x-mendari-shadow"),
-    ):
+    for raw in values:
         value = raw.strip().lower()
         if value in _SHADOW_YES:
             shadow = True

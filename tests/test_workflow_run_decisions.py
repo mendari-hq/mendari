@@ -380,3 +380,54 @@ def test_a_workflow_run_at_200_decisions_refuses_the_next(triage_agent: Any) -> 
         assert str(caught.value) == (
             f"workflow run {first.id[:8]} holds {MAX_RUN} decisions, the most one holds"
         )
+
+
+@pytest.mark.parametrize("mark", [3, 2])
+def test_a_read_only_store_refuses_before_workflow_run_rows_or_providers(
+    db_target: str, triage_agent: Any, monkeypatch: pytest.MonkeyPatch, mark: int
+) -> None:
+    """RA-1: `check_writable()` refuses a `read_only=True` store (mark 3 or unmigrated mark 2)
+    with `MendariError` before querying `workflow_run_rows` or calling any provider."""
+    from tests.support.released import downgrade
+
+    with AuditStore(db_target) as writer:
+        first = engine(triage_agent, writer).decide(REFILL)
+    if mark == 2:
+        downgrade(db_target, "engine", to=2)
+    calls = 0
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        raise AssertionError("provider must not run on a read-only store")
+
+    with AuditStore(db_target, read_only=True) as reader:
+        decider = engine(triage_agent, reader)
+        for provider in decider.providers.values():
+            monkeypatch.setattr(provider, "answer", spy)
+        with pytest.raises(MendariError, match="read-only"):
+            decider.decide(REFILL, after=[first.id])
+        assert calls == 0
+
+
+def test_decide_fhir_refuses_malformed_after_before_reading_linked_resources(
+    triage_agent: Any,
+) -> None:
+    """RA-4: direct `Decision.decide_fhir(..., links=..., after=...)` validates `after` before
+    performing outbound `links.read(...)` fetches."""
+    from tests.test_decide_op import load
+
+    class SpyLinks:
+        def __init__(self) -> None:
+            self.called = 0
+
+        def read(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+            self.called += 1
+            return []
+
+    spy = SpyLinks()
+    with AuditStore(":memory:") as store:
+        decider = engine(triage_agent, store)
+        with pytest.raises(WorkflowRunRefused):
+            decider.decide_fhir(load("triage.json"), links=spy, after=["not-a-uuid"])  # type: ignore[arg-type]
+    assert spy.called == 0

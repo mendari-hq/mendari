@@ -210,17 +210,35 @@ def test_a_shadow_yes_among_query_values_is_shadow(tmp_path: Path) -> None:
         ("", {"X-Mendari-Shadow": ""}),
         ("", {"X-Mendari-Shadow": "maybe"}),
         ("", [("X-Mendari-Shadow", "true"), ("X-Mendari-Shadow", "maybe")]),
+        ("", {"X-Mendari-Shadow": "1,"}),
+        ("", {"X-Mendari-Shadow": "maybe, 1"}),
+        ("?shadow=0,1", {}),
     ],
 )
 def test_a_shadow_value_neither_yes_nor_no_is_422_beside_any_other(
     tmp_path: Path, query: str, headers: Any
 ) -> None:
-    """TM1, TL1: any unrecognised or empty shadow value is 422, even beside a valid one."""
+    """TM1, TL1, RB-2: any unrecognised or empty shadow value is 422, even beside a valid one."""
     client, store = make_client(tmp_path)
     ans = client.post(f"{DECIDE}{query}", json=REFILL, headers=headers)
     assert ans.status_code == 422, ans.text
     assert "maybe" not in ans.text
     assert store.query(limit=10) == []
+
+
+def test_comma_folded_shadow_headers_are_read_per_rfc_9110(tmp_path: Path) -> None:
+    """RB-2: proxies folding duplicate `X-Mendari-Shadow` lines with commas still work (`0, 1`
+    is shadow; `0, 0` is live, including on routes that refuse shadow mode)."""
+    client, _ = make_client(tmp_path)
+    folded_yes = client.post(DECIDE, json=REFILL, headers={"X-Mendari-Shadow": "0, 1"})
+    assert folded_yes.status_code == 200, folded_yes.text
+    assert folded_yes.json()["shadow"] == {"held_from": "AUTO"}
+    folded_no = client.post(DECIDE, json=REFILL, headers={"X-Mendari-Shadow": "0, 0"})
+    assert folded_no.status_code == 200, folded_no.text
+    assert folded_no.json()["outcome"] == "AUTO"
+    assert "shadow" not in folded_no.json()
+    cds_no = client.post(HOOK, json=hook_body(), headers={"X-Mendari-Shadow": "0, 0"})
+    assert cds_no.status_code == 200, cds_no.text
 
 
 @pytest.mark.parametrize(
@@ -525,14 +543,14 @@ def test_an_unknown_decision_is_404(tmp_path: Path) -> None:
 
 def test_a_workflow_run_holds_no_input_and_no_record(tmp_path: Path) -> None:
     client, _ = make_client(tmp_path)
-    secret = "SYNTHETIC-SECRET-PHRASE-98765"
-    first = client.post(DECIDE, json=message(f"Can you send a refill? {secret}")).json()["id"]
+    marker = "synthetic-patient-phrase-98765"
+    first = client.post(DECIDE, json=message(f"Can you send a refill? {marker}")).json()["id"]
     second = client.post(
-        f"{DECIDE}?after={first}", json=message(f"Crushing chest pain {secret}")
+        f"{DECIDE}?after={first}", json=message(f"Crushing chest pain {marker}")
     ).json()["id"]
     resp = client.get(f"/api/workflow-runs/{second}")
     assert resp.status_code == 200, resp.text
-    assert secret not in resp.text
+    assert marker not in resp.text
     run = resp.json()
     for step in run["decisions"]:
         assert "input" not in step

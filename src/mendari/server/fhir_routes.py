@@ -322,8 +322,8 @@ def add_fhir_routes(
         summary="Read a Mendari NamingSystem",
     )
     def fhir_naming_system(resource_id: str) -> JSONResponse:
-        """One of the identifier systems Mendari's FHIR uses (decision ids, input hashes, agent
-        versions)."""
+        """One of the identifier systems Mendari's FHIR uses (decision ids, workflow run ids,
+        input hashes, agent versions)."""
         return conformance(terms.get("NamingSystem", resource_id))
 
     @app.get(

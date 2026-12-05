@@ -245,7 +245,7 @@ class McpServer:
             raise ToolError("agent: give an agent's id (list_agents shows them)")
         if not isinstance(payload, dict):
             raise ToolError("input: give an object matching the agent's input schema")
-        if after is not None:
+        if "after" in arguments:
             if not isinstance(after, list) or not all(isinstance(item, str) for item in after):
                 raise ToolError("after: give a list of decision ids")
             if len(after) > workflow_runs.MAX_AFTER:

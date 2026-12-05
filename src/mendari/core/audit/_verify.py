@@ -557,17 +557,21 @@ def _workflow_run_as_chained(
     created: Mapping[str, int] | None,
 ) -> bool:
     """Whether a decision row's workflow-run columns (`_WORKFLOW_RUN_COLUMNS`) and link targets
-    match its chained record (ADR-0030): `agent_digest` is the record's digest or NULL (made
-    before 0.3.0); `workflow_run_id` and `after_ids` are NULL exactly where the record has no
-    `workflow_run`; `held_from` is NULL exactly where the record has no `shadow`; every id in
-    `after` names a decision of the same organization, agent and workflow run (never itself),
-    and in a full verification (`created` given) one whose `decision.created` came earlier in
-    the chain (`seq`), never judged by `created_at`."""
+    match its chained record (ADR-0030): `agent_digest` is the record's digest, or NULL only on
+    rows without `workflow_run` or `shadow` (made before 0.3.0); `workflow_run_id` and `after_ids`
+    are NULL exactly where the record has no `workflow_run`; `held_from` is NULL exactly where the
+    record has no `shadow`; every id in `after` names a decision of the same organization, agent,
+    workflow run and shadow-ness (never itself), and in a full verification (`created` given) one
+    whose `decision.created` came earlier in the chain (`seq`), never judged by `created_at`."""
     if not isinstance(record, Mapping):
         return False
     agent = record.get("agent")
     digest = agent.get("digest") if isinstance(agent, Mapping) else None
-    if row["agent_digest"] is not None and row["agent_digest"] != digest:
+    must_have_digest = record.get("workflow_run") is not None or record.get("shadow") is not None
+    if row["agent_digest"] is None:
+        if must_have_digest:
+            return False
+    elif row["agent_digest"] != digest:
         return False
     shadow = record.get("shadow")
     if shadow is None:
@@ -606,6 +610,8 @@ def _workflow_run_as_chained(
         if parent["org"] != row["org"] or parent["agent_id"] != row["agent_id"]:
             return False
         if (parent["workflow_run_id"] or parent["id"]) != run_id:
+            return False
+        if (parent["held_from"] is not None) != (row["held_from"] is not None):
             return False
         if created is not None and parent_id not in created:
             return False

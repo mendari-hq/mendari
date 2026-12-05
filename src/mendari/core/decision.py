@@ -1195,6 +1195,8 @@ class Decision:
         indexed = adapter.index(resources, focus=focus, excused=excused, site_codes=translations)
         due_at = None
         if links is not None:
+            if after:
+                workflow_runs.named(after)
             # The decision's deadline starts before its linked reads, which its providers share
             # (`providers/deadline.py`); the audit write is outside it.
             due_at = due(self.deadline_s)

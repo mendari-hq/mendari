@@ -72,8 +72,9 @@ shadow mode to `/cds-services/{id}` or `/api/smart/decide` is `422` — all befo
 runs.
 
 - **How a caller waits.** Read the earlier decision (`GET /api/audit/{id}`) or its FHIR `Task`
-  (`GET /fhir/Task/{id}`) until it settles (`outcome: "AUTO"`, or `review_status: "resolved"` /
-  Task `status: "completed"`), then decide the next step with `after`.
+  (`GET /fhir/Task/{id}`) until it settles (`outcome: "AUTO"`, or `review_status: "resolved"`; on
+  a FHIR `Task`, `status: "completed"` with `businessStatus` not `BLOCK` — a policy `BLOCK` also
+  carries `status: "completed"` and never settles), then decide the next step with `after`.
 - **Deciding too early, and trying again.** If you decide a later step while an earlier step still
   waits for a person, that later decision is lowered to `HUMAN_REVIEW` and waits for its own
   review: resolving the earlier step does not retroactively change a decision already recorded.

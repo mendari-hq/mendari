@@ -81,7 +81,7 @@
     "mendari.evals.store_jobs:JobStore.advance": 2,
     "mendari.evals.store_jobs:JobStore.create": 5,
     "mendari.hub.evaluations:EvaluationStore.publish_evaluation": 14,
-    "mendari.hub.registry:RegistryStore.__init__ [open]": 8,
+    "mendari.hub.registry:RegistryStore.__init__ [open]": 6,
     "mendari.hub.registry:RegistryStore.add_key": 7,
     "mendari.hub.registry:RegistryStore.claim": 10,
     "mendari.hub.registry:RegistryStore.countersign": 14,

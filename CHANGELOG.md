@@ -11,7 +11,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 Workflow runs link related decisions of an agent into one auditable run
 ([ADR-0030](docs/decisions/ADR-0030-a-workflow-run-links-decisions.md)): pass `?after=<id>` or
 `X-Mendari-After` on `/api/agents/{namespace}/{name}/decide`, `/api/agents/{namespace}/{name}/fhir/decide`
-or `/fhir/$decide` (or `--after` on `mendari decide` / `after` on `mendari mcp`'s `decide`), and
+or `/fhir/$decide` (or `after` on `mendari mcp`'s `decide`), and
 read the run whole at `GET /api/workflow-runs/{decision_id}` or in the console at
 `#workflow-run/<id>`. Whenever any earlier decision in the workflow run waits for a person, was
 blocked, or was made by another version of the agent, automation is lowered to a person
@@ -52,7 +52,8 @@ below is everything a one-decision agent or caller may notice.
   silently.
 - **Database migration (`mendari-engine/3`, ADR-0028):** adds nullable columns `workflow_run_id`,
   `after_ids`, `agent_digest` and `held_from` to `decisions`, adds partial index
-  `idx_decisions_workflow_run`, and advances the write fence trigger. Run `mendari migrate` (or
+  `decisions_workflow_run` on `(workflow_run_id) WHERE workflow_run_id IS NOT NULL`, and advances
+  the write fence trigger. Run `mendari migrate` (or
   `./mendari-site upgrade`) before starting 0.3.0; older releases cannot open or write a mark-3
   database, and going back from 0.3.0 means restoring a pre-upgrade backup.
 

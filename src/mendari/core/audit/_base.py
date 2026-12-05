@@ -210,6 +210,8 @@ class _Base(RateBuckets):
     def check_writable(self) -> None:
         """Raise the refusal this store writes nothing under, if any: for work that would be
         spent before a write it could not make (a decision, before any provider sees the case)."""
+        if self.read_only:
+            raise MendariError("this database was opened read-only: nothing is written to it")
         if self._db.refusal is not None:
             raise self._db.refusal
 

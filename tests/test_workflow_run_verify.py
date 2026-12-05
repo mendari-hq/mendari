@@ -42,6 +42,8 @@ def decided(
     "tamper",
     [
         "wrong_digest",
+        "null_digest_on_linked",
+        "null_digest_on_shadow",
         "wrong_run_id",
         "null_run_id_on_linked",
         "set_run_id_on_unlinked",
@@ -68,6 +70,8 @@ def test_verify_holds_the_columns_to_the_record(
         other_id = str(uuid.uuid4())
         updates = {
             "wrong_digest": ("agent_digest = 'sha256:bad'", first.id),
+            "null_digest_on_linked": ("agent_digest = NULL", second.id),
+            "null_digest_on_shadow": ("agent_digest = NULL", shadow.id),
             "wrong_run_id": (f"workflow_run_id = '{other_id}'", second.id),
             "null_run_id_on_linked": ("workflow_run_id = NULL", second.id),
             "set_run_id_on_unlinked": (f"workflow_run_id = '{other_id}'", first.id),
@@ -88,13 +92,24 @@ def test_verify_holds_the_columns_to_the_record(
 
 
 @pytest.mark.parametrize(
-    "kind", ["other_run", "other_agent", "other_org", "unknown", "later_in_chain", "self"]
+    "kind",
+    [
+        "other_run",
+        "other_agent",
+        "other_org",
+        "unknown",
+        "later_in_chain",
+        "self",
+        "shadow_after_live",
+        "live_after_shadow",
+    ],
 )
 def test_verify_breaks_on_after_naming_another_workflow_run_agent_or_organization(
     db_target: str, triage_agent: Any, kind: str
 ) -> None:
     clinical = load_agent(CLINICAL_DIR)
     first = decided(triage_agent, outcome=Outcome.AUTO)
+    shadow_first = decided(triage_agent, outcome=Outcome.HUMAN_REVIEW, held_from=Outcome.AUTO)
     other_run = decided(triage_agent, outcome=Outcome.AUTO)
     other_agent = replace(
         decided(triage_agent, outcome=Outcome.AUTO),
@@ -112,15 +127,22 @@ def test_verify_breaks_on_after_naming_another_workflow_run_agent_or_organizatio
         "unknown": str(uuid.uuid4()),
         "later_in_chain": later.id,
         "self": linked_id,
+        "shadow_after_live": first.id,
+        "live_after_shadow": shadow_first.id,
     }[kind]
     run_id = first.id if kind == "other_run" else target_id
     bad_link = RunLink(run_id, (target_id,), (Upstream(target_id, "settled", "same"),))
-    linked = replace(decided(triage_agent, outcome=Outcome.AUTO, link=bad_link), id=linked_id)
+    linked_held = Outcome.AUTO if kind == "shadow_after_live" else None
+    linked_outcome = Outcome.HUMAN_REVIEW if kind == "shadow_after_live" else Outcome.AUTO
+    linked = replace(
+        decided(triage_agent, outcome=linked_outcome, link=bad_link, held_from=linked_held),
+        id=linked_id,
+    )
     with AuditStore(db_target) as store:
         with tenancy.acting_for("org-b"):
             store.record(other_org, message("refill please"))
         with tenancy.acting_for("org-a"):
-            for res in (first, other_run, other_agent):
+            for res in (first, shadow_first, other_run, other_agent):
                 store.record(res, message("refill please"))
             store.record(linked, message("refill please"))
             if kind == "later_in_chain":

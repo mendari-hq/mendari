@@ -491,9 +491,11 @@ def test_the_decide_tool_links_a_decision_and_shows_its_workflow_run(server: Mcp
         "upstream": [{"id": first["id"], "state": "waits", "version": "same"}],
     }
     assert any(first["id"][:8] in reason for reason in later["reasons"])
-    # Bad shapes and > 16 ids are tool errors.
+    # Bad shapes (including explicit null) and > 16 ids are tool errors.
     bad_type = call(server, "decide", {"agent": AGENT, "input": REFILL, "after": first["id"]})
     assert bad_type["isError"] is True
+    null_after = call(server, "decide", {"agent": AGENT, "input": REFILL, "after": None})
+    assert null_after["isError"] is True
     too_many = call(
         server, "decide", {"agent": AGENT, "input": REFILL, "after": [first["id"]] * 17}
     )

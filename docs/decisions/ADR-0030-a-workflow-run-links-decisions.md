@@ -63,14 +63,15 @@ running workflows (ADR-0003 stands: the caller runs the workflow and calls Menda
    - **Every route that decides a caller's input** (`server/shared.py`, `DECIDES`) is accounted
      for so nothing is dropped silently:
      - Takes `after` and shadow mode: `POST /api/agents/{namespace}/{name}/decide`,
-       `POST /api/agents/{namespace}/{name}/fhir/decide`, `POST /fhir/$decide`, `mendari mcp`'s
-       `decide` tool, and `mendari decide --after ... --shadow`.
+       `POST /api/agents/{namespace}/{name}/fhir/decide`, and `POST /fhir/$decide`.
+     - Takes `after` only (no shadow mode): `mendari mcp`'s `decide` tool.
      - Refuses `after` and shadow mode with `422`: `POST /cds-services/{service_id}` and
        `POST /api/smart/decide`.
    - **Shadow mode (`server/shared.py`, `shadow_mode`).** Read from every `shadow` query value
-     and every `X-Mendari-Shadow` header value, stripped and lowercased: `1`, `true`, `yes`, `on`,
-     `t`, `y` mean shadow; `0`, `false`, `no`, `off`, `f`, `n` mean live. Any other or empty value
-     is refused with `422` (never echoed). When several values are sent, any yes wins over a no.
+     and every `X-Mendari-Shadow` header value (header lines split on commas per RFC 9110 §5.3),
+     stripped and lowercased: `1`, `true`, `yes`, `on`, `t`, `y` mean shadow; `0`, `false`, `no`,
+     `off`, `f`, `n` mean live. Any other or empty value is refused with `422` (never echoed).
+     When several values are sent, any yes wins over a no.
 
 3. **The record, the four columns and the partial index.**
    - **Decision record and answer (`to_record` / `to_dict`):**
@@ -83,8 +84,8 @@ running workflows (ADR-0003 stands: the caller runs the workflow and calls Menda
        unchanged from 0.2.x.
    - **Database (`mendari-engine/3`):** `decisions` gains four nullable columns (`workflow_run_id`,
      `after_ids`, `agent_digest`, `held_from`) with no existing rows rewritten, and a partial
-     index `idx_decisions_workflow_run` on `(org, workflow_run_id) WHERE workflow_run_id IS NOT
-     NULL` (SQLite and Postgres). Linking into a workflow run and reading a workflow run read
+     index `decisions_workflow_run` on `(workflow_run_id) WHERE workflow_run_id IS NOT NULL`
+     (SQLite and Postgres). Linking into a workflow run and reading a workflow run read
      those columns alone — never parsing `record` JSON, except for pre-0.3.0 rows whose
      `agent_digest` is `NULL`.
    - **Audit and review items** gain `workflow_run_id`, `after_ids`, `agent_digest` and
@@ -117,7 +118,8 @@ running workflows (ADR-0003 stands: the caller runs the workflow and calls Menda
        `review_status == "resolved"`; or, in a shadow run, `HUMAN_REVIEW` with
        `review_status == "pending"` and `held_from == AUTO`.
      - `blocked`: `BLOCK`.
-     - `waits`: any other pending `HUMAN_REVIEW` or `ABSTAIN`.
+     - `waits`: everything else (any other pending `HUMAN_REVIEW` or `ABSTAIN`, and any unexpected
+       `(outcome, review_status)` pair).
      Its version is `same` when its `agent_digest` matches the deciding agent's digest, else
      `other`.
    - When any upstream decision is `waits`, `blocked` or `other`:
@@ -148,7 +150,7 @@ running workflows (ADR-0003 stands: the caller runs the workflow and calls Menda
      and `/fhir/decide` is untouched (ADR-0003).
    - **FHIR search:** `GET /fhir/Task?group-identifier=<workflow_run_id>` (or `<system>|<id>`)
      queries `workflow_run_id = ? OR (workflow_run_id IS NULL AND id = ?)` (never `COALESCE`, so
-     Postgres uses `idx_decisions_workflow_run` and the primary key), falling back to `id = ?` on
+     Postgres uses `decisions_workflow_run` and the primary key), falling back to `id = ?` on
      pre-mark-3 read-only stores. Scoped credentials (`system/Task.s` / `system/Task.rs`) read
      workflow runs through this search.
    - **Console:** `#workflow-run/<id>` (`dashboard/workflow-run.js`, agentless) renders a
