@@ -84,19 +84,47 @@ def make_released(target: str, kind: str) -> None:
         local.execute("COMMIT")
 
 
-def downgrade(target: str, kind: str) -> None:
-    """A store this release made turned into the shape the released `/1` one had, with what it
-    holds: the rule and the `writer` column gone, the tables this release added dropped, and
-    the mark `/1`. Its chain verifies as it did (`writer` is no part of an event's hash)."""
+def downgrade(target: str, kind: str, to: int = 1) -> None:
+    """A store this release made turned into the shape an earlier mark had, with what it holds:
+    `to=1` is the released `/1` shape (0.1.2 and 0.2.0: the fence and `writer` gone, tables and
+    columns added since dropped, mark `/1`); for the engine, `to=2` is the `/2` shape (0.2.1 and
+    0.2.2: the workflow-run index and four columns dropped, `writer` set back to 2 with the mark-2
+    fence and mark `/2`). Its chain verifies as it did (`writer` is no part of an event's hash)."""
     _, table, key, mark = RELEASED_SCHEMAS[kind]
     chain = CHAIN[kind]
     rule = f"{chain}_writer"
+    if kind == "engine":
+        if to not in (1, 2):
+            raise ValueError(f"unsupported downgrade target {kind}/{to}")
+        # Drop the partial index before the columns it indexes (SQLite refuses DROP COLUMN on an
+        # indexed column).
+        drop_mark_3 = [
+            "DROP INDEX decisions_workflow_run",
+            "ALTER TABLE decisions DROP COLUMN workflow_run_id",
+            "ALTER TABLE decisions DROP COLUMN after_ids",
+            "ALTER TABLE decisions DROP COLUMN agent_digest",
+            "ALTER TABLE decisions DROP COLUMN held_from",
+        ]
+        if to == 2:
+            execute(
+                target,
+                *drop_mark_3,
+                f"UPDATE {chain} SET writer = 2 WHERE writer = 3",
+                f"UPDATE {table} SET value = 'mendari-engine/2' WHERE {key} = 'schema'",
+            )
+            raise_rule(target, "engine", 2)
+            return
+    elif to != 1:
+        raise ValueError(f"unsupported downgrade target {kind}/{to}")
+    else:
+        drop_mark_3 = []
     if postgres(target):
         first = [f"DROP TRIGGER {rule} ON {chain}", f"DROP FUNCTION {rule}()"]
     else:
         first = [f"DROP TRIGGER {rule}"]
     execute(
         target,
+        *drop_mark_3,
         *first,
         f"ALTER TABLE {chain} DROP COLUMN writer",
         *(f"DROP TABLE {added}" for added in ADDED_TABLES[kind]),

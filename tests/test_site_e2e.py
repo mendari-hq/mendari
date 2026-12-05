@@ -35,7 +35,7 @@ What it does, in order:
    image whether it opens the database.
 
 A second test crosses a mark (ADR-0028): the released 0.2.0 (`mendari-engine/1`), pulled by
-digest, then an upgrade to a build of this copy (`/2`), which stops what runs, backs up and
+digest, then an upgrade to a build of this copy (`/3`), which stops what runs, backs up and
 migrates. Then what going back takes: `rollback` refuses and names that backup, an upgrade run
 again migrates nothing and keeps it, the daily prune keeps it past its days, `rollback
 --restore` asks first and, answered, brings back 0.2.0 with that backup's data; and a restore
@@ -462,7 +462,7 @@ def test_the_one_machine_install_end_to_end(site: Install) -> None:
     assert upgraded.returncode == 0, upgraded.stdout[-3000:] + upgraded.stderr[-3000:]
     steps = [
         "1 of 6. Whether the database needs migrating, asked of the new version (read-only)",
-        "mendari-engine: /2, up to date",
+        "mendari-engine: /3, up to date",
         "2 of 6. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
         "3 of 6. The settings, read by the new version",
@@ -539,14 +539,14 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     in_order(
         upgraded.stdout,
         "1 of 8. Whether the database needs migrating, asked of the new version (read-only)",
-        "mendari-engine: /1, would be migrated to /2",
+        "mendari-engine: /1, would be migrated to /3",
         "2 of 8. The audit trail, checked with the new version, read-only",
         "no fork in the audit trail",
         "3 of 8. The settings, read by the new version",
         f"4 of 8. Stopping the version running ({RELEASED})",
         "5 of 8. A backup, with nothing writing to the database",
         "6 of 8. The database, brought up to date by the new version",
-        "mendari-engine: migrated from /1 to /2",
+        "mendari-engine: migrated from /1 to /3",
         "7 of 8. Recording the new version",
         "8 of 8. Starting the new version",
         f"Upgraded to {new}. It migrated the database: {RELEASED} cannot open it any more.",
@@ -566,7 +566,7 @@ def test_an_upgrade_across_a_mark_and_back(site: Install) -> None:
     assert install.set_image(site.folder, None, back=True) == (RELEASED, new)
     again = site.run("upgrade", "--source", str(ROOT))
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
-    in_order(again.stdout, "1 of 6.", "mendari-engine: /2, up to date", "Nothing needed migrating")
+    in_order(again.stdout, "1 of 6.", "mendari-engine: /3, up to date", "Nothing needed migrating")
     assert "Stopping the version running" not in again.stdout
     assert site.note() == note and site.serves()
     # Built again from this copy: a new image (each build is), of the same version.

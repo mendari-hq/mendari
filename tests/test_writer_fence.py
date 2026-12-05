@@ -140,7 +140,7 @@ def test_a_new_store_is_made_at_its_mark_with_the_column_and_the_rule(
     baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
     with opened(kind, db_target):
         pass
-    assert mark_of(db_target, kind) == f"{baseline.name}/2" == baseline.mark
+    assert mark_of(db_target, kind) == f"{baseline.name}/{baseline.version}" == baseline.mark
     found = catalog(db_target)
     table = CHAIN[kind]
     (writer,) = [column for column in found["columns"][table] if column[0] == "writer"]
@@ -152,21 +152,29 @@ def test_a_new_store_is_made_at_its_mark_with_the_column_and_the_rule(
     if postgres(db_target):
         assert f"BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {table}_writer()" in sql
         function = found["functions"][f"{table}_writer"]
-        assert "IF NEW.writer IS DISTINCT FROM 2 THEN RAISE EXCEPTION" in function
+        assert f"IF NEW.writer IS DISTINCT FROM {baseline.version} THEN RAISE EXCEPTION" in function
         assert "ERRCODE = 'check_violation'" in function and said in function
         assert not [name for name in found["constraints"] if "writer" in name]
     else:
-        assert f"BEFORE INSERT ON {table}" in sql and "WHEN NEW.writer IS NOT 2" in sql
+        assert f"BEFORE INSERT ON {table}" in sql
+        assert f"WHEN NEW.writer IS NOT {baseline.version}" in sql
         assert "RAISE(ROLLBACK" in sql and said in sql
 
 
-@pytest.mark.parametrize("writer", [OMITTED, None, 1, 3], ids=["none", "null", "older", "newer"])
+@pytest.mark.parametrize("which", ["none", "null", "older", "newer"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_an_insert_that_does_not_name_the_mark_is_refused_and_leaves_nothing(
-    kind: str, writer: object, db_target: str
+    kind: str, which: str, db_target: str
 ) -> None:
     """An older release's chained insert (no writer), a NULL, an older or a newer number: the
     database refuses it, and the row its transaction wrote first is not kept either."""
+    baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
+    writer = {
+        "none": OMITTED,
+        "null": None,
+        "older": baseline.version - 1,
+        "newer": baseline.version + 1,
+    }[which]
     with opened(kind, db_target) as store:
         chain_something(kind, store, 2)
     before = contents(db_target)
@@ -181,10 +189,11 @@ def test_an_insert_that_does_not_name_the_mark_is_refused_and_leaves_nothing(
 def test_an_insert_that_names_the_mark_is_taken(kind: str, db_target: str) -> None:
     """The rule refuses by the number alone: the same insert naming the mark is written (it does
     not hash, so the chain no longer verifies, which is not the rule's to say)."""
+    baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
     with opened(kind, db_target) as store:
         chain_something(kind, store)
     chained = len(_query(db_target, f"SELECT seq FROM {CHAIN[kind]}"))
-    older_insert(kind, db_target, 2, beside=False)
+    older_insert(kind, db_target, baseline.version, beside=False)
     assert len(_query(db_target, f"SELECT seq FROM {CHAIN[kind]}")) == chained + 1
 
 
@@ -213,7 +222,7 @@ def test_the_refusal_says_what_to_do_and_holds_nothing_of_the_row(
             getattr(getattr(error, "diag", None), "context", None),
         )
     )
-    mark = "mendari-engine/2" if kind == "engine" else "mendari-registry/2"
+    mark = ENGINE_SCHEMA.mark if kind == "engine" else REGISTRY_SCHEMA.mark
     assert f"this database was migrated to {mark}: stop this engine" in str(error)
     assert canary not in shown and "Failing row" not in shown
     if postgres(db_target):
@@ -229,6 +238,7 @@ def test_the_refusal_says_what_to_do_and_holds_nothing_of_the_row(
 def test_every_chained_event_names_its_writer_and_its_hash_does_not(
     kind: str, db_target: str
 ) -> None:
+    baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
     with opened(kind, db_target) as store:
         chain_something(kind, store, 3)
         assert store.verify()["ok"]
@@ -239,7 +249,7 @@ def test_every_chained_event_names_its_writer_and_its_hash_does_not(
         f"SELECT {subject}, event, payload, created_at, prev_hash, hash, writer FROM {table} "
         "ORDER BY seq",
     )
-    assert rows and {row[-1] for row in rows} == {2}
+    assert rows and {row[-1] for row in rows} == {baseline.version}
     for subject_, event, payload, created_at, prev, digest, _ in rows:
         assert _chain_hash(prev, subject_, event, payload, created_at) == digest
 
@@ -254,10 +264,11 @@ def test_a_store_fenced_under_it_writes_nothing_more_and_still_reads(
     """The rule raised to the next number by hand, as a newer release's migration would: the
     store's next chained write is `WriterFenced` and leaves nothing; from then on every write
     is refused at once, chained or not, and reads still answer. The process goes on."""
+    baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
     store = opened(kind, db_target)
     try:
         chain_something(kind, store)
-        raise_rule(db_target, kind, 3)
+        raise_rule(db_target, kind, baseline.version + 1)
         before = contents(db_target)
         with pytest.raises(WriterFenced, match="newer Mendari"):
             chain_something(kind, store)
@@ -290,7 +301,7 @@ def test_a_server_fenced_under_it_answers_503_to_a_write_and_is_not_ready(
     client = server(db_target, monkeypatch)
     assert client.get("/api/health/ready").json()["checks"]["database"] == "ok"
     assert client.post(AGENT_ROUTE, json=message("refill please")).status_code == 200
-    raise_rule(db_target, "engine", 3)
+    raise_rule(db_target, "engine", 4)
     before = contents(db_target)
     refused = client.post(AGENT_ROUTE, json=message("refill please"))
     assert refused.status_code == 503, refused.text
@@ -315,8 +326,8 @@ def test_readiness_finds_a_newer_mark_before_any_write(
     """A newer release's migration raises the mark with the rule: readiness reads the mark, so an
     instance says `fenced` before it meets the rule on a write."""
     client = server(db_target, monkeypatch)
-    raise_rule(db_target, "engine", 3)
-    execute(db_target, "UPDATE settings SET value = 'mendari-engine/3' WHERE name = 'schema'")
+    raise_rule(db_target, "engine", 4)
+    execute(db_target, "UPDATE settings SET value = 'mendari-engine/4' WHERE name = 'schema'")
     ready = client.get("/api/health/ready")
     assert ready.status_code == 503
     assert ready.json()["checks"]["database"] == "fenced"
@@ -343,10 +354,10 @@ def moved_under_it(target: str, how: str) -> str:
     a newer release migrated it (the rule and the mark raised), or a backup of an older release
     was put back under it (the mark older than this release's)."""
     if how == "newer":
-        raise_rule(target, "engine", 3)
-        execute(target, "UPDATE settings SET value = 'mendari-engine/3' WHERE name = 'schema'")
+        raise_rule(target, "engine", 4)
+        execute(target, "UPDATE settings SET value = 'mendari-engine/4' WHERE name = 'schema'")
         return "WriterFenced"
-    execute(target, "UPDATE settings SET value = 'mendari-engine/1' WHERE name = 'schema'")
+    execute(target, "UPDATE settings SET value = 'mendari-engine/2' WHERE name = 'schema'")
     return "NotMigrated"
 
 

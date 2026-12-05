@@ -47,6 +47,7 @@ from mendari.core.registry import origin_of, resolve_agent
 from mendari.core.site_codes import SiteCodeMap, SiteCodeMaps
 from mendari.core.spec import AgentManifest, Outcome, Priority
 from mendari.core.text import well_formed
+from mendari.core.workflow_runs import RunLink
 from mendari.errors import (
     AgentNotFoundError,
     AgentValidationError,
@@ -122,6 +123,13 @@ class DecisionResult:
     # The promotion that let an agent store's version serve here (LP-20h): its id, so the trail
     # leads from a decision to who signed its version off. Absent for every other agent.
     promotion: str | None = None
+    # The workflow run this decision joined (`core/workflow_runs.py`, ADR-0030): its run id, the
+    # ids named in `after`, and the state and version of every earlier decision it followed.
+    # Absent for an unlinked decision.
+    workflow_run: RunLink | None = None
+    # What this decision's outcome would have been without shadow mode's hold (ADR-0030): set on
+    # a shadow decision only, emitted in `to_dict` as `shadow: {"held_from": ...}`.
+    held_from: Outcome | None = None
     # Why the input was refused before any provider ran (`$decide` reports these as failure).
     # In memory only: not in `to_dict`, so the audit record keeps its shape.
     rejected: bool = field(default=False, compare=False)
@@ -225,6 +233,18 @@ class DecisionResult:
             # Where each text stands, only for a decision whose agent wrote one: every other
             # record keeps the shape it had. The texts themselves are in neither.
             **({"written": self.written} if self.outputs else {}),
+            # Workflow run and shadow mode (ADR-0030): each only when set, so an unlinked live
+            # decision keeps its exact record shape and hash.
+            **(
+                {"workflow_run": self.workflow_run.to_dict()}
+                if self.workflow_run is not None
+                else {}
+            ),
+            **(
+                {"shadow": {"held_from": self.held_from.value}}
+                if self.held_from is not None
+                else {}
+            ),
         }
 
     def to_record(self) -> dict[str, Any]:

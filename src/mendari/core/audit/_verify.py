@@ -214,7 +214,9 @@ class _Verification(_Notes):
             counted = _chain_count(db, first, top)
             # `events` counts what is checked: from a checkpoint, not its own event.
             total = counted - 1 if start is not None and counted else counted
-            columns = f"{', '.join(_DECISION_CHAINED)}, review_status, record, org"
+            has_runs = set(_WORKFLOW_RUN_COLUMNS) <= db.columns("decisions")
+            extra = f", {', '.join(_WORKFLOW_RUN_COLUMNS)}" if has_runs else ""
+            columns = f"{', '.join(_DECISION_CHAINED)}, review_status, record, org{extra}"
             # From a checkpoint, only the decisions the events read name (page by page, below).
             decided = db.all(f"SELECT {columns} FROM decisions") if start is None else []
             records = {row["id"]: json.loads(row["record"]) for row in decided}
@@ -250,18 +252,31 @@ class _Verification(_Notes):
                     last = {"seq": start["seq"], "hash": start["hash"]}
                 if start is not None:
                     named = sorted({str(event["decision_id"]) for event in page} - rows_of.keys())
-                    for at in range(0, len(named), _VERIFY_BATCH):
-                        batch = named[at : at + _VERIFY_BATCH]
-                        marks = ", ".join("?" for _ in batch)
-                        for row in db.all(
-                            f"SELECT {columns} FROM decisions WHERE id IN ({marks})", tuple(batch)
-                        ):
-                            records[row["id"]] = json.loads(row["record"])
-                            rows_of[row["id"]] = row
-                            owners[row["id"]] = row["org"]
+                    _load_decisions(db, columns, named, records, rows_of, owners)
+                    if has_runs:
+                        parents = sorted(
+                            {
+                                parent_id
+                                for event in page
+                                if event["event"] == "decision.created"
+                                for parent_id in _after_ids(records.get(str(event["decision_id"])))
+                            }
+                            - rows_of.keys()
+                        )
+                        _load_decisions(db, columns, parents, records, rows_of, owners)
                 for event in page:
                     breaks = _chain_break(
-                        event, prev, expected, records, rows_of, stored, states, owners, subjects
+                        event,
+                        prev,
+                        expected,
+                        records,
+                        rows_of,
+                        stored,
+                        states,
+                        owners,
+                        subjects,
+                        has_runs=has_runs,
+                        created=created_at_seq if start is None else None,
                     )
                     if breaks is not None:
                         return {"ok": False, "events": total, **breaks}, None
@@ -454,6 +469,9 @@ def _chain_break(
     states: dict[str, str],
     owners: Mapping[str, str],
     subjects: Mapping[str, Any],
+    *,
+    has_runs: bool = False,
+    created: Mapping[str, int] | None = None,
 ) -> dict[str, Any] | None:
     """Where `event`, following `prev`, breaks the chain (`broken_at`, with a `reason` but for
     its hash's own), or None. `expected` loses its checkpoint and `states` takes its state."""
@@ -468,7 +486,10 @@ def _chain_break(
         record = records.get(event["decision_id"])
         if record is None or json.loads(event["payload"])["record_sha256"] != _sha(record):
             return {"broken_at": event["seq"]}
-        if not _row_as_chained(rows_of[event["decision_id"]], record):
+        row = rows_of[event["decision_id"]]
+        if not _row_as_chained(row, record):
+            return {"broken_at": event["seq"], "reason": "decision"}
+        if has_runs and not _workflow_run_as_chained(row, record, rows_of, created):
             return {"broken_at": event["seq"], "reason": "decision"}
     if event["event"] in STORE_STATES:
         version_id = str(event["decision_id"]).partition(":")[2]
@@ -491,9 +512,104 @@ _VERIFY_BATCH = 500
 _DECISION_CHAINED = (
     "id", "created_at", "agent_id", "agent_version", "outcome", "recommendation", "priority",
 )  # fmt: skip
+# The mark-3 workflow-run columns on `decisions` (`_workflow_run_as_chained`, ADR-0030).
+_WORKFLOW_RUN_COLUMNS = ("workflow_run_id", "after_ids", "agent_digest", "held_from")
 # The events that make a decision and settle its review (`_unsettled`): only a reviewer's, as an
 # outcome waits for a pending review (`record_outcome`).
 _DECISION_STATES = ("decision.created", "review.resolved")
+
+
+def _load_decisions(
+    db: _Session,
+    columns: str,
+    ids: list[str],
+    records: dict[str, Any],
+    rows_of: dict[str, dict[str, Any]],
+    owners: dict[str, str],
+) -> None:
+    """Batch-load `ids` into `records`, `rows_of` and `owners` (`_VERIFY_BATCH` per statement)."""
+    for at in range(0, len(ids), _VERIFY_BATCH):
+        batch = ids[at : at + _VERIFY_BATCH]
+        marks = ", ".join("?" for _ in batch)
+        for row in db.all(f"SELECT {columns} FROM decisions WHERE id IN ({marks})", tuple(batch)):
+            records[row["id"]] = json.loads(row["record"])
+            rows_of[row["id"]] = row
+            owners[row["id"]] = row["org"]
+
+
+def _after_ids(record: Any) -> list[str]:
+    """The decision ids a decision record names in `workflow_run.after`, if any."""
+    if not isinstance(record, Mapping):
+        return []
+    workflow_run = record.get("workflow_run")
+    if not isinstance(workflow_run, Mapping):
+        return []
+    after = workflow_run.get("after")
+    if not isinstance(after, list):
+        return []
+    return [item for item in after if isinstance(item, str)]
+
+
+def _workflow_run_as_chained(
+    row: Mapping[str, Any],
+    record: Any,
+    rows_of: Mapping[str, Mapping[str, Any]],
+    created: Mapping[str, int] | None,
+) -> bool:
+    """Whether a decision row's workflow-run columns (`_WORKFLOW_RUN_COLUMNS`) and link targets
+    match its chained record (ADR-0030): `agent_digest` is the record's digest or NULL (made
+    before 0.3.0); `workflow_run_id` and `after_ids` are NULL exactly where the record has no
+    `workflow_run`; `held_from` is NULL exactly where the record has no `shadow`; every id in
+    `after` names a decision of the same organization, agent and workflow run (never itself),
+    and in a full verification (`created` given) one whose `decision.created` came earlier in
+    the chain (`seq`), never judged by `created_at`."""
+    if not isinstance(record, Mapping):
+        return False
+    agent = record.get("agent")
+    digest = agent.get("digest") if isinstance(agent, Mapping) else None
+    if row["agent_digest"] is not None and row["agent_digest"] != digest:
+        return False
+    shadow = record.get("shadow")
+    if shadow is None:
+        if row["held_from"] is not None:
+            return False
+    else:
+        if not isinstance(shadow, Mapping) or not isinstance(shadow.get("held_from"), str):
+            return False
+        if row["held_from"] != shadow["held_from"]:
+            return False
+    workflow_run = record.get("workflow_run")
+    if workflow_run is None:
+        return row["workflow_run_id"] is None and row["after_ids"] is None
+    if not isinstance(workflow_run, Mapping):
+        return False
+    run_id = workflow_run.get("id")
+    after = workflow_run.get("after")
+    if not isinstance(run_id, str) or not isinstance(after, list) or not after:
+        return False
+    if not all(isinstance(parent_id, str) for parent_id in after):
+        return False
+    if row["workflow_run_id"] != run_id or not isinstance(row["after_ids"], str):
+        return False
+    try:
+        stored_after = json.loads(row["after_ids"])
+    except ValueError:
+        return False
+    if stored_after != after:
+        return False
+    for parent_id in after:
+        if parent_id == row["id"]:
+            return False
+        parent = rows_of.get(parent_id)
+        if parent is None:
+            return False
+        if parent["org"] != row["org"] or parent["agent_id"] != row["agent_id"]:
+            return False
+        if (parent["workflow_run_id"] or parent["id"]) != run_id:
+            return False
+        if created is not None and parent_id not in created:
+            return False
+    return True
 
 
 def _row_as_chained(row: Mapping[str, Any], record: Any) -> bool:

@@ -15,6 +15,7 @@ from mendari.core.audit._decisions import (
     _decision,
     _Decisions,
     _events_of,
+    _followed_by,
     _row,
     _texts,
     _with_actions,
@@ -269,23 +270,41 @@ class _Review(_Decisions):
             self._append(db, decision_id, "outcome.recorded", chained)
 
     def pending_reviews(
-        self, agent_id: str | None = None, limit: int = 50, *, reader: str | None = None
+        self,
+        agent_id: str | None = None,
+        limit: int = 50,
+        *,
+        reader: str | None = None,
+        followers: bool = False,
     ) -> list[dict[str, Any]]:
         """The queue, most urgent first; under PHI mode `encrypt`, with inputs for a `reader`.
         A decision with proposed actions (spec §13.7) has `actions`, each as it stands, so a
         reviewer sees what confirming the decision releases; their arguments are shown as
         inputs are (to a `reader`, the read chained). One with held texts (ADR-0027) has
         `outputs`, each with its text shown the same way: what the reviewer gives a verdict
-        on."""
+        on. With `followers`, a workflow run's first decision carries `followed_by` when others
+        joined it (ADR-0030), only where the store holds the column."""
         items = self.query(agent_id=agent_id, review_status="pending", limit=limit)
         if items:
             kinds = (actions.PROPOSED, actions.RESOLVED, TEXT_HELD, TEXT_RESOLVED)
+            first_ids = (
+                [
+                    str(item["id"])
+                    for item in items
+                    if "workflow_run_id" in item and item["workflow_run_id"] is None
+                ]
+                if followers
+                else []
+            )
             with self._db.session(exclusive=False) as db:
                 found = _events_of(db, [item["id"] for item in items], kinds=kinds)
+                counts = _followed_by(db, first_ids) if first_ids else {}
             for item in items:
                 # Only a decision with actions or held texts: every other is as it was.
                 if found[item["id"]]:
                     item["events"] = found[item["id"]]
+                if count := counts.get(str(item["id"]), 0):
+                    item["followed_by"] = count
         self.reveal_inputs(items, reader)
         for item in items:
             if "events" in item:

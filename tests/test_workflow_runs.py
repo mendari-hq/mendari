@@ -17,7 +17,11 @@ ABSTAIN = Outcome.ABSTAIN
 BLOCK = Outcome.BLOCK
 DIGEST = "sha256:" + "a" * 64
 OTHER_DIGEST = "sha256:" + "b" * 64
-A, B, C, D, E = (str(uuid.uuid4()) for _ in range(5))
+A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+E = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 
 
 def row(

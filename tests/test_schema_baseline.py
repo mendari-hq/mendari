@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The storage baseline (`core/db.py`): each store's schema is the first release's with its
-migrations, marked in the transaction that makes it (`mendari-engine/2` in `settings`,
+migrations, marked in the transaction that makes it (`mendari-engine/3` in `settings`,
 `mendari-registry/2` in `hub_meta`), and every open reads the mark before anything else. A
 database a pre-release Mendari made (the store's anchor table without a mark) is refused,
 read-only opens included, with nothing in it read or changed; so is a mark naming a newer
@@ -160,7 +160,7 @@ def test_a_store_marks_the_schema_it_makes_and_opens_it_again(kind: str, db_targ
 
 
 def test_the_mark_names_each_store_and_this_release() -> None:
-    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/2", "mendari-registry/2")
+    assert (ENGINE_SCHEMA.mark, REGISTRY_SCHEMA.mark) == ("mendari-engine/3", "mendari-registry/2")
     assert (ENGINE_SCHEMA.anchor, ENGINE_SCHEMA.table) == ("audit_events", "settings")
     assert (REGISTRY_SCHEMA.anchor, REGISTRY_SCHEMA.table) == ("hub_events", "hub_meta")
 
@@ -183,7 +183,7 @@ def test_a_schema_and_its_mark_are_made_in_one_transaction(db_target: str) -> No
         )
     assert snapshot(db_target) == {}
     opened("engine", db_target)
-    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/2"))]
+    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/3"))]
 
 
 def test_a_read_only_open_never_waits_for_a_writer(db_target: str) -> None:
@@ -295,7 +295,7 @@ def test_the_engine_and_the_registry_share_one_database(db_target: str) -> None:
     for _ in range(2):  # each start finds the other's schema and its own
         opened("engine", db_target)
         opened("registry", db_target)
-    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/2"))]
+    assert marks(db_target, ENGINE_SCHEMA) == [repr(("schema", "mendari-engine/3"))]
     assert marks(db_target, REGISTRY_SCHEMA) == [repr(("schema", "mendari-registry/2"))]
     with RegistryStore(db_target) as registry:
         registry.create_namespace("acme", "community", "Acme")

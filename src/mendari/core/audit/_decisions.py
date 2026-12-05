@@ -96,11 +96,17 @@ class _Decisions(_Notes):
             if keep and self.phi.mode == "encrypt":
                 self._refuse_retired(db)
             epoch = self._mark_hash_epoch(db) if self.phi.hash_key else None
+            workflow_run_id = None if result.workflow_run is None else result.workflow_run.id
+            after_ids = (
+                None if result.workflow_run is None else _canonical(list(result.workflow_run.after))
+            )
+            held_from = None if result.held_from is None else result.held_from.value
             db.all(
                 "INSERT INTO decisions (id, created_at, agent_id, agent_version, outcome, "
                 "recommendation, priority, confidence, latency_ms, cost_usd, record, "
-                "review_status, org, refused, provider_errors) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "review_status, org, refused, provider_errors, workflow_run_id, after_ids, "
+                "agent_digest, held_from) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     result.id,
                     result.created_at,
@@ -117,6 +123,10 @@ class _Decisions(_Notes):
                     org,
                     int(result.rejected),
                     len(result.errors),
+                    workflow_run_id,
+                    after_ids,
+                    result.agent_digest,
+                    held_from,
                 ),
             )
             created: dict[str, Any] = {"record_sha256": _sha(record)}
@@ -186,16 +196,24 @@ class _Decisions(_Notes):
 
     # -- reads ----------------------------------------------------------------------------
 
-    def get(self, decision_id: str, *, reader: str | None = None) -> dict[str, Any] | None:
+    def get(
+        self, decision_id: str, *, reader: str | None = None, followers: bool = False
+    ) -> dict[str, Any] | None:
         """A decision with its events; under PHI mode `encrypt`, its input only for a `reader`,
         and its events' notes as `reveal_inputs` shows them (the read it chains is the last
         event). A decision with proposed actions (spec §13.7) has `actions`: each as it stands
         (`actions.state`), its arguments as its event's note is shown. One with held texts
-        (ADR-0027) has `outputs`: each as it stands (`_texts`), its text shown the same way."""
+        (ADR-0027) has `outputs`: each as it stands (`_texts`), its text shown the same way.
+        With `followers`, a workflow run's first decision carries `followed_by` when others
+        joined it (ADR-0030), only where the store holds the column."""
         with self._db.session(exclusive=False) as db:
             item = _decision(db, decision_id)
             if item is not None:
                 item["events"] = _events_of(db, [decision_id])[decision_id]
+                if followers and "workflow_run_id" in item and item["workflow_run_id"] is None:
+                    count = _followed_by(db, [decision_id]).get(decision_id, 0)
+                    if count:
+                        item["followed_by"] = count
         if item is None:
             return None
         self.reveal_inputs([item], reader)
@@ -663,11 +681,28 @@ def _total(db: _Session, sql: str, params: Sequence[Any]) -> int:
     return int(row["n"]) if row else 0
 
 
+def _followed_by(db: _Session, decision_ids: Sequence[str]) -> dict[str, int]:
+    """How many decisions joined the workflow run each id in `decision_ids` began (ADR-0030):
+    only ids with at least one follower, scoped to this request's organization."""
+    if not decision_ids:
+        return {}
+    scope, scoped = _scope()
+    marks = ", ".join("?" for _ in decision_ids)
+    rows = db.all(
+        f"SELECT d.workflow_run_id, COUNT(*) AS n FROM decisions d "
+        f"WHERE d.workflow_run_id IN ({marks}) AND {scope} GROUP BY d.workflow_run_id",
+        (*decision_ids, *scoped),
+    )
+    return {str(row["workflow_run_id"]): int(row["n"]) for row in rows}
+
+
 def _row(row: Mapping[str, Any]) -> dict[str, Any]:
     item = dict(row)
     item["record"] = json.loads(item["record"])
     if item["human_override"] is not None:
         item["human_override"] = bool(item["human_override"])
+    if item.get("after_ids") is not None:
+        item["after_ids"] = json.loads(item["after_ids"])
     return item
 
 

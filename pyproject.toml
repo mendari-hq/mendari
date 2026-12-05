@@ -229,7 +229,8 @@ containers = ["mendari.core.audit"]
 exhaustive = true
 layers = [
     """_review | _feedback | _reports | _retention | _rotation | _verify | _sessions | \
-    _governance | _operations | _machines | _accounts | _administrative_events | _statistics""",
+    _governance | _operations | _machines | _accounts | _administrative_events | _statistics | \
+    _workflow_runs""",
     "_decisions",
     "_notes | _usage",
     "_chain",

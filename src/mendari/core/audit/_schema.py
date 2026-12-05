@@ -247,8 +247,8 @@ DEPLOYMENT_KINDS = frozenset(
     }
 )
 
-# The engine's schema at its mark, `mendari-engine/2` (`core/db.py`): the first release's, the
-# baseline, with one migration (`_migrate`). Refused at open when made by a pre-release
+# The engine's schema at its mark, `mendari-engine/3` (`core/db.py`): the first release's, the
+# baseline, with its migrations (`_migrate`). Refused at open when made by a pre-release
 # Mendari. One chain runs through `audit_events` (`_append_many` reads its head over every
 # row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
 # GENESIS included. The unique index `audit_events_prev_hash` makes the database itself refuse a
@@ -277,10 +277,16 @@ CREATE TABLE IF NOT EXISTS decisions (
     org             TEXT NOT NULL,
     refused         INTEGER,
     provider_errors INTEGER,
-    observed_label  TEXT
+    observed_label  TEXT,
+    workflow_run_id TEXT,
+    after_ids       TEXT,
+    agent_digest    TEXT,
+    held_from       TEXT
 );
 CREATE INDEX IF NOT EXISTS decisions_queue ON decisions (review_status, priority, created_at);
 CREATE INDEX IF NOT EXISTS decisions_agent ON decisions (agent_id, created_at);
+CREATE INDEX IF NOT EXISTS decisions_workflow_run
+    ON decisions (workflow_run_id) WHERE workflow_run_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS audit_events (
     seq         {serial},
     decision_id TEXT NOT NULL,
@@ -787,7 +793,13 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 # provider failed, or a composite's member did, so the answer is missing or incomplete; or a
 # question they feed), for monitoring's provider error share (LP-21d), outside the chain;
 # `observed_label`, what a downstream system saw happen (`record_outcome`), apart from a
-# reviewer's `final_label`. `eval_reports.ledger`: the run's mendari.ledger/1 (LP-10).
+# reviewer's `final_label`; `workflow_run_id`, the id of the workflow run's first decision when
+# this decision joined one (ADR-0030, NULL on the first decision or a decision on its own);
+# `after_ids`, a JSON list of the decision ids named in `after` (NULL when unlinked);
+# `agent_digest`, the agent's digest as decided (written for every new decision from 0.3.0 on,
+# NULL on rows migrated from an older release); `held_from`, what the outcome would have been
+# without shadow mode's hold (NULL on a live decision). `eval_reports.ledger`: the run's
+# mendari.ledger/1 (LP-10).
 # `api_keys`: NULL `scopes` is a key with its role's permissions (ADR-0004); `replaced_by` is a
 # rotated key's replacement (LP-09), `preset` the integration path it was made for (LP-12i).
 # `oauth_clients.keys_version` (NULL is 0) is bumped each time the client's key set is replaced
@@ -840,7 +852,7 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
     name="mendari-engine",
-    version=2,
+    version=3,
     anchor="audit_events",
     table="settings",
     key="name",
@@ -887,6 +899,14 @@ def _migrate(db: _Session, found: int) -> None:
     open told to migrate runs it (ADR-0028).
 
     1 to 2: the chain's `writer` (the fence's column). `monitor_days` is new: the schema makes
-    it."""
+    it.
+    2 to 3: a decision's workflow run (ADR-0030): `workflow_run_id`, `after_ids`,
+    `agent_digest` and `held_from` on `decisions`. `decisions_workflow_run` is new: the schema
+    makes it."""
     if found < 2:
         db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")
+    if found < 3:
+        db.all("ALTER TABLE decisions ADD COLUMN workflow_run_id TEXT")
+        db.all("ALTER TABLE decisions ADD COLUMN after_ids TEXT")
+        db.all("ALTER TABLE decisions ADD COLUMN agent_digest TEXT")
+        db.all("ALTER TABLE decisions ADD COLUMN held_from TEXT")

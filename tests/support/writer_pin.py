@@ -160,6 +160,7 @@ def vocabularies() -> dict[str, dict[str, dict[str, tuple[Any, ...] | None]]]:
     from mendari.core.actions import Disposition, Reason, Source
     from mendari.core.audit import VERDICTS
     from mendari.core.spec import Effect, Outcome, Priority
+    from mendari.core.workflow_runs import BLOCKED, OTHER, SAME, SETTLED, WAITS
     from mendari.hub.yank import SEVERITIES
 
     effects = (*(effect.value for effect in Effect), None)  # None: an undeclared action's
@@ -184,6 +185,9 @@ def vocabularies() -> dict[str, dict[str, dict[str, tuple[Any, ...] | None]]]:
             "decisions.record": {
                 "outcome": tuple(outcome.value for outcome in Outcome),
                 "priority": tuple(priority.value for priority in Priority),
+                "shadow.held_from": tuple(outcome.value for outcome in Outcome),
+                "workflow_run.upstream[].state": (SETTLED, WAITS, BLOCKED),
+                "workflow_run.upstream[].version": (SAME, OTHER),
                 "written.*.state": None,
             },
             "memberships.roles": {"[]": MEMBERSHIP_ROLES},

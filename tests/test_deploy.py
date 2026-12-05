@@ -1367,7 +1367,7 @@ if ARGS[0] == "compose":
         if "migrate --check" in asked:
             done(out=state["check_says"])
         if "audit verify --since-checkpoint" in asked and image in state["refused_by"]:
-            done(1, err="error: This database was made by a newer Mendari (mendari-engine/2)\n")
+            done(1, err="error: This database was made by a newer Mendari (mendari-engine/3)\n")
         if "audit verify" in asked:
             done(out='{"ok": true, "events": 7, "head": "a1b2"}\n')
 elif ARGS[0] == "inspect":
@@ -1388,12 +1388,12 @@ done()
 OLD = "registry.example/mendari-engine:v1@sha256:" + "1" * 64
 NEW = "registry.example/mendari-engine:v2@sha256:" + "2" * 64
 # What the new release's `python -m mendari.install migrate` says (`--check`, then the step).
-DUE = "mendari-engine: /1, would be migrated to /2\nmendari-registry: not in this database\n"
+DUE = "mendari-engine: /2, would be migrated to /3\nmendari-registry: not in this database\n"
 MIGRATED = (
-    "mendari-engine: migrated from /1 to /2\nmendari-registry: not in this database\n"
+    "mendari-engine: migrated from /2 to /3\nmendari-registry: not in this database\n"
     "the database is up to date for Mendari 9.9.9\n"
 )
-UP_TO_DATE = "mendari-engine: /2, up to date\nmendari-registry: not in this database\n"
+UP_TO_DATE = "mendari-engine: /3, up to date\nmendari-registry: not in this database\n"
 # The backup the upgrade from OLD to NEW made before it migrated, and noted for a rollback.
 KEPT = "mendari-20261127T030000Z.dump"
 
@@ -1649,7 +1649,7 @@ def test_an_upgrade_that_migrates_stops_the_version_running_then_backs_up_and_ke
     assert site.note() == {"from": OLD, "to": NEW, "backup": made}
     steps = re.findall(r"^== (\d) of (\d)\. ", ran.stdout, re.M)
     assert steps == [(str(n), "8") for n in range(1, 9)]
-    assert "mendari-engine: migrated from /1 to /2" in ran.stdout
+    assert "mendari-engine: migrated from /2 to /3" in ran.stdout
     told = ran.stdout[ran.stdout.index(f"Upgraded to {NEW}") :]
     assert f"backups/{made}" in told and "copy it off this machine" in told
     assert f"{OLD} cannot open it" in told
@@ -1694,7 +1694,7 @@ def test_an_upgrade_with_nothing_to_migrate_never_stops_the_version_running(
         # the upgrade run again finds nothing to migrate.
         (UP_TO_DATE, UP_TO_DATE),
         # Due when asked, but migrated by another process meanwhile: this run migrated nothing.
-        (DUE, "mendari-engine: /2, up to date (another process migrated it)\n"),
+        (DUE, "mendari-engine: /3, up to date (another process migrated it)\n"),
     ],
 )
 def test_an_upgrade_that_migrates_nothing_keeps_the_backup_a_rollback_needs(
@@ -1787,12 +1787,12 @@ def test_an_upgrade_that_stops_before_it_migrates_starts_the_version_before_agai
 # Both stores are due; the engine's migrates and the registry's then stops (each store migrates
 # in its own transaction): what `migrate` printed before it failed.
 BOTH_DUE = (
-    "mendari-engine: /1, would be migrated to /2\nmendari-registry: /1, would be migrated to /2\n"
+    "mendari-engine: /1, would be migrated to /3\nmendari-registry: /1, would be migrated to /2\n"
 )
-ENGINE_ONLY = "mendari-engine: migrated from /1 to /2\n"
-REGISTRY_DUE = "mendari-engine: /2, up to date\nmendari-registry: /1, would be migrated to /2\n"
+ENGINE_ONLY = "mendari-engine: migrated from /1 to /3\n"
+REGISTRY_DUE = "mendari-engine: /3, up to date\nmendari-registry: /1, would be migrated to /2\n"
 REGISTRY_MIGRATED = (
-    "mendari-engine: /2, up to date\nmendari-registry: migrated from /1 to /2\n"
+    "mendari-engine: /3, up to date\nmendari-registry: migrated from /1 to /2\n"
     "the database is up to date for Mendari 9.9.9\n"
 )
 

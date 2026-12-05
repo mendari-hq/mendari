@@ -9,7 +9,7 @@ of a backup made before it
 ## The mark
 
 Each store marks its schema in the transaction that makes it: the engine's `settings` row
-`schema` (`mendari-engine/2` since 0.2.1), and the registry's `hub_meta` row `schema`
+`schema` (`mendari-engine/3` since 0.3.0), and the registry's `hub_meta` row `schema`
 (`mendari-registry/2`). Every open reads the mark first:
 
 | The mark is | A release of Mendari |
@@ -23,7 +23,7 @@ Each store marks its schema in the transaction that makes it: the engine's `sett
 another, or none, as an older release's does: a trigger before insert on the chain's table
 (`audit_events`, and the registry's `hub_events`), on SQLite and Postgres. Nothing of the
 refused transaction is kept, and the error the older release meets says what to do: `this
-database was migrated to mendari-engine/2: stop this engine and run the release that writes
+database was migrated to mendari-engine/3: stop this engine and run the release that writes
 that mark`.
 
 So an engine of the release before that is still running when the database is migrated makes
@@ -52,21 +52,31 @@ The order, wherever Mendari runs:
 
    It migrates every store the database holds (the engine's, and the registry's where its
    tables are), each in one transaction under its own lock, and says what it did, a line a
-   store as soon as each is done (`mendari-engine: migrated from /1 to /2`): a store migrated
+   store as soon as each is done (`mendari-engine: migrated from /2 to /3`): a store migrated
    before another one's migration refused stays migrated. A second run finds nothing to do.
 
-   **A reader holds it back, 5 seconds at most.** On Postgres the migration changes the chain's
-   table, which takes the table whole: it waits for every transaction that is reading it (a
-   verification or an export reads the chain in one transaction until it ends), and while it
-   waits, every other reader of the table queues behind it (readiness's read of the mark among
+   **What the migration locks, and for how long.** On Postgres the `/2` to `/3` migration runs
+   in one transaction under the schema's advisory lock, taking `ACCESS EXCLUSIVE` on
+   `decisions` (four nullable `TEXT` columns, catalog-only, followed by one heap scan to build
+   the partial index `decisions_workflow_run`, which is empty on existing rows) and on
+   `audit_events` (to replace the fence trigger, and on `/1` to `/3` to add `writer`). Measured
+   on Postgres 16.16 with realistic ~1.5 KB decision records (~2 GB per million rows), the
+   `/2` to `/3` migration holds those locks for about **1.6 seconds per million decisions**
+   (0.15 seconds per million compact rows; longer on cold or network-attached storage).
+
+   **A reader holds it back, 5 seconds at most.** Because those statements take `decisions` and
+   the chain's table whole, the migration waits for every transaction that is reading either
+   (a verification or an export reads them in one transaction until it ends), and while it
+   waits, every other reader of that table queues behind it (readiness's read of the mark among
    them, so readiness may say `unreachable` on every instance) and every chained write of every
    engine waits for the schema's lock it holds. So it waits 5 seconds at most for a table (the
    lock's bound, `MENDARI_DB_LOCK_WAIT_S`:
    [Every wait is bounded](../decisions/ADR-0029-every-wait-is-bounded.md)), then changes
-   nothing and says so: `The migration of mendari-engine waited 5 s for a table and
-   gave up, so nothing of mendari-engine was changed: another transaction holds audit_events
-   ...`. Run it again once that reader has ended (on a busy deployment, run it outside the
-   scheduled checkpoint and any verification or export). SQLite's readers never hold it back.
+   nothing and says which table was held: `The migration of mendari-engine waited 5 s for a
+   table and gave up, so nothing of mendari-engine was changed: another transaction holds
+   decisions ...` (or `audit_events, the chain's ...`). Run it again once that reader has ended
+   (on a busy deployment, run it outside the scheduled checkpoint and any verification or
+   export). SQLite's readers never hold it back.
 4. **Start the new release.**
 
 Only a named step migrates. A server started on an older database does not migrate it: it opens
@@ -166,6 +176,6 @@ restore` migrates it with the version that will serve it before it writes to it,
 |---|---|
 | `GET /api/health/ready` | `checks.database`: `not_migrated` (an older schema: run `mendari migrate`), `fenced` (a newer release migrated it under this instance), `ok` or `unreachable` |
 | An answer to a write, or to a scheduled job | `503`, `error` `NotMigrated` or `WriterFenced`, `detail` saying what to do |
-| `mendari migrate`, a start told to migrate | `The migration of … waited 5 s for a table and gave up`: a verification or an export held the chain's table; nothing of that store changed, run it again |
+| `mendari migrate`, a start told to migrate | `The migration of … waited 5 s for a table and gave up`: a verification or an export held `decisions` or the chain's table; nothing of that store changed, run it again |
 | The security log | `store.migrated` (a server that migrated at its start), `store.not_migrated`, `writer.fenced` |
 | The System view | Database: attention, with the step to take |
