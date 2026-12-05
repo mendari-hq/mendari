@@ -843,28 +843,34 @@ def fenced_message(baseline: Baseline) -> str:
     )
 
 
-def _fence(db: Session, kind: str, baseline: Baseline) -> None:
-    """The rule on the store's chain at the baseline's version, in place of any before it: a
-    new row names that writer, or the database refuses it, with `fenced_message` and nothing of
-    the row, and nothing of its transaction is kept. A trigger before insert on both databases:
-    it reads the new row only, never one already there."""
+def _fence_statements(kind: str, baseline: Baseline) -> list[str]:
+    """The DDL statements for the rule on the store's chain at the baseline's version, in place
+    of any before it: a new row names that writer, or the database refuses it, with
+    `fenced_message` and nothing of the row, and nothing of its transaction is kept. A trigger
+    before insert on both databases: it reads the new row only, never one already there."""
     table, name, version = baseline.anchor, fence_name(baseline), baseline.version
     said = fenced_message(baseline)
     if kind == "sqlite":
-        db.all(f"DROP TRIGGER IF EXISTS {name}")
-        db.all(
+        return [
+            f"DROP TRIGGER IF EXISTS {name};",
             f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW "
-            f"WHEN NEW.writer IS NOT {version} BEGIN SELECT RAISE(ROLLBACK, '{said}'); END"
-        )
-        return
-    db.all(
+            f"WHEN NEW.writer IS NOT {version} BEGIN SELECT RAISE(ROLLBACK, '{said}'); END;",
+        ]
+    return [
         f"CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $fence$ "
         f"BEGIN IF NEW.writer IS DISTINCT FROM {version} THEN RAISE EXCEPTION '{said}' "
         f"USING ERRCODE = 'check_violation', TABLE = '{table}', CONSTRAINT = '{name}'; "
-        "END IF; RETURN NEW; END $fence$"
-    )
-    db.all(f"DROP TRIGGER IF EXISTS {name} ON {table}")
-    db.all(f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()")
+        f"END IF; RETURN NEW; END $fence$;",
+        f" DROP TRIGGER IF EXISTS {name} ON {table};",
+        f" CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}();",
+    ]
+
+
+def _fence(db: Session, kind: str, baseline: Baseline) -> None:
+    """Install the fence on `db` statement by statement (for tests simulating a newer release;
+    `_open_schema` runs `_fence_statements` through `run_ddl`, one round trip on Postgres)."""
+    for statement in _fence_statements(kind, baseline):
+        db.all(statement)
 
 
 # The table a migration DDL statement locks (`migration_waited`): ALTER TABLE, trigger change,
@@ -953,7 +959,7 @@ def _open_schema(
     if statements:
         run_ddl(statements)
     if found is None or found < baseline.version:
-        _fence(db, kind, baseline)
+        run_ddl(_fence_statements(kind, baseline))
         _mark(db, baseline, found)
     return found, None
 
@@ -973,6 +979,8 @@ def _statements(script: str) -> list[str]:
 
 
 class Session(ABC):
+    # The database dialect this session speaks (`"sqlite"` or `"postgres"`).
+    kind: str = ""
     # Whether this session is an exclusive one (`Backend.session`): the hash chain is appended
     # to in such a session only (`AuditStore._append_many` refuses any other).
     exclusive: bool = False
@@ -1138,6 +1146,8 @@ def _immediate(
 
 
 class SqliteSession(Session):
+    kind = "sqlite"
+
     def __init__(
         self,
         connection: sqlite3.Connection,
@@ -1413,6 +1423,8 @@ def _pg_sql(sql: str, has_params: bool) -> str:
 
 
 class PostgresSession(Session):
+    kind = "postgres"
+
     def __init__(
         self,
         connection: Any,

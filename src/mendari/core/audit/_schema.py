@@ -906,7 +906,16 @@ def _migrate(db: _Session, found: int) -> None:
     if found < 2:
         db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")
     if found < 3:
-        db.all("ALTER TABLE decisions ADD COLUMN workflow_run_id TEXT")
-        db.all("ALTER TABLE decisions ADD COLUMN after_ids TEXT")
-        db.all("ALTER TABLE decisions ADD COLUMN agent_digest TEXT")
-        db.all("ALTER TABLE decisions ADD COLUMN held_from TEXT")
+        if db.kind == "postgres":
+            db.all(
+                "ALTER TABLE decisions "
+                "ADD COLUMN workflow_run_id TEXT, "
+                "ADD COLUMN after_ids TEXT, "
+                "ADD COLUMN agent_digest TEXT, "
+                "ADD COLUMN held_from TEXT"
+            )
+        else:
+            db.all("ALTER TABLE decisions ADD COLUMN workflow_run_id TEXT")
+            db.all("ALTER TABLE decisions ADD COLUMN after_ids TEXT")
+            db.all("ALTER TABLE decisions ADD COLUMN agent_digest TEXT")
+            db.all("ALTER TABLE decisions ADD COLUMN held_from TEXT")
