@@ -236,7 +236,7 @@ def invoke(
     if hooks is None:
         raise FhirError(f"agent {decision.agent.id} is not a CDS service")
     if request.get("hook") != hooks.hook:
-        raise FhirError(f"service expects hook {hooks.hook!r}, got {request.get('hook')!r}")
+        raise FhirError(f"service expects hook {hooks.hook!r}")
     orders: list[dict[str, Any]] = []
     if hooks.hook in ORDER_HOOKS:
         # One decision per draft order the agent is about (e.g. each referral, not the lab

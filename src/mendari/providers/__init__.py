@@ -154,13 +154,14 @@ def config_json_schema() -> dict[str, Any]:
 def build_provider(agent: Agent, slot_name: str, variant_name: str | None = None) -> Provider:
     slot = agent.manifest.providers.get(slot_name)
     if slot is None:
-        raise AgentValidationError(agent.id, [f"unknown provider slot {slot_name!r}"])
+        slots = sorted(agent.manifest.providers)
+        raise AgentValidationError(agent.id, [f"unknown provider slot: it has {slots}"])
     variant_name = variant_name or slot.use
     variant = slot.variants.get(variant_name)
     if variant is None:
         raise AgentValidationError(
             agent.id,
-            [f"slot {slot_name!r} has no variant {variant_name!r} (have {sorted(slot.variants)})"],
+            [f"slot {slot_name!r} has no such variant (it has {sorted(slot.variants)})"],
         )
     provider_type = PROVIDER_TYPES.get(variant.type)
     if provider_type is None:

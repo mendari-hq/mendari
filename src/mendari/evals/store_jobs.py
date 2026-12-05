@@ -305,12 +305,19 @@ class JobStore:
 
     def _dataset(self, org: str, agent: Agent, ref: Mapping[str, str]) -> Dataset:
         """A job's dataset: one the agent declares (`{"name": ...}`) or one of the organization's
-        uploaded datasets (`{"id": ...}`), loaded with its case key."""
+        uploaded datasets (`{"id": ...}`), loaded with its case key. A reference holds that one
+        key: the job keeps it as it is given, and answers with it."""
         from mendari.evals.harness import declared_dataset, load_dataset
 
+        if set(ref) not in ({"name"}, {"id"}):
+            raise StoreError(
+                'a job names its dataset by one key: {"name": ...} for one the agent declares, '
+                'or {"id": ...} for one of the organization\'s'
+            )
         if "name" in ref:
-            if ref["name"] not in agent.manifest.evaluation.datasets:
-                raise StoreError(f"{agent.id} declares no dataset {ref['name']!r}")
+            declared = sorted(agent.manifest.evaluation.datasets)
+            if ref["name"] not in declared:
+                raise StoreError(f"{agent.id} declares no dataset of that name (it has {declared})")
             return declared_dataset(agent, ref["name"])
         raw, name = self.agents.dataset_bytes(org, str(ref.get("id")))
         return load_dataset(f"{name}.jsonl", name=name, raw=raw, label=name)
@@ -340,7 +347,8 @@ class JobStore:
         slots = target.manifest.providers
         for slot, variant in (variants or {}).items():
             if slot not in slots or variant not in slots[slot].variants:
-                raise StoreError(f"{target.id} has no variant {variant!r} in slot {slot!r}")
+                has = {name: sorted(slots[name].variants) for name in sorted(slots)}
+                raise StoreError(f"{target.id} has no such variant in such a slot (it has {has})")
         decision = self.decision_for(target, variants or {})
         total = min(len(data.records), MAX_CASES)
         if decision.is_remote:

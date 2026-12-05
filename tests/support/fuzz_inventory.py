@@ -113,8 +113,9 @@ AFTER: dict[str, str] = {
 }
 
 # A caller's values reach it over HTTP only, after the framework read the request into the
-# route's declared model (or the route read it with a parser above): the contract test sends
-# every documented operation hostile and boundary values (`tests/test_openapi_contract.py`).
+# route's declared model (or the route read it with a parser above): the contract test asks
+# every documented operation for what is there, for what is not, and with a value of its own in
+# each place a caller's can go (`tests/test_openapi_contract.py`).
 OVER_HTTP: tuple[str, ...] = (
     "server/agent_routes.py",
     "server/app.py",

@@ -1223,14 +1223,14 @@ class AgentStore:
         if automate and int(agent.manifest.risk.level) >= 4:
             raise StoreError("an agent of risk level 4 or above never automates (ADR-0002)")
         with self.store._db.session(exclusive=True) as db:
-            for report_id in reports:
+            for at, report_id in enumerate(reports):
                 found = db.one(
                     "SELECT report FROM eval_reports WHERE id = ? AND org = ?", (report_id, org)
                 )
                 named = None if found is None else json.loads(found["report"]).get("agent", {})
                 if named is None or named.get("digest") != digest:
                     raise StoreError(
-                        f"report {report_id} is not this organization's evaluation of this version",
+                        f"reports[{at}] is not this organization's evaluation of this version",
                         422,
                     )
             current = db.one("SELECT state FROM store_versions WHERE id = ?", (row["id"],))

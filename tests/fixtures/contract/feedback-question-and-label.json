@@ -1,0 +1,8 @@
+{
+  "about": "The question and the label a reporter expected came back in the 409 (core/audit/_feedback.py).",
+  "requests": [
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/decide", "json": {"message": {"body": "Can I get a refill of my lisinopril?"}}, "status": 200, "keep": "id"},
+    {"method": "POST", "path": "/api/audit/{id}/feedback", "json": {"rating": "down", "reporter": "a-reviewer", "expected": {"question": "zq-made-up-question", "label": "other"}}, "status": 409, "never": ["zq-made-up-question"]},
+    {"method": "POST", "path": "/api/audit/{id}/feedback", "json": {"rating": "down", "reporter": "a-reviewer", "expected": {"question": "destination", "label": "zq-made-up-label"}}, "status": 409, "never": ["zq-made-up-label"]}
+  ]
+}
