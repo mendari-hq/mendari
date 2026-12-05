@@ -1195,8 +1195,12 @@ class Decision:
         indexed = adapter.index(resources, focus=focus, excused=excused, site_codes=translations)
         due_at = None
         if links is not None:
-            if after:
-                workflow_runs.named(after)
+            if after and workflow_runs.named(after) and self.store is None:
+                raise MendariError(
+                    "a decision links into a workflow run only where decisions are recorded"
+                )
+            if self.store is not None:
+                self.store.check_writable()
             # The decision's deadline starts before its linked reads, which its providers share
             # (`providers/deadline.py`); the audit write is outside it.
             due_at = due(self.deadline_s)

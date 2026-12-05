@@ -411,10 +411,13 @@ def test_a_read_only_store_refuses_before_workflow_run_rows_or_providers(
 
 
 def test_decide_fhir_refuses_malformed_after_before_reading_linked_resources(
-    triage_agent: Any,
+    db_target: str, triage_agent: Any
 ) -> None:
-    """RA-4: direct `Decision.decide_fhir(..., links=..., after=...)` validates `after` before
-    performing outbound `links.read(...)` fetches."""
+    """RA-4, R1-1: direct `Decision.decide_fhir(..., links=..., after=...)` rejects invalid
+    `after`, missing store with `after`, and unwritable stores (`read_only=True` or unmigrated)
+    before performing outbound `links.read(...)` fetches."""
+    from mendari.errors import NotMigrated
+    from tests.support.released import downgrade
     from tests.test_decide_op import load
 
     class SpyLinks:
@@ -425,9 +428,38 @@ def test_decide_fhir_refuses_malformed_after_before_reading_linked_resources(
             self.called += 1
             return []
 
-    spy = SpyLinks()
-    with AuditStore(":memory:") as store:
+    payload = load("triage.json")
+    with AuditStore(db_target) as store:
         decider = engine(triage_agent, store)
-        with pytest.raises(WorkflowRunRefused):
-            decider.decide_fhir(load("triage.json"), links=spy, after=["not-a-uuid"])  # type: ignore[arg-type]
+        first = decider.decide(REFILL)
+        for bad_after in (["not-a-uuid"], [""], [first.id] * 17):
+            spy = SpyLinks()
+            with pytest.raises(WorkflowRunRefused):
+                decider.decide_fhir(payload, links=spy, after=bad_after)  # type: ignore[arg-type]
+            assert spy.called == 0
+    # Valid `after` without a store fails before `links.read(...)`.
+    spy = SpyLinks()
+    with pytest.raises(MendariError, match="only where decisions are recorded"):
+        engine(triage_agent, None).decide_fhir(payload, links=spy, after=[first.id])  # type: ignore[arg-type]
     assert spy.called == 0
+    # Mark-3 `read_only=True` store fails before `links.read(...)`, with or without `after`.
+    with AuditStore(db_target, read_only=True) as ro3:
+        for after_arg in ([first.id], ()):
+            spy = SpyLinks()
+            with pytest.raises(MendariError, match="read-only"):
+                engine(triage_agent, ro3).decide_fhir(payload, links=spy, after=after_arg)  # type: ignore[arg-type]
+            assert spy.called == 0
+    # Mark-2 store: `read_only=True` and `migrate=False` both fail before `links.read(...)`.
+    downgrade(db_target, "engine", to=2)
+    with AuditStore(db_target, read_only=True) as ro2:
+        for after_arg in ([first.id], ()):
+            spy = SpyLinks()
+            with pytest.raises(MendariError, match="read-only"):
+                engine(triage_agent, ro2).decide_fhir(payload, links=spy, after=after_arg)  # type: ignore[arg-type]
+            assert spy.called == 0
+    with AuditStore(db_target, migrate=False) as unmigrated:
+        for after_arg in ([first.id], ()):
+            spy = SpyLinks()
+            with pytest.raises(NotMigrated):
+                engine(triage_agent, unmigrated).decide_fhir(payload, links=spy, after=after_arg)  # type: ignore[arg-type]
+            assert spy.called == 0
