@@ -20,6 +20,7 @@ import jwt
 
 from mendari.core import clock
 from mendari.errors import AuthError
+from mendari.standards import jwt_time
 from mendari.standards.fhir_client import GuardedHttp
 
 ALGORITHMS = ["RS256", "ES384"]
@@ -107,14 +108,14 @@ def verify_id_token(
     last: Exception | None = None
     for jwk in matching:
         try:
-            claims: dict[str, Any] = jwt.decode(
+            claims = jwt_time.decode(
                 id_token,
                 jwt.PyJWK(jwk, algorithm=alg).key,
                 algorithms=[alg],
                 audience=audience,
                 issuer=issuer,
-                options={"require": ["exp", "iss", "aud"]},
                 leeway=60,
+                require=["exp", "iss", "aud"],
             )
             break
         except (jwt.PyJWTError, ValueError, TypeError, KeyError) as error:

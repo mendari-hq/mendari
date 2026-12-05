@@ -90,6 +90,7 @@ from mendari.server.origin import (
     trusted_origins,
 )
 from mendari.server.origin import origin_of as browser_origin
+from mendari.standards import jwt_time
 from mendari.standards.fhir_client import GuardedHttp, allowed_servers, origin_of
 from mendari.standards.smart import Registration, normalize_base
 
@@ -347,14 +348,16 @@ def verify(
     except (jwt.PyJWTError, ValueError, TypeError, KeyError, binascii.Error):
         raise CdsRefused("key", client.id) from None
     try:
-        claims: dict[str, Any] = jwt.decode(
+        claims = jwt_time.decode(
             token,
             public,
             algorithms=[alg],
             audience=audience,
             issuer=client.iss,
             leeway=SKEW,
-            options={"require": ["iss", "aud", "exp", "iat", "jti"], "strict_aud": True},
+            require=["iss", "aud", "exp", "iat", "jti"],
+            strict_aud=True,
+            now=now,
         )
     except jwt.InvalidSignatureError:
         raise CdsRefused("signature", client.id) from None
@@ -371,7 +374,7 @@ def verify(
         raise CdsRefused("claims", client.id)
     if expires <= now - SKEW:
         raise CdsRefused("expired", client.id)
-    if issued > now + SKEW:  # as PyJWT checks it, against the `now` given here
+    if issued > now + SKEW:  # as the decode checks it, to the fraction of a second
         raise CdsRefused("not_yet_valid", client.id)
     longest = MAX_LIFETIME + SKEW
     if expires - issued > longest or expires > now + longest:

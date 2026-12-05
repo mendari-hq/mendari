@@ -74,6 +74,7 @@ from mendari.server.auth import (
 )
 from mendari.server.limits import Limiter, client_ip
 from mendari.server.origin import checked_public_url
+from mendari.standards import jwt_time
 
 ALGORITHMS = {"RS384": "RSA", "ES384": "EC"}  # the signing algorithm, and its key type
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -361,14 +362,15 @@ def verify_assertion(
         raise _Refused("key", client_id)
     try:
         key = jwt.PyJWK(matching[0], algorithm=alg).key
-        claims: dict[str, Any] = jwt.decode(
+        claims = jwt_time.decode(
             assertion,
             key,
             algorithms=[alg],
             audience=audience,
             issuer=client_id,
             leeway=SKEW,
-            options={"require": ["iss", "sub", "aud", "exp", "jti"], "strict_aud": True},
+            require=["iss", "sub", "aud", "exp", "jti"],
+            strict_aud=True,
         )
     except jwt.InvalidSignatureError:
         raise _Refused("signature", client_id) from None

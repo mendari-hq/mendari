@@ -49,14 +49,24 @@ EXEMPT = {
 }
 
 
-def clock_reads(tree: ast.Module) -> list[tuple[int, str, str]]:
+# PyJWT reads the operating system's clock inside `jwt.decode`, to check a token's `iat`, `nbf`
+# and `exp`: a read the names above cannot show. So the package decodes a token in one place,
+# `standards/jwt_time.py`, which turns those three checks off and makes them on the engine's
+# clock (`tests/test_jwt_time.py` holds that under an override); a call anywhere else fails here.
+# These are the library's documented ways to decode a token: `jwt.decode`, `jwt.decode_complete`,
+# and the class and module that hold them.
+LIBRARY_CLOCKS = {"jwt.decode", "jwt.decode_complete", "jwt.PyJWT", "jwt.api_jwt"}
+DECODES_TOKENS = "standards/jwt_time.py"
+
+
+def clock_reads(tree: ast.Module, banned: set[str] = BANNED) -> list[tuple[int, str, str]]:
     """Each reference to a banned name in `tree`: its line, the name, and the function that
     holds it (`Class.method` for a method, "" at module or class level)."""
     aliases = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             aliases.update({a.asname or a.name: a.name for a in node.names})
-        elif isinstance(node, ast.ImportFrom) and node.module in {"datetime", "time"}:
+        elif isinstance(node, ast.ImportFrom) and node.module in {"datetime", "time", "jwt"}:
             aliases.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
     owner: dict[int, str] = {}
 
@@ -73,7 +83,7 @@ def clock_reads(tree: ast.Module) -> list[tuple[int, str, str]]:
         if isinstance(node, (ast.Name, ast.Attribute)):
             name, dot, suffix = ast.unparse(node).partition(".")
             symbol = aliases.get(name, name) + dot + suffix
-            if symbol in BANNED:
+            if symbol in banned:
                 found.append((node.lineno, symbol, owner.get(id(node), "")))
     return found
 
@@ -143,6 +153,32 @@ def test_the_guard_counts_the_reads_of_an_exempt_function() -> None:
         ("core/patterns.py", 8, "time.monotonic")
     ]
     assert seen == {("core/patterns.py", "time.thread_time"): {"cpu": 2}}
+
+
+def test_a_token_is_decoded_only_where_its_times_are_read_on_the_engine_s_clock() -> None:
+    root = Path(__file__).resolve().parents[1] / "src/mendari"
+    found: dict[str, list[tuple[str, str]]] = {}
+    for path in root.rglob("*.py"):
+        rel = path.relative_to(root).as_posix()
+        reads = clock_reads(ast.parse(path.read_text()), LIBRARY_CLOCKS)
+        if reads:
+            found[rel] = [(symbol, function) for _, symbol, function in reads]
+    assert found == {DECODES_TOKENS: [("jwt.decode", "decode"), ("jwt.decode", "decode")]}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import jwt\n\ndef f(t, k):\n    return jwt.decode(t, k, algorithms=['ES384'])\n",
+        "import jwt as tokens\n\ndef f(t, k):\n    return tokens.decode_complete(t, k)\n",
+        "from jwt import decode\n\ndef f(t, k):\n    return decode(t, k)\n",
+        "from jwt import decode as read\n\nreader = read\n",
+        "import jwt\n\ndef f(t, k):\n    return jwt.PyJWT().decode(t, k)\n",
+        "from jwt import api_jwt\n\ndef f(t, k):\n    return api_jwt.decode(t, k)\n",
+    ],
+)
+def test_the_guard_sees_each_documented_way_to_decode_a_token(source: str) -> None:
+    assert clock_reads(ast.parse(source), LIBRARY_CLOCKS)
 
 
 def test_database_clock_survives_process_skew_and_backwards_steps(db_target: str) -> None:
