@@ -32,10 +32,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
+from mendari.core import clock
 from mendari.evals import pooling, stats
 from mendari.evals.result import MIN_POSITIVES
 from mendari.hub.sites import _iso, _status
@@ -153,7 +153,7 @@ def evidence(store: RegistryStore, namespace: str, name: str) -> dict[str, Any]:
             group["reports"].append(entry)
         else:
             group["left_out"].append({**entry, "reason": LEFT_OUT[reason]})
-    now = _iso(datetime.now(UTC))
+    now = _iso(clock.utc_now())
     for row in tickets:
         group = group_of(
             row["digest"],

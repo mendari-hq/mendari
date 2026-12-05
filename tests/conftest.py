@@ -609,6 +609,13 @@ def db_target(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[str]:
     if request.param == "sqlite":
         yield str(tmp_path / "audit.db")
         return
+    with postgres_target() as url:
+        yield url
+
+
+@contextmanager
+def postgres_target() -> Iterator[str]:
+    """A separate schema for one test or one state-machine example."""
     if not POSTGRES_URL:
         pytest.skip("set MENDARI_TEST_DATABASE_URL to run the Postgres backend tests")
     import psycopg
@@ -835,6 +842,11 @@ def set_in_store(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None
         importlib.import_module(f"{_audit.__name__}.{found.name}")
         for found in pkgutil.iter_modules(_audit.__path__)
     ]
+    if name == "_now":
+        # Tests choosing historical event times also choose the otherwise database-owned stamp.
+        from mendari.core import clock
+
+        monkeypatch.setattr(clock, "chain_timestamp", lambda previous, database_now: value())
     holders = [module for module in (_audit, *modules) if name in vars(module)]
     assert holders, f"no module of {_audit.__name__} holds {name}"
     for module in holders:

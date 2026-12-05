@@ -8,11 +8,11 @@ import base64
 import hashlib
 import json
 import secrets
-import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from typing import Any
 
+from mendari.core import clock
 from mendari.core.audit._base import _canonical, _key, _later, _now, break_glass_reason
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import (
@@ -411,7 +411,7 @@ class _Machines(_Chain):
         while that set was being replaced is refused (`access_token`). Expired tokens are
         purged."""
         secret = "mat_" + secrets.token_urlsafe(32)
-        now = int(time.time())
+        now = int(clock.epoch_s())
         expires_at = now + seconds
         with self._db.session(exclusive=False) as db:
             db.all("DELETE FROM oauth_tokens WHERE expires_at <= ?", (now,))
@@ -433,7 +433,7 @@ class _Machines(_Chain):
                 "ON c.client_id = t.client_id WHERE t.token_sha256 = ? AND t.expires_at > ? "
                 "AND c.revoked_at IS NULL "
                 "AND COALESCE(t.keys_version, 0) = COALESCE(c.keys_version, 0)",
-                (_key(secret), int(time.time())),
+                (_key(secret), int(clock.epoch_s())),
             )
 
     def subject_history(self, kind: str, subject_id: str, org: str | None) -> dict[str, Any] | None:

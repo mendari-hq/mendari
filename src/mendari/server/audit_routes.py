@@ -14,7 +14,6 @@ import base64
 import json
 import re
 import threading
-import time
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -220,7 +219,7 @@ def add_audit_routes(
         if checkpoint_signer is None:
             raise HTTPException(404, "no checkpoint is signed here: no key is set")
         public = checkpoint_signer.public_key()
-        now = time.monotonic()
+        now = clock.monotonic()
         with store_lock:
             stale = now - published["at"] > CHECKPOINT_SECONDS
             statement = published["statement"]

@@ -7,12 +7,10 @@ import hashlib
 import json
 import math
 import re
-import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -1018,7 +1016,7 @@ class Decision:
         hashed = input_hash(inputs) if self.store is None else self.store.phi.input_hash(inputs)
         result = DecisionResult(
             id=str(uuid.uuid4()),
-            created_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+            created_at=clock.utc_iso(),
             agent_id=self.agent.id,
             agent_version=self.agent.version,
             agent_digest=self.agent.digest,
@@ -1089,7 +1087,7 @@ class Decision:
         except StoreBusy as busy:
             unkept = 0
             try:
-                least = time.monotonic() + RECORD_FIRST_S
+                least = clock.monotonic() + RECORD_FIRST_S
                 with within(None if instant is None else max(instant(), least)):
                     store.add_usage("decision", result.usage)
             except StoreBusy:

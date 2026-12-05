@@ -60,12 +60,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from mendari.core import patterns
+
 # The clock the deadlines are read on, under its one name here (a test that moves time replaces
 # `_now`): this module holds no other way to the time, so nothing in it reads another clock, and
 # every other module reads this one through `now` (`tests/test_decision_deadline.py`).
-from time import monotonic as _now
-
-from mendari.core import patterns
+from mendari.core.clock import monotonic as _now
 from mendari.errors import ProviderError
 
 _DEADLINE: ContextVar[float | None] = ContextVar("decision_deadline", default=None)

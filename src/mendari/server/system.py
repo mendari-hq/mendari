@@ -30,7 +30,6 @@ deployment is in use.
 from __future__ import annotations
 
 import threading
-import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -40,6 +39,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
+from mendari.core import clock as engine_clock
 from mendari.core.https_only import is_https_or_local
 
 FORMAT: Literal["mendari.system-checks/1"] = "mendari.system-checks/1"
@@ -1264,12 +1264,12 @@ class RegistryProbe:
         url: str | None,
         *,
         ask: Callable[[str], object] | None = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
     ):
         self.url = (url or "").strip().rstrip("/") or None
         self.origin = None if self.url is None else _origin(self.url)
         self._ask = ask
-        self._clock = clock
+        self._clock = engine_clock.monotonic if clock is None else clock
         self._lock = threading.Lock()
         self._asked: float | None = None  # when the read in flight started
         self._answered: float | None = None
@@ -1291,7 +1291,7 @@ class RegistryProbe:
             reachable = False
         with self._lock:
             self._reachable, self._answered, self._asked = reachable, self._clock(), None
-            self._at = _iso(datetime.now(UTC))
+            self._at = _iso(engine_clock.utc_now())
         self._done.set()
 
     def state(self) -> Registry:

@@ -13,12 +13,12 @@ import base64
 import hashlib
 import secrets
 import threading
-import time
 from collections.abc import Mapping
 from typing import Any
 
 import jwt
 
+from mendari.core import clock
 from mendari.errors import AuthError
 from mendari.standards.fhir_client import GuardedHttp
 
@@ -59,13 +59,13 @@ class Discovery:
     def get(self, issuer: str, http: GuardedHttp) -> dict[str, Any]:
         with self._lock:
             found = self._found.get(issuer)
-        if found is not None and time.monotonic() - found[0] < self.ttl:
+        if found is not None and clock.monotonic() - found[0] < self.ttl:
             for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
                 http.check(found[1][key])
             return found[1]
         config = discover(issuer, http)
         with self._lock:
-            self._found[issuer] = (time.monotonic(), config)
+            self._found[issuer] = (clock.monotonic(), config)
         return config
 
 

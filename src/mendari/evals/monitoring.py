@@ -55,10 +55,11 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from mendari.alerts import AlertSettings, deliver
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore, truth_label
 from mendari.core.card import benchmark
@@ -107,7 +108,7 @@ def monitor(
     own; a command does not, so a benchmark of a model set by a setting is not comparable)."""
     if not MIN_DAYS <= days <= MAX_DAYS:
         raise MendariError(f"monitoring covers {MIN_DAYS} to {MAX_DAYS} days, not {days}")
-    now = now or datetime.now(UTC)
+    now = now or clock.utc_now()
     weeks = math.ceil(days / 7)
     since = (now - timedelta(days=7 * weeks)).isoformat()
     rows = store.decision_rows(agent.id, since, version=agent.version)
@@ -153,7 +154,7 @@ def organizations(
     """The organizations the monitor runs for, each on its own (LP-21f): every one with a
     decision in the window, but `skip` (the status organization, whose decisions are
     synthetic)."""
-    now = now or datetime.now(UTC)
+    now = now or clock.utc_now()
     since = (now - timedelta(days=7 * math.ceil(days / 7))).isoformat()
     return [org for org in store.organizations_since(since) if org != skip]
 

@@ -770,7 +770,7 @@ def test_with_a_database_the_command_writes_what_the_deployment_holds_as_before(
     from mendari.providers import provider_allow_list
     from mendari.settings import retention_days
 
-    monkeypatch.setattr(packet, "datetime", _Noon)
+    monkeypatch.setattr(packet.clock, "utc_now", lambda: _Noon.now(UTC))
     db = tmp_path / "audit.db"
     agent = load_agent(DEMO_AGENT_DIR)
     with AuditStore(db) as store:

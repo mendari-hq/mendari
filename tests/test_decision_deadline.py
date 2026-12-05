@@ -300,8 +300,10 @@ def test_the_deadlines_clock_has_one_name(monkeypatch: pytest.MonkeyPatch) -> No
     suite's one failure at `24423170`). What waits on the deadlines' behalf, a run's pace on its
     model account (`providers/pace.py`), holds one name the same way, for its sleep, and reads
     the time on the deadlines' clock only."""
-    assert clock_imports(deadline) == [("monotonic", "_now")]
-    assert deadline._now is time.monotonic and not hasattr(deadline, "time")
+    from mendari.core import clock
+
+    assert clock_imports(deadline) == []
+    assert deadline._now is clock.monotonic and not hasattr(deadline, "time")
     assert clock_imports(pace) == [("sleep", "_sleep")]
     assert pace._sleep is time.sleep and not hasattr(pace, "time")
     real = time.monotonic

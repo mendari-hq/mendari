@@ -80,3 +80,58 @@ def test_ages_use_the_local_day(monkeypatch: pytest.MonkeyPatch) -> None:
     assert age_years("2008-09-30") == 17
     monkeypatch.setattr("mendari.core.clock.today", lambda: date(2026, 9, 30))
     assert age_years("2008-09-30") == 18
+
+
+def test_override_controls_calendar_elapsed_and_worker_clocks() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime
+
+    instant = datetime(2031, 8, 9, 2, tzinfo=UTC)
+    with ThreadPoolExecutor(1) as worker:
+        for shared in (False, True):
+            with clock.override(utc=lambda: instant, monotonic=lambda: 4.5, process_wide=shared):
+                assert clock.utc_now() == instant
+                assert clock.utc_iso() == "2031-08-09T02:00:00.000+00:00"
+                assert clock.epoch_s() == instant.timestamp()
+                assert clock.epoch_ms() == int(instant.timestamp() * 1000)
+                assert clock.monotonic() == clock.perf_counter() == 4.5
+                assert (worker.submit(clock.utc_now).result() == instant) == shared
+
+
+def test_nested_overrides_restore_after_an_error_and_keep_workers_independent() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime, timedelta
+
+    start = datetime(2031, 1, 1, tzinfo=UTC)
+
+    def competing() -> None:
+        with clock.override(utc=lambda: start, monotonic=lambda: 0, process_wide=True):
+            pytest.fail("competing simulations must not share a process")
+
+    with (
+        ThreadPoolExecutor(1) as worker,
+        clock.override(utc=lambda: start, monotonic=lambda: 1, process_wide=True),
+    ):
+        with pytest.raises(RuntimeError, match="owns the process-wide clock"):
+            worker.submit(competing).result(timeout=5)
+        with clock.override(utc=lambda: start + timedelta(days=1), monotonic=lambda: 2):
+            assert clock.epoch_s() == (start + timedelta(days=1)).timestamp()
+            assert worker.submit(clock.utc_now).result() == start
+            with (
+                clock.override(utc=lambda: start.replace(tzinfo=None), monotonic=lambda: 3),
+                pytest.raises(ValueError, match="aware"),
+            ):
+                clock.utc_now()
+            assert clock.monotonic() == 2
+        assert clock.utc_now() == start
+
+
+def test_override_drives_local_midnight_on_the_spring_dst_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    monkeypatch.setenv("MENDARI_TIMEZONE", "America/New_York")
+    with clock.override(utc=lambda: datetime(2026, 3, 8, 5, tzinfo=UTC), monotonic=lambda: 0):
+        assert clock.today() == date(2026, 3, 8)
+        assert clock.seconds_until_tomorrow() == 23 * 3600

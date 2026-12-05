@@ -195,7 +195,7 @@ def test_a_slice_whose_last_case_outlasts_two_minutes_is_held_and_each_case_paid
         def now(cls, tz: Any = None) -> Any:
             return datetime.now(tz) + ahead[0]
 
-    monkeypatch.setattr(store_jobs, "datetime", Moved)
+    monkeypatch.setattr(store_jobs.engine_clock, "utc_now", lambda: Moved.now(UTC))
     jobs = jobs_on(world, deadline_s=15)
     job_id = a_job(jobs, world)
     answers: list[dict[str, Any]] = []

@@ -246,7 +246,7 @@ def test_a_launch_ends_at_its_sealed_absolute_limit(
         )
     later = time.time() + 2 * 3600  # past the EHR token's hour
     monkeypatch.setattr("mendari.core.audit.time.time", lambda: later)
-    monkeypatch.setattr("mendari.server.sessions.time.time", lambda: later)
+    monkeypatch.setattr("mendari.server.sessions.clock.epoch_s", lambda: later)
     assert app.get("/api/smart/session").json() == {"active": False}
     assert app.get("/api/smart/patient").status_code == 401
 

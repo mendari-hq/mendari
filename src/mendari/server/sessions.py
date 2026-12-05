@@ -35,7 +35,6 @@ import hashlib
 import hmac
 import os
 import secrets
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -44,6 +43,7 @@ from urllib.parse import urlencode, urlsplit
 from fastapi import Request, Response
 from fastapi.responses import RedirectResponse
 
+from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
 
@@ -172,7 +172,7 @@ def resume(
     if row is None:
         return None, True
     data, expires_at = row
-    now = int(time.time())
+    now = int(clock.epoch_s())
     absolute_at = data.get("absolute_at")
     if not isinstance(absolute_at, int) or now >= absolute_at:
         # The row's clear `expires_at` never passes it; a sealed row's `absolute_at` cannot be

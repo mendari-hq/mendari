@@ -35,7 +35,6 @@ import json
 import re
 import socket
 import threading
-import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -48,6 +47,7 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.errors import MendariError
 from mendari.retrying import Retrying
@@ -155,7 +155,7 @@ class SandboxClient:
 
     def token(self, audience: str) -> str:
         """A token for one call to `audience` (the engine's public URL and the path)."""
-        now = int(time.time())
+        now = int(clock.epoch_s())
         claims = {
             "iss": self.iss,
             "aud": audience,

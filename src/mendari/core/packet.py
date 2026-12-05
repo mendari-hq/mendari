@@ -50,7 +50,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from mendari import __version__, notices
-from mendari.core import validation_brief
+from mendari.core import clock, validation_brief
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.card import RISK_AUTOMATION, RISK_NAMES, read_benchmark
@@ -1379,7 +1379,7 @@ def build(
     Reads only: nothing is recorded."""
     if not MIN_DAYS <= days <= MAX_DAYS:
         raise MendariError(f"a packet covers {MIN_DAYS} to {MAX_DAYS} days, not {days}")
-    now = now or datetime.now(UTC)
+    now = now or clock.utc_now()
     mon = monitoring.monitor(
         store, agent, days=days, now=now, providers=deployment.providers, models=deployment.models
     )
@@ -1469,7 +1469,7 @@ def build_alone(agent: Agent, *, now: datetime | None = None) -> dict[str, Any]:
     the sentence the page shows in its place (`WITHOUT_DEPLOYMENT`); the packet's own
     `no_deployment` says it once for the whole document, and it names no organization and no
     window of days. Reads the agent's files only: no database, no setting of this machine."""
-    now = now or datetime.now(UTC)
+    now = now or clock.utc_now()
     running = _running(agent, None)
     publisher = _publisher_evidence(agent)
     content: dict[str, dict[str, Any]] = {

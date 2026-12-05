@@ -59,8 +59,8 @@ Read from the 0.3.0 tree (`586fdc00`, 2026-12-05):
   catching them in unmodified code from committed seeds.
 - **Untrusted parsers, the OpenAPI contract, and the review/action lifecycle lack systematic
   generative testing.** Property tests exist in 11 test files, but none fuzzes every parser of
-  untrusted input, none drives all **167** OpenAPI operations across deployment modes (88 in open
-  mode, 103 in memberships + encrypt, **167** across 149 paths with `MENDARI_REGISTRY=on` +
+  untrusted input, none drives all **176** OpenAPI operations across deployment modes (88 in open
+  mode, 103 in memberships + encrypt, **176** across 157 paths with `MENDARI_REGISTRY=on` +
   `MENDARI_AGENT_STORE=on` + `MENDARI_REGISTRY_REVIEW_ORG`), and none runs a stateful machine with
   a reference model over reviews, held texts, held actions, outcomes, holds, and workflow runs.
 - **Production observability stops at the security log.** `server/security_log.py` writes one
@@ -171,12 +171,12 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
 ### 3. Contract-driven API testing from Mendari's own OpenAPI document (`tests/test_openapi_contract.py`)
 
 - Reads the live `app.openapi()` schema across **four** deployment configurations so the full
-  mounted surface (**167** operations across **149** paths) is covered:
+  mounted surface (**176** operations across **157** paths) is covered:
   1. Open mode (88 ops)
   2. Sign-in (`claims`) mode (88 ops)
   3. Memberships + `encrypt` mode (103 ops)
   4. Memberships + `encrypt` + `MENDARI_REGISTRY=on` + `MENDARI_AGENT_STORE=on` +
-     `MENDARI_REGISTRY_REVIEW_ORG` (167 ops)
+     `MENDARI_REGISTRY_REVIEW_ORG` (176 ops)
 - Stubs outbound providers so no contract call ever reaches a live network endpoint.
 - Validates every schema in `app.openapi()` as valid JSON Schema, and drives every operation (except
   a small named exemption list with explicit reasons, such as OIDC external callback requiring a

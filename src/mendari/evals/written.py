@@ -69,12 +69,12 @@ import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from fractions import Fraction
 from itertools import permutations
 from typing import TYPE_CHECKING, Any
 
 from mendari import __version__
+from mendari.core import clock
 from mendari.core.spec import (
     AGREEMENT_FLOOR,
     MAX_JUDGE_ERRORS,
@@ -1164,7 +1164,7 @@ def run_report(found: Mapping[str, Any], ledger: WrittenLedger) -> dict[str, Any
         raise MendariError("the report is of another ledger than this run's")
     run_block = {
         "id": str(uuid.uuid4()),
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "created_at": clock.utc_iso("seconds"),
         "engine": __version__,
     }
     return {**found, "run": run_block, "result_sha256": result_sha256(found)}

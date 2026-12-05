@@ -45,7 +45,7 @@ import re
 import secrets
 import tempfile
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +53,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from mendari.core import clock
 from mendari.errors import HubError, MendariError
 from mendari.hub import archive
 
@@ -76,7 +77,7 @@ SECRET_FILE = "site_secret"
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return clock.utc_iso("seconds").replace("+00:00", "Z")
 
 
 def canonical(fields: Mapping[str, Any]) -> bytes:
@@ -160,7 +161,7 @@ def signature_holds(record: Mapping[str, Any], public: Ed25519PublicKey) -> bool
 
 def skewed(record: Mapping[str, Any], *, now_: datetime | None = None) -> bool:
     when = at(record)
-    current = now_ or datetime.now(UTC)
+    current = now_ or clock.utc_now()
     return when is None or abs((current - when).total_seconds()) > MAX_SKEW_S
 
 

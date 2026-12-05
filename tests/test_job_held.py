@@ -193,7 +193,7 @@ def test_the_instant_that_found_the_slice_held_is_the_one_its_answer_counts_from
             reads.append(1)
             return began + timedelta(seconds=10 * (len(reads) - 1))
 
-    monkeypatch.setattr(store_jobs, "datetime", Moving)
+    monkeypatch.setattr(store_jobs.engine_clock, "utc_now", lambda: Moving.now(UTC))
     shown = made.advance(job_id)
     assert (shown["state"], shown["done"]) == ("running", 0)
     assert 4 < shown["held_s"] <= 6 and len(reads) == 1  # one look at the clock, and one answer

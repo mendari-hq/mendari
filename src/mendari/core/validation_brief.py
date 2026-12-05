@@ -21,10 +21,10 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from typing import Any
 
 from mendari import notices
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.evals import figures
@@ -282,7 +282,7 @@ def build(
     ready = all(g["status"] == PASS for g in gates)
     return {
         "format": FORMAT,
-        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "generated_at": clock.utc_iso("seconds"),
         "notice": notices.NOTICE,
         # What this document is: computed on request, and signed by nothing.
         "about": ABOUT,

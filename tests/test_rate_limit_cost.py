@@ -771,7 +771,7 @@ def test_a_slice_s_cases_are_saved_while_its_claim_holds(
         saved_until.append(until())
         return retried(work, until=until, first_s=first_s)
 
-    monkeypatch.setattr(store_jobs, "time", Ago)
+    monkeypatch.setattr(store_jobs.engine_clock, "monotonic", Ago.monotonic)
     monkeypatch.setattr(store_jobs, "retried", watched)
     began = time.monotonic()
     with tenancy.acting_for(ORG_A):

@@ -81,8 +81,7 @@ class Clock:
 @pytest.fixture
 def fake_clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     clock = Clock()
-    monkeypatch.setattr(scheduled_routes, "time", clock)
-    monkeypatch.setattr(alerts_module, "time", clock)
+    monkeypatch.setattr(scheduled_routes.clock, "monotonic", clock.monotonic)
 
     def wait(seconds: float) -> None:
         clock.now += seconds

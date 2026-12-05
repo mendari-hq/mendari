@@ -44,12 +44,13 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from mendari.core import clock
 from mendari.errors import MendariError
 
 if TYPE_CHECKING:
@@ -225,7 +226,7 @@ def send(
     if error is not None:
         alerts_logger.warning("an alert to the webhook failed (%s), delivery %s", error, delivery)
     if store is not None:
-        now = datetime.now(UTC)
+        now = clock.utc_now()
         store.record_alert(
             {
                 "id": delivery,
@@ -268,7 +269,7 @@ def send_test(
             sent.id,
             status="failed",
             attempts=sent.attempts,
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=clock.utc_now().isoformat(),
             next_attempt_at=None,
             last_status=sent.status,
             last_error=sent.error,
@@ -288,10 +289,10 @@ def retry_due(
     how many were delivered, how many are still to come or failed for good, and how many were
     left for the next run (`deferred`): none is started once `deadline` (a `time.monotonic()`
     value) has passed, and those left stay due."""
-    now = datetime.now(UTC)
+    now = clock.utc_now()
     counts = {"delivered": 0, "pending": 0, "failed": 0, "deferred": 0}
     for row in store.alerts_due(now.isoformat(), limit):
-        if deadline is not None and time.monotonic() >= deadline:
+        if deadline is not None and clock.monotonic() >= deadline:
             counts["deferred"] += 1
             continue
         status, error = _post(settings, row["id"], row["event"], row["body"].encode(), timeout)
@@ -317,7 +318,7 @@ def _post(
         "mendari-event": event,
     }
     if settings.secret is not None:
-        headers["mendari-signature"] = signature(settings.secret, body, int(time.time()))
+        headers["mendari-signature"] = signature(settings.secret, body, int(clock.epoch_s()))
     try:
         response = httpx.post(
             settings.webhook, content=body, headers=headers, timeout=timeout, follow_redirects=False

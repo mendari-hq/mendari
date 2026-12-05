@@ -30,13 +30,13 @@ import json
 import logging
 import os
 import threading
-import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
+from mendari.core import clock as engine_clock
 from mendari.core.agent import Agent
 from mendari.core.https_only import is_https_or_local
 from mendari.errors import MendariError
@@ -81,7 +81,7 @@ def fetch_yanks(registry: str, *, deadline_s: float = DEADLINE_S) -> list[dict[s
     whole read within `deadline_s` and at most `MAX_YANKS_BYTES`, however the registry sends it."""
     if not is_https_or_local(registry):
         raise MendariError("a registry is read over https")
-    started = time.monotonic()
+    started = engine_clock.monotonic()
     body = bytearray()
     with (
         httpx.Client(timeout=TIMEOUT_S, follow_redirects=False) as http,
@@ -96,7 +96,7 @@ def fetch_yanks(registry: str, *, deadline_s: float = DEADLINE_S) -> list[dict[s
             body += chunk
             if len(body) > MAX_YANKS_BYTES:
                 raise MendariError("the registry's recalls are too large")
-            if time.monotonic() - started > deadline_s:
+            if engine_clock.monotonic() - started > deadline_s:
                 raise MendariError("the registry's recalls took too long")
     found = json.loads(bytes(body))
     if not isinstance(found, list):
@@ -159,7 +159,7 @@ class RecallWatch:
         *,
         fetch: Fetch | None = None,
         fetch_key: FetchKey | None = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
         check_s: float | None = None,
         stale_s: float | None = None,
         background: bool = True,
@@ -172,7 +172,8 @@ class RecallWatch:
                 "is held between two reads"
             )
         self._fetch, self._fetch_key = fetch, fetch_key
-        self._clock, self._background = clock, background
+        self._clock = engine_clock.monotonic if clock is None else clock
+        self._background = background
         self._lock = threading.Lock()
         self.registries: dict[str, _Registry] = {
             str(url): _Registry()

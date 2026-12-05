@@ -37,12 +37,12 @@ import math
 import os
 import re
 import secrets
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
+from mendari.core import clock
 from mendari.errors import AuthError, FhirError, MendariError, SmartError
 from mendari.standards import oidc
 from mendari.standards.fhir_client import GuardedHttp, allowed_servers, origin_of
@@ -297,7 +297,7 @@ def complete(
         "patient": token["patient"],
         "encounter": token.get("encounter") if isinstance(token.get("encounter"), str) else None,
         "fhir_user": user,
-        "expires_at": int(time.time()) + min(lifetime, 12 * 3600),
+        "expires_at": int(clock.epoch_s()) + min(lifetime, 12 * 3600),
     }
     return session if identity is None else {**session, "identity": identity}
 

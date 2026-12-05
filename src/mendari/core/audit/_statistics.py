@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import statistics
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from mendari.core import clock
@@ -92,7 +92,7 @@ class _Statistics(_Base):
         """Aggregate clinical and operational summary for `agent_id` over the last `days` calendar
         days (zero PHI: reads only counts, outcomes, label codes, latencies, and policy reasons)."""
         scope, scoped = _scope()
-        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="milliseconds")
+        cutoff = (clock.utc_now() - timedelta(days=days)).isoformat(timespec="milliseconds")
         params = (*scoped, agent_id, cutoff)
         with self._db.session(exclusive=False) as db:
             rows = db.all(

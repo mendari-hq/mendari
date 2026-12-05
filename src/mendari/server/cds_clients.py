@@ -67,7 +67,6 @@ import math
 import os
 import re
 import threading
-import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -76,6 +75,7 @@ from urllib.parse import urlsplit
 import jwt
 from starlette.requests import Request
 
+from mendari.core import clock as engine_clock
 from mendari.core.audit import AuditStore
 from mendari.core.https_only import is_local_host
 from mendari.errors import ClientError, FhirError, MendariError
@@ -210,12 +210,12 @@ class JwksCache:
         allowed: Collection[str],
         ttl: float = KEYS_SECONDS,
         refetch: float = REFETCH_SECONDS,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
     ):
         self.allowed = frozenset(allowed)
         self.ttl = ttl
         self.refetch = refetch
-        self._clock = clock
+        self._clock = engine_clock.monotonic if clock is None else clock
         self._kept: dict[str, tuple[float, tuple[dict[str, Any], ...]]] = {}
         self._tried: dict[str, float] = {}
         self._running: dict[str, threading.Event] = {}
@@ -389,7 +389,7 @@ def verify(
     if admit is not None:
         admit(client)
     # Last, the one write a token may cause: claimed until it expires, once per client.
-    until = max(int(expires) + SKEW, int(time.time()) + 1)
+    until = max(int(expires) + SKEW, int(engine_clock.epoch_s()) + 1)
     if not claim(f"{client.id}\n{jti}", until):
         raise CdsRefused("replayed", client.id)
     return CdsCaller(client)
@@ -481,7 +481,7 @@ class CdsRegistry:
         return verify(
             token,
             audience=self.audience(path),
-            now=time.time(),
+            now=engine_clock.epoch_s(),
             clients=self.by_iss,
             keys=self.keys.keys,
             claim=lambda value, until: store.smart_claim("cds-jti", value, until),

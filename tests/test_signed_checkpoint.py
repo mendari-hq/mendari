@@ -267,7 +267,7 @@ def test_the_published_checkpoint_is_read_once_a_minute_whoever_asks(
             return getattr(real_time, name)
 
     clock = Clock()
-    monkeypatch.setattr(audit_routes, "time", clock)
+    monkeypatch.setattr(audit_routes.clock, "monotonic", clock.monotonic)
     client = serving(tmp_path, monkeypatch)
     decide(encrypted_store(tmp_path / "a.db"), triage_agent, 1)
     client.get("/api/internal/checkpoint", headers={"authorization": f"Bearer {CRON}"})

@@ -91,7 +91,7 @@ working notes outside the repository: all 24 findings `E2D-1`–`E2D-24` folded 
   - `tests/test_openapi_contract.py` (new) — validates `app.openapi()` schemas across all 4 modes:
     (1) open (88 ops), (2) sign-in `claims` (88 ops), (3) memberships + `encrypt` (103 ops),
     (4) memberships + `encrypt` + `MENDARI_REGISTRY=on` + `MENDARI_AGENT_STORE=on` +
-    `MENDARI_REGISTRY_REVIEW_ORG` (167 ops). Stubs outbound providers (zero network calls).
+    `MENDARI_REGISTRY_REVIEW_ORG` (176 ops). Stubs outbound providers (zero network calls).
     Exercises every documented operation (except small named exemptions with explicit reasons),
     asserting: 0 unhandled 500s; schema-valid JSON on `/api/*` and `/registry/*` (and empty bodies
     on 204 / valid NDJSON on exports); FHIR R4 structural validation (`fhir_structure.py`) on

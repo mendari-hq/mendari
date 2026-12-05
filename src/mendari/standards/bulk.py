@@ -30,7 +30,6 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +38,7 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
+from mendari.core import clock
 from mendari.errors import FhirError, MendariError
 from mendari.standards.fhir import FhirAdapter
 from mendari.standards.fhir_client import GuardedHttp, origin_of
@@ -69,7 +69,7 @@ def backend_token(
     key_id: str,
     scope: str,
     http: GuardedHttp,
-    now: Callable[[], float] = time.time,
+    now: Callable[[], float] | None = None,
 ) -> str:
     """An access token by SMART Backend Services (client credentials, private_key_jwt)."""
     config = http.get_json(f"{fhir.rstrip('/')}/.well-known/smart-configuration")
@@ -86,7 +86,7 @@ def backend_token(
         algorithm = "RS384"
     else:
         algorithm = "ES384" if "BEGIN EC PRIVATE KEY" in private_key else "RS384"
-    issued = int(now())
+    issued = int(clock.epoch_s() if now is None else now())
     claims: dict[str, Any] = {"iss": client_id, "sub": client_id, "aud": endpoint}
     claims |= {"exp": issued + 300, "iat": issued, "jti": str(uuid.uuid4())}
     try:
@@ -273,7 +273,7 @@ def _retry_after(value: str | None) -> float | None:
         seconds = float(value)
     except ValueError:
         try:
-            seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+            seconds = (parsedate_to_datetime(value) - clock.utc_now()).total_seconds()
         except (TypeError, ValueError):
             return None
     return max(1.0, seconds)

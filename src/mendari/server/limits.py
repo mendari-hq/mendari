@@ -61,7 +61,6 @@ import math
 import os
 import re
 import threading
-import time
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -448,4 +447,4 @@ class Limiter:
 
 
 def _now_ms() -> int:
-    return int(time.time() * 1000)
+    return clock.epoch_ms()

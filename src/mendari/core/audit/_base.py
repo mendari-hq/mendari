@@ -8,11 +8,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from mendari.core import tenancy
+from mendari.core import clock, tenancy
 from mendari.core.audit._schema import (
     _CHAIN_LOCK,
     _TABLES,
@@ -32,7 +32,7 @@ from mendari.errors import MendariError, WriterFenced, WritesRefused
 
 
 def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds")
+    return clock.utc_iso()
 
 
 def break_glass_reason(reason: str) -> str:
@@ -54,7 +54,7 @@ def _mark(db: _Session, name: str, value: str) -> None:
 
 def _later(delta: timedelta) -> str:
     """A time `delta` from now, formatted as `_now()` is (so the two compare as text)."""
-    return (datetime.now(UTC) + delta).isoformat(timespec="milliseconds")
+    return (clock.utc_now() + delta).isoformat(timespec="milliseconds")
 
 
 def _just_after(stamp: str) -> str:

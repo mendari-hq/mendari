@@ -26,12 +26,13 @@ import os
 import re
 import unicodedata
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal, get_args
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from mendari.core import clock
 from mendari.core.checkpoint import key_id as raw_key_id
 from mendari.core.checkpoint import public_text
 from mendari.errors import MendariError
@@ -90,7 +91,7 @@ def registry_key() -> Ed25519PrivateKey | None:
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return clock.utc_iso("seconds").replace("+00:00", "Z")
 
 
 def _signed(fields: Mapping[str, Any]) -> bytes:
