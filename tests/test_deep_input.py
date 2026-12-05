@@ -47,6 +47,7 @@ from tests.conftest import (
     encrypted_store,
     member,
     message,
+    run_async,
     signed_in,
 )
 from tests.test_registry_mount import APP, IDP
@@ -245,6 +246,116 @@ def test_a_body_at_the_bound_is_read_and_one_level_more_is_not(tmp_path: Path, k
         # The decision at the bound reads, with its input as it was sent.
         shown = client.get(f"/api/audit/{at.json()['id']}").json()
         assert shown["record"]["input"] == deep_message(MAX_DEPTH, kind)
+
+
+def part(body: bytes, more: bool) -> dict[str, Any]:
+    """One message of a request's body, as a server hands it to the app."""
+    return {"type": "http.request", "body": body, "more_body": more}
+
+
+def through_asgi(
+    app: Any, path: str, messages: list[dict[str, Any]]
+) -> tuple[int | None, bytes, int]:
+    """POST straight through ASGI, the request as these messages one after the other, and then
+    the client gone: the answer's status and body (no status: the app answered nothing), and
+    how many messages the app read. The test client hands every body over as one message; a
+    server hands it over as it comes."""
+    left = list(messages)
+    read = 0
+
+    async def receive() -> dict[str, Any]:
+        nonlocal read
+        read += 1
+        return left.pop(0) if left else {"type": "http.disconnect"}
+
+    sent: list[dict[str, Any]] = []
+
+    async def send(event: dict[str, Any]) -> None:
+        sent.append(event)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "server": ("mendari.test", 443),
+        "client": ("127.0.0.1", 50000),
+    }
+    run_async(app(scope, receive, send))
+    status = next((e["status"] for e in sent if e["type"] == "http.response.start"), None)
+    body = b"".join(e.get("body", b"") for e in sent if e["type"] == "http.response.body")
+    return status, body, read
+
+
+def test_a_body_that_comes_in_parts_is_checked_whole_before_its_route_has_any(
+    tmp_path: Path,
+) -> None:
+    """A server hands a body to the app in as many messages as it came in. The route is given
+    it whole, once: a body too deep only when its last part has come is refused as one sent
+    at once is, and one within the bound is decided as one sent at once is."""
+    app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
+    deep = json.dumps(deep_message(MAX_DEPTH + 1)).encode()
+    cut = deep.index(b"[[[") + MAX_DEPTH // 2  # each part alone opens fewer than the bound
+    parts = [part(deep[:20], True), part(deep[20:cut], True), part(deep[cut:], False)]
+    status, answer, read = through_asgi(app, f"{TRIAGE}/decide", parts)
+    assert (status, read) == (422, 3) and json.loads(answer)["detail"] == BODY_REFUSED
+    fine = json.dumps(message("Please refill my lisinopril")).encode()
+    parts = [part(fine[:10], True), part(b"", True), part(fine[10:], False)]
+    status, answer, read = through_asgi(app, f"{TRIAGE}/decide", parts)
+    assert (status, read) == (200, 3) and json.loads(answer)["outcome"] != "BLOCK"
+    with TestClient(app) as client:
+        assert [item["id"] for item in client.get("/api/audit").json()] == [
+            json.loads(answer)["id"]
+        ]
+
+
+def test_a_body_in_parts_is_read_no_further_than_the_part_that_passes_the_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size is counted as the parts come, as before the bound on depth: the part after the
+    one that passes it is never read."""
+    monkeypatch.setenv("MENDARI_MAX_BODY_BYTES", str(64 * 1024))
+    app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
+    parts = [part(b" " * 40_000, True), part(b" " * 40_000, True), part(b"{}", False)]
+    status, answer, read = through_asgi(app, f"{TRIAGE}/decide", parts)
+    assert (status, read) == (413, 2)
+    assert json.loads(answer)["detail"] == "a request body is 65536 bytes at most"
+
+
+def test_a_client_that_leaves_before_its_body_ends_is_its_routes_to_meet(tmp_path: Path) -> None:
+    """Half a body and then nobody: nothing is checked or decided of it, the route is told
+    the client left, as it was before the bound, and the server goes on."""
+    app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
+    fine = json.dumps(message("Please refill my lisinopril")).encode()
+    deep = json.dumps(deep_message(MAX_DEPTH + 1)).encode()
+    for body in (fine, deep):
+        status, answer, read = through_asgi(app, f"{TRIAGE}/decide", [part(body[:-5], True)])
+        assert read == 2  # the part, and that the client is gone
+        assert status is None or 400 <= status < 500, (status, answer)
+        assert BODY_REFUSED.encode() not in answer
+    with TestClient(app) as client:
+        assert client.get("/api/audit").json() == []
+        assert posted(client, f"{TRIAGE}/decide", message("Please refill it")).status_code == 200
+
+
+def test_after_its_body_an_app_hears_from_the_server_itself() -> None:
+    """The body is handed over once, whole. What an app asks for after it is the server's own
+    next message (here, that the client left), never the body again."""
+    heard: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        heard.extend([await receive(), await receive(), await receive()])
+
+    capped = guard.BodyCap(app, limit=1024)
+    assert through_asgi(capped, "/x", [part(b'{"a": ', True), part(b"1}", False)]) == (None, b"", 4)
+    gone = {"type": "http.disconnect"}
+    assert heard == [part(b'{"a": 1}', False), gone, gone]
 
 
 def test_a_fhir_route_refuses_it_as_an_operation_outcome(tmp_path: Path) -> None:
