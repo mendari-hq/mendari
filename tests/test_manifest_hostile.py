@@ -99,13 +99,16 @@ def test_a_question_whose_criteria_or_levels_are_not_a_mapping_is_named(
 
 
 @pytest.mark.parametrize(
-    "pattern", ["a{4294967294}", "(?:(?:(?:a{99999}){99999}){99999}){99999}", "a{1000001}"]
+    "pattern",
+    ["a{4294967294}", "(?:(?:(?:a{99999}){99999}){99999}){99999}", "a{1000001}", "a{3001}"],
 )
 def test_a_bounded_pattern_past_re2s_size_is_refused_before_it_is_written_out(
     monkeypatch: pytest.MonkeyPatch, pattern: str
 ) -> None:
     """A count over RE2's 1,000 is written out as counts one after another, so these few
-    characters would be written out as gigabytes (or, for the first, 2 s and 60 MB each)."""
+    characters would be written out as gigabytes (or, for the first, 2 s and 60 MB each). The
+    bound is on what it costs RE2 to compile a pattern (`tests/test_pattern_cost.py`): 3,000
+    copies of its parts, where it was 1,000,000 of its characters."""
 
     def never(*args: object) -> str:
         raise AssertionError("written out for RE2")
@@ -120,5 +123,7 @@ def test_a_bounded_pattern_past_re2s_size_is_refused_before_it_is_written_out(
 
 
 def test_a_bounded_pattern_within_re2s_size_still_compiles() -> None:
-    assert patterns.problem("a{500000}", bounded=True) is None
-    assert re2_syntax.size("a{500000}") <= patterns.MAX_RE2_SIZE
+    """Its largest count, written out as three counts of 1,000 one after another."""
+    assert patterns.problem("a{3000}", bounded=True) is None
+    assert re2_syntax.copies("a{3000}") <= patterns.MAX_RE2_COPIES
+    assert re2_syntax.translate("a{3000}") == "(?:a){1000}" * 3

@@ -9,6 +9,22 @@ will run, at most `MAX_PATTERN_CHARS` long, and an agent holds at most `MAX_AGEN
 bad one is an `AgentValidationError` naming the agent, the file and the rule, never a traceback in
 `mendari validate` or an error answer from `/api/health`.
 
+**What checking a pattern costs is bounded by reading it, before anything is compiled**
+(`read_problem`). Compiling holds the interpreter, so a pattern that takes long to compile stops
+every request of the process, and the caps on what an agent's patterns do to a text
+(`core/caps.py`) say nothing of what it costs to compile them: `a{1,99999}`, ten characters, took
+RE2 13 s, its time growing with the square of the count. So, in this order, each bounding what
+the next costs: a pattern is at most `MAX_PATTERN_CHARS` long; it parses (`re`'s own parser,
+which compiles nothing); the ranges of its classes name at most `MAX_CLASS_CHARS` characters
+(`class_chars`: `re` walks every character a range names when it compiles a class, on either
+engine); and, for the bounded engine, its counts make at most `MAX_RE2_COPIES` copies of its
+parts (`re2_syntax.copies`) and it is written out for RE2 as at most `re2_syntax.MAX_WRITTEN`
+characters. Only then is it compiled. Measured on the machine the bounds were chosen on
+(`tests/test_pattern_cost.py`, which holds every check to a second of CPU): the slowest pattern
+within them takes 0.2 s to check, a class RE2 compiles into most of the memory it has for one
+pattern (`(?:\\w{1,20}\\s?){1,20}`); a count of 3,000 takes 0.02 s; and nothing refused takes
+more than 0.06 s to refuse.
+
 One engine choice, `compile` (and `search`), runs every one of them. Its keyword `bounded`
 names the bounded engine, which runs the agents the deployment does not own (`Agent.bounded`,
 `core/origin.py`, ADR-0009):
@@ -73,7 +89,7 @@ import functools
 import re
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Protocol
@@ -82,6 +98,15 @@ from mendari.errors import MendariError
 
 MAX_PATTERN_CHARS = 2_000
 MAX_AGENT_PATTERNS = 500
+# The most characters the ranges of a pattern's classes may name in all, counted to U+FFFF
+# (`class_chars`): compiling a class, `re` walks every character a range names up to there, 17 ns
+# each and 48 ns with case ignored, so `[\x00-\uffff]`, five characters, costs 3 ms, and four
+# hundred of them in one pattern 1.3 s. A class that says what it leaves out (`[^...]`) names
+# only that, and a range above U+FFFF is compiled as a range. At the bound: 0.05 s.
+MAX_CLASS_CHARS = 1_000_000
+_BMP_TOP = 0xFFFF
+# `re`'s own parser, which `re.compile` runs first: it reads a pattern and compiles nothing.
+_parser: Any = __import__("re._parser", fromlist=["parse"])
 RULES_FLAGS = re.IGNORECASE  # as `providers/rules.py` compiles them
 BOUNDED_TIME_BUDGET_S = 1.0  # a bounded agent's patterns, together, in one decision
 _DEADLINE: ContextVar[float | None] = ContextVar("bounded_pattern_deadline", default=None)
@@ -213,24 +238,37 @@ def _options() -> Any:
     return options
 
 
-# The most copies of characters, classes and `.`s (`re2_syntax.size`) a pattern may make for RE2.
-# Past it, a pattern never fits `RE2_MAX_MEMORY` (`a{1000000}` does not), and it is refused
-# before it is written out for RE2: a count over RE2's 1,000 is spelt out as counts one after
-# another, so `(?:(?:a{99999}){99999}){99999}`, a few characters, would be written out as
-# gigabytes.
-MAX_RE2_SIZE = 1_000_000
+# The most copies of its parts (`re2_syntax.copies`: its characters, classes, `.`s, anchors and
+# boundaries, each as often as the counts around it repeat it) a pattern may make for RE2. Past
+# it a pattern is refused before it is written out or compiled. RE2's time to compile grows with
+# this number, and for a count of one character or class with its square: 0.013 s at 3,000,
+# 0.14 s at 10,000, 2.4 s at 40,000, 13 s at 99,999. And a count over RE2's 1,000 is spelt out
+# as counts one after another, so `(?:(?:a{99999}){99999}){99999}`, a few characters, would be
+# written out as gigabytes. 3,000 is the most all of an agent's patterns come to on one input
+# (`caps.MAX_AGENT_PATTERN_SIZE`): one pattern may be as large as all of them, and no larger.
+MAX_RE2_COPIES = 3_000
+
+
+def _written(text: str, flags: int) -> str:
+    """`text` written out for RE2, once it is known to be bounded: `Unsupported` for one whose
+    classes name too many characters, whose counts make too many copies, that RE2 cannot run,
+    or that would be written out too long; `re.error` for one `re` does not parse."""
+    from mendari.core.re2_syntax import Unsupported, copies, translate
+
+    if class_chars(text, flags) > MAX_CLASS_CHARS:
+        raise Unsupported(_TOO_MANY_CLASS_CHARS)
+    if copies(text, flags) > MAX_RE2_COPIES:
+        raise Unsupported(_too_many_copies())
+    return translate(text, flags)
 
 
 @functools.lru_cache(maxsize=4_096)
 def _re2(text: str, flags: int) -> _Re2Pattern:
-    """`text` compiled for RE2, once: raises `re.error`, `Unsupported` or `re2.error`."""
+    """`text` compiled for RE2, once: raises `re.error`, `Unsupported` or `re2.error`. Nothing
+    is compiled that `_written` refuses: every way to a compiled pattern is through here."""
     import re2
 
-    from mendari.core.re2_syntax import Unsupported, size, translate
-
-    if size(text, flags) > MAX_RE2_SIZE:
-        raise Unsupported(_too_large())
-    return _Re2Pattern(re2.compile(translate(text, flags), _options()))
+    return _Re2Pattern(re2.compile(_written(text, flags), _options()))
 
 
 def compile(text: str, flags: int = 0, *, bounded: bool = False) -> Matcher:
@@ -249,31 +287,84 @@ def search(pattern: str, text: str, *, bounded: bool = False) -> bool:
     return re.search(pattern, text) is not None
 
 
-def problem(text: str, flags: int = 0, *, bounded: bool = False) -> str | None:
-    """Why `text` may not be an agent pattern compiled with `flags`, or None. A pattern of an agent
-    on the bounded engine (`bounded`, `Agent.bounded`) must also run on RE2."""
+def class_chars(text: str, flags: int = 0) -> int:
+    """How many characters the ranges of a pattern's classes name in all, counted to U+FFFF:
+    what `re` walks, one character at a time, when it compiles them (`MAX_CLASS_CHARS`). A
+    class's single characters and its `\\w`, `\\d` and `\\s` cost it nothing to speak of, a
+    class that says what it leaves out names only that, and a range above U+FFFF none. Raises
+    `re.error` for a pattern `re` does not parse."""
+    with warnings.catch_warnings():  # a FutureWarning (`[[`) is `re.compile`'s to give
+        warnings.simplefilter("ignore")
+        return _class_chars(list(_parser.parse(text, flags)))
+
+
+def _class_chars(items: Sequence[Any]) -> int:
+    total = 0
+    pending = [items]
+    while pending:
+        for op, av in pending.pop():
+            name = str(op)
+            if name == "IN":
+                total += sum(
+                    max(0, min(high, _BMP_TOP) - low + 1)
+                    for kind, (low, high) in ((k, v) for k, v in av if str(k) == "RANGE")
+                )
+            elif name == "SUBPATTERN":
+                pending.append(list(av[3]))
+            elif name == "BRANCH":
+                pending += [list(alternative) for alternative in av[1]]
+            elif name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+                pending.append(list(av[2]))
+            elif name in ("ASSERT", "ASSERT_NOT"):
+                pending.append(list(av[1]))
+            elif name == "ATOMIC_GROUP":
+                pending.append(list(av))
+            elif name == "GROUPREF_EXISTS":
+                pending += [list(part) for part in av[1:] if part is not None]
+    return total
+
+
+def read_problem(text: str, flags: int = 0, *, bounded: bool = False) -> str | None:
+    """Why `text` may not be an agent pattern compiled with `flags`, as far as reading it tells,
+    or None: nothing is compiled here (module docstring). Too long, not a pattern `re` parses,
+    or classes that name too many characters by ranges; and, for an agent on the bounded engine
+    (`bounded`, `Agent.bounded`), counts that make too many copies, what RE2 cannot run, or a
+    pattern too long once written out for it. What only compiling tells is `problem`'s."""
     if len(text) > MAX_PATTERN_CHARS:
         return f"longer than {MAX_PATTERN_CHARS} characters"
+    try:
+        if bounded:
+            _written(text, flags)
+        elif class_chars(text, flags) > MAX_CLASS_CHARS:
+            return _TOO_MANY_CLASS_CHARS
+    except (re.error, OverflowError, RecursionError, ValueError) as error:
+        # `Unsupported` is a ValueError whose message says what to write instead.
+        refused = type(error).__name__ == "Unsupported"
+        return str(error) if refused else f"invalid regular expression: {error}"
+    return None
+
+
+def problem(text: str, flags: int = 0, *, bounded: bool = False) -> str | None:
+    """Why `text` may not be an agent pattern compiled with `flags`, or None: what reading it
+    tells (`read_problem`), and then, compiled as it will run, what only compiling does. A
+    pattern of an agent on the bounded engine (`bounded`, `Agent.bounded`) must run on RE2."""
+    found = read_problem(text, flags, bounded=bounded)
+    if found is not None:
+        return found
     with warnings.catch_warnings():  # a FutureWarning is not a reason to refuse a pattern
         warnings.simplefilter("ignore")
-        try:
-            re.compile(text, flags)
-        except (re.error, OverflowError, RecursionError, ValueError) as error:
-            return f"invalid regular expression: {error}"
         if not bounded:
+            try:
+                re.compile(text, flags)
+            except (re.error, OverflowError, RecursionError, ValueError) as error:
+                return f"invalid regular expression: {error}"
             return None
         import re2
 
-        from mendari.core.re2_syntax import Unsupported
-
         try:
-            _re2(text, flags)
-        except Unsupported as error:
-            return str(error)
+            _re2(text, flags)  # written out again, as `read_problem` just wrote it
         except re2.error as error:
             return _re2_problem(str(error))
-        except (re.error, OverflowError, RecursionError, ValueError) as error:
-            return f"invalid regular expression: {error}"
     return None
 
 
@@ -299,6 +390,20 @@ def _too_large() -> str:
         f"too large for RE2 ({_RE2_ENGINE}) once compiled: use smaller counts and classes, or "
         "split it into several rules"
     )
+
+
+def _too_many_copies() -> str:
+    return (
+        f"too large for RE2 ({_RE2_ENGINE}): its counts make more than {MAX_RE2_COPIES:,} "
+        "copies of its parts (a{1,50} is 50; a boundary or an anchor under a count is a part "
+        "too); use smaller counts, or split it into several rules"
+    )
+
+
+_TOO_MANY_CLASS_CHARS = (
+    f"its classes name more than {MAX_CLASS_CHARS:,} characters by ranges (a range such as "
+    "[\\u0000-\\uffff] names 65,536): narrow them, or say what a class leaves out ([^...])"
+)
 
 
 def rules_patterns(rules: Any) -> Iterator[tuple[str, str]]:
