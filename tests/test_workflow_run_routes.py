@@ -487,3 +487,157 @@ def test_fhir_decide_and_the_decide_operation_take_after_and_shadow_mode(tmp_pat
     assert bad.status_code == 422
     assert bad.headers["content-type"].startswith("application/fhir+json")
     assert bad.json()["resourceType"] == "OperationOutcome"
+
+
+# -- GET /api/workflow-runs/{decision_id} and followers=True (Task 7) ----------------------------
+
+
+def test_a_workflow_run_reads_whole_from_any_of_its_decisions(tmp_path: Path) -> None:
+    client, _ = make_client(tmp_path)
+    first = client.post(DECIDE, json=REFILL).json()["id"]
+    second = client.post(f"{DECIDE}?after={first}", json=EMERGENCY).json()["id"]
+    third = client.post(f"{DECIDE}?after={second}", json=REFILL).json()["id"]
+
+    from_first = client.get(f"/api/workflow-runs/{first}")
+    from_second = client.get(f"/api/workflow-runs/{second}")
+    from_third = client.get(f"/api/workflow-runs/{third}")
+    for resp in (from_first, from_second, from_third):
+        assert resp.status_code == 200, resp.text
+    assert from_first.json() == from_second.json() == from_third.json()
+    run = from_first.json()
+    assert run["id"] == first
+    assert run["agent_id"] == TRIAGE
+    assert run["shadow"] is False
+    assert run["truncated"] is False
+    assert [d["id"] for d in run["decisions"]] == [first, second, third]
+    assert run["decisions"][0]["after"] == []
+    assert run["decisions"][1]["after"] == [first]
+    assert run["decisions"][2]["after"] == [second]
+
+
+def test_an_unknown_decision_is_404(tmp_path: Path) -> None:
+    client, _ = make_client(tmp_path)
+    missing = str(uuid.uuid4())
+    resp = client.get(f"/api/workflow-runs/{missing}")
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == f"unknown decision {missing}"
+
+
+def test_a_workflow_run_holds_no_input_and_no_record(tmp_path: Path) -> None:
+    client, _ = make_client(tmp_path)
+    secret = "SYNTHETIC-SECRET-PHRASE-98765"
+    first = client.post(DECIDE, json=message(f"Can you send a refill? {secret}")).json()["id"]
+    second = client.post(
+        f"{DECIDE}?after={first}", json=message(f"Crushing chest pain {secret}")
+    ).json()["id"]
+    resp = client.get(f"/api/workflow-runs/{second}")
+    assert resp.status_code == 200, resp.text
+    assert secret not in resp.text
+    run = resp.json()
+    for step in run["decisions"]:
+        assert "input" not in step
+        assert "record" not in step
+        assert set(step) == {
+            "id",
+            "created_at",
+            "agent_version",
+            "outcome",
+            "recommendation",
+            "priority",
+            "review_status",
+            "final_label",
+            "human_override",
+            "reviewer",
+            "resolved_at",
+            "after",
+            "held_from",
+        }
+
+
+def test_a_scoped_credential_gets_the_guards_403(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RL11, ADR-0004: a scoped credential reads no audit or workflow-run JSON route; it gets the
+    guard's 403 and reads workflow runs through FHIR (`Task?group-identifier=`)."""
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari-org")
+    encrypt_mode(monkeypatch)
+    client, store = make_client(tmp_path)
+    svc = store.create_api_key(org="clinic-a", name="svc", role="service", created_by="admin")
+    viewer = store.create_api_key(org="clinic-a", name="v", role="viewer", created_by="admin")
+    scoped = store.create_api_key(
+        org="clinic-a",
+        name="scoped",
+        role="viewer",
+        created_by="admin",
+        scopes="system/Task.s",
+    )
+    first = client.post(
+        DECIDE, json=REFILL, headers={"Authorization": f"Bearer {svc['key']}"}
+    ).json()["id"]
+    # Unscoped viewer reads it.
+    ok = client.get(
+        f"/api/workflow-runs/{first}", headers={"Authorization": f"Bearer {viewer['key']}"}
+    )
+    assert ok.status_code == 200, ok.text
+    # Scoped credential gets the guard's 403, as for /api/audit/{id}.
+    refused = client.get(
+        f"/api/workflow-runs/{first}", headers={"Authorization": f"Bearer {scoped['key']}"}
+    )
+    audit_refused = client.get(
+        f"/api/audit/{first}", headers={"Authorization": f"Bearer {scoped['key']}"}
+    )
+    assert refused.status_code == audit_refused.status_code == 403
+
+
+def test_the_record_counts_followers_and_the_decide_operation_reads_back_without(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RL2, TN1: `GET /api/audit/{id}` passes `followers=True` so a run's first decision carries
+    `followed_by`; `/fhir/$decide`'s read-back calls `store.get` without counting followers."""
+    from mendari.core.audit import _decisions as decisions_mod
+
+    client, _ = make_client(tmp_path)
+    alone = client.post(DECIDE, json=REFILL).json()["id"]
+    first = client.post(DECIDE, json=REFILL).json()["id"]
+    second = client.post(f"{DECIDE}?after={first}", json=REFILL).json()["id"]
+    third = client.post(f"{DECIDE}?after={second}", json=REFILL).json()["id"]
+
+    got_first = client.get(f"/api/audit/{first}")
+    assert got_first.status_code == 200 and got_first.json()["followed_by"] == 2
+    got_second = client.get(f"/api/audit/{second}")
+    assert got_second.status_code == 200 and "followed_by" not in got_second.json()
+    got_third = client.get(f"/api/audit/{third}")
+    assert got_third.status_code == 200 and "followed_by" not in got_third.json()
+    got_alone = client.get(f"/api/audit/{alone}")
+    assert got_alone.status_code == 200 and "followed_by" not in got_alone.json()
+
+    called = 0
+    real_followed_by = decisions_mod._followed_by
+
+    def counted_followed_by(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called += 1
+        return real_followed_by(*args, **kwargs)
+
+    monkeypatch.setattr(decisions_mod, "_followed_by", counted_followed_by)
+    op = client.post(DECIDE_OP, json=parameters(TRIAGE, load("triage.json")))
+    assert op.status_code == 200, op.text
+    assert called == 0
+
+
+def test_the_review_queue_says_how_many_decisions_follow_a_first_decision(tmp_path: Path) -> None:
+    """FL2, VN3: `GET /api/review` passes `followers=True` so a first decision waiting in the
+    queue carries `followed_by`; standalone and linked decisions do not."""
+    client, _ = make_client(tmp_path)
+    alone = client.post(DECIDE, json=EMERGENCY).json()["id"]
+    first = client.post(DECIDE, json=EMERGENCY).json()["id"]
+    second = client.post(f"{DECIDE}?after={first}", json=REFILL).json()["id"]
+    third = client.post(f"{DECIDE}?after={second}", json=REFILL).json()["id"]
+
+    queue = client.get("/api/review").json()
+    by_id = {entry["id"]: entry for entry in queue}
+    assert by_id[first]["followed_by"] == 2
+    assert "followed_by" not in by_id[alone]
+    assert "followed_by" not in by_id[second]
+    assert "followed_by" not in by_id[third]

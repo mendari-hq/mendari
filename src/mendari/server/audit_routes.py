@@ -398,12 +398,31 @@ def add_audit_routes(
         The record keeps no value of the input outside PHI mode `off`: under `hash` (or for a
         agent that keeps only the hash) its answers' `evidence` is empty; under `encrypt` the
         evidence is sealed with the input and comes back with it. An input issue names its
-        resource by type and position (`Patient (entry 2)`), never by its id."""
-        record = store.get(decision_id, reader=input_reader(request))
+        resource by type and position (`Patient (entry 2)`), never by its id. A decision that
+        started a workflow run others joined carries `followed_by`, the count of decisions that
+        joined it."""
+        record = store.get(decision_id, reader=input_reader(request), followers=True)
         if record is None:
             raise HTTPException(404, f"unknown decision {decision_id}")
         logged_reads(request, [record])
         return record
+
+    @app.get(
+        "/api/workflow-runs/{decision_id}",
+        tags=["Decisions"],
+        summary="Read a workflow run",
+        responses={404: {"description": "Unknown decision, or another organization's"}},
+    )
+    def workflow_run(decision_id: str) -> dict[str, Any]:
+        """Read a workflow run from any decision in it (ADR-0030): its decisions in order (never
+        before one they follow, ties broken by time and id), with ids and states only (no inputs,
+        no records, no written text). Past 400 decisions, returns the earliest 400 with
+        `truncated: true`. Scoped to your organization; a scoped credential reads workflow runs
+        through FHIR (`GET /fhir/Task?group-identifier=`)."""
+        found = store.workflow_run(decision_id)
+        if found is None:
+            raise HTTPException(404, f"unknown decision {decision_id}")
+        return found
 
     @app.get(
         "/api/audit/{decision_id}/fhir",

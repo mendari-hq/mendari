@@ -1145,6 +1145,13 @@ def refusals(world: World, x: Org, o: Org) -> None:
             refused(
                 who, ("GET", "/api/audit/{decision_id}"), f"/api/audit/{decision}", decision, 404
             )
+            refused(
+                who,
+                ("GET", "/api/workflow-runs/{decision_id}"),
+                f"/api/workflow-runs/{decision}",
+                decision,
+                404,
+            )
         refused(
             viewer,
             ("GET", "/api/audit/{decision_id}/fhir"),
@@ -1679,6 +1686,13 @@ def served(world: World, x: Org) -> None:
         for who in (reviewer, admin, viewer, x.keys["viewer"]):
             world.call(
                 x, who, ("GET", "/api/audit/{decision_id}"), f"/api/audit/{decision}", expect=200
+            )
+            world.call(
+                x,
+                who,
+                ("GET", "/api/workflow-runs/{decision_id}"),
+                f"/api/workflow-runs/{decision}",
+                expect=200,
             )
         world.call(
             x,
@@ -2921,3 +2935,54 @@ def test_after_another_organizations_decision_is_refused_as_an_unknown_one_is(
     assert open_other.json()["detail"].replace(in_b, "ID") == open_missing.json()["detail"].replace(
         unknown, "ID"
     )
+
+
+def test_another_organizations_workflow_run_is_404_as_an_unknown_one_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another organization's workflow run answers 404 with the same shape as an unknown id."""
+    import uuid
+
+    from tests.test_decide_op import TRIAGE
+
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", IDP)
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari-org")
+    encrypt_mode(monkeypatch)
+    db_path = tmp_path / "orgs-runs.db"
+    app = create_app(db_path=db_path, agents_paths=[TRIAGE_DIR])
+    client = TestClient(app, raise_server_exceptions=False)
+    with AuditStore(db_path) as store:
+        key_a = store.create_api_key(org="clinic-a", name="a", role="viewer", created_by="admin")[
+            "key"
+        ]
+        svc_b = store.create_api_key(org="clinic-b", name="b", role="service", created_by="admin")[
+            "key"
+        ]
+        viewer_b = store.create_api_key(
+            org="clinic-b", name="vb", role="viewer", created_by="admin"
+        )["key"]
+        headers_a = {"Authorization": f"Bearer {key_a}"}
+        headers_b = {"Authorization": f"Bearer {svc_b}"}
+        first_b = client.post(
+            f"/api/agents/{TRIAGE}/decide", json=message(REFILL), headers=headers_b
+        ).json()["id"]
+        second_b = client.post(
+            f"/api/agents/{TRIAGE}/decide?after={first_b}", json=message(REFILL), headers=headers_b
+        ).json()["id"]
+
+        own = client.get(
+            f"/api/workflow-runs/{second_b}", headers={"Authorization": f"Bearer {viewer_b}"}
+        )
+        assert own.status_code == 200, own.text
+        assert [d["id"] for d in own.json()["decisions"]] == [first_b, second_b]
+
+        unknown = str(uuid.uuid4())
+        for their_id in (first_b, second_b):
+            other = client.get(f"/api/workflow-runs/{their_id}", headers=headers_a)
+            missing = client.get(f"/api/workflow-runs/{unknown}", headers=headers_a)
+            assert other.status_code == missing.status_code == 404
+            other_body = {k: v for k, v in other.json().items() if k != "request_id"}
+            missing_body = {k: v for k, v in missing.json().items() if k != "request_id"}
+            assert json.dumps(other_body, sort_keys=True).replace(their_id, "ID") == json.dumps(
+                missing_body, sort_keys=True
+            ).replace(unknown, "ID")
