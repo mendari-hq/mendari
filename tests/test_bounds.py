@@ -42,9 +42,10 @@ from mendari.errors import MendariError, StoreBusy
 from tests.conftest import ROOT
 from tests.support import round_trips
 from tests.support.released import postgres
+from tests.support.timing import time_bound
 
 # What a wait may take beyond its bound here: a thread to wake, a statement to come back.
-MARGIN_S = 1.5
+MARGIN_S = time_bound(1.5)
 
 
 def bounded(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
@@ -583,7 +584,7 @@ def test_an_open_whose_schema_is_current_waits_for_no_table(
         with timed() as took:
             AuditStore(db_target).close()
         writer.rollback()
-    assert took() < 0.5, took()
+    assert took() < time_bound(0.5), took()
 
 
 def test_an_open_makes_what_a_current_schema_lacks(db_target: str) -> None:

@@ -54,6 +54,7 @@ from mendari.providers.base import measuring
 from mendari.server import agent_routes, capacity, connection_routes
 from mendari.server.app import create_app
 from tests.conftest import CALM_ANSWERS, CALM_VERSION, TRIAGE_DIR, security_lines
+from tests.support.timing import time_bound
 from tests.test_agent_connections import AT, serving_the_agent
 from tests.test_cut_evaluations import AGENTS_OWN, CALM, DATASET, EVALS, finished, shown
 from tests.test_hub_routes import ANSWERS as DEMO_ANSWERS
@@ -163,13 +164,14 @@ class Service:
 
 @pytest.fixture
 def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Service]:
-    """The service, as the deployment's own (`MENDARI_AGENT_URL`), each decision's deadline a
-    second (a call that waits for a connection gives up then), and the deployment's client
-    built afresh for the test and closed after it."""
+    """The service, as the deployment's own (`MENDARI_AGENT_URL`), each decision's deadline five
+    seconds (well under `/slow`'s 60 s hold, with room for a 12-case run under parallel CI load
+    or coverage tracing), and the deployment's client built afresh for the test and closed after
+    it."""
     made = Service()
     monkeypatch.setenv("MENDARI_AGENT_URL", f"{made.url}/agent")
     monkeypatch.delenv("MENDARI_AGENT_TOKEN", raising=False)
-    monkeypatch.setattr(settings, "decision_deadline_s", lambda: 1.0)
+    monkeypatch.setattr(settings, "decision_deadline_s", lambda: 5.0)
     http.close_shared_client()
     try:
         yield made
@@ -360,7 +362,7 @@ def test_a_call_that_finds_its_pool_full_fails_at_once_and_no_service_is_charged
             outcome, took = call(2.0)
     finally:
         service.release(held)
-    assert outcome == "unavailable" and took < 1.0, (outcome, took)
+    assert outcome == "unavailable" and took < time_bound(1.0), (outcome, took)
     assert isinstance(run.cut, ConnectionsFull)
     assert service.asked == 1  # B alone; never again
 
@@ -405,7 +407,7 @@ def test_a_job_slice_whose_calls_waited_for_a_connection_keeps_nothing_and_runs_
             agent,
             providers=dict(variants),
             budget=budget.for_evaluation(),
-            deadline_s=1.0,
+            deadline_s=5.0,
             origin_cap=False,
         ),
     )
@@ -442,9 +444,9 @@ def site(
     db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: Service
 ) -> Iterator[Store]:
     """A memberships-mode server serving the bundled agent, whose slots admit one piece of work,
-    and whose connection check waits a second for its call."""
+    and whose connection check waits five seconds for its call."""
     one_slot(monkeypatch)
-    monkeypatch.setattr(connection_routes, "CHECK_DEADLINE_S", 1.0)
+    monkeypatch.setattr(connection_routes, "CHECK_DEADLINE_S", 5.0)
     yield from serving_the_agent(db_target, tmp_path, monkeypatch)
 
 

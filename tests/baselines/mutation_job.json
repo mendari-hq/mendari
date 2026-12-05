@@ -1,0 +1,25 @@
+{
+  "format": "mendari-mutation-job/1",
+  "about": "CI's job `mutation` (ci.yml) in the runs recorded for its limits, each as GitHub records it: the run, its date and commit, the mutants mutmut made, and from the start and end of the job and of its two steps, the job's seconds, mutmut's (`scripts/run_mutmut.py`) and the check's (`scripts/check_mutants.py`), and the seconds of the job `test (3.12)` beside it where it ended (not where a newer push cancelled it); `stopped`, the mutants mutmut stopped at its limits, which the check ran again alone. A trial says what it tried and is no measure of the job. tests/test_mutation_score.py holds `MOST_RUN_AGAIN` and the workflow's limits to the longest of the runs in which none stopped, with `per_stopped_mutant`, what one stopped mutant adds to the job before the check and in it: to the runs recorded here, and to no run that is not.",
+  "update": "To record a run: `gh api repos/mendari-hq/mendari/actions/runs/<run>/jobs` gives the job `mutation`'s `started_at` and `completed_at`, and each step's: `job_seconds` from the job's, `mutmut_seconds` from the step 'Each mutant of the gate code against the tests that reach it', `check_seconds` from the step 'Held to the floor, every survivor named, every record a pull request adds listed', `test_seconds` from the job `test (3.12)`'s. From the job's log (`gh run view <run> --log --job <job>`), `mutants` from the check's line '..., of N in all', and `stopped` from its line 'running again, alone, the N mutants ...', or 0 where it has none.",
+  "per_stopped_mutant": {
+    "before_the_check_minutes": 0.7,
+    "in_the_check_minutes": 0.5,
+    "measured": "On CI each mutant mutmut stops holds one of its four workers for about 165 s first, so N of them make the job about 0.7 N minutes longer before the check, and the check about 0.5 N minutes longer, running each again alone (the second re-check's measures)"
+  },
+  "runs": [
+    {"run": 46405077805, "date": "2026-11-30", "commit": "2cabe7e6", "mutants": 1578, "job_seconds": 325, "mutmut_seconds": 297, "check_seconds": 13, "test_seconds": 809, "stopped": 0},
+    {"run": 46408169454, "date": "2026-11-30", "commit": "2784eee9", "mutants": 1578, "job_seconds": 405, "mutmut_seconds": 373, "check_seconds": 17, "test_seconds": 696, "stopped": 0},
+    {"run": 46410896935, "date": "2026-11-30", "commit": "3567ed6e", "mutants": 1578, "job_seconds": 444, "mutmut_seconds": 415, "check_seconds": 17, "test_seconds": 1041, "stopped": 0},
+    {"run": 46420929763, "date": "2026-11-30", "commit": "d7c65035", "mutants": 1578, "job_seconds": 266, "mutmut_seconds": 241, "check_seconds": 12, "test_seconds": 667, "stopped": 0},
+    {"run": 46561890822, "date": "2026-12-01", "commit": "ac71acb1", "mutants": 1578, "job_seconds": 254, "mutmut_seconds": 231, "check_seconds": 10, "test_seconds": 1022, "stopped": 0},
+    {"run": 47154763880, "date": "2026-12-03", "commit": "aa253b59", "mutants": 1578, "job_seconds": 258, "mutmut_seconds": 234, "check_seconds": 11, "test_seconds": 680, "stopped": 0},
+    {"run": 47165065389, "date": "2026-12-03", "commit": "3092cebf", "mutants": 1578, "job_seconds": 552, "mutmut_seconds": 516, "check_seconds": 17, "test_seconds": 954, "stopped": 0, "note": "mutmut then ran the new tests of tests/test_manifest_kinds.py, which it no longer does"},
+    {"run": 47168921960, "date": "2026-12-03", "commit": "fe9fba6a", "mutants": 1578, "job_seconds": 295, "mutmut_seconds": 258, "check_seconds": 12, "test_seconds": 660, "stopped": 0},
+    {"run": 47201670173, "date": "2026-12-03", "commit": "191730d0", "mutants": 1754, "job_seconds": 349, "mutmut_seconds": 314, "check_seconds": 21, "stopped": 0},
+    {"run": 47202985877, "date": "2026-12-03", "commit": "8391c07f", "mutants": 1754, "job_seconds": 193, "mutmut_seconds": 133, "check_seconds": 44, "stopped": 0, "not_run": 1080, "trial": "mutmut's step limited to 2 minutes, to see that the check runs once GitHub ends it: GitHub ended the step (\"timed out after 2 minutes\"), and the check ran, named each of the 1,080 mutants mutmut had not run, and failed the job"},
+    {"run": 47231266226, "date": "2026-12-03", "commit": "a3cf40a8", "mutants": 2129, "job_seconds": 460, "mutmut_seconds": 415, "check_seconds": 30, "test_seconds": 883, "stopped": 0},
+    {"run": 47234614378, "date": "2026-12-04", "commit": "b7595af8", "mutants": 2129, "job_seconds": 552, "mutmut_seconds": 509, "check_seconds": 32, "test_seconds": 682, "stopped": 0},
+    {"run": 47236574004, "date": "2026-12-04", "commit": "a0171d20", "mutants": 2134, "job_seconds": 624, "mutmut_seconds": 572, "check_seconds": 36, "test_seconds": 668, "stopped": 0}
+  ]
+}

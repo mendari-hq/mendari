@@ -147,6 +147,35 @@ def test_an_action_the_manifest_tightens_is_never_released_without_a_person(
     ]
 
 
+@pytest.mark.parametrize(
+    "never", [False, 0, "false", "False", "no", "off", "0", "f", "n"], ids=repr
+)
+def test_an_action_the_manifest_tightens_is_held_however_false_is_written(
+    tmp_path: Path, never: Any
+) -> None:
+    """`allow_auto` is read as a truth value (`action_stops`, `gate_of`), so what makes the word
+    `"false"` false is the field's type, `bool`: typed `Any`, it stayed a word, which is true
+    (the second re-check's finding 1). However a manifest writes false, a contact an automated
+    decision would release (its one argument enumerated) waits for a person, and so does the
+    decision."""
+
+    def tighten(raw: dict[str, Any]) -> None:
+        raw["actions"]["send_template"]["allow_auto"] = never
+
+    agent = Decision.from_path(copy_of(tmp_path, manifest=tighten))
+    assert agent.agent.manifest.actions["send_template"].allow_auto is False
+    result = agent(message("Could you refill my lisinopril?"))
+    assert (result.outcome, result.recommendation) == (Outcome.HUMAN_REVIEW, "refill")
+    assert result.reasons[-1] == (
+        "action 'send_template' is never released without a person (allow_auto: false); "
+        "a person decides"
+    )
+    assert shown(result) == [
+        ("draft_reply", "draft", "released", "with_decision"),
+        ("send_template", "contact", "held", "awaiting_review"),
+    ]
+
+
 def test_a_decision_that_awaits_review_holds_what_writes_and_contacts(agent: Decision) -> None:
     """A write and a contact of enumerated arguments, which an AUTO decision would release:
     here they wait for the reviewer, and say nothing in the reasons."""

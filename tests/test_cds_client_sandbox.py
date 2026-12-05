@@ -537,8 +537,9 @@ def test_ci_runs_the_signed_client_against_both_engines() -> None:
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
     steps = workflow["jobs"]["sandbox-e2e"]["steps"]
     runs_of = [" ".join(str(step.get("run", "")).split()) for step in steps]
-    called = "docker compose --profile signin run --rm -T --use-aliases cds-client"
-    up = "docker compose --profile signin up -d --build --wait engine launcher engine-signin"
+    compose = "docker compose -f docker-compose.yml --profile signin"
+    called = f"{compose} run --rm -T --use-aliases cds-client"
+    up = f"{compose} up -d --build --wait engine launcher engine-signin"
     assert runs_of.index(up) < runs_of.index(called)
     step = steps[runs_of.index(called)]
     assert "if" not in step and "continue-on-error" not in step

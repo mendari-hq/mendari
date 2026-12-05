@@ -1,0 +1,265 @@
+{
+  "format": "mendari-mutation/1",
+  "about": "The gate code's mutation score (core/policy.py, core/spec.py; scripts/check_mutants.py): `floor` is the least share of mutants not recorded here that the tests must kill, and only rises. `equivalent` lists the mutants a reviewer agreed no caller can tell from the code, each by its function, the text it takes out and puts in, and which of that function's identical mutations it is (`occurrence`, when there are several), with the reason, the code that reason rests on beyond the function (`rests_on`) and the hash of all of it when the reason was checked (`hash`): a change to that code reopens the record. `unmutated` lists the functions mutmut makes no mutant of, each with why and its hash. `hangs` lists the mutants whose tests never end, alone, on a machine no slower, each with the loop it makes endless, the code that rests on and its hash, as `equivalent` holds them: a hang is detected only on its record, never on timing alone.",
+  "floor": 100.0,
+  "equivalent": [
+    {
+      "function": "mendari.core.policy._caps",
+      "before": "label_policy = manifest.policy.labels.get(recommendation or \"\")",
+      "after": "label_policy = manifest.policy.labels.get(recommendation or \"XXXX\")",
+      "reason": "_caps runs only on an AUTO decision, which apply_policy makes only with a recommendation; and no label is '' or 'XXXX' (labels are lowercase keys)",
+      "rests_on": [
+        "mendari.core.policy._cap",
+        "mendari.core.policy.apply_policy"
+      ],
+      "hash": "9c9e2695d4df"
+    },
+    {
+      "function": "mendari.core.policy.action_stops",
+      "before": "elif gate_of(item.spec.effect, vouched=vouched) is Gate.PERSON:",
+      "after": "elif gate_of(item.spec.effect, vouched=None) is Gate.PERSON:",
+      "reason": "only an effect makes this gate `person` (an order): an agent nobody vouched for has its gate tightened to `auto` at most, so `vouched` cannot change the test",
+      "rests_on": [
+        "mendari.core.policy.EFFECT_GATES",
+        "mendari.core.policy.GATES",
+        "mendari.core.policy.gate_of",
+        "mendari.core.policy.stricter"
+      ],
+      "hash": "ee1b0f9703da"
+    },
+    {
+      "function": "mendari.core.policy.action_stops",
+      "before": "elif gate_of(item.spec.effect, vouched=vouched) is Gate.PERSON:",
+      "after": "elif gate_of(item.spec.effect, ) is Gate.PERSON:",
+      "reason": "only an effect makes this gate `person` (an order): vouching only ever tightens a gate to `auto`, so leaving `vouched` at its default cannot change the test",
+      "rests_on": [
+        "mendari.core.policy.EFFECT_GATES",
+        "mendari.core.policy.GATES",
+        "mendari.core.policy.gate_of",
+        "mendari.core.policy.stricter"
+      ],
+      "hash": "ee1b0f9703da"
+    },
+    {
+      "function": "mendari.core.spec.Question.expected_score",
+      "before": "if self.type != \"score\" or not levels:",
+      "after": "if self.type != \"score\" and not levels:",
+      "reason": "a question's validators give it levels exactly when its type is score, so the two conditions are always equal and `and` reads as `or`",
+      "rests_on": [
+        "mendari.core.spec.Question._levels",
+        "mendari.core.spec._checked_levels"
+      ],
+      "hash": "cd5faabc3b0c"
+    },
+    {
+      "function": "mendari.core.spec._labels_in_order",
+      "before": "if question.type == \"score\" and levels:",
+      "after": "if question.type == \"score\" or levels:",
+      "reason": "a question that loads has levels exactly when its type is score (_checked_levels), so the two conditions are always equal and `or` reads as `and`",
+      "rests_on": [
+        "mendari.core.spec.Question._levels",
+        "mendari.core.spec._checked_levels"
+      ],
+      "hash": "26b062145ea9"
+    },
+    {
+      "function": "mendari.core.spec._menu",
+      "before": "stack: list[tuple[Any, int, bool]] = [(schema, -1, False)]",
+      "after": "stack: list[tuple[Any, int, bool]] = [(schema, +1, False)]",
+      "reason": "the root's parent is never read: the products are folded into each schema's parent for every schema but the root (the range stops before index 0)",
+      "hash": "dc18dc572a74"
+    },
+    {
+      "function": "mendari.core.spec._menu",
+      "before": "stack: list[tuple[Any, int, bool]] = [(schema, -1, False)]",
+      "after": "stack: list[tuple[Any, int, bool]] = [(schema, -2, False)]",
+      "reason": "the root's parent is never read: the products are folded into each schema's parent for every schema but the root (the range stops before index 0)",
+      "hash": "dc18dc572a74"
+    },
+    {
+      "function": "mendari.core.spec._menu",
+      "before": "stack: list[tuple[Any, int, bool]] = [(schema, -1, False)]",
+      "after": "stack: list[tuple[Any, int, bool]] = [(schema, -1, True)]",
+      "reason": "whether the root is optional is never read: only a property counts once more for its absence, and the root is no property",
+      "hash": "dc18dc572a74"
+    },
+    {
+      "function": "mendari.core.spec.action_schema_problems",
+      "before": "while stack and len(problems) < 10:",
+      "after": "while stack and len(problems) <= 10:",
+      "reason": "the bound only ends the walk early: what is returned is cut to the first ten problems, and walking further only adds after them",
+      "hash": "320adcac0c03"
+    },
+    {
+      "function": "mendari.core.spec.action_schema_problems",
+      "before": "while stack and len(problems) < 10:",
+      "after": "while stack and len(problems) < 11:",
+      "reason": "the bound only ends the walk early: what is returned is cut to the first ten problems, and walking further only adds after them",
+      "hash": "320adcac0c03"
+    },
+    {
+      "function": "mendari.core.spec.action_schema_problems",
+      "before": "size = len(json.dumps(schema, allow_nan=False))",
+      "after": "size = len(json.dumps(schema, allow_nan=None))",
+      "reason": "json.dumps reads allow_nan only as a truth value (its encoder tests `not allow_nan`, and its cached encoder is used only when it is true), where None reads as False: a NaN or an infinity raises the same ValueError, and every other schema gives the same text and size",
+      "hash": "320adcac0c03"
+    },
+    {
+      "function": "mendari.core.spec.is_spdx_expression",
+      "before": "elif token not in _SPDX_OPERATORS and token != \")\" and _SPDX_ID.match(token):",
+      "after": "elif token not in _SPDX_OPERATORS and token != \"XX)XX\" and _SPDX_ID.match(token):",
+      "reason": "a closing parenthesis never matches _SPDX_ID (an identifier begins with a letter or a digit), so the term is refused either way",
+      "rests_on": [
+        "mendari.core.spec._SPDX_ID"
+      ],
+      "hash": "ee770d5e9fad"
+    },
+    {
+      "function": "mendari.core.spec.is_spdx_expression",
+      "before": "expect_term = False",
+      "after": "expect_term = None",
+      "reason": "expect_term is only read as a truth value (`if expect_term`, `not expect_term`), where None reads as False",
+      "hash": "ce5fbdf8d14c"
+    },
+    {
+      "function": "mendari.core.spec.is_spdx_expression",
+      "before": "if position + 1 < len(tokens) and tokens[position + 1] == \"WITH\":",
+      "after": "if position + 2 < len(tokens) and tokens[position + 1] == \"WITH\":",
+      "reason": "the two differ only when WITH is the last token, which is refused either way: here for want of an exception, or next as an operator that is not AND or OR",
+      "rests_on": [
+        "mendari.core.spec._SPDX_ID"
+      ],
+      "hash": "ee770d5e9fad"
+    },
+    {
+      "function": "mendari.core.spec.version_key",
+      "before": "parts = (part.lstrip(\"0\") for part in re.findall(r\"\\d+\", version.split(\"-\")[0]))",
+      "after": "parts = (part.lstrip(\"XX0XX\") for part in re.findall(r\"\\d+\", version.split(\"-\")[0]))",
+      "reason": "lstrip takes a set of characters: 'XX0XX' strips X and 0, and a run of digits holds no X",
+      "hash": "e51d0f5fe782"
+    }
+  ],
+  "unmutated": [
+    {
+      "function": "mendari.core.spec.ActionSpec._arguments_schema",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_arguments_schema`, which mutmut mutates",
+      "hash": "66ceed910ad7"
+    },
+    {
+      "function": "mendari.core.spec.ActionSpec._described",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_description`, which mutmut mutates",
+      "hash": "a64c73abb4c8"
+    },
+    {
+      "function": "mendari.core.spec.ActionSpec.free_text",
+      "reason": "a property, which mutmut does not mutate since it is decorated: it only hands the model to `_free_text`, which mutmut mutates",
+      "hash": "fecd2c69659c"
+    },
+    {
+      "function": "mendari.core.spec.AgentManifest._code_systems",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_code_systems`, which mutmut mutates",
+      "hash": "2420dc6044e9"
+    },
+    {
+      "function": "mendari.core.spec.AgentManifest._cross_references",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_cross_references`, which mutmut mutates",
+      "hash": "e2af6acca1ff"
+    },
+    {
+      "function": "mendari.core.spec.AgentManifest._id",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_id`, which mutmut mutates",
+      "hash": "1373da5db02c"
+    },
+    {
+      "function": "mendari.core.spec.AgentManifest._license",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_license`, which mutmut mutates",
+      "hash": "37bfc308d3f4"
+    },
+    {
+      "function": "mendari.core.spec.AgentManifest._spec_version",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_spec_version`, which mutmut mutates",
+      "hash": "99bd1e20ada4"
+    },
+    {
+      "function": "mendari.core.spec.AgentManifest._version",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_version`, which mutmut mutates",
+      "hash": "9239a02a7593"
+    },
+    {
+      "function": "mendari.core.spec.AgentManifest.labels",
+      "reason": "it only reads a question's labels (`Question.labels`, whose work `_labels_in_order` does), and none of mutmut's operators changes a subscript or an attribute",
+      "hash": "473e50248514"
+    },
+    {
+      "function": "mendari.core.spec.Condition._something_to_match",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_condition`, which mutmut mutates",
+      "hash": "187e0531d650"
+    },
+    {
+      "function": "mendari.core.spec.Policy._label_thresholds_ordered",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_label_thresholds`, which mutmut mutates",
+      "hash": "ac3986273f04"
+    },
+    {
+      "function": "mendari.core.spec.ProviderSlot._default_exists",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_default`, which mutmut mutates",
+      "hash": "0b1f7c963e12"
+    },
+    {
+      "function": "mendari.core.spec.ProviderVariant._no_deployment_env",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_variant_env`, which mutmut mutates",
+      "hash": "3c236a140274"
+    },
+    {
+      "function": "mendari.core.spec.Question._implied_criteria",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands what the model is given to `_with_implied_criteria`, which mutmut mutates",
+      "hash": "1e4e9ea3b8bc"
+    },
+    {
+      "function": "mendari.core.spec.Question._labels",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_labels`, which mutmut mutates",
+      "hash": "ae75347b3504"
+    },
+    {
+      "function": "mendari.core.spec.Question._levels",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_levels`, which mutmut mutates",
+      "hash": "7d5cc255b62f"
+    },
+    {
+      "function": "mendari.core.spec.Question._named_labels",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_names`, which mutmut mutates",
+      "hash": "143c20f65a73"
+    },
+    {
+      "function": "mendari.core.spec.Question.labels",
+      "reason": "a property, which mutmut does not mutate since it is decorated: it only hands the model to `_labels_in_order`, which mutmut mutates",
+      "hash": "0ba2d11803cb"
+    },
+    {
+      "function": "mendari.core.spec.Rubric._fields",
+      "reason": "a field validator, which mutmut does not mutate since it is decorated: it only hands the field's value to `_checked_context_fields`, which mutmut mutates",
+      "hash": "d048dff896e7"
+    },
+    {
+      "function": "mendari.core.spec.RubricCriterion._scale",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_scale`, which mutmut mutates",
+      "hash": "ccf15c971fdc"
+    },
+    {
+      "function": "mendari.core.spec.Thresholds._ordered",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_thresholds`, which mutmut mutates",
+      "hash": "27b97ebdedb6"
+    },
+    {
+      "function": "mendari.core.spec.WrittenOutput._one_source",
+      "reason": "a model validator, which mutmut does not mutate since it is decorated: it only hands the model to `_checked_output`, which mutmut mutates",
+      "hash": "4490ad3538e0"
+    },
+    {
+      "function": "mendari.core.spec.WrittenOutput.source",
+      "reason": "a property, which mutmut does not mutate since it is decorated: it only hands the model to `_output_source`, which mutmut mutates",
+      "hash": "0de7543b405a"
+    }
+  ],
+  "hangs": []
+}

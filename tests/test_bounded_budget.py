@@ -27,6 +27,7 @@ from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError
 from mendari.evals.behaviour_tests import _outcome
 from tests.support.engine import SORTER_SCHEMA, pulled, sorter
+from tests.support.timing import time_bound
 
 EMOJI = "\U0001f600" * 10_000
 # Each takes about half a second on EMOJI and the nine stay within every cap (2,700 of 3,000).
@@ -36,9 +37,9 @@ SLOW = [rf"\W{{1,299}}{i}" for i in range(9)]
 # is, in the decision thread's CPU time (`time.thread_time`), never in wall time, which a loaded
 # machine stretches while the work stays the same (re-check 3: 7.40 s of wall time and 1.71 s of
 # the thread's CPU, at load 135).
-BOUND_S = 4.0
+BOUND_S = time_bound(4.0)
 # The wall time a decision may take however loaded the machine: past it, a hang, not a bound.
-HANG_S = 60.0
+HANG_S = time_bound(60.0)
 
 
 def long_message(schema: dict[str, Any]) -> None:
@@ -130,7 +131,8 @@ def test_a_schema_that_fans_out_without_patterns_stops_at_the_budget(tmp_path: P
         } | {"t24": {"minLength": 1}}
 
     agent = pulled(sorter(tmp_path, schema=fan_out))
-    assert timed(agent, {"message": "my bill"})[1] < 1  # without the field, nothing fans out
+    # Without the field, nothing fans out.
+    assert timed(agent, {"message": "my bill"})[1] < time_bound(1)
     result, took = timed(agent, {"message": "my bill", "note": "x"})
     assert took < BOUND_S and stopped_for_a_person(result)
 

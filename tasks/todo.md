@@ -49,7 +49,84 @@ automated.
     straight and through PgBouncer in transaction mode; today's figures recorded (#390). A
     signed-in decision costs 30 round trips, 10 under the chain's lock; a ratchet holds the
     statements under the lock at all 98 places in the required test job.
-  - [ ] Branch coverage, and a mutation score for the pure gate code, with floors.
+  - [x] Branch coverage, and a mutation score for the pure gate code, with floors. Branch
+    `eng/e0-test-measures` (2026-11-29): its engineer's session ended; taken over, reviewed
+    and finished; reviewed again (2026-11-30) and its eleven findings fixed; re-checked
+    (2026-11-30) and those eleven fixed too; re-checked again (2026-11-30) and its nine
+    findings fixed (2026-12-01 to 12-03, a session lost to an outage in between); re-checked a
+    third time (2026-12-03) and its seven findings fixed (2026-12-03); re-checked a fourth time
+    (2026-12-03) and its seven findings fixed (2026-12-03); a fifth time (2026-12-03) and its
+    five findings on the branch fixed (2026-12-03); a sixth time (2026-12-03 to 12-04) and its
+    nine findings fixed (2026-12-04); a seventh time (2026-12-04) and its nine findings fixed
+    (2026-12-04); an eighth time (2026-12-04) and its seven findings fixed (2026-12-04), by the
+    tenth fix round; a ninth time (2026-12-04) and its four findings fixed (2026-12-04), by the
+    eleventh fix round. Then made smaller, as the owner decided (2026-12-04, the twelfth fix
+    round): seven re-checks had each found one to three Lows and several nits in the checks that
+    had become parsers of open-ended languages (workflows, shell, Docker and skopeo commands,
+    the prose of a comment), so those were replaced by structural checks, each judged against
+    the checks' threat model, stated in the same words in each check's record: CI's Postgres
+    held by a data file (`tests/baselines/postgres.json`), a plain search of the files that name
+    one, and the suite's own question to the server it runs on, once a session; the mutation
+    job's times held as data (`tests/baselines/mutation_job.json`), read by no reader of prose.
+    The one scoped review against that threat model (2026-12-04) verified every check and found
+    two honest-contributor bugs (`--collect-only` and mutation sessions inheriting an exported
+    `MENDARI_TEST_DATABASE_URL`; `POSTGRES_IMAGE` matching percent-encoded or punctuation
+    passwords in `postgresql://` URLs), both fixed in place; merged `main` (0.2.2) into the
+    branch, wrapped 0.2.2's upper time limits in `time_bound()`, and re-took the coverage floors
+    from CI's 0.2.2 report. What the tests hold of each family, and no more:
+    the move rule's verdict held to its record by a property test over drawn changes,
+    definitions of different identity sharing a body among them, beside the one that holds no
+    order changes it, every way two moves relate held by a case, a move's least size held where
+    it falls, and every change the check reads decided in two orders; the mutation job's limits
+    held to its runs as recorded; every Postgres image a workflow, a compose file or CLAUDE.md
+    names the one recorded, and the server the suite runs on asked what it is; every run-time
+    namespace read named by its kind; code only `python -O` runs passed by one rule; the package
+    on disk held to HEAD byte for byte, for a change and for the threshold's evidence. What is
+    left is stated as a limit in each check's record. Pull request #397, on 0.2.2.
+    `core/` 96.50% of statements and 92.75% of branches (10,904 of 11,299 and 3,478 of 3,750), the
+    package 96.32% and 92.20% (39,882 of 41,406 and 12,132 of 13,158), from CI's report of the
+    pull request on 0.2.2 (run 47468540841), measured by the job `coverage-run` in three parts beside `test`, which runs as
+    before, untraced: in the eight runs of #397 whose jobs all ended (46405077805 to 47168921960,
+    as `.github/workflows/ci.yml` names them) the parts took 7.1 to 12.5 minutes and `test
+    (3.12)` 11.0 to 17.4, and `coverage` ended from 303 s before `test (3.12)` to 111 s after
+    it: in five of those runs a pull request waited no longer for it, in three up to 111 s
+    longer. A floor for each part, 0.1 point or two
+    statements or branches under its figure, whichever is more, and `slack` and `margin` held
+    as floors are; every file measured; the gate code run whole; the lines a change touches at
+    90%, by any line of a statement, what coverage does not measure named, and with no whole
+    definition or body a move brought (the same code on both sides as `ast` reads it, 20 letters
+    and digits of it or more, a body under the same kind of definition, either's old one gone, by its own name, from the file it
+    became and from all the change writes, whatever the change made of what it was in, under no
+    block it was not under, each part by what decides it, a handler and a case by those before
+    it too, and in no more functions), which definition a moved one was told from what the
+    change takes out and writes, whatever the order or the names of its files, found by its code
+    and not by how git's diff lines it up, and every change decided in two orders, each move named
+    (main's last 60 changes: median 95.7%, 11 under 90%), the change read as git's own defaults
+    write it whatever a machine's git settings, the repository's attributes or the machine's
+    environment say, git's output read as bytes, and what git or a file of the package holds
+    otherwise than both read it refused in words; every symlink in the package failing; no
+    statement of the package that cannot run (code Python's compiler drops, which coverage.py
+    counts nowhere), but a generator's idiom and code only `python -O` runs, and no run with
+    Python's optimizations on;
+    floors, threshold and records held against a pull request's base and against main. The gate code's mutation score 100%: 2,134 mutants, 2,119 killed, 15 equivalent with their reasons, over the bodies of every function mutmut mutates,
+    the validators' and properties' work included (the review found it covered none of it), and
+    the arguments of `len` and `isinstance` and the words of an f-string, which mutmut alone
+    leaves out (its 1,578; the job runs it through `scripts/run_mutmut.py`, and a `mutants/`
+    made otherwise fails), every literal in a function changed by some mutant; a
+    verdict taken from a session only as its own report confirms it, never from an exit code;
+    a mutant mutmut stops at its time limits, or whose verdict nothing confirms, run again
+    alone within the job's time and judged by that run, and one that hangs failing unless
+    recorded with its loop; 24 functions with no mutant recorded with why; each record tied by
+    a hash to the code its reason rests on, which its function must reach or be reached by,
+    and each one a pull request adds listed for its reviewer; the code at module and class
+    level held by `tests/test_gate_constants.py`, each class whole as written (each field's
+    type and constraints among it) and each value at module level as plain data of exactly its
+    kind, no lambda outside a function's body, no function, class or lambda's default in a
+    function's body, no triple-quoted string in a function but its docstring, no annotation that
+    runs, and what a field's type decides held by behaviour too; all that mutmut never mutates, and
+    what holds each, in `scripts/check_mutants.py`. The job `mutation` on every change, its runs'
+    times recorded in `tests/baselines/mutation_job.json`.
+    Still to do: `coverage` and `mutation` made required checks of main once this merges.
   - [x] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes (#394, merged 2026-11-29): cosign keyless and
     build provenance on each image by digest, PyPI published last, a job `verify-release`
@@ -98,11 +175,11 @@ automated.
     should. Checked first that a preview has a database of its own: a decision made on one
     preview is absent from the next one's, and a preview whose Neon branch cannot be made
     fails to deploy rather than falling back to production's database.
-- [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table. Built on
-  branch `eng/e1b-bounds` (2026-11-29): its first engineer's session ended with the second half
-  unrun; taken over, reviewed, finished and measured (ADR-0029, "What building it found").
-  PR #395, draft; the version is 0.2.2 on the branch, and the older-releases job runs the
-  released 0.2.1 too, at this release's mark, both ways (going back to it).
+- [x] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table, released.
+  Built on branch `eng/e1b-bounds` (2026-11-29): its first engineer's session ended with the
+  second half unrun; taken over, reviewed, finished and measured (ADR-0029, "What building it
+  found"). PR #395, merged on 2026-12-04 (`c38935de`); the older-releases job runs the released
+  0.2.1 too, at this release's mark, both ways (going back to it).
   - [x] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder (`tests/test_bounds.py`).
   - [x] Two pools: four for reads, two for writes.
@@ -200,8 +277,14 @@ automated.
     POST of an explicit click made after showing the refusal (never on automatic retries or
     subsequent slices); and the changelog, ADR-0029, runbook, guides, `errors.py`, and lessons
     are updated.
-  - [ ] A focused re-check of the twelfth round; merge; release 0.2.2 (the first signed
-    release: the owner approves `ghcr`, then `pypi`).
+  - [x] Tenth re-check (focused, 2026-12-04): clean (0 in-scope defects, 0 nits; 18 adversarial
+    probes and 32/32 mutations passed). Merged PR #395 (`c38935de`), released `v0.2.2` on
+    2026-12-04 (first signed release; owner approved `ghcr` and `pypi`, run `47461580449`):
+    `verify-release` passed all 13 checks (PyPI wheel and sdist digests + Sigstore provenance,
+    clean install passes `mendari test`, GHCR `v0.2.2` and `v0.2.2-sources` indexes + SPDX SBOMs
+    + keyless cosign signatures + build provenance + anonymous `linux/amd64` and `linux/arm64`
+    pulls reporting 0.2.2); hosted engine on 0.2.2, ready; docs site redeployed from `main`
+    (run `47467477534`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
     patterns counts only their own work. Today a garbage collection that falls on the deciding
     thread counts in it (about a hundredth of the second on a server), and so does the pace of

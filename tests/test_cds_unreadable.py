@@ -473,6 +473,7 @@ def test_no_provider_runs_when_the_record_is_unreadable(monkeypatch: pytest.Monk
     assert asked == []
     assert result.outcome is Outcome.ABSTAIN and result.recommendation is None
     assert result.reasons == ("could not read conditions: timeout",)
+    assert result.rule is None  # no rule of the policy decided it
     assert result.unreadable == (("conditions", "timeout"),)
     assert result.fallback == decision.agent.manifest.policy.fallback
     assert task["description"] == result.fallback  # the Task is the agent's fallback

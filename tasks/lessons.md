@@ -503,6 +503,33 @@ from the log's lines themselves, not from a count of them.
 `prove/stress.sh` and `sweeps/full-pg.sh` of the hand-over: a failed round's output is kept
 beside the log, and a label already used is refused.
 
+## 2026-11-30 - testing
+
+### What happened
+A re-check of the tests' measures found the mutation check counting a mutant mutmut had stopped
+at its time limit as killed, and a crash of mutmut's own runner too: on a busy machine three
+mutants no test kills passed at 100%. The coverage check excused new code as "moved" when the
+same change removed an identical twin elsewhere, and named none of the lines it left out.
+
+### Root cause
+What the harness reported was taken for the verdict of what it measures: a limit reached and a
+crash said something of the machine, not of the tests; a match of text said nothing of where
+the code came from. And the limit was biased: a survivor runs all its tests, a killed mutant
+stops at its first failure, so load stops survivors first.
+
+### Rule
+A check's verdict comes only from what it measures. A limit reached, a crash or a heuristic's
+match is no verdict until measured again where the doubt cannot hold (alone, its limit set from
+the same tests on the code as it is, there and then), and fails if it stays unresolved. A rule
+that excuses something names each thing it excused, in the report a reviewer reads.
+
+### Verification
+`scripts/check_mutants.py` runs every stopped mutant again alone, and fails a crash
+(`tests/test_mutation_score.py`, `test_a_mutant_mutmut_stopped_is_judged_only_by_its_tests_run_again_alone`);
+`scripts/check_coverage.py` takes as moved only whole definitions or bodies, the same on both
+sides, and names each (`tests/test_coverage_floors.py`,
+`test_new_code_is_not_passed_as_moved_by_removing_its_twin`).
+
 ## 2026-11-29 - process
 
 ### What happened
@@ -525,6 +552,32 @@ edit loop only, as the incremental one is.
 
 ### Verification
 The command log shows the whole-tree, `--no-incremental` run before each `git push`.
+
+## 2026-11-29 - testing
+
+### What happened
+The gate code's mutation score was reported as 100%, and row 12 of the standard as held. A
+review found the score left out every pydantic validator and property of `core/spec.py` and all
+the code at module and class level: mutmut 3 makes no mutant of a decorated function, nor of
+anything outside a function. Hand-made mutants there survived every test in the suite, one of
+which let an agent naming a deployment secret load. The coverage rule beside it saw only a
+statement's first line.
+
+### Root cause
+A tool's figure was taken for what it claimed to measure. What the tool cannot reach was not
+listed, so nothing failed where it was blind, and a 100% read as complete.
+
+### Rule
+Before a measure is reported, list what its tool cannot see (for mutmut: decorated functions,
+module- and class-level code, `len`/`isinstance` arguments; for coverage.py: a statement's
+continuation lines, exclusions, folders without `__init__.py`), and make the check fail on each
+such place unless it is recorded with why, or held some other way. Say what the figure covers
+in the same sentence as the figure.
+
+### Verification
+`scripts/check_mutants.py` fails on a function with no mutant and no record;
+`tests/test_gate_constants.py` holds what mutmut does not reach; `scripts/check_coverage.py`
+fails on an unmeasured file and maps every changed line to its statement.
 
 ## 2026-11-29 - testing
 
@@ -1617,3 +1670,358 @@ measured before it is written, and the commit says how; one that was not measure
 ### Verification
 The commit that edits a root file names each such fact and the check behind it, as the wave 6
 phase 5A commits do.
+
+## 2026-12-03 - testing
+
+### What happened
+The record of the gate code's mutation testing (`scripts/check_mutants.py`, "What the score
+covers") said it listed all that mutmut 3.8.1 never mutates. Each review of wave E0 found a kind
+it left out: the arguments of `len` and `isinstance` (the third re-check), an f-string's words
+and a triple-quoted string (the fourth), and, in the round that fixed those, an f-string with no
+words at all, found only when the new operator was compared with mutmut's own on every plain
+string of the package.
+
+### Root cause
+A claim that a list was complete ("all that the tool never does") was held by naming the kinds
+found so far, so each list was as complete as the search that made it; and the operator written
+to close one gap was first trusted on a sample.
+
+### Rule
+Hold a claim of completeness by a test over the thing itself, not over the list: here, every
+literal in a function of the gate code (each run of a string's words, each f-string with none,
+each number, each truth value) is changed by some mutant the job's mutmut makes, read with
+mutmut's own `create_mutations`, so a kind nobody has named fails by its line. When code imitates
+a tool (an operator added to mutmut's), test it against the tool's own on every input the code
+base holds, not on a sample.
+
+### Verification
+`tests/test_mutation_score.py`: `unchanged_literals`, which the test over every literal runs on
+the gate code, names none of its places; without the f-string operator (`words=False`) it names
+199. `test_an_f_string_s_words_are_changed_as_mutmut_changes_a_plain_string_s_text` compares the
+operator's texts with `operator_string`'s for each run of words of the gate code's f-strings, and
+for each of its plain strings that could be such words.
+
+## 2026-12-03 - testing
+
+### What happened
+The move rule of `scripts/check_coverage.py` takes moved code as moved only where its old
+definition is gone, looked for by name. Each re-check of wave E0 found one more way a change
+hides the old one under another name: its file renamed (the fourth re-check), then the class
+around it renamed (the fifth). Each fix followed the one rename it was shown.
+
+### Root cause
+The rule identified a definition by its whole dotted name in its file, every part of which the
+same change can rename, remove, add or move; a fix that follows one part leaves the others.
+
+### Rule
+Before fixing a check that identifies a thing by a name, write down every way one change can
+alter each part of that name (here: the file, each class or function around the definition,
+each block around it; renamed, removed, added, rewritten or moved, alone or together), choose
+the identity none of them alters (here: the definition's own name, in the file the old one
+became or wherever the change writes one), say where that is coarser and fails closed, and make
+each shape a test case, so that the next review finds the family closed, not one more case of it.
+
+### Verification
+`tests/test_coverage_floors.py`: `NOT_MOVED` names the family's 21 shapes of class, function and
+block (15 of them passed as moves at d84de3a0; the file's three are the sixth fix round's cases),
+each case's code compiled first;
+`test_a_definition_moved_out_of_a_renamed_class_or_function_is_still_moved` holds an honest move
+out of a renamed class or function, and
+`test_a_definition_moved_beside_another_of_its_own_name_is_new_code` holds the coarser side, as
+the record states it.
+
+## 2026-12-04 - testing
+
+### What happened
+The coverage check read `git diff` as git wrote it on the machine at hand. The sixth re-check of
+wave E0 found that a path git quotes (a name outside ASCII) was held by no file, so a module none
+of whose lines ran passed; that a name with a space failed as "not measured"; and that prefixes
+set in git's config held no line. Trying every setting git has for a diff found more: context
+between close hunks ended the check in a traceback; a `-diff` attribute, which a pull request's
+own `.gitattributes` can give, or a small `core.bigFileThreshold` made git write "Binary files
+differ" and hold nothing; a text conversion wrote other lines; another algorithm, or the indent
+heuristic off, took other lines as added than CI does. And `str.splitlines` split git's lines,
+and mutmut's, at characters neither splits at, ending the check in a traceback.
+
+### Root cause
+A reader of another program's output relied on that program's defaults where it ran, and on
+Python's idea of a line, instead of asking for the format it reads.
+
+### Rule
+When a check reads another program's output, list every setting, attribute and environment
+variable that changes what it writes, ask for each explicitly (a flag overrides the program's
+config; where its environment overrides a flag, as `GIT_DIFF_OPTS` does `--unified`, clear the
+variable), split at the program's own line ending, refuse with words naming the input anything
+not in the format asked for, and hold each setting with a test made under it.
+
+### Verification
+`scripts/check_coverage.py`: `diff_arguments` and `_path_of`; `tests/test_coverage_floors.py`:
+`GIT_SETTINGS` (fifteen settings, each a change made for real under it),
+`test_a_change_is_read_alike_whatever_git_s_environment_says`,
+`test_a_file_is_held_by_its_name_whatever_git_would_quote_or_end_with_a_tab`,
+`test_a_line_is_what_git_ends_at_a_newline`; `scripts/check_mutants.py`: `mutation_of`.
+
+## 2026-12-04 - testing
+
+### What happened
+The coverage check's record said that the floors measure the code two of the move rule's limits
+let through after a `return`. Python's compiler drops code that cannot be reached, and
+coverage.py counts no statement of it, so nothing measured it, however much there was. In the
+same round, the annotations test followed a gate function through every module that imports it,
+and not a gate module: the same family, one level up, for the third review running.
+
+### Root cause
+A backstop was named in the record without being run on the case it was said to cover; and a
+rule that follows a value through names followed the value, not what holds it.
+
+### Rule
+When a record says something is measured or held by another check, run that check on the case
+once and keep the run as a test; where it cannot see the case, close it by a rule or say that
+nothing measures it. A rule that follows a value follows every name that can hold it, its
+containers too (a module that holds a function, a package that holds the module), and reads
+names as the language binds them, scope by scope, so that following more costs no honest code.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_code_that_cannot_be_reached_is_no_statement_to_coverage`
+reads the record's two cases with `statements_of`; `test_code_that_cannot_run_fails_wherever_it_stands`
+holds the rule that closed it (`unreachable`), which cost none of main's 177 changes.
+`tests/test_mutation_score.py`: `NAMED_SO` (the gate module named otherwise, a module of gate
+functions as a value) and `SHADOWED` (names a scope binds otherwise, which pass).
+
+## 2026-12-04 - process
+
+### What happened
+Several rounds of review of wave E0 each closed the case a re-check showed and left its sibling,
+and the records then said the family was closed. The seventh re-check found nine more: git's
+output read as text, so a carriage return made lines git never wrote; git run with this machine's
+environment but one variable, so `GIT_LITERAL_PATHSPECS` hid a change; the move rule's verdict
+set by the order of the diff's files (a copy nothing ran passed as moved where its file came
+first); a symlinked folder measured by nothing; the readers of the job's times reading a few
+spellings, so "12 min" or "twelve minutes" passed; the one-Postgres test seeing only `docker run`
+of an image named exactly `postgres`.
+
+### Root cause
+Each fix listed the shapes it had seen, so the next shape was unlisted, and passed.
+
+### Rule
+Close a family by refusing what the check cannot read or does not expect, not by listing more
+shapes: read another program's output as bytes and refuse what is not in the format asked for;
+build its environment from an allowlist, not by clearing variables one at a time; account for
+every number, unit and named thing in a record a test reads, and fail on any other; account for
+every image, tool and command a workflow could start something with. Where a rule picks among
+candidates, decide from sets, never from an order (a file's name, a list's), and hold it with a
+property test that permutes the order. Then measure what each refusal costs on main's history
+and on the code as it is, and say where it would cost an honest change. Never write that a
+family is closed beyond what a test holds; state what is left as a limit, where a reader looks.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_no_order_and_no_name_of_the_diff_s_files_changes_a_verdict`
+and `read_in_every_order` (every change the move tests make), `test_git_runs_in_an_environment_of_its_own`,
+`test_a_line_git_does_not_write_between_hunks_is_refused`; `tests/test_mutation_score.py`:
+`unread_figures`, `namespace_reads` and `NAMESPACES_READ`; `tests/test_supply_chain.py`:
+`test_another_postgres_started_any_way_fails_and_a_mention_that_starts_none_passes`.
+
+## 2026-12-04 - testing
+
+### What happened
+A commit stated a property test's power as measured in twenty random local runs: "the 2,000 a run
+find the first in every run and the second in about seven runs in ten". On GitHub, Hypothesis
+loads its `ci` profile, which sets `derandomize`: every run of CI draws one fixed set of examples,
+seeded from the test's own source, the same set until the source changes. CI's power was not a
+rate but one draw, made when the source last changed: that set found the first rule at draw 165,
+and never the second (the eighth re-check's finding 2).
+
+### Root cause
+A figure measured in one kind of run (random, local) was written as a figure of every run, CI's
+included, without saying which runs it described.
+
+### Rule
+A property test's power measured in random local runs does not describe CI, where Hypothesis
+derandomizes. State what CI draws: one fixed set, seeded from the test's source, its decorators and
+docstring included, until any of it changes. Measure that set with `CI=true`, and record the figure
+where the record does not change the seed it describes (a comment above the decorators); label every
+other figure with the runs it describes. Where a class of defect matters on every real input, hold
+it there too, not only in a sample: the coverage check decides every change it reads in two orders
+of its files.
+
+### Verification
+`tests/test_coverage_floors.py`: the docstrings of the two property tests and the comments above
+them; `test_a_verdict_bound_to_the_order_or_the_names_of_the_files_ends_the_check_in_words`
+(`decided_twice`).
+
+## 2026-12-04 - testing
+
+### What happened
+The move rule's property test held that no order and no naming of a change's files changes the
+verdict, and nothing held that the verdict was right: two moves of the same lines dropped each
+other in every order alike, and an honest move counted as new code (the eighth re-check's finding
+1). A property test that holds the verdict to an oracle then found, in its first runs, a defect no
+review had: two definitions moved together, their order swapped, and one of them counted as new
+code, since a matcher's blocks keep the order of both sides. Its domain left out what a diff does
+with lines definitions share; a probe made with git found that too (a decorator two classes share,
+aligned as unchanged, cut a moved class, and 14 of #388's moves counted in part as new code), and
+the rule now finds a move by its code, not by how the diff lines it up.
+
+### Root cause
+A rule was tested for an invariant of its output, never for its output.
+
+### Rule
+Hold a rule's output to an oracle written from its record, for inputs drawn so that the right
+answer is known by construction (each definition's identity, not the rule's own machinery), and
+state the oracle's domain: what it draws, and what it does not, and widen it to what real inputs
+hold (lines two definitions share), measuring on history what the domain left out. An invariant
+(order, naming) is held beside it, never instead of it.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_the_move_rule_s_verdict_is_the_one_its_record_gives` (it
+fails on b89c0fff's rule, on the reviewer's tried fix of it, and on the same rule with moves found
+by runs, and passes on 100,000 drawn changes of this rule).
+
+## 2026-12-04 - process
+
+### What happened
+The tenth fix round of E0 named the compose file in ci.yml's sandbox steps (`docker compose -f
+docker-compose.yml ...`, the eighth re-check's finding 4) and pushed it after running only the
+three test files it had changed. Two other tests pin those steps' commands word for word
+(`tests/test_ehr_baseline.py`, `tests/test_cds_client_sandbox.py`), and CI's `test (3.12)`,
+`coverage-run (1)` and `coverage-run (3)` failed on them at fc434ec5. The whole suite had been
+started locally twice since, and stopped each time before it ran.
+
+### Root cause
+The tests that read a workflow are not only the workflow's own: a feature's tests pin the steps
+that run that feature, in files named after the feature. A run of the changed files' tests, or of
+the 2026-10-07 lesson's repository-wide files, includes none of them.
+
+### Rule
+A commit that changes a line other files' tests may read (a workflow's step, a compose file, a
+command in the docs) is followed by the whole suite before it is pushed, or each changed line is
+looked for in `tests/` first (`git grep -F` on the line's words). A local run that was stopped
+counts as not run.
+
+### Verification
+Before such a push, the command log shows the whole suite passing at that commit, or the `git
+grep` of each changed line and the tests it found passing.
+
+## 2026-12-04 - testing
+
+### What happened
+The tenth fix round widened the move rule's verdict property to what real changes hold (lines two
+definitions share) and found two defects with it. The ninth re-check then found a third the
+property could not draw: a new definition whose short body (`return None`, `pass`) equalled a
+deleted one's, under any name, passed as moved. Every drawn body held its own definition's tag, so
+no two definitions of different identity ever shared a body, and that is exactly where a rule that
+decides by the body can be wrong.
+
+### Root cause
+The domain was widened toward the cases the rule was built for (moves git lines up otherwise), not
+toward the cases where the rule's reading and the truth part: inputs the rule reads alike whose
+identities differ.
+
+### Rule
+When a property's domain is drawn or widened, draw the cases where the rule under test and the
+truth can part: for each thing the rule reads (a body, a name, a line), draw inputs of different
+identity that read alike there, and inputs of the same identity that read otherwise. The oracle
+knows each input by what the draw made it, and gives the record's verdict, stated limits included,
+where the record says the rule cannot tell them apart.
+
+### Verification
+`tests/test_coverage_floors.py`: `test_the_move_rule_s_verdict_is_the_one_its_record_gives` draws
+two shapes under the least size whose bodies hold no tag, and definitions written from nowhere as
+twins of found ones; it fails on eb5628d5's rule.
+
+## 2026-12-04 - process
+
+### What happened
+410bd39b replaced the move rule's runs of lines with a pairing by code. Its message named one guard
+of the runs it removed (a run held a definition whole), and the others went with the mechanism
+unnamed: among them the least size a move held (`MOVED_CHARACTERS`, 20 letters and digits), whose
+loss let three new definitions pass as moved (the ninth re-check's finding 1, a Low).
+
+The eleventh fix round, writing that rule down, then did the same once more: its first reading of
+skopeo, per command, dropped two guards of the token scan it replaced (a command naming Postgres
+failed; `skopeo copy` was read after another program, `xargs`), and running each new case through
+the old reading and the new, before the push, showed it.
+
+### Root cause
+The new mechanism was checked against what it was built to fix, not against what the old one
+refused.
+
+### Rule
+When a mechanism is replaced, list every guard of the old one (each condition that made it refuse
+something) and, in the commit, carry each across by name or remove it in words with its reason.
+Then hold each carried guard by a case that fails without it, and run every case either reading
+has through both: a case the old reading fails and the new one passes is a guard dropped.
+
+### Verification
+The eleventh fix round's commit messages list the guards of the runs (the move rule's least
+size), of `git status` (the disk held to HEAD) and of the scan of a script's words for `skopeo
+copy`, each with what became of it; `LEAST_SIZE` and the not-HEAD table in
+`tests/test_coverage_floors.py`, and `ANOTHER_POSTGRES` in `tests/test_supply_chain.py`, hold
+them; `fails-before/old_functions_f2.py` in the round's hand-over runs the new cases through the
+old reading.
+
+## 2026-12-04 - architecture
+
+### What happened
+Two readings trusted a tool's account of a thing instead of the thing. The coverage check held the
+package on disk to HEAD by `git status`, which says nothing of a file the index marks
+`--assume-unchanged` or `--skip-worktree`, nor of one a clean filter makes look committed (the
+ninth re-check's finding 4). And the one-Postgres test split a step's script with `shlex`, which
+reads a comment with `readline` and takes its newline too: the command on the line after a comment
+was read as words of the commented one, so a `docker run` of another Postgres there passed, and a
+build in `release.yml` was never read (found in the eleventh fix round).
+
+### Root cause
+Each reading relied on another program's summary or splitting, whose own state, configuration and
+corner cases were not the reading's.
+
+### Rule
+Hold a thing by its content where it can be read (hash the bytes and compare them with the
+commit's), and where a library splits it, hold the library's reading at each seam the language has
+(a comment's line end, an escaped newline, a quote) with a case that would hide a command there.
+
+### Verification
+`tests/test_coverage_floors.py`: the not-HEAD table (the two bits, a deleted file under
+`--skip-worktree`, a clean filter, each asserting `git status` says nothing); `tests/test_supply_chain.py`:
+"16.15 started on the line after a comment", and the control whose `skopeo --version  # ...` is
+followed by the build it reads.
+
+## 2026-12-04 - architecture
+
+### What happened
+Seven re-checks of wave E0's branch each found one to three Lows and three to eight nits, most of
+them in checks that had become parsers of open-ended languages: the one-Postgres test read GitHub
+workflows, shell, Docker and skopeo commands and local actions; a test of the mutation job read
+every number and unit of time in the English of a YAML comment. Each fix made the parser bigger,
+and the next reviewer, trying to break it, found one more shape it missed. The owner decided to
+replace them with structural checks (the twelfth fix round).
+
+### Root cause
+A check that is an open-ended parser, judged by an adversarial reviewer, does not converge: the
+language always has one more way to write the thing, and the reviewer's task is to find it. The
+property each parser served (CI tests the Postgres the installs ship; the job's limits fit its
+recorded times) was held at the wrong place: in the text that might bring it about, not where it
+holds.
+
+### Rule
+Check the property where it matters, not every way a file could be written to reach it: ask the
+server the tests run on what it is; keep a figure a test holds as data, read as data, never out
+of prose. Keep a static check plain (a search, an equality) for the honest mistake, and judge
+every check against the stated threat model: honest contributors make mistakes; CI's clean
+checkout is the authority; a change written on purpose to get around a check is for code review.
+When a review finds a shape a parser in a check misses, first ask whether the property can be
+held directly; if it can, that is the fix, not the shape.
+
+### Verification
+`tests/conftest.py` (`pytest_sessionstart`, `not_the_installs_postgres`), with
+`tests/baselines/postgres.json`; `tests/test_supply_chain.py`,
+`test_every_postgres_image_named_is_the_one_the_installs_ship`; `tests/baselines/mutation_job.json`
+and `tests/test_mutation_score.py`, `test_the_most_mutants_run_again_fit_the_job_at_every_time_recorded`;
+`tests/test_checks_threat_model.py`, which holds the threat model to one wording in each record.
+
+### Supersedes
+The parts of the lessons above that close a family by reading every shape of a workflow or a
+comment ("account for every number, unit and named thing in a record a test reads"; "account for
+every image, tool and command a workflow could start something with"; the `shlex` seam): those
+readers are gone, and the verifications that name `unread_figures`, `ANOTHER_POSTGRES` or the
+one-Postgres test name tests this round removed.

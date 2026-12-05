@@ -48,12 +48,13 @@ from mendari.providers import deadline, http, llm, pace
 from mendari.providers.base import measuring
 from mendari.providers.rules import RulesProvider
 from tests.support.engine import pulled, sorter
+from tests.support.timing import time_bound
 from tests.test_account_pace import Clock
 from tests.test_usage_ledger import completion, even, gateway
 
 # What a block's own bookkeeping, and a measure's own reads of the clock, may come to: far under
 # anything spent here on purpose, far over two reads of a clock.
-NOTHING_S = 0.02
+NOTHING_S = time_bound(0.02)
 MESSAGE = {"message": "I have a question about my last bill."}
 
 

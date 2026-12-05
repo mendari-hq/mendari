@@ -82,6 +82,19 @@ uv run pytest -m browser    # if you touched the dashboard (once: uv run playwri
 - CI must be green before review. It covers tests on three Pythons, the browser suite, FHIR
   conformance, the sandbox end to end, security scans, the docs build and more.
 
+### What the tests themselves are held to
+
+CI measures the tests too: branch coverage of the package, held to floors that only rise, with
+the lines a pull request touches required to run (`scripts/check_coverage.py`); the mutation
+score of the gate code, `core/policy.py` and `core/spec.py` (`scripts/check_mutants.py`); and
+the suite on the Postgres the installs ship (`tests/baselines/postgres.json`). Each failure
+says why in words, and `tests/baselines/README.md` says how each figure is written.
+
+**The checks' threat model.** The checks are for honest contributors, who make mistakes, and
+CI's clean checkout of a change is the authority: what a check finds there is its verdict. An
+honest change that gets a wrong verdict is a defect of the check, and is fixed. A change
+written on purpose to get around a check is a matter for code review, not for the check.
+
 ### Pinned actions and images
 
 Actions, images and downloads are pinned, so a moved tag can't change what CI or the image runs
@@ -98,7 +111,14 @@ hand:
   does not see images in workflow `services:` or `docker run` lines, or the images an action
   pulls for itself (`release.yml`'s emulator, `setup-qemu-action`'s `image`, and builder,
   `setup-buildx-action`'s `driver-opts`), or the secret scan's gitleaks (`scripts/secret_scan.sh`,
-  its one pin), so check those by hand.
+  its one pin), so check those by hand. Postgres is one image in CI and in the installs,
+  recorded with what it says of itself in `tests/baselines/postgres.json`: move every Postgres
+  of `.github/workflows/`, of `deploy/site` and `deploy/onprem`'s compose files and of
+  `CLAUDE.md`'s command for the test container, and that file, together, in one pull request
+  (the file says how to read its two figures from the image). `tests/test_supply_chain.py`
+  fails until every Postgres image they name is the one recorded, a pull request of
+  Dependabot's that moves only the compose files among them; and the suite, wherever it runs on
+  Postgres, stops unless the server says it is that one.
 - **uv:** change `version:` in every `setup-uv` step and the `ghcr.io/astral-sh/uv` stage of the
   `Dockerfile` together.
 - **cosign:** a release signs its images and checks their signatures with it. Dependabot moves

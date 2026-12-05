@@ -1,0 +1,28 @@
+{
+  "format": "mendari-coverage/1",
+  "about": "Branch coverage of the package and of each part of it, as floors that only rise (scripts/check_coverage.py): `lines` is the share of statements the suite runs, `branches` the share of branches it takes, measured in CI's job `coverage-run` (the 3.12 suite on SQLite and Postgres, in parts), the subprocesses its tests start included. `margin` is the room `--update` leaves under a figure: `points`, or `count` statements (or branches) more unrun, whichever is more. `--update` writes the floors from CI's report; `changed` holds the lines a change touches.",
+  "margin": {
+    "points": 0.1,
+    "count": 2
+  },
+  "slack": 0.5,
+  "changed": {
+    "threshold": 90.0,
+    "complete": [
+      "src/mendari/core/policy.py",
+      "src/mendari/core/spec.py"
+    ]
+  },
+  "lowered": {},
+  "floors": {
+    "total": {"lines": 96.21, "branches": 92.1},
+    "core": {"lines": 96.4, "branches": 92.64},
+    "evals": {"lines": 96.66, "branches": 92.04},
+    "hub": {"lines": 93.93, "branches": 86.66},
+    "mendari": {"lines": 95.68, "branches": 91.45},
+    "providers": {"lines": 96.44, "branches": 91.52},
+    "sandbox": {"lines": 90.06, "branches": 77.31},
+    "server": {"lines": 97.0, "branches": 94.57},
+    "standards": {"lines": 97.36, "branches": 93.88}
+  }
+}

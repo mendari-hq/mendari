@@ -84,6 +84,7 @@ jobs:
       - name: The import contracts hold (pyproject.toml, [tool.importlinter])
         if: matrix.python == '3.12'
         run: uv run lint-imports
+      # Plain: the job `coverage-run` measures this suite, in parts beside this job.
       - if: matrix.python == '3.12'
         run: uv run pytest -n auto --dist loadscope
       - name: Core compatibility suite (Python 3.11 / 3.13)
@@ -111,7 +112,9 @@ jobs:
     # baseline (tests/baselines/bench_chain_ci.json, merged from this job's own measurements,
     # each kept as an artifact for that), each figure to its own runs' spread and never under
     # the spread runners showed in a day of this job (13%); at 1 ms a 4-CPU runner's figures are
-    # not steady, and are reported only (tests/baselines/README.md). Not a required check.
+    # not steady, and are reported only (tests/baselines/README.md). The benchmark reaches
+    # Postgres without the suite, after the suite's step, whose sessions asked the same server
+    # what it is (tests/conftest.py, tests/baselines/postgres.json). Not a required check.
     runs-on: ubuntu-latest
     timeout-minutes: 60  # the whole suite on Postgres under the ratchet, then the benchmark
     env:
@@ -208,6 +211,218 @@ jobs:
       - run: uv sync --locked
       - run: uv run playwright install --with-deps chromium
       - run: uv run pytest -m browser
+
+  coverage-run:
+    # The suite the job `test` runs on Python 3.12 (SQLite and Postgres, the lock ratchet on),
+    # under coverage.py, branches measured and the processes its tests start included
+    # (pyproject.toml, [tool.coverage.run]), for the job `coverage`. The tracer makes the suite
+    # about 1.8 times slower (21.6 minutes against 12.0 on one runner, 2026-11-29), so it runs in
+    # three parts side by side (`--suite-part`, tests/support/suite_parts.py), and the required
+    # job runs as it did, with no tracer. In the eight runs of pull request #397 whose jobs all
+    # ended, 2026-11-30 to 12-03 (46405077805, 46408169454, 46410896935, 46420929763,
+    # 46561890822, 47154763880, 47165065389, 47168921960), the parts took 7.1 to 12.5 minutes and
+    # `test (3.12)` 11.0 to 17.4, and their combining ended from 303 s before `test (3.12)` to
+    # 111 s after it: in five of those runs a pull request waited no longer for it, in three up
+    # to 111 s longer. No test holds a bound of time under the tracer (tests/support/timing.py).
+    # The browser suite is not measured: it reaches 2 statements and 3 branches the rest does
+    # not, for 4.7 minutes more, and its value is the console's JavaScript, which coverage.py
+    # does not see. Its parts are held by the job `coverage`, which fails when one did not
+    # succeed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_LOCK_RATCHET: check
+      PARTS: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # as `test`: its tests compare with the last release tag and the merge base
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16, as the job `test` does
+        run: |
+          docker run -d --rm --name mendari-pg \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
+            -c max_connections=400
+          for i in $(seq 1 30); do
+            docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          docker logs mendari-pg
+          exit 1
+      - name: Postgres 16 client tools, to match the service (a newer pg_dump writes settings 16 rejects)
+        run: |
+          if ! /usr/lib/postgresql/16/bin/pg_dump --version 2>/dev/null; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - run: uv sync --locked
+      - name: Part ${{ matrix.part }} of the suite, under coverage.py
+        env:
+          PART: ${{ matrix.part }}
+        run: uv run coverage run -m pytest -n auto --dist loadscope --suite-part "$PART/$PARTS"
+      - name: Keep what the part ran, for the job `coverage`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-data-${{ matrix.part }}
+          path: var/coverage/
+          include-hidden-files: true  # coverage.py's data files are named .coverage.*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Postgres container logs on failure
+        if: failure()
+        run: docker logs --tail 80 mendari-pg || true
+
+  coverage:
+    # Branch coverage held to floors that only rise, and the lines a pull request touched
+    # (scripts/check_coverage.py, tests/baselines/coverage.json): what the parts of the job
+    # `coverage-run` ran, the command line and servers their tests start included, put together.
+    # A figure under its floor fails; every file of the package is measured, no symlink is in
+    # it, every line and branch of the gate code runs, and no statement of the package is code
+    # that cannot run (which Python's compiler drops, and coverage.py would count nowhere), but a
+    # generator's idiom and code only `python -O` runs; the lines a pull request touched, read
+    # against its base and against main as git's own defaults write them (a pull request
+    # retargeted runs nothing again: GitHub's documented behaviour, not tried), git run in an
+    # environment of its own and read as bytes, and the code it only moved, found by its code and
+    # told from what it takes out and writes, 20 letters and digits of it or more, not counted,
+    # must run at the threshold, and every one in the gate code. What git writes, or a file holds,
+    # otherwise than git and Python both read it is refused in words, and so are a package whose
+    # Python on disk is not HEAD's byte for byte (whatever git's index says), a change the move
+    # rule would give two verdicts (it decides each in two orders of its files), and a run with
+    # Python's optimizations on. A floor that could rise more than `slack` fails on
+    # main and is a notice on a pull request (main's protection is not strict, as its ruleset said
+    # on 2026-12-03: two pull requests measured apart can together put main over it). The report
+    # is the job's summary; the HTML report, file by file, and the JSON one that `--update` writes
+    # floors from are its artifact. Not yet a required check: main's protection is to require it,
+    # with `mutation`, once both are merged, and until then a pull request they fail can still
+    # merge. A required check that is skipped passes (GitHub's documented behaviour, not tried),
+    # so it runs whatever the parts did (a job skipped for a part that failed would report
+    # success) and fails unless every part succeeded.
+    needs: coverage-run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Every part of the suite ran under coverage.py
+        env:
+          PARTS: ${{ needs.coverage-run.result }}
+        run: |
+          if [ "$PARTS" != success ]; then
+            echo "::error title=coverage::the parts of the suite under coverage.py ended: $PARTS"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the merge base with main, which a pull request's lines are read against
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: coverage-data-*
+          merge-multiple: true  # each process's file has a name of its own
+          path: var/coverage
+      - name: One report of what each process ran
+        run: |
+          uv run coverage combine
+          uv run coverage json
+          uv run coverage html
+      - name: The floors, and the lines this pull request touched
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: uv run python scripts/check_coverage.py ${BASE:+--base "$BASE" --base origin/main --pull-request} --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report, file by file
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-report
+          path: |
+            var/coverage/html/
+            var/coverage/coverage.json
+          if-no-files-found: ignore
+
+  mutation:
+    # The gate code's mutation score (scripts/check_mutants.py, tests/baselines/mutation.json):
+    # mutmut changes core/policy.py and core/spec.py one mutant at a time and runs the tests
+    # [tool.mutmut] selects that reach the function it changed. It runs through
+    # scripts/run_mutmut.py, which makes the mutants mutmut alone never makes, in the arguments of
+    # `len` and `isinstance` and of an f-string's words, and a mutants/ made otherwise fails. The
+    # tests run with Hypothesis's examples fixed, no test failed for its time and each mutant's
+    # temporary files apart (tests/conftest.py). A mutant that survives and is not recorded as
+    # equivalent fails, named by its function and its mutation; so does a record a test kills or
+    # that matches nothing, a record whose code changed since its reason was checked or that rests
+    # on code its function neither reaches nor is reached by, a function with no mutant and no
+    # record, a verdict that is not killed or survived, and a score under the floor. A verdict is
+    # taken from a session only as the session's own report confirms it
+    # (tests/support/mutant_sessions.py: pytest's exit status and how many tests failed), never
+    # from an exit code alone. A mutant whose tests mutmut stopped at its limits, or whose verdict
+    # nothing confirmed, is run again alone, and judged by that run, within what is left of the
+    # job's time (more than `MOST_RUN_AGAIN` stopped fail the run, each named); one that hangs
+    # there too fails unless a record names it with the loop it makes endless. On a pull request
+    # each record it adds, against its base or against main (a pull request retargeted runs
+    # nothing again: GitHub's documented behaviour, not tried), is listed in the summary for its
+    # reviewer, and fails unless it rests on code changed since that base. Not yet a required
+    # check: main's protection is to require it, with `coverage`, once both are merged, and until
+    # then a pull request they fail can still merge. It runs on every change: in each run recorded
+    # in tests/baselines/mutation_job.json (the job's times as GitHub records them), it took less
+    # time than `test (3.12)`, where that job ended. The job's time is shared so that it always ends
+    # in words: mutmut's step has a limit of its own, and the check, which runs even then (naming
+    # each mutant mutmut did not run), may run stopped mutants again alone only in what is left
+    # until a margin before the job's limit (`--budget`): a job cancelled at its limit names
+    # nothing (GitHub's documented behaviour, not tried). tests/test_mutation_score.py holds those
+    # limits and `MOST_RUN_AGAIN` to the longest runs recorded there. That GitHub runs the check
+    # once mutmut's step is ended by its limit was tried, in the run the file records as a trial.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: The job's start, from which the check is given what is left of its time
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the merge base, whose records a pull request's are compared with
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Each mutant of the gate code against the tests that reach it
+        timeout-minutes: 20
+        env:
+          PYTHONHASHSEED: "0"  # the order of tests that took the same time, and of sets they walk
+        run: uv run python scripts/run_mutmut.py
+      - name: Held to the floor, every survivor named, every record a pull request adds listed
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          budget=$(( STARTED + 28 * 60 - $(date +%s) ))
+          uv run python scripts/check_mutants.py --budget "$budget" ${BASE:+--base "$BASE" --base origin/main} --summary "$GITHUB_STEP_SUMMARY"
 
   demo-agent:
     # The bundled demo agent's data is reproducible from its script, and the agent validates,
@@ -358,10 +573,10 @@ jobs:
             echo "::add-mask::$key"
             echo "$name=$key" >> "$GITHUB_ENV"
           done
-      - run: docker compose --profile signin up -d --build --wait engine launcher engine-signin
+      - run: docker compose -f docker-compose.yml --profile signin up -d --build --wait engine launcher engine-signin
       - name: Wait until the workflow has seeded the demo agent's portal messages
         run: |
-          docker compose up -d workflow
+          docker compose -f docker-compose.yml up -d workflow
           for i in $(seq 1 60); do
             total=$(curl -s -H 'cache-control: no-cache' \
               'http://127.0.0.1:8080/fhir/Communication?_tag=https%3A%2F%2Fmendari.co%2Ffhir%2Fsandbox%7Csynthetic&_summary=count' \
@@ -390,7 +605,7 @@ jobs:
         # hook for the seeded messages with its own ES384 tokens, as an EHR does. Any answer but
         # a 200, a hook answer that is not CDS Hooks', or a card saying a read failed, fails the
         # job.
-        run: docker compose --profile signin run --rm -T --use-aliases cds-client
+        run: docker compose -f docker-compose.yml --profile signin run --rm -T --use-aliases cds-client
       - if: failure()
         run: docker compose --profile signin logs --tail 200
 

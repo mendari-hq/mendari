@@ -69,6 +69,12 @@ dev = [
     "hypothesis>=6.100",
     # The import contracts ([tool.importlinter], below): CI's lint step runs `lint-imports`.
     "import-linter>=2.17",
+    # Branch coverage, the subprocesses tests start included ([tool.coverage.run]: `patch`).
+    "coverage>=7.10",
+    # The gate code's mutation score ([tool.mutmut]), run through scripts/run_mutmut.py. Which
+    # mutants there are is its version's and the wrapper's (which makes what mutmut alone skips),
+    # and tests/baselines/mutation.json names them: it moves only on purpose.
+    "mutmut==3.8.1",
 ]
 docs = [
     "mkdocs==1.6.1",
@@ -118,14 +124,72 @@ filterwarnings = [
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
 ]
 
+# Branch coverage of the package (CI's jobs `coverage-run` and `coverage`; scripts/
+# check_coverage.py holds it to tests/baselines/coverage.json): every Python process the tests
+# start is measured too (`subprocess`, through the environment it inherits; `_exit` and
+# `sigterm` save what a process ran however it ends), each to a file of its own that
+# `coverage combine` puts together.
+[tool.coverage.run]
+branch = true
+source_pkgs = ["mendari"]
+parallel = true
+data_file = "var/coverage/.coverage"
+patch = ["subprocess", "_exit"]
+sigterm = true
+
+[tool.coverage.report]
+# Code that never runs by design: imports for the type checker, and a module run as a script.
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+]
+
+# The reports scripts/check_coverage.py reads and CI keeps, beside the data.
+[tool.coverage.json]
+output = "var/coverage/coverage.json"
+
+[tool.coverage.html]
+directory = "var/coverage/html"
+
+# Mutation testing of the gate code (CI's job `mutation`; scripts/check_mutants.py holds it to
+# tests/baselines/mutation.json). mutmut runs through scripts/run_mutmut.py, which makes what
+# mutmut alone skips (the arguments of `len` and `isinstance`, an f-string's words). It copies
+# src/ and the files the tests read to mutants/, changes the two modules one mutant at a time,
+# and runs the tests below that reach the function it changed: the gate code's own tests, which
+# must notice every change a caller could.
+[tool.mutmut]
+source_paths = ["src"]
+only_mutate = ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]
+also_copy = ["agents", "docs"]
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_policy.py",
+    "tests/test_caps_together.py",
+    "tests/test_second_signal.py",
+    "tests/test_actions.py",
+    "tests/test_safety_invariant.py",
+    "tests/test_spec.py",
+    "tests/test_spec_02.py",
+    "tests/test_spec_04.py",
+    "tests/test_spec_04_written.py",
+    "tests/test_manifest_hostile.py",
+    "tests/test_policy_reasons.py",
+    "tests/test_manifest_problems.py",
+]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "TID252"]
 ignore = ["RUF012"]
+
+# No relative import (TID252): tests/test_mutation_score.py follows a function of the gate code by
+# the absolute names a module binds it by, and names a relative import rather than follow one.
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
 
 [tool.mypy]
 python_version = "3.11"

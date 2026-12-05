@@ -16,6 +16,7 @@ import pytest
 
 from mendari.server import system
 from mendari.server.system import Alerts, Deployment, Registry, RegistryProbe
+from tests.support.timing import time_bound
 
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
 
@@ -696,9 +697,9 @@ def test_a_slow_registry_never_holds_the_checks_for_long() -> None:
         waited = datetime.now(UTC)
         state = probe.state()
         assert state.reachable is None  # not known yet: the check says it did not answer
-        assert (datetime.now(UTC) - waited).total_seconds() < system.REGISTRY_WAIT_S + 2
+        assert (datetime.now(UTC) - waited).total_seconds() < time_bound(system.REGISTRY_WAIT_S + 2)
         waited = datetime.now(UTC)
         assert probe.state().reachable is None  # a second caller does not wait at all
-        assert (datetime.now(UTC) - waited).total_seconds() < 1
+        assert (datetime.now(UTC) - waited).total_seconds() < time_bound(1)
     finally:
         release.set()

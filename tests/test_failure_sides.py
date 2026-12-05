@@ -71,6 +71,7 @@ from mendari.providers import deadline, http, reach
 from mendari.providers.agent import ENDPOINT_ENV, TOKEN_ENV, AgentProvider, Connection
 from mendari.providers.base import measuring
 from tests.conftest import CALM_ANSWERS, CALM_VERSION, ROOT, message, security_lines
+from tests.support.timing import time_bound
 from tests.test_agent_connections import (  # noqa: F401 - fixtures
     DEMO,
     ELSEWHERE,
@@ -882,7 +883,7 @@ def test_a_lookup_the_resolver_never_answers_ends_with_the_call_s_time(
     with pytest.raises(ProviderError) as failed:
         http.post_json(None, "https://unanswered.test/decide", {}, headers={}, timeout_s=0.5)
     took = time.monotonic() - started
-    assert failed.value.code == "timeout" and took < 5, took
+    assert failed.value.code == "timeout" and took < time_bound(5), took
 
 
 def test_a_lookup_ends_with_a_stop_s_drain(
@@ -897,7 +898,7 @@ def test_a_lookup_ends_with_a_stop_s_drain(
         took = time.monotonic() - started
     finally:
         deadline._STOP = None
-    assert took < 5, took
+    assert took < time_bound(5), took
 
 
 def test_calls_for_one_name_share_its_lookup_and_another_name_waits_for_none(
@@ -918,7 +919,7 @@ def test_calls_for_one_name_share_its_lookup_and_another_name_waits_for_none(
     assert len(lookups) == 1  # one lookup for the one name
     started = time.monotonic()
     assert http.looked_up("localhost", 443, 3.0)  # another name: looked up at once
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < time_bound(3)
     unanswered.set()
     for thread in others:
         thread.join(10)
@@ -938,7 +939,7 @@ def test_a_lookup_that_cannot_be_begun_fails_at_once_as_the_deployment_s(
     started = time.monotonic()
     with measuring() as run, pytest.raises(ProviderError) as failed:
         http.post_json(None, "https://other.test/decide", {}, headers={}, timeout_s=5.0)
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < time_bound(3)
     assert failed.value.code == "unavailable" and isinstance(run.cut, ConnectionsFull)
     unanswered.set()
     held.join(10)
@@ -1346,7 +1347,8 @@ def test_a_client_that_is_not_budgeted_holds_an_attempt_to_its_timeout_whole() -
     finally:
         listener.close()
     assert failed.value.code == "timeout"
-    assert took < 1.5, took  # its timeout, not the headers' wait and its timeout after them
+    # Its timeout, not the headers' wait and its timeout after them.
+    assert took < time_bound(1.5), took
 
 
 def test_every_new_kind_of_cut_is_one_the_server_answers() -> None:

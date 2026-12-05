@@ -29,6 +29,8 @@ import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from hypothesis import HealthCheck
+from hypothesis import settings as hypothesis_settings
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.core import audit as _audit
@@ -45,11 +47,12 @@ from mendari.providers.agent import AgentProvider
 from mendari.server import app as server_app
 from mendari.server import sessions
 from mendari.server.origin import OWN_REQUEST
-from tests.support import writer_pin
+from tests.support import suite_parts, writer_pin
 
 # The ratchet over the suite's exclusive sessions on Postgres (tests/lock_ratchet.py): off unless
-# MENDARI_LOCK_RATCHET is set.
-pytest_plugins = ["tests.lock_ratchet"]
+# MENDARI_LOCK_RATCHET is set. And, under a mutant, the report of what pytest says of the session,
+# from which alone the mutation check takes a verdict (tests/support/mutant_sessions.py).
+pytest_plugins = ["tests.lock_ratchet", "tests.support.mutant_sessions"]
 ROOT = Path(__file__).resolve().parents[1]
 # The synthetic agents the tests decide with (`tests/support/fixture_agents.py` writes their data)
 # are fixtures, not part of the product: here they stand where a release's bundled agents do, so
@@ -89,6 +92,43 @@ def _worker_postgres(base_url: str, worker: str) -> tuple[str, str | None]:
 
 
 POSTGRES_URL, _WORKER_POSTGRES_DB = _worker_postgres(_BASE_POSTGRES_URL, _XDIST_WORKER)
+# The Postgres the installs ship, which CI's tests run on (tests/baselines/postgres.json, which
+# says how to move it). Wherever the suite runs on Postgres, each session first asks the server
+# what it is (`pytest_sessionstart`), so a CI job that runs tests on Postgres proves which server
+# they ran on, however the job started it. A server is known by what it says of itself, its
+# version and its platform; no server can say its image's digest, so another build of the same
+# version on musl would pass (a limit).
+INSTALLS_POSTGRES = json.loads((ROOT / "tests" / "baselines" / "postgres.json").read_text())
+
+
+def not_the_installs_postgres(server_version: str, version: str) -> str:
+    """Why a server is not the Postgres the installs ship, from what it says of itself (`SHOW
+    server_version`, `SELECT version()`), each beside what is recorded; nothing when it is."""
+    recorded = INSTALLS_POSTGRES
+    wrong = []
+    if server_version != recorded["server_version"]:
+        wrong.append(f"its version is {server_version!r}, not {recorded['server_version']!r}")
+    if recorded["platform"] not in version:
+        wrong.append(f"its version() names no {recorded['platform']!r}: {version!r}")
+    if not wrong:
+        return ""
+    return (
+        "the Postgres MENDARI_TEST_DATABASE_URL reaches is not the one the installs ship, "
+        f"{recorded['image']} (tests/baselines/postgres.json): {'; '.join(wrong)}. Run the tests "
+        "on that image; or, where the installs moved, move that file with them, as it says"
+    )
+
+
+def _postgres_says(url: str) -> tuple[str, str]:
+    """What the server at `url` says of itself: `SHOW server_version` and `SELECT version()`."""
+    import psycopg
+
+    with psycopg.connect(url, autocommit=True, connect_timeout=10) as connection:
+        server_version = connection.execute("SHOW server_version").fetchone()
+        version = connection.execute("SELECT version()").fetchone()
+    return str(server_version[0] if server_version else ""), str(version[0] if version else "")
+
+
 # A developer's shell may hold a deployment's own systems: its database (Neon's integration
 # exports these), the AI Gateway's key or a Vercel OIDC token (`vercel env pull`), an LLM
 # endpoint and key (and the origins they may be at), the alert webhook, the registry,
@@ -110,6 +150,24 @@ LIVE_SETTINGS = (
 # And every setting under the project's former name, which stops a server at startup.
 for _name in [*LIVE_SETTINGS, *(name for name in os.environ if name.startswith("OPENHEALTH_"))]:
     os.environ.pop(_name, None)
+# Under mutation testing (`mutmut run` names the mutant it runs in MUTANT_UNDER_TEST), every
+# property test draws the same examples each time, none replays a failure an earlier run saved,
+# and none fails for taking long (no deadline, and not the health check of slow generation): a
+# mutant is killed or survives by what the tests say, never by chance or by the machine's speed
+# (scripts/check_mutants.py). Hypothesis's own `ci` profile does the same, but only where `CI` is
+# set; this holds on every machine. From the default profile, so that nothing else depends on
+# where it runs either. Loaded before any test module is, so every `@settings` of theirs
+# inherits it.
+if "MUTANT_UNDER_TEST" in os.environ:
+    hypothesis_settings.register_profile(
+        "mutation",
+        hypothesis_settings.get_profile("default"),
+        derandomize=True,
+        database=None,
+        deadline=None,
+        suppress_health_check=[HealthCheck.too_slow],
+    )
+    hypothesis_settings.load_profile("mutation")
 # An input hash key (MENDARI_INPUT_HASH_KEY), which PHI modes hash and encrypt require.
 INPUT_HASH_KEY = secrets.token_bytes(32)
 HASH_KEY_B64 = base64.b64encode(INPUT_HASH_KEY).decode()
@@ -131,8 +189,19 @@ CORE = {
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Every chained insert the suite's stores make is seen, for the pin of what a writer
-    writes (`tests/support/writer_pin.py`), in each process of the run."""
+    """Where the suite runs tests on Postgres (never `--collect-only`), the server is the one the
+    installs ship (`not_the_installs_postgres`), or the session stops before any test, in words;
+    and every chained insert the suite's stores make is seen, for the pin of what a writer writes
+    (`tests/support/writer_pin.py`), in each process of the run."""
+    if _BASE_POSTGRES_URL and not session.config.option.collectonly:
+        import psycopg
+
+        try:
+            problem = not_the_installs_postgres(*_postgres_says(_BASE_POSTGRES_URL))
+        except psycopg.Error as error:
+            problem = f"MENDARI_TEST_DATABASE_URL names a Postgres that cannot be asked: {error}"
+        if problem:
+            pytest.exit(problem, returncode=pytest.ExitCode.USAGE_ERROR)
     writer_pin.install()
 
 
@@ -164,11 +233,77 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        suite_parts.OPTION,
+        metavar="K/N",
+        help="run the k-th of n parts of the suite, side by side (tests/support/suite_parts.py)",
+    )
+
+
+# Under mutation testing, a session's own folder for `tmp_path` (`pytest_configure`), named with
+# the session's process: `mendari-mutant-<pid>-...`.
+_MUTANT_BASETEMP = pytest.StashKey[str]()
+_MUTANT_FOLDER = re.compile(r"mendari-mutant-(\d+)-[^/]+")
+
+
+def _sweep_mutant_folders(root: Path) -> None:
+    """Remove each mutant session's folder whose session is gone. A session stopped before its
+    end never reaches `pytest_unconfigure`: mutmut stops a mutant's tests at its limits
+    (SIGXCPU), and `scripts/check_mutants.py` stops one it runs again past its own (SIGKILL), so
+    their folders stayed (14 of them, 48 MB, after the re-check's runs). A folder whose process
+    is alive is that session's, and is never touched. Nothing a folder's name holds may stop a
+    session: an error here would end a mutant's tests as pytest's internal error, which mutmut
+    counts as a kill."""
+    for folder in root.glob("mendari-mutant-*-*"):
+        found = _MUTANT_FOLDER.fullmatch(folder.name)
+        if found is None or int(found[1]) == os.getpid():
+            continue
+        try:
+            os.kill(int(found[1]), 0)
+        except ProcessLookupError:
+            shutil.rmtree(folder, ignore_errors=True)
+        except (OSError, OverflowError):
+            continue  # another user's process, alive; or a number no process has: kept
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    suite_parts.chosen(config)  # a part that is not k/n stops the run before it collects
+    # Under mutation testing each mutant's tests are a pytest session of their own, which
+    # mutmut forks, hundreds side by side. In one shared temporary root they would all make and
+    # clean pytest's numbered folders (`pytest-N`) at once, and a cleanup cut short leaves
+    # pytest's walk of that root unfinished: its `os.scandir` is finalized unclosed, and the
+    # warning that raises, an error here, fails a session whose tests all passed, so that a
+    # mutant no test kills reads as killed (2 fresh runs in 12, 2026-11-30;
+    # scripts/check_mutants.py). So such a session takes a folder of its own, made fresh, and
+    # removes it at its end (`pytest_unconfigure`); and as it starts, it removes those of the
+    # sessions stopped before their end (`_sweep_mutant_folders`). Before pytest's own
+    # `pytest_configure`, which reads it.
+    if "MUTANT_UNDER_TEST" in os.environ and config.option.basetemp is None:
+        _sweep_mutant_folders(Path(tempfile.gettempdir()))
+        config.option.basetemp = tempfile.mkdtemp(prefix=f"mendari-mutant-{os.getpid()}-")
+        config.stash[_MUTANT_BASETEMP] = config.option.basetemp
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    own = config.stash.get(_MUTANT_BASETEMP, None)
+    if own is not None:
+        shutil.rmtree(own, ignore_errors=True)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     for item in items:
         core = item.path.parent == ROOT / "tests" and item.path.name in CORE
         if core and item.get_closest_marker("slow") is None:
             item.add_marker(pytest.mark.core)
+    part = suite_parts.chosen(config)
+    if part is not None:
+        number, parts = part
+        left = [item for item in items if suite_parts.part_of(item.path, parts) != number]
+        if left:
+            config.hook.pytest_deselected(items=left)
+            items[:] = [item for item in items if suite_parts.part_of(item.path, parts) == number]
 
 
 @pytest.fixture(scope="session", autouse=True)

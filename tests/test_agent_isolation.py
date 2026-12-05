@@ -27,6 +27,7 @@ from mendari.server.api_docs import MAX_EXAMPLE_BYTES
 from mendari.server.app import create_app
 from mendari.standards import terminology as terminology_module
 from tests.conftest import FIXTURE_AGENTS, TRIAGE_DIR, cpu_time
+from tests.support.timing import time_bound
 
 # The test fixtures' agents, served as a release's bundled agents are.
 AGENTS = FIXTURE_AGENTS
@@ -186,7 +187,7 @@ def test_an_agent_whose_content_raises_while_loading_is_listed_and_the_others_de
     agent = _outsider(outside, edit).resolve()
     started = time.perf_counter()
     client = TestClient(create_app(db_path=tmp_path / "o.db", agents_paths=[outside, AGENTS]))
-    assert time.perf_counter() - started < 10
+    assert time.perf_counter() - started < time_bound(10)
     invalid = client.get("/api/health").json()["invalid"]
     assert list(invalid) == [str(agent)]
     assert problem in invalid[str(agent)] and "Traceback" not in invalid[str(agent)]
@@ -349,7 +350,7 @@ def test_a_billion_laughs_in_a_rules_file_is_refused_in_milliseconds(tmp_path: P
         ),
     ):
         load_agent(root)
-    assert spent() < 0.5
+    assert spent() < time_bound(0.5)
 
 
 def test_anchors_within_the_cap_still_load(tmp_path: Path) -> None:
@@ -413,7 +414,7 @@ def test_a_long_scalar_aliased_through_lists_is_refused_by_its_expanded_text(
         pytest.raises(AgentValidationError, match="expands to more than 32,000,000 characters"),
     ):
         parse_yaml(path.read_bytes(), "tests/cases.yaml", "x")
-    assert spent() < 0.5
+    assert spent() < time_bound(0.5)
     within = tmp_path / "within.yaml"
     within.write_text(long_text_laughs(2, 1_000))  # 100,000 characters
     assert len(parse_yaml(within.read_bytes(), "within.yaml", "x")["x_lists"]["l2"]) == 10
@@ -585,7 +586,7 @@ def test_a_number_is_bounded_before_it_is_built_in_every_base(
     started = time.perf_counter()
     with pytest.raises(AgentValidationError) as raised:
         load_agent(root)
-    assert time.perf_counter() - started < 2
+    assert time.perf_counter() - started < time_bound(2)
     assert raised.value.problems == [f"agent.yaml: {reason} (line {lines}, column 10)"]
     assert main(["validate", str(root)]) == 1
     err = capsys.readouterr().err

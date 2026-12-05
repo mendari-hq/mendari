@@ -197,7 +197,12 @@ decision.
   CI: through the HTTP route, signed in, straight to Postgres and through PgBouncer in
   transaction mode, with today's figures recorded as the baseline.
 - *The tests' measures.* Branch coverage and a mutation score for the pure gate code
-  (`core/policy.py`, `core/spec.py`), as baselines with floors.
+  (`core/policy.py`, `core/spec.py`), as baselines with floors. The score covers the body of
+  every function of the two modules that mutmut mutates: mutmut makes no mutant of a decorated
+  function or of code at module or class level, so a validator or property hands its work to a
+  module function, a function with no mutant is recorded with why, and the values at module
+  and class level (each limit, table, field bound and default) are held as written, each bound
+  at its edge, by `tests/test_gate_constants.py`, outside the score.
 - *The artifacts.* Images signed, with provenance; the release verifies what it published, so
   the comparison with PyPI is no longer made by hand; the wheel and the sdist rebuild to the
   same bytes.
@@ -352,7 +357,7 @@ governance revision allowed it.
 | Wave | What is reported |
 |---|---|
 | Every wave | Decisions a second and p50 with the database at 0, 1 and 5 ms (185, 36 and 11 today). A decision's round trips through the route, in all and under the lock (17 and 6). The evaluation at 326 of 600. CI's minutes and its flaky tests |
-| E0 | Contract violations between modules (0). Lines in the largest module (6,482 today). Branch coverage of `core/` and the mutation score of the gate code, as baselines. Published artifacts the release verified (all) |
+| E0 | Contract violations between modules (0). Lines in the largest module (6,482 today). Branch coverage of `core/` and the mutation score of the gate code, as baselines: `core/` 96.50% of statements and 92.75% of branches (10,904 of 11,299 and 3,478 of 3,750; the package 96.32% and 92.20%, 39,882 of 41,406 and 12,132 of 13,158, every file measured, the gate code's every line and branch run), and of the gate code's 2,134 mutants 2,119 killed and 15 equivalent, a score of 100% over the bodies of the functions mutmut mutates, the validators' and properties' work included, the arguments of `len` and `isinstance` and the words of f-strings included (`scripts/run_mutmut.py`), every mutant mutmut stops at its time limits judged by its tests run again alone; the 24 functions with no mutant recorded with why, and the values at module and class level held as written by `tests/test_gate_constants.py`, its bounds each at its edge, each dataclass field, parameter default and decorator with them (CI's report of pull request #397 on 0.2.2, run 47468540841, 2026-12-04). Published artifacts the release verified (all) |
 | E1 | Writes accepted from 0.1.2 and 0.2.0 after the migration (0). The longest wait behind a stalled holder (inside the bound). Decisions decided and not recorded under saturation (0) |
 | E2 | Planted faults the simulator finds (all). Direct clock reads (79 to 0) |
 | E3 | Statements under the lock for a write (1 at most). Decisions a second at 5 ms (at least today's same-machine 185) |

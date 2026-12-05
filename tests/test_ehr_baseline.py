@@ -224,7 +224,10 @@ def test_ci_runs_the_smart_app_against_smart_launcher_v2() -> None:
     assert len(checked) == len(job["steps"]) - 2
     assert not [s for s in checked if "if" in s or "continue-on-error" in s]
     runs = _runs(job)
-    up = "docker compose --profile signin up -d --build --wait engine launcher engine-signin"
+    up = (
+        "docker compose -f docker-compose.yml --profile signin up -d --build --wait "
+        "engine launcher engine-signin"
+    )
     assert up in runs
     lines = runs.splitlines()
     organization = " --expect-org pilot --db /data/mendari.db"

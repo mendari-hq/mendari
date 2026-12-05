@@ -34,6 +34,9 @@ def test_invalid_input_is_blocked_without_calling_providers(triage: Decision) ->
     assert result.answers == {}
     assert result.fallback is not None
     assert any("unexpected" in reason for reason in result.reasons)
+    # No rule of the agent's policy decided it, and the decision names none (its record and
+    # its JSON say `rule: null`): `PolicyResult.rule` is None unless a rule decided.
+    assert result.rule is None and result.to_dict()["rule"] is None
 
 
 def test_unknown_provider_slot_is_rejected(triage_agent: Agent) -> None:

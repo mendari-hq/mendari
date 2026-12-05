@@ -18,10 +18,13 @@ uv run pytest -m slow                     # the structural R4 gate over HL7's 5,
 uv run pytest -m older
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)
 uv run mendari migrate --db var/mendari.db --check   # what migrating a database would do
-# Postgres backend tests (Mendari's own container; never reuse another project's database).
-# "too many clients" there is the container's connection limit, not a bug: rerun that file alone.
+# Postgres backend tests (Mendari's own container; never reuse another project's database), on
+# the Postgres the installs ship: the suite stops unless the server is the one
+# tests/baselines/postgres.json records. "too many clients" there is the container's connection
+# limit, not a bug: rerun that file alone.
 docker run -d --name mendari-pg-test -e POSTGRES_PASSWORD=mendari-test \
-  -e POSTGRES_DB=mendari_test -p 127.0.0.1:56432:5432 postgres:16-alpine
+  -e POSTGRES_DB=mendari_test -p 127.0.0.1:56432:5432 \
+  postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
 MENDARI_TEST_DATABASE_URL=postgresql://postgres:mendari-test@127.0.0.1:56432/mendari_test uv run pytest -n 6
 # What a request costs the database, held to baselines (tests/baselines/; CI's round-trips job).
 # Each needs MENDARI_TEST_DATABASE_URL as above; the pooler is PgBouncer in front of that container.
@@ -35,6 +38,30 @@ MENDARI_ROUND_TRIPS=update uv run pytest tests/test_round_trips.py -n0   # write
 MENDARI_LOCK_RATCHET=check uv run pytest -n 6    # the same for every exclusive session the whole suite runs (update: write it)
 uv run python scripts/bench_chain.py --check tests/baselines/bench_chain.json   # decisions a second, the database 0, 1, 5 ms away
 uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain.json   # a new baseline (tolerance: its runs' spread), on a quiet machine
+# Branch coverage, the subprocesses tests start included (CI: the job coverage-run, the suite in
+# three parts side by side, and the job coverage), held to floors that only rise
+# (tests/baselines/coverage.json; --update raises them); --base, once for each branch a change
+# merges into (CI: the pull request's base and main), measures the lines a change touched.
+# With MENDARI_TEST_DATABASE_URL a whole run measures what CI does. --suite-part 2/3: a part.
+# A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
+uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
+uv run python scripts/check_coverage.py --base origin/main
+# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, its runs'
+# times in tests/baselines/mutation_job.json; a Mac about 2 minutes with the 1,754 mutants at load
+# 2 to 3, 2.3 and 3.9 with 2,129 at load 5 rising to 20, and 2.3 in two with the 2,134 at load 3 to
+# 12, 2026-12-03): every survivor
+# is killed by a test or recorded as equivalent, and every function with no mutant recorded as
+# unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its reason rests
+# on, and check_mutants.py says the new one when that code changes. A verdict counts only as the
+# session's own report confirms it; a mutant mutmut stopped at its limits (a busy machine), or whose
+# verdict nothing confirms, is run again alone by check_mutants.py (--budget), and one that hangs
+# fails unless recorded under `hangs`. --base, once for each branch a change merges into, lists the
+# records it adds. mutants/ keeps verdicts between runs, and no session's report confirms a verdict
+# a reused one kept: remove it for a fresh one.
+# run_mutmut.py is `mutmut run` making what mutmut skips in the arguments of `len` and
+# `isinstance`, and an f-string's words (2,134 mutants on 2026-12-03, not 1,578); the check
+# fails a mutants/ made otherwise, or before the code or the tests changed.
+rm -rf mutants && PYTHONHASHSEED=0 uv run python scripts/run_mutmut.py && uv run python scripts/check_mutants.py --base origin/main
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests
 uv run lint-imports                       # the import contracts (pyproject.toml, [tool.importlinter])
@@ -96,6 +123,26 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   `written.jsonl` and `written_grades.jsonl`; edit the script, rerun it and commit the script
   with what it wrote. Its canned agent misses paraphrased urgent messages on purpose: the
   evaluation is meant to catch it.
+- **The gate code is measured by mutation.** mutmut 3.8.1 never mutates the code at module or
+  class level; a decorated function, `__new__`, `__getattribute__`, `__setattr__` or an
+  enumeration's `__init__` or `_generate_next_value_`; a decorator, an annotation, or a default
+  more than a name, a number or a string; nor, in a function's body, the arguments of `len` and
+  `isinstance`, or a function or class defined there; nor the words of an f-string, or a
+  triple-quoted string. So a validator or property in `core/spec.py` or
+  `core/policy.py` only hands its work to a function of the module (`_checked_labels`), which
+  mutmut mutates; a function with no mutant is recorded in `tests/baselines/mutation.json` with
+  why; the job's mutmut makes the mutants of `len`'s and `isinstance`'s arguments and of an
+  f-string's words (`scripts/run_mutmut.py`); and the code at module and class level is pinned by
+  `tests/test_gate_constants.py`, which a change to it updates: each class whole, as written
+  (each field's type and constraints, a model's settings, an enumeration's members, a
+  dataclass's fields), each value at module level as plain data of exactly its kind, each
+  parameter's default and decorator, each bound checked at its edge. Both modules keep to the
+  shape mutmut and the checks read: no `if`, `try` or `with` at module or class level, no
+  lambda outside a function's body, no function, class or lambda's default in a function's
+  body, no triple-quoted string in a function but its docstring, and `from __future__ import
+  annotations`, so that no annotation runs. Every literal in a function (a string's words, a
+  number, a truth value) is changed by some mutant (`tests/test_mutation_score.py`). The whole
+  list, and what holds each: `scripts/check_mutants.py`, "What the score covers".
 - **Policy only lowers automation.** Caps (per-label, provider failure, risk level) may turn
   AUTO into HUMAN_REVIEW, never the reverse. Risk-level limits live in `core/policy.py`, not
   in manifests (ADR-0002).

@@ -45,6 +45,7 @@ from tests.support.platform import (
     local_site,
     names_its_benchmark,
 )
+from tests.support.timing import time_bound
 from tests.test_auth import FakeIdp, sign_in, signing_in_with
 
 AGENT = TRIAGE_API
@@ -440,8 +441,10 @@ def test_a_release_offers_the_demo_agent_first(
 # decision on the pathological agent would compute for seconds. Not wall time, which a loaded
 # machine stretches while the work stays the same (0.119 s, at load 80), nor the process's CPU,
 # which the worker's other threads add to (0.71 s once, in a whole-suite run).
-HEALTH_CPU_S = 0.25
-BUSY_HEALTH_BOUND_S = 0.5  # beside a decision spending its whole CPU budget in another thread
+HEALTH_CPU_S = time_bound(0.25)
+BUSY_HEALTH_BOUND_S = time_bound(
+    0.5
+)  # beside a decision spending its whole CPU budget in another thread
 # Ten thousand characters (the most a bounded agent reads) on which each of `SLOW` takes about
 # half a second: the eight take four times the budget together, and stay within every cap beside
 # the fixture's own patterns (2,840 of 3,000).

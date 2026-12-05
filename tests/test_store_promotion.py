@@ -15,6 +15,7 @@ import pytest
 
 from mendari.core.agent_store import AgentStore, StoreError
 from tests.support.registry import ROUTER_RULES, TRIAGE
+from tests.support.timing import time_bound
 from tests.test_store_jobs import _author, _copy, _dataset, _job, _run
 from tests.test_store_uploads import ORG_A, ORG_B, Store, store_world
 
@@ -261,7 +262,7 @@ def test_health_answers_within_its_bound_while_a_store_agent_is_built(world: Sto
     _promoted(world)
     started = time.monotonic()
     assert world.client.get("/api/health").status_code == 200
-    assert time.monotonic() - started < 0.5
+    assert time.monotonic() - started < time_bound(0.5)
 
 
 def test_a_key_a_client_and_an_author_without_the_role_never_promote(world: Store) -> None:

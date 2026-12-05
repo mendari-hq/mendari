@@ -7,8 +7,11 @@ steps, services and images from slipping back to tags."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import subprocess
+import sys
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,6 +20,8 @@ from urllib.parse import urlsplit
 
 import pytest
 import yaml
+
+from tests.conftest import not_the_installs_postgres
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
@@ -29,6 +34,11 @@ COMPOSE_FILES = [
     ROOT / "deploy" / "onprem" / "docker-compose.yml",
     ROOT / "deploy" / "site" / "docker-compose.yml",
     SCRIPTED / "docker-compose.yml",
+]
+# The installs an operator runs, whose Postgres CI's tests run on (`POSTGRES`, below).
+INSTALLS = [
+    ROOT / "deploy" / "site" / "docker-compose.yml",
+    ROOT / "deploy" / "onprem" / "docker-compose.yml",
 ]
 # Each Dockerfile, with the least number of FROM lines it has (the engine's is multi-stage).
 DOCKERFILES = {ROOT / "Dockerfile": 2, SCRIPTED / "Dockerfile": 1}
@@ -167,8 +177,26 @@ def test_every_action_is_pinned_to_a_commit_with_its_version(path: Path) -> None
     # The line scan saw every step that uses an action (none hides in YAML flow style): each
     # but the local one (`uses: ./`, the repository's own action.yml, whose own steps
     # tests/test_ci_action.py holds to the same rule).
-    used = [step["uses"] for step in _steps(path) if "uses" in step]
+    jobs = _workflow(path)["jobs"].values()  # a job that calls a workflow `uses:` it too
+    used = [held["uses"] for held in [*_steps(path), *jobs] if "uses" in held]
     assert pinned == sum(1 for action in used if not action.startswith("./")), path.name
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"  # a commit, as a pin writes one
+
+
+def test_a_workflow_a_job_calls_is_pinned_as_an_action_is(tmp_path: Path) -> None:
+    """A job that calls a workflow of another repository (`uses:` at the job's level) is pinned
+    to a commit with its version, as an action is, and counted with the actions (the eighth
+    re-check's finding 4: the count of `uses:` lines read only steps, so a pinned call failed it
+    for the count)."""
+    call = f"example/db-tests/.github/workflows/db.yml@{SHA}"
+    workflow = tmp_path / "called.yml"
+    workflow.write_text(f"on: push\njobs:\n  database-tests:\n    uses: {call}  # v1.0.0\n")
+    test_every_action_is_pinned_to_a_commit_with_its_version(workflow)
+    workflow.write_text("on: push\njobs:\n  database-tests:\n    uses: example/db/x.yml@v1\n")
+    with pytest.raises(AssertionError, match="is not pinned to a commit"):
+        test_every_action_is_pinned_to_a_commit_with_its_version(workflow)
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
@@ -330,6 +358,166 @@ def test_every_compose_image_is_pinned_by_digest(path: Path) -> None:
         if image.startswith("${"):
             continue  # the operator's own image; .env.example says to pin it by digest
         assert DIGEST_PIN.search(image), f"{path.name}: {name} uses {image}"
+
+
+# The Postgres the installs ship (`INSTALLS`), which CI's tests run on, recorded once
+# (`tests/baselines/postgres.json`, which says how to move it): the image every file below names,
+# and what that server says of itself, which the suite holds the Postgres it reaches to
+# (`tests/conftest.py`, `not_the_installs_postgres`).
+POSTGRES = json.loads((ROOT / "tests" / "baselines" / "postgres.json").read_text())
+# The files that could name a Postgres image to start, as git lists them: every YAML file (the
+# workflows and actions, the compose files, the deploy templates), every Dockerfile, and CLAUDE.md,
+# whose command starts the test container.
+NAMING_POSTGRES = ("*.yml", "*.yaml", "*Dockerfile", "CLAUDE.md")
+# A Postgres image as a file writes one: a name whose last part holds `postgres`, any registry and
+# path before it (and a transport's scheme, `docker://`, before them), and a tag, a digest or both.
+# A connection's address names none: its user and its host follow `//` or `@`
+# (`postgresql://postgres:secret@postgres:5432/db`); nor does a word with neither a tag nor a
+# digest (`-U postgres`, the program `postgres`, a service of that name).
+POSTGRES_IMAGE = re.compile(
+    r"(?<![\w.:/@+-])(?:(?:docker|docker-daemon|oci|containers-storage)://)?"
+    r"((?:[\w.-]+(?::\d+)?/)*[\w.-]*postgres[\w.-]*"
+    r"(?::\w[\w.-]*(?:@sha256:[0-9a-f]+)?|@sha256:[0-9a-f]+))"
+    r"(?![\w:/@-])"
+)
+
+
+def _naming_postgres() -> list[Path]:
+    """The files of `NAMING_POSTGRES` the repository holds."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--", *NAMING_POSTGRES],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [ROOT / name for name in listed.stdout.split("\0") if name]
+
+
+def _other_postgres(paths: list[Path]) -> list[str]:
+    """Each Postgres image the files name that is not the one recorded, with its file."""
+    return [
+        f"{path.relative_to(ROOT) if path.is_relative_to(ROOT) else path.name}: {image}"
+        for path in paths
+        for image in POSTGRES_IMAGE.findall(path.read_text(encoding="utf-8"))
+        if image != POSTGRES["image"]
+    ]
+
+
+def test_every_postgres_image_named_is_the_one_the_installs_ship() -> None:
+    """CI's tests run on the Postgres the installs ship (`INSTALLS`). Every Postgres image that a
+    YAML file of the repository (a workflow, an action, a compose file, a template), a Dockerfile
+    or CLAUDE.md's command for the test container names is the one `tests/baselines/postgres.json`
+    records, written as it writes it, and each install and CI's workflow name it. This is a plain
+    search of the files (`POSTGRES_IMAGE`), which reads no shell, Docker or GitHub: it catches a
+    Postgres moved in one file and not in the others. What holds the server CI's tests reach,
+    however a job started it, is the suite itself: on Postgres, each session first asks the server
+    what it is and stops unless it reports the version and platform recorded (`tests/conftest.py`).
+
+    **The checks' threat model.** The checks are for honest contributors, who make mistakes, and
+    CI's clean checkout of a change is the authority: what a check finds there is its verdict. An
+    honest change that gets a wrong verdict is a defect of the check, and is fixed. A change
+    written on purpose to get around a check is a matter for code review, not for the check.
+
+    So the search reads names that hold `postgres`, in these files only: a Postgres of another
+    name (`pgvector/pgvector`), or one started by a script a step runs, is found by the suite's
+    own question, where tests run on it. Dependabot moves the compose files' Postgres and none of
+    CI's lines, so a pull request of its own that moves it fails here until a person moves the
+    rest with it (`.github/dependabot.yml` says so)."""
+    other = _other_postgres(_naming_postgres())
+    assert not other, (
+        f"{other}: the Postgres the installs ship, which CI's tests run on, is "
+        f"{POSTGRES['image']} (tests/baselines/postgres.json). Move every Postgres of the "
+        "workflows, the compose files and CLAUDE.md together with that file, in one pull request "
+        "(CONTRIBUTING.md, 'Pinned actions and images'; the file says how)"
+    )
+    for path in (*INSTALLS, ROOT / ".github" / "workflows" / "ci.yml"):
+        assert POSTGRES["image"] in POSTGRES_IMAGE.findall(path.read_text(encoding="utf-8")), path
+
+
+# 16.15's digest, which main left behind.
+OLD = "@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
+
+
+def test_the_search_finds_each_postgres_image_and_no_connection_s_address(tmp_path: Path) -> None:
+    """What `POSTGRES_IMAGE` finds: an image by any registry, path, tag or digest; and nothing in a
+    connection's address, a path, a package, a program, or a name with no tag and no digest. And
+    a workflow that names another Postgres fails the test above."""
+    old = f"postgres:16-alpine{OLD}"
+    found = {
+        "image: postgres:16": ["postgres:16"],
+        f"  docker.io/library/{old} \\": [f"docker.io/library/{old}"],
+        "skopeo copy docker://mirror.gcr.io/library/postgres:16 x": [
+            "mirror.gcr.io/library/postgres:16"
+        ],
+        "FROM localhost:5000/team/postgres:16.15-bookworm AS db": [
+            "localhost:5000/team/postgres:16.15-bookworm"
+        ],
+        f'image: "postgres{OLD}"': [f"postgres{OLD}"],
+        "kubectl run pg --image=bitnami/postgresql:16": ["bitnami/postgresql:16"],
+        f"named at the end of a sentence, {POSTGRES['image']}.": [POSTGRES["image"]],
+        "URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test": [],
+        "URL: postgresql://postgres:p%21ss@localhost:5432/mendari": [],
+        "URL: postgresql://postgres:p!ss@localhost:5432/mendari": [],
+        "URL: postgres://postgres:p%40ss@localhost:5432/mendari": [],
+        "URL: postgresql+psycopg://postgres:p+ss@localhost:5432/mendari": [],
+        "postgresql://mendari:${PASSWORD:?x}@postgres:5432/mendari": [],
+        "docker exec mendari-pg pg_isready -U postgres -d mendari_test": [],
+        "postgres -c fsync=off -c max_connections=400": [],
+        "services:\n  postgres:\n    depends_on: [postgres]": [],
+        "volumes:\n  - postgres-data:/var/lib/postgresql/data": [],
+        "sudo apt-get install -y postgresql-client-16 postgresql-common": [],
+        "echo /usr/lib/postgresql/16/bin >> $GITHUB_PATH": [],
+        "pgvector/pgvector:pg16": [],  # another name: the suite's own question finds it
+    }
+    for text, images in found.items():
+        assert POSTGRES_IMAGE.findall(text) == images, text
+    ci = ROOT / ".github" / "workflows" / "ci.yml"
+    copy = tmp_path / "ci.yml"
+    copy.write_text(ci.read_text().replace(POSTGRES["image"], f"postgres:16-alpine{OLD}", 1))
+    assert _other_postgres([ci]) == [] and _other_postgres([copy]) == [
+        f"ci.yml: postgres:16-alpine{OLD}"
+    ]
+
+
+def test_the_suite_stops_on_a_postgres_other_than_the_one_the_installs_ship() -> None:
+    """What the suite asks the server it reaches (`SHOW server_version`, `SELECT version()`) holds
+    it to the Postgres the installs ship, and the words name what it said beside what is
+    recorded: 16.15 of the same image, a Debian build (pgvector's), another major version."""
+    musl = "PostgreSQL {} on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit"
+    gnu = "PostgreSQL {} on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14), 64-bit"
+    recorded = POSTGRES["server_version"]
+    assert not_the_installs_postgres(recorded, musl.format(recorded)) == ""
+    debian = "16.14 (Debian 16.14-1.pgdg12+1)"
+    for said, version, wrong in (
+        ("16.15", musl.format("16.15"), ["'16.15'"]),
+        (debian, gnu.format(debian), [repr(debian), "linux-gnu"]),
+        ("18.6", musl.format("18.6"), ["'18.6'"]),
+        (recorded, gnu.format(recorded), ["linux-gnu"]),
+    ):
+        problem = not_the_installs_postgres(said, version)
+        assert POSTGRES["image"] in problem and "tests/baselines/postgres.json" in problem
+        for word in wrong:
+            assert word in problem, (said, problem)
+    # Collection runs no test or database fixture: `--collect-only` must not fail when an
+    # unreachable Postgres URL is exported in the shell.
+    env = {**os.environ, "MENDARI_TEST_DATABASE_URL": "postgresql://postgres:x@127.0.0.1:1/db"}
+    collected = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "tests/test_checks_threat_model.py",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
 
 
 @pytest.mark.parametrize("path", DOCKERFILES, ids=lambda p: str(p.relative_to(ROOT)))
@@ -588,11 +776,13 @@ def test_dependabot_watches_every_manifest() -> None:
     assert covered["github-actions"] == {"/"}
     assert covered["docker"] == {"/"}
     assert covered["docker-compose"] == {"/", "/deploy/onprem", "/deploy/site"}
-    # Every package.json in the repository (a vendored package included) has an npm entry.
+    # Every package.json in the repository (a vendored package included) has an npm entry. Not
+    # in the folders git ignores that hold copies: mutmut's (`mutants/`) copies src/ and tests/.
+    ignored = {"node_modules", ".venv", ".git", "var", ".next", "mutants"}
     manifests = {
         "/" + str(p.parent.relative_to(ROOT))
         for p in ROOT.glob("**/package.json")
-        if not {"node_modules", ".venv", ".git", "var", ".next"} & set(p.relative_to(ROOT).parts)
+        if not ignored & set(p.relative_to(ROOT).parts)
     }
     assert manifests and manifests <= covered["npm"], manifests - covered.get("npm", set())
 

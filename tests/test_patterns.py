@@ -19,6 +19,7 @@ from mendari.core import patterns
 from mendari.errors import AgentValidationError
 from mendari.server.app import create_app
 from tests.conftest import FIXTURE_AGENTS, TRIAGE_DIR, cpu_time, message
+from tests.support.timing import time_bound
 
 # The triage fixture's screen: same-day symptoms, under the label "yes".
 RED_FLAGS = "logic/screen_rules.yaml"
@@ -184,7 +185,7 @@ def test_the_shipped_patterns_load_and_compile_cheaply() -> None:
             if (root / "agent.yaml").is_file():
                 re.purge()
                 load_agent(root)
-    assert spent() < 1
+    assert spent() < time_bound(1)
 
 
 def test_patterns_in_an_aliased_rules_file_are_found_once_per_node() -> None:

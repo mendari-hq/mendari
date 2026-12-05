@@ -10,6 +10,10 @@ that refused its input (`refused`) and a policy rule's match (`cds_hooks.card.al
 effect needs before it is released is the runtime's (`core/policy.py`). Written output:
 `outputs` (what an agent writes), `rubrics` (how a clinician and a model judge grade it) and
 `evaluation.grades` (clinicians' grades in a file). The document: docs/spec/agent-manifest.md.
+
+A model's validators and properties only hand their work to a function of this module
+(`_checked_labels`, `_free_text`): mutmut makes no mutant of a decorated function, and the gate
+code's mutation score is to cover what they check (`scripts/check_mutants.py`).
 """
 
 from __future__ import annotations
@@ -354,48 +358,16 @@ class Question(_Strict):
     @model_validator(mode="before")
     @classmethod
     def _implied_criteria(cls, data: Any) -> Any:
-        """`boolean` questions always have labels yes/no; `score` labels come from levels."""
-        if not isinstance(data, dict):
-            return data
-        data = dict(data)
-        # A `criteria` or `levels` that is not a mapping is left as written, for the field's own
-        # check to name ("Input should be a valid dictionary"), never a raw error.
-        if data.get("type") == "boolean":
-            given = data.get("criteria") or {}
-            if not isinstance(given, dict):
-                return data
-            extra = set(given) - {"yes", "no"}
-            if extra:
-                raise ValueError(f"a boolean question only has labels yes/no, not {sorted(extra)}")
-            data["criteria"] = {"yes": given.get("yes", "Yes."), "no": given.get("no", "No.")}
-        elif data.get("type") == "score" and "criteria" not in data:
-            levels = data.get("levels") or {}
-            if not isinstance(levels, dict):
-                return data
-            data["criteria"] = {
-                label: level.get("criterion", "") if isinstance(level, dict) else ""
-                for label, level in levels.items()
-            }
-        return data
+        return _with_implied_criteria(data)
 
     @field_validator("criteria")
     @classmethod
     def _labels(cls, criteria: dict[str, str]) -> dict[str, str]:
-        if not 2 <= len(criteria) <= 255:
-            raise ValueError("a question needs between 2 and 255 labels")
-        for label, description in criteria.items():
-            if not _KEY.fullmatch(label):
-                raise ValueError(f"label {label!r} must match {_KEY.pattern}")
-            if not description.strip():
-                raise ValueError(f"label {label!r} needs a non-empty criterion")
-        return criteria
+        return _checked_labels(criteria)
 
     @model_validator(mode="after")
     def _named_labels(self) -> Question:
-        unknown = sorted(set(self.names) - set(self.criteria))
-        if unknown:
-            raise ValueError(f"`names` names labels the question does not have: {unknown}")
-        return self
+        return _checked_names(self)
 
     def name_of(self, label: str) -> str:
         """What a person reads for one of this question's labels."""
@@ -403,26 +375,84 @@ class Question(_Strict):
 
     @model_validator(mode="after")
     def _levels(self) -> Question:
-        if self.type == "score":
-            if not self.levels or set(self.levels) != set(self.criteria):
-                raise ValueError("a score question needs `levels` for exactly its labels")
-        elif self.levels is not None:
-            raise ValueError("only score questions have `levels`")
-        return self
+        return _checked_levels(self)
 
     @property
     def labels(self) -> list[str]:
         """Labels in declaration order; score questions are ordered by score."""
-        levels = self.levels
-        if self.type == "score" and levels:
-            return sorted(levels, key=lambda label: levels[label].score)
-        return list(self.criteria)
+        return _labels_in_order(self)
 
     def expected_score(self, probabilities: dict[str, float]) -> float | None:
         levels = self.levels
         if self.type != "score" or not levels:
             return None
         return sum(p * levels[label].score for label, p in probabilities.items() if label in levels)
+
+
+def _with_implied_criteria(data: Any) -> Any:
+    """A question as written, with the labels its type implies (`Question`): `boolean`
+    questions always have labels yes/no; `score` labels come from levels."""
+    if not isinstance(data, dict):
+        return data
+    data = dict(data)
+    # A `criteria` or `levels` that is not a mapping is left as written, for the field's own
+    # check to name ("Input should be a valid dictionary"), never a raw error.
+    if data.get("type") == "boolean":
+        given = data.get("criteria") or {}
+        if not isinstance(given, dict):
+            return data
+        extra = set(given) - {"yes", "no"}
+        if extra:
+            raise ValueError(f"a boolean question only has labels yes/no, not {sorted(extra)}")
+        data["criteria"] = {"yes": given.get("yes", "Yes."), "no": given.get("no", "No.")}
+    elif data.get("type") == "score" and "criteria" not in data:
+        levels = data.get("levels") or {}
+        if not isinstance(levels, dict):
+            return data
+        data["criteria"] = {
+            label: level.get("criterion", "") if isinstance(level, dict) else ""
+            for label, level in levels.items()
+        }
+    return data
+
+
+def _checked_labels(criteria: dict[str, str]) -> dict[str, str]:
+    """A question's labels and their criteria (`Question.criteria`), or why they are refused."""
+    if not 2 <= len(criteria) <= 255:
+        raise ValueError("a question needs between 2 and 255 labels")
+    for label, description in criteria.items():
+        if not _KEY.fullmatch(label):
+            raise ValueError(f"label {label!r} must match {_KEY.pattern}")
+        if not description.strip():
+            raise ValueError(f"label {label!r} needs a non-empty criterion")
+    return criteria
+
+
+def _checked_names(question: Question) -> Question:
+    """A question whose `names` name only labels it has."""
+    unknown = sorted(set(question.names) - set(question.criteria))
+    if unknown:
+        raise ValueError(f"`names` names labels the question does not have: {unknown}")
+    return question
+
+
+def _checked_levels(question: Question) -> Question:
+    """A question with `levels` when it is a score question, for exactly its labels, and only
+    then."""
+    if question.type == "score":
+        if not question.levels or set(question.levels) != set(question.criteria):
+            raise ValueError("a score question needs `levels` for exactly its labels")
+    elif question.levels is not None:
+        raise ValueError("only score questions have `levels`")
+    return question
+
+
+def _labels_in_order(question: Question) -> list[str]:
+    """`Question.labels`: in declaration order, a score question's by score."""
+    levels = question.levels
+    if question.type == "score" and levels:
+        return sorted(levels, key=lambda label: levels[label].score)
+    return list(question.criteria)
 
 
 class ProviderVariant(BaseModel):
@@ -434,17 +464,22 @@ class ProviderVariant(BaseModel):
 
     @model_validator(mode="after")
     def _no_deployment_env(self) -> ProviderVariant:
-        """Checked at load, for the variant and each composite member (one level deep)."""
-        extra = self.model_extra or {}
-        members = extra.get("members")
-        configs = [{"type": self.type, **extra}]
-        if isinstance(members, dict):
-            configs += [member for member in members.values() if isinstance(member, dict)]
-        for config in configs:
-            problem = deployment_env_problem(config)
-            if problem is not None:
-                raise ValueError(problem)
-        return self
+        return _checked_variant_env(self)
+
+
+def _checked_variant_env(variant: ProviderVariant) -> ProviderVariant:
+    """A variant that chooses none of the deployment's variables (`deployment_env_problem`).
+    Checked at load, for the variant and each composite member (one level deep)."""
+    extra = variant.model_extra or {}
+    members = extra.get("members")
+    configs = [{"type": variant.type, **extra}]
+    if isinstance(members, dict):
+        configs += [member for member in members.values() if isinstance(member, dict)]
+    for config in configs:
+        problem = deployment_env_problem(config)
+        if problem is not None:
+            raise ValueError(problem)
+    return variant
 
 
 class ProviderSlot(_Strict):
@@ -454,9 +489,14 @@ class ProviderSlot(_Strict):
 
     @model_validator(mode="after")
     def _default_exists(self) -> ProviderSlot:
-        if self.use not in self.variants:
-            raise ValueError(f"default variant {self.use!r} is not one of {sorted(self.variants)}")
-        return self
+        return _checked_default(self)
+
+
+def _checked_default(slot: ProviderSlot) -> ProviderSlot:
+    """A slot whose default variant (`use`) is one of its variants."""
+    if slot.use not in slot.variants:
+        raise ValueError(f"default variant {slot.use!r} is not one of {sorted(slot.variants)}")
+    return slot
 
 
 class Condition(_Strict):
@@ -472,14 +512,20 @@ class Condition(_Strict):
 
     @model_validator(mode="after")
     def _something_to_match(self) -> Condition:
-        if not self.labels and self.min_score is None and self.max_score is None:
-            raise ValueError("a condition needs `labels`, `min_score` or `max_score`")
-        if self.min_probability is not None:
-            if not self.labels:
-                raise ValueError("`min_probability` needs the `labels` it applies to")
-            if self.min_confidence:
-                raise ValueError("use `min_probability` or `min_confidence`, not both")
-        return self
+        return _checked_condition(self)
+
+
+def _checked_condition(condition: Condition) -> Condition:
+    """A condition with something to match, and a `min_probability` only of its labels and
+    never beside a `min_confidence`."""
+    if not condition.labels and condition.min_score is None and condition.max_score is None:
+        raise ValueError("a condition needs `labels`, `min_score` or `max_score`")
+    if condition.min_probability is not None:
+        if not condition.labels:
+            raise ValueError("`min_probability` needs the `labels` it applies to")
+        if condition.min_confidence:
+            raise ValueError("use `min_probability` or `min_confidence`, not both")
+    return condition
 
 
 class PolicyRule(_Strict):
@@ -497,9 +543,14 @@ class Thresholds(_Strict):
 
     @model_validator(mode="after")
     def _ordered(self) -> Thresholds:
-        if self.review > self.auto:
-            raise ValueError("thresholds.review must be <= thresholds.auto")
-        return self
+        return _checked_thresholds(self)
+
+
+def _checked_thresholds(thresholds: Thresholds) -> Thresholds:
+    """Thresholds whose review threshold is not above the automation threshold."""
+    if thresholds.review > thresholds.auto:
+        raise ValueError("thresholds.review must be <= thresholds.auto")
+    return thresholds
 
 
 class LabelPolicy(_Strict):
@@ -521,12 +572,15 @@ class Policy(_Strict):
 
     @model_validator(mode="after")
     def _label_thresholds_ordered(self) -> Policy:
-        for label, lp in self.labels.items():
-            if lp.auto_threshold is not None and lp.auto_threshold < self.thresholds.review:
-                raise ValueError(
-                    f"policy.labels.{label}.auto_threshold must be >= thresholds.review"
-                )
-        return self
+        return _checked_label_thresholds(self)
+
+
+def _checked_label_thresholds(policy: Policy) -> Policy:
+    """A policy whose labels' own automation thresholds are none under its review threshold."""
+    for label, lp in policy.labels.items():
+        if lp.auto_threshold is not None and lp.auto_threshold < policy.thresholds.review:
+            raise ValueError(f"policy.labels.{label}.auto_threshold must be >= thresholds.review")
+    return policy
 
 
 class CriticalLabel(_Strict):
@@ -776,25 +830,18 @@ class ActionSpec(_Strict):
     @field_validator("description")
     @classmethod
     def _described(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("an action needs a description a person can read")
-        return value
+        return _checked_description(value)
 
     @field_validator("json_schema")
     @classmethod
     def _arguments_schema(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if value is None:
-            return None
-        problems = action_schema_problems(value)
-        if problems:
-            raise ValueError("schema: " + "; ".join(problems))
-        return value
+        return _checked_arguments_schema(value)
 
     @property
     def free_text(self) -> bool:
         """Whether its arguments can hold free text (`holds_free_text`, ADR-0027): then it is
         never released without a person where its gate would be `auto` (`core/policy.py`)."""
-        return holds_free_text(self.json_schema)
+        return _free_text(self)
 
     def request(self, name: str) -> dict[str, Any]:
         """The action as a request to the agent declares it (spec section 13.5)."""
@@ -806,6 +853,28 @@ class ActionSpec(_Strict):
         if self.json_schema is not None:
             declared["schema"] = self.json_schema
         return declared
+
+
+def _checked_description(value: str) -> str:
+    """An action's description, if a person can read it."""
+    if not value.strip():
+        raise ValueError("an action needs a description a person can read")
+    return value
+
+
+def _checked_arguments_schema(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    """An action's arguments schema: none, or one spec section 13.3 allows."""
+    if value is None:
+        return None
+    problems = action_schema_problems(value)
+    if problems:
+        raise ValueError("schema: " + "; ".join(problems))
+    return value
+
+
+def _free_text(spec: ActionSpec) -> bool:
+    """`ActionSpec.free_text`: whether the arguments its schema allows can hold free text."""
+    return holds_free_text(spec.json_schema)
 
 
 _FIELD = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9_][A-Za-z0-9_-]{0,63}){0,7}\Z")
@@ -824,22 +893,33 @@ class WrittenOutput(_Strict):
 
     @model_validator(mode="after")
     def _one_source(self) -> WrittenOutput:
-        if not self.description.strip():
-            raise ValueError("an output needs a description a person can read")
-        if (self.slot is None) == (self.input is None):
-            raise ValueError("an output names exactly one of `slot` and `input`")
-        if self.input is not None and not _FIELD.match(self.input):
-            raise ValueError("`input` is a dotted field of the input, such as `draft`")
-        return self
+        return _checked_output(self)
 
     @property
     def source(self) -> str:
         """Where the text comes from, as reports say it: `slot:<slot>` or `input:<field>`."""
-        return f"slot:{self.slot}" if self.slot is not None else f"input:{self.input}"
+        return _output_source(self)
 
     def request(self, name: str) -> dict[str, Any]:
         """The output as a request to the agent declares it (spec section 15.2)."""
         return {"name": name, "description": self.description, "max_chars": self.max_chars}
+
+
+def _checked_output(output: WrittenOutput) -> WrittenOutput:
+    """An output a person can read the description of, from exactly one source: a slot, or a
+    field of the input named as one."""
+    if not output.description.strip():
+        raise ValueError("an output needs a description a person can read")
+    if (output.slot is None) == (output.input is None):
+        raise ValueError("an output names exactly one of `slot` and `input`")
+    if output.input is not None and not _FIELD.match(output.input):
+        raise ValueError("`input` is a dotted field of the input, such as `draft`")
+    return output
+
+
+def _output_source(output: WrittenOutput) -> str:
+    """`WrittenOutput.source`: `slot:<slot>` or `input:<field>`."""
+    return f"slot:{output.slot}" if output.slot is not None else f"input:{output.input}"
 
 
 class RubricCriterion(Question):
@@ -855,20 +935,7 @@ class RubricCriterion(Question):
 
     @model_validator(mode="after")
     def _scale(self) -> RubricCriterion:
-        if self.type == "choice":
-            raise ValueError("a criterion is `boolean` or `score`, never `choice`")
-        if self.type == "boolean":
-            if self.pass_from is not None:
-                raise ValueError("a yes/no criterion takes no `pass_from`: `yes` passes")
-            return self
-        levels = self.levels or {}
-        if not 2 <= len(levels) <= MAX_LEVELS:
-            raise ValueError(f"a score criterion has 2 to {MAX_LEVELS} levels")
-        if len({level.score for level in levels.values()}) != len(levels):
-            raise ValueError("a score criterion's levels have distinct scores")
-        if self.pass_from is None or self.pass_from not in levels:
-            raise ValueError("a score criterion names `pass_from`, the lowest level that passes")
-        return self
+        return _checked_scale(self)
 
     def scale(self) -> list[tuple[str, float]]:
         """The levels with their scores, lowest first; `no` 0 and `yes` 1 on a yes/no."""
@@ -885,6 +952,25 @@ class RubricCriterion(Question):
         """Whether a grade of `level` passes; a level the criterion does not have never does."""
         scores = dict(self.scale())
         return level in scores and scores[level] >= scores[self.passing()]
+
+
+def _checked_scale(criterion: RubricCriterion) -> RubricCriterion:
+    """A criterion that is yes/no, or a scale of 2 to `MAX_LEVELS` levels with distinct scores
+    that names the lowest level that passes."""
+    if criterion.type == "choice":
+        raise ValueError("a criterion is `boolean` or `score`, never `choice`")
+    if criterion.type == "boolean":
+        if criterion.pass_from is not None:
+            raise ValueError("a yes/no criterion takes no `pass_from`: `yes` passes")
+        return criterion
+    levels = criterion.levels or {}
+    if not 2 <= len(levels) <= MAX_LEVELS:
+        raise ValueError(f"a score criterion has 2 to {MAX_LEVELS} levels")
+    if len({level.score for level in levels.values()}) != len(levels):
+        raise ValueError("a score criterion's levels have distinct scores")
+    if criterion.pass_from is None or criterion.pass_from not in levels:
+        raise ValueError("a score criterion names `pass_from`, the lowest level that passes")
+    return criterion
 
 
 def _by_score(level: tuple[str, float]) -> float:
@@ -928,11 +1014,7 @@ class Rubric(_Strict):
     @field_validator("context_fields")
     @classmethod
     def _fields(cls, value: list[str]) -> list[str]:
-        if len(set(value)) != len(value):
-            raise ValueError("`context_fields` names a field more than once")
-        if not all(_FIELD.match(field) for field in value):
-            raise ValueError("`context_fields` are dotted fields of the input")
-        return value
+        return _checked_context_fields(value)
 
     def agreement_floor(self) -> float:
         return AGREEMENT_FLOOR if self.floors.agreement is None else self.floors.agreement
@@ -944,6 +1026,15 @@ class Rubric(_Strict):
     def max_judge_errors(self) -> float:
         own = self.floors.max_judge_errors
         return MAX_JUDGE_ERRORS if own is None else own
+
+
+def _checked_context_fields(value: list[str]) -> list[str]:
+    """A rubric's `context_fields`: dotted fields of the input, each named once."""
+    if len(set(value)) != len(value):
+        raise ValueError("`context_fields` names a field more than once")
+    if not all(_FIELD.match(field) for field in value):
+        raise ValueError("`context_fields` are dotted fields of the input")
+    return value
 
 
 # The most characters a CDS Hooks card's summary has: CDS Hooks 2.0 says under 140, checked at
@@ -1060,63 +1151,92 @@ class AgentManifest(_Strict):
     @field_validator("spec_version", mode="before")
     @classmethod
     def _spec_version(cls, value: Any) -> Any:
-        if value != SPEC_VERSION:
-            raise ValueError(
-                f'must be "{SPEC_VERSION}" (quoted), the one spec version this engine reads'
-            )
-        return value
+        return _checked_spec_version(value)
 
     @field_validator("id")
     @classmethod
     def _id(cls, value: str) -> str:
-        if not is_agent_id(value):
-            raise ValueError("id must look like 'namespace/name' (lowercase, digits, dashes)")
-        return value
+        return _checked_id(value)
 
     @field_validator("license")
     @classmethod
     def _license(cls, value: str) -> str:
-        if not is_spdx_expression(value):
-            raise ValueError(
-                "license must be an SPDX license expression, e.g. Apache-2.0 or MIT OR Apache-2.0"
-            )
-        return value
+        return _checked_license(value)
 
     @field_validator("code_systems")
     @classmethod
     def _code_systems(cls, value: list[CodeSystemUse]) -> list[CodeSystemUse]:
-        urls = [use.url for use in value]
-        repeated = sorted({url for url in urls if urls.count(url) > 1})
-        if repeated:
-            raise ValueError(f"code_systems names {repeated} more than once")
-        for use in value:
-            for url in licensed_systems(use.url):
-                if use.licence_note is None:
-                    raise ValueError(
-                        f"code system {use.url} is {LICENSED_CODE_SYSTEMS[url][0]}, whose codes "
-                        "are licensed: give a licence_note saying the terms the agent uses it under"
-                    )
-        return value
+        return _checked_code_systems(value)
 
     @field_validator("version")
     @classmethod
     def _version(cls, value: str) -> str:
-        if not is_version(value):
-            raise ValueError(
-                f"version must be semantic (MAJOR.MINOR.PATCH), at most {MAX_VERSION_CHARS} "
-                "characters"
-            )
-        return value
+        return _checked_version(value)
 
     @model_validator(mode="after")
     def _cross_references(self) -> AgentManifest:
-        problems = cross_reference_problems(self)
-        if problems:
-            raise ValueError("; ".join(problems))
-        return self
+        return _checked_cross_references(self)
 
     def labels(self, question: str) -> list[str]:
         return self.questions[question].labels
+
+
+def _checked_spec_version(value: Any) -> Any:
+    """`spec_version` as written, if it is `SPEC_VERSION`."""
+    if value != SPEC_VERSION:
+        raise ValueError(
+            f'must be "{SPEC_VERSION}" (quoted), the one spec version this engine reads'
+        )
+    return value
+
+
+def _checked_id(value: str) -> str:
+    """An agent's `id`, if it is one (`is_agent_id`)."""
+    if not is_agent_id(value):
+        raise ValueError("id must look like 'namespace/name' (lowercase, digits, dashes)")
+    return value
+
+
+def _checked_license(value: str) -> str:
+    """An agent's `license`, if it is an SPDX license expression."""
+    if not is_spdx_expression(value):
+        raise ValueError(
+            "license must be an SPDX license expression, e.g. Apache-2.0 or MIT OR Apache-2.0"
+        )
+    return value
+
+
+def _checked_code_systems(value: list[CodeSystemUse]) -> list[CodeSystemUse]:
+    """An agent's `code_systems`: each named once, and a licensed one with its terms."""
+    urls = [use.url for use in value]
+    repeated = sorted({url for url in urls if urls.count(url) > 1})
+    if repeated:
+        raise ValueError(f"code_systems names {repeated} more than once")
+    for use in value:
+        for url in licensed_systems(use.url):
+            if use.licence_note is None:
+                raise ValueError(
+                    f"code system {use.url} is {LICENSED_CODE_SYSTEMS[url][0]}, whose codes "
+                    "are licensed: give a licence_note saying the terms the agent uses it under"
+                )
+    return value
+
+
+def _checked_version(value: str) -> str:
+    """An agent's `version`, if it is one (`is_version`)."""
+    if not is_version(value):
+        raise ValueError(
+            f"version must be semantic (MAJOR.MINOR.PATCH), at most {MAX_VERSION_CHARS} characters"
+        )
+    return value
+
+
+def _checked_cross_references(manifest: AgentManifest) -> AgentManifest:
+    """A manifest whose parts agree with each other (`cross_reference_problems`)."""
+    problems = cross_reference_problems(manifest)
+    if problems:
+        raise ValueError("; ".join(problems))
+    return manifest
 
 
 def cross_reference_problems(m: AgentManifest) -> list[str]:
