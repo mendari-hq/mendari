@@ -334,13 +334,16 @@ def read_problem(text: str, flags: int = 0, *, bounded: bool = False) -> str | N
         return f"longer than {MAX_PATTERN_CHARS} characters"
     try:
         if bounded:
-            _written(text, flags)
+            from mendari.core.re2_syntax import Unsupported
+
+            try:
+                _written(text, flags)
+            except Unsupported as error:  # its message says what to write instead
+                return str(error)
         elif class_chars(text, flags) > MAX_CLASS_CHARS:
             return _TOO_MANY_CLASS_CHARS
     except (re.error, OverflowError, RecursionError, ValueError) as error:
-        # `Unsupported` is a ValueError whose message says what to write instead.
-        refused = type(error).__name__ == "Unsupported"
-        return str(error) if refused else f"invalid regular expression: {error}"
+        return f"invalid regular expression: {error}"
     return None
 
 
