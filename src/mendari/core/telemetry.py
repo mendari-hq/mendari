@@ -49,7 +49,8 @@ outside (a cancelled task) is no error of its own and says nothing.
 **Nobody listening costs a look.** Until a provider is set the API hands out its own
 placeholders, which record nothing (`_silent`). Each hook asks once whether anyone listens and,
 if nobody does, is handed one shared object that does nothing: no span is started, no clock is
-read, no attribute is built.
+read, no attribute is built. The API itself is asked on the first observation and on every
+`ASK_EVERY`-th after it, since its answer is the costly part while none is set (`_Process`).
 
 **A caller's trace** (W3C Trace Context). A request's `traceparent` is read
 (`extract_trace_context`), and every call Mendari makes upstream for that request carries one
@@ -61,6 +62,9 @@ instrumentation around the app) is that span's child, and its header is not read
 
 **Limits.**
 
+- A provider set after the process has begun to work is heard within `ASK_EVERY` (16)
+  observations, not at the next one. One set before the first request, as an SDK's
+  configuration does, is heard from the first.
 - A caller's `tracestate` is never read, so it is neither recorded nor passed upstream: it is
   free text of the caller's choosing (up to 256 printable characters an entry), and the
   standard lets a service at a boundary of trust drop it. What goes upstream as `tracestate`
@@ -348,69 +352,82 @@ class _Instruments:
         return OTHER
 
 
-class _Listener:
-    """A tracer provider and a meter provider, and what was made of each, once: a tracer, the
-    instruments. None for either: the process's own (`trace.get_tracer_provider`)."""
+class _Process:
+    """The process's own listener: whatever tracer and meter providers a deployment set
+    (`trace.set_tracer_provider`, `metrics.set_meter_provider`, or the environment's), which
+    it may do after Mendari is imported. The API lets each be set once, so one that is found is
+    kept. Until both are, the API is asked on the first observation and then on every
+    `ASK_EVERY`-th, not on each: its answer costs half a microsecond while none is set."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tracer: trace.Tracer | None = None
+        self._instruments: _Instruments | None = None
+        self._observations = 0
+
+    def heard(self, *, now: bool = False) -> tuple[trace.Tracer | None, _Instruments | None]:
+        """The tracer to start spans with and the instruments to measure with, None for each
+        that nobody listens for. `now`: ask the API whatever the count."""
+        tracer, instruments = self._tracer, self._instruments
+        if tracer is not None and instruments is not None:
+            return tracer, instruments
+        self._observations = seen = self._observations + 1
+        if now or seen % ASK_EVERY == 1:
+            return self._ask()
+        return tracer, instruments
+
+    def _ask(self) -> tuple[trace.Tracer | None, _Instruments | None]:
+        with self._lock:
+            if self._tracer is None:
+                tracers = _provider(trace.get_tracer_provider)
+                if tracers is not None:
+                    self._tracer = _tracer_of(tracers)
+            if self._instruments is None:
+                meters = _provider(metrics.get_meter_provider)
+                if meters is not None:
+                    self._instruments = _Instruments(meters)
+            return self._tracer, self._instruments
+
+
+class _Given:
+    """The listener given for a block (`override`): its providers, and what is made of each,
+    once. One left out is the process's."""
 
     def __init__(
         self,
         tracer_provider: trace.TracerProvider | None,
         meter_provider: metrics.MeterProvider | None,
     ):
-        self.tracer_provider = tracer_provider
-        self.meter_provider = meter_provider
+        self._providers = (tracer_provider, meter_provider)
         self._lock = threading.Lock()
-        self._tracer: tuple[object, trace.Tracer | None] | None = None
-        self._instruments: tuple[object, _Instruments | None] | None = None
+        self._made: tuple[trace.Tracer | None, _Instruments | None] | None = None
 
-    def tracer(self) -> trace.Tracer | None:
-        """The tracer to start spans with, or None when nobody listens for them."""
-        provider = self.tracer_provider
-        if provider is None:
-            try:
-                provider = trace.get_tracer_provider()
-            except Exception:
-                # The environment names a provider that does not load. The API said so, in its
-                # log; the work goes on, and nobody listens.
-                return None
-        held = self._tracer
-        if held is not None and held[0] is provider:
-            return held[1]
-        with self._lock:
-            held = self._tracer
-            if held is None or held[0] is not provider:
-                made = (
-                    None
-                    if _silent(provider)
-                    else provider.get_tracer(SCOPE, instrumenting_library_version=_version())
-                )
-                held = self._tracer = (provider, made)
-        return held[1]
-
-    def instruments(self) -> _Instruments | None:
-        """The instruments to measure with, or None when nobody listens for them."""
-        provider = self.meter_provider
-        if provider is None:
-            try:
-                provider = metrics.get_meter_provider()
-            except Exception:
-                return None  # as for a tracer
-        held = self._instruments
-        if held is not None and held[0] is provider:
-            return held[1]
-        with self._lock:
-            held = self._instruments
-            if held is None or held[0] is not provider:
-                made = None if _silent(provider) else _Instruments(provider)
-                held = self._instruments = (provider, made)
-        return held[1]
+    def heard(self, *, now: bool = False) -> tuple[trace.Tracer | None, _Instruments | None]:
+        tracers, meters = self._providers
+        made = self._made
+        if made is None:
+            with self._lock:
+                made = self._made
+                if made is None:
+                    made = self._made = (
+                        None if tracers is None or _silent(tracers) else _tracer_of(tracers),
+                        None if meters is None or _silent(meters) else _Instruments(meters),
+                    )
+        if tracers is not None and meters is not None:
+            return made
+        process = _PROCESS.heard(now=now)
+        return (
+            process[0] if tracers is None else made[0],
+            process[1] if meters is None else made[1],
+        )
 
 
-# The process's listener: whatever providers the process has, asked for each time, since a host
-# may set them after Mendari is imported.
-_PROCESS: Final = _Listener(None, None)
+# While nobody listens, the API is asked for the process's providers once in this many
+# observations (`_Process`).
+ASK_EVERY: Final = 16
+_PROCESS: Final = _Process()
 # The listener given for a block (`override`), None outside one.
-_GIVEN: ContextVar[_Listener | None] = ContextVar("mendari_telemetry", default=None)
+_GIVEN: ContextVar[_Given | None] = ContextVar("mendari_telemetry", default=None)
 
 
 @contextmanager
@@ -422,7 +439,7 @@ def override(
     """Emit to these providers in this context, whatever the process's are: for a test, whose
     listener is its own and ends with it (the API lets a process set its providers once). One
     left out is the process's."""
-    token = _GIVEN.set(_Listener(tracer_provider, meter_provider))
+    token = _GIVEN.set(_Given(tracer_provider, meter_provider))
     try:
         yield
     finally:
@@ -430,17 +447,33 @@ def override(
 
 
 def listening() -> bool:
-    """Whether a tracer or a meter records what is emitted here."""
-    heard = _GIVEN.get() or _PROCESS
-    return heard.tracer() is not None or heard.instruments() is not None
+    """Whether a tracer or a meter records what is emitted here, asked of the API now."""
+    given = _GIVEN.get()
+    tracer, instruments = (_PROCESS if given is None else given).heard(now=True)
+    return tracer is not None or instruments is not None
 
 
-def _tracer() -> trace.Tracer | None:
-    return (_GIVEN.get() or _PROCESS).tracer()
+def _heard() -> tuple[trace.Tracer | None, _Instruments | None]:
+    """Who listens in this context: a tracer and the instruments, None for each nobody
+    listens for."""
+    given = _GIVEN.get()
+    return _PROCESS.heard() if given is None else given.heard()
 
 
-def _meters() -> _Instruments | None:
-    return (_GIVEN.get() or _PROCESS).instruments()
+def _provider(asked: Callable[[], Any]) -> Any:
+    """The process's provider, from the API's own getter, when it is one that records; None
+    while it is the API's own placeholder, and when the environment names one that does not
+    load: the API raises then, each time it is asked, and says so in its log. The work goes
+    on, and nobody listens."""
+    try:
+        provider = asked()
+    except Exception:
+        return None
+    return None if _silent(provider) else provider
+
+
+def _tracer_of(provider: trace.TracerProvider) -> trace.Tracer:
+    return provider.get_tracer(SCOPE, instrumenting_library_version=_version())
 
 
 def _silent(provider: object) -> bool:
@@ -525,7 +558,7 @@ def start_span(
 
     With nobody listening no span is started; `parent`, if any, is the current context inside
     the block all the same, so that a call made there passes the caller's trace on."""
-    tracer = _tracer()
+    tracer = _heard()[0]
     if tracer is None:
         if parent is None:
             yield _UNHEARD
@@ -708,7 +741,7 @@ def server_request(
     caller's trace when its `traceparent` names one, and its two measurements. `route` is the
     route's template, never a path; `org` says, once the request is answered, the organization
     of the principal the guard let through. Tell it the status (`answered`) before leaving it."""
-    tracer, meters = _tracer(), _meters()
+    tracer, meters = _heard()
     parent = None
     if traceparent and not trace.get_current_span().get_span_context().is_valid:
         parent = extract_trace_context(traceparent)
@@ -778,7 +811,7 @@ def deciding(agent_id: str, agent_version: str, *, shadow: bool, linked: bool) -
     `agent_id` and `agent_version` are the loaded agent's, never a caller's words for one. Tell
     it what was decided (`decided`) before leaving it; a decision that raises is counted as
     `error`."""
-    tracer, meters = _tracer(), _meters()
+    tracer, meters = _heard()
     if tracer is None and meters is None:
         return UNOBSERVED
     return _Decision(meters, agent_id, agent_version, shadow, linked)
@@ -823,7 +856,7 @@ class _ProviderCall(_Watched):
 def provider_call(agent_id: str, slot: str, variant: str) -> Observed:
     """What observes one slot of a decision being asked (`core/decision.py`): its span and its
     count, by what the slot came to: `ok`, or the code its failure is recorded under."""
-    tracer, meters = _tracer(), _meters()
+    tracer, meters = _heard()
     if tracer is None and meters is None:
         return UNOBSERVED
     return _ProviderCall(meters, agent_id, slot, variant)
@@ -873,7 +906,7 @@ def db_session(kind: str, exclusive: bool) -> Observed | None:
     its count, by how it ended; for an exclusive one, which holds the chain's lock, a span from
     before it waits for the lock to after its commit; and a count of the wait that ran out,
     when one did."""
-    tracer, meters = _tracer(), _meters()
+    tracer, meters = _heard()
     if tracer is None and meters is None:
         return None
     return _Session(meters, kind, exclusive, traced=exclusive and tracer is not None)
@@ -882,6 +915,6 @@ def db_session(kind: str, exclusive: bool) -> Observed | None:
 def count_shed(reason: str) -> None:
     """Work that calls a model was refused for want of a slot (`server/capacity.py`): `reason`
     is why, `slots` or `org_share`."""
-    meters = _meters()
+    meters = _heard()[1]
     if meters is not None:
         meters.count(DECIDE_SHED, {SHED_REASON: reason})

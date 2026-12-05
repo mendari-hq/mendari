@@ -187,12 +187,53 @@ def test_nobody_listens_unless_a_provider_is_given(heard: Capture) -> None:
             span.set({"mendari.decision.outcome": "AUTO"})
             assert not trace.get_current_span().get_span_context().is_valid
     assert telemetry.listening()
-    assert heard.spans == [] and heard.instruments == []
+    assert heard.spans == [] and heard.measurements == []
     with telemetry.start_span("mendari.decision", attributes={"mendari.agent.id": "a/b"}):
         assert trace.get_current_span().get_span_context().is_valid
     (kept,) = heard.spans
     assert (kept.name, kept.scope, kept.ended) == ("mendari.decision", "mendari", True)
     assert kept.attributes == {"mendari.agent.id": "a/b"} and kept.kind is SpanKind.INTERNAL
+
+
+def test_with_nobody_listening_the_api_is_asked_once_in_sixteen_observations(
+    heard: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API's answer is the costly part of a hook while no provider is set, so the process's
+    listener asks it on its first observation and on every sixteenth after. A provider a
+    deployment sets later is heard by then, and kept from then on: the API lets it be set once."""
+    asked = {"tracer": 0, "meter": 0}
+    given: dict[str, Any] = {"tracer": trace.get_tracer_provider(), "meter": None}
+    given["meter"] = metrics.get_meter_provider()
+
+    def provider(kind: str) -> Callable[[], Any]:
+        def get() -> Any:
+            asked[kind] += 1
+            return given[kind]
+
+        return get
+
+    monkeypatch.setattr(trace, "get_tracer_provider", provider("tracer"))
+    monkeypatch.setattr(metrics, "get_meter_provider", provider("meter"))
+    process = telemetry._Process()
+    assert telemetry.ASK_EVERY == 16
+    for _ in range(33):
+        assert process.heard() == (None, None)
+    assert asked == {"tracer": 3, "meter": 3}  # the first observation, the 17th and the 33rd
+    given["tracer"] = heard.tracer_provider  # a deployment sets its tracer provider, late
+    for _ in range(15):
+        assert process.heard() == (None, None)  # not asked: nobody listens yet
+    tracer, instruments = process.heard()  # the 49th asks, and hears it
+    assert tracer is not None and instruments is None and asked == {"tracer": 4, "meter": 4}
+    for _ in range(40):
+        assert process.heard() == (tracer, None)
+    # Found, the tracer is kept and asked for no more; the meter still is, once in sixteen.
+    assert asked == {"tracer": 4, "meter": 6}
+    given["meter"] = heard.meter_provider
+    assert process.heard(now=True)[1] is not None  # asked now, whatever the count
+    before = dict(asked)
+    for _ in range(40):
+        assert all(part is not None for part in process.heard())
+    assert asked == before  # both found: the API is not asked again
 
 
 def test_a_span_carries_only_names_on_the_allow_list_and_short_printable_values(

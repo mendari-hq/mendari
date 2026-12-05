@@ -1047,6 +1047,7 @@ By default, nothing. Each of these is off until you configure it:
 | Remote models (LLMs through Vercel AI Gateway) | `MENDARI_PROVIDERS` | The agent's declared `state_fields` only (an agent you own that declares none sends the whole input; an agent from a registry or a store must declare them) |
 | Reading your FHIR server (CDS Hooks fetch, SMART, Bulk) | `MENDARI_FHIR_ALLOWED_SERVERS` | Nothing leaves; Mendari reads from servers you list |
 | Alerts | `MENDARI_ALERT_WEBHOOK` | Agent ids and alert messages; an organization's id when it reaches a daily quota (no case data) |
+| Trace context (W3C `traceparent`) | A tracing SDK you set, or a caller that sends the header (§7, *Traces and metrics*) | A trace's two ids and its flags, on each call to an agent's service, a model provider, your FHIR server and the alert webhook made for that request; nothing of the request |
 | Shared evaluation reports | `mendari eval --share` (manual) | Whole counts only (`mendari.site-report/1`, checked by the registry): no cases, ids, dataset name, approver, subgroups or rates; cells of 1 to 9 suppressed with their complements, critical counts exact, nothing under 100 cases; `--share-out FILE` writes it to read first |
 
 To hold remote models to the places your agreements cover, set
@@ -1191,7 +1192,8 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
 
 - **One access line per request** to `/api`, `/fhir`, `/cds-services`, `/auth` and `/smart`
   (`"event":"request"`), refused ones included, not `/api/health`, `/api/health/ready` (probes)
-  or static files: the method, the route's template (`/api/audit/{decision_id}`, never the path or its query), the status,
+  or static files: the method (`_OTHER` for one no server knows: a client may send any word
+  as a method), the route's template (`/api/audit/{decision_id}`, never the path or its query), the status,
   the caller (`user:<hash>`, `key:<id>`, `client:<id>`, `open` or `anonymous`), its organization
   and address, and the latency.
 - **Security events**, each with a fixed `reason` code: `auth.signin.ok|refused`,
@@ -1259,6 +1261,44 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
 - **The project's own Vercel deployment** (synthetic data only) keeps stdout as runtime logs:
   an hour on Hobby, a day on Pro, 30 days with Observability Plus. A log drain (Pro) keeps
   them longer; add one when the first outside developer gets a key.
+
+### Traces and metrics
+
+Mendari emits OpenTelemetry traces and metrics, to nobody unless you listen: it ships the
+OpenTelemetry API alone, with no SDK, no exporter and no background thread. To receive them,
+add your OpenTelemetry SDK and exporter to the image and set its tracer and meter providers as
+the process's before the server starts, as your SDK's documentation says
+([ADR-0031](decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md), section 6).
+
+- **Spans:** one for each request but the health probes (named by its method and the route's
+  template), one for each decision (`mendari.decision`), one for each slot a decision asks
+  (`mendari.provider`), and one for each exclusive session on the database, which holds the
+  audit chain's lock (`mendari.db.session`).
+- **Metrics:** `mendari.http.requests` and `mendari.http.duration_ms`; `mendari.decisions` (by
+  agent, outcome, priority, shadow, workflow-linked) and `mendari.decision.duration_ms`;
+  `mendari.provider.calls` (by agent, slot, variant, and `ok` or the failure's code);
+  `mendari.db.sessions` and `mendari.store.busy` (the waits on the database that ran out, by
+  the wait); and `mendari.decide.shed` (work that calls a model refused for want of a slot).
+- **What they carry** is two allow-lists of attribute names, and values from Mendari's own
+  vocabulary or from what you set up: a method, a route's template, a status, an outcome, a
+  priority, a slot, a variant, a failure's code, the database's kind, an agent's id and version,
+  and on spans only an organization's id. **Never** a path, a query, a header, a body, a name,
+  a note, case text, or an exception's message: an exception that leaves a span leaves its
+  type's name, in every PHI mode. A metric names the first 64 agents it hears of by id and any
+  after as `other`, so the series you keep stay bounded.
+- **A caller's trace** (W3C Trace Context). A request's `traceparent` is followed: with an SDK
+  its span is that trace's child, and each call Mendari makes for the request (an agent's
+  service, a model provider, your FHIR server, the alert webhook) carries the span it was made
+  in. Without an SDK the caller's header is passed on to those calls, and without the header
+  nothing is added. A caller's `tracestate` is never read or passed on: it is free text of the
+  caller's choosing. The ids in a `traceparent` are the caller's, kept as ids are.
+- **FastAPI's own telemetry is off** in Mendari: its spans would carry each request's raw path
+  and query string, and its log records an unhandled exception with its message. Leave it off,
+  and do not add OpenTelemetry's contrib instrumentation for ASGI, FastAPI, httpx or your
+  database driver around Mendari unless you have checked what each records: those packages
+  are yours to answer for, and record URLs and statements by default.
+- **A provider set after the server has begun to work** is heard within 16 observations, not
+  at the next one; set before the first request, from the first.
 
 ## 8. Settings at a glance
 
