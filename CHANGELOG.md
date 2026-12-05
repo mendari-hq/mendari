@@ -13,9 +13,11 @@ found by sending such input to its parsers and routes, and each was in every rel
 Nothing changes for an input or an agent within the bounds below: no decision is different, no
 record and no chained event. What a deployer may notice is what is now refused.
 
-- **A request body nested more than 64 deep is refused, `422`, before its route runs.** Objects
-  and lists inside each other, in a JSON body, on every route (an OperationOutcome on FHIR
-  routes): "a request body nests more than 64 deep (objects and lists inside each other)". The
+- **A request body nested more than 64 deep is refused, `422`, before its route has it.**
+  Objects and lists inside each other, in a JSON body, on every route (an OperationOutcome on
+  FHIR routes): "a request body nests more than 64 deep (objects and lists inside each other)".
+  The depth is counted from the body's bytes as they are read, and the body is refused at the
+  part of it that passes the bound: nothing of it is parsed, and no more of it is read. The
   same input is refused wherever else one is given, for every agent, and nothing of it is kept:
   by `Decision.decide`, by `mendari decide`, by the `decide` tool of `mendari mcp` (a tool
   error), in a dataset's file (by its line, when the dataset is read) and in an agent's own

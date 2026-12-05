@@ -7,8 +7,8 @@ the input), and from then on every read that rendered the record answered 500: t
 of the API's answers stops at 255 levels, the parser that read the request at some 10,000. So:
 
 - one rule at the door, for every route: a request body nested past the bound is a `422` in
-  words before its route runs (`server/guard.py` `BodyCap`), whatever the route, its agent or
-  its shape;
+  words before its route has it (`server/guard.py` `BodyCap`, which counts its depth as it is
+  read), whatever the route, its agent or its shape;
 - the same rule where no door is (the library, the command line, MCP, a dataset's file):
   `Decision.decide` refuses such an input for every agent before anything is decided or kept;
 - and a record a database already holds reads, shown down to the bound.
@@ -297,26 +297,30 @@ def through_asgi(
     return status, body, read
 
 
-def test_a_body_that_comes_in_parts_is_checked_whole_before_its_route_has_any(
+def test_a_body_that_comes_in_parts_is_refused_at_the_part_that_takes_it_past_the_bound(
     tmp_path: Path,
 ) -> None:
-    """A server hands a body to the app in as many messages as it came in. The route is given
-    it whole, once: a body too deep only when its last part has come is refused as one sent
-    at once is, and one within the bound is decided as one sent at once is."""
+    """A server hands a body to the app in as many messages as it came in, and the depth is
+    counted as they pass: a body is refused at the part whose brackets pass the bound, the
+    parts after it never read, however it is cut; one within the bound is decided as one sent
+    at once is."""
     app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
     deep = json.dumps(deep_message(MAX_DEPTH + 1)).encode()
     cut = deep.index(b"[[[") + MAX_DEPTH // 2  # each part alone opens fewer than the bound
     parts = [part(deep[:20], True), part(deep[20:cut], True), part(deep[cut:], False)]
     status, answer, read = through_asgi(app, f"{TRIAGE}/decide", parts)
     assert (status, read) == (422, 3) and json.loads(answer)["detail"] == BODY_REFUSED
+    end = deep.index(b'"x"')  # every level is open here: what follows only closes them
+    parts = [part(deep[:20], True), part(deep[20:end], True), part(deep[end:], False)]
+    status, answer, read = through_asgi(app, f"{TRIAGE}/decide", parts)
+    assert (status, read) == (422, 2) and json.loads(answer)["detail"] == BODY_REFUSED
     fine = json.dumps(message("Please refill my lisinopril")).encode()
     parts = [part(fine[:10], True), part(b"", True), part(fine[10:], False)]
     status, answer, read = through_asgi(app, f"{TRIAGE}/decide", parts)
     assert (status, read) == (200, 3) and json.loads(answer)["outcome"] != "BLOCK"
     with TestClient(app) as client:
-        assert [item["id"] for item in client.get("/api/audit").json()] == [
-            json.loads(answer)["id"]
-        ]
+        kept = client.get("/api/audit").json()
+        assert [item["id"] for item in kept] == [json.loads(answer)["id"]]
 
 
 def test_a_body_in_parts_is_read_no_further_than_the_part_that_passes_the_size(
@@ -333,33 +337,29 @@ def test_a_body_in_parts_is_read_no_further_than_the_part_that_passes_the_size(
 
 
 def test_a_client_that_leaves_before_its_body_ends_is_its_routes_to_meet(tmp_path: Path) -> None:
-    """Half a body and then nobody: nothing is checked or decided of it, the route is told
-    the client left, as it was before the bound, and the server goes on."""
+    """Half a body and then nobody: nothing is decided or kept of it, the route is told the
+    client left, as it was before the bound, and the server goes on."""
     app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
     fine = json.dumps(message("Please refill my lisinopril")).encode()
-    deep = json.dumps(deep_message(MAX_DEPTH + 1)).encode()
-    for body in (fine, deep):
-        status, answer, read = through_asgi(app, f"{TRIAGE}/decide", [part(body[:-5], True)])
-        assert read == 2  # the part, and that the client is gone
-        assert status is None or 400 <= status < 500, (status, answer)
-        assert BODY_REFUSED.encode() not in answer
+    status, answer, read = through_asgi(app, f"{TRIAGE}/decide", [part(fine[:-5], True)])
+    assert read == 2  # the part, and that the client is gone
+    assert status is None or 400 <= status < 500, (status, answer)
     with TestClient(app) as client:
         assert client.get("/api/audit").json() == []
         assert posted(client, f"{TRIAGE}/decide", message("Please refill it")).status_code == 200
 
 
-def test_after_its_body_an_app_hears_from_the_server_itself() -> None:
-    """The body is handed over once, whole. What an app asks for after it is the server's own
-    next message (here, that the client left), never the body again."""
+def test_an_app_is_handed_each_part_as_it_came_and_made_to_read_no_more() -> None:
+    """The cap reads nothing itself and keeps nothing: an app that reads its body with a limit
+    of its own (a form of a few kilobytes) and stops there has made nothing more be read."""
     heard: list[dict[str, Any]] = []
 
     async def app(scope: Any, receive: Any, send: Any) -> None:
-        heard.extend([await receive(), await receive(), await receive()])
+        heard.extend([await receive(), await receive()])
 
-    capped = guard.BodyCap(app, limit=1024)
-    assert through_asgi(capped, "/x", [part(b'{"a": ', True), part(b"1}", False)]) == (None, b"", 4)
-    gone = {"type": "http.disconnect"}
-    assert heard == [part(b'{"a": 1}', False), gone, gone]
+    parts = [part(b'{"a": ', True), part(b"1, ", True), part(b'"b": 2}', False)]
+    assert through_asgi(guard.BodyCap(app, limit=1024), "/x", parts) == (None, b"", 2)
+    assert heard == parts[:2]
 
 
 @pytest.mark.parametrize(
@@ -372,7 +372,7 @@ def test_asking_whether_the_client_left_takes_no_bound_off_the_body(
 ) -> None:
     """Starlette asks whether the client left by asking for the next message and giving up at
     once (`Request.is_disconnected`). An app that asks before it reads its body reads the body
-    under both bounds all the same: a read given up part-way is taken up where it was."""
+    under both bounds all the same: a read given up reads nothing, and counts nothing."""
     heard: dict[str, Any] = {}
 
     async def app(scope: Any, receive: Any, send: Any) -> None:
@@ -540,10 +540,17 @@ def test_a_dataset_with_a_case_past_the_bound_is_refused_by_its_line(tmp_path: P
 # -- a record a database already holds ----------------------------------------------------------
 
 
+class NeverTooDeep:
+    """A count of a body's depth that says nothing: the door as it was before the bound."""
+
+    def fed(self, part: bytes, last: bool = False) -> bool:
+        return False
+
+
 def kept_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
     """The door and the decision as they were before the bound: what a database from then holds
     is written by the code that wrote it."""
-    monkeypatch.setattr(guard, "text_too_deep", lambda body: False)
+    monkeypatch.setattr(guard, "TextDepth", lambda: NeverTooDeep())
     monkeypatch.setattr(decision_module, "too_deep", lambda value: False)
     from mendari.core.audit import _decisions
 

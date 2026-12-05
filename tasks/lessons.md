@@ -63,6 +63,36 @@ before, to two seconds of CPU: the slowest pattern found within each bound, each
 patterns of the finding in an agent loaded as a registry and as a store hand it over, with no
 call to RE2's compiler for a pattern or an agent its bounds refuse.
 
+## 2026-12-05 - architecture
+
+### What happened
+To refuse a deep body at the door, `BodyCap` was first rewritten to read each body whole and
+check it before handing any of it to its route. It passed every test written for it. Reading it
+against the cap it replaced, which counted bytes as they passed, found two things that one had
+held and the rewrite had lost. A route that reads its body with a smaller limit of its own (the
+token endpoint's form, 16 KiB, read from a caller with no credential yet) no longer decided how
+much was read: the whole body was, up to the general limit of 4 MiB, and held. And a read given
+up part-way (Starlette asks whether the client left by asking for the next message and giving
+up at once) left every later read unchecked, in size and in depth.
+
+### Root cause
+The check was written for a whole text, so the place it runs in was changed to have the whole.
+What the old mechanism guaranteed by its shape (it reads nothing itself, keeps nothing, and
+counts only what was handed over) was in its docstring and in no test of the new one.
+
+### Rule
+A check added where bytes pass through is written to work on what passes, carrying the state
+it needs from one part to the next; the place is not changed to suit the check. Before a
+mechanism is replaced, what it guarantees is listed from its docstring and its tests, and the
+replacement is held to each by a test: how much it reads, what it keeps, and what a read that
+is cut short leaves behind.
+
+### Verification
+`tests/test_deep_input.py`: a body in parts is refused at the part that takes it past the
+bound, an app is handed each part as it came and made to read no more than it asks for, and an
+app that asks whether the client left before it reads its body reads it under both bounds;
+`tests/test_nesting.py`: a text cut into parts anywhere is told as the whole is.
+
 ## 2026-12-04 - process
 
 ### What happened

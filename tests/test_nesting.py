@@ -16,7 +16,15 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from mendari.core import nesting
-from mendari.core.nesting import MAX_DEPTH, NOT_SHOWN, loads, shallow_text, shown, text_too_deep
+from mendari.core.nesting import (
+    MAX_DEPTH,
+    NOT_SHOWN,
+    TextDepth,
+    loads,
+    shallow_text,
+    shown,
+    text_too_deep,
+)
 from mendari.core.nesting import too_deep as value_too_deep
 from tests.support.timing import time_bound
 
@@ -149,16 +157,104 @@ def test_a_texts_brackets_are_counted_as_its_parser_opens_them(
         assert text_too_deep(raw, limit) is expected
 
 
+def in_parts(raw: bytes, cuts: list[int]) -> list[bytes]:
+    """`raw` cut at these places, each part what a server could hand over next."""
+    at = sorted(min(cut, len(raw)) for cut in cuts)
+    return [raw[low:high] for low, high in zip([0, *at], [*at, len(raw)], strict=True)]
+
+
+def fed(parts: list[bytes], limit: int) -> list[bool]:
+    """What a count says after each part of a text, the last one given as the last."""
+    depth = TextDepth(limit)
+    return [depth.fed(part, last=at == len(parts) - 1) for at, part in enumerate(parts)]
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    towers,
+    st.integers(1, 12),
+    st.sampled_from([None, 0, 2]),
+    st.booleans(),
+    st.lists(st.integers(0, 400), max_size=6),
+)
+def test_a_text_that_comes_in_parts_is_told_as_the_whole_is(
+    value: Any, limit: int, indent: int | None, ascii_only: bool, cuts: list[int]
+) -> None:
+    """A server hands a body over in the parts it came in, cut anywhere: inside a string, an
+    escape, a character of several bytes, the first bytes its encoding is told from. After
+    each part the count says what it says of the text so far given whole, and once the text
+    has all come, what its value says."""
+    text = json.dumps(value, indent=indent, ensure_ascii=ascii_only)
+    expected = depth_of(value) > limit
+    for encoding in ("utf-8", "utf-8-sig", "utf-16", "utf-32-be"):
+        raw = text.encode(encoding, "surrogatepass")
+        parts = in_parts(raw, cuts)
+        said = fed(parts, limit)
+        assert said[-1] is expected
+        assert said == sorted(said)  # once past the bound, past it
+        so_far = b""
+        for part, told in zip(parts[:-1], said[:-1], strict=True):
+            so_far += part
+            assert told is TextDepth(limit).fed(so_far)
+
+
+@pytest.mark.parametrize(
+    ("parts", "past"),
+    [
+        ([b'["\\', b'"[[[[[[[[","x"]'], False),  # a part ends on the backslash of an escape
+        ([b'["\\\\', b'",[[[[[[[["x"]]]]]]]]]'], True),  # ... on a pair of them: no escape
+        ([b'["\\\\\\', b'"[[[[[[[[","x"]'], False),  # three: the last escapes the quote
+        ([b'["a', b'[[[[[[[["]'], False),  # inside a string
+        ([b"[", b"[", b"[", b"[", b"[", b"[1]]]]]]"], True),  # a byte at a time, then the rest
+        ([b" \n", b"\t ", b"[[[[[[1]]]]]]"], True),  # white space before it, in parts of its own
+        ([b"\xef", b"\xbb\xbf[[[[[[1]]]]]]"], True),  # its byte order mark cut in two
+        ([b'["\xf0\x9f', b'\x98\x80",[[[[[1]]]]]]'], True),  # a character of four bytes cut
+        ([b'"', b"[[[[[[[[[["], False),  # a text that begins as a string does: no list
+        ([b"a=", b"[[[[[[[[[["], False),  # a form
+        ([b"[[[\xff", b"[[[[[[[["], False),  # no text, from its first part on
+    ],
+)
+def test_a_part_may_end_anywhere(parts: list[bytes], past: bool) -> None:
+    said = fed(parts, 5)
+    assert said[-1] is past and said == sorted(said)
+    assert text_too_deep(b"".join(parts), 5) is past
+
+
+def test_a_count_is_past_the_bound_at_the_part_that_takes_it_there_and_stays() -> None:
+    """Not at the end of the text: at the part in which its brackets pass the bound, so that
+    whoever reads the text can stop there. Whatever comes after changes nothing."""
+    assert fed([b"[[[", b"[[", b"[", b"]]]]]]"], 5) == [False, False, True, True]
+    assert fed([b"[[[[[[", b"\xff\xff", b"]"], 5) == [True, True, True]
+    assert fed([b"[[[", b"\xff[[[[[["], 5) == [False, False]  # no text: never too deep
+
+
+def test_a_text_in_another_encoding_is_told_when_it_has_all_come() -> None:
+    """UTF-16 and UTF-32 are read whole, as Python's parser reads them: such a text is kept
+    until its last part (JSON between systems is UTF-8; these are what a parser also takes)."""
+    deep = json.dumps(nested(6))
+    for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
+        raw = deep.encode(encoding)
+        assert fed(in_parts(raw, [1, 3, 9, 30]), 5) == [False, False, False, False, True], encoding
+        assert fed(in_parts(json.dumps(nested(5)).encode(encoding), [2, 7]), 5)[-1] is False
+
+
 @pytest.mark.parametrize(
     "text",
     [
         b"\xff\xfe" + b"[" * 100,  # a byte order mark, then what is not UTF-16
         b"\x1f\x8b" + b"[{" * 100,  # an archive
         b"[" * 100 + b"\xff",
+        b"[" * 100 + b"\xe2\x82",  # ends in the middle of a character
         # A part of an archive sent raw, which happens to begin as a list does: bytes, not text.
         b"[" + bytes(range(256)) * 40 + b"[{" * 100,
     ],
-    ids=["not-utf-16", "an-archive", "ends-as-no-text", "a-part-of-an-archive"],
+    ids=[
+        "not-utf-16",
+        "an-archive",
+        "ends-as-no-text",
+        "ends-mid-character",
+        "a-part-of-an-archive",
+    ],
 )
 def test_bytes_that_are_no_text_are_not_json_and_not_too_deep(text: bytes) -> None:
     with pytest.raises(ValueError, match=r"\w"):  # whatever Python's parser says of it
@@ -170,8 +266,8 @@ def test_a_text_is_counted_in_a_few_passes_whatever_it_holds() -> None:
     """Four megabytes that are looked into (each begins as a list does and holds more opening
     brackets than the bound), made of what could cost a count the most: brackets that close at
     once, strings of a bracket, quotes after a backslash, backslashes in pairs, a string that
-    never ends. Each is told right, within a bound of time, and with no more than twice the text
-    beside it: nothing is made of each quote or each bracket of the whole text at once."""
+    never ends. Each is told right, within a bound of time, and with a few megabytes beside it
+    whatever its size: it is looked at a piece at a time, and nothing of it is kept."""
     size = 4 * 1024 * 1024
     within = "[" * (MAX_DEPTH - 1)
     texts = [
@@ -197,7 +293,7 @@ def test_a_text_is_counted_in_a_few_passes_whatever_it_holds() -> None:
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
-        assert peak < 2 * len(body) + 4_000_000
+        assert peak < 4_000_000
 
 
 def test_a_text_with_few_brackets_is_answered_without_a_look_inside(

@@ -38,7 +38,7 @@ from mendari import notices
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
-from mendari.core.nesting import TOO_DEEP, text_too_deep
+from mendari.core.nesting import TOO_DEEP, TextDepth
 from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
 from mendari.server.capacity import ModelWork, Slot, model_work
@@ -62,12 +62,13 @@ TOO_DEEP_BODY = f"a request body {TOO_DEEP}"
 
 class BodyCap:
     """No request body over `limit` bytes (MENDARI_MAX_BODY_BYTES), and none that is JSON nested
-    more than `nesting.MAX_DEPTH` deep, whatever the route. It reads nothing by itself: a
-    declared length over the limit is refused before anything is read, and a route that reads
-    its body is given it whole, once it was read within the limit (a `413` at the byte that
-    passes it) and found within the depth (a `422`, in words, before the route sees any of it:
-    the route's parser, its checks and whatever it would keep never meet the body). It runs
-    inside the guard, so sign-in answers first and no body is read before the sign-in check."""
+    more than `nesting.MAX_DEPTH` deep, whatever the route. It reads nothing itself: a declared
+    length over the limit is refused before anything is read, and the bytes a route reads,
+    chunked or not, are counted as they arrive, in size and in depth (`nesting.TextDepth`, which
+    parses nothing, and keeps nothing of a body in UTF-8). They stop with a `413` once they pass
+    the size, and with a `422` in words at the part of the body whose brackets pass the depth:
+    no route has such a body whole, to parse it, check it or keep any of it. It runs inside the
+    guard, so sign-in answers first and no body is read before the sign-in check."""
 
     def __init__(self, app: ASGIApp, limit: int, counted_within: tuple[str, ...] = ()) -> None:
         self.app = app
@@ -88,38 +89,22 @@ class BodyCap:
         if self.counted_within and scope["path"].startswith(self.counted_within):
             await self.app(scope, receive, send)
             return
-        chunks: list[bytes] = []
         received = 0
-        handed_over = False
+        depth = TextDepth()
 
-        async def checked() -> Message:
-            """The body, read whole and checked, the first time the route asks for any of it; a
-            refusal is raised here, where a route's handler answers it (`_http_error`). A read
-            given up part-way (an app that asks whether the client left gives up at once) is
-            taken up where it was the next time: what was read is kept, and counted."""
-            nonlocal received, handed_over
-            if handed_over:
-                return await receive()
-            more = True
-            while more:
-                message = await receive()
-                if message["type"] != "http.request":
-                    break  # the client left: the route's to meet
-                chunks.append(message.get("body", b""))
-                received += len(chunks[-1])
-                more = received <= self.limit and message.get("more_body", False)
-            handed_over = True
-            body = b"".join(chunks)
-            chunks.clear()  # the route holds the body from here on, or nothing does
-            if message["type"] != "http.request":
-                return message
-            if received > self.limit:
-                raise StarletteHTTPException(413, self.detail)
-            if text_too_deep(body):
-                raise StarletteHTTPException(422, TOO_DEEP_BODY)
-            return {"type": "http.request", "body": body, "more_body": False}
+        async def counted() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                part = message.get("body", b"")
+                received += len(part)
+                if received > self.limit:  # a route's handler answers it (`_http_error`)
+                    raise StarletteHTTPException(413, self.detail)
+                if depth.fed(part, last=not message.get("more_body", False)):
+                    raise StarletteHTTPException(422, TOO_DEEP_BODY)
+            return message
 
-        await self.app(scope, checked, send)
+        await self.app(scope, counted, send)
 
     @property
     def detail(self) -> str:

@@ -2,7 +2,7 @@
 """How deep the JSON someone else sends may nest, and what is shown of what was kept deeper.
 
 Whatever takes JSON from outside takes it nested at most `MAX_DEPTH` deep, objects and lists
-inside each other: a request's body before its route runs (`server/guard.py` `BodyCap`), a
+inside each other: a request's body as it is read (`server/guard.py` `BodyCap`), a
 decision's input before anything is decided or kept (`core/decision.py`, for every agent), a
 dataset's cases as they are read (`evals/harness.py`). Past it the answer is a refusal in words,
 and nothing of the value is kept.
@@ -30,6 +30,7 @@ its hash is still the one of what was kept, and nothing renders more than `MAX_D
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from collections.abc import Mapping
@@ -52,7 +53,8 @@ _BEFORE_JSON = b"\xef\xbb\xbf \t\n\r"
 _NOT_MARKS = bytes(set(range(256)) - set(b'"' + _OPENS + _CLOSES))
 # An opening bracket as +1 and a closing one as -1 (a byte read as signed).
 _STEPS = bytes.maketrans(_OPENS + _CLOSES, b"\x01\x01\xff\xff")
-_AT_A_TIME = 1 << 16  # marks read at a time: what a count keeps in memory beside the text
+_AT_A_TIME = 1 << 16  # bytes looked at at a time: what a count keeps in memory beside the text
+_TELLS_ENCODING = 4  # the first bytes Python's parser tells a text's encoding from
 
 
 def too_deep(value: Any, limit: int = MAX_DEPTH) -> bool:
@@ -73,52 +75,120 @@ def too_deep(value: Any, limit: int = MAX_DEPTH) -> bool:
 
 
 def text_too_deep(text: str | bytes, limit: int = MAX_DEPTH) -> bool:
-    """Whether a JSON text nests more than `limit` deep, told without parsing it: its brackets
-    outside its strings are counted, as a parser would open and close them. Bytes are read as
-    Python's parser reads them (UTF-8, or the UTF-16 or UTF-32 it detects); what is not text is
-    not JSON, and not too deep (an archive sent raw, or a part of one, whatever its bytes look
-    like), and neither is a text that does not begin as an object or a list does (a form, a
-    line of words: a deep value begins with its own bracket).
-
-    A text with no more than `limit` opening brackets in all is answered at once: every other
-    cost is for a text that could be too deep, and is a few passes over it, none of them a
-    parse, with at most twice the text beside it for a moment (`tests/test_nesting.py`).
-    Measured (2026-12-05, a busy machine): 4 MiB of nothing but brackets is told in 57 ms where
-    its parser takes 62 to 106, and 4 MiB of records in 28 ms where it takes 34."""
-    data = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
+    """Whether a JSON text nests more than `limit` deep, told without parsing it (`TextDepth`,
+    given the text whole). A text with no more than `limit` opening brackets in all is answered
+    at once, by two counts."""
+    if isinstance(text, bytes):
+        return TextDepth(limit).fed(text, last=True)
+    data = text.encode("utf-8", "surrogatepass")  # its characters: no encoding to tell
     if data.count(b"[") + data.count(b"{") <= limit:
         return False
-    if not isinstance(text, str) and not json.detect_encoding(data).startswith("utf-8"):
-        try:  # UTF-16 or UTF-32: read as its parser reads it, and counted as UTF-8
-            decoded = data.decode(json.detect_encoding(data), "surrogatepass")
+    return TextDepth(limit)._told(data, last=True)
+
+
+class TextDepth:
+    """How deep a JSON text nests, told as its bytes come, a part at a time, without parsing it
+    and without keeping it: `fed(part)` says whether the text, as far as it has come, nests
+    more than `limit` deep. Its brackets outside its strings are counted, as a parser would open
+    and close them, so the answer is there at the part that takes the text past the bound, and
+    whoever reads the text can stop reading it there (`server/guard.py` `BodyCap`). Once past
+    the bound a text stays past it.
+
+    Bytes are read as Python's parser reads them: UTF-8, or the UTF-16 or UTF-32 it detects
+    from a text's first bytes. Such a text is the one thing kept, until its last part: JSON
+    between systems is UTF-8, and these are told as the whole they are read as. What is not
+    text, as far as it has come, is not JSON and never too deep (an archive sent raw, or a part
+    of one, whatever its bytes look like), and neither is a text that does not begin as an
+    object or a list does (a form, a line of words: a deep value begins with its own bracket).
+
+    What it costs is a few passes over each part, none of them a parse, `_AT_A_TIME` bytes at
+    a time, so that 2 MiB are beside the text at most, whatever its size. Measured (2026-12-05,
+    at a load of 9 on ten cores): 4 MiB of nothing but brackets is told in 51 ms where its
+    parser takes 50 to 94, and 4 MiB of records in 26 ms where it takes 34
+    (`tests/test_nesting.py` holds a bound of time and of memory)."""
+
+    def __init__(self, limit: int = MAX_DEPTH) -> None:
+        self._limit = limit
+        self._first: list[bytes] | None = []  # its first bytes, until they tell its encoding
+        self._whole: list[bytes] | None = None  # every part of a text that is not UTF-8
+        self._utf8 = codecs.getincrementaldecoder("utf-8")("surrogatepass")
+        self._began = False  # whether its first character has come
+        self._looking = True  # False: nothing that comes can make it too deep
+        self._escape = b""  # a backslash the bytes so far end on: it escapes what comes next
+        self._depth = 0
+        self._in_string = False
+        self._past = False
+
+    def fed(self, part: bytes, last: bool = False) -> bool:
+        """Whether the text nests past the limit, now that `part` has come too (`last`: it is
+        the text's last part, which only a text in another encoding than UTF-8 waits for)."""
+        if self._past or not self._looking:
+            return self._past
+        if self._first is not None:
+            part = b"".join([*self._first, part])
+            if len(part) < _TELLS_ENCODING and not last:
+                self._first = [part]
+                return False
+            self._first = None
+            if last and part.count(b"[") + part.count(b"{") <= self._limit:
+                self._looking = False  # the text whole, with too few brackets to be too deep
+                return False
+            if not json.detect_encoding(part).startswith("utf-8"):
+                self._whole = []
+        if self._whole is None:
+            self._past = self._told(part, last)
+            return self._past
+        self._whole.append(part)
+        if last:
+            whole, self._whole = b"".join(self._whole), []
+            try:  # as its parser reads it, and counted as the UTF-8 of that
+                text = whole.decode(json.detect_encoding(whole), "surrogatepass")
+            except UnicodeDecodeError:
+                self._looking = False
+                return False
+            self._past = self._told(text.encode("utf-8", "surrogatepass"), last)
+        return self._past
+
+    def _told(self, part: bytes, last: bool) -> bool:
+        """Whether these bytes of UTF-8, the text's next, take it past the limit."""
+        try:
+            for at in range(0, len(part), _AT_A_TIME):
+                self._utf8.decode(part[at : at + _AT_A_TIME])
+            self._utf8.decode(b"", final=last)
         except UnicodeDecodeError:
+            self._looking = False  # not text: not JSON, and its reader says so
             return False
-        data = decoded.encode("utf-8", "surrogatepass")
-    if data.lstrip(_BEFORE_JSON)[:1] not in (b"[", b"{"):
-        return False
-    # A quote after a backslash ends no string: it is written over, and so is each pair of
-    # backslashes, which is a backslash and escapes nothing. Every quote left opens or closes
-    # a string, and a bracket between an opening one and its closing one is text.
-    marks = data.replace(b"\\\\", b"  ").replace(b'\\"', b"  ").translate(None, _NOT_MARKS)
-    depth, in_string = 0, False
-    for at in range(0, len(marks), _AT_A_TIME):
-        parts = marks[at : at + _AT_A_TIME].split(b'"')
-        steps = b"".join(parts[1::2] if in_string else parts[0::2]).translate(_STEPS)
-        if depth + max(accumulate(memoryview(steps).cast("b")), default=0) > limit:
-            return _is_utf8(data)
-        depth += steps.count(b"\x01") - steps.count(b"\xff")
-        in_string ^= len(parts) % 2 == 0  # an odd number of quotes: a string left open
-    return False
+        if not self._began:
+            part = part.lstrip(_BEFORE_JSON)
+            if not part:
+                return False
+            self._began = True
+            if part[:1] not in (b"[", b"{"):
+                self._looking = False
+                return False
+        return any(
+            self._opened_past(part[at : at + _AT_A_TIME]) for at in range(0, len(part), _AT_A_TIME)
+        )
 
-
-def _is_utf8(data: bytes) -> bool:
-    """Whether bytes are text at all, read as UTF-8: what is not, is not JSON, and its reader
-    says so."""
-    try:
-        data.decode("utf-8", "surrogatepass")
-    except UnicodeDecodeError:
+    def _opened_past(self, data: bytes) -> bool:
+        """Whether the brackets these bytes open outside a string take the depth past the
+        limit; if not, the depth and the string they leave the text in are kept."""
+        data = self._escape + data
+        # A backslash the bytes end on escapes what comes next: it waits for it. (An even
+        # number of them at the end is pairs, each a backslash that escapes nothing.)
+        self._escape = b"\\" if (len(data) - len(data.rstrip(b"\\"))) % 2 else b""
+        data = data[: len(data) - len(self._escape)]
+        # A quote after a backslash ends no string: it is written over, and so is each pair of
+        # backslashes. Every quote left opens or closes a string, and a bracket between an
+        # opening one and its closing one is text.
+        marks = data.replace(b"\\\\", b"  ").replace(b'\\"', b"  ").translate(None, _NOT_MARKS)
+        parts = marks.split(b'"')
+        steps = b"".join(parts[1::2] if self._in_string else parts[0::2]).translate(_STEPS)
+        if self._depth + max(accumulate(memoryview(steps).cast("b")), default=0) > self._limit:
+            return True
+        self._depth += steps.count(b"\x01") - steps.count(b"\xff")
+        self._in_string ^= len(parts) % 2 == 0  # an odd number of quotes: a string left open
         return False
-    return True
 
 
 def shown(value: Any, limit: int = MAX_DEPTH) -> Any:
