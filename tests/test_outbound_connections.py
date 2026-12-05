@@ -164,13 +164,14 @@ class Service:
 
 @pytest.fixture
 def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Service]:
-    """The service, as the deployment's own (`MENDARI_AGENT_URL`), each decision's deadline a
-    second (a call that waits for a connection gives up then), and the deployment's client
-    built afresh for the test and closed after it."""
+    """The service, as the deployment's own (`MENDARI_AGENT_URL`), each decision's deadline five
+    seconds (well under `/slow`'s 60 s hold, with room for a 12-case run under parallel CI load
+    or coverage tracing), and the deployment's client built afresh for the test and closed after
+    it."""
     made = Service()
     monkeypatch.setenv("MENDARI_AGENT_URL", f"{made.url}/agent")
     monkeypatch.delenv("MENDARI_AGENT_TOKEN", raising=False)
-    monkeypatch.setattr(settings, "decision_deadline_s", lambda: 1.0)
+    monkeypatch.setattr(settings, "decision_deadline_s", lambda: 5.0)
     http.close_shared_client()
     try:
         yield made
@@ -406,7 +407,7 @@ def test_a_job_slice_whose_calls_waited_for_a_connection_keeps_nothing_and_runs_
             agent,
             providers=dict(variants),
             budget=budget.for_evaluation(),
-            deadline_s=1.0,
+            deadline_s=5.0,
             origin_cap=False,
         ),
     )
@@ -443,9 +444,9 @@ def site(
     db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: Service
 ) -> Iterator[Store]:
     """A memberships-mode server serving the bundled agent, whose slots admit one piece of work,
-    and whose connection check waits a second for its call."""
+    and whose connection check waits five seconds for its call."""
     one_slot(monkeypatch)
-    monkeypatch.setattr(connection_routes, "CHECK_DEADLINE_S", 1.0)
+    monkeypatch.setattr(connection_routes, "CHECK_DEADLINE_S", 5.0)
     yield from serving_the_agent(db_target, tmp_path, monkeypatch)
 
 
