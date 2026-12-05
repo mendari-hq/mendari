@@ -28,6 +28,8 @@ Nothing here is a dependency of the product, and nothing reaches a network.
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import random
 import threading
 import traceback
@@ -36,9 +38,17 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from opentelemetry import _logs, metrics, trace
+from opentelemetry import metrics, trace
 from opentelemetry.context import Context
 from opentelemetry.trace import SpanContext, SpanKind, Status, StatusCode, TraceFlags
+
+# The API's logs: `opentelemetry.logs` from 1.46, which warns of the name it had before,
+# `opentelemetry._logs`, the only one the release this project locks has.
+_logs: Any = importlib.import_module(
+    "opentelemetry.logs"
+    if importlib.util.find_spec("opentelemetry.logs")
+    else "opentelemetry._logs"
+)
 
 
 @dataclass
@@ -374,7 +384,7 @@ class _LoggerProvider(_logs.LoggerProvider):
         version: str | None = None,
         schema_url: str | None = None,
         attributes: Mapping[str, Any] | None = None,
-    ) -> _logs.Logger:
+    ) -> Any:
         self.capture.scopes.append((name, version))
         return _Logger(self.capture, name)
 
@@ -393,7 +403,14 @@ class Capture:
         self.scopes: list[tuple[str, str | None]] = []
         self.tracer_provider: trace.TracerProvider = _TracerProvider(self)
         self.meter_provider: metrics.MeterProvider = _MeterProvider(self)
-        self.logger_provider: _logs.LoggerProvider = _LoggerProvider(self)
+        self.logger_provider: Any = _LoggerProvider(self)
+
+    def listen_to_the_process(self) -> None:
+        """Set these providers as the process's own, as a deployment's SDK does: once in a
+        process's life, so in a process started for it."""
+        trace.set_tracer_provider(self.tracer_provider)
+        metrics.set_meter_provider(self.meter_provider)
+        _logs.set_logger_provider(self.logger_provider)
 
     def _started(self, record: SpanRecord) -> None:
         with self._guard:

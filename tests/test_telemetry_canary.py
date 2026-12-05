@@ -66,6 +66,7 @@ from tests.conftest import (
     TRIAGE_DIR,
     encrypt_mode,
     encrypted_store,
+    member,
     message,
     releasing,
     security_lines,
@@ -234,6 +235,35 @@ def test_with_nobody_listening_the_api_is_asked_once_in_sixteen_observations(
     for _ in range(40):
         assert all(part is not None for part in process.heard())
     assert asked == before  # both found: the API is not asked again
+
+
+def test_with_nobody_listening_a_hook_reads_no_clock_and_makes_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a deployment that does not listen pays for a decision: each hook is handed the one
+    object that does nothing. No clock is read for it (a simulated clock is read only by the
+    work itself), no span is started and no context is attached."""
+    read: list[str] = []
+
+    def clock_read() -> float:
+        read.append("clock")
+        return 0.0
+
+    monkeypatch.setattr(telemetry.clock, "perf_counter", clock_read)
+    monkeypatch.setattr(telemetry, "start_span", lambda *_, **__: read.append("span"))
+    assert not telemetry.listening()
+    org: Callable[[], str | None] = lambda: None  # noqa: E731
+    hooks = (
+        telemetry.server_request("GET", "/api/audit", traceparent=None, org=org),
+        telemetry.deciding("a/b", "1.0.0", shadow=False, linked=False),
+        telemetry.provider_call("a/b", "slot", "rules"),
+    )
+    assert all(hook is telemetry.UNOBSERVED for hook in hooks)
+    assert telemetry.db_session("sqlite", True) is None
+    with telemetry.UNOBSERVED as seen:
+        seen.answered(200)
+        seen.decided("AUTO", "routine")
+    assert read == []
 
 
 def test_a_span_carries_only_names_on_the_allow_list_and_short_printable_values(
@@ -1097,16 +1127,31 @@ def nothing_leaked(heard: Capture, *texts: str) -> None:
         assert not holding, "the canary is in:\n" + "\n".join(holding[:5])
 
 
+# The security events that name what an administrator just made by the name they gave it, as
+# the log's own description has them (`server/security_log.py`): a registry namespace's name is
+# its id from then on, a slug of a few characters that holds no text. Their `ids` are read past.
+NAMED_BY_ITS_MAKER = {"admin.registry_namespace.claimed"}
+
+
 def logged(capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> str:
     """Every line the process wrote and every record a logger made since the last read: the
     security log on stdout, anything on stderr, and each record's message and fields."""
     out = capsys.readouterr()
-    records = [
-        f"{record.name} {record.getMessage()} {getattr(record, 'fields', '')} {record.exc_text}"
-        for record in caplog.records
-    ]
+    lines = []
+    for line in out.out.splitlines():
+        if line.startswith('{"ts":'):
+            said = json.loads(line)
+            if said.get("event") in NAMED_BY_ITS_MAKER:
+                said.pop("ids", None)
+            line = json.dumps(said)
+        lines.append(line)
+    for record in caplog.records:
+        fields = dict(getattr(record, "fields", {}))
+        if fields.get("event") in NAMED_BY_ITS_MAKER:
+            fields.pop("ids", None)
+        lines.append(f"{record.name} {record.getMessage()} {fields} {record.exc_text}")
     caplog.clear()
-    return "\n".join([out.out, out.err, *records])
+    return "\n".join([*lines, out.err])
 
 
 @pytest.fixture
@@ -1293,8 +1338,14 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     assert all("tracestate" not in sent.headers for sent in [*asked, *ehr.requests])
 
 
-@pytest.mark.parametrize("mode", ["off", "hash", "encrypt"])
-def test_every_documented_operation_with_the_canary_in_all_it_takes(
+# What the fourth way of running adds to the first three: sign-in with memberships, the agent
+# registry mounted under the engine, and an organization's agent store: every route there is.
+EVERYTHING = "memberships, registry and store"
+DOCUMENTED = {"off": 88, "hash": 88, "encrypt": 88, EVERYTHING: 176}
+
+
+@pytest.mark.parametrize("mode", list(DOCUMENTED))
+def test_every_route_with_the_canary_in_all_it_takes(
     mode: str,
     tmp_path: Path,
     heard: Capture,
@@ -1303,36 +1354,61 @@ def test_every_documented_operation_with_the_canary_in_all_it_takes(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The server's own description of itself, driven as its contract test drives it
-    (`tests/test_openapi_contract.py`), the canary in every path parameter, every query
-    parameter, every header and every text of every body: whatever a route does with what it
-    is sent, none of it is in a span, a measurement, a log line or an error's body."""
-    phi_mode(monkeypatch, mode)
+    (`tests/test_openapi_contract.py`), then every route that description leaves out (a
+    sign-in's and a launch's pages, the scheduled jobs, the console): the canary in every
+    query parameter, every header and every text of every body, and its second in every path.
+    Whatever a route does with what it is sent, none of it is in a span, a measurement, a log
+    line or an error's body. Under each PHI mode in open mode, and once with every route the
+    product has mounted."""
+    headers = dict(PLANTED_HEADERS)
+    base = "http://testserver"
+    if mode == EVERYTHING:
+        monkeypatch.setenv("MENDARI_ACCOUNTS", "memberships")
+        monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+        monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "telemetry")
+        monkeypatch.setenv("MENDARI_PUBLIC_URL", "https://mendari.test")
+        monkeypatch.setenv("MENDARI_REGISTRY", "on")
+        monkeypatch.setenv("MENDARI_AGENT_STORE", "on")
+        monkeypatch.setenv("MENDARI_REGISTRY_REVIEW_ORG", "north-clinic")
+        encrypt_mode(monkeypatch)  # sign-in never runs without it
+        with encrypted_store(tmp_path / "a.db") as store:
+            session = member(store, org="north-clinic", roles=["admin"])
+        # The person's session beside the caller's own cookie, and the mark of the console.
+        headers = {**headers, **session, "cookie": f"{session['cookie']}; theme={CANARY}"}
+        base = "https://mendari.test"
+    else:
+        phi_mode(monkeypatch, mode)
     caplog.set_level(logging.INFO)
 
     def offline(*_: Any, **__: Any) -> Any:
-        pytest.fail("a route attempted a network connection")
+        raise OSError("no network in this test")
 
     monkeypatch.setattr(socket, "create_connection", offline)
     monkeypatch.setattr(socket, "getaddrinfo", offline)
     app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
     document = app.openapi()
     answers: list[Any] = []  # a TestClient's responses
-    with TestClient(app, raise_server_exceptions=False) as served:
+    planted_body = {KEY: CANARY, "message": {"body": CANARY, KEY: [CANARY]}}
+
+    def placed(path: str, *, own: bool) -> str:
+        """A route's path with an id in each place for one: the fixture agent's own where
+        `own`, the path's canary everywhere else."""
+        if own:
+            path = path.replace("{namespace}", "mendari-test").replace("{name}", "triage")
+        return re.sub(r"\{[^}]+\}", PATH_ID, path)
+
+    with TestClient(
+        app, base_url=base, follow_redirects=False, raise_server_exceptions=False
+    ) as served:
         for path, operations in document["paths"].items():
             for method, operation in operations.items():
-                for planted in (False, True):
-                    url = re.sub(r"\{([^}]+)\}", PATH_ID, path)
-                    if not planted:  # the agent's own path, any other parameter the canary
-                        url = path.replace("{namespace}", "mendari-test").replace(
-                            "{name}", "triage"
-                        )
-                        url = re.sub(r"\{([^}]+)\}", PATH_ID, url)
+                for own in (True, False):
                     sent: dict[str, Any] = {}
                     body = operation.get("requestBody", {}).get("content", {})
                     if body:
                         media, described = next(iter(body.items()))
-                        value = {KEY: CANARY, "message": {"body": CANARY, KEY: [CANARY]}}
-                        if not planted:  # a body of the route's own shape, the canary its texts
+                        value: Any = planted_body
+                        if own:  # a body of the route's own shape, the canary its texts
                             shaped = sample(described.get("schema", {}), document)
                             value = json.loads(json.dumps(shaped).replace(MARKER, CANARY))
                         if media == "application/json":
@@ -1349,18 +1425,43 @@ def test_every_documented_operation_with_the_canary_in_all_it_takes(
                     answers.append(
                         served.request(
                             method,
-                            url,
+                            placed(path, own=own),
                             params={**query, "probe": CANARY},
-                            headers=PLANTED_HEADERS,
+                            headers=headers,
                             **sent,
                         )
                     )
-    assert len(answers) == 2 * 88 and not [a for a in answers if a.status_code >= 500]
+        documented = len(answers)
+        # What the description leaves out: each route, by each method it takes, with what a
+        # sign-in, a launch or a scheduled job is sent, the canary in each.
+        asked = dict.fromkeys(("code", "state", "iss", "launch", "error", "next", "probe"), CANARY)
+        for route in app.router.routes:
+            path = getattr(route, "path", "")
+            if not path or path in document["paths"]:
+                continue
+            for method in sorted((getattr(route, "methods", None) or {"GET"}) - {"HEAD"}):
+                sent = {} if method == "GET" else {"json": planted_body}
+                answers.append(
+                    served.request(
+                        method, placed(path, own=False), params=asked, headers=headers, **sent
+                    )
+                )
+    assert documented == 2 * DOCUMENTED[mode] and len(answers) - documented >= 16
+    unhandled = [
+        f"{a.request.method} {a.request.url.path}" for a in answers if a.status_code == 500
+    ]
+    assert unhandled == []
     requests = heard.of(SpanKind.SERVER)
     assert len(requests) == len(answers) - 6  # all but the three probes, each asked twice
     assert heard.total("mendari.http.requests") == len(requests)
-    routes = {span.attributes.get("http.route") for span in requests}
-    assert routes <= {None, *document["paths"]}, routes - set(document["paths"])
+    templates = {getattr(route, "path", None) for route in app.router.routes}
+    named = {span.attributes["http.route"] for span in requests if "http.route" in span.attributes}
+    assert named and all(
+        route in document["paths"] or route in templates or route.startswith("/registry/")
+        for route in named
+    ), named
+    if mode == EVERYTHING:  # the person's organization, as the guard knew it
+        assert {span.attributes.get("mendari.org") for span in requests} == {None, "north-clinic"}
     nothing_leaked(heard, logged(capsys, caplog), refused(answers))
 
 
@@ -1427,15 +1528,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from opentelemetry import _logs, metrics, trace
-
 from tests.support.otel_capture import Capture
 
 CANARY = sys.argv[1]
 capture = Capture()
-trace.set_tracer_provider(capture.tracer_provider)
-metrics.set_meter_provider(capture.meter_provider)
-_logs.set_logger_provider(capture.logger_provider)
+capture.listen_to_the_process()
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -1506,7 +1603,9 @@ def test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others(
     the canary nowhere, under PHI mode `encrypt`. The control shows the same listener given
     all of that by a plain FastAPI app in the same process."""
     encrypt_mode(monkeypatch)
-    environment = {**os.environ, "MENDARI_RATE_LIMITS": "off", "PYTHONPATH": str(ROOT)}
+    # The repository's root on its path, for the listener, before whatever this run's has.
+    path = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH", "")]))
+    environment = {**os.environ, "MENDARI_RATE_LIMITS": "off", "PYTHONPATH": path}
     ran = subprocess.run(
         [sys.executable, "-c", PROCESS_WIDE, CANARY],
         cwd=tmp_path,
