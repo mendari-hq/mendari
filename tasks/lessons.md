@@ -1,5 +1,68 @@
 # Lessons
 
+## 2026-12-05 - architecture
+
+### What happened
+A review that sent hostile input into the parsers and routes found, on main, that one decide
+request whose input nested 400 deep was answered 200 and then made every read of the audit trail
+answer 500 (F3). Each part had a depth of its own and none was the rule: the parser that reads a
+request took some 10,000 levels, the schema refused the input in a `BLOCK`, the store wrote what
+the parser had read, and the serializer of the API's answers stopped at 255. An agent on the
+bounded engine had a bound (32); every other agent had none.
+
+### Root cause
+What is taken from outside was bounded where one reader needed it (the bounded engine's schema
+check), not where it comes in. So what one part could read, another could not write, and the
+part that could not was the one every caller's trail depends on.
+
+### Rule
+Whatever is taken from outside and kept is held, where it comes in, to a bound below every
+reader's and writer's own, for every caller and every agent, and is refused there in words with
+nothing kept. The bound is chosen from what real inputs need, measured, and stated with the
+measurement. Every way in is under it: the routes by one test of the routes the API describes
+(so that one added later is under it too), and each way that is no route (the library, the
+command line, MCP, a file) by a test of its own. And what a database already holds past the
+bound must still read: fixing the door does not fix the rows.
+
+### Verification
+`tests/test_deep_input.py`: every operation that takes a JSON body, in each of the server's four
+modes, answers a body nested past the bound with the bound's refusal or is named with why it
+answered first; `Decision.decide`, the store, a dataset, the command line and MCP each refuse
+it; and a record written past the bound by the code as it was reads on every route.
+
+## 2026-12-05 - testing
+
+### What happened
+The same review found that `a{1,99999}`, ten characters, took RE2 13 s to compile, holding the
+interpreter, and was then accepted (F4). There were bounds: a pattern's `size` (at most
+1,000,000) and an agent's (3,000). The first was a thousand times past where compiling gets
+slow, and the second was applied after every pattern had been compiled. Measuring to choose a
+bound found three more of the family that the bounds, as measures, could not see: a count around
+nothing but boundaries has size 0 and was written out once for each thousand (60 MB from 20
+characters); a boundary on each side of counts inside each other wrote megabytes from a few
+hundred; and `re` walks every character a range names to compile a class. A random search of
+patterns within the first new bounds then found one more (500 classes that say what they leave
+out, 0.6 s).
+
+### Root cause
+A bound was set on what a pattern costs to run and taken to bound what it costs to check, and
+its measure counted nothing for the parts that cost nothing to run. Nothing had timed a check
+at the bound, so the number was never known to be wrong.
+
+### Rule
+A bound on work is checked before the work, on a measure that counts everything the work grows
+with. For each bound: time the work at the bound, and state the number; find what the measure
+counts as nothing and try exactly that; then search for the slowest input within the bound
+(by hand for each thing the code does, and at random from the same parts), and keep the slowest
+found as tests held to a stated time. A bound whose work at the bound was never measured is a
+guess.
+
+### Verification
+`tests/test_pattern_cost.py` holds every check, on both engines and with nothing compiled
+before, to one second of CPU: the slowest pattern found within each bound, each refusal, and the
+patterns of the finding in an agent loaded as a registry and as a store hand it over, with no
+call to RE2's compiler for a pattern or an agent its bounds refuse.
+
 ## 2026-12-04 - process
 
 ### What happened

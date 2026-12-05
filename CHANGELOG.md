@@ -6,6 +6,70 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+Four ways input someone else wrote could stop or break a running Mendari are closed. Each was
+found by sending such input to its parsers and routes, and each was in every release so far.
+Nothing changes for an input or an agent within the bounds below: no decision is different, no
+record and no chained event. What a deployer may notice is what is now refused.
+
+- **A request body nested more than 64 deep is refused, `422`, before its route runs.** Objects
+  and lists inside each other, in a JSON body, on every route (an OperationOutcome on FHIR
+  routes): "a request body nests more than 64 deep (objects and lists inside each other)". The
+  same input is refused wherever else one is given, for every agent, and nothing of it is kept:
+  by `Decision.decide`, by `mendari decide`, by the `decide` tool of `mendari mcp` (a tool
+  error), in a dataset's file (by its line, when the dataset is read) and in an agent's own
+  test (by its case, in `mendari validate`). Until now such an input was decided and recorded:
+  as any other input by an agent whose schema allows it (a tree that refers back to itself), as
+  a `BLOCK` by every other agent. From 256 levels its record then broke the trail: every read
+  that showed it, `GET /api/audit` and `GET /api/audit/{id}`, answered `500`, for every caller.
+  Real inputs are far from the bound: the inputs of every dataset shipped here nest 2 or 3
+  deep, and the deepest of HL7's 5,309 R4 examples 22 (27 at most inside a bundle inside a CDS
+  Hooks request or a `$decide`). An agent from a registry or a store still refuses, in a
+  decision it records, an input nested more than 32 values deep.
+- **A record kept before the bound reads again.** A decision whose kept input nests past the
+  bound is shown with the input down to it, and `"(nested more than 64 deep: not shown)"` in
+  place of each object or list below, wherever it is read (`GET /api/audit`,
+  `GET /api/audit/{id}`, the review queue, an export). What is kept is unchanged: its hash and
+  the chain verify as before.
+- **A pattern is refused by reading it, before anything is compiled.** `a{1,99999}`, ten
+  characters, took RE2 13 s to compile, and longer with the count, as its square. Compiling
+  holds the interpreter, so loading one agent from a registry or an organization's store
+  stopped every request of the process, health checks included. Now:
+  - for every agent, the ranges of a pattern's classes name at most 1,000,000 characters in
+    all, counted to U+FFFF (`[\u0000-\uffff]` names 65,536; a class that says what it leaves
+    out, `[^...]`, names only that): `re` walks every one of them to compile a class;
+  - for an agent from a registry or a store, a pattern's counts make at most 3,000 copies of
+    its parts (its characters, classes, `.`s, anchors and boundaries, each as often as the
+    counts around it repeat it: `a{1,50}` is 50), where the bound was 1,000,000 characters and
+    classes; and it is written out for RE2 as at most 1,000,000 characters (a `\w` or `\W` is
+    about 12,000 wherever it stands, and a count over 1,000 is written once for each thousand);
+  - such an agent's caps (500 pattern runs and a size of 3,000 on one input) are applied
+    before any of its patterns is compiled.
+
+  A pattern past one of these makes its agent invalid at load, named by file and rule, in
+  words that say what to write instead. Where the bounds were measured, no pattern within them
+  took more than 0.27 s to check (a count of 3,000: 0.06 s at most), and every pattern of the
+  demo agent and of the test fixtures is under a tenth of each. What loaded before and is now
+  refused: for any agent, a pattern with sixteen or more classes of a whole range; for an agent
+  from a registry or a store, a pattern of more than 3,000 copies that none of its variants ran
+  (one that ran was past the agent's size cap already), a count of more than 3,000 around
+  anchors or boundaries alone, and some 85 or more `\w`, `\W` or classes as large written out
+  side by side (a count writes one).
+- **`mendari mcp`: no message ends the session.** A tool call whose argument's name held half a
+  character (a lone surrogate) was answered with an error that repeated the name, which
+  standard output refused: the command ended, and the next message was never answered. Answers
+  are now written as JSON in ASCII alone, a line of input that is not UTF-8 is that message's
+  parse error, and an id that is not a string or a finite number is never repeated. An error no
+  longer repeats an argument's, a tool's or a method's name: `unknown arguments: extra` is now
+  `an argument this tool does not take: it takes after, agent and input`.
+- **`mendari bulk dataset` names the file and the line it could not read.** A file that is not
+  UTF-8, a line nested past the parser's depth and an integer past Python's digit limit are
+  each `<file>:<line>:` and `not UTF-8 text`, `nested too deep to read` or `not JSON`, where
+  the command line named no file or said `unexpected RecursionError`. A resource whose `id`,
+  `subject` or `identifier` is not what FHIR has there (a list where a text belongs) names no
+  patient and no case, where it was an `unexpected TypeError`.
+
 ## 0.3.0
 
 Workflow runs link related decisions of an agent into one auditable run

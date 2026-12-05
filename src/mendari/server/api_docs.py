@@ -174,9 +174,10 @@ in a hash-chained audit trail.
    opens the audit record at `GET /api/audit/{{id}}`.
 
 A request body is 4 MiB at most unless the deployment sets `MENDARI_MAX_BODY_BYTES`; a larger
-one is a `413`. Every answer carries an `X-Request-Id`, and JSON errors on `/api` repeat it as
-`request_id`: quote it when you report a problem. Off Vercel, an `X-Request-Id` you send (8 to
-128 of `A-Za-z0-9._:-`) is used.{_limits(rate_limits)}
+one is a `413`. A JSON body nested more than 64 deep (objects and lists inside each other) is a
+`422` on every route, before the route reads it. Every answer carries an `X-Request-Id`, and
+JSON errors on `/api` repeat it as `request_id`: quote it when you report a problem. Off Vercel,
+an `X-Request-Id` you send (8 to 128 of `A-Za-z0-9._:-`) is used.{_limits(rate_limits)}
 
 **When to try again.** A `503` with a `Retry-After` (1 to 3 s) means the deployment could not
 take the request now (its database busy, as much work that calls a model as it runs at once, a
