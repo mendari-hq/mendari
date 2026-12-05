@@ -48,12 +48,10 @@ from opentelemetry.trace import SpanKind, StatusCode
 
 from mendari import AuditStore
 from mendari import alerts as alerts_module
-from mendari.core import decision as decision_module
 from mendari.core import telemetry
 from mendari.core.decision import Decision
 from mendari.errors import OutOfTime, StoreBusy, WriterFenced
 from mendari.providers.agent import AgentProvider
-from mendari.server import errors as server_errors
 from mendari.server.app import create_app
 from mendari.server.capacity import ModelWork, Slot
 from tests.conftest import (
@@ -88,8 +86,8 @@ PATH_ID = "zqpathid5h8n3v7c1r"
 
 
 # A body's key that is a caller's own words, not a field's name: a refusal that says where a
-# body is wrong names fields, and shows any other key as `*` (`server/errors.py`,
-# `Decision.validate`).
+# body is wrong names the route's own fields, and leaves any other key out (`server/errors.py`
+# `own_words`; a decision's reasons show such a key as `*`, `Decision.validate`).
 KEY = f"what {CANARY} said"
 
 
@@ -1465,25 +1463,15 @@ def test_every_route_with_the_canary_in_all_it_takes(
     nothing_leaked(heard, logged(capsys, caplog), refused(answers))
 
 
-def test_a_refusal_names_fields_and_shows_a_callers_own_key_as_a_star(client: TestClient) -> None:
-    """Where a body is wrong is said by its fields' names. A key that is not shaped like one
-    is the caller's own words: shown as `*`, in a JSON refusal and in a FHIR one, by the rule
-    a decision's reasons show a key by."""
-    assert server_errors._FIELD.pattern == decision_module._KEY.pattern.removeprefix("^")
-    body = {"feedback": 7, KEY: {"deep": CANARY}, "extension": [CANARY]}
+def test_a_refusal_says_where_a_body_is_wrong_in_the_routes_own_words(client: TestClient) -> None:
+    """Where a body is wrong is said by the names the route's own model declares
+    (`server/errors.py` `own_words`): a key the caller made up is left out, whatever its words,
+    in a JSON refusal and in a FHIR one."""
+    body = {"feedback": 7, KEY: {"deep": CANARY}, CANARY: 1, "extension": [CANARY]}
     answer = client.post("/cds-services/mendari-test.triage/feedback", json=body)
     assert answer.status_code == 422 and not found(answer.text)
-    places = [problem["loc"] for problem in answer.json()["detail"]]
-    assert sorted(places) == [["body", "*"], ["body", "extension"], ["body", "feedback"]]
-    assert server_errors._place(("body", KEY, 3, True, "a-field_9", "x" * 65, None)) == [
-        "body",
-        "*",
-        3,
-        "*",
-        "a-field_9",
-        "*",
-        "*",
-    ]
+    places = sorted(problem["loc"] for problem in answer.json()["detail"])
+    assert places == [["body"], ["body"], ["body", "extension"], ["body", "feedback"]]
     fhir = client.post("/fhir/Task/_search", data={"_count": CANARY})
     assert fhir.status_code == 400 and not found(fhir.text)
 

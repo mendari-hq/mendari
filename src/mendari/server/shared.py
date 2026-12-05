@@ -10,7 +10,8 @@ inputs a reader was shown (`logged_reads_for`); and whether they see the deploym
 for want of its acknowledgement carries (`NOTICE_HEADER`). And facts of the deployment that
 several parts read: the one agent a release bundles (`DEMO_AGENT`), where the agent registry is
 mounted (`REGISTRY_PREFIX`), the routes that are mounted (`mounted_routes`), a deployment's
-hold as an organization sees it (`operators_hold`).
+hold as an organization sees it (`operators_hold`). And what the answers that matter most
+always hold, for the API's document (`DecisionAnswer`, `TrailRecord`, `PendingByAgent`).
 
 It imports no route module and nothing of `server/app.py`, so each of them may import it.
 """
@@ -23,9 +24,11 @@ from typing import Annotated, Any, Protocol
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict
 
 from mendari import notices
 from mendari.core.phi import PhiPolicy
+from mendari.core.spec import Outcome, Priority
 from mendari.errors import WorkflowRunRefused
 from mendari.server import security_log
 from mendari.server.auth import OPEN, Auth, Principal
@@ -191,6 +194,75 @@ def operators_hold(hold: Mapping[str, Any]) -> dict[str, Any]:
     organization sees it in memberships mode: what it covers and since when; the operator's
     reason and name are the operator's (ADR-0008)."""
     return {key: hold[key] for key in ("id", "org", "agent_id", "agent_digest", "set_at")}
+
+
+# What the answers that matter most always hold. A route that answers one names its model
+# in `responses` only: the document then says which fields are always there, and the route still
+# answers the whole of what it holds, as it did (its agent's and its state's own keys beside
+# these: a model here takes any other key). Every such answer of the contract test is held to
+# its model (`tests/test_openapi_contract.py`).
+
+
+class DecidedBy(BaseModel):
+    id: str
+    version: str
+    digest: str
+
+
+class DecisionAnswer(BaseModel):
+    """What a decision's answer always holds (`DecisionResult.to_dict`). Beside these: `notice`,
+    and what its agent and its state add (`actions`, `outputs`, `written`, `workflow_run`,
+    `held_from`, `promotion`, `shadow`)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    created_at: str
+    agent: DecidedBy
+    outcome: Outcome
+    recommendation: str | None
+    priority: Priority
+    confidence: float | None
+    answers: dict[str, Any]
+    reasons: list[str]
+    errors: dict[str, str]
+    latency_ms: float
+    input_hash: str
+    input_issues: list[dict[str, str]]
+
+
+class TrailRecord(BaseModel):
+    """What a decision always holds as the audit trail answers it: one decision, an item of
+    the list, an item of the review queue. Beside these: its events (one decision), its ratings
+    (a list), and `outputs` and `actions` where it holds any."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    created_at: str
+    agent_id: str
+    agent_version: str
+    agent_digest: str | None
+    outcome: Outcome
+    recommendation: str | None
+    priority: Priority
+    confidence: float | None
+    review_status: str
+    final_label: str | None
+    reviewer: str | None
+    resolved_at: str | None
+    record: dict[str, Any]
+
+
+class PendingByAgent(BaseModel):
+    """An agent's decisions that await a review, counted, and how many of them at each
+    priority above routine."""
+
+    agent_id: str
+    pending: int
+    stat: int
+    asap: int
+    urgent: int
 
 
 class LoggedReads(Protocol):

@@ -105,6 +105,8 @@ from mendari.server.shared import (
     DEMO_AGENT,
     REGISTRY_PREFIX,
     AgentFilter,
+    PendingByAgent,
+    TrailRecord,
     acting_as,
     input_reader,
     logged_reads_for,
@@ -648,6 +650,7 @@ def create_app(
         "/api/review/summary",
         tags=["Review and feedback"],
         summary="Pending review counts by agent",
+        responses={200: {"model": list[PendingByAgent]}},
     )
     def review_summary() -> list[dict[str, Any]]:
         """Pending and urgent review counts across every agent in this organization (aggregate
@@ -658,6 +661,7 @@ def create_app(
         "/api/review",
         tags=["Review and feedback"],
         summary="The review queue",
+        responses={200: {"model": list[TrailRecord]}},
     )
     def review_queue(
         request: Request, agent_id: AgentFilter = None, limit: int = 100

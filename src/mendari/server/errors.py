@@ -38,12 +38,13 @@ from __future__ import annotations
 import math
 import random
 import re
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any, get_args
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mendari.core import clock
@@ -326,24 +327,6 @@ def answered(error: Unavailable) -> Unavailable:
     return PartlyDone(reason, busy=isinstance(error, StoreBusy))
 
 
-# A key shaped like a field's name: what a place in a body is shown by, as a decision's reasons
-# show one (`core/decision.py` `_where`).
-_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
-
-
-def _place(loc: Any) -> list[Any]:
-    """Where a request is wrong, as an answer may say it: each part of the place a position, or
-    a key shaped like a field's name. Any other key is the caller's text (a body's keys are its
-    own to choose), and is shown as `*`."""
-    return [
-        part
-        if (isinstance(part, int) and not isinstance(part, bool))
-        or (isinstance(part, str) and _FIELD.match(part))
-        else "*"
-        for part in loc
-    ]
-
-
 def page_route(path: str) -> bool:
     """Whether `path` answers a browser: one signing in or launched from an EHR, under `/auth/`
     or `/smart/`, but the token endpoint, which machines call (OAuth's shape)."""
@@ -406,6 +389,35 @@ def operation_outcome(
     )
 
 
+def declared_names(annotation: Any, seen: set[type] | None = None) -> Iterator[str]:
+    """The name, and the alias, of every field of every model under an annotation."""
+    seen = set() if seen is None else seen
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if annotation in seen:
+            return
+        seen.add(annotation)
+        for name, field in annotation.model_fields.items():
+            yield name
+            yield from (
+                alias for alias in (field.alias, field.validation_alias) if isinstance(alias, str)
+            )
+            yield from declared_names(field.annotation, seen)
+    for inner in get_args(annotation):
+        yield from declared_names(inner, seen)
+
+
+def own_words(loc: Sequence[Any], request: Request) -> list[Any]:
+    """Where a request was invalid (a validation error's `loc`), in the API's own words only:
+    the place (`body`, `query`, `path`), positions, and under a body the names the route's own
+    model declares. A key the caller made up (one the model does not take, a key of a map) is
+    left out, with a union's branch: an error repeats no value it was sent, and a key is one."""
+    if not loc or loc[0] != "body":
+        return list(loc)  # a parameter's name is the route's
+    field = getattr(request.scope.get("route"), "body_field", None)
+    names = set() if field is None else set(declared_names(field.field_info.annotation))
+    return ["body", *(part for part in loc[1:] if isinstance(part, int) or part in names)]
+
+
 def add_error_handlers(app: FastAPI, *, csp: str) -> None:
     """Register the handlers. `csp` is the dashboard's Content-Security-Policy: the answer to
     an unexpected error sets it itself."""
@@ -433,12 +445,15 @@ def add_error_handlers(app: FastAPI, *, csp: str) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _invalid_request(request: Request, error: RequestValidationError) -> Response:
-        """FastAPI's 422, without the `input` and `ctx` it would echo: a request body can carry
-        case text, and errors end up in logs and browser consoles. Where it is wrong (`loc`)
-        names fields: a key that is not shaped like one is the caller's own words, and is
-        shown as `*` (`_place`)."""
+        """FastAPI's 422, without the `input` and `ctx` it would echo, and with no key in `loc`
+        but the route's own (`own_words`): a request body can carry case text, and errors end up
+        in logs and browser consoles."""
         problems = [
-            {"type": e.get("type"), "loc": _place(e.get("loc", ())), "msg": e.get("msg")}
+            {
+                "type": e.get("type"),
+                "loc": own_words(e.get("loc", ()), request),
+                "msg": e.get("msg"),
+            }
             for e in error.errors()
         ]
         if fhir_route(request.url.path):

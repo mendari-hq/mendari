@@ -469,9 +469,10 @@ class Decision:
         (`AgentProvider.live`). Without one, as for every decision the command line makes, no
         organization's connection is read."""
         overrides = dict(providers or {})
-        unknown = set(overrides) - set(agent.manifest.providers)
-        if unknown:
-            raise AgentValidationError(agent.id, [f"unknown provider slots {sorted(unknown)}"])
+        if not set(overrides) <= set(agent.manifest.providers):
+            # What the agent has, never what was asked for: an error does not repeat a value.
+            slots = sorted(agent.manifest.providers)
+            raise AgentValidationError(agent.id, [f"unknown provider slot: it has {slots}"])
         self.agent = agent
         self.governance = governance
         self.governance_source = governance_source
