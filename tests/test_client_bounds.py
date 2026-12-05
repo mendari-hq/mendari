@@ -49,6 +49,7 @@ from mendari.core.db import Bounds, PostgresBackend, client_options, found_versi
 from mendari.errors import StoreBusy
 from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL
 from tests.support.released import postgres
+from tests.support.timing import time_bound
 from tests.test_readiness import Relay
 
 # What a wait may take beyond its bound here: a thread to wake, a socket to close. Seconds on a
@@ -228,7 +229,7 @@ def test_making_a_connection_to_a_frozen_server_ends_at_its_bound(
     between.freeze()
     took, outcome = ends_within(lambda: AuditStore(url), 2 + MARGIN_S + 1, between.restore)
     assert isinstance(outcome, Exception) and not isinstance(outcome, AuditStore), outcome
-    assert took < 2 + MARGIN_S, took
+    assert took < time_bound(2 + MARGIN_S), took
 
 
 # -- the command line's probe ----------------------------------------------------------------
@@ -243,7 +244,7 @@ def test_the_probe_of_a_frozen_server_ends_at_its_bound(
     between.freeze()
     took, outcome = ends_within(lambda: cli._probe(url), 2 + MARGIN_S + 1, between.restore)
     assert isinstance(outcome, Exception), outcome
-    assert took < 2 + MARGIN_S, took
+    assert took < time_bound(2 + MARGIN_S), took
 
 
 def test_the_probe_waits_for_a_table_the_lock_s_bound(
@@ -264,7 +265,7 @@ def test_the_probe_waits_for_a_table_the_lock_s_bound(
         )
         migration.rollback()
     assert isinstance(outcome, StoreBusy) and outcome.wait == "lock", outcome
-    assert took < 0.3 + NEAR_MARGIN_S, took
+    assert took < time_bound(0.3 + NEAR_MARGIN_S), took
     assert cli._probe(db_target) == (True, False)  # let go: it reads
 
 
@@ -335,7 +336,7 @@ def test_a_statement_whose_server_stops_answering_ends_on_the_client(
         took, outcome = ends_within(read, 1 + 0.5 + MARGIN_S, between.restore)
         assert between.froze_at_marker == 1, "the statement never passed: nothing was frozen"
         assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
-        assert took < 1 + 0.5 + MARGIN_S, took
+        assert took < time_bound(1 + 0.5 + MARGIN_S), took
         between.restore()
         assert store.holds("default") == []  # served again, on a connection of its own
     finally:
@@ -364,7 +365,7 @@ def test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_s
     monkeypatch.setattr(db_module, "check_baseline", frozen_as_it_reads)
     took, outcome = ends_within(lambda: AuditStore(url), 1 + 0.5 + MARGIN_S, between.restore)
     assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
-    assert took < 1 + 0.5 + MARGIN_S, took
+    assert took < time_bound(1 + 0.5 + MARGIN_S), took
 
 
 def test_a_migration_keeps_the_long_read_s_bound(
@@ -422,7 +423,8 @@ def test_the_pool_s_check_of_a_connection_whose_server_stopped_ends_on_the_clien
             lambda: store.holds("default"), 1 + NEAR_MARGIN_S, between.restore
         )
         assert isinstance(outcome, StoreBusy) and outcome.wait == "connection", outcome
-        assert took < 1 + NEAR_MARGIN_S, took  # not the client's own margin (5 s) past it
+        # Not the client's own margin (5 s) past it.
+        assert took < time_bound(1 + NEAR_MARGIN_S), took
         between.restore()
         assert store.holds("default") == []
     finally:
@@ -456,7 +458,7 @@ def test_a_write_whose_server_stops_answering_keeps_nothing(
             between.restore,
         )
         assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
-        assert took < 1 + 0.5 + MARGIN_S, took
+        assert took < time_bound(1 + 0.5 + MARGIN_S), took
         between.restore()
         monkeypatch.undo()
     finally:

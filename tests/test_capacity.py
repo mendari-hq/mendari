@@ -43,6 +43,7 @@ from mendari.server.capacity import CDS_SLOTS, ModelWork, Slot, cds_slots, model
 from mendari.server.shared import mounted_routes
 from tests.conftest import CALM_ANSWERS, CALM_URL, TRIAGE_DIR, message, security_lines
 from tests.support.platform import COMMUNICATION, PATIENT
+from tests.support.timing import time_bound
 
 DECIDE = "/api/agents/mendari-test/triage/decide"
 HOOK = "/cds-services/mendari-test.triage"
@@ -53,7 +54,7 @@ BOTH_ON_THE_SERVICE = {"screen": "agent", "router": "agent"}
 # threads) is held until the test lets it go, so an answer that waited behind it would wait that
 # long (30 s and more); a loaded machine takes a second or more for the round trip itself
 # (re-check 3: 1.2 s at load 40), which half a second did not leave.
-AT_ONCE_S = 10.0
+AT_ONCE_S = time_bound(10.0)
 
 
 def hook_request() -> dict[str, Any]:

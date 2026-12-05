@@ -48,6 +48,7 @@ from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline
 from mendari.server import app as app_module
+from tests.support.timing import time_bound
 from tests.test_account_pace import Clock, steadied
 from tests.test_rate_limit_cost import (  # noqa: F401 (`as_it_comes`: the file's own setting)
     CASES,
@@ -506,7 +507,7 @@ def test_a_quota_alert_posted_from_a_slice_waits_no_longer_than_its_time_leaves(
     assert posted.is_set() and shown["done"] == 1
     # The slice's time, 290 s, less its last steps' room, 8.5 s, less the deadline, 277 s: 4.5 s,
     # of which the post is waited for 2 s, a first try of a wait (2.5 s) kept after it.
-    assert 1.5 < took < 3.5, f"the call waited {took:.1f} s for the alert, of 2 s"
+    assert 1.5 < took < time_bound(3.5), f"the call waited {took:.1f} s for the alert, of 2 s"
     assert slice_time() - store_jobs.SAVE_ROOM_S - 277 - db_module.WAIT_ROOM_S == 2.0
     for _ in range(200):  # the post, let go, ends on its thread and is recorded
         if world.db.alert_deliveries():

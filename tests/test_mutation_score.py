@@ -1622,6 +1622,8 @@ DUNDERS_READ = {
     "__pycache__": "the name of the folder Python writes compiled modules to",
     "__args__": "a type annotation's arguments, the types it is made of",
     "__traceback__": "an exception's traceback, whose frames are reached by `tb_frame` (named)",
+    "__cause__": "an exception's explicit cause (`raise ... from ...`): an exception, or None",
+    "__context__": "the exception active when another was raised: an exception, or None",
 }
 # A method of Python's own form that the package reads to call it there (`super().__init__(...)`,
 # `type(error).__new__(...)`): what is handed on is what the call returns, never the method.

@@ -54,6 +54,7 @@ from mendari.providers.base import measuring
 from mendari.server import agent_routes, capacity, connection_routes
 from mendari.server.app import create_app
 from tests.conftest import CALM_ANSWERS, CALM_VERSION, TRIAGE_DIR, security_lines
+from tests.support.timing import time_bound
 from tests.test_agent_connections import AT, serving_the_agent
 from tests.test_cut_evaluations import AGENTS_OWN, CALM, DATASET, EVALS, finished, shown
 from tests.test_hub_routes import ANSWERS as DEMO_ANSWERS
@@ -360,7 +361,7 @@ def test_a_call_that_finds_its_pool_full_fails_at_once_and_no_service_is_charged
             outcome, took = call(2.0)
     finally:
         service.release(held)
-    assert outcome == "unavailable" and took < 1.0, (outcome, took)
+    assert outcome == "unavailable" and took < time_bound(1.0), (outcome, took)
     assert isinstance(run.cut, ConnectionsFull)
     assert service.asked == 1  # B alone; never again
 

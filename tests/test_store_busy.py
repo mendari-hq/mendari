@@ -45,6 +45,7 @@ from mendari.standards.fhir_client import GuardedHttp
 from tests.conftest import TRIAGE_DIR, message, security_lines
 from tests.jwt_signers import PUBLIC_URL, assertion
 from tests.support.cds_messages import message_hook
+from tests.support.timing import time_bound
 from tests.test_auth import FakeIdp
 from tests.test_backend_services import RSA_KEY, ask
 from tests.test_backend_services import Server as BackendServer
@@ -352,7 +353,7 @@ def test_a_decision_never_recorded_is_a_503_its_usage_kept_and_said(
     assert 1 <= int(refused.headers["retry-after"]) <= 3
     assert len(calls) == 1  # paid for once
     assert len(tried) >= 3, tried  # tried again, with waits between
-    assert took < 1.0 + 1.5, took  # until its deadline, no longer
+    assert took < time_bound(1.0 + 1.5), took  # until its deadline, no longer
     assert client.get("/api/audit").json() == []  # no decision was kept
     store = AuditStore(db_target)
     try:
@@ -428,9 +429,9 @@ def test_a_record_s_tries_end_when_the_decision_s_time_does(
     (refused,) = answered
     assert refused.status_code == 503 and refused.json()["error"] == "DecisionUnrecorded"
     if ends == "deadline":
-        assert 3.0 - 0.2 <= took < 3.0 + 1.0, took
+        assert 3.0 - 0.2 <= took < time_bound(3.0 + 1.0), took
     else:  # the drain's end, and the try under way then, which keeps its bound (0.5 s)
-        assert took < 2.2 + 0.5 + 1.0, took
+        assert took < time_bound(2.2 + 0.5 + 1.0), took
 
 
 def test_a_hold_unread_once_the_models_answered_is_assumed_and_the_decision_kept(
@@ -502,7 +503,7 @@ def test_a_hold_that_never_holds_says_so_after_its_time(
     refused = client.post("/api/holds", json={"reason": "a recall in the news"})
     took = time.monotonic() - started
     assert refused.status_code == 503 and refused.json()["error"] == "StoreBusy"
-    assert len(tried) >= 3 and took < 1.0 + 1.5, (len(tried), took)
+    assert len(tried) >= 3 and took < time_bound(1.0 + 1.5), (len(tried), took)
 
 
 def test_the_break_glass_hold_is_tried_until_it_holds(
@@ -647,7 +648,7 @@ def test_a_break_glass_try_waits_no_longer_than_the_hold_s_time(
         started = time.monotonic()
         said = cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target])
         took = time.monotonic() - started
-    assert said == 1 and took < 1.0 + 10.0, (said, took)
+    assert said == 1 and took < time_bound(1.0 + 10.0), (said, took)
     assert begun and all(at - begun[0] < 1.0 for at in begun), [at - begun[0] for at in begun]
     assert "the database is busy" in capsys.readouterr().err
 
@@ -668,6 +669,6 @@ def test_a_break_glass_hold_that_never_holds_says_so_after_its_time(
     took = time.monotonic() - started
     assert len(begun) >= 2, begun
     assert all(at - begun[0] < 1.0 for at in begun), [at - begun[0] for at in begun]
-    assert took < 1.0 + 10.0, took  # a hang, not a bound
+    assert took < time_bound(1.0 + 10.0), took  # a hang, not a bound
     said = capsys.readouterr().err
     assert "trying the hold again for up to 1 s" in said and "the database is busy" in said

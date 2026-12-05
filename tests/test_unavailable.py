@@ -69,6 +69,7 @@ from mendari.hub.registry import create_registry_app
 from mendari.server import serving
 from mendari.server.app import create_app
 from tests.conftest import ROOT, message
+from tests.support.timing import time_bound
 from tests.test_agent_connections import (  # noqa: F401 - fixtures, two of them on their own
     AT,
     DEMO,
@@ -478,7 +479,11 @@ def test_a_busy_registry_store_is_a_503_with_retry_after_not_a_500(
             thread.join(5)
             other.close()
         after = client.get("/v1/health")
-    assert busy_answer(answer) and took < 5, (answer.status_code, answer.text[:120], took)
+    assert busy_answer(answer) and took < time_bound(5), (
+        answer.status_code,
+        answer.text[:120],
+        took,
+    )
     assert 1 <= int(answer.headers["retry-after"]) <= 3, answer.headers
     assert answer.json()["error"] == "StoreBusy" and "busy" in answer.json()["detail"]
     assert after.status_code == 200, after.text

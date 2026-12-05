@@ -50,6 +50,7 @@ from mendari.server.app import create_app
 from mendari.server.readiness import Stop
 from mendari.server.serving import longest_call, longest_wait, unbounded_waits
 from tests.conftest import CALM_ANSWERS, CALM_URL, ROOT, TRIAGE_DIR, message, security_lines
+from tests.support.timing import time_bound
 from tests.test_store_busy import chain_lock_held_until
 
 DECIDE = "/api/agents/mendari-test/triage/decide"
@@ -429,7 +430,7 @@ def test_a_server_stopped_with_the_signal_takes_no_new_connection_and_answers_th
                 httpx.get(f"{base}{path}", timeout=2)
         asking.join(15)
         assert served.wait(15) == -signal.SIGTERM
-        assert time.monotonic() - stopped < 3 + 5
+        assert time.monotonic() - stopped < time_bound(3 + 5)
     finally:
         handler.release.set()
         service.shutdown()
@@ -589,7 +590,7 @@ def test_a_wait_on_the_database_that_begins_after_the_stop_ends_with_the_drain(
                     org="default", agent_id=None, agent_digest=None, reason="x", set_by="t"
                 )
             took = time.monotonic() - started
-    assert took < 0.5 + 1.0, took
+    assert took < time_bound(0.5 + 1.0), took
 
 
 def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
@@ -610,4 +611,4 @@ def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
         refused = client.post("/api/holds", json={"reason": "a recall in the news"})
         took = time.monotonic() - started
     assert refused.status_code == 503, refused.text
-    assert took < 0.8 + 1.0, took
+    assert took < time_bound(0.8 + 1.0), took
