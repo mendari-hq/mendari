@@ -95,11 +95,10 @@ class TextDepth:
     the bound a text stays past it.
 
     Bytes are read as Python's parser reads them: UTF-8, or the UTF-16 or UTF-32 it detects
-    from a text's first bytes. Such a text is the one thing kept, until its last part: JSON
-    between systems is UTF-8, and these are told as the whole they are read as. What is not
-    text, as far as it has come, is not JSON and never too deep (an archive sent raw, or a part
-    of one, whatever its bytes look like), and neither is a text that does not begin as an
-    object or a list does (a form, a line of words: a deep value begins with its own bracket).
+    from a text's first bytes, each read as it comes. What is not text, as far as it has come,
+    is not JSON and never too deep (an archive sent raw, or a part of one, whatever its bytes
+    look like), and neither is a text that does not begin as an object or a list does (a form,
+    a line of words: a deep value begins with its own bracket).
 
     What it costs is a few passes over each part, none of them a parse, `_AT_A_TIME` bytes at
     a time, so that 2 MiB are beside the text at most, whatever its size. Measured (2026-12-05,
@@ -110,7 +109,7 @@ class TextDepth:
     def __init__(self, limit: int = MAX_DEPTH) -> None:
         self._limit = limit
         self._first: list[bytes] | None = []  # its first bytes, until they tell its encoding
-        self._whole: list[bytes] | None = None  # every part of a text that is not UTF-8
+        self._other: codecs.IncrementalDecoder | None = None  # a text that is not UTF-8: its reader
         self._utf8 = codecs.getincrementaldecoder("utf-8")("surrogatepass")
         self._began = False  # whether its first character has come
         self._looking = True  # False: nothing that comes can make it too deep
@@ -121,7 +120,7 @@ class TextDepth:
 
     def fed(self, part: bytes, last: bool = False) -> bool:
         """Whether the text nests past the limit, now that `part` has come too (`last`: it is
-        the text's last part, which only a text in another encoding than UTF-8 waits for)."""
+        the text's last part, which tells a text that ends in the middle of a character)."""
         if self._past or not self._looking:
             return self._past
         if self._first is not None:
@@ -133,20 +132,16 @@ class TextDepth:
             if last and part.count(b"[") + part.count(b"{") <= self._limit:
                 self._looking = False  # the text whole, with too few brackets to be too deep
                 return False
-            if not json.detect_encoding(part).startswith("utf-8"):
-                self._whole = []
-        if self._whole is None:
-            self._past = self._told(part, last)
-            return self._past
-        self._whole.append(part)
-        if last:
-            whole, self._whole = b"".join(self._whole), []
+            encoding = json.detect_encoding(part)
+            if not encoding.startswith("utf-8"):
+                self._other = codecs.getincrementaldecoder(encoding)("surrogatepass")
+        if self._other is not None:
             try:  # as its parser reads it, and counted as the UTF-8 of that
-                text = whole.decode(json.detect_encoding(whole), "surrogatepass")
+                part = self._other.decode(part, final=last).encode("utf-8", "surrogatepass")
             except UnicodeDecodeError:
                 self._looking = False
                 return False
-            self._past = self._told(text.encode("utf-8", "surrogatepass"), last)
+        self._past = self._told(part, last)
         return self._past
 
     def _told(self, part: bytes, last: bool) -> bool:

@@ -228,14 +228,22 @@ def test_a_count_is_past_the_bound_at_the_part_that_takes_it_there_and_stays() -
     assert fed([b"[[[", b"\xff[[[[[["], 5) == [False, False]  # no text: never too deep
 
 
-def test_a_text_in_another_encoding_is_told_when_it_has_all_come() -> None:
-    """UTF-16 and UTF-32 are read whole, as Python's parser reads them: such a text is kept
-    until its last part (JSON between systems is UTF-8; these are what a parser also takes)."""
+def test_a_text_in_another_encoding_is_told_as_its_parts_come_too() -> None:
+    """UTF-16 and UTF-32, which Python's parser also takes, are read as they come, as it reads
+    them: such a text is past the bound at the part that takes it there, and none of it is
+    kept. (JSON between systems is UTF-8.)"""
     deep = json.dumps(nested(6))
     for encoding in ("utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
         raw = deep.encode(encoding)
-        assert fed(in_parts(raw, [1, 3, 9, 30]), 5) == [False, False, False, False, True], encoding
+        assert json.detect_encoding(raw) == encoding
+        # Every level is open by the thirtieth byte, in each of them: the fourth part.
+        assert fed(in_parts(raw, [1, 3, 9, 30]), 5) == [False, False, False, True, True], encoding
         assert fed(in_parts(json.dumps(nested(5)).encode(encoding), [2, 7]), 5)[-1] is False
+        assert fed([raw[:-1]], 5) == [False]  # cut in the middle of a character: no text
+    # No character has the number U+110000: what holds it is no text, whatever comes after it.
+    no_text = "[".encode("utf-32-be") + b"\x00\x11\x00\x00"
+    assert fed([no_text, ("[" * 10).encode("utf-32-be")], 5) == [False, False]
+    assert not text_too_deep(no_text + ("[" * 10).encode("utf-32-be"), 5)
 
 
 @pytest.mark.parametrize(

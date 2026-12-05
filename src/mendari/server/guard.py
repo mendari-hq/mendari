@@ -65,10 +65,10 @@ class BodyCap:
     more than `nesting.MAX_DEPTH` deep, whatever the route. It reads nothing itself: a declared
     length over the limit is refused before anything is read, and the bytes a route reads,
     chunked or not, are counted as they arrive, in size and in depth (`nesting.TextDepth`, which
-    parses nothing, and keeps nothing of a body in UTF-8). They stop with a `413` once they pass
-    the size, and with a `422` in words at the part of the body whose brackets pass the depth:
-    no route has such a body whole, to parse it, check it or keep any of it. It runs inside the
-    guard, so sign-in answers first and no body is read before the sign-in check."""
+    parses nothing and keeps nothing). They stop with a `413` once they pass the size, and with
+    a `422` in words at the part of the body whose brackets pass the depth: no route has such a
+    body whole, to parse it, check it or keep any of it. It runs inside the guard, so sign-in
+    answers first and no body is read before the sign-in check."""
 
     def __init__(self, app: ASGIApp, limit: int, counted_within: tuple[str, ...] = ()) -> None:
         self.app = app
