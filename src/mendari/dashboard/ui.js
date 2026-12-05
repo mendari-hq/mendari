@@ -722,3 +722,49 @@ export function stat({ label, value, foot = "", tone = "", html = false, size = 
     ${foot ? `<div class="stat-foot">${foot}</div>` : ""}${change}
   </div>`;
 }
+
+// A decision's place in its workflow run, for the review card and the audit drawer (ADR-0030):
+// ids and states only, never case text. Returns empty for a decision that belongs to no multi-step
+// workflow run.
+function describeUpstream(entry) {
+  const short = esc(String(entry.id ?? "").slice(0, 8));
+  const other = entry.version === "other";
+  if (entry.state === "waits") {
+    return `${short} waited for a person${other ? " (another version of the agent)" : ""}`;
+  }
+  if (entry.state === "blocked") {
+    return `${short} was blocked${other ? " (another version of the agent)" : ""}`;
+  }
+  if (other) return `${short} was made by another version of the agent`;
+  return `${short} was settled`;
+}
+
+export function workflowRunContext(item) {
+  const run = item?.record?.workflow_run ?? item?.workflow_run;
+  if (run?.id && Array.isArray(run.after) && run.after.length) {
+    const links = run.after
+      .map((id) => `<a class="action-link mono" href="#audit/${encodeURIComponent(id)}" title="Inspect decision ${esc(id)}">${esc(String(id).slice(0, 8))}</a>`)
+      .join(", ");
+    const upstream = Array.isArray(run.upstream) ? run.upstream : [];
+    const notable = upstream.filter((u) => u.state !== "settled" || u.version === "other");
+    let states;
+    if (!upstream.length) {
+      states = "no earlier state was recorded";
+    } else if (!notable.length && upstream.length > 1) {
+      states = `all ${upstream.length} earlier decisions were settled`;
+    } else {
+      const picked = upstream.length <= 3 ? upstream : notable.slice(0, 3);
+      const rest = upstream.length <= 3 ? 0 : notable.length - picked.length;
+      const parts = picked.map(describeUpstream);
+      if (rest > 0) parts.push(`and ${rest} more`);
+      states = parts.join(", ");
+    }
+    return `<p class="workflow-run-context">Part of a workflow run, after ${links}: when this was decided, ${states}. <a class="action-link" href="#workflow-run/${encodeURIComponent(run.id)}">See the workflow run</a></p>`;
+  }
+  const followers = Number(item?.followed_by ?? 0);
+  if (followers > 0 && item?.id) {
+    const rest = followers === 1 ? "1 decision follows it." : `${followers} decisions follow it.`;
+    return `<p class="workflow-run-context">Starts a workflow run: ${esc(rest)} <a class="action-link" href="#workflow-run/${encodeURIComponent(item.id)}">See the workflow run</a></p>`;
+  }
+  return "";
+}
