@@ -42,7 +42,13 @@ from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from mendari.standards import audit_fhir
-from mendari.standards.fhir import AGENT_TAG_SYSTEM, DECISION_ID_SYSTEM, OUTCOME_SYSTEM, narrative
+from mendari.standards.fhir import (
+    AGENT_TAG_SYSTEM,
+    DECISION_ID_SYSTEM,
+    OUTCOME_SYSTEM,
+    WORKFLOW_RUN_ID_SYSTEM,
+    narrative,
+)
 from mendari.standards.terminology import question_system
 
 
@@ -99,6 +105,12 @@ def _version(
     period = {"start": item["created_at"]}
     if status != "requested":  # final: when the review resolved it, or at once
         period["end"] = (reviewed or made[0])["created_at"]
+    workflow_run = record.get("workflow_run")
+    run_id = (
+        item.get("workflow_run_id")
+        or (workflow_run.get("id") if isinstance(workflow_run, Mapping) else None)
+        or item["id"]
+    )
     task: dict[str, Any] = {
         "resourceType": "Task",
         "id": item["id"],
@@ -109,6 +121,7 @@ def _version(
         },
         "text": narrative(summary),
         "identifier": [{"system": DECISION_ID_SYSTEM, "value": item["id"]}],
+        "groupIdentifier": {"system": WORKFLOW_RUN_ID_SYSTEM, "value": str(run_id)},
         "status": status,
         "businessStatus": {
             "coding": [{"system": OUTCOME_SYSTEM, "code": item["outcome"]}],

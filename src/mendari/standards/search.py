@@ -61,6 +61,7 @@ from mendari.standards.fhir import (
     AGENT_TAG_SYSTEM,
     DECISION_ID_SYSTEM,
     OUTCOME_SYSTEM,
+    WORKFLOW_RUN_ID_SYSTEM,
     narrative,
 )
 
@@ -167,6 +168,12 @@ SPECS: dict[str, ResourceSearch] = {
             (
                 _p("_id", "token", "Resource-id", "The decision id."),
                 _p("identifier", "token", "Task-identifier", f"{DECISION_ID_SYSTEM}|{{id}}."),
+                _p(
+                    "group-identifier",
+                    "token",
+                    "Task-group-identifier",
+                    f"The workflow run's id: {WORKFLOW_RUN_ID_SYSTEM}|{{id}}.",
+                ),
                 _p(
                     "status",
                     "token",

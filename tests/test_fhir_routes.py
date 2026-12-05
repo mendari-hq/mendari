@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from mendari import AuditStore, Decision, Outcome
 from mendari.server.app import create_app
 from mendari.standards import audit_fhir, fhir_structure, task_fhir
-from mendari.standards.fhir import DECISION_ID_SYSTEM
+from mendari.standards.fhir import DECISION_ID_SYSTEM, WORKFLOW_RUN_ID_SYSTEM
 from tests.conftest import HASH_KEY_B64, encrypt_mode, signed_in
 from tests.test_fhir_structure import load_script
 
@@ -486,3 +486,83 @@ def test_a_policy_block_without_confidence_is_completed_not_failed(
     assert ok(client.get(f"/fhir/Task/{refused.id}"))["status"] == "failed"
     found = ok(client.get("/fhir/Task", params={"status": "failed"}))
     assert [e["resource"]["id"] for e in found["entry"]] == [refused.id]
+
+
+def test_the_workflow_run_id_naming_system_is_served(client: TestClient) -> None:
+    response = client.get("/fhir/NamingSystem/workflow-run-id")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/fhir+json")
+    naming = response.json()
+    assert naming["resourceType"] == "NamingSystem"
+    assert naming["id"] == "workflow-run-id"
+    assert naming["kind"] == "identifier"
+    assert naming["uniqueId"] == [
+        {"type": "uri", "value": WORKFLOW_RUN_ID_SYSTEM, "preferred": True}
+    ]
+    assert fhir_structure.check(naming) == []
+
+
+def test_a_scoped_credential_with_task_search_reads_a_workflow_run(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0004: a scoped credential reads no audit; with system/Task.s it reads a workflow run
+    through Task?group-identifier=, scoped to its organization."""
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari")
+    encrypt_mode(monkeypatch)
+    with TestClient(
+        create_app(db_path=db_target, providers=SCREEN_AGENT), base_url=SERVER
+    ) as client:
+        with AuditStore(db_target) as store:
+            rev_a = signed_in(store, role="reviewer", org="clinic-a")
+            rev_b = signed_in(store, role="reviewer", org="clinic-b")
+            scoped = store.create_api_key(
+                name="clinic-a task search",
+                role="viewer",
+                org="clinic-a",
+                created_by="test",
+                scopes="system/Task.s",
+            )
+            scoped_headers = {"authorization": f"Bearer {scoped['key']}"}
+
+        first = decide(client, "Can you send a refill for metformin?", rev_a)
+        second_resp = client.post(
+            f"/api/agents/{TRIAGE}/decide",
+            params={"after": first},
+            json={"message": {"body": "Can you send a refill for metformin?"}},
+            headers=rev_a,
+        )
+        assert second_resp.status_code == 200, second_resp.text
+        second = str(second_resp.json()["id"])
+        other_org = decide(client, "Can you send a refill for metformin?", rev_b)
+
+        found = ok(
+            client.get(
+                "/fhir/Task",
+                params={"group-identifier": f"{WORKFLOW_RUN_ID_SYSTEM}|{first}"},
+                headers=scoped_headers,
+            )
+        )
+        ids = [e["resource"]["id"] for e in found["entry"]]
+        assert set(ids) == {first, second}
+        assert all(
+            e["resource"]["groupIdentifier"] == {"system": WORKFLOW_RUN_ID_SYSTEM, "value": first}
+            for e in found["entry"]
+        )
+        by_member = ok(
+            client.get(
+                "/fhir/Task",
+                params={"group-identifier": f"{WORKFLOW_RUN_ID_SYSTEM}|{second}"},
+                headers=scoped_headers,
+            )
+        )
+        assert "entry" not in by_member
+        by_other_org = ok(
+            client.get(
+                "/fhir/Task",
+                params={"group-identifier": f"{WORKFLOW_RUN_ID_SYSTEM}|{other_org}"},
+                headers=scoped_headers,
+            )
+        )
+        assert "entry" not in by_other_org
+        assert client.get(f"/api/audit/{first}", headers=scoped_headers).status_code == 403

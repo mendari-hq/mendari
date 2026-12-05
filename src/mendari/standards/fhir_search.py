@@ -37,7 +37,12 @@ from mendari.core.audit import RESULT_EVENTS, AuditStore
 from mendari.core.query import Atom, OneOf, Page, Query, Within
 from mendari.standards import audit_fhir, task_fhir
 from mendari.standards.audit_fhir import EVENT_SYSTEM
-from mendari.standards.fhir import AGENT_TAG_SYSTEM, DECISION_ID_SYSTEM, OUTCOME_SYSTEM
+from mendari.standards.fhir import (
+    AGENT_TAG_SYSTEM,
+    DECISION_ID_SYSTEM,
+    OUTCOME_SYSTEM,
+    WORKFLOW_RUN_ID_SYSTEM,
+)
 from mendari.standards.search import (
     PRIORITY_SYSTEM,
     TASK_STATUS_SYSTEM,
@@ -146,6 +151,7 @@ def _states(codes: frozenset[str]) -> set[str]:
 _TASK_TOKENS: dict[str, tuple[str, str, Callable[[frozenset[str]], Any]]] = {
     "_id": (_NO_SYSTEM, "id", _same),
     "identifier": (DECISION_ID_SYSTEM, "id", _same),
+    "group-identifier": (WORKFLOW_RUN_ID_SYSTEM, "workflow_run", _same),
     "status": (TASK_STATUS_SYSTEM, "state", _states),
     "business-status": (OUTCOME_SYSTEM, "outcome", _same),
     "priority": (PRIORITY_SYSTEM, "priority", _same),

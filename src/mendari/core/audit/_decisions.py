@@ -6,7 +6,7 @@ searches of `core/query.py`."""
 from __future__ import annotations
 
 import json
-from collections.abc import Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core import actions, tenancy
@@ -460,11 +460,21 @@ class _Decisions(_Notes):
         `id`, both descending), each with all its events as `item()` gives them: one query for
         the page and one for its events, however long the page. Keyset paging: `query.after` is
         the `(created_at, id)` of the last decision already returned."""
-        conditions, params = _conditions(query.where, _DECISION_SQL)
         scope, scoped = _scope()
-        where = " AND ".join([scope, *conditions])
         keyset = "" if query.after is None else " AND (d.created_at, d.id) < (?, ?)"
+        needs_run = any(
+            atom.field == "workflow_run" for condition in query.where for atom in condition
+        )
         with self._db.session(exclusive=False) as db:
+            fields: Mapping[str, _Field] = _DECISION_SQL
+            if (
+                needs_run
+                and (self._db.refusal is not None or self.read_only)
+                and "workflow_run_id" not in db.columns("decisions")
+            ):
+                fields = {**_DECISION_SQL, "workflow_run": "d.id"}
+            conditions, params = _conditions(query.where, fields)
+            where = " AND ".join([scope, *conditions])
             rows = _page(
                 db,
                 f"SELECT d.* FROM decisions d WHERE {where}{keyset} "
@@ -611,11 +621,30 @@ _UPDATED = (
     + ", ".join(f"'{kind}'" for kind in RESULT_EVENTS)
     + ") ORDER BY v.seq DESC LIMIT 1)"
 )
-# What each field a query may name is in SQL: a column (or expression), a pair of columns, or
-# one predicate per value (the states).
-_Field = str | tuple[str, str] | Mapping[str, str]
+
+
+def _workflow_run_sql(values: list[Any]) -> tuple[str, list[Any]]:
+    """A decision's workflow run: `workflow_run_id` when linked, else its own `id` (never
+    `COALESCE`, so Postgres uses the partial index on `workflow_run_id` and the primary key on
+    `id`)."""
+    if len(values) == 1:
+        return "(d.workflow_run_id = ? OR (d.workflow_run_id IS NULL AND d.id = ?))", [
+            values[0],
+            values[0],
+        ]
+    marks = ", ".join("?" for _ in values)
+    return (
+        f"(d.workflow_run_id IN ({marks}) OR (d.workflow_run_id IS NULL AND d.id IN ({marks})))",
+        [*values, *values],
+    )
+
+
+# What each field a query may name is in SQL: a column (or expression), a pair of columns,
+# one predicate per value (the states), or a builder for a predicate binding each value twice.
+_Field = str | tuple[str, str] | Mapping[str, str] | Callable[[list[Any]], tuple[str, list[Any]]]
 _DECISION_SQL: dict[str, _Field] = {
     "id": "d.id",
+    "workflow_run": _workflow_run_sql,
     "outcome": "d.outcome",
     "priority": "d.priority",
     "agent": ("d.agent_id", "d.agent_version"),
@@ -657,6 +686,8 @@ def _atom(atom: Atom, target: _Field) -> tuple[str, list[Any]]:
     values = sorted(atom.values, key=repr)  # a stable statement for a given query
     if not values:
         return "1 = 0", []
+    if callable(target):
+        return target(values)
     if isinstance(target, str):
         return f"{target} IN ({', '.join('?' for _ in values)})", values
     if isinstance(target, tuple):

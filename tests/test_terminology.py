@@ -159,7 +159,12 @@ PINNED = {
 # so this is a debt, not a pin: the release that ships these carries a new Mendari version,
 # whose own entry in PINNED takes them, and this goes back to empty. PINNED's released entries
 # stay what was released.
-UNRELEASED: dict[str, dict[str, str]] = {}
+UNRELEASED: dict[str, dict[str, str]] = {
+    "0.2.2": {
+        # ADR-0030: workflow run id NamingSystem (`Task.groupIdentifier`).
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+    }
+}
 
 
 @pytest.fixture(scope="module")
@@ -372,6 +377,7 @@ def test_naming_systems(served: Terminology) -> None:
     assert served.by_url(audit_fhir.INPUT_HASH_SYSTEM) == served.get("NamingSystem", "input-hash")
     assert {r["id"] for r in served.resources if r["resourceType"] == "NamingSystem"} == {
         "decision-id",
+        "workflow-run-id",
         "input-hash",
         "agent-version",
         "audit-subject",

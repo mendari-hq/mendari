@@ -24,12 +24,19 @@ from mendari.core import tenancy
 from mendari.core.db import PostgresSession, SqliteSession
 from mendari.core.phi import PhiPolicy
 from mendari.core.query import OneOf, Query, Within
+from mendari.core.workflow_runs import RunLink, Upstream
 from mendari.standards import audit_fhir, fhir_search, fhir_structure, task_fhir
 from mendari.standards import search as S
 from mendari.standards.audit_fhir import EVENT_SYSTEM
-from mendari.standards.fhir import AGENT_TAG_SYSTEM, DECISION_ID_SYSTEM, OUTCOME_SYSTEM
+from mendari.standards.fhir import (
+    AGENT_TAG_SYSTEM,
+    DECISION_ID_SYSTEM,
+    OUTCOME_SYSTEM,
+    WORKFLOW_RUN_ID_SYSTEM,
+)
 from mendari.standards.terminology import Terminology
 from tests.conftest import TRIAGE_DIR, message, set_in_store
+from tests.support.released import downgrade
 
 BASE = "https://mendari.example/fhir"
 SECRET = "SECRET-NOTE-TEXT"
@@ -80,6 +87,8 @@ def record(
     created: datetime,
     org: str,
     rng: random.Random,
+    *,
+    workflow_run: RunLink | None = None,
 ) -> str:
     """A copy of `template` decided at `created` for `org`, maybe reviewed, given an outcome
     and rated, each at a later time."""
@@ -87,6 +96,7 @@ def record(
         template,
         id=str(uuid.UUID(int=rng.getrandbits(128), version=4)),
         created_at=created.isoformat(timespec="milliseconds"),
+        workflow_run=workflow_run,
     )
     with tenancy.acting_for(org):
         clock.now = created + timedelta(milliseconds=rng.randrange(1, 5))
@@ -123,16 +133,38 @@ def seed(
     store: AuditStore, clock: Clock, templates: list[DecisionResult], *, count: int, seed: int
 ) -> list[str]:
     """`count` decisions over three days across three organizations; about one in seven shares
-    the previous one's time to the millisecond (paging breaks such ties by id)."""
+    the previous one's time to the millisecond (paging breaks such ties by id), and some join
+    earlier decisions of the same organization into workflow runs."""
     rng = random.Random(seed)
     ids: list[str] = []
+    runs_by_org: dict[str, list[tuple[str, list[str]]]] = {org: [] for org in ORGS}
     created = START
     for _ in range(count):
         if not ids or rng.random() > 0.15:
             created = START + timedelta(
                 seconds=rng.randrange(3 * 86400), milliseconds=rng.randrange(1000)
             )
-        ids.append(record(store, clock, rng.choice(templates), created, rng.choice(ORGS), rng))
+        org = rng.choice(ORGS)
+        org_runs = runs_by_org[org]
+        link: RunLink | None = None
+        chosen_run: tuple[str, list[str]] | None = None
+        if org_runs and rng.random() < 0.45:
+            chosen_run = rng.choice(org_runs)
+            run_id, members = chosen_run
+            parent = rng.choice(members)
+            link = RunLink(
+                id=run_id,
+                after=(parent,),
+                upstream=(Upstream(id=parent, state="settled", version="same"),),
+            )
+        decision_id = record(
+            store, clock, rng.choice(templates), created, org, rng, workflow_run=link
+        )
+        ids.append(decision_id)
+        if chosen_run is not None:
+            chosen_run[1].append(decision_id)
+        else:
+            org_runs.append((decision_id, [decision_id]))
     return ids
 
 
@@ -154,6 +186,9 @@ def _identifier(reference: dict[str, Any]) -> tuple[str, str]:
 TOKENS: dict[tuple[str, str], Callable[[dict[str, Any]], list[tuple[str, str]]]] = {
     ("Task", "_id"): lambda r: [("", r["id"])],
     ("Task", "identifier"): lambda r: [(i["system"], i["value"]) for i in r["identifier"]],
+    ("Task", "group-identifier"): lambda r: [
+        (r["groupIdentifier"]["system"], r["groupIdentifier"]["value"])
+    ],
     ("Task", "status"): lambda r: [(STATUS, r["status"])],
     ("Task", "business-status"): lambda r: _codings(r["businessStatus"]),
     ("Task", "priority"): lambda r: [(PRIORITY, r["priority"])],
@@ -267,19 +302,33 @@ def walk(
 @dataclasses.dataclass(frozen=True)
 class Seeded:
     """What random searches draw values from: every decision and event (other organizations'
-    too, which must never match), mostly those this organization sees, and their times."""
+    too, which must never match), mostly those this organization sees, their workflow runs and
+    linked members, and their times."""
 
     ids: list[str]
     keys: list[tuple[str, int]]
     visible_ids: list[str]
     visible_keys: list[tuple[str, int]]
     times: list[datetime]
+    runs: list[str]
+    visible_runs: list[str]
+    members: list[str]
+    visible_members: list[str]
 
     def decision(self, rng: random.Random) -> str:
         return rng.choice(self.visible_ids if rng.random() < 0.8 else self.ids)
 
     def event(self, rng: random.Random) -> tuple[str, int]:
         return rng.choice(self.visible_keys if rng.random() < 0.8 else self.keys)
+
+    def run(self, rng: random.Random) -> str:
+        return rng.choice(
+            self.visible_runs if self.visible_runs and rng.random() < 0.8 else self.runs
+        )
+
+    def member(self, rng: random.Random) -> str:
+        pool = self.visible_members if self.visible_members and rng.random() < 0.8 else self.members
+        return rng.choice(pool) if pool else self.decision(rng)
 
 
 def random_date(rng: random.Random, seeded: Seeded) -> str:
@@ -302,6 +351,8 @@ def random_date(rng: random.Random, seeded: Seeded) -> str:
 def random_values(rng: random.Random, name: str, seeded: Seeded) -> str:
     decision = seeded.decision(rng)
     did, seq = seeded.event(rng)
+    run = seeded.run(rng)
+    member = seeded.member(rng)
     choices: dict[str, list[str]] = {
         "_id:Task": [decision, decision, f"|{decision}", "not-an-id", f"x|{decision}"],
         "identifier": [
@@ -309,6 +360,13 @@ def random_values(rng: random.Random, name: str, seeded: Seeded) -> str:
             decision,
             f"other|{decision}",
             f"{DECISION_ID_SYSTEM}|",
+        ],
+        "group-identifier": [
+            f"{WORKFLOW_RUN_ID_SYSTEM}|{run}",
+            f"{WORKFLOW_RUN_ID_SYSTEM}|{member}",
+            run,
+            f"other|{run}",
+            f"{WORKFLOW_RUN_ID_SYSTEM}|",
         ],
         "status": [
             "requested",
@@ -372,6 +430,7 @@ PARAMETERS = {
     "Task": [
         ("_id", "_id:Task"),
         ("identifier", "identifier"),
+        ("group-identifier", "group-identifier"),
         ("status", "status"),
         ("business-status", "business-status"),
         ("priority", "priority"),
@@ -415,9 +474,18 @@ def test_sql_finds_what_filtering_the_rendered_resources_finds(
     in order, with the same total."""
     ids = seed(store, clock, templates, count=28, seed=11)
     keys = [(e["decision_id"], e["seq"]) for e in store.iter_events()]  # open mode: all
+    all_tasks = rendered(store, ids, "Task")
+    all_runs = sorted({t["groupIdentifier"]["value"] for t in all_tasks})
+    all_members = [t["id"] for t in all_tasks if t["groupIdentifier"]["value"] != t["id"]]
+    assert all_members
     rng = random.Random(f"oracle-{org}")
     with tenancy.acting_for(org):
         universe = {r: rendered(store, ids, r) for r in PARAMETERS}
+        visible_runs = sorted({t["groupIdentifier"]["value"] for t in universe["Task"]})
+        visible_members = [
+            t["id"] for t in universe["Task"] if t["groupIdentifier"]["value"] != t["id"]
+        ]
+        assert visible_members
         seeded = Seeded(
             ids,
             keys,
@@ -428,6 +496,10 @@ def test_sql_finds_what_filtering_the_rendered_resources_finds(
                 for rs in universe.values()
                 for r in rs
             ],
+            all_runs,
+            visible_runs,
+            all_members,
+            visible_members,
         )
         selective = 0
         for resource in PARAMETERS:
@@ -679,3 +751,78 @@ def test_code_system_search(store: AuditStore, triage_agent: Agent) -> None:
     assert ids([("_count", "2")]) == [r["id"] for r in systems]  # every page, in id order
     _, bundles = walk(store, "CodeSystem", [("_summary", "count")], terminology=terminology)
     assert bundles[0]["total"] == len(systems)
+
+
+# -- workflow runs (Task?group-identifier=) -----------------------------------------------------
+
+
+def test_a_workflow_run_is_searched_by_its_id_and_a_members_id_finds_nothing(
+    store: AuditStore, triage_agent: Agent, statements: list[str]
+) -> None:
+    """Task?group-identifier= finds every Task in a workflow run by the run's id (its first
+    decision's id). A linked member's own id is not a run id and matches nothing. Its SQL uses
+    workflow_run_id and id directly, never COALESCE."""
+    engine = Decision(triage_agent, providers={"screen": "agent"}, store=store)
+    first = engine.decide(message("Can you send a refill for metformin?"))
+    second = engine.decide(message("Can you send a refill for metformin?"), after=(first.id,))
+    third = engine.decide(message("Crushing chest pain"), after=(second.id,))
+    other = engine.decide(message("Can you send a refill for metformin?"))
+
+    statements.clear()
+    found, _ = walk(store, "Task", [("group-identifier", f"{WORKFLOW_RUN_ID_SYSTEM}|{first.id}")])
+    assert {t["id"] for t in found} == {first.id, second.id, third.id}
+    assert all(
+        t["groupIdentifier"] == {"system": WORKFLOW_RUN_ID_SYSTEM, "value": first.id} for t in found
+    )
+    assert any("workflow_run_id" in sql for sql in statements)
+    assert all("coalesce" not in sql.lower() for sql in statements)
+
+    bare, _ = walk(store, "Task", [("group-identifier", first.id)])
+    assert [t["id"] for t in bare] == [t["id"] for t in found]
+
+    for member_id in (second.id, third.id):
+        for query_val in (f"{WORKFLOW_RUN_ID_SYSTEM}|{member_id}", member_id):
+            empty, _ = walk(store, "Task", [("group-identifier", query_val)])
+            assert empty == [], query_val
+
+    solo, _ = walk(store, "Task", [("group-identifier", f"{WORKFLOW_RUN_ID_SYSTEM}|{other.id}")])
+    assert [t["id"] for t in solo] == [other.id]
+
+    both, _ = walk(
+        store,
+        "Task",
+        [
+            (
+                "group-identifier",
+                f"{WORKFLOW_RUN_ID_SYSTEM}|{first.id},{WORKFLOW_RUN_ID_SYSTEM}|{other.id}",
+            )
+        ],
+    )
+    assert {t["id"] for t in both} == {first.id, second.id, third.id, other.id}
+
+    wrong_sys, _ = walk(store, "Task", [("group-identifier", f"other|{first.id}")])
+    assert wrong_sys == []
+
+    all_in_sys, _ = walk(store, "Task", [("group-identifier", f"{WORKFLOW_RUN_ID_SYSTEM}|")])
+    assert {t["id"] for t in all_in_sys} == {first.id, second.id, third.id, other.id}
+
+
+def test_group_identifier_search_falls_back_on_a_pre_mark_3_store(
+    db_target: str, triage_agent: Agent
+) -> None:
+    """On a store not yet migrated to mark 3, group-identifier searches by id = ?."""
+    with AuditStore(db_target) as store:
+        engine = Decision(triage_agent, providers={"screen": "agent"}, store=store)
+        first = engine.decide(message("Can you send a refill for metformin?"))
+        other = engine.decide(message("Can you send a refill for metformin?"))
+    downgrade(db_target, "engine", to=2)
+    with AuditStore(db_target) as older:
+        found, _ = walk(
+            older, "Task", [("group-identifier", f"{WORKFLOW_RUN_ID_SYSTEM}|{first.id}")]
+        )
+        assert [t["id"] for t in found] == [first.id]
+        assert found[0]["groupIdentifier"] == {"system": WORKFLOW_RUN_ID_SYSTEM, "value": first.id}
+        none_found, _ = walk(older, "Task", [("group-identifier", str(uuid.uuid4()))])
+        assert none_found == []
+        both, _ = walk(older, "Task", [("group-identifier", f"{first.id},{other.id}")])
+        assert {t["id"] for t in both} == {first.id, other.id}
