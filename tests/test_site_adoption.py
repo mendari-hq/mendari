@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,19 @@ def checks(client: Any) -> dict[str, dict[str, Any]]:
     answer = client.get("/api/system/checks")
     assert answer.status_code == 200, answer.text
     return {check["key"]: check for check in answer.json()["checks"]}
+
+
+def recalls_read(client: Any, registry: str) -> None:
+    """Wait, ten seconds at the most, until the server has read this registry's recalls. A
+    decision starts that read on a thread of its own and holds the agent until it has landed, so
+    a decision made right after the first can still meet the hold (CI run 47460986136)."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        read = client.get("/api/health").json()["registry_recalls"].get(registry, {})
+        if read.get("checked_s_ago") is not None:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{registry}: its recalls were not read in ten seconds")
 
 
 def test_the_first_administrator_adopts_an_agent_on_an_installs_settings_without_a_terminal(
@@ -155,6 +169,7 @@ def test_the_first_administrator_adopts_an_agent_on_an_installs_settings_without
         assert approved.status_code == 201, approved.text
         for name, value in ada.items():
             client.cookies.set(name, value)
+        recalls_read(client, hub.url)  # the first decision above started the read
         decided = client.post(f"/api/agents/{ACME}/decide", json=REFILL).json()
         assert decided["outcome"] == "AUTO", decided["reasons"]
         assert {str(request.url) for request in outside.seen} == {SERVICE}
