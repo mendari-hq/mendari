@@ -124,15 +124,17 @@ working notes outside the repository: all 24 findings `E2D-1`–`E2D-24` folded 
 - **Files:**
   - `src/mendari/core/failpoints.py` (new) — `_ENABLED = False` fast path, named fail-point
     registry, scoped `install(...)` context manager, error/crash injection, scheduler yield callback.
-  - `src/mendari/core/ids.py` (new) — `uuid4()`, `token_hex(nbytes)`, `token_bytes(nbytes)`,
-    `token_urlsafe(nbytes)` (no unused `urandom()`), with `seeded(seed)` override; route
+  - `src/mendari/core/ids.py` (new) — `uuid4()`, `token_hex(nbytes)`, `token_bytes(nbytes)`
+    (no unused `urandom()` or `token_urlsafe()`), with `seeded(seed)` override; route
     `core/decision.py`, `core/actions.py`, `core/phi.py`, `core/session_seal.py`, `core/written.py`,
     `core/audit/_notes.py`, `core/audit/_governance.py`, `core/audit/_feedback.py` through it.
   - `src/mendari/core/db.py` — fail-point hooks (`db.session.open`, `db.statement.before/after`,
     `db.commit.before/after`), Postgres simulation non-waiting lock path draining
     `while cursor.nextset():` on `pg_try_advisory_xact_lock` and rolling back + exiting
-    `pool.connection()` before yielding on `acquired=False`, explicit `busy_s is None` handling +
-    file-WAL non-blocking mode for SQLite, and `db.retried()` simulation jitter/yield hook.
+    `pool.connection()` before yielding on `acquired=False`, keeping `Bounds.sqlite_busy_s` and
+    `_at_most` unchanged while letting `SqliteBackend._connect` bypass both (setting
+    `waited = 0.0` directly) in non-blocking file-WAL simulation mode, and `db.retried()`
+    simulation jitter/yield hook.
   - `src/mendari/core/decision.py` — `decision.hold.after_read` (around line 968),
     `decision.authorize.after_hold_read` (around line 613), `decision.record.before/after`.
   - `src/mendari/server/serving.py` — optional `recall_background: bool = True` on `build_serving`
@@ -197,10 +199,10 @@ working notes outside the repository: all 24 findings `E2D-1`–`E2D-24` folded 
     `days` bounded `1..90`, reading `decisions` (recorded availability `COALESCE(provider_errors, 0) = 0`,
     Postgres `percentile_cont` / bounded SQLite percentiles, outcomes, pending backlog/age),
     `monitor_days` (`null` beyond `MONITOR_KEPT_DAYS = 7`), and O(1) audit continuity
-    (`audit_events ORDER BY seq DESC LIMIT 1` on CLI/open, `system_runs` / `audit_checkpoints`
-    tenant-safe on HTTP).
-  - `src/mendari/server/auth.py` (map `("GET", "/api/system/slo")` to `operate`),
-    `src/mendari/server/system_routes.py` (`GET /api/system/slo`, `days: int = Query(default=7, ge=1, le=90)`),
+    (`audit_events ORDER BY seq DESC LIMIT 1` on CLI/open, `system_runs` and latest checkpoint
+    date/status omitting `audit_checkpoints.hash` on HTTP).
+  - `src/mendari/server/system_routes.py` (`GET /api/system/slo`, `days: int = Query(default=7, ge=1, le=90)`;
+    already covered by `server/auth.py`'s `/api/system(/|$)` -> `operate` rule),
     `src/mendari/cli.py` (`mendari system slo --db ... --days 7 [--org ...]`).
   - `tests/test_slo.py` (new) + route-exhaustiveness updates in `tests/test_auth.py`,
     `tests/test_memberships.py`, `tests/test_two_organizations.py`, `tests/test_system_routes.py`.

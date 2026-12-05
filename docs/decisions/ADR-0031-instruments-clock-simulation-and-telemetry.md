@@ -152,7 +152,7 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     - `standards/smart.py` (`normalize_base`, launch/token parsing)
     - `standards/bulk.py` (`_outputs`, `_retry_after`, `read_ndjson`)
   - **`tests/test_fuzz_server_hub_parsers.py`:**
-    - `server/shared.py` (`shadow_mode`, `after_ids`, `refuse_links`)
+    - `server/shared.py` (`shadow_mode`, `links`, `refuse_links`)
     - `server/auth.py`, `server/backend_services.py`, `server/cds_clients.py`, `server/scopes.py`,
       `server/origin.py`, `server/limits.py`, `server/security_log.py`, `server/audit_routes.py`
       (JWT/JWKS/cookie/scope/origin/IP/request-id/cursor parsers)
@@ -228,9 +228,9 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     - `upstream.fhir.before`, `upstream.fhir.after` (`standards/fhir_client.py`),
     - `upstream.alert.before`, `upstream.alert.after` (`alerts.py`).
 - **Seeded IDs and nonces (`src/mendari/core/ids.py`).**
-  - Exposes only what production actually calls: `uuid4()`, `token_hex(nbytes)`,
-    `token_bytes(nbytes)`, and `token_urlsafe(nbytes)` (production default: stdlib `uuid.uuid4`,
-    `secrets.token_hex`, `secrets.token_bytes`, `secrets.token_urlsafe`; no unused `urandom()`).
+  - Exposes only what production actually calls: `uuid4()`, `token_hex(nbytes)`, and
+    `token_bytes(nbytes)` (production default: stdlib `uuid.uuid4`, `secrets.token_hex`,
+    `secrets.token_bytes`; no unused `urandom()` or `token_urlsafe()`).
   - Routes `core/decision.py`, `core/actions.py`, `core/phi.py`, `core/session_seal.py`,
     `core/written.py`, `core/audit/_notes.py`, `core/audit/_governance.py`,
     `core/audit/_feedback.py` through `core/ids.py`. Under `ids.seeded(seed)` (simulation/tests
@@ -246,10 +246,11 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     `Bounds(readers=max(8, n_workers + 2), writers=max(4, n_workers), lock_s=0.001)` so no worker
     exhausts the reader pool or blocks on row locks while holding the baton.
   - **SQLite non-blocking WAL:** simulation always uses **file-based SQLite WAL** (never
-    `:memory:`, whose single `RLock` serializes readers and writers). `core/db.py` fixes
-    `busy_s` / `sqlite_busy_s` to check `is None` explicitly (never `0.0 or SQLITE_LONGEST_WAIT_S`),
-    with an explicit non-blocking simulation mode (`timeout=0.0`) that yields to the scheduler on
-    `SQLITE_BUSY`/`SQLITE_LOCKED`.
+    `:memory:`, whose single `RLock` serializes readers and writers). `Bounds.sqlite_busy_s` and
+    `_at_most` stay unchanged (`lock_s=0` remains the documented "off" sentinel returning
+    `SQLITE_LONGEST_WAIT_S`); instead, when non-blocking simulation mode is active,
+    `SqliteBackend._connect` bypasses both `sqlite_busy_s` and `_at_most` and sets `waited = 0.0`
+    directly so `SQLITE_BUSY`/`SQLITE_LOCKED` raises immediately and yields to the scheduler.
   - **`db.retried()` under simulation:** routes retry jitter and sleep through a simulation hook
     (seeded PRNG + baton yield + simulated clock step, never unseeded `random.uniform` or real
     `time.sleep` while holding the baton).
@@ -328,11 +329,12 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   - `core/slo.py` holds pure computation helpers (outside `core/audit/`, imported by
     `core/audit/_statistics.py` to satisfy all `[tool.importlinter]` contracts; `core/telemetry.py`
     never imports Starlette or `mendari.server`).
-  - **Tenant isolation:** on signed-in HTTP requests (`GET /api/system/slo`, mapped to `operate` in
-    `server/auth.py` and verified by `tests/test_two_organizations.py`, `test_auth.py`,
-    `test_memberships.py`, `test_system_routes.py`), queries are strictly scoped by `_scope()` to
-    the caller's organization (matching `GET /api/system/checks`). On CLI (`mendari system slo`)
-    and open mode, deployment-wide aggregation is returned (with optional `--org`).
+  - **Tenant isolation:** on signed-in HTTP requests (`GET /api/system/slo`, already covered by
+    `server/auth.py`'s `/api/system(/|$)` -> `operate` rule and verified by
+    `tests/test_two_organizations.py`, `test_auth.py`, `test_memberships.py`,
+    `test_system_routes.py`), queries are strictly scoped by `_scope()` to the caller's
+    organization (matching `GET /api/system/checks`). On CLI (`mendari system slo`) and open mode,
+    deployment-wide aggregation is returned (with optional `--org`).
   - **Bounded O(1)/indexed queries over existing tables (`days`: `1..90`, default `7`):**
     - From `decisions` (scoped): daily recorded decision availability (`COALESCE(provider_errors, 0) = 0`),
       latency percentiles (`p50`, `p95`, `p99` via Postgres `percentile_cont` / bounded SQLite
@@ -342,7 +344,9 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
       the last 7 days, and `null` for days older than `MONITOR_KEPT_DAYS`.
     - Audit continuity (O(1), never scanning `audit_events`): `SELECT seq, created_at FROM
       audit_events ORDER BY seq DESC LIMIT 1` (CLI/open mode), plus `system_runs` (`audit.verify`,
-      `checkpoint`) and `audit_checkpoints` head (tenant-safe on HTTP).
+      `checkpoint`) and latest checkpoint date/status (omitting `audit_checkpoints.hash` on HTTP so
+      deployment-wide chain hashes are never exposed to tenant admins or tripped by
+      `test_two_organizations.py`).
 
 ## Cost and yield
 
