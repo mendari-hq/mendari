@@ -35,7 +35,11 @@ from tests.support.merge_base import merge_bases, text_at, texts_at_merge_bases
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "mutation.json"
-GATE = ("src/mendari/core/policy.py", "src/mendari/core/spec.py")
+GATE = (
+    "src/mendari/core/policy.py",
+    "src/mendari/core/spec.py",
+    "src/mendari/core/workflow_runs.py",
+)
 
 
 def _script() -> Any:
@@ -2504,6 +2508,14 @@ def test_mutmut_mutates_the_gate_code_and_nothing_else() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["mutmut"]
     assert tuple(config["only_mutate"]) == GATE
     assert check.mutated_files() == list(GATE)
+
+
+def test_the_gate_code_is_one_list_for_both_measures() -> None:
+    """The mutation measure (`only_mutate`, `GATE`) and the coverage measure (`changed.complete`)
+    hold the exact same list of gate modules."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["mutmut"]
+    coverage = json.loads((ROOT / "tests" / "baselines" / "coverage.json").read_text())
+    assert config["only_mutate"] == list(GATE) == coverage["changed"]["complete"]
 
 
 def test_mutmut_s_settings_are_pinned_where_they_could_raise_the_score(

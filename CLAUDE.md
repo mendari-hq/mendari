@@ -46,7 +46,7 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 # A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
-# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, its runs'
+# The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py; CI: the job mutation, its runs'
 # times in tests/baselines/mutation_job.json; a Mac about 2 minutes with the 1,754 mutants at load
 # 2 to 3, 2.3 and 3.9 with 2,129 at load 5 rising to 20, and 2.3 in two with the 2,134 at load 3 to
 # 12, 2026-12-03): every survivor
@@ -128,15 +128,15 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   enumeration's `__init__` or `_generate_next_value_`; a decorator, an annotation, or a default
   more than a name, a number or a string; nor, in a function's body, the arguments of `len` and
   `isinstance`, or a function or class defined there; nor the words of an f-string, or a
-  triple-quoted string. So a validator or property in `core/spec.py` or
-  `core/policy.py` only hands its work to a function of the module (`_checked_labels`), which
+  triple-quoted string. So a validator or property in `core/spec.py`, `core/policy.py` or
+  `core/workflow_runs.py` only hands its work to a function of the module (`_checked_labels`), which
   mutmut mutates; a function with no mutant is recorded in `tests/baselines/mutation.json` with
   why; the job's mutmut makes the mutants of `len`'s and `isinstance`'s arguments and of an
   f-string's words (`scripts/run_mutmut.py`); and the code at module and class level is pinned by
   `tests/test_gate_constants.py`, which a change to it updates: each class whole, as written
   (each field's type and constraints, a model's settings, an enumeration's members, a
   dataclass's fields), each value at module level as plain data of exactly its kind, each
-  parameter's default and decorator, each bound checked at its edge. Both modules keep to the
+  parameter's default and decorator, each bound checked at its edge. The gate modules keep to the
   shape mutmut and the checks read: no `if`, `try` or `with` at module or class level, no
   lambda outside a function's body, no function, class or lambda's default in a function's
   body, no triple-quoted string in a function but its docstring, and `from __future__ import

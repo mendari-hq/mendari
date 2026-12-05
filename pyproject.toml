@@ -154,12 +154,16 @@ directory = "var/coverage/html"
 # Mutation testing of the gate code (CI's job `mutation`; scripts/check_mutants.py holds it to
 # tests/baselines/mutation.json). mutmut runs through scripts/run_mutmut.py, which makes what
 # mutmut alone skips (the arguments of `len` and `isinstance`, an f-string's words). It copies
-# src/ and the files the tests read to mutants/, changes the two modules one mutant at a time,
+# src/ and the files the tests read to mutants/, changes the gate modules one mutant at a time,
 # and runs the tests below that reach the function it changed: the gate code's own tests, which
 # must notice every change a caller could.
 [tool.mutmut]
 source_paths = ["src"]
-only_mutate = ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]
+only_mutate = [
+    "src/mendari/core/policy.py",
+    "src/mendari/core/spec.py",
+    "src/mendari/core/workflow_runs.py",
+]
 also_copy = ["agents", "docs"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
 pytest_add_cli_args_test_selection = [
@@ -175,6 +179,7 @@ pytest_add_cli_args_test_selection = [
     "tests/test_manifest_hostile.py",
     "tests/test_policy_reasons.py",
     "tests/test_manifest_problems.py",
+    "tests/test_workflow_runs.py",
 ]
 
 [tool.ruff]

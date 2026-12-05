@@ -76,6 +76,16 @@ class ReviewError(MendariError):
     """A human-review action is not allowed (unknown item, already resolved, bad label)."""
 
 
+class WorkflowRunConflict(MendariError):
+    """A decision cannot join the workflow run named: `after` names decisions of two workflow
+    runs, or a live decision follows a shadow decision or the reverse (a `409`)."""
+
+
+class WorkflowRunRefused(MendariError):
+    """Workflow-run links or shadow mode were malformed, over a limit (`MAX_AFTER`, `MAX_RUN`),
+    or sent to a route that takes neither (a `422`)."""
+
+
 class NoteError(MendariError):
     """A note cannot be kept here (PHI mode `hash` keeps no free text), or a note or a decision's
     kept input cannot be erased (unknown, already erased, or inside a record kept under PHI mode
