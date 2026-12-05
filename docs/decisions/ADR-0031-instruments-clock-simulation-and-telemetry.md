@@ -90,28 +90,51 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   - An AST test (`tests/test_clock_source.py`) walks every `.py` file in `src/mendari/` and
     inspects ALL `ast.Attribute` and `ast.Name` references (not just `ast.Call`) to banned clock
     functions (`datetime.now`, `datetime.utcnow`, `date.today`, `time.time`, `time.time_ns`,
-    `time.monotonic`, `time.monotonic_ns`, `time.perf_counter`, `time.perf_counter_ns`,
-    `time.gmtime`, `time.localtime`).
-  - Only two narrow, named exemptions exist and are pinned by file/function in
-    `tests/test_clock_source.py`:
-    1. `core/patterns.py` (`time.thread_time`, 5 calls: per-thread CPU meter).
-    2. `core/db.py:_Watchdog` (`time.monotonic`, 2 calls: daemon thread cancelling stuck sockets).
+    `time.monotonic`, `time.monotonic_ns`, `time.perf_counter`, `time.perf_counter_ns`, and the
+    five that read the clock when they are given no time: `time.gmtime`, `time.localtime`,
+    `time.strftime`, `time.ctime`, `time.asctime`).
+  - Only two narrow, named exemptions exist, each pinned in `tests/test_clock_source.py` by
+    file, by function and by how many reads the function makes: a read in another function of
+    either file, or one more in a named one, fails.
+    1. `core/patterns.py`, `time.thread_time`, 5 reads (`time_budget` 1, `cpu` 1,
+       `outside_the_budget` 2, `check_time` 1): a thread's CPU meter.
+    2. `core/db.py`, `time.monotonic`, 2 reads (`_Watchdog.arm` 1, `_Watchdog._run` 1): the
+       daemon thread that cancels a stuck socket.
   - Non-clock primitives (`datetime.fromtimestamp`, `time.sleep` outside simulation) remain
-    permitted. All 16 existing test files that monkeypatched module-level clock symbols are
-    migrated cleanly to `clock.override(...)` (or thin delegating shims where appropriate).
+    permitted.
+  - **The tests that set a module's clock by hand.** Eleven now move `clock.override(...)`
+    (conftest's `clock_override`): `test_session_store.py`, `test_smart.py`,
+    `test_smart_sealing.py`, `test_sessions.py`, `test_monitor_cron.py`,
+    `test_signed_checkpoint.py`, `test_rate_limit_cost.py`, `test_job_claim.py`,
+    `test_job_held.py`, `test_packet.py`, `test_epic_data_fit.py`. Three keep a seam of their
+    own, each for a reason. `test_registry_tokens.py` sets the registry routes' `_now` from
+    inside a request's thread, where a context-scoped override does not reach and a
+    process-wide one would move every other thread's clock. The deadline tests replace
+    `providers/deadline.py`'s `_now`, the one name a deadline reads; `test_decision_deadline.py`
+    pins that it reads `clock.monotonic()` when it is called, so an override moves a deadline
+    too. `tests/browser/test_agent_store.py` set no clock.
+- **A token's validity window is read on the same clock** (`standards/jwt_time.py`). A JWT's
+  `exp`, `iat` and `nbf` were checked by PyJWT against `time.time()`, which no override moves:
+  a simulator that steps time would have verified tokens on another clock than the one that
+  issued them. `jwt_time.decode` has PyJWT verify the signature, the issuer, the audience and
+  the required claims with its own time checks off, then checks the three times against
+  `clock.epoch_s()` in PyJWT's order and with PyJWT's errors and words, so no caller sees a
+  difference (`tests/test_jwt_time.py` holds it to PyJWT's own answers on drawn tokens). The
+  three places that verify a JWT call it (`server/cds_clients.py`, `server/backend_services.py`,
+  `standards/oidc.py`), and the clock guard bans `jwt.decode` anywhere else.
 - **Context-scoped clock override (`clock.override(...)`).** Supports `ContextVar`-scoped overrides
   (and an explicit process-wide mode for multi-thread simulation) for `utc` and `monotonic` time.
   During deterministic simulation, monotonic time is stepped deterministically per scheduler tick
   so `DecisionResult.latency_ms` (which feeds `record_sha256`) replays byte-for-byte identically.
 - **Database clock for chained events (+0 round trips, +0 lock statements, 1 index scan).**
   - Both `core/audit/_chain.py` (`_append_many`) and `hub/registry.py` (`record_event`) replace
-    their single head `SELECT` with one `LEFT JOIN` query returning `(hash, prev_at, db_now)` in a
-    single backward PK index scan (always 1 row even on an empty table, guaranteeing `hash` and
-    `prev_at` come from the same row):
+    their single head `SELECT` with one `LEFT JOIN` query (`core/db.py` `chain_head`) returning
+    `(seq, hash, created_at, db_now)` in a single backward PK index scan (always 1 row even on an
+    empty table, guaranteeing `hash` and `created_at` come from the same row):
     ```sql
-    SELECT h.hash, h.created_at AS prev_at, <db_now> AS db_now
-    FROM (SELECT 1) AS _
-    LEFT JOIN (SELECT hash, created_at FROM <events> ORDER BY seq DESC LIMIT 1) AS h ON TRUE
+    SELECT h.seq, h.hash, h.created_at, <db_now> AS db_now
+    FROM (SELECT 1) AS seed
+    LEFT JOIN (SELECT seq, hash, created_at FROM <events> ORDER BY seq DESC LIMIT 1) AS h ON TRUE
     ```
     where `<db_now>` is:
     - **Postgres:** `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')`
@@ -121,6 +144,10 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     mixed-precision legacy row), stamp `prev_at` verbatim so chained `created_at` never moves
     backwards across instances or restarts. All rows in one `_append_many` batch share the clamped
     timestamp.
+  - **A head whose time cannot be compared** (not a timestamp, or one with no offset: only an
+    altered database holds such a row) refuses the write by name: `ChainHeadUnreadable`, a `503`
+    that says the table and the row's `seq` and what to do, where a bare `TypeError` stopped
+    every write with nothing to go on. Nothing is written after such a row.
   - **Override behavior:** `clock.override(..., chain_uses_clock=False)` (default) keeps chained
     events on the database clock so multi-instance clock-skew tests (+60 s vs -60 s Python clocks)
     prove chained timestamps still follow the database monotonically. Setting
@@ -132,41 +159,43 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
 
 ### 2. Fuzzing every parser of untrusted input (`tests/test_fuzz_*_parsers.py`)
 
-- Every untrusted-input parser boundary in `src/mendari/` is listed in a checked inventory and
-  split across three files so `--dist loadscope` and `coverage-run` parallelize cleanly across
-  workers:
-  - **`tests/test_fuzz_core_parsers.py`:**
-    - `core/agent.py` (`parse_yaml`, `parse_json`, `load_agent` on hostile/fuzzed manifests:
-      duplicate keys, deep nesting, huge ints, lone surrogates, `!!binary`, NaN/Inf)
-    - `core/origin.py` (`shape_problem`, `long_text`)
-    - `core/patterns.py` & `core/templates.py` (RE2 pattern & template compilation/expansion)
-    - `core/workflow_runs.py` (`named`, `ordered`, `link`)
-    - `core/text.py` (`well_formed`, control/unseen character handling)
-    - `core/phi.py` (sealed ciphertext envelope parser)
-    - `core/checkpoint.py` (`problem`, `load_public`)
-  - **`tests/test_fuzz_standards_parsers.py`:**
-    - `standards/fhir_structure.py` (R4 JSON Schema structural validator)
-    - `standards/fhir.py`, `standards/fhir_search.py`, `standards/search.py`, `standards/us_core.py`
-    - `standards/cds_hooks.py` (CDS Hooks request & prefetch template parser)
-    - `standards/oidc.py` (`verify_id_token`, `_valid_jwk`)
-    - `standards/smart.py` (`normalize_base`, launch/token parsing)
-    - `standards/bulk.py` (`_outputs`, `_retry_after`, `read_ndjson`)
-  - **`tests/test_fuzz_server_hub_parsers.py`:**
-    - `server/shared.py` (`shadow_mode`, `links`, `refuse_links`)
-    - `server/auth.py`, `server/backend_services.py`, `server/cds_clients.py`, `server/scopes.py`,
-      `server/origin.py`, `server/limits.py`, `server/security_log.py`, `server/audit_routes.py`
-      (JWT/JWKS/cookie/scope/origin/IP/request-id/cursor parsers)
-    - `providers/agent.py`, `providers/llm.py` (`parse_response`, `validate_response`), `providers/http.py`
-    - `hub/archive.py`, `hub/site_reports.py`, `hub/site_signing.py`, `hub/evaluations.py`,
-      `hub/acceptance.py`, `hub/yank.py`, `hub/checkpoint.py`
-    - `mcp.py` (JSON-RPC tool argument parsing)
-- **Settings & invariant:** Every Hypothesis fuzz target uses
-  `@settings(derandomize=True, database=None, deadline=None, suppress_health_check=[HealthCheck.too_slow])`
-  so `coverage-run` branch tracing never flakes, with `MENDARI_FUZZ_EXAMPLES` for deeper local runs
-  and minimized regression inputs committed under `tests/fixtures/fuzz/`. Arbitrary inputs must
-  either return well-formed output or raise only the documented Mendari refusal/validation error —
-  never `AttributeError`, `KeyError`, `TypeError`, `IndexError`, `RecursionError`, `UnicodeError`,
-  `ZeroDivisionError`, or unhandled crash.
+- **One property** (`tests/support/parser_cases.py`, `fuzz`). A parser given anything its
+  boundary can receive returns, or raises the error it documents, and nothing else: never an
+  `AttributeError`, `KeyError`, `TypeError`, `IndexError`, `RecursionError`, `UnicodeError`,
+  `ZeroDivisionError` or any other the caller was not told of. It also ends: one input costs at
+  most 5 s of the test thread's CPU (a pattern that takes thirteen seconds to check stops a
+  server as surely as one that raises). A target is a few lines: its strategy, the errors its
+  parser documents, and the call.
+- **The input is what the boundary can really receive**, not what is well-formed: raw bytes for a
+  file, any JSON value for a body, any text for a header or a query, and near-valid forms of the
+  parser's own format, which reach the code behind its first check. The forms this record names
+  are in every strategy that can hold them, by name: duplicate keys, deep nesting (to the depth
+  the interpreter's own reader takes: nothing deeper can arrive as JSON), huge integers, lone
+  surrogates, `!!binary`, NaN and Infinity.
+- **69 targets over 47 modules**, in three files so `--dist loadscope` and `coverage-run` spread
+  them over workers: `tests/test_fuzz_core_parsers.py` (17: an agent's files and their loader, a
+  decision's input, patterns and templates, a workflow run's ids, sealed values, a signed
+  checkpoint, a proposed action), `tests/test_fuzz_standards_parsers.py` (23: what a FHIR, CDS
+  Hooks, SMART, Bulk Data or OpenID Connect party sends) and
+  `tests/test_fuzz_server_hub_parsers.py` (29: what a caller, a provider and a registry send, the
+  MCP server's lines, and what the agent kit reads).
+- **The inventory is held to `src/`** (`tests/support/fuzz_inventory.py`). Every module of the
+  package is on one reviewed list, under where what it reads comes from: fuzzed directly (47,
+  each with the file whose target calls it); reached only through a fuzzed parser's entry
+  point, or only once a fuzzed parser checked the input (18, each with that parser); read over
+  HTTP after the framework read the request into the route's model (28: the contract test's);
+  the operator's own files and the store's own rows (84); and what takes nothing from outside
+  the process (33). A module on no list fails `tests/test_fuzz_core_parsers.py`, and so does a
+  listed one that no longer exists, or one listed as fuzzed that no target of its file imports:
+  a new parser cannot arrive unseen.
+- **The corpus** (`tests/fixtures/fuzz/`, `tests/test_fuzz_corpus.py`). Each input a sweep found
+  is minimized and kept with what the parser did with it and what holds it now, and is run
+  through its target every time. An input whose fix is elsewhere and not in this tree yet says
+  so (`pending`): it is expected to fail until that fix is merged.
+- **How much.** CI runs each target on 25 inputs, the same ones every time
+  (`derandomize=True, database=None, deadline=None`), beside the forms a target names and the
+  corpus. `MENDARI_FUZZ_EXAMPLES=<n>` runs `n` inputs from fresh seeds instead, for a sweep, and
+  a failure prints the input and how to run it again.
 
 ### 3. Contract-driven API testing from Mendari's own OpenAPI document (`tests/test_openapi_contract.py`)
 
@@ -177,20 +206,67 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   3. Memberships + `encrypt` mode (103 ops)
   4. Memberships + `encrypt` + `MENDARI_REGISTRY=on` + `MENDARI_AGENT_STORE=on` +
      `MENDARI_REGISTRY_REVIEW_ORG` (176 ops)
-- Stubs outbound providers so no contract call ever reaches a live network endpoint.
-- Validates every schema in `app.openapi()` as valid JSON Schema, and drives every operation (except
-  a small named exemption list with explicit reasons, such as OIDC external callback requiring a
-  live IdP) with schema-derived valid and boundary/malformed inputs, asserting:
-  - **0** unhandled 500 Internal Server Errors,
-  - every `/api/*` and `/registry/*` 2xx JSON response conforms to its declared OpenAPI schema
-    (and 204 responses carry empty bodies; NDJSON exports parse cleanly),
-  - every `/fhir/*` response (2xx and 4xx `OperationOutcome`) validates structurally via
-    `standards/fhir_structure.py`,
-  - every `/api/*` 4xx error conforms to Mendari's error envelope (`detail`, `request_id`), and
-    every response across all prefixes carries `X-Request-Id`,
-  - **no request-body or query-parameter input values** are echoed in any 4xx/5xx body (404
-    unknown-resource path identifiers returned by existing lookup handlers are tracked separately
-    and never contain patient bodies or query values).
+- **A seeded world** (`tests/support/contract_world.py`). An operation asked with made-up
+  identifiers is refused at the door, and the test then holds nothing of what the operation
+  does. Each deployment serves six fixture agents and holds what its operations act on, made
+  through the API where a route makes it: decisions that await review, are automated or run in
+  shadow mode, each with held texts and held actions; a hold, an approval, a key, a connection,
+  an EHR's launch; with memberships, an invitation, a member, a request to join and a round of
+  texts to grade; with the registry and the store, a claimed namespace with a key, a token and a
+  published version, a verified site with a ticket and a report, a stored draft, a dataset, a
+  job run to its report and a promotion. A path's identifiers are real ones. Nothing leaves the
+  process: the EHR, a name's lookup, every agent's service and the alert webhook are answered
+  in the test (with sign-in on each agent's service is live there, since canned answers never
+  automate with sign-in and a world holds an automated decision in every mode).
+- **Each operation is asked by a caller whose role holds its permission**, the least role that
+  grants it (`server/auth.py` `PERMISSIONS`), never by one administrator for all. A recipe names
+  another caller only where the route itself asks for more than its permission: the
+  deployment's operator, an author who may also read inputs, another organization's
+  administrator (a registry's reviewer never decides on their own organization's claim), a
+  person of no organization, an EHR's launch, a publisher's token.
+- **Reached.** Every documented operation answers under 400 to its own request, in every
+  deployment that has it: 88, 88, 103 and 176 of them. A list holds what cannot, with a reason
+  each (`UNREACHED`); it is empty, and an operation on it that does answer fails the test.
+- **Asked three ways.** Its own request; the same request for what is not there (the path's
+  identifiers ones nothing has); and, once in the first deployment that has the operation, the
+  same request again with a marker in each place a caller's value can go: every property of
+  the body in turn, an item of every array, a key of every map, each branch of an `anyOf`, every
+  query parameter. Each marked request is made as its recipe makes the operation's own, so that
+  what a request used up (a review resolved, a key revoked, a version deleted) is there again
+  and the next reaches as far.
+- **What every answer is held to**, whatever its status:
+  - never a 5xx, and `X-Request-Id` on every answer;
+  - a `204` has no body, an NDJSON answer parses line by line;
+  - every `/fhir/*` answer (an `OperationOutcome` for an error included) validates structurally
+    via `standards/fhir_structure.py`;
+  - every `/api/*` error is Mendari's envelope (`detail`, `request_id`);
+  - every `/api/*` and `/registry/*` JSON answer under 400 conforms to the schema the document
+    declares for it.
+- **What conforming to its schema holds today.** For most operations, little: of the 158 that
+  declare a JSON answer in the fullest deployment, all but 14 declare "an object", "a list" or
+  "anything" and no field, because the routes answer plain dictionaries. The answers that
+  matter most now declare what they always hold, in `responses` only (the route answers what
+  it did, and the document says which fields are always there, any other key allowed):
+  a decision (`DecisionAnswer`, `POST /api/agents/{namespace}/{name}/decide`), a decision as the
+  trail answers it (`TrailRecord`: `GET /api/audit`, `GET /api/audit/{decision_id}`, the review
+  queue `GET /api/review`), and the queue's counts (`PendingByAgent`, `GET /api/review/summary`),
+  all in `server/shared.py`. For the others the check holds that the answer is JSON of the
+  declared kind and no more. That is a limit of the document, not of the test: a route gains
+  from this check when its answer gains a model.
+- **No echo: an error repeats no value it was sent.** No answer of 400 or more holds the marker,
+  wherever it was put. The rule, exactly: an error may name an identifier taken from the path,
+  which is in the URL the caller sent and tells them which resource was not found; it may not
+  repeat a value of the body or of the query string (case text, a name, a label, a key the
+  caller made up), which end up in logs and in a browser's console. So an error says which by
+  its place (`reports[1]`, `scope 2 of 3`, `feedback[0]`) or by what there is to choose from
+  (`it has ['router', 'screen']`), and a validation error's `loc` holds the route's own names
+  and positions only (`server/errors.py` `own_words`). One kind of body is not a caller's value
+  in this sense: an agent's own files. The answer that says why an edited version does not
+  load names what is wrong in them, as a compiler does (the store looks for PHI in a version's
+  files before it keeps any), and the marker goes in every other place of that body.
+- **The corpus** (`tests/fixtures/contract/`). Each request, or the few in a row, that once got
+  an answer the contract forbids is kept with its fix and asked every time; one whose fix is
+  not in this tree yet says so (`pending`) and is expected to fail until it is.
 
 ### 4. Review & action stateful machine and Python reference model (`tests/sim/reference_model.py`, `tests/test_state_machine_*.py`)
 
@@ -205,9 +281,29 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     any `decision.created` (`outcome == AUTO`) or automated `action.proposed` (`disposition ==
     "released"`, not post-review human release) that appears after a covering `automation.held`
     and before its `automation.lifted`.
-- Split into `tests/test_state_machine_sqlite.py` and `tests/test_state_machine_postgres.py` (with
-  `deadline=None, suppress_health_check=[HealthCheck.too_slow]`) so `--dist loadscope` and
-  `coverage-run` run them in parallel.
+- **The model is the oracle, and it can fail** (`tests/test_reference_model.py`): on real
+  chains, `check_hold_order` flags an automated decision made after a hold of each scope that
+  covers it and an action with an effect released after one, and passes the same chain once the
+  hold is lifted, a hold that does not cover the decision, a read, and a reviewer's release.
+- **The machine** (`tests/sim/review_machine.py`) drives real decisions, reviews, actions and
+  holds beside the model, and after every step the decisions the step touched must be what the
+  model says. It has two parts on the same steps. A fixed walk meets every case the model
+  names, once each at least, and fails if it met less: each kind of review (confirming,
+  overriding, an abstention's; each text released or withheld; an action named, left out or
+  denied), each reason a review releases an action only by name, each scope of hold, an action
+  asked for in each state of a decision, a later step capped only through what its parent
+  follows. Then Hypothesis draws random sequences of the same steps, steered so that each state
+  of a decision comes up as often as the others.
+- **What must be refused is tried, and must change nothing:** a second review of a decision
+  that has one, a review of an automated or a blocked decision, verdicts or named actions that
+  are not the decision's, a decision that would join two workflow runs or mix a live run with a
+  shadow one, an outcome for a decision still awaiting its review.
+- **How much.** 300 sequences of up to 40 steps on SQLite; on Postgres the walk whole and the
+  first 30 sequences, on one store and one schema (a step costs about ten times as much there,
+  and the rules of a review or a gate are the model's, held on SQLite). CI runs the same
+  sequences every time; `MENDARI_FUZZ_EXAMPLES=<n>` runs `n` from fresh seeds.
+- Split into `tests/test_state_machine_sqlite.py` and `tests/test_state_machine_postgres.py` so
+  `--dist loadscope` and `coverage-run` run them in parallel.
 - The state machine's fixture agent is bounded to **<= 2** held texts and **<= 2** proposed actions
   per decision so Postgres runs stay strictly within `tests/baselines/lock_ratchet.json`
   (`_Decisions.record`: 22 statements; `_Review.resolve_review`: 11 statements).
