@@ -40,7 +40,7 @@ automated.
   program and nine that should, each taken (`notes/engineering.md`, "What the program's
   review found"): the fence moved to the database, the write path put before the retry
   contract, the large files moved first, the standard made a test.
-- [ ] **Wave E0. Groundwork**, side by side, none of it changing what the engine does.
+- [x] **Wave E0. Groundwork**, side by side, none of it changing what the engine does.
   - [x] The move: `core/audit.py` and `server/app.py` split along their seams, every name
     where callers find it, under import contracts in CI. Merged first (#387, #388), each
     shown to be a move: every definition the same, and the server's routes, middleware and
@@ -126,7 +126,8 @@ automated.
     runs, and what a field's type decides held by behaviour too; all that mutmut never mutates, and
     what holds each, in `scripts/check_mutants.py`. The job `mutation` on every change, its runs'
     times recorded in `tests/baselines/mutation_job.json`.
-    Still to do: `coverage` and `mutation` made required checks of main once this merges.
+    Merged (#397, `cf0fd4c4`, 2026-12-04); `coverage` and `mutation` are required checks on
+    `main`.
   - [x] Images signed, with provenance; the release verifies what it published; the wheel
     and the sdist rebuild to the same bytes (#394, merged 2026-11-29): cosign keyless and
     build provenance on each image by digest, PyPI published last, a job `verify-release`

@@ -659,11 +659,44 @@ jobs:
       - name: OWASP ZAP baseline scan of every Hub page (pinned image), medium and high fail
         # The baseline (passive) scan spiders the site the registry above serves, the hostile
         # example included; scripts/zap_check.py fails on a medium or high alert (LP-18f).
-        run: >-
-          docker run --rm --network host -v /tmp/zap:/zap/wrk:rw ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab
-          zap-baseline.py -t http://127.0.0.1:3100 -J zap.json -I
+        # ZAP intermittently exits 3 before writing its summary file ("Failed to access summary
+        # file .../zap_out.json"); keep its debug output (-d) and daemon logs (zap.log, zap.out),
+        # and retry once only when no zap.json was written so a real finding is never retried.
+        run: |
+          for attempt in 1 2; do
+            rm -f /tmp/zap/zap.json /tmp/zap/zap.log /tmp/zap/zap.out
+            docker rm -f zap-baseline >/dev/null 2>&1 || true
+            rc=0
+            docker run --name zap-baseline --network host -v /tmp/zap:/zap/wrk:rw ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab zap-baseline.py -t http://127.0.0.1:3100 -J zap.json -I -d || rc=$?
+            zap_home=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' zap-baseline | sed -n 's/^HOME=//p')
+            docker cp "zap-baseline:${zap_home}/.ZAP/zap.log" /tmp/zap/zap.log 2>/dev/null || true
+            docker cp zap-baseline:/zap/zap.out /tmp/zap/zap.out 2>/dev/null || true
+            docker rm -f zap-baseline >/dev/null 2>&1 || true
+            if [ "$rc" -eq 0 ] && [ -s /tmp/zap/zap.json ]; then
+              exit 0
+            fi
+            if [ -s /tmp/zap/zap.json ]; then
+              # ZAP wrote a report: never retry a finding away; scripts/zap_check.py decides.
+              exit "$rc"
+            fi
+            for log in /tmp/zap/zap.log /tmp/zap/zap.out; do
+              if [ -f "$log" ]; then
+                echo "::group::ZAP log $log (attempt $attempt, exit $rc, no zap.json)"
+                tail -100 "$log"
+                echo "::endgroup::"
+              fi
+            done
+            if [ "$attempt" -eq 2 ]; then
+              exit $((rc == 0 ? 1 : rc))
+            fi
+            echo "ZAP baseline wrote no zap.json (exit $rc); retrying once"
+          done
       - name: No medium or high risks on the Hub
         run: uv run python scripts/zap_check.py /tmp/zap/zap.json
+      - if: failure()
+        run: |
+          tail -50 /tmp/zap/hub.log 2>/dev/null || true
+          tail -100 /tmp/zap/zap.log /tmp/zap/zap.out 2>/dev/null || true
 
   hub-e2e:
     # The v0.5 exit: on a clean machine, `pip install mendari && mendari pull
@@ -764,25 +797,43 @@ jobs:
           .venv/bin/mendari serve --port 8000 --db /tmp/zap/scan.db > /tmp/zap/engine.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/api/health > /dev/null && exit 0; sleep 1; done; exit 1
       - name: OWASP ZAP API scan (pinned image)
-        run: >-
-          docker run --rm --network host -v /tmp/zap:/zap/wrk:rw ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab
-          zap-api-scan.py -t http://127.0.0.1:8000/openapi.json -f openapi -J zap.json -I
-          -z "-config replacer.full_list(0).description=auth
-          -config replacer.full_list(0).enabled=true
-          -config replacer.full_list(0).matchtype=REQ_HEADER
-          -config replacer.full_list(0).matchstr=Cookie
-          -config replacer.full_list(0).regex=false
-          -config replacer.full_list(0).replacement=mendari_session=${ZAP_SESSION}
-          -config replacer.full_list(1).description=own-request
-          -config replacer.full_list(1).enabled=true
-          -config replacer.full_list(1).matchtype=REQ_HEADER
-          -config replacer.full_list(1).matchstr=X-Mendari-Request
-          -config replacer.full_list(1).regex=false
-          -config replacer.full_list(1).replacement=1"
+        # Keep ZAP's debug output (-d) and daemon logs (zap.log, zap.out), and retry once only
+        # when no zap.json was written (ZAP startup summary-file flake); never retry a report.
+        run: |
+          for attempt in 1 2; do
+            rm -f /tmp/zap/zap.json /tmp/zap/zap.log /tmp/zap/zap.out
+            docker rm -f zap-api >/dev/null 2>&1 || true
+            rc=0
+            docker run --name zap-api --network host -v /tmp/zap:/zap/wrk:rw ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab zap-api-scan.py -t http://127.0.0.1:8000/openapi.json -f openapi -J zap.json -I -d -z "-config replacer.full_list(0).description=auth -config replacer.full_list(0).enabled=true -config replacer.full_list(0).matchtype=REQ_HEADER -config replacer.full_list(0).matchstr=Cookie -config replacer.full_list(0).regex=false -config replacer.full_list(0).replacement=mendari_session=${ZAP_SESSION} -config replacer.full_list(1).description=own-request -config replacer.full_list(1).enabled=true -config replacer.full_list(1).matchtype=REQ_HEADER -config replacer.full_list(1).matchstr=X-Mendari-Request -config replacer.full_list(1).regex=false -config replacer.full_list(1).replacement=1" || rc=$?
+            zap_home=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' zap-api | sed -n 's/^HOME=//p')
+            docker cp "zap-api:${zap_home}/.ZAP/zap.log" /tmp/zap/zap.log 2>/dev/null || true
+            docker cp zap-api:/zap/zap.out /tmp/zap/zap.out 2>/dev/null || true
+            docker rm -f zap-api >/dev/null 2>&1 || true
+            if [ "$rc" -eq 0 ] && [ -s /tmp/zap/zap.json ]; then
+              exit 0
+            fi
+            if [ -s /tmp/zap/zap.json ]; then
+              # ZAP wrote a report: never retry a finding away; scripts/zap_check.py decides.
+              exit "$rc"
+            fi
+            for log in /tmp/zap/zap.log /tmp/zap/zap.out; do
+              if [ -f "$log" ]; then
+                echo "::group::ZAP log $log (attempt $attempt, exit $rc, no zap.json)"
+                tail -100 "$log"
+                echo "::endgroup::"
+              fi
+            done
+            if [ "$attempt" -eq 2 ]; then
+              exit $((rc == 0 ? 1 : rc))
+            fi
+            echo "ZAP API scan wrote no zap.json (exit $rc); retrying once"
+          done
       - name: No medium or high risks
         run: uv run python scripts/zap_check.py /tmp/zap/zap.json
       - if: failure()
-        run: tail -50 /tmp/zap/engine.log
+        run: |
+          tail -50 /tmp/zap/engine.log 2>/dev/null || true
+          tail -100 /tmp/zap/zap.log /tmp/zap/zap.out 2>/dev/null || true
 
   secrets:
     # No secret anywhere in the history: scripts/secret_scan.sh (gitleaks, pinned there) over every
