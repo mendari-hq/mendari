@@ -20,6 +20,10 @@ leaves each span, under PHI modes `off`, `hash` and `encrypt`. It is then search
 span, every measurement, every log line and every error's body, and in what was sent upstream
 as trace context. The last tests plant a leak from test code and show the same search finds it.
 
+The contract test's own marker, in each place a caller's value can go of every documented
+operation of a deployment that holds something, is searched for the same way in
+`tests/test_telemetry_contract.py`, a file of its own so that the two run side by side.
+
 The listener is `tests/support/otel_capture.py`. Everything is synthetic.
 """
 
@@ -1195,7 +1199,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     feedback, a hold's reason, an approval's reference; then every way a caller's own words
     arrive: a path, a query, a header, a method, a body that is refused."""
     served, asked, ehr = canary_app
-    caplog.set_level(logging.INFO)  # what a host's own logging shows (server/security_log.py)
+    caplog.set_level(logging.DEBUG)  # every logger's every line, as a host could show them
     answers: list[Any] = []  # a TestClient's responses
 
     def ask(method: str, url: str, **sent: Any) -> Any:
@@ -1376,7 +1380,7 @@ def test_every_route_with_the_canary_in_all_it_takes(
         base = "https://mendari.test"
     else:
         phi_mode(monkeypatch, mode)
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)
 
     def offline(*_: Any, **__: Any) -> Any:
         raise OSError("no network in this test")

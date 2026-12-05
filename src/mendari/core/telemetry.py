@@ -54,11 +54,14 @@ read, no attribute is built. The API itself is asked on the first observation an
 
 **A caller's trace** (W3C Trace Context). A request's `traceparent` is read
 (`extract_trace_context`), and every call Mendari makes upstream for that request carries one
-(`inject_trace_headers`: an agent's service, a model provider, a FHIR server, the alert
-webhook), but only from a valid span context: with no SDK and no `traceparent` no header is
-added; with no SDK and a valid one the caller's is passed on as it came; with an SDK the call
-carries the span it was made in. A request that already runs inside a span (a host's own
-instrumentation around the app) is that span's child, and its header is not read again.
+(`inject_trace_headers`): a call to an agent's service or a model provider
+(`providers/http.py`), every request to a FHIR server and to an EHR's, an identity provider's
+or a CDS client's token and key endpoints (`standards/fhir_client.py` `GuardedHttp`), and a
+post to the alert webhook (`alerts.py`). Only from a valid span context: with no SDK and no
+`traceparent` no header is added; with no SDK and a valid one the caller's is passed on, its
+two ids and its flags; with an SDK the call carries the span it was made in. A request that
+already runs inside a span (a host's own instrumentation around the app) is that span's child,
+and its header is not read again.
 
 **Limits.**
 
@@ -75,8 +78,8 @@ instrumentation around the app) is that span's child, and its header is not read
   carry the raw path and query, and its log records an unhandled exception's message. What a
   host adds around the app itself (an auto-instrumentation agent, a contrib package for ASGI,
   httpx or the database driver) records what that package records, not what is listed here.
-- Calls outside a decision's path carry no trace context: a registry's client, the fetch of an
-  identity provider's or a CDS client's keys, a recall watch.
+- Three kinds of call carry no trace context: a registry's client (`hub/client.py`), the
+  watch for a registry's recalls (`server/recalls.py`) and the installer's own.
 - An agent's own service is another process: what it traces is its author's.
 """
 

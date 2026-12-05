@@ -1047,7 +1047,7 @@ By default, nothing. Each of these is off until you configure it:
 | Remote models (LLMs through Vercel AI Gateway) | `MENDARI_PROVIDERS` | The agent's declared `state_fields` only (an agent you own that declares none sends the whole input; an agent from a registry or a store must declare them) |
 | Reading your FHIR server (CDS Hooks fetch, SMART, Bulk) | `MENDARI_FHIR_ALLOWED_SERVERS` | Nothing leaves; Mendari reads from servers you list |
 | Alerts | `MENDARI_ALERT_WEBHOOK` | Agent ids and alert messages; an organization's id when it reaches a daily quota (no case data) |
-| Trace context (W3C `traceparent`) | A tracing SDK you set, or a caller that sends the header (§7, *Traces and metrics*) | A trace's two ids and its flags, on each call to an agent's service, a model provider, your FHIR server and the alert webhook made for that request; nothing of the request |
+| Trace context (W3C `traceparent`) | A tracing SDK you set, or a caller that sends the header (§7, *Traces and metrics*) | A trace's two ids and its flags, on each call made for that request to an agent's service, a model provider, your FHIR server, your EHR's and identity provider's token and key endpoints, and the alert webhook; nothing of the request |
 | Shared evaluation reports | `mendari eval --share` (manual) | Whole counts only (`mendari.site-report/1`, checked by the registry): no cases, ids, dataset name, approver, subgroups or rates; cells of 1 to 9 suppressed with their complements, critical counts exact, nothing under 100 cases; `--share-out FILE` writes it to read first |
 
 To hold remote models to the places your agreements cover, set
@@ -1288,9 +1288,9 @@ the process's before the server starts, as your SDK's documentation says
   after as `other`, so the series you keep stay bounded.
 - **A caller's trace** (W3C Trace Context). A request's `traceparent` is followed: with an SDK
   its span is that trace's child, and each call Mendari makes for the request (an agent's
-  service, a model provider, your FHIR server, the alert webhook) carries the span it was made
-  in. Without an SDK the caller's header is passed on to those calls, and without the header
-  nothing is added. A caller's `tracestate` is never read or passed on: it is free text of the
+  service, a model provider, your FHIR server, your EHR's and identity provider's token and key
+  endpoints, the alert webhook) carries the span it was made in. Without an SDK the caller's
+  header is passed on to those calls, and without the header nothing is added. A caller's `tracestate` is never read or passed on: it is free text of the
   caller's choosing. The ids in a `traceparent` are the caller's, kept as ids are.
 - **FastAPI's own telemetry is off** in Mendari: its spans would carry each request's raw path
   and query string, and its log records an unhandled exception with its message. Leave it off,
