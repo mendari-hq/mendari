@@ -84,7 +84,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import TracebackType
@@ -97,7 +97,14 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from mendari.core import clock, tenancy
-from mendari.errors import FAILURE_CODES, NoOrganization, OutOfTime, StoreBusy, WritesRefused
+from mendari.errors import (
+    FAILURE_CODES,
+    NoOrganization,
+    OutOfTime,
+    ProviderError,
+    StoreBusy,
+    WritesRefused,
+)
 
 # What a tracer and a meter of Mendari's are asked for by: the instrumentation scope's name.
 SCOPE: Final = "mendari"
@@ -616,8 +623,8 @@ def inject_trace_headers(headers: _Headers) -> _Headers:
 
 
 class Observed:
-    """What a hook holds around the work it observes. This one is what every hook is handed
-    when nobody listens: entered, told anything and left, it does nothing."""
+    """What a hook hands the work it observes, to be told what the work came to. This one is
+    what every hook is when nobody listens: entered, told anything and left, it does nothing."""
 
     __slots__ = ()
 
@@ -642,92 +649,21 @@ class Observed:
 UNOBSERVED: Final = Observed()
 
 
-class _Watched(Observed):
-    """A hook with someone listening: a span around the work, where one is due, and the time
-    it took."""
+class _Told(Observed):
+    """What a hook with someone listening hands the work: it keeps what it is told."""
 
-    __slots__ = ("_block", "_meters", "_span", "_started")
+    __slots__ = ("outcome", "priority", "status")
 
-    def __init__(self, meters: _Instruments | None):
-        self._meters = meters
-        self._block: AbstractContextManager[Span] | None = None
-        self._span: Span = _UNHEARD
-        self._started = 0.0
-
-    def _start(
-        self,
-        name: str,
-        attributes: Attributes,
-        *,
-        kind: SpanKind = SpanKind.INTERNAL,
-        parent: Context | None = None,
-    ) -> None:
-        self._started = clock.perf_counter()
-        self._block = start_span(name, kind=kind, attributes=attributes, parent=parent)
-        self._span = self._block.__enter__()
-
-    def _end(
-        self,
-        kind: type[BaseException] | None,
-        error: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> float:
-        """End the span, the exception that leaves it said as `start_span` says one; the
-        milliseconds since it started."""
-        if self._block is not None:
-            self._block.__exit__(kind, error, traceback)
-        return (clock.perf_counter() - self._started) * 1000
-
-
-class _Request(_Watched):
-    __slots__ = ("_method", "_org", "_parent", "_route", "_status")
-
-    def __init__(
-        self,
-        meters: _Instruments | None,
-        method: str,
-        route: str | None,
-        parent: Context | None,
-        org: Callable[[], str | None],
-    ):
-        super().__init__(meters)
-        self._method = http_method(method)
-        self._route, self._parent, self._org = route, parent, org
-        self._status = 500
-
-    def __enter__(self) -> Self:
-        shown = "HTTP" if self._method == _OTHER_METHOD else self._method
-        self._start(
-            shown if self._route is None else f"{shown} {self._route}",
-            {HTTP_METHOD: self._method, HTTP_ROUTE: self._route},
-            kind=SpanKind.SERVER,
-            parent=self._parent,
-        )
-        return self
+    def __init__(self) -> None:
+        self.status = 500  # until the request is answered
+        self.outcome: str | None = None
+        self.priority: str | None = None
 
     def answered(self, status: int) -> None:
-        self._status = status
+        self.status = status
 
-    def __exit__(
-        self,
-        kind: type[BaseException] | None,
-        error: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        # An exception that leaves the app is a 500, whatever was sent before it.
-        status = 500 if isinstance(error, Exception) else self._status
-        self._span.set({HTTP_STATUS: status, ORG: self._org()})
-        if status >= 500 and error is None:
-            self._span.failed()
-        took = self._end(kind, error, traceback)
-        if self._meters is not None:
-            said = {
-                HTTP_METHOD: self._method,
-                HTTP_ROUTE: self._route,
-                HTTP_STATUS_CLASS: f"{status // 100}xx",
-            }
-            self._meters.count(HTTP_REQUESTS, said)
-            self._meters.record(HTTP_DURATION, took, said)
+    def decided(self, outcome: str, priority: str) -> None:
+        self.outcome, self.priority = outcome, priority
 
 
 def server_request(
@@ -736,7 +672,7 @@ def server_request(
     *,
     traceparent: str | None,
     org: Callable[[], str | None],
-) -> Observed:
+) -> AbstractContextManager[Observed]:
     """What observes one request (`server/security_log.py`): its server span, under the
     caller's trace when its `traceparent` names one, and its two measurements. `route` is the
     route's template, never a path; `org` says, once the request is answered, the organization
@@ -747,7 +683,46 @@ def server_request(
         parent = extract_trace_context(traceparent)
     if tracer is None and meters is None and parent is None:
         return UNOBSERVED
-    return _Request(meters, method, route, parent, org)
+    return _request(meters, http_method(method), route, parent, org)
+
+
+@contextmanager
+def _request(
+    meters: _Instruments | None,
+    method: str,
+    route: str | None,
+    parent: Context | None,
+    org: Callable[[], str | None],
+) -> Iterator[Observed]:
+    told = _Told()
+    shown = "HTTP" if method == _OTHER_METHOD else method
+    said: dict[str, Value | None] = {HTTP_METHOD: method, HTTP_ROUTE: route}
+    started = clock.perf_counter()
+    status = 500
+    try:
+        with start_span(
+            shown if route is None else f"{shown} {route}",
+            kind=SpanKind.SERVER,
+            attributes=said,
+            parent=parent,
+        ) as span:
+            raised = False
+            try:
+                yield told
+            except Exception:
+                raised = True
+                raise
+            finally:
+                # An exception that leaves the app is a 500, whatever was sent before it.
+                status = 500 if raised else told.status
+                span.set({HTTP_STATUS: status, ORG: org()})
+                if status >= 500 and not raised:
+                    span.failed()
+    finally:
+        if meters is not None:
+            said[HTTP_STATUS_CLASS] = f"{status // 100}xx"
+            meters.count(HTTP_REQUESTS, said)
+            meters.record(HTTP_DURATION, (clock.perf_counter() - started) * 1000, said)
 
 
 def _acting_for() -> str | None:
@@ -759,54 +734,9 @@ def _acting_for() -> str | None:
         return None
 
 
-class _Decision(_Watched):
-    __slots__ = ("_agent", "_linked", "_outcome", "_priority", "_shadow", "_version")
-
-    def __init__(
-        self, meters: _Instruments | None, agent: str, version: str, shadow: bool, linked: bool
-    ):
-        super().__init__(meters)
-        self._agent, self._version, self._shadow, self._linked = agent, version, shadow, linked
-        self._outcome: str | None = None
-        self._priority: str | None = None
-
-    def __enter__(self) -> Self:
-        self._start(
-            DECISION,
-            {
-                AGENT_ID: self._agent,
-                AGENT_VERSION: self._version,
-                ORG: _acting_for(),
-                DECISION_SHADOW: self._shadow,
-                DECISION_LINKED: self._linked,
-            },
-        )
-        return self
-
-    def decided(self, outcome: str, priority: str) -> None:
-        self._outcome, self._priority = outcome, priority
-
-    def __exit__(
-        self,
-        kind: type[BaseException] | None,
-        error: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self._span.set({DECISION_OUTCOME: self._outcome, DECISION_PRIORITY: self._priority})
-        took = self._end(kind, error, traceback)
-        if self._meters is not None:
-            said = {
-                AGENT_ID: self._meters.agent(self._agent),
-                DECISION_OUTCOME: self._outcome or ERROR,
-                DECISION_PRIORITY: self._priority,
-                DECISION_SHADOW: self._shadow,
-                DECISION_LINKED: self._linked,
-            }
-            self._meters.count(DECISIONS, said)
-            self._meters.record(DECISION_DURATION, took, said)
-
-
-def deciding(agent_id: str, agent_version: str, *, shadow: bool, linked: bool) -> Observed:
+def deciding(
+    agent_id: str, agent_version: str, *, shadow: bool, linked: bool
+) -> AbstractContextManager[Observed]:
     """What observes one decision (`core/decision.py`): its span and its two measurements.
     `agent_id` and `agent_version` are the loaded agent's, never a caller's words for one. Tell
     it what was decided (`decided`) before leaving it; a decision that raises is counted as
@@ -814,94 +744,76 @@ def deciding(agent_id: str, agent_version: str, *, shadow: bool, linked: bool) -
     tracer, meters = _heard()
     if tracer is None and meters is None:
         return UNOBSERVED
-    return _Decision(meters, agent_id, agent_version, shadow, linked)
+    return _decision(meters, agent_id, agent_version, shadow, linked)
 
 
-class _ProviderCall(_Watched):
-    __slots__ = ("_agent", "_slot", "_variant")
-
-    def __init__(self, meters: _Instruments | None, agent: str, slot: str, variant: str):
-        super().__init__(meters)
-        self._agent, self._slot, self._variant = agent, slot, variant
-
-    def __enter__(self) -> Self:
-        said = {AGENT_ID: self._agent, PROVIDER_SLOT: self._slot, PROVIDER_VARIANT: self._variant}
-        self._start(PROVIDER, said)
-        return self
-
-    def __exit__(
-        self,
-        kind: type[BaseException] | None,
-        error: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        code = getattr(error, "code", None)
-        outcome = "ok" if error is None else code if code in FAILURE_CODES else ERROR
-        self._span.set({PROVIDER_OUTCOME: outcome})
-        self._end(kind, error, traceback)
-        if self._meters is not None:
-            agent = self._meters.agent(self._agent)
-            named = agent != OTHER  # an agent past the cap: its slots and variants with it
-            self._meters.count(
-                PROVIDER_CALLS,
-                {
-                    AGENT_ID: agent,
-                    PROVIDER_SLOT: self._slot if named else OTHER,
-                    PROVIDER_VARIANT: self._variant if named else OTHER,
-                    PROVIDER_OUTCOME: outcome,
-                },
-            )
+@contextmanager
+def _decision(
+    meters: _Instruments | None, agent: str, version: str, shadow: bool, linked: bool
+) -> Iterator[Observed]:
+    told = _Told()
+    said: dict[str, Value | None] = {DECISION_SHADOW: shadow, DECISION_LINKED: linked}
+    started = clock.perf_counter()
+    try:
+        with start_span(
+            DECISION,
+            attributes={**said, AGENT_ID: agent, AGENT_VERSION: version, ORG: _acting_for()},
+        ) as span:
+            try:
+                yield told
+            finally:
+                span.set({DECISION_OUTCOME: told.outcome, DECISION_PRIORITY: told.priority})
+    finally:
+        if meters is not None:
+            said[AGENT_ID] = meters.agent(agent)
+            said[DECISION_OUTCOME] = told.outcome or ERROR
+            said[DECISION_PRIORITY] = told.priority
+            meters.count(DECISIONS, said)
+            meters.record(DECISION_DURATION, (clock.perf_counter() - started) * 1000, said)
 
 
-def provider_call(agent_id: str, slot: str, variant: str) -> Observed:
+def provider_call(agent_id: str, slot: str, variant: str) -> AbstractContextManager[Observed]:
     """What observes one slot of a decision being asked (`core/decision.py`): its span and its
     count, by what the slot came to: `ok`, or the code its failure is recorded under."""
     tracer, meters = _heard()
     if tracer is None and meters is None:
         return UNOBSERVED
-    return _ProviderCall(meters, agent_id, slot, variant)
+    return _slot(meters, agent_id, slot, variant)
 
 
-class _Session(_Watched):
-    __slots__ = ("_exclusive", "_kind", "_traced")
-
-    def __init__(self, meters: _Instruments | None, kind: str, exclusive: bool, traced: bool):
-        super().__init__(meters)
-        self._kind, self._exclusive, self._traced = kind, exclusive, traced
-
-    def __enter__(self) -> Self:
-        if self._traced:
-            self._start(DB_SESSION, {DB_KIND: self._kind, DB_EXCLUSIVE: self._exclusive})
-        return self
-
-    def __exit__(
-        self,
-        kind: type[BaseException] | None,
-        error: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        if error is None:
-            outcome = "ok"
-        elif isinstance(error, OutOfTime):
-            outcome = "out_of_time"
-        elif isinstance(error, StoreBusy):
-            outcome = "busy"
-        elif isinstance(error, WritesRefused):
-            outcome = "refused"
-        else:
-            outcome = "rolled_back"
-        self._span.set({DB_OUTCOME: outcome})
-        self._end(kind, error, traceback)
-        if self._meters is not None:
-            self._meters.count(
-                DB_SESSIONS,
-                {DB_KIND: self._kind, DB_EXCLUSIVE: self._exclusive, DB_OUTCOME: outcome},
+@contextmanager
+def _slot(meters: _Instruments | None, agent: str, slot: str, variant: str) -> Iterator[Observed]:
+    outcome = "ok"
+    try:
+        with start_span(
+            PROVIDER, attributes={AGENT_ID: agent, PROVIDER_SLOT: slot, PROVIDER_VARIANT: variant}
+        ) as span:
+            try:
+                yield UNOBSERVED
+            except ProviderError as error:
+                outcome = error.code if error.code in FAILURE_CODES else ERROR
+                raise
+            except BaseException:
+                outcome = ERROR
+                raise
+            finally:
+                span.set({PROVIDER_OUTCOME: outcome})
+    finally:
+        if meters is not None:
+            named = meters.agent(agent)
+            past = named == OTHER  # an agent past the cap: its slots and variants with it
+            meters.count(
+                PROVIDER_CALLS,
+                {
+                    AGENT_ID: named,
+                    PROVIDER_SLOT: OTHER if past else slot,
+                    PROVIDER_VARIANT: OTHER if past else variant,
+                    PROVIDER_OUTCOME: outcome,
+                },
             )
-            if isinstance(error, StoreBusy) and outcome == "busy":
-                self._meters.count(STORE_BUSY, {STORE_WAIT: error.wait, DB_KIND: self._kind})
 
 
-def db_session(kind: str, exclusive: bool) -> Observed | None:
+def db_session(kind: str, exclusive: bool) -> AbstractContextManager[Observed] | None:
     """What observes one session on the database (`core/db.py`), or None when nobody listens:
     its count, by how it ended; for an exclusive one, which holds the chain's lock, a span from
     before it waits for the lock to after its commit; and a count of the wait that ran out,
@@ -909,7 +821,37 @@ def db_session(kind: str, exclusive: bool) -> Observed | None:
     tracer, meters = _heard()
     if tracer is None and meters is None:
         return None
-    return _Session(meters, kind, exclusive, traced=exclusive and tracer is not None)
+    return _session(meters, kind, exclusive, traced=exclusive and tracer is not None)
+
+
+@contextmanager
+def _session(
+    meters: _Instruments | None, kind: str, exclusive: bool, *, traced: bool
+) -> Iterator[Observed]:
+    said: dict[str, Value | None] = {DB_KIND: kind, DB_EXCLUSIVE: exclusive}
+    outcome = "ok"
+    waited: str | None = None  # the wait that ran out on a busy store
+    try:
+        with start_span(DB_SESSION, attributes=said) if traced else nullcontext(_UNHEARD) as span:
+            try:
+                yield UNOBSERVED
+            except BaseException as error:
+                if isinstance(error, OutOfTime):
+                    outcome = "out_of_time"
+                elif isinstance(error, StoreBusy):
+                    outcome, waited = "busy", error.wait
+                elif isinstance(error, WritesRefused):
+                    outcome = "refused"
+                else:
+                    outcome = "rolled_back"
+                raise
+            finally:
+                span.set({DB_OUTCOME: outcome})
+    finally:
+        if meters is not None:
+            meters.count(DB_SESSIONS, {**said, DB_OUTCOME: outcome})
+            if waited is not None:
+                meters.count(STORE_BUSY, {STORE_WAIT: waited, DB_KIND: kind})
 
 
 def count_shed(reason: str) -> None:

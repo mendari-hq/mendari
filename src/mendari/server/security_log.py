@@ -116,6 +116,7 @@ import sys
 import traceback
 import uuid
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
 from typing import Any, Literal, TextIO
 
@@ -124,7 +125,7 @@ from starlette.routing import BaseRoute, Match, Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mendari.core import clock
-from mendari.core.telemetry import UNOBSERVED, http_method, server_request
+from mendari.core.telemetry import UNOBSERVED, Observed, http_method, server_request
 
 LOGGER = "mendari.security"
 FIELDS = (
@@ -375,7 +376,7 @@ class RequestLog:
                 message["headers"] = [*message.get("headers", []), (b"x-request-id", rid.encode())]
             await send(message)
 
-        observed = UNOBSERVED  # a probe: no span, no measurement
+        observed: AbstractContextManager[Observed] = UNOBSERVED  # a probe: nothing is observed
         if path not in NOT_LOGGED:
             observed = server_request(
                 scope["method"],
@@ -385,11 +386,11 @@ class RequestLog:
             )
         try:
             # Inside it, so that it sees the exception as it was raised, before it is replaced.
-            with observed:
+            with observed as seen:
                 try:
                     await self.app(scope, receive, send_with_id)
                 finally:
-                    observed.answered(status)
+                    seen.answered(status)
         except Exception as error:
             status = 500
             event(
