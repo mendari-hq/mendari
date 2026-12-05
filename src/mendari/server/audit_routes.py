@@ -80,7 +80,7 @@ def administrative_kinds(asked: list[str] | None, org: str | None) -> list[str]:
     known = set(ADMINISTRATIVE_KINDS) if org is not None else set(OFF_DECISION_KINDS)
     unknown = sorted(set(asked or ()) - known)
     if unknown:
-        raise HTTPException(400, f"not an administrative event kind: {', '.join(unknown)}")
+        raise HTTPException(400, "not an administrative event kind")
     return list(dict.fromkeys(asked or ()))
 
 

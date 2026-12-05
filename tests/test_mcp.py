@@ -357,7 +357,7 @@ def test_decide_then_authorize_is_the_same_gate_and_asking_again_records_nothing
         ({"agent": AGENT, "decision": "d", "action": "Assign Queue"}, "name must match"),
         ({"agent": AGENT, "decision": "d", "action": "assign_queue", "arguments": []}, "object"),
         ({"agent": AGENT, "decision": "d", "action": "assign_queue", "extra": 1}, "unknown arg"),
-        ({"agent": AGENT, "decision": "no-such", "action": "assign_queue"}, "no decision no-such"),
+        ({"agent": AGENT, "decision": "no-such", "action": "assign_queue"}, "no such decision"),
         ({"agent": "x/none", "decision": "d", "action": "assign_queue"}, "x/none"),
     ],
 )

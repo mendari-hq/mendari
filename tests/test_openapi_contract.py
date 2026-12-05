@@ -19,7 +19,7 @@ from mendari.standards import fhir_structure
 from tests.conftest import TRIAGE_DIR, encrypt_mode, encrypted_store, member, signed_in
 from tests.test_registry_mount import APP, IDP
 
-MARKER = "synthetic-contract-body-81374"
+MARKER = "synthetic_contract_value_81374"
 
 
 def sample(schema: dict[str, Any], document: dict[str, Any]) -> Any:
@@ -51,6 +51,10 @@ def sample(schema: dict[str, Any], document: dict[str, Any]) -> Any:
         length = max(1, schema.get("minLength", 0))
         if schema.get("pattern") in {r"^[0-9a-f]{16}$", r"^[0-9a-f]{64}$"}:
             length = int(schema["pattern"].split("{")[1].split("}")[0])
+        if length <= len(MARKER) <= schema.get("maxLength", len(MARKER)) and re.search(
+            schema.get("pattern", ".*"), MARKER
+        ):
+            return MARKER
         return "a" * length
     if kind in ("integer", "number"):
         return schema.get("minimum", 1)
@@ -93,6 +97,7 @@ def test_every_documented_operation(
         Draft202012Validator.check_schema(schema)
     validator = Draft202012Validator(doc)
     checked = 0
+    echoed: list[str] = []
     with TestClient(app, base_url=APP, follow_redirects=False, headers=headers) as client:
         for path, operations in doc["paths"].items():
             for method, operation in operations.items():
@@ -102,9 +107,7 @@ def test_every_documented_operation(
                     path,
                 )
                 query = {
-                    p["name"]: MARKER
-                    for p in operation.get("parameters", [])
-                    if p["in"] == "query" and p.get("required")
+                    p["name"]: MARKER for p in operation.get("parameters", []) if p["in"] == "query"
                 }
                 body = operation.get("requestBody", {}).get("content", {})
                 for boundary in (False, True):
@@ -137,7 +140,8 @@ def test_every_documented_operation(
                     assert answer.headers.get("x-request-id"), label
                     checked += 1
                     if answer.status_code >= 400:
-                        assert MARKER not in answer.text, label
+                        if MARKER in answer.text:
+                            echoed.append(f"{label}: {answer.text[:160]}")
                         if path.startswith("/api/") and not fhir_route(url):
                             assert {"detail", "request_id"} <= answer.json().keys(), label
                     if answer.status_code == 204:
@@ -156,6 +160,7 @@ def test_every_documented_operation(
                             validator.evolve(schema=content[media]["schema"]).validate(
                                 answer.json()
                             )
+    assert not echoed, "\n".join(echoed)
     assert checked == 2 * {"open": 88, "claims": 88, "memberships": 103, "registry": 176}[mode]
 
 

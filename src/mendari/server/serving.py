@@ -620,7 +620,7 @@ def start_serving(
             return declared_dataset(agent, name)
         path = local_datasets(agent).get(name)
         if not _DATASET_NAME.match(name) or path is None:
-            raise AgentNotFoundError(f"unknown dataset {name!r}")
+            raise AgentNotFoundError("unknown dataset")
         return load_dataset(path)
 
     return Serving(
