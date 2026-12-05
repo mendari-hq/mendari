@@ -28,12 +28,14 @@ from mendari.errors import AgentValidationError
 from tests.conftest import DEMO_AGENT_DIR, FIXTURE_AGENTS, TRIAGE_DIR, cpu_time
 from tests.support.timing import time_bound
 
-# The most of this thread's CPU one check may take here. On the machine the bounds were chosen
-# on (2026-12-05, ten cores, at a load of 4 to 5), the slowest pattern within them took 0.27 s
-# and the slowest refusal 0.08 s: the slowest of `WITHIN` below, and of 9,337 patterns a random
-# search then made from the same parts (counts, classes, boundaries, towers of groups, hundreds
-# of different characters), each checked on both engines with nothing compiled before.
-CHECK_S = time_bound(1.0)
+# The most of this thread's CPU one check may take, wherever the tests run. On the machine the
+# bounds were chosen on (2026-12-05, ten cores, at a load of 4 to 5), the slowest pattern within
+# them took 0.27 s and the slowest refusal 0.08 s: the slowest of `WITHIN` below, and of 9,337
+# patterns a random search then made from the same parts (counts, classes, boundaries, towers of
+# groups, hundreds of different characters), each checked on both engines with nothing compiled
+# before. Two seconds leaves room for a machine a few times slower (CI's are about half as fast:
+# tests/baselines/mutation_job.json) and none for what was found: 13 s, and longer by the square.
+CHECK_S = time_bound(2.0)
 WIDE = "[\x00-￿]"  # 65,536 characters by one range
 TOWER = "\\b" + "(?:" * 150 + "a" + ")+" * 150 + "\\b"  # counts inside each other, between two \b
 LETTERS = [chr(code) for code in range(0x100, 0x100 + 660)]
@@ -279,8 +281,9 @@ def declared() -> list[tuple[str, str, int]]:
 
 def test_no_pattern_the_demo_agent_or_a_fixture_agent_declares_is_near_a_bound() -> None:
     """Measured on 2026-12-05: 52 patterns, the largest 101 copies, the longest written out
-    2,617 characters, none with a range in a class. Every one loads on either engine, with a
-    tenth of each bound to spare."""
+    2,617 characters (with Python 3.12's tables of which characters are letters: 2,541 with
+    3.11's), none with a range in a class. Every one loads on either engine, with a tenth of
+    each bound to spare."""
     found = declared()
     assert len(found) >= 52
     for where, text, flags in found:
@@ -290,7 +293,8 @@ def test_no_pattern_the_demo_agent_or_a_fixture_agent_declares_is_near_a_bound()
         assert len(re2_syntax.translate(text, flags)) * 10 <= re2_syntax.MAX_WRITTEN, where
         assert patterns.class_chars(text, flags) * 10 <= patterns.MAX_CLASS_CHARS, where
     assert max(re2_syntax.copies(text, flags) for _, text, flags in found) == 101
-    assert max(len(re2_syntax.translate(text, flags)) for _, text, flags in found) == 2_617
+    longest = max(len(re2_syntax.translate(text, flags)) for _, text, flags in found)
+    assert 2_000 < longest < 3_000  # a class is written out from this Python's own tables
 
 
 RULES = "logic/screen_rules.yaml"

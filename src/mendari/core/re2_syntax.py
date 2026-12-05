@@ -69,7 +69,8 @@ MAX_COUNT = 1_000  # RE2's largest count in `{m,n}`
 # The most characters a pattern may be written out as for RE2 (`translate`): past it the writing
 # stops (`Unsupported`), so that no pattern is written out as more than this, whatever its counts
 # and boundaries make of it. The longest any pattern of the demo agent or a fixture agent is
-# written as is 2,617 characters; `\b\w+\b`, four copies of the word class, is 47,186.
+# written as is 2,617 characters; `\b\w+\b`, four copies of the word class, is 47,186 (with
+# Python 3.12's tables of which characters are letters: each Python's differ by a few hundred).
 MAX_WRITTEN = 1_000_000
 _TOP = 0x10FFFF
 _SURROGATES = (0xD800, 0xDFFF)

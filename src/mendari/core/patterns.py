@@ -20,10 +20,10 @@ which compiles nothing); the ranges of its classes name at most `MAX_CLASS_CHARS
 engine); and, for the bounded engine, its counts make at most `MAX_RE2_COPIES` copies of its
 parts (`re2_syntax.copies`) and it is written out for RE2 as at most `re2_syntax.MAX_WRITTEN`
 characters. Only then is it compiled. Measured on the machine the bounds were chosen on
-(`tests/test_pattern_cost.py`, which holds every check to a second of CPU): the slowest pattern
-within them takes 0.2 s to check, a class RE2 compiles into most of the memory it has for one
-pattern (`(?:\\w{1,20}\\s?){1,20}`); a count of 3,000 takes 0.02 s; and nothing refused takes
-more than 0.06 s to refuse.
+(`tests/test_pattern_cost.py`, which holds every check to two seconds of CPU wherever it runs):
+the slowest pattern within them takes 0.27 s to check, classes RE2 compiles into most of the
+memory it has for one pattern (`\\b\\W`, 92 times; `(?:\\w{1,20}\\s?){1,20}` takes 0.2 s); a
+count of 3,000 takes 0.06 s at most; and nothing refused takes more than 0.08 s to refuse.
 
 One engine choice, `compile` (and `search`), runs every one of them. Its keyword `bounded`
 names the bounded engine, which runs the agents the deployment does not own (`Agent.bounded`,

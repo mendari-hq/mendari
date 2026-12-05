@@ -59,7 +59,7 @@ guess.
 
 ### Verification
 `tests/test_pattern_cost.py` holds every check, on both engines and with nothing compiled
-before, to one second of CPU: the slowest pattern found within each bound, each refusal, and the
+before, to two seconds of CPU: the slowest pattern found within each bound, each refusal, and the
 patterns of the finding in an agent loaded as a registry and as a store hand it over, with no
 call to RE2's compiler for a pattern or an agent its bounds refuse.
 
