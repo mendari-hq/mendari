@@ -2852,3 +2852,72 @@ def test_every_store_method_that_may_read_every_organization_is_probed() -> None
         and "None" in str(parameter.annotation)
     }
     assert found == {*EXPLICIT, "holds", "memberships"}
+
+
+def test_after_another_organizations_decision_is_refused_as_an_unknown_one_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review Focus 1: another organization's decision named in `after` is refused identically
+    to an unknown id (same status and body modulo the id, nothing recorded, no org quota spent),
+    both when signed in and in open mode (where no organization is set, RM2)."""
+    import uuid
+
+    from tests.test_decide_op import TRIAGE, load, parameters
+
+    monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "decisions=2")
+    monkeypatch.setenv("MENDARI_RATE_LIMITS", "off")
+    monkeypatch.setenv("MENDARI_OIDC_ISSUER", IDP)
+    monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari-org")
+    encrypt_mode(monkeypatch)
+    db_path = tmp_path / "orgs.db"
+    app = create_app(db_path=db_path, agents_paths=[TRIAGE_DIR])
+    client = TestClient(app, raise_server_exceptions=False)
+    with AuditStore(db_path) as store:
+        key_a = store.create_api_key(org="clinic-a", name="a", role="service", created_by="admin")[
+            "key"
+        ]
+        key_b = store.create_api_key(org="clinic-b", name="b", role="service", created_by="admin")[
+            "key"
+        ]
+        headers_a = {"Authorization": f"Bearer {key_a}"}
+        headers_b = {"Authorization": f"Bearer {key_b}"}
+        first_b = client.post(
+            f"/api/agents/{TRIAGE}/decide", json=message(REFILL), headers=headers_b
+        )
+        assert first_b.status_code == 200, first_b.text
+        in_b = first_b.json()["id"]
+        unknown = str(uuid.uuid4())
+        for url, body in (
+            (f"/api/agents/{TRIAGE}/decide", message(REFILL)),
+            (
+                f"/api/agents/{TRIAGE}/fhir/decide",
+                {"communication": COMMUNICATION, "patient": PATIENT},
+            ),
+            ("/fhir/$decide", parameters(TRIAGE, load("triage.json"))),
+        ):
+            other = client.post(f"{url}?after={in_b}", json=body, headers=headers_a)
+            missing = client.post(f"{url}?after={unknown}", json=body, headers=headers_a)
+            assert other.status_code == missing.status_code == 404, (url, other.text)
+            other_body = {k: v for k, v in other.json().items() if k != "request_id"}
+            missing_body = {k: v for k, v in missing.json().items() if k != "request_id"}
+            assert json.dumps(other_body, sort_keys=True).replace(in_b, "ID") == json.dumps(
+                missing_body, sort_keys=True
+            ).replace(unknown, "ID")
+        with store._db.session(exclusive=False) as db:
+            assert db.all("SELECT * FROM decisions WHERE org = 'clinic-a'") == []
+            assert db.all("SELECT * FROM org_usage WHERE org = 'clinic-a'") == []
+
+    # Open mode (no organization set, RM2): org B's decision is still refused as unknown.
+    # Keep encrypt_mode set because the DB was opened with PHI protection enabled.
+    monkeypatch.delenv("MENDARI_OIDC_ISSUER", raising=False)
+    monkeypatch.delenv("MENDARI_OIDC_CLIENT_ID", raising=False)
+    open_app = create_app(db_path=db_path, agents_paths=[TRIAGE_DIR])
+    open_client = TestClient(open_app, raise_server_exceptions=False)
+    open_other = open_client.post(f"/api/agents/{TRIAGE}/decide?after={in_b}", json=message(REFILL))
+    open_missing = open_client.post(
+        f"/api/agents/{TRIAGE}/decide?after={unknown}", json=message(REFILL)
+    )
+    assert open_other.status_code == open_missing.status_code == 404
+    assert open_other.json()["detail"].replace(in_b, "ID") == open_missing.json()["detail"].replace(
+        unknown, "ID"
+    )

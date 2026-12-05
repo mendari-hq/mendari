@@ -26,6 +26,7 @@ from fastapi.routing import APIRoute
 
 from mendari import notices
 from mendari.core.phi import PhiPolicy
+from mendari.errors import WorkflowRunRefused
 from mendari.server import security_log
 from mendari.server.auth import OPEN, Auth, Principal
 
@@ -34,7 +35,91 @@ JsonBody = Annotated[dict[str, Any], Body()]
 # The agent a request names by `agent_id`, titled for the API description.
 AgentId = Annotated[str, Query(title="Agent id")]
 AgentFilter = Annotated[str | None, Query(title="Agent id")]
+# Declared for the API reference only (as text, never bool): `links` and `shadow_mode` read the
+# request itself so repeated query parameters and headers follow one rule (ADR-0030).
+AfterQuery = Annotated[
+    list[str] | None,
+    Query(
+        description="Id of an earlier decision in the same workflow run (repeatable, or send "
+        "`X-Mendari-After`, comma-separated; at most 16). Links this decision into that run and "
+        "caps automation when anything earlier waits for a person, was blocked, or used another "
+        "version of the agent."
+    ),
+]
+ShadowQuery = Annotated[
+    str | None,
+    Query(
+        description="Run in shadow mode (`1`, `true`, `yes`, `on`, `t`, `y`) or live (`0`, "
+        "`false`, `no`, `off`, `f`, `n`); also accepted in `X-Mendari-Shadow`. Any other value "
+        "is a 422; any yes wins."
+    ),
+]
 REGISTRY_PREFIX = "/registry/"  # where the agent registry is mounted (LP-19d; auth.py's rule)
+
+# Every route that decides a caller's input, and whether it takes `after` and shadow mode
+# (ADR-0030): equals `limits._DECIDES` plus the CDS hook.
+DECIDES: dict[tuple[str, str], bool] = {
+    ("POST", "/api/agents/{namespace}/{name}/decide"): True,
+    ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): True,
+    ("POST", "/fhir/$decide"): True,
+    ("POST", "/api/smart/decide"): False,
+    ("POST", "/cds-services/{service_id}"): False,
+}
+# Routes that run an agent or call its service, but decide no caller's input (paired with
+# `DECIDES` against `MODEL_WORK` in `tests/test_capacity.py`).
+NOT_CALLERS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/agents/{namespace}/{name}/evals"),
+        ("POST", "/api/store/jobs/{job_id}/advance"),
+        ("POST", "/api/store/versions/{digest}/tests"),
+        ("GET", "/api/store/versions/{digest}/proposed-tests"),
+        ("POST", "/api/connections/{namespace}/{name}/check"),
+    }
+)
+_SHADOW_YES = frozenset({"1", "true", "yes", "on", "t", "y"})
+_SHADOW_NO = frozenset({"0", "false", "no", "off", "f", "n"})
+
+
+def links(request: Request) -> list[str]:
+    """Every `after` query value, then every `X-Mendari-After` header line split on commas
+    (ADR-0030). Empty values are kept so `workflow_runs.named` refuses them instead of reading
+    them as no link."""
+    values = list(request.query_params.getlist("after"))
+    for line in request.headers.getlist("x-mendari-after"):
+        values.extend(line.split(","))
+    return values
+
+
+def shadow_mode(request: Request) -> bool:
+    """Whether this request asks for shadow mode, reading every `shadow` query value and every
+    `X-Mendari-Shadow` header line (stripped and lowercased). Any unrecognised or empty value is
+    a 422 (`WorkflowRunRefused`), never echoed; any yes wins over a no."""
+    shadow = False
+    for raw in (
+        *request.query_params.getlist("shadow"),
+        *request.headers.getlist("x-mendari-shadow"),
+    ):
+        value = raw.strip().lower()
+        if value in _SHADOW_YES:
+            shadow = True
+        elif value not in _SHADOW_NO:
+            raise WorkflowRunRefused(
+                "shadow must be one of true, false, 1, 0, yes, no, on, off, t, f, y, n"
+            )
+    return shadow
+
+
+def refuse_links(request: Request) -> None:
+    """For a route in `DECIDES` that takes neither `after` nor shadow mode: refuse with 422
+    before anything is decided when any `after`, a shadow yes, or an invalid shadow value is
+    sent. A shadow no proceeds as before."""
+    shadow = shadow_mode(request)
+    if links(request) or shadow:
+        raise WorkflowRunRefused(
+            "this route does not take after or shadow mode; use "
+            "/api/agents/{namespace}/{name}/decide, /api/agents/{namespace}/{name}/fhir/decide, "
+            "or /fhir/$decide"
+        )
 
 
 # A name the client gives in open mode (reviewer, reporter, approver): it is chained for good, so

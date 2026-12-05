@@ -69,6 +69,7 @@ from mendari.core.site_codes import SiteCodeMaps
 from mendari.errors import AgentNotFoundError, FhirError, SmartError
 from mendari.server import security_log, sessions
 from mendari.server.auth import Auth, chain_name, ehr_id
+from mendari.server.shared import refuse_links
 from mendari.standards import smart
 from mendari.standards.cds_hooks import fill_template, read_each
 from mendari.standards.ehr_declarations import EhrDeclaration, EhrDeclarations
@@ -382,6 +383,7 @@ def add_smart_routes(
         Mendari again from the EHR). `409` when `X-Mendari-Launch` names another launch than the
         browser's (a later one replaced it): nothing is read or decided. With sign-in on the
         decision is the EHR's registered organization's."""
+        refuse_links(request)
         session = session_of(request)
         decision = decision_for(body.agent_id)
         # What the EHR does not offer, as the site declared it for this organization.
