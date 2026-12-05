@@ -128,6 +128,7 @@ def page(
             "outcomes": _outcomes(),
             "setup": _code("code-setup", _SETUP, "name the server and your key"),
             "quickstart": _steps("quickstart", prints),
+            "workflow-runs": _steps("workflow-runs", prints),
             "fhir": _steps("fhir", prints),
             "cds": _steps("cds", prints),
             "smart": _smart(smart_launch, sign_in=sign_in),

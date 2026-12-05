@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DIRECTORY = Path(__file__).resolve().parent.parent / "dashboard" / "snippets"
-FILES = ("quickstart", "fhir", "cds", "auth")  # in reading order
+FILES = ("quickstart", "workflow-runs", "fhir", "cds", "auth")  # in reading order
 
 STEP = re.compile(r"^# step: (?P<name>[a-z][a-z0-9-]*) — (?P<title>\S.*)$")
 # A call's URL is always the quoted "$MENDARI/…", so a check can find it and a reader can point
@@ -34,7 +34,7 @@ _VARIABLE = re.compile(r"(?<!\\)\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)")
 
 @dataclass(frozen=True)
 class Step:
-    file: str  # "quickstart", "fhir", "cds" or "auth"
+    file: str  # "quickstart", "workflow-runs", "fhir", "cds" or "auth"
     name: str
     title: str
     text: str  # the commands, as shown and run (no header, no surrounding blank lines)

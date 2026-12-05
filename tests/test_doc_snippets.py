@@ -189,7 +189,7 @@ def test_every_body_is_a_synthetic_example_the_project_already_ships() -> None:
         assert agent_id is not None, f"{step.file}.sh {step.name}: a body for {path}"
         inputs = [case["input"] for case in load_cases(agents[agent_id.group(1)])]
         assert body in inputs, f"{step.file}.sh {step.name}: not one of the agent's examples"
-    assert bodies == 3  # the demo agent's decision, the FHIR one and the CDS hook's
+    assert bodies == 5  # quickstart, workflow-runs (2), FHIR and CDS hook
 
 
 def test_the_key_pass_skips_only_what_a_service_key_may_not_do() -> None:

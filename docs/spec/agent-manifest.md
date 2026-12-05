@@ -483,7 +483,8 @@ Evaluation order (MUST):
    that its registry recalls, a value read through a site's translation of its own code (§9.6),
    a list read without a source the site declared its EHR does not offer (§9.7), and, on a
    server with sign-in, answers read from an `agent` variant's `mock_file`. Then the caps the
-   providers found (§14), and last the actions' cap (§13.7), in the order §14.5 gives.
+   providers found (§14), the actions' cap (§13.7), and last the workflow run cap
+   ([ADR-0030](../decisions/ADR-0030-a-workflow-run-links-decisions.md)), in the order §14.5 gives.
 6. `ABSTAIN` carries no recommendation. `ABSTAIN` and `BLOCK` carry the policy `fallback`.
 
 `automation_requires: {<slot>: [<variant>...]}` allows `AUTO` only while each named slot runs
@@ -1068,7 +1069,10 @@ review results and downstream outcomes are appended as events. Events form a SHA
 that also commits to each decision record, so modification or deletion is detectable. Proposed
 actions add their own events (§13.9), and so does a text held for a reviewer (§15.8). A decision
 whose agent wrote a text also says in its record where each text stands (`written`, §15.8): a
-state, never the text.
+state, never the text. A decision linked into a workflow run records `workflow_run` (the run's id,
+the decisions it followed, and what the workflow run cap read of each earlier decision's state and
+version), and a shadow decision records `shadow` (`held_from`: the outcome shadow mode held it
+from; [ADR-0030](../decisions/ADR-0030-a-workflow-run-links-decisions.md)).
 
 ## 13. Actions
 
@@ -1321,8 +1325,9 @@ undeclared action has `effect: null`. An action whose arguments do not match its
 has `problems`: where, and which rule of the schema, never a value. `arguments_hash` is hashed
 as the input hash is (§12): keyed where the deployment has an input hash key.
 
-**The actions' cap.** The policy (§6) applies, last, one more cap that only lowers `AUTO` to
-`HUMAN_REVIEW`: a proposed action that could not be released with an `AUTO` decision. That is
+**The actions' cap.** After the providers' caps (§14) and before the workflow run cap (§14.5), the
+policy (§6) applies one more cap that only lowers `AUTO` to `HUMAN_REVIEW`: a proposed action that
+could not be released with an `AUTO` decision. That is
 an undeclared action, arguments that do not match their schema, or an action whose gate is
 `person`: one the manifest tightens, an `order`, or one whose arguments can hold free text
 where its gate would be `auto` (§13.4). The reasons say which, naming only declared actions,
@@ -1707,13 +1712,16 @@ second member's own are never taken: it MUST NOT propose in the first member's p
 The policy (§6) applies its rules and its confidence thresholds, then the caps that only make a
 decision less automated (a label that is never automated, a provider's failure, a slot running
 another variant than `automation_requires` names, the risk level, and what a deployment adds).
-Two steps come after all of those, in this order, and a runtime MUST apply them in it:
+Three steps come after all of those, in this order, and a runtime MUST apply them in it:
 
 1. **The caps the providers found** (§14.1), themselves in this order: the calibration's version
    cap (§14.2), then repeated runs (§14.3), then a check (§14.4). They are about the answers the
    policy just decided from: how far the confidence can be believed, then whether the answer
    held when it was asked again.
 2. **The actions' cap** (§13.7): what the agent asks to do, once what it answered is settled.
+3. **The workflow run cap** ([ADR-0030](../decisions/ADR-0030-a-workflow-run-links-decisions.md)):
+   for a decision linked into a workflow run (`after`), whether any earlier decision in that run
+   waits for a person, was blocked, or was made by another version of the agent.
 
 Each step turns `AUTO` into `HUMAN_REVIEW` and changes no other outcome, no recommendation, no
 priority and no rule. Each adds its reasons after the ones already there, each once, and each

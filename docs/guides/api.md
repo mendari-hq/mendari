@@ -49,6 +49,54 @@ recommendation), `ABSTAIN` (not confident enough to say) or `BLOCK` (the input o
 stops it). Check `outcome`, not only the status code: an input that fails the agent's schema is a
 recorded decision with `outcome: BLOCK`.
 
+## Workflow runs
+
+Link related decisions of the same agent into one **workflow run**
+([ADR-0030](../decisions/ADR-0030-a-workflow-run-links-decisions.md)) by passing
+`?after=<decision_id>` (repeatable) or header `X-Mendari-After: <id>, ...` (at most 16 ids) on
+`POST /api/agents/{namespace}/{name}/decide`, `POST /api/agents/{namespace}/{name}/fhir/decide` or
+`POST /fhir/$decide`. The first decision starts the workflow run under its own decision id, and
+each later decision joins that run:
+
+<!-- check: include workflow-runs.sh -->
+```bash
+--8<-- "workflow-runs.sh"
+```
+
+Whenever any earlier decision in the workflow run waits for a person, was blocked, or was made by
+another version of the agent, the workflow run cap lowers `AUTO` to `HUMAN_REVIEW` (nothing lifts
+it). A decision joining an unknown, other-organization or other-agent id is `404`; mixing two
+workflow runs or mixing live and shadow decisions is `409`; an empty, malformed or over-limit
+`after`, a workflow run already at 200 decisions, an invalid shadow value, or sending `after` or
+shadow mode to `/cds-services/{id}` or `/api/smart/decide` is `422` — all before any provider
+runs.
+
+- **How a caller waits.** Read the earlier decision (`GET /api/audit/{id}`) or its FHIR `Task`
+  (`GET /fhir/Task/{id}`) until it settles (`outcome: "AUTO"`, or `review_status: "resolved"` /
+  Task `status: "completed"`), then decide the next step with `after`.
+- **Deciding too early, and trying again.** If you decide a later step while an earlier step still
+  waits for a person, that later decision is lowered to `HUMAN_REVIEW` and waits for its own
+  review: resolving the earlier step does not retroactively change a decision already recorded.
+  Once the earlier step settles, decide the later step again with the same `after` id — the new
+  decision is judged on its own merits, and the workflow run records both.
+- **Which credential reads what.** `GET /api/workflow-runs/{decision_id}` accepts the id of any
+  decision in the run, returns ids and states only (never inputs or written text), and needs the
+  `read` permission: a signed-in person, or an unscoped `viewer` or `service` API key (such as the
+  `rest` preset). Scoped API keys and SMART Backend Services tokens (such as the `fhir` or
+  `fhir-reader` presets) receive `403` on `/api/workflow-runs/{decision_id}` (ADR-0004) and read
+  workflow runs through FHIR instead.
+- **FHIR search takes the workflow run's id.** Every served FHIR `Task` carries `groupIdentifier`
+  (`https://mendari.co/fhir/NamingSystem/workflow-run-id`) set to the workflow run's id (the
+  decision's own id when it started the run). Search the whole run with
+  `GET /fhir/Task?group-identifier=<workflow_run_id>` (or `<system>|<workflow_run_id>`), passing
+  the workflow run's id rather than a later step's id.
+- **Shadow mode vs. a shadow pilot's hold.** A shadow pilot's automation hold records every step as
+  a live `HUMAN_REVIEW`, so each later linked step waits behind the step before it. To trial a
+  whole multi-step workflow without a person, pass `?shadow=true` (or `X-Mendari-Shadow: 1`) on
+  every step: each shadow decision records `shadow.held_from`, live and shadow decisions never mix
+  (`409`), and an earlier step held from `AUTO` by shadow mode alone counts as settled inside that
+  shadow workflow run.
+
 ## FHIR in, FHIR out
 
 The FHIR base is `/fhir`, and `GET /fhir/metadata` is its CapabilityStatement. `POST
