@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from jsonschema import ValidationError
 
-from mendari.core import actions, clock, input_schema, tenancy
+from mendari.core import actions, clock, input_schema, tenancy, workflow_runs
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
 from mendari.core.audit import Counted
@@ -41,6 +41,7 @@ from mendari.core.policy import (
     disposition,
     gate_of,
     limitation,
+    lowered,
     risk_permits_auto,
 )
 from mendari.core.registry import origin_of, resolve_agent
@@ -784,6 +785,7 @@ class Decision:
         not_offered: Sequence[str] = (),
         ehr_declaration: Mapping[str, str] | None = None,
         shadow: bool = False,
+        after: Sequence[str] = (),
     ) -> DecisionResult:
         """Decide one input. `rejected` (reasons from a standards check, e.g. US Core under
         `enforce`) blocks the input like a schema failure; `input_issues` are only recorded, and
@@ -803,7 +805,13 @@ class Decision:
         (`policy.limitation`), and `ehr_declaration` that declaration's stamp: then AUTO, and a
         rule's BLOCK, become HUMAN_REVIEW, the limitation a reason whatever the outcome (an
         ABSTAIN over unread data says it too, and a refused input's BLOCK, without "a person
-        decides")."""
+        decides"). `after` links this decision into the workflow run of those earlier decisions
+        (ADR-0030), checked before the organization's quota or any provider runs."""
+        ids = workflow_runs.named(after)
+        if ids and self.store is None:
+            raise MendariError(
+                "a decision links into a workflow run only where decisions are recorded"
+            )
         inputs = well_formed(inputs)  # half a character is read as U+FFFD, wherever it is kept
         unread = tuple(sorted(set(unreadable)))
         unread_reasons = tuple(f"could not read {key}: {reason}" for key, reason in unread)
@@ -821,6 +829,13 @@ class Decision:
             self.store.check_writable()
         if self.store is not None and manifest.audit.store_input == "full":
             self.store.ready_to_keep()  # before a provider (or a quota) sees the case
+        found: RunLink | None = None
+        if ids:
+            assert self.store is not None
+            run_id, rows = self.store.workflow_run_rows(ids, agent_id=self.agent.id)
+            found = workflow_runs.link(ids, run_id, rows, digest=self.agent.digest, shadow=shadow)
+        run_caps = workflow_runs.caps(found) if found is not None else ()
+        held_from: Outcome | None = None
         answers: dict[str, Answer] = {}
         failures: dict[str, str] = {}
         tokens_in = tokens_out = 0
@@ -877,28 +892,36 @@ class Decision:
             if problems:
                 # A refusal is final, so no person decides; a list read without a source the EHR
                 # does not offer is still said to be incomplete.
-                policy = PolicyResult(
-                    outcome=Outcome.BLOCK,
-                    recommendation=None,
-                    priority=manifest.policy.default_priority,
-                    reasons=(
-                        *(f"{REJECTED}{problem}" for problem in problems),
-                        *unread_reasons,
-                        *dict.fromkeys(not_offered),
+                policy = lowered(
+                    PolicyResult(
+                        outcome=Outcome.BLOCK,
+                        recommendation=None,
+                        priority=manifest.policy.default_priority,
+                        reasons=(
+                            *(f"{REJECTED}{problem}" for problem in problems),
+                            *unread_reasons,
+                            *dict.fromkeys(not_offered),
+                        ),
                     ),
+                    run_caps,
                 )
+                held_from = policy.outcome if shadow else None
             elif unread:
                 # Part of the record could not be read: a person decides, and no provider is
                 # asked about a record known to be incomplete (policy only lowers automation).
-                policy = PolicyResult(
-                    outcome=Outcome.ABSTAIN,
-                    recommendation=None,
-                    priority=manifest.policy.default_priority,
-                    reasons=(
-                        *unread_reasons,
-                        *(f"{limit}: a person decides" for limit in dict.fromkeys(not_offered)),
+                policy = lowered(
+                    PolicyResult(
+                        outcome=Outcome.ABSTAIN,
+                        recommendation=None,
+                        priority=manifest.policy.default_priority,
+                        reasons=(
+                            *unread_reasons,
+                            *(f"{limit}: a person decides" for limit in dict.fromkeys(not_offered)),
+                        ),
                     ),
+                    run_caps,
                 )
+                held_from = policy.outcome if shadow else None
             else:
                 over = OVER_QUOTA.set(over_quota)  # remote calls fail with it; local ones run
                 metering = METER.set(meter)
@@ -950,11 +973,12 @@ class Decision:
                 except StoreBusy:
                     origin_holds = [APPROVAL_UNREAD]
                 shadow_note = "shadow mode: held for clinician comparison" if shadow else None
+                hold_without_shadow = "; ".join(filter(None, [*origin_holds, hold])) or None
                 hold = "; ".join(filter(None, [*origin_holds, hold, shadow_note])) or None
                 if over_quota is not None:
-                    hold = "; ".join(
-                        filter(None, ["this organization's daily decisions quota is used up", hold])
-                    )
+                    quota_note = "this organization's daily decisions quota is used up"
+                    hold_without_shadow = "; ".join(filter(None, [quota_note, hold_without_shadow]))
+                    hold = "; ".join(filter(None, [quota_note, hold]))
                 # Each proposal against what the manifest declares (`core/actions.py`): one
                 # that could not be released with AUTO lowers the decision, no more.
                 checked = [
@@ -974,8 +998,13 @@ class Decision:
                     canned=canned if self.canned_cap else None,
                     actions=action_stops(checked, vouched=vouched),
                     caps=signals.reasons(),
+                    workflow_run=run_caps,
                 )
                 policy = policy_inputs.apply(manifest)
+                if shadow:
+                    held_from = (
+                        replace(policy_inputs, hold=hold_without_shadow).apply(manifest).outcome
+                    )
 
         # What may be done with each proposed action, under the policy's final word. None for
         # an agent that declares none and proposed none.
@@ -1019,6 +1048,8 @@ class Decision:
             unreadable=unread,
             limitations=tuple(dict.fromkeys(not_offered)),
             promotion=self.promotion,
+            workflow_run=found,
+            held_from=held_from,
             policy_inputs=policy_inputs,
             actions=acted,
             signals=signals,
@@ -1077,6 +1108,7 @@ class Decision:
         declaration: EhrDeclaration | None = None,
         statuses: Mapping[str, int] | None = None,
         shadow: bool = False,
+        after: Sequence[str] = (),
     ) -> tuple[DecisionResult, dict[str, Any]]:
         """Decide from FHIR R4 resources (a Bundle or {resourceType: resource}); return a Task.
         `focus` picks the resource to decide about, e.g. one of several draft orders.
@@ -1225,6 +1257,7 @@ class Decision:
             not_offered=limited,
             ehr_declaration=None if not limited or declaration is None else declaration.stamp(),
             shadow=shadow,
+            after=after,
         )
         return result, adapter.to_task(result, indexed)
 
