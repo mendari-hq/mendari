@@ -44,6 +44,21 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # ADR-0030: workflow runs link decisions. Adds NamingSystem/workflow-run-id for
+    # Task.groupIdentifier; every other definition is 0.2.2's, each carrying the version.
+    "0.3.0": {
+        "CodeSystem/decision-outcome": "2cfeea5730f18d5a",
+        "CodeSystem/audit-event": "f6bf37ee5688e0e4",
+        "CodeSystem/audit-administrative-event": "84e2a76b446fdfb6",
+        "CodeSystem/card-override-reasons": "db1368c2b5ab32e8",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "7b617e5aea8cf012",
+        "CodeSystem/message-channel": "a78bab7a0f66bfc9",
+    },
     # ADR-0029: every wait is bounded. No code system changes: every definition is 0.2.1's,
     # each carrying the version.
     "0.2.2": {
@@ -159,12 +174,7 @@ PINNED = {
 # so this is a debt, not a pin: the release that ships these carries a new Mendari version,
 # whose own entry in PINNED takes them, and this goes back to empty. PINNED's released entries
 # stay what was released.
-UNRELEASED: dict[str, dict[str, str]] = {
-    "0.2.2": {
-        # ADR-0030: workflow run id NamingSystem (`Task.groupIdentifier`).
-        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
-    }
-}
+UNRELEASED: dict[str, dict[str, str]] = {}
 
 
 @pytest.fixture(scope="module")

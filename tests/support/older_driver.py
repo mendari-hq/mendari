@@ -11,7 +11,7 @@ the type and the message of whatever the step raised. A step that runs longer th
 `timeout` (seconds, 60 unless given) raises TimeoutError, so a step that hangs comes back as an
 error too; the caller also gives up on a child that stops answering, and kills it.
 
-The steps use only the public Python API that 0.1.2, 0.2.0 and 0.2.1 all have
+The steps use only the public Python API that 0.1.2, 0.2.0, 0.2.1 and 0.2.2 all have
 (`mendari.AuditStore`, `mendari.Decision`):
 
 - `open` (`target`: a SQLite path or a Postgres URL): the audit store, and the release's bundled

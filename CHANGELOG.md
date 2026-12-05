@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.3.0
 
 Workflow runs link related decisions of an agent into one auditable run
 ([ADR-0030](docs/decisions/ADR-0030-a-workflow-run-links-decisions.md)): pass `?after=<id>` or
@@ -54,8 +54,9 @@ below is everything a one-decision agent or caller may notice.
   `after_ids`, `agent_digest` and `held_from` to `decisions`, adds partial index
   `decisions_workflow_run` on `(workflow_run_id) WHERE workflow_run_id IS NOT NULL`, and advances
   the write fence trigger. Run `mendari migrate` (or
-  `./mendari-site upgrade`) before starting 0.3.0; older releases cannot open or write a mark-3
-  database, and going back from 0.3.0 means restoring a pre-upgrade backup.
+  `./mendari-site upgrade`) before starting 0.3.0; older releases (0.1.2, 0.2.0, 0.2.1 and 0.2.2)
+  are at older marks and cannot open or write a mark-3 database (no earlier release shares
+  `mendari-engine/3`, so going back from 0.3.0 means restoring a pre-upgrade backup).
 
 ## 0.2.2
 
