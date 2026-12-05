@@ -11,9 +11,9 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Concatenate, Literal, ParamSpec
 
 from jsonschema import ValidationError
 
@@ -45,6 +45,7 @@ from mendari.core.policy import (
 from mendari.core.registry import origin_of, resolve_agent
 from mendari.core.site_codes import SiteCodeMap, SiteCodeMaps
 from mendari.core.spec import AgentManifest, Outcome, Priority
+from mendari.core.telemetry import deciding, provider_call
 from mendari.core.text import well_formed
 from mendari.core.workflow_runs import RunLink
 from mendari.errors import (
@@ -393,6 +394,30 @@ class CallBudget:
             raise ProviderError("quota_exhausted", f"this organization's daily {metric} quota")
         if count == limit and self.on_quota_reached is not None:
             self.on_quota_reached(org, metric, limit)
+
+
+_Asked = ParamSpec("_Asked")
+
+
+def _observed(
+    decide: Callable[Concatenate[Decision, Mapping[str, Any], _Asked], DecisionResult],
+) -> Callable[Concatenate[Decision, Mapping[str, Any], _Asked], DecisionResult]:
+    """`Decision.decide`, observed where a deployment listens (`core/telemetry.py`
+    `deciding`): a span around the whole of it, its providers and its record included, and its
+    measurements. What is said is the loaded agent's id and version, whether the decision is a
+    shadow one or follows others, and what it came to: nothing of its input."""
+
+    @wraps(decide)
+    def observed(
+        self: Decision, inputs: Mapping[str, Any], *args: _Asked.args, **kwargs: _Asked.kwargs
+    ) -> DecisionResult:
+        shadow, linked = bool(kwargs.get("shadow")), bool(kwargs.get("after"))
+        with deciding(self.agent.id, self.agent.version, shadow=shadow, linked=linked) as seen:
+            result = decide(self, inputs, *args, **kwargs)
+            seen.decided(result.outcome.value, result.priority.value)
+            return result
+
+    return observed
 
 
 class Decision:
@@ -768,6 +793,7 @@ class Decision:
                     break
             return reasons
 
+    @_observed
     def decide(
         self,
         inputs: Mapping[str, Any],
@@ -932,13 +958,14 @@ class Decision:
                     with deadline_until(due_at), batching(self.providers.values()):
                         for slot, provider in self.providers.items():
                             try:
-                                if stopped is not None:
-                                    raise stopped
-                                # A run the deployment cut short (an evaluation's) asks
-                                # nothing more: not its store, nor a provider.
-                                refuse_if_cut()
-                                provider.preflight()
-                                output = provider.answer(inputs)
+                                with provider_call(self.agent.id, slot, provider.info.variant):
+                                    if stopped is not None:
+                                        raise stopped
+                                    # A run the deployment cut short (an evaluation's) asks
+                                    # nothing more: not its store, nor a provider.
+                                    refuse_if_cut()
+                                    provider.preflight()
+                                    output = provider.answer(inputs)
                             except ProviderError as error:
                                 failed = dict.fromkeys(manifest.providers[slot].answers, error.code)
                                 failures.update(failed)

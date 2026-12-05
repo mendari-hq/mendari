@@ -103,13 +103,15 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 
 from mendari.core import clock
+from mendari.core.telemetry import db_session
 from mendari.errors import (
     ChainHeadUnreadable,
     MendariError,
@@ -1035,6 +1037,37 @@ def chain_head(db: Session, table: Literal["audit_events", "hub_events"]) -> tup
         raise ChainHeadUnreadable(table, row["seq"], str(error)) from None
 
 
+_Opened = ParamSpec("_Opened")
+_Yielded = TypeVar("_Yielded")
+
+
+def _observed(
+    opened: Callable[_Opened, AbstractContextManager[_Yielded]],
+) -> Callable[_Opened, AbstractContextManager[_Yielded]]:
+    """A backend's `session`, `atomic` or `snapshot`, observed where a deployment listens
+    (`core/telemetry.py` `db_session`): counted by how it ended, an exclusive one inside a span
+    that starts before its wait for the chain's lock and ends after its commit. With nobody
+    listening the session is the backend's own, with nothing around it."""
+
+    @wraps(opened)
+    def observed(*args: _Opened.args, **kwargs: _Opened.kwargs) -> AbstractContextManager[_Yielded]:
+        backend: Any = args[0]
+        seen = db_session(backend.kind, bool(kwargs.get("exclusive")))
+        if seen is None:
+            return opened(*args, **kwargs)
+        return _inside(seen, opened(*args, **kwargs))
+
+    return observed
+
+
+@contextmanager
+def _inside(
+    seen: AbstractContextManager[object], opened: AbstractContextManager[_Yielded]
+) -> Iterator[_Yielded]:
+    with seen, opened as db:
+        yield db
+
+
 class Backend(ABC):
     kind: str
     read_only: bool = False
@@ -1314,6 +1347,7 @@ class SqliteBackend(Backend):
         finally:
             connection.close()
 
+    @_observed
     @contextmanager
     def session(self, *, exclusive: bool, long: bool = False) -> Iterator[Session]:
         # `long` changes nothing here: SQLite has no statement or idle bound.
@@ -1340,6 +1374,7 @@ class SqliteBackend(Backend):
             if connection.total_changes > before:  # committed, and it wrote
                 _wrote()
 
+    @_observed
     @contextmanager
     def atomic(self) -> Iterator[Session]:
         if self.read_only:
@@ -1363,6 +1398,7 @@ class SqliteBackend(Backend):
     def _read_only_refusal(self, error: BaseException) -> bool:
         return getattr(error, "sqlite_errorname", "").startswith("SQLITE_READONLY")
 
+    @_observed
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
         with self._connect() as (connection, timed):
@@ -1784,6 +1820,7 @@ class PostgresBackend(Backend):
                 raise
             raise _ran_out(busy, timed) from None
 
+    @_observed
     @contextmanager
     def session(self, *, exclusive: bool, long: bool = False) -> Iterator[Session]:
         if exclusive and self.read_only:
@@ -1821,6 +1858,7 @@ class PostgresBackend(Backend):
 
         return isinstance(error, psycopg.errors.ReadOnlySqlTransaction)
 
+    @_observed
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
         # This transaction alone: its first read takes the snapshot every later one reads.

@@ -11,6 +11,8 @@ that guards against server-side request forgery:
   `http://fhir:8080`), and only when listed.
 - **Paths stay under the server's base URL**; `next` links must too.
 - **No redirects**, a timeout, a response size cap, and JSON only.
+- **A request carries the trace it is made in**, where there is one (W3C `traceparent`), and
+  nothing else it was not given.
 - **Errors say what failed, never what the server answered**, and never include the token.
   Each carries its fixed reason (`FhirError.reason`, `errors.ReadReason`), which a decision
   that could not read part of its record abstains with (LP-23d).
@@ -30,6 +32,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import FhirError, MendariError, ReadReason
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -82,7 +85,13 @@ class GuardedHttp:
         transport: httpx.BaseTransport | None = None,
     ):
         self.allowed = allowed_servers() if allowed is None else frozenset(allowed)
-        self._client = httpx.Client(timeout=TIMEOUT, follow_redirects=False, transport=transport)
+        self._client = httpx.Client(
+            timeout=TIMEOUT,
+            follow_redirects=False,
+            transport=transport,
+            # Each request carries the trace it is made in, where there is one (`traceparent`).
+            event_hooks={"request": [_traced]},
+        )
 
     def __enter__(self) -> GuardedHttp:
         return self
@@ -304,6 +313,12 @@ class FhirClient:
         ):
             raise FhirError("a FHIR request left the server's base URL", reason="off_server")
         return urlunsplit((parts.scheme.lower(), parts.netloc, path, parts.query, ""))
+
+
+def _traced(request: httpx.Request) -> None:
+    """Pass the trace this request is made in to the server it goes to
+    (`core/telemetry.py`): ids, and nothing where there is no trace."""
+    inject_trace_headers(request.headers)
 
 
 def _entries(bundle: Mapping[str, Any]) -> list[Any]:

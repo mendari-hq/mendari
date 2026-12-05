@@ -98,6 +98,12 @@ requests still running, cancelled unanswered: as `count`, how many), and `error.
 `encrypt` the exception that reaches the server (and its own traceback print) is replaced by
 one that names only the type, since a message can quote the input; in `off` mode (synthetic
 data) the server prints it as before.
+
+**A span and two measurements** for each request, the health probes excepted, where a
+deployment listens for them (`core/telemetry.py` `server_request`, ADR-0031): the method, the
+route's template and the status, as the access line has them, and the organization of the
+principal the guard let through. A caller's `traceparent` is read here, and nothing else of its
+trace. In every PHI mode the span names an unhandled exception by its type alone.
 """
 
 from __future__ import annotations
@@ -117,6 +123,7 @@ from starlette.routing import BaseRoute, Match, Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mendari.core import clock
+from mendari.core.telemetry import UNOBSERVED, server_request
 
 LOGGER = "mendari.security"
 FIELDS = (
@@ -266,6 +273,13 @@ def new_request_id(scope: Scope, *, on_vercel: bool) -> str:
     return next((c for c in candidates if REQUEST_ID.fullmatch(c)), str(uuid.uuid4()))
 
 
+def _traceparent(scope: Scope) -> str | None:
+    """The request's `traceparent` header (W3C Trace Context), when it sent exactly one: two
+    are no trace to follow."""
+    sent = [value for key, value in scope["headers"] if key == b"traceparent"]
+    return sent[0].decode("latin-1") if len(sent) == 1 else None
+
+
 def route_template(routes: Iterable[BaseRoute], scope: Scope) -> str | None:
     """The template of the route a request is for (its path with `{parameters}`), matched the
     way the router matches, so a request the guard refused has one too; None when no route
@@ -359,8 +373,21 @@ class RequestLog:
                 message["headers"] = [*message.get("headers", []), (b"x-request-id", rid.encode())]
             await send(message)
 
+        observed = UNOBSERVED  # a probe: no span, no measurement
+        if path not in NOT_LOGGED:
+            observed = server_request(
+                scope["method"],
+                context["route"],
+                traceparent=_traceparent(scope),
+                org=lambda: self.actor(scope)[1],
+            )
         try:
-            await self.app(scope, receive, send_with_id)
+            # Inside it, so that it sees the exception as it was raised, before it is replaced.
+            with observed:
+                try:
+                    await self.app(scope, receive, send_with_id)
+                finally:
+                    observed.answered(status)
         except Exception as error:
             status = 500
             event(
