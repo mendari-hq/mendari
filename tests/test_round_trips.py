@@ -323,10 +323,10 @@ def test_the_count_is_what_the_wire_carries(
 
 @dataclass(frozen=True)
 class Scenario:
-    work: str  # decide, review, action or hold
+    work: str  # decide, decide-after, review, action or hold
     sign_in: bool
     phi: str  # off or encrypt
-    outcome: str = ""  # a decision's: AUTO, HUMAN_REVIEW or BLOCK
+    outcome: str = ""  # a decision's: AUTO, HUMAN_REVIEW, BLOCK or CAPPED
 
     @property
     def name(self) -> str:
@@ -342,6 +342,10 @@ SCENARIOS = [
     Scenario("decide", sign_in=True, phi="encrypt", outcome="AUTO"),
     Scenario("decide", sign_in=True, phi="encrypt", outcome="HUMAN_REVIEW"),
     Scenario("decide", sign_in=True, phi="encrypt", outcome="BLOCK"),
+    Scenario("decide-after", sign_in=False, phi="off", outcome="AUTO"),
+    Scenario("decide-after", sign_in=False, phi="off", outcome="HUMAN_REVIEW"),
+    Scenario("decide-after", sign_in=True, phi="encrypt", outcome="HUMAN_REVIEW"),
+    Scenario("decide-after", sign_in=False, phi="off", outcome="CAPPED"),
     Scenario("review", sign_in=False, phi="off"),
     Scenario("review", sign_in=True, phi="encrypt"),
     Scenario("action", sign_in=False, phi="off"),
@@ -349,6 +353,13 @@ SCENARIOS = [
     Scenario("hold", sign_in=False, phi="off"),
     Scenario("hold", sign_in=True, phi="encrypt"),
 ]
+
+# Linked decisions compared with the unlinked decision of the same shape (ADR-0030).
+COMPARED = {
+    "decide-after/open/off/AUTO": "decide/open/off/AUTO",
+    "decide-after/open/off/HUMAN_REVIEW": "decide/open/off/HUMAN_REVIEW",
+    "decide-after/signed-in/encrypt/HUMAN_REVIEW": "decide/signed-in/encrypt/HUMAN_REVIEW",
+}
 
 
 @dataclass
@@ -425,6 +436,35 @@ def requests_of(scenario: Scenario, server: Served, count: int) -> list[Call]:
         else:
             case = example(ROUTINE if scenario.outcome == "AUTO" else FOR_A_PERSON)
         return [lambda: client.post(DECIDE, json=case, headers=server.key)] * count
+    if scenario.work == "decide-after":
+        if scenario.outcome == "AUTO":
+            prior_case, prior_outcome, measured_case = ROUTINE, "AUTO", example(ROUTINE)
+        elif scenario.outcome == "CAPPED":
+            prior_case, prior_outcome, measured_case = (
+                FOR_A_PERSON,
+                "HUMAN_REVIEW",
+                example(ROUTINE),
+            )
+        elif scenario.sign_in:
+            prior_case, prior_outcome, measured_case = (
+                FOR_A_PERSON,
+                "HUMAN_REVIEW",
+                example(FOR_A_PERSON),
+            )
+        else:
+            prior_case, prior_outcome, measured_case = ROUTINE, "AUTO", example(FOR_A_PERSON)
+        prior = [server.decide(example(prior_case)) for _ in range(count)]
+        assert {decided["outcome"] for decided in prior} == {prior_outcome}
+
+        def follow(earlier: dict[str, Any]) -> Call:
+            return lambda: client.post(
+                DECIDE,
+                params={"after": earlier["id"]},
+                json=measured_case,
+                headers=server.key,
+            )
+
+        return [follow(earlier) for earlier in prior]
     if scenario.work == "review":
         waiting = [server.decide(example(FOR_A_PERSON)) for _ in range(count)]
         assert {decided["outcome"] for decided in waiting} == {"HUMAN_REVIEW"}
@@ -473,6 +513,13 @@ def check_answer(scenario: Scenario, answer: Any) -> None:
     body = answer.json()
     if scenario.work == "decide":
         assert answer.status_code == 200 and body["outcome"] == scenario.outcome, answer.text
+    elif scenario.work == "decide-after":
+        expected = "HUMAN_REVIEW" if scenario.outcome == "CAPPED" else scenario.outcome
+        assert answer.status_code == 200 and body["outcome"] == expected, answer.text
+        assert "workflow_run" in body and body["workflow_run"]["after"], answer.text
+        if scenario.outcome == "CAPPED":
+            assert any("waits for a person" in reason for reason in body["reasons"]), answer.text
+            assert body.get("outputs"), answer.text
     elif scenario.work == "review":
         assert answer.status_code == 200 and body["outputs"] and body["actions"], answer.text
     elif scenario.work == "action":
@@ -574,6 +621,15 @@ def test_the_baseline_names_the_scenarios_run_here_and_no_other() -> None:
         assert sorted(kept) == sorted(FIGURES), name
         assert all(type(value) is int and value >= 0 for value in kept.values()), name
         assert kept["exclusive_sessions"] <= kept["sessions"] < kept["round_trips"], name
+
+
+def test_a_linked_decision_costs_one_read_session_more_and_nothing_under_the_lock() -> None:
+    held = baseline()["scenarios"]
+    for linked, plain in COMPARED.items():
+        assert held[linked]["sessions"] == held[plain]["sessions"] + 1
+        assert held[linked]["round_trips"] == held[plain]["round_trips"] + 5
+        assert held[linked]["exclusive_sessions"] == held[plain]["exclusive_sessions"]
+        assert held[linked]["statements_under_lock"] == held[plain]["statements_under_lock"]
 
 
 def test_a_figure_that_moved_is_named_with_what_to_do() -> None:
