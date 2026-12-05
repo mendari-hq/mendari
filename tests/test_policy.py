@@ -484,3 +484,93 @@ def test_no_proposal_raises_an_outcome(
     assert stopped.reasons[: len(plain.reasons)] == plain.reasons  # reasons are only added
     if stopped.outcome is Outcome.AUTO:
         assert not stops and stopped == plain
+
+
+WAITS = "an earlier decision in its workflow run (aaaaaaaa) waits for a person"
+
+
+def test_the_workflow_run_cap_turns_auto_into_human_review_saying_a_person_decides(
+    triage_agent: Agent,
+) -> None:
+    manifest = triage_agent.manifest
+    confident = routine("nurse", 0.95)
+    assert apply_policy(manifest, confident, {}, None, SCREENED).outcome is Outcome.AUTO
+    result = apply_policy(manifest, confident, {}, None, SCREENED, workflow_run=(WAITS,))
+    assert result.outcome is Outcome.HUMAN_REVIEW
+    assert result.recommendation == "nurse"
+    assert result.reasons[-1] == f"{WAITS}; a person decides"
+
+
+@pytest.mark.parametrize(
+    ("confidence", "expected"),
+    [(0.70, Outcome.HUMAN_REVIEW), (0.30, Outcome.ABSTAIN)],
+)
+def test_the_workflow_run_cap_keeps_an_outcome_already_going_to_a_person_and_adds_its_reason(
+    triage_agent: Agent, confidence: float, expected: Outcome
+) -> None:
+    manifest = triage_agent.manifest
+    answers = routine("nurse", confidence)
+    plain = apply_policy(manifest, answers, {}, None, SCREENED)
+    assert plain.outcome is expected
+    capped = apply_policy(manifest, answers, {}, None, SCREENED, workflow_run=(WAITS,))
+    assert capped.outcome is expected
+    assert capped.recommendation == plain.recommendation
+    assert capped.reasons == (*plain.reasons, f"{WAITS}; a person decides")
+
+
+def test_the_workflow_run_cap_leaves_a_block_standing_with_its_reason_as_a_note(
+    triage_agent: Agent,
+) -> None:
+    manifest = triage_agent.manifest
+    abusive = {
+        "destination": answer("destination", "nurse", 0.99),
+        "urgency": answer("urgency", "no", 0.95),
+        "abusive": answer("abusive", "yes", 0.99),
+    }
+    plain = apply_policy(manifest, abusive, {}, None, SCREENED)
+    assert plain.outcome is Outcome.BLOCK
+    capped = apply_policy(manifest, abusive, {}, None, SCREENED, workflow_run=(WAITS,))
+    assert capped.outcome is Outcome.BLOCK
+    assert capped.reasons == (*plain.reasons, WAITS)
+
+
+def test_the_workflow_run_cap_comes_after_the_actions_cap(triage_agent: Agent) -> None:
+    manifest = triage_agent.manifest
+    confident = routine("nurse", 0.95)
+    result = apply_policy(
+        manifest,
+        confident,
+        {},
+        None,
+        SCREENED,
+        caps=("2 of 3 runs agreed on destination",),
+        actions=(STOP,),
+        workflow_run=(WAITS,),
+    )
+    assert result.outcome is Outcome.HUMAN_REVIEW
+    assert result.reasons[-3:] == (
+        "2 of 3 runs agreed on destination; a person decides",
+        f"{STOP}; a person decides",
+        f"{WAITS}; a person decides",
+    )
+
+
+def test_no_governance_approval_lifts_the_workflow_run_cap(triage_agent: Agent) -> None:
+    approved = GovernanceOverride(approved_by="CMIO", reference="AI-committee-2026-09")
+    level_2 = at_level(triage_agent.manifest, RiskLevel.CLINICAL_SUPPORT)
+    confident = routine("nurse", 0.95)
+    assert apply_policy(level_2, confident, {}, approved, SCREENED).outcome is Outcome.AUTO
+    capped = apply_policy(level_2, confident, {}, approved, SCREENED, workflow_run=(WAITS,))
+    assert capped.outcome is Outcome.HUMAN_REVIEW
+    assert capped.reasons[-1] == f"{WAITS}; a person decides"
+
+
+def test_policy_inputs_carry_the_workflow_run_cap_to_a_replay(triage_agent: Agent) -> None:
+    manifest = triage_agent.manifest
+    confident = routine("nurse", 0.95)
+    inputs = PolicyInputs(confident, {}, None, SCREENED, workflow_run=(WAITS,))
+    assert inputs.apply(manifest) == apply_policy(
+        manifest, confident, {}, None, SCREENED, workflow_run=(WAITS,)
+    )
+    assert inputs.apply(manifest).outcome is Outcome.HUMAN_REVIEW
+    assert PolicyInputs(confident, {}, None, SCREENED).workflow_run == ()

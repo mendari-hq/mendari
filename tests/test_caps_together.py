@@ -232,23 +232,54 @@ def test_a_decision_already_going_to_a_person_gets_the_same_reasons(
 
 
 def test_a_block_stands_with_the_caps_as_notes_and_blocks_every_action() -> None:
-    """A rule's BLOCK is final: no cap turns it into a review, a provider's cap is a note that
-    does not say a person decides, and the actions' cap says nothing (every action is blocked)."""
+    """A rule's BLOCK is final: no cap turns it into a review, a provider's cap and the workflow
+    run cap are notes that do not say a person decides, and the actions' cap says nothing (every
+    action is blocked)."""
     manifest = AgentManifest.model_validate(raw_manifest())
     answers = {
         "request": said("request", "refill", 0.99),
         "abusive": said("abusive", "yes", 0.99),
     }
     stops = ("action 'renew_prescription' (order) is never released without a person",)
+    waits = "an earlier decision in its workflow run (aaaaaaaa) waits for a person"
     plain = apply_policy(manifest, answers, {})
-    capped = apply_policy(manifest, answers, {}, caps=(CHANGED,), actions=stops)
+    capped = apply_policy(
+        manifest, answers, {}, caps=(CHANGED,), actions=stops, workflow_run=(waits,)
+    )
     assert plain.outcome is capped.outcome is Outcome.BLOCK
-    assert capped.reasons == (*plain.reasons, CHANGED)
+    assert capped.reasons == (*plain.reasons, CHANGED, waits)
     for gate in Gate:
         found = disposition(
             gate, outcome=capped.outcome, recommendation=capped.recommendation, review="none"
         )
         assert found == ("blocked", "decision_blocked")
+
+
+def test_every_cap_together_puts_the_workflow_run_cap_last() -> None:
+    manifest = AgentManifest.model_validate(raw_manifest())
+    answers = {
+        "request": said("request", "refill", 0.97),
+        "abusive": said("abusive", "no", 0.99),
+    }
+    repeat = "2 of 3 runs agreed on request"
+    stop = "action 'renew_prescription' (order) is never released without a person"
+    waits = "an earlier decision in its workflow run (aaaaaaaa) waits for a person"
+    result = apply_policy(
+        manifest,
+        answers,
+        {},
+        caps=(CHANGED, repeat),
+        actions=(stop,),
+        workflow_run=(waits,),
+    )
+    assert result.outcome is Outcome.HUMAN_REVIEW
+    assert result.reasons == (
+        CONFIDENT,
+        f"{CHANGED}; a person decides",
+        f"{repeat}; a person decides",
+        f"{stop}; a person decides",
+        f"{waits}; a person decides",
+    )
 
 
 # -- no manifest, proposal or run raises an outcome ------------------------------------------------
@@ -343,7 +374,9 @@ def manifest_of(made: dict[str, Any]) -> AgentManifest:
     return AgentManifest.model_validate(raw)
 
 
-def inputs_of(case: dict[str, Any], caps: Any = (), stops: Any = ()) -> PolicyInputs:
+def inputs_of(
+    case: dict[str, Any], caps: Any = (), stops: Any = (), workflow_run: Any = ()
+) -> PolicyInputs:
     answers = {"request": said("request", case["request"], case["confidence"])}
     failures = {"abusive": "timeout"}
     if not case["failed"]:
@@ -362,37 +395,63 @@ def inputs_of(case: dict[str, Any], caps: Any = (), stops: Any = ()) -> PolicyIn
         canned=case["canned"],
         caps=caps,
         actions=stops,
+        workflow_run=workflow_run,
     )
 
 
+workflow_run_caps = st.lists(
+    st.sampled_from(
+        [
+            "an earlier decision in its workflow run (aaaaaaaa) waits for a person",
+            "an earlier decision in its workflow run (bbbbbbbb) was blocked",
+            "an earlier decision in its workflow run (cccccccc) was made by another version "
+            "of the agent",
+        ]
+    ),
+    max_size=3,
+)
+
+
 @settings(max_examples=400, deadline=None)
-@given(made=manifests, case=decided, caps=found_caps, proposed=proposals, vouched=st.booleans())
+@given(
+    made=manifests,
+    case=decided,
+    caps=found_caps,
+    proposed=proposals,
+    vouched=st.booleans(),
+    run_caps=workflow_run_caps,
+)
 def test_no_manifest_proposal_or_run_raises_an_outcome(
     made: dict[str, Any],
     case: dict[str, Any],
     caps: list[Cap],
     proposed: list[Proposed],
     vouched: bool,
+    run_caps: list[str],
 ) -> None:
-    """With the version cap, the second signal and proposed actions all in play, over generated
-    manifests, answers, deployments, caps and proposals: every one of the eight ways of leaving
-    caps out decides the same thing or something more automated, never less. So no cap, and no
-    combination of them, makes AUTO of anything, turns a review into a BLOCK, or changes a
-    recommendation; and no action is released that the plain decision would not release."""
+    """With the version cap, the second signal, proposed actions and the workflow run cap all in
+    play, over generated manifests, answers, deployments, caps and proposals: every one of the
+    sixteen ways of leaving caps out decides the same thing or something more automated, never
+    less. So no cap, and no combination of them, makes AUTO of anything, turns a review into a
+    BLOCK, or changes a recommendation; and no action is released that the plain decision would
+    not release."""
     manifest = manifest_of(made)
     checked = [actions.check(manifest, actions.validators(manifest), item) for item in proposed]
     signals = Signals(caps=tuple(caps))
     version = signals.reasons(("calibration",))
     second = signals.reasons(SECOND_SIGNALS)
     stops = action_stops(checked, vouched=vouched)
+    run_tuple = tuple(run_caps)
     plain = inputs_of(case).apply(manifest)
-    full = inputs_of(case, signals.reasons(), stops).apply(manifest)
+    full = inputs_of(case, signals.reasons(), stops, run_tuple).apply(manifest)
     assert signals.reasons() == (*version, *second)
 
-    for use_version, use_second, use_stops in itertools.product([False, True], repeat=3):
+    for use_version, use_second, use_stops, use_run in itertools.product([False, True], repeat=4):
         some = (*(version if use_version else ()), *(second if use_second else ()))
-        result = inputs_of(case, some, stops if use_stops else ()).apply(manifest)
-        capped = bool(some or (use_stops and stops))
+        result = inputs_of(
+            case, some, stops if use_stops else (), run_tuple if use_run else ()
+        ).apply(manifest)
+        capped = bool(some or (use_stops and stops) or (use_run and run_tuple))
         if plain.outcome is Outcome.AUTO:
             assert result.outcome is (Outcome.HUMAN_REVIEW if capped else Outcome.AUTO)
         else:
@@ -408,14 +467,19 @@ def test_no_manifest_proposal_or_run_raises_an_outcome(
             assert not any(r.endswith(PERSON_DECIDES) for r in result.reasons[len(plain.reasons) :])
         else:
             assert all(r.endswith(PERSON_DECIDES) for r in result.reasons[len(plain.reasons) :])
-    # The reasons of all three, in their order: the version cap, the second signal, the actions.
+    # The reasons of all four, in order: version cap, second signal, actions, workflow run.
     added = full.reasons[len(plain.reasons) :]
     if full.outcome is not Outcome.BLOCK:
-        expected = [*dict.fromkeys([*version, *second]), *stops]
+        expected = [*dict.fromkeys([*version, *second]), *stops, *run_tuple]
         assert list(added) == [
             f"{reason}{PERSON_DECIDES}"
             for reason in dict.fromkeys(expected)
             if f"{reason}{PERSON_DECIDES}" not in plain.reasons
+        ]
+    else:
+        expected_block = [*dict.fromkeys([*version, *second]), *run_tuple]
+        assert list(added) == [
+            reason for reason in dict.fromkeys(expected_block) if reason not in plain.reasons
         ]
     # `lowered` is step 7 on its own, and it is what the whole policy applies.
     assert lowered(plain, signals.reasons()) == inputs_of(case, signals.reasons()).apply(manifest)
@@ -445,7 +509,12 @@ def test_no_manifest_proposal_or_run_raises_an_outcome(
             assert not item.proposed.disputed and item.refusal is None
             assert item.spec is not None and item.spec.allow_auto
             if item.spec.effect not in (Effect.READ, Effect.DRAFT) or not vouched:
-                assert full.outcome is plain.outcome is Outcome.AUTO and not stops and not caps
+                assert (
+                    full.outcome is plain.outcome is Outcome.AUTO
+                    and not stops
+                    and not caps
+                    and not run_tuple
+                )
                 assert not item.spec.free_text  # free text is never released by AUTO alone
         if item.proposed.disputed or item.refusal is not None or item.spec is None:
             assert with_caps != "released" and without != "released"

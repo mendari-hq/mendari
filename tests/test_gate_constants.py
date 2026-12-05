@@ -505,6 +505,7 @@ DATACLASSES: dict[str, dict[str, Any]] = {
             "canned": None,
             "caps": (),
             "actions": (),
+            "workflow_run": (),
         },
     },
     "mendari.core.workflow_runs.RunRow": {
@@ -550,6 +551,7 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
         "canned": "None",
         "caps": "()",
         "actions": "()",
+        "workflow_run": "()",
     },
     "mendari.core.policy.gate_of": {
         "allow_auto": "True",
@@ -899,6 +901,7 @@ CLASS_BODIES: dict[str, list[str]] = {
         "canned: str | None = None",
         "caps: Sequence[str] = ()",
         "actions: Sequence[str] = ()",
+        "workflow_run: Sequence[str] = ()",
     ],
     "mendari.core.policy.Gate": [
         "class Gate(StrEnum)",

@@ -166,7 +166,8 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
 - **A calibration is tied to the service version it was fitted for** (ADR-0024): when the
   agent's service reports another version, or none, nothing is rescaled and the decision is
   capped. The version cap and the second signal's are `apply_policy`'s step 7, the actions'
-  cap its step 8, in that order (the module's docstring; `tests/test_caps_together.py`).
+  cap its step 8, and the workflow run cap its step 9 (ADR-0030), in that order (the module's
+  docstring; `tests/test_caps_together.py`).
 - **A judge's figure is withheld unless validated.** Written output (ADR-0025): an agent's
   manifest declares `outputs` and `rubrics`; clinicians grade blind, a model judge grades
   every text, and the judge's pass share for ungraded texts is reported only where its agreement
