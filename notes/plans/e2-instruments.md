@@ -2,169 +2,212 @@
 
 Execution plan for [ADR-0031](../../docs/decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md)
 and wave E2 of `notes/engineering.md` (statements 1, 11, and 12 of `docs/engineering-standard.md`).
+Revised after independent pre-code design review (`handoff/e2-plan-review/REPORT.md`, in the lead's
+working notes outside the repository: all 24 findings `E2D-1`–`E2D-24` folded in).
 
 **Invariants held across every task:**
 - **No schema change:** `mendari-engine/3` and `mendari-registry/2` stay unchanged;
   `tests/pins/` diffs remain empty; rollback to `0.3.0` works both ways.
 - **No decision change:** the demo agent's evaluation stays at **326 of 600** automated.
-- **No new dependencies:** `uv.lock` stays unchanged (uses existing `opentelemetry-api`,
+- **No new dependencies:** `uv.lock` stays unchanged (uses existing `opentelemetry-api==1.45.2`,
   `hypothesis`, `jsonschema`, stdlib).
 - **No round-trip or lock-ratchet regression:** all 17 rows of `tests/baselines/round_trips.json`
   and all 101 sites of `tests/baselines/lock_ratchet.json` stay at or below baseline.
+- **Import-linter contracts (`pyproject.toml`):**
+  - `core/slo.py` stays outside `core/audit/` (`exhaustive = true` on `core/audit/*`) and exposes
+    pure computation functions imported by `core/audit/_statistics.py` (never the reverse).
+  - `mendari.errors`, `mendari.parallel`, and `mendari.agent_kit` never import `mendari.core`.
+  - `core/telemetry.py` accepts plain strings/ints and never imports Starlette or `mendari.server`.
 - **Coverage & mutation gates:** branch coverage meets/exceeds all floors, touched lines >= 90%,
   mutation score stays **100.00%** across `core/policy.py`, `core/spec.py`, and
-  `core/workflow_runs.py` with 0 new equivalent records.
+  `core/workflow_runs.py` with 0 new equivalent records. All planted faults (`PF-1`–`PF-6`) are
+  injected strictly from test code, never via branches in `src/mendari/`.
+- **Hypothesis CI discipline:** every new Hypothesis test sets
+  `@settings(derandomize=True, database=None, deadline=None, suppress_health_check=[HealthCheck.too_slow])`
+  so `coverage-run` tracing never causes flaky deadline failures.
 - **One vocabulary & public tree:** `tests/test_vocabulary.py` and `tests/test_public_tree.py`
   pass cleanly (no local paths anywhere in the repo).
 
 ---
 
-## Pre-code gate: independent design review
+## Task breakdown (test-first, two phases)
 
-Before Task 1 begins, an independent reviewer (who wrote none of ADR-0031 or this plan) reviews
-ADR-0031 and this plan against the live 0.3.0 codebase on two axes of equal weight:
-1. **Correctness & blind spots:** clock/DB-clock monotonicity edge cases, baton-scheduler
-   deadlock or non-determinism hazards on Postgres & SQLite, fail-point safety, parser/OpenAPI
-   gaps, PHI leakage paths in OTel spans/metrics/headers, and import-linter contract interactions.
-2. **Cost & complexity:** production runtime overhead, round-trip/lock impact, CI wall-clock
-   budget, and test maintainability.
-
-All accepted findings are folded into ADR-0031 and this plan before code starts.
-
----
-
-## Task breakdown (test-first, two parallelizable phases)
-
-### Phase 1 — Pure test instruments & one clock (Tasks 1–4)
+### Phase 1 — One clock, parser fuzzing, OpenAPI contract, and stateful machine (Tasks 1–4)
 
 #### Task 1: One clock (`core/clock.py`), AST guard, and database-clock chained timestamps
 - **Files:**
   - `src/mendari/core/clock.py` — add `utc_now()`, `utc_iso()`, `epoch_s()`, `epoch_ms()`,
-    `monotonic()`, `perf_counter()`, `override()` context manager (with `chain_uses_clock`),
-    and derive `today()` / `seconds_until_tomorrow()` from `utc_now()`.
-  - All 41 files with direct wall-clock reads and 19 files with direct monotonic/perf-counter
-    reads in `src/mendari/` — route through `core/clock.py` (`providers/deadline.py:_now` wraps
-    `clock.monotonic()`). Keep `core/patterns.py`'s 5 `time.thread_time()` calls explicitly
-    documented as CPU time.
+    `monotonic()`, `perf_counter()`, `override(utc=..., monotonic=..., chain_uses_clock=False)`
+    (supporting both `ContextVar` and process-wide multi-thread simulation mode), and derive
+    `today()` / `seconds_until_tomorrow()` from `utc_now()`.
+  - All 41 files with direct wall-clock calls (81 sites), 19 files with monotonic/perf-counter
+    calls (51 sites; keeping `core/db.py:_Watchdog`'s 2 OS socket-timeout reads explicitly
+    exempted so virtual clock jumps never kill live Postgres sockets), and the **5 non-call
+    default-argument bindings** (`evals/store_jobs.py:280`, `server/cds_clients.py:213`,
+    `server/recalls.py:162`, `server/system.py:1267`, `standards/bulk.py:72`) — route through
+    `core/clock.py` (resolving defaults at call time so `clock.override()` applies;
+    `providers/deadline.py:_now` delegates to `clock.monotonic()`). Keep `core/patterns.py`'s 5
+    `time.thread_time()` calls explicitly exempted as a thread CPU meter.
+  - Migrate/align the 16 existing test files monkeypatching module-level clock symbols
+    (`test_session_store.py`, `test_smart.py`, `test_smart_sealing.py`, `test_sessions.py`,
+    `test_monitor_cron.py`, `test_signed_checkpoint.py`, `test_rate_limit_cost.py`,
+    `test_job_claim.py`, `test_job_held.py`, `test_packet.py`, `test_epic_data_fit.py`,
+    `test_registry_tokens.py`, `tests/browser/test_agent_store.py`, and related suites).
   - `src/mendari/core/audit/_chain.py` (`_append_many`) and `src/mendari/hub/registry.py`
-    (`_append`) — fetch `(hash, prev_at, db_now)` in the existing single head-read statement
-    (Postgres `clock_timestamp()` / SQLite `strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')`),
-    monotonically clamped against `prev_at`, respecting `clock.override(chain_uses_clock=True)`
-    only when explicitly set.
-  - `tests/test_clock_source.py` (new) — AST walk of `src/mendari/` failing on any direct clock
-    call outside `core/clock.py` (only `core/patterns.py`'s `time.thread_time` exempted); tests
-    verifying `clock.override()` moves `utc_now()`, `today()`, `seconds_until_tomorrow()`, and
-    `monotonic()` consistently; multi-instance clock-skew test (+60 s vs -60 s Python clocks)
-    proving chained timestamps on SQLite and Postgres follow the database clock monotonically;
-    NTP-backwards clamp test proving `created_at` never moves backwards below `prev_at`.
-- **Verification:** `pytest tests/test_clock.py tests/test_clock_source.py tests/test_audit_integrity.py tests/test_registry_chain.py tests/test_round_trips.py` on SQLite and Postgres 16.16 + `lint-imports` + `MENDARI_LOCK_RATCHET=check`.
+    (`record_event`) — replace the single head `SELECT` with one `LEFT JOIN` query returning
+    `(hash, prev_at, db_now)` in 1 backward PK index scan (Postgres `clock_timestamp()`, SQLite
+    `strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')`), monotonically clamped against `prev_at` via
+    `datetime.fromisoformat` (stamping `prev_at` verbatim when `prev_at > db_now`; all entries in
+    a batch share the clamped timestamp), honoring `chain_uses_clock=True` only when explicitly
+    set.
+  - `tests/test_clock_source.py` (new) — AST walk of `src/mendari/` inspecting ALL `ast.Attribute`
+    and `ast.Name` references to banned clock functions (not only `ast.Call`), allowing only the
+    2 pinned exemptions (`core/patterns.py` `thread_time` and `core/db.py:_Watchdog` `monotonic`)
+    and non-clock primitives (`datetime.fromtimestamp`, `time.sleep`); multi-instance clock-skew
+    test (+60 s vs -60 s Python clocks) on SQLite and Postgres proving chained timestamps follow
+    the database clock monotonically; NTP-backwards & mixed-precision clamp tests.
+- **Verification:** `pytest tests/test_clock.py tests/test_clock_source.py tests/test_audit_integrity.py tests/test_registry_chain.py tests/test_round_trips.py tests/browser/test_agent_store.py` + affected 16 test files on SQLite and Postgres 16.16 + `lint-imports` + `MENDARI_LOCK_RATCHET=check`.
 
-#### Task 2: Fuzzing every parser of untrusted input
+#### Task 2: Fuzzing every parser of untrusted input (split across 3 files for parallel CI)
 - **Files:**
-  - `tests/test_fuzz_parsers.py` (new) — Hypothesis fuzz targets covering all 10 untrusted parser
-    families enumerated in ADR-0031 §2, plus an inventory completeness test checking every parser
-    module is covered, `MENDARI_FUZZ_EXAMPLES` override, and deterministic CI profile (<30 s).
-  - `tests/fixtures/fuzz/` (new) — committed minimized regression corpus (including any bugs found
-    during fuzzing, fixed test-first!).
-- **Verification:** `pytest tests/test_fuzz_parsers.py -v` (confirm runtime <30 s, 0 crashes/hangs;
-  run locally with `MENDARI_FUZZ_EXAMPLES=2000` once to hunt for real parser edge bugs before
-  settling the CI default).
+  - `tests/test_fuzz_core_parsers.py` (new) — `core/agent.py` (`parse_yaml`, `parse_json`,
+    `load_agent`), `core/origin.py` (`shape_problem`, `long_text`), `core/patterns.py`,
+    `core/templates.py`, `core/workflow_runs.py`, `core/text.py`, `core/phi.py`, `core/checkpoint.py`.
+  - `tests/test_fuzz_standards_parsers.py` (new) — `standards/fhir_structure.py`,
+    `standards/fhir.py`, `standards/fhir_search.py`, `standards/search.py`, `standards/us_core.py`,
+    `standards/cds_hooks.py`, `standards/oidc.py`, `standards/smart.py`, `standards/bulk.py`.
+  - `tests/test_fuzz_server_hub_parsers.py` (new) — `server/shared.py`, `server/auth.py`,
+    `server/backend_services.py`, `server/cds_clients.py`, `server/scopes.py`, `server/origin.py`,
+    `server/limits.py`, `server/security_log.py`, `server/audit_routes.py`, `providers/agent.py`,
+    `providers/llm.py`, `providers/http.py`, `hub/archive.py`, `hub/site_reports.py`,
+    `hub/site_signing.py`, `hub/evaluations.py`, `hub/acceptance.py`, `hub/yank.py`,
+    `hub/checkpoint.py`, `mcp.py`, plus an inventory completeness test.
+  - `tests/fixtures/fuzz/` (new) — committed minimized regression corpus (fixing any real parser
+    bugs uncovered during local `MENDARI_FUZZ_EXAMPLES=1000` sweeps test-first).
+- **Verification:** `pytest tests/test_fuzz_*_parsers.py -v` (<15 s per file under `loadscope`).
 
-#### Task 3: Contract-driven API testing from `app.openapi()`
+#### Task 3: Contract-driven API testing from `app.openapi()` across all 4 modes
 - **Files:**
-  - `tests/test_openapi_contract.py` (new) — validates `app.openapi()` schemas across open mode,
-    sign-in mode, and memberships mode; exercises every documented operation against the ASGI app
-    with schema-derived valid and boundary/invalid inputs; asserts 0 unhandled 500s, schema-valid
-    responses, standard error envelopes (`detail` + `request_id` + `X-Request-Id`), zero echoed
-    input text in 4xx/5xx bodies, and 100% route accounting (exercised or explicitly exempted).
-- **Verification:** `pytest tests/test_openapi_contract.py -v` (<20 s).
+  - `tests/test_openapi_contract.py` (new) — validates `app.openapi()` schemas across all 4 modes:
+    (1) open (88 ops), (2) sign-in `claims` (88 ops), (3) memberships + `encrypt` (103 ops),
+    (4) memberships + `encrypt` + `MENDARI_REGISTRY=on` + `MENDARI_AGENT_STORE=on` +
+    `MENDARI_REGISTRY_REVIEW_ORG` (167 ops). Stubs outbound providers (zero network calls).
+    Exercises every documented operation (except small named exemptions with explicit reasons),
+    asserting: 0 unhandled 500s; schema-valid JSON on `/api/*` and `/registry/*` (and empty bodies
+    on 204 / valid NDJSON on exports); FHIR R4 structural validation (`fhir_structure.py`) on
+    `/fhir/*` responses including `OperationOutcome` errors; `{"detail", "request_id"}` on `/api/*`
+    errors; `X-Request-Id` on all responses; zero echoed request-body or query-parameter input
+    values in any 4xx/5xx body.
+- **Verification:** `pytest tests/test_openapi_contract.py -v` (<25 s).
 
-#### Task 4: Review & action stateful machine + Python reference model
+#### Task 4: Review & action stateful machine and Python reference model (split SQLite/Postgres)
 - **Files:**
   - `tests/sim/__init__.py` and `tests/sim/reference_model.py` (new) — pure-Python reference model
-    for decisions (live/shadow, workflow runs, holds), reviews, held texts, held actions,
-    post-decision action requests, outcomes, and feedback, plus `check_hold_order(events)`
-    (shared with the simulator and ready for E4's `audit verify`).
-  - `tests/test_state_machine.py` (new) — Hypothesis `RuleBasedStateMachine` driving randomized
-    operation sequences against real `Decision` + `AuditStore` on both SQLite and Postgres 16.16,
-    asserting step-by-step equivalence with `reference_model.py` and `store.verify()["ok"] is True`.
-- **Verification:** `pytest tests/test_state_machine.py -v` on SQLite and Postgres 16.16 (<35 s).
+    covering decisions (live/shadow, workflow runs, holds), reviews, held texts, held actions,
+    post-decision action requests, outcomes, and feedback, plus `check_hold_order(events, decisions_by_id)`
+    checking both automated `decision.created` (`outcome == AUTO`) and automated `action.proposed`
+    (`disposition == "released"`).
+  - `tests/test_state_machine_sqlite.py` and `tests/test_state_machine_postgres.py` (new) —
+    Hypothesis `RuleBasedStateMachine` driving randomized operation sequences against real
+    `Decision` + `AuditStore` with fixture held-text/action counts bounded to <= 2 each (staying
+    within `lock_ratchet.json`'s 22-statement cap on `_Decisions.record` and 11 on
+    `_Review.resolve_review`), asserting step-by-step equivalence with `reference_model.py` and
+    `store.verify()["ok"] is True`.
+- **Verification:** `pytest tests/test_state_machine_sqlite.py tests/test_state_machine_postgres.py -v`
+  on SQLite and Postgres 16.16 with `MENDARI_LOCK_RATCHET=check`.
 
 ---
 
-### Phase 2 — Fail points, deterministic simulator, PHI-free telemetry & SLOs (Tasks 5–8)
+### Phase 2 — Fail points, deterministic simulator, PHI-free telemetry & daily SLOs (Tasks 5–8)
 
-#### Task 5: Zero-overhead fail points (`core/failpoints.py`) & seeded IDs (`core/ids.py`)
+#### Task 5: Zero-overhead fail points (`core/failpoints.py`), seeded IDs (`core/ids.py`), and `core/db.py` simulation hooks
 - **Files:**
-  - `src/mendari/core/failpoints.py` (new) — `_ENABLED` fast path, named point registry, scoped
-    `install(...)` context manager, error/crash injection, yield callback hook.
-  - `src/mendari/core/ids.py` (new) — `uuid4()`, `token_hex()`, `urandom()` with context/scoped
-    `seeded(seed)` override (production always uses stdlib `uuid`/`secrets`/`os.urandom`).
-  - Minimal hooks in `src/mendari/core/db.py` (session open, statement before/after, commit
-    before/after, plus non-waiting lock simulation hook), `src/mendari/core/decision.py`
-    (`ids.uuid4()`, `decision.hold.after_read`, `decision.record.before/after`),
-    `src/mendari/core/audit/_governance.py` / `_feedback.py` / `core/actions.py` / `core/phi.py`
-    (routed through `core/ids.py`), `src/mendari/providers/http.py`,
-    `src/mendari/standards/fhir_client.py`, and `src/mendari/alerts.py`.
-  - `tests/test_failpoints.py` (new) — verifies zero-overhead disabled path, pre-commit rollback,
-    post-commit dropped answer, upstream failure injection, and seeded ID determinism.
+  - `src/mendari/core/failpoints.py` (new) — `_ENABLED = False` fast path, named fail-point
+    registry, scoped `install(...)` context manager, error/crash injection, scheduler yield callback.
+  - `src/mendari/core/ids.py` (new) — `uuid4()`, `token_hex(nbytes)`, `token_bytes(nbytes)`,
+    `token_urlsafe(nbytes)` (no unused `urandom()`), with `seeded(seed)` override; route
+    `core/decision.py`, `core/actions.py`, `core/phi.py`, `core/session_seal.py`, `core/written.py`,
+    `core/audit/_notes.py`, `core/audit/_governance.py`, `core/audit/_feedback.py` through it.
+  - `src/mendari/core/db.py` — fail-point hooks (`db.session.open`, `db.statement.before/after`,
+    `db.commit.before/after`), Postgres simulation non-waiting lock path draining
+    `while cursor.nextset():` on `pg_try_advisory_xact_lock` and rolling back + exiting
+    `pool.connection()` before yielding on `acquired=False`, explicit `busy_s is None` handling +
+    file-WAL non-blocking mode for SQLite, and `db.retried()` simulation jitter/yield hook.
+  - `src/mendari/core/decision.py` — `decision.hold.after_read` (around line 968),
+    `decision.authorize.after_hold_read` (around line 613), `decision.record.before/after`.
+  - `src/mendari/server/serving.py` — optional `recall_background: bool = True` on `build_serving`
+    so simulator instances spawn zero background `RecallWatch` threads.
+  - `src/mendari/providers/http.py`, `src/mendari/standards/fhir_client.py`, `src/mendari/alerts.py`
+    — upstream fail points (`upstream.provider.*`, `upstream.fhir.*`, `upstream.alert.*`).
+  - `tests/test_failpoints.py` (new) — disabled fast path, pre-commit rollback, post-commit
+    dropped answer, upstream failure injection, seeded ID/nonce/note_ref determinism.
 - **Verification:** `pytest tests/test_failpoints.py tests/test_round_trips.py` on SQLite &
   Postgres 16.16 + `lint-imports` + `MENDARI_LOCK_RATCHET=check`.
 
-#### Task 6: Deterministic baton simulator, real hold-fault reproduction, and planted-fault suite
+#### Task 6: Deterministic baton simulator, live 0.3.0 hold-fault reproduction, and 6 planted faults
 - **Files:**
-  - `tests/sim/scheduler.py` and `tests/sim/simulator.py` (new) — deterministic baton scheduler
-    driving concurrent workers (`decide`, `hold_automation`, `lift_hold`, `resolve_review`,
-    `authorize_action`, multi-instance `Serving` `hold_cache`, crash + restart) on both SQLite
-    (`timeout=0`, non-blocking lock) and Postgres (`pg_try_advisory_xact_lock`, short row-lock
-    timeout) from `random.Random(seed)`.
-  - `tests/sim/seeds.json` (new) — committed regression seeds (including fixed seeds that
-    reproduce both unmodified 0.3.0 hold faults on SQLite and Postgres).
-  - `tests/test_simulator.py` (new) — runs seeded scenarios on SQLite and Postgres, proves
-    identical trace + chain-head replay when a seed runs twice, proves unmodified 0.3.0
-    single-instance TOCTOU and cross-instance `HOLD_SECONDS` cache hold faults are caught by
-    `check_hold_order(events)`.
-  - `tests/test_simulator_faults.py` (new) — injects all 6 planted faults (`PF-1` through `PF-6`)
-    one at a time and asserts the simulator catches **all 6** on CI.
-  - Lightweight formal-model feasibility spike (`notes/engineering.md:378-380`): verify 1,000
-    simulator traces against `reference_model.py` (and document whether a separate formal spec
-    tool adds signal or stays a note for E4).
+  - `tests/sim/scheduler.py` and `tests/sim/simulator.py` (new) — seeded baton scheduler driving
+    concurrent workers (`decide`, `authorize_action`, `hold_automation`, `lift_hold`,
+    `resolve_review`, multi-instance `build_serving(recall_background=False)` `held` closure, crash
+    + restart) on file-based SQLite WAL and Postgres 16.16 (`Bounds(readers=max(8, n+2),
+    writers=max(4, n), lock_s=0.001)`), stepping simulated monotonic and wall clocks per tick so
+    `latency_ms` and chain hashes are bitwise deterministic.
+  - `tests/sim/seeds.json` (new) — committed regression seeds (including fixed seeds reproducing
+    all 3 live 0.3.0 hold faults on SQLite and Postgres).
+  - `tests/test_simulator.py` (new) — proves identical trace + chain-head replay on twice-run seeds
+    (SQLite & Postgres) and proves `check_hold_order(events, decisions_by_id)` catches all 3 live
+    0.3.0 hold faults from committed seeds.
+  - `tests/test_simulator_faults.py` (new) — injects all 6 planted faults (`PF-1` on Postgres,
+    `PF-2`–`PF-6` on SQLite & Postgres) strictly from test code (zero production branches) and
+    asserts all 6 are caught.
 - **Verification:** `pytest tests/test_simulator.py tests/test_simulator_faults.py -v` on SQLite
-  and Postgres 16.16 (<45 s).
+  and Postgres 16.16 + `MENDARI_LOCK_RATCHET=check`.
 
 #### Task 7: PHI-free OpenTelemetry traces & metrics, W3C trace context, and PHI canary
 - **Files:**
-  - `src/mendari/core/telemetry.py` (new) — allow-listed `SPAN_ATTRIBUTES` and `METRIC_ATTRIBUTES`,
-    `start_span(...)`, metric helpers (`record_http`, `record_decision`, `record_provider`,
-    `record_db_session`, `record_store_busy`, `record_shed`), W3C `inject_trace_headers(...)` and
-    `extract_trace_context(...)` via `opentelemetry-api` alone.
+  - `src/mendari/core/telemetry.py` (new) — aligned `SPAN_ATTRIBUTES` and `METRIC_ATTRIBUTES`
+    allow-lists, `start_span(..., record_exception=False, set_status_on_exception=False)` setting
+    only `mendari.error.type` and `Status(StatusCode.ERROR, type(exc).__name__)` on exceptions,
+    `telemetry.override(tracer_provider=..., meter_provider=...)` context override (avoiding OTel's
+    global `Once` guard in xdist workers), W3C `extract_trace_context` / `inject_trace_headers`
+    gated on `span.get_span_context().is_valid`, metric helpers with `MAX_METRIC_AGENTS = 64`
+    cardinality cap and `mendari.org` excluded from high-volume metrics. Zero Starlette/`server`
+    imports.
   - Instrumentation hooks in `src/mendari/server/security_log.py` (ASGI request span + HTTP
-    metrics), `src/mendari/core/decision.py` (decision span + metrics), `src/mendari/core/db.py`
-    (exclusive-session span + `store.busy` metric), `src/mendari/providers/http.py` /
-    `src/mendari/standards/fhir_client.py` / `src/mendari/alerts.py` (upstream span + W3C
-    `traceparent` injection when recording), and `src/mendari/server/capacity.py` (`decide.shed`
-    metric).
+    metrics), `src/mendari/core/decision.py` (decision span + metrics AND provider span +
+    `mendari.provider.calls` around `provider.answer(inputs)`), `src/mendari/core/db.py`
+    (exclusive-session span + `mendari.db.sessions` / `mendari.store.busy`),
+    `src/mendari/server/capacity.py` (`mendari.decide.shed`), and `src/mendari/providers/http.py`,
+    `src/mendari/standards/fhir_client.py`, `src/mendari/alerts.py` (W3C `traceparent` injection).
   - `tests/support/otel_capture.py` (new) — in-process recording `TracerProvider`/`MeterProvider`
-    implementing `opentelemetry-api` ABCs (zero new dependencies).
-  - `tests/test_telemetry_canary.py` (new) — verifies all required spans, metrics, allow-list
-    enforcement, W3C `traceparent` extraction/injection, no-SDK overhead/header neutrality, and
-    the full PHI canary matrix across `off`, `hash`, and `encrypt` modes (0 leaks in logs, spans,
-    metrics, or error bodies).
+    implementing `opentelemetry-api` ABCs and delegating `start_as_current_span` through
+    `opentelemetry.trace.use_span` (zero new dependencies).
+  - `tests/test_telemetry_canary.py` (new) — tests all required spans & metrics, allow-list
+    enforcement, all 3 W3C `traceparent` modes (no SDK + no header, no SDK + incoming header,
+    recording provider), one isolated subprocess test verifying global `trace.set_tracer_provider`
+    / `metrics.set_meter_provider`, and the full PHI canary matrix across `off`, `hash`, and
+    `encrypt` (including an exception carrying the canary in `str(exc)` escaping a span).
 - **Verification:** `pytest tests/test_telemetry_canary.py tests/test_security_log.py tests/test_held_texts.py tests/test_no_text_in_fhir_answers.py` + `lint-imports`.
 
-#### Task 8: Daily service levels, docs, standard update, and full-wave verification
+#### Task 8: Daily service levels, standard update, docs, and full-wave verification
 - **Files:**
-  - `src/mendari/core/slo.py` (new) and `src/mendari/core/audit/_statistics.py` — compute daily
-    service-level indicators per local day (`core/clock.py`) from existing tables (`decisions`,
-    `monitor_runs`, `audit_events`), zero schema change.
-  - `src/mendari/server/system_routes.py` (`GET /api/system/slo`) and `src/mendari/cli.py`
-    (`mendari system slo`) — operator-scoped read-only access; zero PHI.
-  - `tests/test_slo.py` (new) — unit, API auth/tenancy, CLI, and PHI-canary tests for daily SLOs.
-  - `docs/engineering-standard.md` and `tests/test_engineering_standard.py` — update statements 1,
-    11, and 12 (`STILL_TO_HOLD`: `14 -> 12`).
-  - `docs/decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md` — record measured
-    benchmark, CI minutes, and any "What building it found" notes; update status at merge.
-  - `notes/engineering.md`, `tasks/todo.md`, `CHANGELOG.md` (`## Unreleased`).
+  - `src/mendari/core/slo.py` (new, pure computation outside `core/audit/`) and
+    `src/mendari/core/audit/_statistics.py` (`daily_service_levels(days=7)`): scoped by `_scope()`
+    when `tenancy.current()` is set (deployment-wide on CLI/open mode, optional `org` on CLI),
+    `days` bounded `1..90`, reading `decisions` (recorded availability `COALESCE(provider_errors, 0) = 0`,
+    Postgres `percentile_cont` / bounded SQLite percentiles, outcomes, pending backlog/age),
+    `monitor_days` (`null` beyond `MONITOR_KEPT_DAYS = 7`), and O(1) audit continuity
+    (`audit_events ORDER BY seq DESC LIMIT 1` on CLI/open, `system_runs` / `audit_checkpoints`
+    tenant-safe on HTTP).
+  - `src/mendari/server/auth.py` (map `("GET", "/api/system/slo")` to `operate`),
+    `src/mendari/server/system_routes.py` (`GET /api/system/slo`, `days: int = Query(default=7, ge=1, le=90)`),
+    `src/mendari/cli.py` (`mendari system slo --db ... --days 7 [--org ...]`).
+  - `tests/test_slo.py` (new) + route-exhaustiveness updates in `tests/test_auth.py`,
+    `tests/test_memberships.py`, `tests/test_two_organizations.py`, `tests/test_system_routes.py`.
+  - `docs/engineering-standard.md`, `tests/test_engineering_standard.py` (`STILL_TO_HOLD: 14 -> 12`),
+    `docs/decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md` (measured figures +
+    "What building it found"), `notes/engineering.md`, `tasks/todo.md`, `CHANGELOG.md`
+    (`## Unreleased`).
 - **Verification:**
   - Demo agent evaluation: **326 of 600** automated unchanged.
   - `scripts/bench_chain.py --check tests/baselines/bench_chain.json` + `tests/test_round_trips.py`
@@ -184,6 +227,6 @@ After Tasks 1–8 pass locally and on CI:
 2. Fix all findings test-first and re-check until clean (0 defects, 0 nits).
 3. All 37+ CI checks green (including `coverage`, `mutation`, `round-trips`, `browser`,
    `older-releases`).
-4. Since Wave E2 changes no database schema (`mendari-engine/3` unchanged), merge into `main`
+4. Because Wave E2 changes no database schema (`mendari-engine/3` unchanged), merge into `main`
    once clean and green; release version bump can ride with E2 or combine with E3/E4 per owner's
    preference.
