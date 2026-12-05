@@ -7,7 +7,8 @@ nothing here needs a table: what must last for years (who read an input, who cha
 client or an approval) is in the hash chain already; this is for incident response.
 
 **Fields come from an allow-list** (`FIELDS`), and anything else is dropped by the formatter:
-`ts`, `event`, `outcome`, `reason` (a fixed code), `request_id`, `method`, `route` (the route's
+`ts`, `event`, `outcome`, `reason` (a fixed code), `request_id`, `method` (one a server knows,
+else `_OTHER`: a client may send any word as one), `route` (the route's
 template, `/api/audit/{decision_id}`: never the raw path or its query), `status`, `actor` (a
 `Principal.id`: `user:<hash>`, `key:<id>`, `client:<id>`, `ehr:<hash>` (an EHR launch),
 `cds:<id>` (a CDS client's verified token), `open` or `anonymous`), `org`, `ip`,
@@ -123,7 +124,7 @@ from starlette.routing import BaseRoute, Match, Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mendari.core import clock
-from mendari.core.telemetry import UNOBSERVED, server_request
+from mendari.core.telemetry import UNOBSERVED, http_method, server_request
 
 LOGGER = "mendari.security"
 FIELDS = (
@@ -359,7 +360,8 @@ class RequestLog:
         logged = path.startswith(self.logged_prefixes) and path not in NOT_LOGGED
         context = {
             "request_id": rid,
-            "method": scope["method"],
+            # A method no server knows is the caller's own word: named `_OTHER`, never logged.
+            "method": http_method(scope["method"]),
             "route": route_template(self.routes(), scope),
             "ip": self.ip_of(Request(scope)),
         }

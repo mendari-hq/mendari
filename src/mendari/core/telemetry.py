@@ -299,6 +299,13 @@ _PROPAGATOR: Final = TraceContextTextMapPropagator()
 _TRACEPARENT: Final = "traceparent"
 
 
+def http_method(method: str) -> str:
+    """A request's method as a span, a metric and the security log name it: itself where it is
+    one a server knows, `_OTHER` for any other. A method is the caller's text: a client may
+    send any token as one."""
+    return method if method in _METHODS else _OTHER_METHOD
+
+
 # -- who listens -----------------------------------------------------------------------------
 
 
@@ -651,7 +658,7 @@ class _Request(_Watched):
         org: Callable[[], str | None],
     ):
         super().__init__(meters)
-        self._method = method if method in _METHODS else _OTHER_METHOD
+        self._method = http_method(method)
         self._route, self._parent, self._org = route, parent, org
         self._status = 500
 

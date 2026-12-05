@@ -410,8 +410,9 @@ def test_trace_context(case: tuple[str, str]) -> None:
     flags, in the standard's first form, whatever else the caller's held."""
     method, sent = case
     found = telemetry.extract_trace_context(sent)
+    passed: dict[str, str] = {}
     with telemetry.server_request(method, None, traceparent=sent, org=lambda: None):
-        passed = telemetry.inject_trace_headers({})
+        telemetry.inject_trace_headers(passed)
     assert (found is None) == (passed == {})
     if found is not None:
         assert set(passed) == {"traceparent"}

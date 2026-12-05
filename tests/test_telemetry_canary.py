@@ -25,47 +25,76 @@ The listener is `tests/support/otel_capture.py`. Everything is synthetic.
 
 from __future__ import annotations
 
+import ast
 import json
+import logging
+import os
+import re
+import socket
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, get_type_hints
 
 import httpx
 import pytest
 from fastapi import HTTPException
+from fastapi.telemetry import TelemetryConfig
 from fastapi.testclient import TestClient
 from opentelemetry import metrics, trace
 from opentelemetry.trace import SpanKind, StatusCode
 
 from mendari import AuditStore
 from mendari import alerts as alerts_module
+from mendari.core import decision as decision_module
 from mendari.core import telemetry
 from mendari.core.decision import Decision
 from mendari.errors import OutOfTime, StoreBusy, WriterFenced
 from mendari.providers.agent import AgentProvider
+from mendari.server import errors as server_errors
 from mendari.server.app import create_app
 from mendari.server.capacity import ModelWork, Slot
 from tests.conftest import (
     CALM_ANSWERS,
     CALM_URL,
     CALM_VERSION,
+    DEMO_AGENT_DIR,
+    HASH_KEY_B64,
+    PHI_KEY_B64,
     TRIAGE_DIR,
     encrypt_mode,
     encrypted_store,
     message,
+    releasing,
+    security_lines,
     signed_in,
 )
+from tests.support import cds_messages, otel_capture
 from tests.support.cds_messages import HOOK, message_ehr
 from tests.support.chart_ehr import ChartEhr
 from tests.support.otel_capture import Capture, SpanRecord
+from tests.support.timing import time_bound
+from tests.test_openapi_contract import MARKER, sample
 
+ROOT = Path(__file__).resolve().parents[1]
 CANARY = "zqcanary7f3k9d2mxw"  # letters and digits only: no encoding of it hides it
+# A second one, for where an id goes in a path. A lookup that finds nothing names the id it was
+# asked for in its 404 (ADR-0031, section 3: tracked apart, and never a body's or a query's
+# value), so an id's canary may be in such an answer, and nowhere else an input's may not be.
+PATH_ID = "zqpathid5h8n3v7c1r"
 
 
-def found(text: str, canary: str = CANARY) -> bool:
-    """Whether `text` holds the canary, whatever the case it was put in."""
-    return canary.lower() in text.lower()
+# A body's key that is a caller's own words, not a field's name: a refusal that says where a
+# body is wrong names fields, and shows any other key as `*` (`server/errors.py`,
+# `Decision.validate`).
+KEY = f"what {CANARY} said"
+
+
+def found(text: str, *canaries: str) -> bool:
+    """Whether `text` holds a canary (either, unless told which), whatever its case."""
+    return any(canary.lower() in text.lower() for canary in canaries or (CANARY, PATH_ID))
 
 
 @pytest.fixture
@@ -779,8 +808,9 @@ def test_with_an_sdk_and_no_traceparent_a_trace_starts_here(
 def test_a_traceparent_that_is_not_valid_is_no_trace(sent: str, heard: Capture) -> None:
     assert telemetry.extract_trace_context(sent) is None
     assert telemetry.extract_trace_context(None) is None
+    upstream: dict[str, str] = {}
     with telemetry.server_request("GET", "/api/audit", traceparent=sent, org=lambda: None):
-        assert telemetry.inject_trace_headers({})["traceparent"].split("-")[1] != TRACE_ID
+        assert telemetry.inject_trace_headers(upstream)["traceparent"].split("-")[1] != TRACE_ID
     (request,) = heard.of(SpanKind.SERVER)
     assert request.parent is None and not found(heard.text())
 
@@ -836,3 +866,702 @@ def test_a_provider_named_in_the_environment_that_does_not_load_stops_nothing(
     assert not telemetry.listening()
     assert client.post(DECIDE, json=message("a refill, please")).status_code == 200
     assert "Failed to load configured provider" in caplog.text
+
+
+# -- nothing else speaks to OpenTelemetry ------------------------------------------------------
+
+SRC = ROOT / "src" / "mendari"
+MODULE = SRC / "core" / "telemetry.py"
+
+
+def calls(tree: ast.AST, method: str) -> list[ast.Call]:
+    """Every call of a method of that name in a module: `anything.<method>(...)`."""
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == method
+    ]
+
+
+def test_only_the_telemetry_module_names_opentelemetry() -> None:
+    """A span started or an attribute set anywhere else would pass no allow-list. So no other
+    module of the package so much as names the library: not to import it, not in a string."""
+    naming = sorted(
+        path.relative_to(SRC).as_posix()
+        for path in SRC.rglob("*.py")
+        if "opentelemetry" in path.read_text(encoding="utf-8")
+    )
+    assert naming == ["core/telemetry.py"]
+    imported = {
+        (node.module if isinstance(node, ast.ImportFrom) else alias.name) or ""
+        for node in ast.walk(ast.parse(MODULE.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in node.names
+    }
+    # And it stands below the server: plain texts and numbers in, no request, no route.
+    assert not [name for name in imported if name.startswith(("starlette", "fastapi"))]
+    assert {name for name in imported if name.startswith("mendari")} == {
+        "mendari",  # its version, read when a tracer is first made
+        "mendari.core",  # the clock and the organization acted for
+        "mendari.errors",
+    }
+
+
+def test_the_module_starts_every_span_one_way_and_says_nothing_past_the_allow_lists() -> None:
+    """The shape of `core/telemetry.py`, read from its source: one place starts a span, and
+    tells the API to record no exception; every attribute set goes through the filter, but the
+    error's type, set by name; nothing adds an event or a link, or records an exception."""
+    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
+    (started,) = calls(tree, "start_as_current_span")
+    told = {keyword.arg: ast.unparse(keyword.value) for keyword in started.keywords}
+    assert told["record_exception"] == told["set_status_on_exception"] == "False"
+    assert told["attributes"] == "_clean(attributes, SPAN_ATTRIBUTES)"
+    assert ast.unparse(started.args[0]) == "_text(name)"
+    for never in ("start_span", "record_exception", "add_event", "add_link", "update_name"):
+        assert calls(tree, never) == [], never
+    assert [ast.unparse(call) for call in calls(tree, "set_attributes")] == [
+        "self._span.set_attributes(_clean(attributes, SPAN_ATTRIBUTES))"
+    ]
+    assert [ast.unparse(call) for call in calls(tree, "set_attribute")] == [
+        "span.set_attribute(ERROR_TYPE, said)"
+    ]
+    # A status says an error and, of an exception, its type's name.
+    assert sorted(ast.unparse(call.args[0]) for call in calls(tree, "set_status")) == [
+        "Status(status_code=StatusCode.ERROR)",
+        "Status(status_code=StatusCode.ERROR, description=said)",
+    ]
+    # A measurement's attributes are filtered by its own instrument's list: the two places an
+    # instrument is given one, and the instruments are held nowhere else.
+    measured = [
+        ast.unparse(call)
+        for call in [*calls(tree, "add"), *calls(tree, "record")]
+        if isinstance(call.func, ast.Attribute)
+        and ast.unparse(call.func.value).startswith(("self._counters", "self._histograms"))
+    ]
+    assert measured == [
+        "self._counters[name].add(1, attributes=_clean(attributes, self._allowed[name]))",
+        "self._histograms[name].record(value, attributes=_clean(attributes, self._allowed[name]))",
+    ]
+    made = [*calls(tree, "create_counter"), *calls(tree, "create_histogram")]
+    assert sorted(ast.unparse(call.func) for call in made) == [
+        "meter.create_counter",
+        "meter.create_histogram",
+    ]
+
+
+def test_fastapis_own_telemetry_is_off_every_signal_of_it() -> None:
+    """What Mendari's apps are made with turns off each thing FastAPI's own instrumentation
+    does, by the names FastAPI gives them: one it adds is seen here."""
+    off = telemetry.FASTAPI_ARGUMENTS["telemetry"]
+    assert off == dict.fromkeys(
+        ("tracing", "metrics", "logs", "operation_spans", "auto_configure"), False
+    )
+    switches = {name for name, kind in get_type_hints(TelemetryConfig).items() if kind is bool}
+    assert switches == set(off)
+    for made in (SRC / "server" / "app.py", SRC / "hub" / "registry.py"):
+        (app,) = [
+            call
+            for call in ast.walk(ast.parse(made.read_text(encoding="utf-8")))
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "FastAPI"
+        ]
+        unpacked = [ast.unparse(k.value) for k in app.keywords if k.arg is None]
+        assert "FASTAPI_ARGUMENTS" in unpacked, made.name
+
+
+# -- the canary -------------------------------------------------------------------------------
+
+DEMO = "mendari/portal-message-agent"
+DEMO_DECIDE = f"/api/agents/{DEMO}/decide"
+DEMO_HOOK = "/cds-services/mendari.portal-message-agent"
+# Every header a caller may plant its words in but two: `X-Request-Id`, which is the caller's
+# own id for the request when it looks like one and is logged as that, by design; and a
+# credential, which is refused where it is read.
+PLANTED_HEADERS = {
+    "user-agent": f"agent/{CANARY}",
+    "referer": f"https://example.org/{CANARY}",
+    "x-forwarded-for": CANARY,
+    "x-custom": CANARY,
+    "cookie": f"theme={CANARY}",
+    "traceparent": CANARY,
+    "tracestate": f"vendor={CANARY}",
+    "baggage": f"patient={CANARY}",
+    "accept-language": CANARY,
+}
+
+
+def phi_mode(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Run under one PHI mode, with the test keys the mode needs."""
+    monkeypatch.setenv("MENDARI_PHI_MODE", mode)
+    if mode != "off":
+        monkeypatch.setenv("MENDARI_INPUT_HASH_KEY", HASH_KEY_B64)
+    if mode == "encrypt":
+        monkeypatch.setenv("MENDARI_PHI_KEY", PHI_KEY_B64)
+
+
+def drafting(request: httpx.Request) -> httpx.Response:
+    """The demo agent's service, which writes the canary into all an agent writes: its reasons,
+    its draft, the arguments of an action, its model's name and its own version."""
+    keys = [question["key"] for question in json.loads(request.content)["questions"]]
+    answers = {
+        "request": {"value": "other", "confidence": 0.62, "rationale": f"It says {CANARY}."},
+        "urgent_symptoms": {"value": "no", "confidence": 0.95, "rationale": CANARY},
+    }
+    body = {
+        "model": CANARY,
+        "service_version": CANARY,
+        "answers": {key: answers[key] for key in keys},
+        "actions": [
+            {"name": "assign_queue", "arguments": {"queue": CANARY}},
+            {"name": "send_acknowledgement", "arguments": {"template": "received"}},
+        ],
+        "outputs": {"acknowledgement": f"Thank you for your message, {CANARY}."},
+    }
+    return httpx.Response(200, json=body)
+
+
+def record_of(body: str) -> dict[str, Any]:
+    """A FHIR record of one message, the canary in its text, its narrative and its ids."""
+    narrative = {"status": "generated", "div": f"<div>{CANARY}</div>"}
+    sender = {
+        "resourceType": "Patient",
+        "id": "pat-1",
+        "birthDate": "1970-01-01",
+        "name": [{"family": CANARY, "given": [CANARY]}],
+        "text": narrative,
+    }
+    sent = {
+        "resourceType": "Communication",
+        "id": "msg-1",
+        "status": "completed",
+        "subject": {"reference": "Patient/pat-1", "display": CANARY},
+        "payload": [{"contentString": body}],
+        "text": narrative,
+    }
+    return {
+        "resourceType": "Bundle",
+        "type": "collection",
+        "entry": [{"resource": sent}, {"resource": sender}],
+    }
+
+
+def nothing_leaked(heard: Capture, *texts: str) -> None:
+    """The canary is in nothing a listener was given and in none of `texts`, and nothing it
+    was given is of a kind Mendari's telemetry never is (`Capture.problems`)."""
+    assert heard.problems(telemetry.SPAN_ATTRIBUTES, telemetry.METRIC_ATTRIBUTES) == []
+    assert not found(heard.text()), "the canary is in a span or a measurement"
+    for text in texts:
+        holding = [line[:400] for line in text.splitlines() if found(line)]
+        assert not holding, "the canary is in:\n" + "\n".join(holding[:5])
+
+
+def logged(capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> str:
+    """Every line the process wrote and every record a logger made since the last read: the
+    security log on stdout, anything on stderr, and each record's message and fields."""
+    out = capsys.readouterr()
+    records = [
+        f"{record.name} {record.getMessage()} {getattr(record, 'fields', '')} {record.exc_text}"
+        for record in caplog.records
+    ]
+    caplog.clear()
+    return "\n".join([out.out, out.err, *records])
+
+
+@pytest.fixture
+def canary_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[tuple[TestClient, list[httpx.Request], ChartEhr]]:
+    """A server under the PHI mode the test is run for, on the demo agent, whose service writes
+    the canary into all it writes, and the triage fixture, whose hook reads its record from an
+    EHR that holds the canary; what the service and the EHR were sent."""
+    phi_mode(monkeypatch, request.param)
+    _, asked = agent_service(monkeypatch, drafting)
+    sender = {**cds_messages.patient(), "name": [{"family": CANARY}]}
+    said = cds_messages.communication(1, f"Please refill my lisinopril. {CANARY}")
+    ehr = ChartEhr([sender, said], base=cds_messages.FHIR_BASE, token=cds_messages.TOKEN)
+    ehr.install(monkeypatch)
+    app = create_app(db_path=tmp_path / "a.db", agents_paths=[DEMO_AGENT_DIR, TRIAGE_DIR])
+    with TestClient(app, raise_server_exceptions=False) as served:
+        yield served, asked, ehr
+
+
+def refused(answers: list[Any]) -> str:
+    """The body and the headers of every answer that is an error's, a line each. An id a
+    lookup did not find is taken out of it: such an answer names the id it was asked for
+    (`PATH_ID`)."""
+    lines = []
+    for answer in answers:
+        if answer.status_code >= 400:
+            said = f"{answer.status_code} {answer.text} {dict(answer.headers)}"
+            lines.append(said.replace(PATH_ID, "").replace("\n", " "))
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize("canary_app", ["off", "hash", "encrypt"], indirect=True)
+def test_the_canary_is_in_no_span_metric_log_line_or_error(
+    canary_app: tuple[TestClient, list[httpx.Request], ChartEhr],
+    heard: Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A decision's whole life with the canary in every text it takes: what the patient wrote,
+    the record's narrative, what the agent drafted and proposed, a reviewer's note, an outcome,
+    feedback, a hold's reason, an approval's reference; then every way a caller's own words
+    arrive: a path, a query, a header, a method, a body that is refused."""
+    served, asked, ehr = canary_app
+    caplog.set_level(logging.INFO)  # what a host's own logging shows (server/security_log.py)
+    answers: list[Any] = []  # a TestClient's responses
+
+    def ask(method: str, url: str, **sent: Any) -> Any:
+        sent.setdefault("headers", PLANTED_HEADERS)
+        answer = served.request(method, url, **sent)
+        answers.append(answer)
+        return answer
+
+    said = {"message": {"subject": CANARY, "body": f"I need more of my pills. {CANARY}"}}
+    decided = ask("POST", DEMO_DECIDE, json=said)
+    assert decided.status_code == 200, decided.text
+    decision = decided.json()
+    # The control: the canary is where a text is. A person is handed the draft with it.
+    assert decision["outcome"] == "HUMAN_REVIEW" and found(decision["outputs"]["acknowledgement"])
+    assert found(json.dumps(decision["actions"])) and asked and found(asked[0].content.decode())
+    did = decision["id"]
+    held = ask("GET", f"/api/audit/{did}").json()
+
+    def noted(url: str, body: dict[str, Any]) -> None:
+        """Send something with a note. PHI mode `hash` keeps no free text, so it refuses the
+        note, and its words are then in what an error's body must not repeat; it is sent again
+        without, so that the decision's life goes on."""
+        answer = ask("POST", url, json=body)
+        if os.environ["MENDARI_PHI_MODE"] == "hash":
+            assert answer.status_code == 422, answer.text
+            answer = ask("POST", url, json={k: v for k, v in body.items() if k != "note"})
+        assert answer.status_code == 200, answer.text
+
+    review = {
+        "final_label": "other",
+        "reviewer": CANARY,
+        "note": f"Read and released. {CANARY}",
+        "texts": releasing(held),
+    }
+    noted(f"/api/review/{did}", review)
+    outcome = {"final_label": "refill", "source": CANARY}
+    assert ask("POST", f"/api/audit/{did}/outcome", json=outcome).status_code == 200
+    noted(f"/api/audit/{did}/feedback", {"rating": "down", "reporter": CANARY, "note": CANARY})
+    for name, arguments in (("assign_queue", {"queue": CANARY}), (CANARY, {"note": CANARY})):
+        asked_for = {"decision_id": did, "name": name, "arguments": arguments}
+        assert ask("POST", f"/api/agents/{DEMO}/actions", json=asked_for).status_code == 200
+    hold = ask("POST", "/api/holds", json={"agent_id": DEMO, "reason": f"Paused: {CANARY}"})
+    assert hold.status_code == 201, hold.text
+    # An approval, which an agent of this risk level is refused: its words are sent all the same.
+    approval = {"agent_id": DEMO, "reference": f"Minutes of {CANARY}", "approver": CANARY}
+    assert ask("POST", "/api/governance", json=approval).status_code == 409
+
+    record = record_of(f"Did my results come back? {CANARY}")
+    assert ask("POST", f"/api/agents/{DEMO}/fhir/decide", json=record).status_code == 200
+    operation = {
+        "resourceType": "Parameters",
+        "parameter": [{"name": "agent", "valueString": DEMO}, {"name": "data", "resource": record}],
+    }
+    assert ask("POST", "/fhir/$decide", json=operation).status_code == 200
+    hook = {
+        "hook": "mendari-message-received",
+        "hookInstance": "6b6a1c0e-6b0c-4a6e-9f3e-0d7c1c1e7a11",
+        "context": {"userId": "Practitioner/1", "patientId": "pat-1", "communicationId": "msg-1"},
+        "prefetch": {
+            "communication": record["entry"][0]["resource"],
+            "patient": record["entry"][1]["resource"],
+        },
+    }
+    assert ask("POST", DEMO_HOOK, json=hook).status_code == 200
+    reading, _ = message_ehr()  # the triage fixture's hook, its record read from the EHR
+    assert ask("POST", HOOK, json=reading).status_code == 200
+    assert ehr.requests, "the hook read nothing from the EHR"
+
+    # A caller's own words, each where a request can carry them, and each refused or not found.
+    for method, url, sent in (
+        ("GET", f"/api/audit/{PATH_ID}", {}),
+        ("GET", "/api/audit", {"params": {"agent_id": CANARY, "outcome": CANARY}}),
+        ("GET", "/fhir/Task", {"params": {"identifier": CANARY, "patient": CANARY}}),
+        ("GET", f"/fhir/Task/{PATH_ID}", {}),
+        ("POST", "/fhir/Task/_search", {"data": {"status": CANARY}}),
+        ("GET", f"/api/workflow-runs/{PATH_ID}", {}),
+        ("POST", f"/api/agents/{PATH_ID}/{PATH_ID}/decide", {"json": said}),
+        ("POST", DEMO_DECIDE, {"json": said, "params": {"after": CANARY}}),
+        ("POST", DEMO_DECIDE, {"json": said, "params": {"shadow": CANARY}}),
+        ("POST", DEMO_DECIDE, {"json": said, "headers": {"x-mendari-after": CANARY}}),
+        ("POST", DEMO_DECIDE, {"json": {"message": {"body": 7, KEY: CANARY}}}),
+        ("POST", DEMO_DECIDE, {"content": b'{"message": "' + CANARY.encode() + b'"'}),
+        ("POST", f"/api/review/{did}", {"json": {**review, "final_label": CANARY}}),
+        ("POST", "/api/holds", {"json": {"agent_id": CANARY, "reason": CANARY, KEY: CANARY}}),
+        ("GET", f"/no/such/{PATH_ID}", {"params": {CANARY: CANARY}}),
+        (CANARY.upper(), "/api/audit", {}),
+    ):
+        ask(method, url, **sent)
+    assert sum(answer.status_code >= 400 for answer in answers) >= 12  # refusals were made
+
+    # An exception whose message carries it, leaving each span in turn.
+    def raising(error: type[Exception]) -> Callable[..., Any]:
+        def raises(*_: Any, **__: Any) -> Any:
+            raise error(f"the patient wrote {CANARY}")
+
+        return raises
+
+    left: set[str] = set()  # the spans an exception left, by what each is a span of
+    for owner, name, error in (
+        (AuditStore, "_append_many", KeyError),  # inside the exclusive session that records
+        (AgentProvider, "answer", ZeroDivisionError),  # inside the slot
+        (AuditStore, "record", LookupError),  # inside the decision
+        (AuditStore, "query", RuntimeError),  # inside the request alone
+    ):
+        before = len(heard.spans)
+        with monkeypatch.context() as patched:
+            patched.setattr(owner, name, raising(error))
+            route = "/api/audit" if name == "query" else DEMO_DECIDE
+            failed = ask("GET" if name == "query" else "POST", route, json=said)
+        assert failed.status_code == 500, f"{name}: {failed.status_code} {failed.text}"
+        raised = [span for span in heard.spans[before:] if span.status is StatusCode.ERROR]
+        assert raised, name
+        for span in raised:  # its type, on the span and as its status, and no word of it
+            assert span.attributes["mendari.error.type"] == error.__name__, (name, span.name)
+            assert span.description == error.__name__ and span.events == []
+        left |= {span.name.split(" ")[0] for span in raised}
+    assert left == {"POST", "GET", "mendari.decision", "mendari.provider", "mendari.db.session"}
+
+    # Its kept input erased, where one is kept: under `hash` there is none to erase.
+    erased = ask("POST", f"/api/audit/{did}/erase", json={"reason": "request"})
+    assert erased.status_code == (422 if os.environ["MENDARI_PHI_MODE"] == "hash" else 200)
+
+    # Every signal was emitted, so the search below is of something.
+    assert {span.name for span in heard.spans} >= {
+        f"POST {DECIDE_ROUTE}",
+        "mendari.decision",
+        "mendari.provider",
+        "mendari.db.session",
+    }
+    assert {one.name for one in heard.measurements} >= set(INSTRUMENTS) - {
+        "mendari.store.busy",
+        "mendari.decide.shed",
+    }
+    upstream_trace = json.dumps([trace_headers(sent) for sent in [*asked, *ehr.requests]])
+    nothing_leaked(heard, logged(capsys, caplog), refused(answers), upstream_trace)
+    # What went upstream as a trace is this listener's own spans, never the caller's header.
+    assert all("traceparent" in sent.headers for sent in [*asked, *ehr.requests])
+    assert all("tracestate" not in sent.headers for sent in [*asked, *ehr.requests])
+
+
+@pytest.mark.parametrize("mode", ["off", "hash", "encrypt"])
+def test_every_documented_operation_with_the_canary_in_all_it_takes(
+    mode: str,
+    tmp_path: Path,
+    heard: Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The server's own description of itself, driven as its contract test drives it
+    (`tests/test_openapi_contract.py`), the canary in every path parameter, every query
+    parameter, every header and every text of every body: whatever a route does with what it
+    is sent, none of it is in a span, a measurement, a log line or an error's body."""
+    phi_mode(monkeypatch, mode)
+    caplog.set_level(logging.INFO)
+
+    def offline(*_: Any, **__: Any) -> Any:
+        pytest.fail("a route attempted a network connection")
+
+    monkeypatch.setattr(socket, "create_connection", offline)
+    monkeypatch.setattr(socket, "getaddrinfo", offline)
+    app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
+    document = app.openapi()
+    answers: list[Any] = []  # a TestClient's responses
+    with TestClient(app, raise_server_exceptions=False) as served:
+        for path, operations in document["paths"].items():
+            for method, operation in operations.items():
+                for planted in (False, True):
+                    url = re.sub(r"\{([^}]+)\}", PATH_ID, path)
+                    if not planted:  # the agent's own path, any other parameter the canary
+                        url = path.replace("{namespace}", "mendari-test").replace(
+                            "{name}", "triage"
+                        )
+                        url = re.sub(r"\{([^}]+)\}", PATH_ID, url)
+                    sent: dict[str, Any] = {}
+                    body = operation.get("requestBody", {}).get("content", {})
+                    if body:
+                        media, described = next(iter(body.items()))
+                        value = {KEY: CANARY, "message": {"body": CANARY, KEY: [CANARY]}}
+                        if not planted:  # a body of the route's own shape, the canary its texts
+                            shaped = sample(described.get("schema", {}), document)
+                            value = json.loads(json.dumps(shaped).replace(MARKER, CANARY))
+                        if media == "application/json":
+                            sent["json"] = value
+                        elif media == "application/x-www-form-urlencoded":
+                            sent["data"] = value if isinstance(value, dict) else {}
+                        else:
+                            sent["content"] = CANARY.encode()
+                    query = {
+                        parameter["name"]: CANARY
+                        for parameter in operation.get("parameters", [])
+                        if parameter["in"] == "query"
+                    }
+                    answers.append(
+                        served.request(
+                            method,
+                            url,
+                            params={**query, "probe": CANARY},
+                            headers=PLANTED_HEADERS,
+                            **sent,
+                        )
+                    )
+    assert len(answers) == 2 * 88 and not [a for a in answers if a.status_code >= 500]
+    requests = heard.of(SpanKind.SERVER)
+    assert len(requests) == len(answers) - 6  # all but the three probes, each asked twice
+    assert heard.total("mendari.http.requests") == len(requests)
+    routes = {span.attributes.get("http.route") for span in requests}
+    assert routes <= {None, *document["paths"]}, routes - set(document["paths"])
+    nothing_leaked(heard, logged(capsys, caplog), refused(answers))
+
+
+def test_a_refusal_names_fields_and_shows_a_callers_own_key_as_a_star(client: TestClient) -> None:
+    """Where a body is wrong is said by its fields' names. A key that is not shaped like one
+    is the caller's own words: shown as `*`, in a JSON refusal and in a FHIR one, by the rule
+    a decision's reasons show a key by."""
+    assert server_errors._FIELD.pattern == decision_module._KEY.pattern.removeprefix("^")
+    body = {"feedback": 7, KEY: {"deep": CANARY}, "extension": [CANARY]}
+    answer = client.post("/cds-services/mendari-test.triage/feedback", json=body)
+    assert answer.status_code == 422 and not found(answer.text)
+    places = [problem["loc"] for problem in answer.json()["detail"]]
+    assert sorted(places) == [["body", "*"], ["body", "extension"], ["body", "feedback"]]
+    assert server_errors._place(("body", KEY, 3, True, "a-field_9", "x" * 65, None)) == [
+        "body",
+        "*",
+        3,
+        "*",
+        "a-field_9",
+        "*",
+        "*",
+    ]
+    fhir = client.post("/fhir/Task/_search", data={"_count": CANARY})
+    assert fhir.status_code == 400 and not found(fhir.text)
+
+
+def test_the_security_log_names_a_method_no_server_knows_as_other(
+    client: TestClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A method is a caller's text: the access line says `_OTHER` for one no server knows, as
+    the span does, and the method itself for one it does."""
+    capsys.readouterr()
+    client.request(CANARY.upper(), "/api/audit")
+    client.request("QUERY", "/api/audit")
+    client.get("/api/audit")
+    lines = security_lines(capsys.readouterr().out)
+    assert [line["method"] for line in lines] == ["_OTHER", "QUERY", "GET"]
+    assert not found(json.dumps(lines))
+
+
+def test_a_callers_request_id_is_logged_as_the_id_it_is_and_is_on_no_span(
+    client: TestClient, heard: Capture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The one header whose value is kept: a well-formed `X-Request-Id` is the request's id,
+    in the access line and on the answer, so that a caller finds its own request. It is an id
+    of the caller's choosing, as a trace's is, and telemetry has no place for it."""
+    capsys.readouterr()
+    answer = client.get("/api/audit", headers={"x-request-id": CANARY})
+    assert answer.headers["x-request-id"] == CANARY
+    (line,) = security_lines(capsys.readouterr().out)
+    assert line["request_id"] == CANARY
+    assert heard.spans and not found(heard.text())
+
+
+# -- with the process's own providers, as a deployment sets them --------------------------------
+
+# What a deployment does: sets its SDK's providers as the process's, then serves. Run in a
+# process of its own, since the API lets a process set them once. The same process then makes
+# a plain FastAPI app with its own telemetry left on: the control, which shows what the same
+# listener is given when FastAPI's instrumentation runs.
+PROCESS_WIDE = r"""
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+from opentelemetry import _logs, metrics, trace
+
+from tests.support.otel_capture import Capture
+
+CANARY = sys.argv[1]
+capture = Capture()
+trace.set_tracer_provider(capture.tracer_provider)
+metrics.set_meter_provider(capture.meter_provider)
+_logs.set_logger_provider(capture.logger_provider)
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from mendari.core import telemetry
+from mendari.core.decision import Decision
+from mendari.server.app import create_app
+
+DECIDE = "/api/agents/mendari/portal-message-agent/decide"
+
+
+def kept() -> dict:
+    said = {
+        "text": capture.text(),
+        "scopes": sorted({name for name, _ in capture.scopes}),
+        "spans": sorted({span.name for span in capture.spans}),
+        "instruments": sorted({made.name for made in capture.instruments}),
+        "logs": len(capture.logs),
+        "problems": capture.problems(telemetry.SPAN_ATTRIBUTES, telemetry.METRIC_ATTRIBUTES),
+        "errors": sorted(
+            {span.attributes.get("mendari.error.type", "") for span in capture.spans} - {""}
+        ),
+    }
+    capture.clear()
+    capture.scopes.clear()
+    capture.instruments.clear()
+    return said
+
+
+def broken(*_, **__):
+    raise RuntimeError(f"the patient wrote {CANARY}")
+
+
+result = {"listening": telemetry.listening()}
+with tempfile.TemporaryDirectory() as folder:
+    app = create_app(db_path=Path(folder) / "audit.db")
+    with TestClient(app, raise_server_exceptions=False) as client:
+        said = {"message": {"body": f"I need a refill. {CANARY}"}}
+        statuses = [client.post(DECIDE, params={"q": CANARY}, json=said).status_code]
+        statuses.append(client.get(f"/api/audit/{CANARY}", params={"agent_id": CANARY}).status_code)
+        decide, Decision.decide = Decision.decide, broken
+        statuses.append(client.post(DECIDE, json=said).status_code)
+        Decision.decide = decide
+result["statuses"] = statuses
+result["mendari"] = kept()
+
+plain = FastAPI()
+
+
+@plain.get("/read/{name}")
+def read(name: str) -> None:
+    broken()
+
+
+with TestClient(plain, raise_server_exceptions=False) as client:
+    client.get(f"/read/{CANARY}", params={"q": CANARY})
+result["fastapi"] = kept()
+print("RESULT " + json.dumps(result))
+"""
+
+
+def test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process's own providers, set as an SDK sets them, are given Mendari's spans and
+    measurements and nothing else: none of FastAPI's own (whose spans carry the raw path and
+    query, and whose log records an unhandled exception with its message), no log record, and
+    the canary nowhere, under PHI mode `encrypt`. The control shows the same listener given
+    all of that by a plain FastAPI app in the same process."""
+    encrypt_mode(monkeypatch)
+    environment = {**os.environ, "MENDARI_RATE_LIMITS": "off", "PYTHONPATH": str(ROOT)}
+    ran = subprocess.run(
+        [sys.executable, "-c", PROCESS_WIDE, CANARY],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=time_bound(180),
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr[-2000:]
+    (line,) = [line for line in ran.stdout.splitlines() if line.startswith("RESULT ")]
+    result = json.loads(line.removeprefix("RESULT "))
+    assert result["listening"] and result["statuses"] == [200, 404, 500]
+    mine = result["mendari"]
+    assert mine["scopes"] == ["mendari"] and mine["logs"] == 0 and mine["problems"] == []
+    assert set(mine["spans"]) >= {
+        f"POST {DECIDE_ROUTE}",
+        "GET /api/audit/{decision_id}",
+        "mendari.decision",
+        "mendari.provider",
+        "mendari.db.session",
+    }
+    assert mine["instruments"] == sorted(INSTRUMENTS)
+    assert mine["errors"] == ["RuntimeError"]  # the type as raised, not what replaces it
+    assert not found(mine["text"])
+    said = [line for line in ran.stdout.splitlines() if not line.startswith("RESULT ")]
+    assert said and not found("\n".join(said)) and not found(ran.stderr)
+    # The control: FastAPI's own telemetry, left on, hands the same listener the path, the
+    # query and the exception's message.
+    control = result["fastapi"]
+    assert control["scopes"] == ["fastapi"] and control["logs"] >= 1
+    assert found(control["text"]) and "url.query" in control["text"]
+    assert control["problems"]
+
+
+# -- the search finds what it is for ------------------------------------------------------------
+
+
+def test_the_search_finds_an_attribute_set_past_the_allow_list(
+    client: TestClient, heard: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A planted leak, as a hook would make one that spoke to the span itself: the checks the
+    canary tests run fail on it, by its name and by what it holds."""
+    decide = Decision.decide
+
+    def leaking(self: Decision, inputs: Any, **asked: Any) -> Any:
+        trace.get_current_span().set_attribute("url.query", json.dumps(inputs))
+        return decide(self, inputs, **asked)
+
+    monkeypatch.setattr(Decision, "decide", leaking)
+    assert client.post(DECIDE, json=message(f"hello {CANARY}")).status_code == 200
+    problems = heard.problems(telemetry.SPAN_ATTRIBUTES, telemetry.METRIC_ATTRIBUTES)
+    assert problems == [f"span 'POST {DECIDE_ROUTE}': url.query is not on the allow-list"]
+    assert found(heard.text())
+    with pytest.raises(AssertionError):
+        nothing_leaked(heard)
+    # The same words under a name on the list are found by what they are, where its name
+    # would pass.
+    heard.clear()
+
+    def leaking_under_a_name(self: Decision, inputs: Any, **asked: Any) -> Any:
+        trace.get_current_span().set_attribute("mendari.org", inputs["message"]["body"])
+        return decide(self, inputs, **asked)
+
+    monkeypatch.setattr(Decision, "decide", leaking_under_a_name)
+    assert client.post(DECIDE, json=message(f"hello {CANARY}")).status_code == 200
+    assert heard.problems(telemetry.SPAN_ATTRIBUTES, telemetry.METRIC_ATTRIBUTES) == []
+    with pytest.raises(AssertionError, match="the canary is in a span"):
+        nothing_leaked(heard)
+
+
+def test_the_search_finds_an_exceptions_message_once_the_api_records_it(
+    client: TestClient, heard: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A planted regression: spans started the API's own way, as if `start_span` no longer
+    told it otherwise. An exception that leaves them is then recorded, message and stack, and
+    the checks the canary tests run fail on each."""
+    started = otel_capture._Tracer.start_as_current_span
+
+    def the_apis_own_way(self: Any, name: str, **asked: Any) -> Any:
+        return started(
+            self, name, **{**asked, "record_exception": True, "set_status_on_exception": True}
+        )
+
+    monkeypatch.setattr(otel_capture._Tracer, "start_as_current_span", the_apis_own_way)
+
+    def refuses(*_: Any, **__: Any) -> None:
+        raise OSError(f"the patient wrote {CANARY}")
+
+    monkeypatch.setattr(AuditStore, "record", refuses)
+    with pytest.raises(OSError):
+        client.post(DECIDE, json=message("hello"))
+    problems = heard.problems(telemetry.SPAN_ATTRIBUTES, telemetry.METRIC_ATTRIBUTES)
+    assert f"span 'POST {DECIDE_ROUTE}': an event, 'exception'" in problems
+    assert "span 'mendari.decision': an event, 'exception'" in problems
+    assert any("its status says" in problem for problem in problems)
+    assert found(heard.text())
+    with pytest.raises(AssertionError):
+        nothing_leaked(heard)

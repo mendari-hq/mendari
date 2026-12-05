@@ -326,6 +326,24 @@ def answered(error: Unavailable) -> Unavailable:
     return PartlyDone(reason, busy=isinstance(error, StoreBusy))
 
 
+# A key shaped like a field's name: what a place in a body is shown by, as a decision's reasons
+# show one (`core/decision.py` `_where`).
+_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}\Z")
+
+
+def _place(loc: Any) -> list[Any]:
+    """Where a request is wrong, as an answer may say it: each part of the place a position, or
+    a key shaped like a field's name. Any other key is the caller's text (a body's keys are its
+    own to choose), and is shown as `*`."""
+    return [
+        part
+        if (isinstance(part, int) and not isinstance(part, bool))
+        or (isinstance(part, str) and _FIELD.match(part))
+        else "*"
+        for part in loc
+    ]
+
+
 def page_route(path: str) -> bool:
     """Whether `path` answers a browser: one signing in or launched from an EHR, under `/auth/`
     or `/smart/`, but the token endpoint, which machines call (OAuth's shape)."""
@@ -416,9 +434,11 @@ def add_error_handlers(app: FastAPI, *, csp: str) -> None:
     @app.exception_handler(RequestValidationError)
     async def _invalid_request(request: Request, error: RequestValidationError) -> Response:
         """FastAPI's 422, without the `input` and `ctx` it would echo: a request body can carry
-        case text, and errors end up in logs and browser consoles."""
+        case text, and errors end up in logs and browser consoles. Where it is wrong (`loc`)
+        names fields: a key that is not shaped like one is the caller's own words, and is
+        shown as `*` (`_place`)."""
         problems = [
-            {"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": e.get("msg")}
+            {"type": e.get("type"), "loc": _place(e.get("loc", ())), "msg": e.get("msg")}
             for e in error.errors()
         ]
         if fhir_route(request.url.path):
