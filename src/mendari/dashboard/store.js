@@ -346,11 +346,15 @@ async function showResults(body) {
       const button = event.target.closest("button[data-advance]");
       const id = button?.dataset.advance;
       if (!id) return;
+      const payAgain = confirmPayAgain.delete(id);
       running.add(id); // shown running on every paint until its loop ends (`runButton`)
-      whileBusy(button, "Running…", () => runJob(id))
+      whileBusy(button, "Running…", () => runJob(id, payAgain))
         .finally(() => running.delete(id))
         .then(() => resultsAgain())
-        .catch((error) => toastError(error.message));
+        .catch((error) => {
+          toastError(error.message);
+          if (error.body?.paid_again === true) confirmPayAgain.add(id);
+        });
     });
   }
 }
@@ -364,12 +368,16 @@ async function showResults(body) {
 // leaves, before the router paints anything, so no wait ends between the person's going and the
 // route's saying so. The jobs this page runs (`running`) are shown running where the view is
 // painted again, their buttons busy, so that no second loop starts beside the first.
+// `confirmPayAgain` tracks jobs for which this view just showed a `paid_again` refusal so that
+// only the very first POST of the next explicit press sends `{"pay_again": true}` (re-check 9,
+// R9-1): cleared immediately on click and never persisted across reloads or windows.
 const WAITING_WORDS = {
   limit: (seconds) => `Waiting ${seconds} s for the model account's rate limit: the job goes on after, while this view is open`,
   held: (seconds) => `Another call is running this job: asking again in ${seconds} s, while this view is open`,
   time: (seconds) => `The job's slice had not the time for a case: asking again in ${seconds} s, while this view is open`,
 };
 const running = new Set();
+const confirmPayAgain = new Set();
 const resultsShown = () => {
   const { view, params } = route();
   return view === "store" && (params[0] ?? defaultTab()) === "results";
@@ -386,13 +394,18 @@ function resultsAgain() {
   return undefined;
 }
 
-async function runJob(id) {
+async function runJob(id, payAgain = false) {
   let job = null;
   const wanted = resultsShown;
   for (let i = 0; i < 1000; i += 1) {
     // At the model account's rate limit the job waits the provider's own time and goes on; where
     // another call holds its slice, the seconds the server says pass before it is asked again.
-    job = await advanceJob(id, { waiting: (seconds, now, why) => toast(WAITING_WORDS[why](seconds)), before: job, wanted });
+    job = await advanceJob(id, {
+      waiting: (seconds, now, why) => toast(WAITING_WORDS[why](seconds)),
+      before: job,
+      wanted,
+      payAgain: i === 0 && payAgain,
+    });
     if (!job) return; // the view was left: nothing more is asked
     if (!jobGoesOn(job)) {
       toast(job.state === "done" ? "Job done: its report is kept" : `Job ${job.state}: ${job.error ?? ""}`);

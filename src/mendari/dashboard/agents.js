@@ -298,6 +298,9 @@ async function evaluate(digest, name) {
   // and it keeps every case it decided: pressed again, the dialog's action advances that job,
   // where it made another, which started over and paid for every case again.
   let job = null;
+  // Armed only after this dialog showed a `paid_again` refusal for `job`, consumed on the very
+  // first POST of the next explicit press (never on automatic retries or subsequent slices).
+  let confirmPayAgain = false;
   return actionDialog({
     title: `Evaluate ${name}?`,
     body: `<p>The agent decides every case of the dataset here, on this server, and the figures are kept for your organization.
@@ -313,6 +316,8 @@ async function evaluate(digest, name) {
         form.labelled.disabled = true; // the job's dataset now: advanced again, it evaluates no other
         relabel("Advance again");
       }
+      const payAgain = confirmPayAgain;
+      confirmPayAgain = false;
       // The dialog asks for its job while it is open, and only then (`wanted`, before every
       // advance): closing it while the job waits is how its waits are cancelled. The job keeps
       // every case it decided, and stays under Results with its own button. Its being open, not
@@ -325,20 +330,27 @@ async function evaluate(digest, name) {
         // At the model account's rate limit the job waits the provider's own time and goes on:
         // said with how far it is now, where the slice that met the limit kept cases. Where
         // another call holds its slice, the seconds the server says pass before it is asked again.
-        const next = await advanceJob(job.id, {
-          waiting: (seconds, now, why) => {
-            const far = now ? `${now.done} of ${now.total} cases decided` : decided;
-            const said = {
-              limit: `Waiting ${seconds} s for the model account's rate limit`,
-              held: `Another call is running this job: asking again in ${seconds} s`,
-              time: `The job's slice had not the time for a case: asking again in ${seconds} s`,
-            }[why];
-            progress.textContent = `${far}. ${said}, while this dialog is open. Cancel stops asking; the job keeps what it decided.`;
-          },
-          before: job,
-          wanted,
-          pausing,
-        });
+        let next;
+        try {
+          next = await advanceJob(job.id, {
+            waiting: (seconds, now, why) => {
+              const far = now ? `${now.done} of ${now.total} cases decided` : decided;
+              const said = {
+                limit: `Waiting ${seconds} s for the model account's rate limit`,
+                held: `Another call is running this job: asking again in ${seconds} s`,
+                time: `The job's slice had not the time for a case: asking again in ${seconds} s`,
+              }[why];
+              progress.textContent = `${far}. ${said}, while this dialog is open. Cancel stops asking; the job keeps what it decided.`;
+            },
+            before: job,
+            wanted,
+            pausing,
+            payAgain: i === 0 && payAgain,
+          });
+        } catch (error) {
+          if (error.body?.paid_again === true) confirmPayAgain = true;
+          throw error;
+        }
         if (!next) return null; // closed while it waited: nothing more is asked
         job = next;
       }

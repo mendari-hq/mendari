@@ -189,10 +189,13 @@ function busySeconds(response) {
 }
 
 // The answer to a request, asked again while the server says it is too busy now.
-async function answered(path, init) {
+// `retryBody`, where given, replaces the body on any automatic retry (e.g. stripping
+// `pay_again: true` so a 503 retry never confirms a paid drop created meanwhile).
+async function answered(path, init, retryBody = null) {
   const started = Date.now();
   for (let tried = 1; ; tried += 1) {
-    const response = await fetch(path, init);
+    const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
+    const response = await fetch(path, current);
     const wait = busySeconds(response);
     const late = wait !== null && Date.now() - started + wait * 1000 > BUSY_PATIENCE_MS;
     if (wait === null || tried >= BUSY_TRIES || late) return response;
@@ -201,18 +204,20 @@ async function answered(path, init) {
 }
 
 export async function api(path, options = {}, asked = false) {
+  const { retryBody = null, ...rest } = options;
   const pin = orgPin();
-  const headers = options.headers
-    ? { ...OWN_REQUEST, ...pin, ...options.headers }
+  const headers = rest.headers
+    ? { ...OWN_REQUEST, ...pin, ...rest.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await answered(path, { ...options, headers });
+  const response = await answered(path, { ...rest, headers }, retryBody);
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).
   if (response.status === 403 && response.headers.get("Mendari-Notice-Required") && !asked) {
     const { acknowledgeNotice } = await import("./notice.js");
     await acknowledgeNotice();
-    return api(path, options, true);
+    const next = retryBody !== null ? { ...rest, body: retryBody } : rest;
+    return api(path, next, true);
   }
   refusal(path, response, body);
   return body;
@@ -262,7 +267,7 @@ const waitedHere = (seconds) => seconds > 0 && seconds <= JOB_WAIT_MOST_S;
 // Whether a job has cases to decide or a report to write still: it has not ended.
 export const jobGoesOn = (job) => job?.state === "queued" || job?.state === "running";
 
-export async function advanceJob(id, { waiting = () => {}, before = null, wanted = () => true, pausing = () => {} } = {}) {
+export async function advanceJob(id, { waiting = () => {}, before = null, wanted = () => true, pausing = () => {}, payAgain = false } = {}) {
   const pause = async (seconds) => {
     pausing(true);
     try {
@@ -271,11 +276,18 @@ export async function advanceJob(id, { waiting = () => {}, before = null, wanted
       pausing(false);
     }
   };
+  let confirm = Boolean(payAgain);
   for (let waited = 0, heldFor = 0, heldMost = null; ; ) {
     if (!wanted()) return null; // the person has left: nothing more is asked
+    // Send `{"pay_again": true}` ONLY on the very first POST of an explicit user press made
+    // after showing a paid-again refusal: never on any automatic retry (`held`, `limit`, `503`).
+    const request = confirm
+      ? { method: "POST", body: JSON.stringify({ pay_again: true }), retryBody: "{}" }
+      : { method: "POST", body: "{}" };
+    confirm = false;
     let job;
     try {
-      job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, { method: "POST", body: "{}" });
+      job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, request);
     } catch (error) {
       const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
       if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;

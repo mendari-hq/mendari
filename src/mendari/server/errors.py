@@ -66,6 +66,7 @@ from mendari.errors import (
     FhirStructureError,
     InvitationRefused,
     JobCaseUnfinished,
+    JobPaused,
     JobWaiting,
     LabelError,
     LookupUnavailable,
@@ -174,11 +175,14 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     headers = {"WWW-Authenticate": asked} if asked else {}
     headers.update(retry_headers(error))
     if not fhir_route(path):
-        said: dict[str, Any] = {"error": type(error).__name__, "detail": str(error)}
+        name = error.error if isinstance(error, JobPaused) else type(error).__name__
+        said: dict[str, Any] = {"error": name, "detail": str(error)}
         if isinstance(error, InvitationRefused):  # which refusal: a fixed code
             said["reason"] = error.reason
         if isinstance(error, JobWaiting):  # the seconds to wait, for a caller that reads no header
             said["retry_after"] = provider_s(error.turned.named_s)
+        if getattr(error, "paid_again", False):
+            said["paid_again"] = True
         return JSONResponse(identified(said), status, headers=headers)
     if isinstance(error, FhirStructureError):
         return operation_outcome(status, [{"code": "structure", **i} for i in error.issues])
@@ -222,7 +226,7 @@ def retry_headers(error: MendariError) -> dict[str, str]:
     credentials, which a person sets right), and none where it would pay again for calls already
     paid (a job's slice cut part-way through a case, or whose save could not keep its cases:
     `paid_again`), so that no client sends it again by itself (re-check 8, R8-2)."""
-    if isinstance(error, EvaluationCut | EvaluationUnrecorded) and error.paid_again:
+    if getattr(error, "paid_again", False):
         return {}
     cause = error.cause if isinstance(error, EvaluationCut) else error
     spent = isinstance(error, ProviderError) and error.code in _SPENT

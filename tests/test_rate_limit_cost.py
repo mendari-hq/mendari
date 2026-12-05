@@ -660,8 +660,9 @@ def test_a_wait_longer_than_a_window_part_way_through_a_case_drops_it_and_says_s
     sent, priced = ledger(world.db)
     assert (sent, priced) == (2, 1)  # and counted: the call answered, the call turned away
     with jobs.store._db.session(exclusive=False) as db:
-        claim = db.one("SELECT claim FROM store_jobs WHERE id = ?", (job["id"],))
-    assert claim["claim"] is None  # given back
+        claim = db.one("SELECT claim, claimed_until FROM store_jobs WHERE id = ?", (job["id"],))
+    assert claim["claimed_until"] is None  # active claim given back
+    assert str(claim["claim"]).startswith("paused:")  # pause marker blocks unconfirmed retry
 
 
 def test_a_slice_waits_part_way_through_a_case_no_longer_than_a_request_may(

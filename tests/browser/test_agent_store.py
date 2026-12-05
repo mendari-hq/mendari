@@ -321,6 +321,7 @@ def test_a_job_that_waits_ten_times_in_a_row_is_the_person_s_at_the_eleventh(sit
 
 CASE_UNFINISHED = {
     "error": "JobCaseUnfinished",
+    "paid_again": True,
     "detail": (
         "This job could not finish a case at this deployment's model account's rate limit: the "
         "provider turned a call away part-way through it. The case is not kept. Advanced again, "

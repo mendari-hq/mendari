@@ -72,11 +72,15 @@ Where work is kept in parts, a failure throws away the part it touched and no ot
 part finished before it, and hold that with one test over every way the work can end early,
 listed from the code (every cause that marks it), not from the review. Where a new bound is laid
 over an old one, its running out is told apart at the place the wait is bounded (which bound was
-the binding one as the wait began), and answered in its own words. An answer that a client sends
-again by itself (`Retry-After`) is given only where sending it again costs nothing already paid.
+the binding one as the wait began), and answered in its own words. An answer that a client acts
+on by itself (`Retry-After`, a `held` wait) is given only where acting on it costs nothing
+already paid; where a concurrent state change can turn an already-invited retry into a paid
+re-run (such as a held slice dropping a case with paid calls), the server itself must refuse any
+unconfirmed follow-up rather than relying on the earlier answer alone.
 
 ### Verification
-`tests/test_slice_ends.py` and `tests/browser/test_slice_ends.py`: every way a slice ends early,
+`tests/test_slice_ends.py` and `tests/browser/test_slice_ends.py`: every way a slice ends early
+(including held callers, reloads, and confirmed presses meeting `held` or `503 Retry-After`),
 through the route on both databases and in Chromium, the cases decided whole kept, no call paid
 twice unasked, the answer's headers and words true. `tests/test_bounds.py`: `OutOfTime` only
 where the work's own time was the binding bound.

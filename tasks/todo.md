@@ -185,7 +185,22 @@ automated.
     holds each figure to its own runs' spread, and CI holds a runner to a runner's own
     baseline. Each part taken out one at a time, and a test fails: the eleventh round's
     hand-over (`e1b-fix11/REPORT.md`) says how many.
-  - [ ] An independent re-check of the eleventh round; merge; release 0.2.2 (the first signed
+  - [x] A ninth re-check (2026-12-04) found each of the eighth's findings and nits closed as
+    reported (0 High, 0 Medium), one Low (R9-1: with two callers on one job, a held console's
+    automatic 15 s follow-up claimed the next slice and paid again for a case the first slice
+    had dropped part-way, with no press after the cut), and two nits (N9-1: `CHANGELOG.md`'s
+    0.2.2 dependency lines on cryptography 51.0.1, OpenSSL 4.0.3's fourteen CVEs, and tzdata
+    2026.6 in the lock; N9-2: the record understated where the slice's own time ends a case's
+    database wait after account waits part-way through a case). Fixed in the twelfth round
+    (`e1b-fix12`): paid drops atomically write a `"paused:..."` marker in `store_jobs.claim`
+    with `claimed_until = NULL` (no schema change, `mendari-engine/2` kept); every paid-drop
+    refusal carries `"paid_again": true` and no `Retry-After`; unconfirmed advances without
+    `{"pay_again": true}` receive the stored refusal (`JobPaused`) and decide nothing; the
+    console (`ui.js`, `store.js`, `agents.js`) sends `{"pay_again": true}` only on the first
+    POST of an explicit click made after showing the refusal (never on automatic retries or
+    subsequent slices); and the changelog, ADR-0029, runbook, guides, `errors.py`, and lessons
+    are updated.
+  - [ ] A focused re-check of the twelfth round; merge; release 0.2.2 (the first signed
     release: the owner approves `ghcr`, then `pypi`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
     patterns counts only their own work. Today a garbage collection that falls on the deciding

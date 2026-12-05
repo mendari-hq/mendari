@@ -251,8 +251,15 @@ Do not send again:
   `retry_after` in the body is the seconds to wait (`detail` says it in words). Where the slice
   kept cases that is a `200` with the job's progress; where it kept none, `429` `JobWaiting`,
   with a `Retry-After` too. Advance it sooner and the job's next call is turned away again,
-  unbilled. `429` `JobCaseUnfinished` has no `Retry-After`: the job dropped a case it had paid
-  calls for, and advancing it pays for them again, so do it only when you mean to. Where
+  unbilled. `429` `JobCaseUnfinished` has no `Retry-After` and sets `"paid_again": true`: the
+  job dropped a case it had paid calls for, and advancing it pays for them again, so do it only
+  when you mean to. Once any slice drops a case with paid calls (or a save cannot complete after
+  paid calls), the job remembers that refusal and refuses every later `advance` without
+  `{"pay_again": true}` — including a held caller's own follow-up, a second window, a reload, or
+  a resend — with the exact same status, error code, `detail`, `"paid_again": true`, and no
+  `Retry-After`, deciding nothing until an advance explicitly sends `{"pay_again": true}` (empty
+  body or `{}` means `pay_again: false`; unknown fields or non-boolean values are refused `422`).
+  Where
   another call holds the job's slice (the same job advanced from two places, or an advance
   whose answer never came while its slice still runs), `advance` does nothing and says so
   beside the job's progress, a `200` with `held: true`, `held_s`, `retry_after` and `detail`.
@@ -277,8 +284,9 @@ Do not send again:
   use, its host short of resources, a daily count, its egress, its own account. Where that case
   had calls paid for, or the slice's save could not keep the cases it paid for, the refusal
   (`EvaluationCut`, `EvaluationUnrecorded`, or `JobCaseUnfinished`: a `503` where the slice's
-  own time ran out part-way through a case) carries no `Retry-After`, and advancing again pays
-  for those calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
+  own time ran out part-way through a case) carries no `Retry-After` and sets
+  `"paid_again": true`, and advancing again requires `{"pay_again": true}` and pays for those
+  calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
   its `Retry-After` where its cause has one, and sent again pays for nothing twice;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
   it may have been done. Until requests carry an idempotency key, a decision sent again then
@@ -312,7 +320,7 @@ organization the person acts for; no key or client reaches them.
 | `GET`, `POST /api/store/keys`, `DELETE /api/store/keys/{key_id}` | Authors' keys (administrators) |
 | `GET`, `POST /api/store/datasets`, `GET …/{dataset_id}` | Your labelled datasets, checked as a version is |
 | `POST /api/store/jobs`, `GET /api/store/jobs`, `GET …/{job_id}` | Evaluation jobs: a version (or the agent it was copied from) on a dataset |
-| `POST /api/store/jobs/{job_id}/advance` | Run a job's next slice (about 20 s); the last writes its report |
+| `POST /api/store/jobs/{job_id}/advance` | Run a job's next slice (about 20 s); optional `{"pay_again": true}` confirms resuming after a paid drop; the last writes its report |
 | `GET /api/store/comparisons?draft=…&current=…` | Two finished jobs, paired on the same cases |
 | `POST /api/store/agents/{namespace}/{name}/improvement` | The improvement dataset from reviewers' corrections (needs reading inputs too) |
 | `GET /api/store/versions/{digest}/proposed-tests?dataset=…`, `POST …/proposed-tests/{dataset}/{case}` | The corrections as proposed tests; accept or dismiss one |

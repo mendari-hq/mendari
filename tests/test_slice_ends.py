@@ -587,6 +587,7 @@ def test_a_slice_never_throws_away_a_case_it_decided_whole(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     minute: Clock,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
     way: Way,
 ) -> None:
     with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, account, counts):
@@ -615,10 +616,12 @@ def test_a_slice_never_throws_away_a_case_it_decided_whole(
 
         # The cases decided whole before the case under way are kept, and only that case is not.
         assert shown["done"] == way.kept, (shown, said)
+        assert "claim" not in shown and "claimed_until" not in shown
         # The answer says what is true: its status and words, and a `Retry-After` only where
         # sending it again pays for nothing already paid.
         assert first.status_code == way.status, first.text
         assert ("retry-after" in first.headers) == way.again, (first.headers, said)
+        assert bool(said.get("paid_again")) == (way.lost > 0), (way.lost, said)
         if way.error is None:
             assert said.get("error") is None and int(said["retry_after"]) > 0, said
             assert "ran_out" not in said and "kept_now" not in said  # the store's, not the API's
@@ -636,10 +639,46 @@ def test_a_slice_never_throws_away_a_case_it_decided_whole(
         # one the deployment stopped (counted as sent by its case's meter, and not made).
         assert paid_first <= sent_first <= paid_first + 1, (paid_first, sent_first)
 
-        # Then a person advances the job to its end: every case's calls are paid for once, but
-        # those of a case dropped part-way, which that person's own advance pays for again.
+        # Where advancing again pays for calls already paid (re-check 9, R9-1), an unconfirmed
+        # advance is refused with the same refusal and decides nothing (and emits no second
+        # `eval.unrecorded` event); only an advance with `{"pay_again": true}` goes on.
+        if way.lost > 0:
+            with world.db._db.session(exclusive=False) as db:
+                row = db.one("SELECT claim, claimed_until FROM store_jobs WHERE id = ?", (job_id,))
+            assert row is not None
+            assert row["claimed_until"] is None and str(row["claim"]).startswith("paused:"), row
+            capsys.readouterr()
+            for payload in (None, {}, {"pay_again": False}):
+                unconfirmed = (
+                    world.client.post(ADVANCE.format(job_id), headers=author)
+                    if payload is None
+                    else world.client.post(ADVANCE.format(job_id), json=payload, headers=author)
+                )
+                assert unconfirmed.status_code == way.status, unconfirmed.text
+                assert "retry-after" not in unconfirmed.headers
+                refused = unconfirmed.json()
+                assert refused["error"] == way.error, refused
+                assert refused["detail"] == detail, (refused["detail"], detail)
+                assert refused["paid_again"] is True, refused
+                assert account.answered == paid_first
+            logged = [
+                line
+                for line in security_lines(capsys.readouterr().out)
+                if line["event"] == "eval.unrecorded"
+            ]
+            assert logged == [], logged
+
+        # Then a person advances the job to its end (confirming `pay_again` once where needed):
+        # every case's calls are paid for once, but those of a case dropped part-way, which that
+        # person's own confirmed advance pays for again.
+        confirm = way.lost > 0
         for _ in range(60):
-            again = world.client.post(ADVANCE.format(job_id), headers=author)
+            again = (
+                world.client.post(ADVANCE.format(job_id), json={"pay_again": True}, headers=author)
+                if confirm
+                else world.client.post(ADVANCE.format(job_id), headers=author)
+            )
+            confirm = False
             assert again.status_code == 200, again.text
             if again.json()["state"] == "done":
                 break
@@ -708,6 +747,11 @@ def test_a_case_its_slice_s_time_ended_says_the_calls_it_could_not_count(
         assert [(line["event"], line["reason"], line["count"]) for line in said] == [
             ("eval.unrecorded", "time", 1)
         ]
+        # The pause marker stored by `_release` must reflect the `unkept` count computed BEFORE
+        # releasing the claim (not 0).
+        follow = world.client.post(ADVANCE.format(made.json()["id"]), json={}, headers=author)
+        assert follow.status_code == 503 and follow.json()["detail"] == first.json()["detail"]
+        assert "could not be counted either (1 call)" in follow.json()["detail"]
 
 
 REFUSALS = {"cut_refusal", "EvaluationUnrecorded", "EvaluationCut"}
@@ -757,3 +801,341 @@ def test_a_stop_after_a_slice_s_last_case_writes_the_job_s_report(
         job = first.json()
         assert (job["state"], job["done"]) == ("done", CASES) and job["report_id"], job
         assert account.answered == CASES * CALLS_A_CASE  # each call paid for once
+
+
+# -- two callers, confirmation, and pause-marker invariants (re-check 9, R9-1) --------------------
+
+
+@pytest.mark.parametrize(
+    "cut",
+    ["account-limit", "connections", "save-busy", "slice-time"],
+)
+def test_a_held_caller_is_refused_after_the_other_slice_drops_a_paid_case(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
+    cut: str,
+) -> None:
+    """Re-check 9's R9-1, through the route on both databases. Caller A advances a job; while A's
+    slice runs, caller B (a second window, a colleague, or a second press after a lost response)
+    advances it too and is answered `held` (15 s). A's slice then drops a case with paid calls
+    (or cannot save its paid cases). B's automatic follow-up (`{}`) is refused with the exact
+    same refusal, no `Retry-After`, `paid_again: true`, zero extra calls, and no duplicate
+    `eval.unrecorded` event; only an explicit `{"pay_again": true}` goes on and finishes paying
+    once."""
+    way_name = {
+        "account-limit": "the account's limit part-way through a case",
+        "connections": "connections all in use part-way through a case",
+        "save-busy": "a save that cannot complete",
+        "slice-time": "the slice's own time part-way through a case",
+    }[cut]
+    (way,) = [w for w in WAYS if w.name == way_name]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, account, counts):
+        author = world.as_(ORG_A, "agent_author")
+        colleague = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": way.variants}
+        made = world.client.post("/api/store/jobs", json=body, headers=author)
+        assert made.status_code == 201, made.text
+        job_id = made.json()["id"]
+        b_first: dict[str, Any] = {}
+
+        def press_b() -> None:
+            answer = world.client.post(ADVANCE.format(job_id), json={}, headers=colleague)
+            b_first["status"] = answer.status_code
+            b_first["body"] = answer.json()
+
+        def b_while_a_runs(then: Callable[[], Any]) -> Any:
+            pressing = threading.Thread(target=press_b)
+            pressing.start()
+            pressing.join(60)
+            return then()
+
+        if cut == "account-limit":
+            account.at[PART_WAY] = lambda req: b_while_a_runs(
+                lambda: httpx.Response(429, headers={"retry-after": "3600"})
+            )
+        elif cut == "connections":
+            account.at[PART_WAY] = lambda req: b_while_a_runs(
+                lambda: (_ for _ in ()).throw(httpx.PoolTimeout("all in use"))
+            )
+        elif cut == "save-busy":
+            saves = JobStore._keep
+
+            def busy_save(self: JobStore, *args: Any, **kwargs: Any) -> Any:
+                if not b_first:
+                    b_while_a_runs(lambda: None)
+                raise StoreBusy("lock")
+
+            monkeypatch.setattr(JobStore, "_keep", busy_save)
+        else:
+            counts.at[11] = lambda count: b_while_a_runs(
+                lambda: held_for(world.db, 3.0, ORG_A)(count)
+            )
+
+        a = world.client.post(ADVANCE.format(job_id), json={}, headers=author)
+        if cut == "save-busy":
+            monkeypatch.setattr(JobStore, "_keep", saves)
+        paid_after_a = account.answered
+
+        assert b_first["status"] == 200 and b_first["body"]["held"] is True, b_first
+        assert int(b_first["body"]["retry_after"]) == 15
+        assert a.status_code == way.status, a.text
+        assert "retry-after" not in a.headers
+        a_body = a.json()
+        assert a_body["error"] == way.error and a_body["paid_again"] is True, a_body
+        assert (
+            world.client.get(f"/api/store/jobs/{job_id}", headers=author).json()["done"] == way.kept
+        )
+
+        # B's automatic 15 s follow-up (no `pay_again`) is refused with A's exact refusal and
+        # decides nothing, even if sent twice.
+        capsys.readouterr()
+        for _ in range(2):
+            follow_up = world.client.post(ADVANCE.format(job_id), json={}, headers=colleague)
+            assert follow_up.status_code == way.status, follow_up.text
+            assert "retry-after" not in follow_up.headers
+            f_body = follow_up.json()
+            assert f_body["error"] == a_body["error"]
+            assert f_body["detail"] == a_body["detail"]
+            assert f_body["paid_again"] is True
+            assert account.answered == paid_after_a
+        assert [
+            line
+            for line in security_lines(capsys.readouterr().out)
+            if line["event"] == "eval.unrecorded"
+        ] == []
+
+        # B's next explicit press confirms `pay_again: true` once; later slices send `{}`.
+        confirmed = world.client.post(
+            ADVANCE.format(job_id), json={"pay_again": True}, headers=colleague
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        last = confirmed
+        for _ in range(60):
+            if last.json()["state"] == "done":
+                break
+            last = world.client.post(ADVANCE.format(job_id), json={}, headers=colleague)
+            assert last.status_code == 200, last.text
+        assert last.json()["state"] == "done", last.json()
+        assert account.answered == CASES * CALLS_A_CASE + way.lost
+
+
+def test_confirming_pay_again_while_held_does_not_bypass_a_later_drop(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+) -> None:
+    """User A saw Drop #1, sends `{"pay_again": true}`, and meets `held` because User C already
+    started slice #2. User C's slice then drops a later case part-way (Drop #2). User A's
+    automatic follow-up (`{}`) is refused with Drop #2's exact refusal and pays zero calls; only
+    an explicit `{"pay_again": true}` after Drop #2 finishes the job."""
+    (way,) = [w for w in WAYS if w.name == "the account's limit part-way through a case"]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, account, _):
+        user_a = world.as_(ORG_A, "agent_author")
+        user_c = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": way.variants}
+        job_id = world.client.post("/api/store/jobs", json=body, headers=user_a).json()["id"]
+
+        # Drop #1: account limit part-way through case 3 (call 8).
+        account.at[PART_WAY] = answered(429, **{"retry-after": "3600"})
+        drop1 = world.client.post(ADVANCE.format(job_id), json={}, headers=user_a)
+        assert drop1.status_code == 429 and drop1.json()["error"] == "JobCaseUnfinished"
+        assert drop1.json()["paid_again"] is True
+
+        # User C confirms Drop #1 and runs slice #2. At case 5's second call (call 8 of slice 2,
+        # which is call 16 overall: 7 answered + 1 refused in slice 1 = 8, then cases 3 & 4 = 6
+        # calls -> 14, case 5 call 1 = 15, case 5 call 2 = 16), User A sends `pay_again: true`
+        # while C holds the claim, and then C hits connections-full (Drop #2, 503 EvaluationCut).
+        a_held: dict[str, Any] = {}
+
+        def a_tries_pay_again_then_c_drops(request: httpx.Request) -> httpx.Response:
+            def press_a() -> None:
+                res = world.client.post(
+                    ADVANCE.format(job_id), json={"pay_again": True}, headers=user_a
+                )
+                a_held["status"] = res.status_code
+                a_held["body"] = res.json()
+
+            t = threading.Thread(target=press_a)
+            t.start()
+            t.join(60)
+            raise httpx.PoolTimeout("all in use")
+
+        account.at[account.calls + 8] = a_tries_pay_again_then_c_drops
+        drop2 = world.client.post(ADVANCE.format(job_id), json={"pay_again": True}, headers=user_c)
+        assert a_held["status"] == 200 and a_held["body"]["held"] is True, a_held
+        assert drop2.status_code == 503 and drop2.json()["error"] == "EvaluationCut"
+        assert drop2.json()["paid_again"] is True
+        paid_after_drop2 = account.answered
+
+        # A's automatic 15 s retry sends `{}` (NOT `pay_again: true`) -> refused with Drop #2.
+        auto_retry = world.client.post(ADVANCE.format(job_id), json={}, headers=user_a)
+        assert auto_retry.status_code == 503
+        assert "retry-after" not in auto_retry.headers
+        assert auto_retry.json()["error"] == "EvaluationCut"
+        assert auto_retry.json()["detail"] == drop2.json()["detail"]
+        assert auto_retry.json()["paid_again"] is True
+        assert account.answered == paid_after_drop2
+
+        # A's explicit confirmation after reading Drop #2 finishes the job.
+        res = world.client.post(ADVANCE.format(job_id), json={"pay_again": True}, headers=user_a)
+        assert res.status_code == 200 and res.json()["state"] == "done", res.text
+        assert account.answered == CASES * CALLS_A_CASE + 2
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [
+        {"pay_again": "true"},
+        {"pay_again": 1},
+        {"pay_again": 0},
+        {"pay_again": None},
+        {"pay_again": True, "extra": 1},
+        {"payAgain": True},
+    ],
+)
+def test_advance_validates_pay_again_strictly(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+    bad_body: dict[str, Any],
+) -> None:
+    """Strict validation on `POST /api/store/jobs/{id}/advance`: non-bool `pay_again` and unknown
+    fields are rejected with `422`, leaving the job paused and paying zero calls."""
+    (way,) = [w for w in WAYS if w.name == "the account's limit part-way through a case"]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, account, _):
+        author = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": way.variants}
+        job_id = world.client.post("/api/store/jobs", json=body, headers=author).json()["id"]
+        way.account(account)
+        drop = world.client.post(ADVANCE.format(job_id), headers=author)
+        assert drop.status_code == 429
+        paid_before = account.answered
+
+        bad = world.client.post(ADVANCE.format(job_id), json=bad_body, headers=author)
+        assert bad.status_code == 422, (bad_body, bad.text)
+        assert account.answered == paid_before
+        still = world.client.post(ADVANCE.format(job_id), json={}, headers=author)
+        assert still.status_code == 429 and still.json()["paid_again"] is True
+
+
+@pytest.mark.parametrize("kept_any", [True, False], ids=["keep-path", "release-path"])
+def test_a_slice_that_lost_its_claim_never_overwrites_the_new_owner_with_a_pause_marker(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+    kept_any: bool,
+) -> None:
+    """If a slice lost its claim to another owner before dropping a case with paid calls (whether
+    via `_keep` or via `_release`), it MUST NOT overwrite the new owner's active `claim` or
+    `claimed_until` with a pause marker."""
+    (way,) = [w for w in WAYS if w.name == "the account's limit part-way through a case"]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, account, _):
+        author = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": way.variants}
+        job_id = world.client.post("/api/store/jobs", json=body, headers=author).json()["id"]
+        other_claim = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        other_until = "2099-01-01T00:00:00+00:00"
+
+        def steal_and_drop(request: httpx.Request) -> httpx.Response:
+            with world.db._db.session(exclusive=True) as db:
+                db.all(
+                    "UPDATE store_jobs SET claim = ?, claimed_until = ? WHERE id = ?",
+                    (other_claim, other_until, job_id),
+                )
+            return httpx.Response(429, headers={"retry-after": "3600"})
+
+        # Call 8 (case 3, call 2) keeps 2 (`_keep`); call 2 (case 1, call 2) keeps 0 (`_release`).
+        account.at[PART_WAY if kept_any else 2] = steal_and_drop
+        res = world.client.post(ADVANCE.format(job_id), headers=author)
+        if kept_any:
+            assert res.status_code == 200 and res.json()["lost"] == 2 and res.json()["held"] is True
+        else:
+            assert res.status_code == 429 and res.json()["error"] == "JobCaseUnfinished"
+        with world.db._db.session(exclusive=False) as db:
+            row = db.one("SELECT claim, claimed_until FROM store_jobs WHERE id = ?", (job_id,))
+        assert row is not None
+        assert (row["claim"], row["claimed_until"]) == (other_claim, other_until)
+
+
+def test_report_step_is_never_blocked_by_a_pause_marker_and_finish_clears_claim(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+) -> None:
+    """When `done >= total`, `_report()` is never blocked by a pause marker in `claim`, and
+    `_finish()` clears `claim = NULL, claimed_until = NULL`."""
+    (way,) = [w for w in WAYS if w.name == "the account's limit at a case's first call"]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, _, _):
+        author = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}}
+        job_id = world.client.post("/api/store/jobs", json=body, headers=author).json()["id"]
+        finish = JobStore._finish
+        monkeypatch.setattr(JobStore, "_finish", always_busy)
+        first = world.client.post(ADVANCE.format(job_id), headers=author)
+        assert first.status_code == 503
+        monkeypatch.setattr(JobStore, "_finish", finish)
+        # Put a pause marker on the row while `done == total` (all cases already kept).
+        with world.db._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE store_jobs SET claim = ?, claimed_until = NULL WHERE id = ?",
+                ('paused:{"detail":"x","error":"JobCaseUnfinished","status":429}', job_id),
+            )
+        done = world.client.post(ADVANCE.format(job_id), json={}, headers=author)
+        assert done.status_code == 200 and done.json()["state"] == "done", done.text
+        with world.db._db.session(exclusive=False) as db:
+            row = db.one("SELECT claim, claimed_until FROM store_jobs WHERE id = ?", (job_id,))
+        assert row is not None and (row["claim"], row["claimed_until"]) == (None, None)
+
+
+def test_save_busy_with_unkept_usage_records_exact_unkept_count_in_pause_marker(
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: Clock,  # noqa: F811
+) -> None:
+    """When `_keep` raises `StoreBusy` AND `add_usage` also raises `StoreBusy`, `unkept` must be
+    counted BEFORE `_release` writes the pause marker so any follow-up unconfirmed advance sees
+    the exact unkept call count in the stored refusal."""
+    (way,) = [w for w in WAYS if w.name == "a save that cannot complete"]
+    with the_world(way, db_target, tmp_path, monkeypatch, minute) as (world, _, _):
+        author = world.as_(ORG_A, "agent_author")
+        body = {"version": _copy(world), "dataset": {"name": "examples"}, "variants": way.variants}
+        job_id = world.client.post("/api/store/jobs", json=body, headers=author).json()["id"]
+        saves, writes = JobStore._keep, AuditStore.add_usage
+        monkeypatch.setattr(JobStore, "_keep", always_busy)
+        monkeypatch.setattr(AuditStore, "add_usage", always_busy)
+        first = world.client.post(ADVANCE.format(job_id), headers=author)
+        monkeypatch.setattr(JobStore, "_keep", saves)
+        monkeypatch.setattr(AuditStore, "add_usage", writes)
+        assert first.status_code == 503 and first.json()["error"] == "EvaluationUnrecorded"
+        assert "could not be counted either (36 calls)" in first.json()["detail"]
+        follow = world.client.post(ADVANCE.format(job_id), json={}, headers=author)
+        assert follow.status_code == 503
+        assert follow.json()["detail"] == first.json()["detail"]
+        assert "could not be counted either (36 calls)" in follow.json()["detail"]
+
+
+def test_slice_time_unfinished_words_mention_account_waits() -> None:
+    """N9-2: `JobCaseUnfinished` for `OutOfTime` (`turned is None`) does not imply only the
+    decision deadline and database caused it — waits for the model account part-way through a
+    case use up a slice's time too."""
+    from mendari.errors import JobCaseUnfinished
+
+    dropped = JobCaseUnfinished(
+        None,
+        done=0,
+        total=12,
+        kept=0,
+        why="time",
+        patience_s=130.0,
+        slice_s=290.0,
+    )
+    said = str(dropped)
+    assert "model account" in said and "MENDARI_DECISION_DEADLINE_S" in said

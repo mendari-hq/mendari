@@ -839,8 +839,11 @@ it starts a case only where the deadline, 2.5 s for the case's own first waits o
 and 8.5 s for its save still fit, and waits for your model account part-way through a case only
 where that wait fits too. With the deadline at its default a slice starts cases for 20 s and may
 wait 130 s part-way through one; at 270 s it starts cases for its first 9 s and cannot wait
-part-way through one, and the case it begins last has seconds for its own waits on the
-database, so set a long deadline only where your agent needs it. A request that makes several
+part-way through one. Where a case begins at a long deadline, or once any case has waited for
+your model account part-way through, its later waits on the database have what is left of the
+slice, down to 2.5 s (`WAIT_ROOM_S`) — at any deadline from about 129 s for a lock wait (5 s),
+and even at the default 120 s (about 12 s left at least) for a connection or statement wait
+(30 s) — so set a long deadline only where your agent needs it. A request that makes several
 decisions (a CDS Hooks order hook's draft orders) gives each its own deadline. On a CDS hook or a
 SMART launch, an agent's linked reads from the EHR (a note's Binary, a followed reference) use
 the same deadline first, and the remote calls get what they leave: set it with both in mind.
@@ -980,8 +983,10 @@ an `llm` variant's model provider refusing its key, its credit or its rate, or a
 connection's sealed token it cannot send. The evaluation route saves nothing. A store job's
 slice keeps the cases it decided whole before the one it was deciding, drops that one and gives
 its claim back, so the next call takes it at once and pays at most for that case again, and only
-when someone advances the job: where that case had calls paid for, the answer carries no
-`Retry-After`, and says so. A busy store's answer is a `503` (`EvaluationUnrecorded`): run it
+when someone confirms it: where that case had calls paid for (or a save could not keep paid
+cases), the answer carries no `Retry-After` and `"paid_again": true`, and the job records a
+pause marker so every unconfirmed advance (including a held caller's follow-up) is refused with
+the same words until an advance sends `{"pay_again": true}`. A busy store's answer is a `503` (`EvaluationUnrecorded`): run it
 again once the database answers; a stop's, a full pool's and a host's are a `503`
 (`EvaluationCut`): run it again, and another instance, or this one once it has room, takes it.
 Your egress proxy, a key, the credit and a token that cannot be opened are a `503` with no

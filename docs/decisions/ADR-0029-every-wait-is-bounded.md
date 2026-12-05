@@ -115,8 +115,11 @@ Read from the code and measured on 2026-11-28:
      and nothing it paid for is paid for again unasked. A slice ended early keeps every case it
      decided whole (point 4), so sent again it pays at most for the case it was deciding; where
      that case had calls paid for, or a save could not keep the cases it paid for, its refusal
-     carries no `Retry-After` and says what advancing again pays for, so no client sends it again
-     by itself. That holds for each of them, the report's too: a job with every case kept and no
+     carries no `Retry-After` and `"paid_again": true` and says what advancing again pays for,
+     and the job atomically stores a pause marker in `claim` (`"paused:..."`, `claimed_until`
+     NULL, no schema change) as it releases its claim so no client — not even a held console's
+     already-invited 15 s follow-up, a second window, a reload, or a resend — advances it
+     without sending `{"pay_again": true}`. That holds for each of them, the report's too: a job with every case kept and no
      report (the call that kept the last of them met a busy store there) has nothing left to
      decide, so the next call claims and runs no slice and writes the report, its question order
      the job's own agent's. A request that kept something and then meets
@@ -317,11 +320,13 @@ Read from the code and measured on 2026-11-28:
      answered. A refusal part-way through a case, which has calls paid for, is waited out for 130
      s in all, where the case, its wait made, still ends inside the slice's own time (below).
      Where it does not fit, the case is dropped with its usage written, and the answer is
-     `JobCaseUnfinished`, a `429` with no `Retry-After` that nothing advances the job from by
-     itself: decided again, the case's calls are paid for again, so a person decides to. A job
-     thus gets to its end, each call paid for once, or stops at such a refusal: it never pays for
-     the same calls again unasked, whatever ends a slice (below). And it counts each of its calls
-     once, as one run does, however its slices fall.
+     `JobCaseUnfinished`, a `429` with no `Retry-After` and `"paid_again": true`; the job also
+     stores a pause marker atomically in `claim` (`"paused:..."`, `claimed_until` NULL) so every
+     advance without `{"pay_again": true}` (a held caller's follow-up, a second window, a reload,
+     or a resend) receives the same refusal and decides nothing until a person explicitly confirms
+     paying again. A job thus gets to its end, each call paid for once, or stops at such a
+     refusal: it never pays for the same calls again unasked, whatever ends a slice (below). And
+     it counts each of its calls once, as one run does, however its slices fall.
    - A slice's claim covers the slice, always. Another call that asks for the job finds the
      slice held for as long as its claim runs, and a claim that runs out is the next call's to
      take, which decides the same cases again and pays for their calls again. So no slice
@@ -353,8 +358,12 @@ Read from the code and measured on 2026-11-28:
      default (120 s) a slice starts cases for its first 20 s, and its last, begun at 20 s, ends by
      140 s and Mendari's waits, with up to 130 s of waiting for the account part-way through it:
      270 s, inside the slice's 290 s with its 8.5 s of last steps, and the request inside
-     Vercel's 300 s; there every case has over two minutes for its own waits, and the store's own
-     bounds end each first. At the longest deadline a deployment may set (270 s) a slice starts
+     Vercel's 300 s; without waits for the model account every case there has over two minutes
+     for its own database waits, whereas once a case has waited for its model account part-way
+     through (up to 130 s past the slice's first 20 s, plus up to 20 s inside them) its later
+     database waits have only what is left of the slice, down to `WAIT_ROOM_S` (2.5 s) — at any
+     deadline from about 129 s for a lock wait (5 s), and even at the default 120 s (about 12 s
+     left at least) for a connection or statement wait (30 s). At the longest deadline a deployment may set (270 s) a slice starts
      cases for its first 9 s only (290 less 8.5, 2.5 and 270), and a wait for the account
      part-way through a case has no room left (`JobCaseUnfinished`, `time`); at any deadline, a
      slice whose first reads left no time for one case starts none, gives its claim back, and
@@ -381,9 +390,13 @@ Read from the code and measured on 2026-11-28:
      failure tells from the agent's own time). A save that cannot complete keeps none of the
      slice's cases, as it cannot. No answer invites a resend that would pay again: where
      advancing again pays again for calls already paid (a case dropped part-way through, cases a
-     save could not keep), the answer carries no `Retry-After` and its words say what advancing
-     again pays for, so no client sends it again by itself; a slice ended early that paid for
-     nothing it cannot keep keeps its `Retry-After` where its cause has one. The slice's own time
+     save could not keep), the answer carries no `Retry-After` and `"paid_again": true` and its
+     words say what advancing again pays for, and the job records a pause marker atomically as it
+     releases its claim so no client — including a held console's 15 s follow-up — advances it
+     again without `{"pay_again": true}`; the console sends `{"pay_again": true}` only on the
+     very first request of an explicit press made after showing that refusal (never on any
+     automatic retry or subsequent slice). A slice ended early that paid for nothing it cannot
+     keep keeps its `Retry-After` where its cause has one. The slice's own time
      is not a busy store: a wait it ended, at a case's first call, ends the slice with a wait to
      ask again (`short_s`, nothing of that case paid for); part-way through a case,
      `JobCaseUnfinished` (`time`, a `503`). A single run's report (the evaluation route, `mendari
@@ -1105,6 +1118,42 @@ reported, and two ways a slice was cut and its cases paid for twice, both closed
   against a millisecond of noise outside it; no other test of the suite holds a CPU or time
   figure as the difference of two runs with an exact bound.
 
+**The ninth re-check.** An eleventh engineer found every finding and nit of the eighth closed as
+reported, 0 High, 0 Medium, one Low of the paid-again family for two callers, and two nits:
+
+- **A held console's own ask paid again for a case another slice dropped part-way** (R9-1, older
+  than the eleventh round in its first cause). With two callers on one job (two windows, a
+  colleague, or a second press after a lost response), the second was answered `held` (15 s) while
+  the first slice ran. When the first slice then dropped a case with paid calls, it kept no word
+  of the drop with the job, so the second caller's automatic 15 s follow-up claimed the next slice
+  and paid for that case's calls again without showing the refusal words or any press after the
+  cut. Now, whenever a slice drops a case with paid calls (or a save cannot complete after paid
+  calls), it atomically writes a pause marker (`claim = "paused:" + canonical_json(...)`,
+  `claimed_until = NULL`, keeping `mendari-engine/2` with no schema change) in the exact same
+  transaction that clears `claimed_until` (`_keep` or `_release`, only if it still owns its
+  claim). Every paid-drop refusal carries `"paid_again": true` and no `Retry-After`, and every
+  subsequent advance without `{"pay_again": true}` (strictly validated on
+  `POST /api/store/jobs/{job_id}/advance`) is refused with the stored refusal (`JobPaused`: exact
+  status, error code, words, `"paid_again": true`, no `Retry-After`, no duplicate
+  `eval.unrecorded` log line) without claiming or deciding anything. The console (`ui.js`,
+  `store.js`, `agents.js`) sends `{"pay_again": true}` ONLY on the very first POST of an explicit
+  user click made after that view or dialog showed a `paid_again` refusal for that job — never on
+  any automatic retry (`held`, `limit`, `time`, or `503 Retry-After` via `answered()`) or
+  subsequent slice, and never persisted across reloads or windows.
+- **The changelog's 0.2.2 dependency lines** (N9-1): corrected to state that cryptography 51.0.1
+  is built with OpenSSL 4.1.1 (as 51.0.0 is) without 51.0.0's two Fernet regressions, OpenSSL
+  4.0.3 fixed fourteen CVEs (the advisory of 29 September 2026), and tzdata 2026.6 is in the lock
+  while the dependency floor stays `tzdata>=2026.4`.
+- **Where the slice's own time ends a case's database wait** (N9-2): the record previously said
+  that happened only at a long deadline in the last case begun, and that at the default 120 s
+  deadline the store's own bounds ended every wait first. Because `fits` admits waits for the
+  model account part-way through a case down to `WAIT_ROOM_S` (2.5 s), a case's later database
+  waits have what is left of the slice — down to 2.5 s at any deadline from about 129 s for a
+  lock wait (5 s), and down to about 12 s even at the default 120 s for a connection or statement
+  wait (30 s), in any case including the slice's first. Updated in point 4, "Left as they are",
+  the incident runbook (`eval.unrecorded` `time`), `docs/deploying-with-phi.md`, and
+  `JobCaseUnfinished`'s `time` wording (`errors.py`).
+
 Left as they are:
 
 - A database wait already under way at a stop keeps its bound (a free connection's or a
@@ -1149,15 +1198,18 @@ Left as they are:
   platform may end the slice before its own time, its claim then running out at its end, as it
   ends any request, with what its calls used unwritten.
 - Each wait of a slice ends inside its time. Every case begins with a first try of a wait
-  (2.5 s) for its own waits on the database, which an ordinary store answers in milliseconds,
-  and at the default deadline with minutes of them: the store's own bounds end those waits
-  first, as a busy store's. Only at a long deadline, and only in the last case a slice begins,
-  does a store slower than what that case has left end a wait by the slice's time: that is the
-  slice's time running out (`OutOfTime`), not a busy store, and the slice ends at that case,
-  keeping every case before it. At the case's first call nothing of it is paid for, and the
-  slice ends with a wait to ask again (`short_s`); part-way through, the case's calls are paid
-  for again when the job is advanced again (`JobCaseUnfinished`, `time`, with no `Retry-After`:
-  a person advances it). The work between the slice's waits (its rules, its policy, its ledger)
+  (2.5 s) for its own waits on the database, which an ordinary store answers in milliseconds;
+  without waits for the model account, cases at the default 120 s deadline begin with over two
+  minutes for their own waits. Where a case begins at a long deadline, or once any case (the
+  slice's first included) has waited for its model account part-way through, its later waits on
+  the database have what is left of the slice, down to `WAIT_ROOM_S` (2.5 s) — at any deadline
+  from about 129 s for a lock wait (5 s), and even at the default 120 s (about 12 s left at
+  least) for a connection or statement wait (30 s). A store slower than what that case has left
+  ends a wait by the slice's time (`OutOfTime`), not a busy store, and the slice ends at that
+  case, keeping every case before it. At the case's first call nothing of it is paid for, and
+  the slice ends with a wait to ask again (`short_s`); part-way through, the case's calls are
+  paid for again only when a person explicitly confirms (`JobCaseUnfinished`, `time`, with no
+  `Retry-After` and `"paid_again": true`). The work between the slice's waits (its rules, its policy, its ledger)
   is not waited and not bounded: the room its last steps keep has a second for it, which a
   machine loaded past running it may not keep. Before its first case, a slice's reads have its
   whole time less its last steps: its time could end one only once the store had kept the slice
@@ -1184,8 +1236,12 @@ Left as they are:
   second later is taken up to 15 s after it was free. The console asks until its waits pass the
   end of the claim it first found (290 s (`SLICE_REQUEST_S`) at the most), and then shows the
   job's words and stops: where a colleague's console is advancing the same job, slice after
-  slice, the job goes on there, and the person advances it again here when they choose. Each
-  such ask is one write of the agent store, which the limit has given back by the next. One
+  slice, the job goes on there, and the person advances it again here when they choose. If the
+  running slice drops a case with paid calls (or cannot save paid cases), the job atomically
+  records a pause marker so the held console's 15 s follow-up (`{}`) is refused with the drop's
+  words and stops, paying nothing until a person explicitly clicks again to confirm
+  `{"pay_again": true}`. Each such ask is one write of the agent store, which the limit has
+  given back by the next. One
   person who advances a job from two windows has both draw on one allowance: while the second
   waits (until that claim's end, for each press), its asks take what the limit gives back, and
   the first's advances, one a slice, come from the 60 at once. A deployment that admits fewer

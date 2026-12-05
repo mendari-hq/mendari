@@ -118,6 +118,7 @@ from mendari.errors import (
     AccountRefused,
     EvaluationUnrecorded,
     JobCaseUnfinished,
+    JobPaused,
     JobWaiting,
     MendariError,
     OutOfTime,
@@ -144,6 +145,11 @@ from mendari.providers.deadline import within_stop
 from mendari.settings import REQUEST_LIMIT_S
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
+# Prefix stored in `store_jobs.claim` (with `claimed_until` NULL) when a slice dropped a case
+# with paid calls or could not save paid cases (re-check 9, R9-1). Disjoint from active claims
+# (32-char lowercase UUID4 hex), requires no schema change (`mendari-engine/2`), and is never
+# exposed by `_shown()`.
+_PAUSED = "paused:"
 SLICE_SECONDS = 20.0  # a slice starts a case only while it has run less than this
 # A slice's own time, from its call's first look at the job until its cases are kept: one
 # request's, what the platform lets a request take (`REQUEST_LIMIT_S`: Vercel ends a function at
@@ -371,7 +377,14 @@ class JobStore:
             self.store._append(db, f"store_job:{job_id}", "store_job.created", chained)
         return read_back(lambda: self.job(org, job_id))
 
-    def advance(self, org: str, job_id: str, *, reader: str | None = None) -> dict[str, Any]:
+    def advance(
+        self,
+        org: str,
+        job_id: str,
+        *,
+        reader: str | None = None,
+        pay_again: bool = False,
+    ) -> dict[str, Any]:
         """Take the job's next step, if no other call holds it. While it has cases to decide,
         that is a slice: claimed in one transaction, as many cases decided as fit
         `SLICE_SECONDS`, their ledger lines kept, and, on the last slice, the report written
@@ -380,9 +393,19 @@ class JobStore:
         improvement dataset, whose cases are decisions' inputs), each case decided is chained as
         their read of that decision's input (`chain_input_reads`).
 
+        Once a slice drops a case with paid calls (or a save cannot complete after paid calls),
+        the job records a pause marker in `claim` (with `claimed_until` NULL) atomically as it
+        releases its claim (re-check 9, R9-1). Any later advance without `pay_again=True` (a held
+        caller's own ask, a second window, a reload, a resend) is refused with that stored
+        refusal (`JobPaused`: exact status, error code, words, `paid_again=True`, no
+        `Retry-After`), deciding nothing and leaving the pause marker intact. Passing
+        `pay_again=True` overwrites the pause marker with a new active claim and runs the next
+        slice (unless another call actively holds the claim, in which case `held` is answered
+        without clearing anything).
+
         A job with every case kept and no report (the call that kept its last cases met a busy
         store at the report, or ended before it) has nothing to decide: its step is the report,
-        with no slice claimed or run (`_report`).
+        with no slice claimed or run (`_report`), never blocked by a pause marker.
 
         Answers the job as its step left it: as the save of a slice's cases left it, or the
         report's write, never from a read made after, which a busy store could refuse a call
@@ -405,6 +428,10 @@ class JobStore:
                 return self._left_to(row, now)  # another call holds this slice
             done, total = int(row["done"]), int(row["total"])
             if done < total:
+                if until is None and not pay_again:
+                    paused = _paused(row["claim"])
+                    if paused is not None:
+                        raise paused
                 held = (now + timedelta(seconds=SLICE_REQUEST_S)).isoformat()
                 db.all(
                     "UPDATE store_jobs SET state = ?, claim = ?, claimed_until = ? WHERE id = ?",
@@ -449,9 +476,61 @@ class JobStore:
         if part.deadline_s is not None:
             until = min(until, time.monotonic() + part.deadline_s)
         instant = partial(within_stop, until)
+
+        def end_refusal(*, kept: int, kept_now: int, unkept: int) -> Unavailable:
+            """The refusal for a slice that ended early (either part-way through a paid case,
+            or at a case's first call / before its next case for a store busy or deployment
+            `Cut`)."""
+            ended, turned = part.ended, part.turned
+            assert ended is not None
+            if turned is not None:
+                return JobCaseUnfinished(
+                    turned,
+                    done=kept,
+                    total=total,
+                    kept=kept_now,
+                    why=part.gave_up,
+                    patience_s=REQUEST_PATIENCE_S,
+                    slice_s=SLICE_REQUEST_S,
+                    calls_unkept=unkept,
+                    command="agent" in json.loads(row["target"]),  # an agent served here
+                )
+            if isinstance(ended, OutOfTime):
+                return JobCaseUnfinished(
+                    None,
+                    done=kept,
+                    total=total,
+                    kept=kept_now,
+                    why="time",
+                    patience_s=REQUEST_PATIENCE_S,
+                    slice_s=SLICE_REQUEST_S,
+                    calls_unkept=unkept,
+                )
+            return cut_refusal(
+                ended,
+                calls_unkept=unkept,
+                work="slice",
+                said=slice_cut(
+                    ended,
+                    under_way=part.under_way,
+                    paid=part.paid,
+                    kept=kept_now,
+                    done=kept,
+                    total=total,
+                    calls_unkept=unkept,
+                ),
+                paid_again=part.paid,
+            )
+
         whole, unkept = part.whole, 0
         shown: dict[str, Any] | None = None  # the job as this slice's save left it
+        refused_paid: Unavailable | None = None
         if whole is not None:
+            kept_now = len(whole.lines)
+            kept = done + kept_now
+            if part.paid:
+                refused_paid = end_refusal(kept=kept, kept_now=kept_now, unkept=0)
+            pause = None if refused_paid is None else _pause(refused_paid)
             try:
                 if reader is not None:
                     retried(
@@ -460,19 +539,19 @@ class JobStore:
                         first_s=RECORD_FIRST_S,
                     )
                 saved, shown = retried(
-                    lambda: self._keep(org, job_id, claim, done, whole, part.usage),
+                    lambda: self._keep(org, job_id, claim, done, whole, part.usage, pause=pause),
                     until=instant,
                     first_s=RECORD_FIRST_S,
                 )
             except StoreBusy as busy:
                 # A save that cannot complete keeps none of the slice's cases. What its calls
-                # used is counted; where any was paid for, advancing again pays for it again,
-                # so the answer invites no resend (`paid_again`: no `Retry-After`).
-                self._release(org, job_id, claim)
+                # used is counted first so the exact refusal words are known before releasing the
+                # claim (and, where any call was paid for, writing the pause marker atomically in
+                # its place so no unconfirmed advance pays for them again).
                 with tenancy.acting_for(org):
                     unkept = counted(self.store, part.usage, instant)
                 paid = any(metered.calls for metered in part.usage.values())
-                raise EvaluationUnrecorded(
+                unrecorded = EvaluationUnrecorded(
                     busy.wait,
                     calls_unkept=unkept,
                     work="slice",
@@ -484,17 +563,25 @@ class JobStore:
                         calls_unkept=unkept,
                     ),
                     paid_again=paid,
-                ) from None
+                )
+                self._release(org, job_id, claim, pause=_pause(unrecorded) if paid else None)
+                raise unrecorded from None
             if not saved:  # this slice outlived its claim: the next call has it
                 return shown
         else:
             # It decided no case whole: none to keep. What the case under way's calls used is
-            # counted, and the claim given back.
+            # counted first so the exact refusal words are known before releasing the claim (or
+            # replacing it atomically with a pause marker where that case had calls paid for).
+            kept_now, kept = 0, done
             with tenancy.acting_for(org):
                 unkept = counted(self.store, part.usage, instant)
-            self._release(org, job_id, claim)
-        kept_now = 0 if whole is None else len(whole.lines)
-        kept = done + kept_now
+            if part.paid:
+                refused_paid = end_refusal(kept=kept, kept_now=0, unkept=unkept)
+            self._release(
+                org, job_id, claim, pause=None if refused_paid is None else _pause(refused_paid)
+            )
+        if refused_paid is not None:
+            raise refused_paid
         ended, turned = part.ended, part.turned
         if ended is None or (not part.under_way and kept >= total):
             # Nothing of it was cut: it ended at its time, or a stop came once it had decided
@@ -503,56 +590,19 @@ class JobStore:
                 return self._report(org, job_id, total)
             assert shown is not None  # a slice that ended at its time decided a case at least
             return shown
-        if turned is not None:  # its model account's rate limit
-            if part.paid:  # a case it had paid calls for: nothing goes on by itself
-                raise JobCaseUnfinished(
-                    turned,
-                    done=kept,
-                    total=total,
-                    kept=kept_now,
-                    why=part.gave_up,
-                    patience_s=REQUEST_PATIENCE_S,
-                    slice_s=SLICE_REQUEST_S,
-                    calls_unkept=unkept,
-                    command="agent" in json.loads(row["target"]),  # an agent served here
-                )
+        if turned is not None:  # its model account's rate limit, at a case's first call
             if shown is None:  # nothing was paid for: after the provider's time, it goes on
                 raise JobWaiting(turned, done=kept, total=total)
             # It kept cases: the same time, said beside the job's progress as its save left it.
             return {**shown, "turned": turned}
-        if isinstance(ended, OutOfTime):  # its own time, at a wait on its database
-            if part.paid:  # part-way through a case: advanced again, it pays for those calls again
-                raise JobCaseUnfinished(
-                    None,
-                    done=kept,
-                    total=total,
-                    kept=kept_now,
-                    why="time",
-                    patience_s=REQUEST_PATIENCE_S,
-                    slice_s=SLICE_REQUEST_S,
-                    calls_unkept=unkept,
-                )
-            # At a case's first call: nothing of that case was paid for, and the slice ends with
-            # a wait to ask again, as one with no time for a case does (`short_s`).
+        if isinstance(ended, OutOfTime):  # its own time, at a case's first call
+            # Nothing of that case was paid for, and the slice ends with a wait to ask again, as
+            # one with no time for a case does (`short_s`).
             answer = shown if shown is not None else {**self._shown(row), "state": RUNNING}
             return {**answer, "short_s": part.case_s, "ran_out": True, "kept_now": kept_now}
-        # A store busy past its own bound, or the deployment (a `Cut`): the case under way is
-        # dropped, its calls counted; where it had any paid for, the answer invites no resend.
-        raise cut_refusal(
-            ended,
-            calls_unkept=unkept,
-            work="slice",
-            said=slice_cut(
-                ended,
-                under_way=part.under_way,
-                paid=part.paid,
-                kept=kept_now,
-                done=kept,
-                total=total,
-                calls_unkept=unkept,
-            ),
-            paid_again=part.paid,
-        )
+        # A store busy past its own bound, or the deployment (a `Cut`), at a case's first call or
+        # before its next case: nothing of that case was paid for.
+        raise end_refusal(kept=kept, kept_now=kept_now, unkept=unkept)
 
     def _give_back(self, part: _Slice) -> None:
         """Give back the count of the call a slice's model account turned away and the slice
@@ -578,6 +628,8 @@ class JobStore:
         done: int,
         whole: _Whole,
         usage: Mapping[str, Metered],
+        *,
+        pause: str | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """Keep a slice's cases with the job, and what its remote calls used in the usage
         ledger, in one transaction. Whether they were kept, and the job to answer with: as this
@@ -587,7 +639,9 @@ class JobStore:
         counted all the same (they were made), and the answer says how many cases it decided
         and could not keep (`lost`: never "did nothing", re-check 7, n1). Its claim covers its
         time and every wait of it ends inside it, so this is only reached where something past
-        Mendari's own waits held the slice (a machine too loaded to run it)."""
+        Mendari's own waits held the slice (a machine too loaded to run it). Where `pause` is set
+        (the slice dropped a case with paid calls), `claim` is updated to `pause` atomically as
+        `claimed_until` is cleared, leaving no window for an unconfirmed caller."""
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
             _add_usage(db, org, "evaluation", usage)
@@ -597,21 +651,23 @@ class JobStore:
             timing = json.loads(row["latencies"] or "[]") + whole.latencies
             db.all(
                 "UPDATE store_jobs SET done = ?, lines = ?, latencies = ?, header = ?, "
-                "claim = NULL, claimed_until = NULL WHERE id = ?",
+                "claim = ?, claimed_until = NULL WHERE id = ?",
                 (done + len(whole.lines), _canonical(kept), _canonical(timing),
-                 row["header"] or _canonical(whole.header), job_id),
+                 row["header"] or _canonical(whole.header), pause, job_id),
             )  # fmt: skip
         return True, {**self._shown(row), "done": done + len(whole.lines)}
 
-    def _release(self, org: str, job_id: str, claim: str) -> None:
+    def _release(self, org: str, job_id: str, claim: str, *, pause: str | None = None) -> None:
         """Give back the claim of a slice that kept nothing, so that the next call takes it at
         once (another instance's, when a stop cut it: a last step, given 2 s at the least past
-        the drain, `db.last_step`); a store too busy for that lets the claim expire instead."""
+        the drain, `db.last_step`); a store too busy for that lets the claim expire instead.
+        Where `pause` is set, atomically replaces the active claim with the pause marker while
+        clearing `claimed_until`, only if this slice still owns `claim`."""
         with suppress(Unavailable), last_step(), self.store._db.session(exclusive=True) as db:
             db.all(
-                "UPDATE store_jobs SET claim = NULL, claimed_until = NULL "
+                "UPDATE store_jobs SET claim = ?, claimed_until = NULL "
                 "WHERE id = ? AND org = ? AND claim = ?",
-                (job_id, org, claim),
+                (pause, job_id, org, claim),
             )
 
     def _slice(
@@ -900,6 +956,32 @@ class JobStore:
                 "SELECT * FROM store_jobs WHERE org = ? ORDER BY created_at DESC, id", (org,)
             )
         return [self._shown(row) for row in rows]
+
+
+def _pause(refused: Unavailable) -> str:
+    """The pause marker kept in `store_jobs.claim` (with `claimed_until` NULL) when a slice
+    dropped a case with paid calls or could not save paid cases: the refusal's HTTP status,
+    error code, and words."""
+    return _PAUSED + _canonical(
+        {
+            "status": refused.status,
+            "error": type(refused).__name__,
+            "detail": str(refused),
+        }
+    )
+
+
+def _paused(claim: Any) -> JobPaused | None:
+    """The refusal stored in a paused job's `claim`, or None where `claim` is not a pause
+    marker."""
+    if not isinstance(claim, str) or not claim.startswith(_PAUSED):
+        return None
+    data = json.loads(claim[len(_PAUSED) :])
+    return JobPaused(
+        str(data["detail"]),
+        status=int(data["status"]),
+        error=str(data["error"]),
+    )
 
 
 def _drained() -> bool:

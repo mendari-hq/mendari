@@ -105,8 +105,11 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   the limit keeps the cases it decided and says when to advance the job again, the provider's
   time, which the console waits out: beside the job's progress (`retry_after`, in a `200`), or
   as `429` `JobWaiting` where it kept no case. One that could not finish a case it had paid
-  calls for answers `429` `JobCaseUnfinished` with no `Retry-After`, and nothing advances the
-  job again by itself, so no call is paid for twice unasked. A job counts each of its calls once
+  calls for answers `429` `JobCaseUnfinished` with no `Retry-After` and `"paid_again": true`,
+  and records a pause marker with the job so every unconfirmed advance (including a held
+  caller's own follow-up, a second window, a reload, or a resend) is refused with that same
+  refusal until an advance sends `{"pay_again": true}`, so no call is paid for twice unasked. A
+  job counts each of its calls once
   against the daily budget and its organization's `eval_llm` quota, however its slices fall: a
   quota sized to a job's own calls carries it through a rate limit. While it waits, an
   evaluation uses its account's whole pace, and live decisions on the same key are turned away
@@ -142,8 +145,14 @@ demo agent's evaluation is as it was (326 of its 600 test cases automate).
   in the usage ledger; a stop keeps the case under way at the signal too where its decision
   returned before the drain ended. Where advancing again would pay again for calls already paid
   (that case had some, or a save could not keep the slice's cases), the answer carries no
-  `Retry-After` and says what advancing again pays for, so nothing sends it again by itself; a
-  slice that paid for nothing it cannot keep keeps its `Retry-After` where its cause has one. And
+  `Retry-After`, marks `"paid_again": true`, and says what advancing again pays for, and the job
+  atomically stores that refusal as a pause marker (`claim = "paused:..."`, `claimed_until =
+  NULL`, no schema change) as it releases its claim. Any later advance without
+  `{"pay_again": true}` — a held console's 15 s follow-up, a second window, a reload, or a
+  resend — receives the same refusal and decides nothing; the console sends `{"pay_again": true}`
+  only on the very first request of an explicit press made after showing that refusal (never on
+  any automatic retry or subsequent slice). A slice that paid for nothing it cannot keep keeps
+  its `Retry-After` where its cause has one. And
   the slice's own time is not a busy store: a case begins only with room for its own first waits
   on the database (a first try of a wait, 2.5 s), so that another decision counting its call
   beside it no longer cuts the slice as "the database was busy"; a wait whose bound was what the
@@ -307,15 +316,18 @@ published.
 
 Three of its dependencies moved:
 
-- **cryptography 51.0.1 at the least**, the first release whose wheels are built with OpenSSL
-  4.1.1. OpenSSL 4.0.3 fixed eleven CVEs in the 4.0.2 that 0.2.1's lock held, and 4.0.4 and 4.1.1
-  sixteen more. Mendari signs and keeps its PHI keys with it, and nothing of how it does changes.
+- **cryptography 51.0.1 at the least:** built with OpenSSL 4.1.1 (as 51.0.0 is) and without
+  51.0.0's two Fernet regressions, the first release with no known advisory. OpenSSL 4.0.3 fixed
+  fourteen CVEs in the 4.0.2 that 0.2.1's lock held (the advisory of 29 September 2026), and
+  4.0.4 and 4.1.1 sixteen more. Mendari signs and keeps its PHI keys with it, and nothing of how
+  it does changes.
 - **opentelemetry-api below 1.46.** FastAPI 0.165.1 passes that library's `get_logger` its
   optional arguments by position, and its 1.46.0 (4 December 2026) made them keyword-only, so
   every request an install made without the lock answered failed. The bound goes once a FastAPI
   release calls it by keyword. An install of 0.2.1 made since then fails the same way: install
   this release, or add `opentelemetry-api<1.46`.
-- **tzdata 2026.6:** Cuba stays at -04 (it did not fall back on 1 November 2026), where a
+- **tzdata 2026.6 in the lock** (used by the image and Vercel; the dependency floor stays
+  `tzdata>=2026.4`): Cuba stays at -04 (it did not fall back on 1 November 2026), where a
   deployment takes its time zones from this package (serverless hosts, slim images).
 
 ## 0.2.1

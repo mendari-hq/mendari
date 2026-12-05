@@ -28,7 +28,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from mendari.core.agent import MANIFEST, Agent
@@ -102,6 +102,18 @@ class JobRequest(BaseModel):
         description='a dataset the agent declares, `{"name": "test"}`, or yours, `{"id": ...}`'
     )
     variants: dict[str, str] | None = Field(default=None, description="slot -> variant")
+
+
+class AdvanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pay_again: StrictBool = Field(
+        default=False,
+        description=(
+            "true: confirm paying again for a case an earlier slice dropped part-way, "
+            "or cases a save could not keep"
+        ),
+    )
 
 
 class ImprovementRequest(BaseModel):
@@ -648,7 +660,9 @@ def add_store_routes(
             raise _refused(error) from None
 
     @app.post("/api/store/jobs/{job_id}/advance", tags=[TAG], summary="Run a job's next slice")
-    def advance_job(request: Request, job_id: str) -> dict[str, Any]:
+    def advance_job(
+        request: Request, job_id: str, body: AdvanceRequest | None = None
+    ) -> dict[str, Any]:
         """Run the next slice of a job: as many cases as fit about 20 seconds. Safe to call
         twice: a slice another call holds is not run again. The last slice writes its report
         with its ledger (chained `eval.recorded`). On the improvement dataset it needs the
@@ -659,28 +673,34 @@ def add_store_routes(
         (`retry_after`, with the words for a person in `detail`): beside the job's progress, a
         `200`, where this slice kept cases; `429` `JobWaiting`, with a `Retry-After` too, where
         it kept none. Advanced before that time, the job's next call is turned away again.
-        `429` `JobCaseUnfinished`, with no `Retry-After`, when the job dropped a case it had
-        paid calls for: advanced again it pays for them again, so do it only when you mean to
-        (ADR-0029). A slice ended early in any other way (its own time, a busy database, a
-        stop, connections all in use, a host short of resources, a daily count, this
-        deployment's egress or account) keeps every case it decided whole and drops only the one
-        it was deciding: its refusal carries no `Retry-After` where that case had calls paid for
-        (or a save could not keep the cases it paid for), and advancing again pays for them
-        again; `JobCaseUnfinished` is a `503` where the slice's own time ran out part-way
-        through a case. Where another call holds the job's slice (the same job advanced from two
-        places, or a call whose answer never came while its slice still runs), this one does
-        nothing and says so beside the job's progress, a `200`: `held`, `held_s` (how long that
-        call's claim still runs, in whole seconds rounded up: a slice's claim covers its whole
-        time and is never renewed, so the slice is free by then at the latest), `retry_after`
-        (15 s: the time the agent store's rate limit takes to give one write back at its
-        default, more where this deployment sets it lower), and the words for a person in
-        `detail`. Waiting that out costs none of your allowance of the agent store's writes,
-        however long the slice is held; advanced at once again, the answer is the same. A call
-        whose own slice lost the job to another call says so the same way, with `lost`, the
-        cases it decided and could not keep; a call whose slice had not the time for one case
-        starts none and answers `short_s`, `retry_after` and `detail`, and so does one whose
-        time ran out while its next case waited for the database, beside the cases it kept."""
+        `429` `JobCaseUnfinished`, with no `Retry-After` and `"paid_again": true`, when the job
+        dropped a case it had paid calls for: advanced again it pays for them again, so do it
+        only when you mean to (ADR-0029). A slice ended early in any other way (its own time, a
+        busy database, a stop, connections all in use, a host short of resources, a daily count,
+        this deployment's egress or account) keeps every case it decided whole and drops only
+        the one it was deciding: its refusal carries no `Retry-After` and `"paid_again": true`
+        where that case had calls paid for (or a save could not keep the cases it paid for), and
+        advancing again pays for them again; `JobCaseUnfinished` is a `503` where the slice's
+        own time ran out part-way through a case. Once any slice drops paid calls, the job
+        remembers that refusal and refuses every later advance without `{"pay_again": true}`
+        (including a held caller's own follow-up, a second window, or a resend) with the same
+        status, error code, words, `"paid_again": true`, and no `Retry-After`, deciding nothing
+        until an advance sends `{"pay_again": true}`. Where another call holds the job's slice
+        (the same job advanced from two places, or a call whose answer never came while its
+        slice still runs), this one does nothing and says so beside the job's progress, a `200`:
+        `held`, `held_s` (how long that call's claim still runs, in whole seconds rounded up: a
+        slice's claim covers its whole time and is never renewed, so the slice is free by then
+        at the latest), `retry_after` (15 s: the time the agent store's rate limit takes to give
+        one write back at its default, more where this deployment sets it lower), and the words
+        for a person in `detail`. Waiting that out costs none of your allowance of the agent
+        store's writes, however long the slice is held; advanced at once again, the answer is
+        the same. A call whose own slice lost the job to another call says so the same way, with
+        `lost`, the cases it decided and could not keep; a call whose slice had not the time for
+        one case starts none and answers `short_s`, `retry_after` and `detail`, and so does one
+        whose time ran out while its next case waited for the database, beside the cases it
+        kept."""
         _, org = person(request)
+        asked = body or AdvanceRequest()
         try:
             reader = None
             if improvement(org, with_jobs().job(org, job_id).get("dataset")):
@@ -689,7 +709,9 @@ def add_store_routes(
             # slice's cases, its report): sent again, it takes up the next step, so what it
             # writes is no part of what a busy store's answer says was kept (ADR-0029).
             with repeatable():
-                job = dict(with_jobs().advance(org, job_id, reader=reader))
+                job = dict(
+                    with_jobs().advance(org, job_id, reader=reader, pay_again=asked.pay_again)
+                )
         except StoreError as error:
             raise _refused(error) from None
         # A slice its model account's rate limit ended, with cases kept: the provider's own

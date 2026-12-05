@@ -1101,6 +1101,7 @@ class JobCaseUnfinished(Unavailable):
     from disk, which `mendari eval` can run too."""
 
     status = 429
+    paid_again: bool = True
 
     def __init__(
         self,
@@ -1136,8 +1137,9 @@ class JobCaseUnfinished(Unavailable):
                 "job decides that case again from its first call and pays for those calls "
                 "again, so nothing advances it by itself. The job keeps the "
                 f"{done} of {total} cases it has decided. Advance it again when the database "
-                "answers in time: a shorter decision deadline (`MENDARI_DECISION_DEADLINE_S`) "
-                "leaves a slice more of its time to wait in."
+                "answers in time: waits for the model account part-way through a case use up a "
+                "slice's time too, and a shorter decision deadline "
+                "(`MENDARI_DECISION_DEADLINE_S`) leaves a slice more of its time to wait in."
             )
             return
         named = turned.named_s
@@ -1194,6 +1196,21 @@ class JobCaseUnfinished(Unavailable):
             "again from its first call and pays for those calls again, so nothing advances it "
             f"by itself. The job keeps the {done} of {total} cases it has decided. {to_do}"
         )
+
+
+class JobPaused(Unavailable):
+    """An evaluation job paused because an earlier slice dropped a case with paid calls (or
+    could not save its paid cases; re-check 9, R9-1). Every advance without `pay_again=True`
+    (a held caller's own ask, a second window, a reload, a resend) answers the stored refusal
+    with its exact HTTP status, error code, words, `paid_again: true`, and no `Retry-After`,
+    deciding nothing and leaving the pause marker in place."""
+
+    paid_again: bool = True
+
+    def __init__(self, message: str, *, status: int, error: str):
+        self.status = status
+        self.error = error
+        super().__init__(message)
 
 
 class LookupUnavailable(Unavailable):

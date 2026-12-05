@@ -42,7 +42,7 @@ from mendari.core.agent_store import StoreError
 from mendari.core.audit import AuditStore
 from mendari.core.db import within
 from mendari.core.decision import CallBudget, Decision
-from mendari.errors import EvaluationCut, Unavailable
+from mendari.errors import EvaluationCut, JobPaused, Unavailable
 from mendari.evals.store_jobs import JobStore
 from mendari.providers import deadline
 from mendari.providers.agent import AgentProvider
@@ -200,11 +200,13 @@ def a_job(jobs: JobStore, world: Store) -> str:
     return str(made["id"])
 
 
-def finished(jobs: JobStore, job_id: str) -> dict[str, Any]:
+def finished(jobs: JobStore, job_id: str, *, pay_again: bool = False) -> dict[str, Any]:
     """The job advanced until it ends, and its report."""
+    confirm = pay_again
     with tenancy.acting_for(ORG_A):
         for _ in range(100):
-            state = jobs.advance(ORG_A, job_id)
+            state = jobs.advance(ORG_A, job_id, pay_again=confirm)
+            confirm = False
             if state["state"] in ("done", "failed"):
                 break
         assert state["state"] == "done", state
@@ -258,7 +260,7 @@ def test_a_slice_cut_as_the_drain_ends_still_gives_its_claim_back(
         deadline.stop_by(time.monotonic() - 0.01)  # claimed; then the drain ends
         return real_slice(self, *args, **kwargs)
 
-    def released_behind_a_writer(self: JobStore, *args: Any) -> None:
+    def released_behind_a_writer(self: JobStore, *args: Any, **kwargs: Any) -> None:
         held = threading.Event()
 
         def another_writer() -> None:  # its own waits begun before the drain ended
@@ -270,7 +272,7 @@ def test_a_slice_cut_as_the_drain_ends_still_gives_its_claim_back(
         writer.start()
         assert held.wait(5)
         try:
-            real_release(self, *args)
+            real_release(self, *args, **kwargs)
         finally:
             writer.join(5)
 
@@ -387,7 +389,10 @@ def test_a_job_slice_whose_budget_runs_out_keeps_the_cases_before_and_runs_on_on
     shown_job = jobs.job(ORG_A, job_id)
     assert (shown_job["state"], shown_job["done"]) == ("running", 1)
     raised = jobs_on(world, monkeypatch, CallBudget(world.db, {"agent": 1000}))
-    assert shown(finished(raised, job_id)) == AGENTS_OWN
+    with tenancy.acting_for(ORG_A), pytest.raises(JobPaused) as paused:
+        raised.advance(ORG_A, job_id)
+    assert paused.value.status == 429 and paused.value.error == "EvaluationCut"
+    assert shown(finished(raised, job_id, pay_again=True)) == AGENTS_OWN
 
 
 # -- where the line is ---------------------------------------------------------------------------
