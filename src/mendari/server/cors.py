@@ -12,7 +12,9 @@ and its children. Nothing else is served across origins.
   It is answered in either mode and from any machine: it carries no credential and returns no
   data, and the call that follows meets the guard (in open mode, from this machine only).
 - **Every other answer to a registered origin** there, a refusal included, carries
-  `Access-Control-Allow-Origin` that origin, so the page can read why it was refused.
+  `Access-Control-Allow-Origin` that origin, so the page can read why it was refused, and
+  `Access-Control-Expose-Headers: Retry-After`, so it can read when to try again after a `429`
+  or a `503` (ADR-0029): a page reads no other header than the safelisted ones unless told.
 - **Never `Access-Control-Allow-Credentials`**: a browser sends no cookie with such a request, and
   could not read the answer of one that did. A CDS client sends its own token instead.
 - **Any other origin gets no CORS header**, and goes on to the guard as before: another site's
@@ -39,6 +41,7 @@ from mendari.server.origin import origin_of
 
 ALLOW_METHODS = "GET, POST, OPTIONS"
 ALLOW_HEADERS = "authorization, content-type"
+EXPOSE_HEADERS = "Retry-After"  # when to try again: not a header a page may read unless told
 MAX_AGE = "600"  # seconds a browser may keep a preflight's answer
 
 
@@ -76,6 +79,7 @@ class Cors:
                 sent = MutableHeaders(scope=message)
                 if origin is not None:
                     sent["access-control-allow-origin"] = origin
+                    sent["access-control-expose-headers"] = EXPOSE_HEADERS
                 sent.add_vary_header("Origin")
             await send(message)
 

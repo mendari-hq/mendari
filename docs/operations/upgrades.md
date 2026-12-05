@@ -60,8 +60,10 @@ The order, wherever Mendari runs:
    verification or an export reads the chain in one transaction until it ends), and while it
    waits, every other reader of the table queues behind it (readiness's read of the mark among
    them, so readiness may say `unreachable` on every instance) and every chained write of every
-   engine waits for the schema's lock it holds. So it waits 5 seconds at most for a table, then
-   changes nothing and says so: `The migration of mendari-engine waited 5 s for a table and
+   engine waits for the schema's lock it holds. So it waits 5 seconds at most for a table (the
+   lock's bound, `MENDARI_DB_LOCK_WAIT_S`:
+   [Every wait is bounded](../decisions/ADR-0029-every-wait-is-bounded.md)), then changes
+   nothing and says so: `The migration of mendari-engine waited 5 s for a table and
    gave up, so nothing of mendari-engine was changed: another transaction holds audit_events
    ...`. Run it again once that reader has ended (on a busy deployment, run it outside the
    scheduled checkpoint and any verification or export). SQLite's readers never hold it back.

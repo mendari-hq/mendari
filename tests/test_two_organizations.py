@@ -132,6 +132,8 @@ DEPLOYMENT_WIDE: dict[Route, str] = {
     ("GET", "/favicon.ico"): "an icon",
     ("GET", "/api/health/ready"): "readiness: fixed codes and the version, from a cached read of "
     "the chain's table and the agents start-up found",
+    ("GET", "/api/health/live"): "liveness: the status and the version, with no credential and "
+    "nothing read",
     ("GET", "/invite"): "the invitation page, static: the token stays in the fragment",
     ("GET", "/openapi.json"): "generated from code, settings and the served agents",
     ("GET", "/api/agents"): "the served agents, read from files, never the store",
@@ -1596,6 +1598,7 @@ def reads(world: World, x: Org) -> dict[str, str]:
         (viewer, ("GET", "/api/monitoring"), "/api/monitoring", agent),
         (viewer, ("GET", "/api/health"), "/api/health", {}),
         (viewer, ("GET", "/api/health/ready"), "/api/health/ready", {}),
+        (viewer, ("GET", "/api/health/live"), "/api/health/live", {}),
         (viewer, ("GET", "/api/auth/me"), "/api/auth/me", {}),
         (admin, ("GET", "/api/health"), "/api/health", {}),
         (viewer, ("GET", "/fhir/Task"), "/fhir/Task", total),

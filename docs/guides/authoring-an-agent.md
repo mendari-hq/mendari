@@ -430,7 +430,10 @@ least one of `outcome`, `outcome_in`, `not_outcome`, `recommendation`, `priority
 (question to label), and nothing else. Values are plain JSON: quote a date (`"2024-01-01"`).
 `mendari validate` and `mendari test` name a misspelt key, an empty `expect` or a value the
 agent can never decide, and fail when there are no tests. The tests run against whichever
-variant is in use: offline, the fixture; with `MENDARI_AGENT_URL` set, your live agent.
+variant is in use: offline, the fixture; with `MENDARI_AGENT_URL` set, your live agent. With a
+live agent or a model, a call that your own deployment stopped (its key, its credit, its
+connections) ends the tests with no verdict, saying what stopped it: such a case goes to a
+person, so a test that expects no automation would pass by nothing the agent did.
 
 `mendari probe my-agent` finds the failures nobody wrote a test for: it rewrites the text of
 your cases in ways that keep their meaning (a typing error, a line break, an instruction

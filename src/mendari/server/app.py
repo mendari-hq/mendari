@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -42,12 +43,14 @@ from mendari.core.audit import AuditStore
 from mendari.core.checkpoint import checkpoint_key
 from mendari.core.connections import ConnectionStore
 from mendari.core.connections import enabled as connections_enabled
+from mendari.core.db import WAIT_ROOM_S, time_left
 from mendari.core.decision import CallBudget, Decision, QuotaReached
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
 from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.written import WrittenStore
-from mendari.errors import MendariError, NotMigrated, WriterFenced
+from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
+from mendari.providers import http as provider_http
 from mendari.providers import provider_allow_list
 from mendari.server import api_docs, security_log, sessions
 from mendari.server.agent_routes import (
@@ -55,10 +58,12 @@ from mendari.server.agent_routes import (
     add_agent_routes,
     add_eval_routes,
     declared_actions,
+    jobs_on_a_model,
 )
 from mendari.server.audit_routes import add_audit_routes, newest_signed_for
 from mendari.server.auth import Auth, add_auth_routes, auth_settings
 from mendari.server.backend_services import add_backend_routes, backend_settings
+from mendari.server.capacity import ModelWork, most_calls
 from mendari.server.cds_clients import CdsOpenMode, cds_clients, cds_sandbox
 from mendari.server.connection_routes import add_connection_routes
 from mendari.server.cors import Cors
@@ -85,8 +90,16 @@ from mendari.server.pages import (
     add_static_pages,
     versioned_page,
 )
+from mendari.server.readiness import Stop
 from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for
-from mendari.server.serving import agent_providers_for, kept_connections, start_serving
+from mendari.server.serving import (
+    agent_providers_for,
+    kept_connections,
+    longest_call,
+    longest_wait,
+    start_serving,
+    unbounded_waits,
+)
 from mendari.server.shared import (
     DEMO_AGENT,
     REGISTRY_PREFIX,
@@ -297,6 +310,16 @@ def create_app(
     org_limits = settings.org_daily_limits()  # likewise
     principal_limit = settings.principal_daily_limit()  # likewise
     session_lifetime = sessions.lifetime()  # likewise
+    # The thread pool's size and the work that calls a model at once (ADR-0029): a total over
+    # the threads less those kept for the rest, or a share over the total, fails here.
+    threads = settings.threads()
+    most_work = settings.max_decisions(threads)
+    work_share = settings.max_decisions_per_org(most_work, threads)
+    # Each pool the remote calls go out through holds one connection for every call the slots
+    # admit at once, so that no call waits for one: a wait there is the deployment's (ADR-0029).
+    provider_http.size_pools(most_calls(most_work, threads))
+    # What a stop gives the work in flight (ADR-0029): `mendari serve` begins it at the signal.
+    stop = Stop(settings.drain_s())  # likewise
     security_log.configure()
     if launch and phi.mode == "off":  # sign-in is off: with it on, `off` never starts
         phi_logger.warning(
@@ -398,6 +421,13 @@ def create_app(
         open_mode=not auth.enabled, trusted=trusted, cds_origins=cds_origins, registry=registry_on
     )
     limiter = Limiter(store, rate_limits)
+    # The process's slots for work that calls a model (`server/capacity.py`): where organizations
+    # are records, more than one of them shares the slots from the start.
+    model_work = ModelWork(
+        most_work,
+        per_org=work_share,
+        several=memberships and work_share is not None and len(store.organizations()) > 1,
+    )
     # The daily cap per principal (MENDARI_PRINCIPAL_DAILY_LIMIT): sign-in only.
     cap = DailyCap(store, principal_limit) if principal_limit is not None and auth.enabled else None
     if principal_limit is not None and cap is None:
@@ -475,6 +505,15 @@ def create_app(
     )
     app.state.provider_settings_not_taken = not_taken  # `mendari serve --provider`
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
+    app.state.model_work = model_work  # the slots for work that calls a model, held now
+    app.state.stop = stop  # begun by the server's handler of the stop signal (`mendari serve`)
+    # The longest one remote call an agent here may make (each held to the decision's deadline),
+    # and the longest one wait on the database a decision may have under way: a stop leaves each
+    # the time it began with, so the drain is to cover both (ADR-0029, `mendari serve`).
+    app.state.longest_call = longest_call(serving.built, store=store_on, deadline_s=deadline_s)
+    app.state.longest_wait = longest_wait(store._db.bounds, store._db.kind)
+    # The waits a decision may have under way whose bound is off: no drain covers them.
+    app.state.unbounded_waits = unbounded_waits(store._db.bounds, store._db.kind)
 
     def limit_class(method: str, path: str) -> str | None:
         return limiter.classify(method, path, auth.permission(method, path))
@@ -595,6 +634,7 @@ def create_app(
         budget=budget,
         deadline_s=deadline_s,
         connection_for=connection_for,
+        jobs_served=jobs_on_a_model(store_on=store_on, org_limits=org_limits),
     )
 
     # The review queue and its resolution, mounted here: `ReviewRequest` is this module's
@@ -745,6 +785,8 @@ def create_app(
         cap=cap,
         acknowledgement=acknowledgement,
         acknowledged=acknowledged,
+        work=model_work,
+        threads=threads,
     )
 
     # Outside the guard, so a registered origin's preflight is answered before it and its
@@ -802,7 +844,7 @@ def create_app(
     if store_on:
         # An organization's agent store (LP-20f): its authors' routes. A namespace an
         # organization holds by an approved registry claim is its too.
-        from mendari.server.store_routes import add_store_routes
+        from mendari.server.store_routes import add_store_routes, held_retry_s
 
         def claimed_namespace(org: str, namespace: str) -> bool:
             if not registry_on:
@@ -836,6 +878,8 @@ def create_app(
             for agent_id, (digest, promotion, automate) in agent_store.promoted(org).items():
                 try:
                     found[agent_id] = (agent_store.load(org, digest), promotion, automate)
+                except Unavailable:
+                    raise
                 except MendariError as error:
                     providers_logger.warning(
                         "promoted store version %s of %s is not served: %s",
@@ -856,6 +900,7 @@ def create_app(
             jobs=store_jobs,
             limits=lambda: org_limits,
             on_promotion=forget_promoted,
+            held_wait_s=held_retry_s(rate_limits.rates["store"]),
         )
     # Finding an agent in the deployment's registry and adding it to an organization's store
     # (`server/hub_routes.py`): `GET /api/hub` always; the rest where a registry is named.
@@ -964,13 +1009,22 @@ def watch_store(store: AuditStore | Any) -> None:
 
 
 def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached:
-    """What happens the first time an organization reaches a daily quota (once a day, whichever
-    instance counts that call): a `quota.reached` line in the security log (the limit as its
+    """What happens when an organization reaches a daily quota (once a day, whichever instance
+    counts that call; again only where that call's count was given back and the quota reached
+    again, `CallBudget`): a `quota.reached` line in the security log (the limit as its
     `count`) and, with `MENDARI_ALERT_WEBHOOK`, one alert (`mendari.alerts`) with the
     organization, the metric and the limit (no case data), recorded. One try on the decision's
     path (its timeout QUOTA_ALERT_TIMEOUT_S); one that fails stays `pending` for `retry_due`
     (the monitor's schedule, LP-21f). Never fails the decision: a webhook that is down delays
-    the alert, not the request."""
+    the alert, not the request.
+
+    Where the call's waits have a time of their own to end by (`db.time_left`: a job's slice,
+    whose claim covers its time, or a stop's drain), the call waits for the post no longer than
+    that, less a first try of a wait (`db.WAIT_ROOM_S`), which the call's own waits after it keep
+    (re-check 8, R8-1: an alert that took what was left of a slice's time left the next count of
+    its case a millisecond): the post goes on, on a thread of its own, and is recorded when it
+    ends (re-check 7, R7-1: a webhook that said nothing held a slice past what its time left,
+    and its name's lookup is bounded by nothing of the post's own)."""
 
     def alert(org: str, metric: str, limit: int) -> None:
         security_log.event("quota.reached", outcome="limited", reason=metric, org=org, count=limit)
@@ -982,16 +1036,26 @@ def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached
             else "decisions fall back to human review"
         )
         message = f"daily {metric} quota of {limit} reached; until midnight, {then}"
-        deliver(
-            alerts,
-            event="quota.reached",
-            org=org,
-            alerts=[{"severity": "warning", "kind": "quota_reached", "message": message}],
-            lines=[f"[warning] quota_reached: {message}"],
-            attempts=1,
-            timeout=QUOTA_ALERT_TIMEOUT_S,
-            store=store,
-        )
+
+        def post() -> None:
+            deliver(
+                alerts,
+                event="quota.reached",
+                org=org,
+                alerts=[{"severity": "warning", "kind": "quota_reached", "message": message}],
+                lines=[f"[warning] quota_reached: {message}"],
+                attempts=1,
+                timeout=QUOTA_ALERT_TIMEOUT_S,
+                store=store,
+            )
+
+        left = time_left()
+        if left is None:
+            post()
+            return
+        posting = threading.Thread(target=post, name="mendari-quota-alert", daemon=True)
+        posting.start()
+        posting.join(max(left - WAIT_ROOM_S, 0.0))
 
     return alert
 

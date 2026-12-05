@@ -81,15 +81,24 @@ from mendari.core.spec import (
     MUST_PASS_RECALL_FLOOR,
     AgentManifest,
 )
-from mendari.errors import MendariError, ProviderError
+from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.evals import stats
 from mendari.evals.ledger import CASE_HASH, canonical, case_hash
 from mendari.evals.rater_agreement import kappa as plain_kappa
 from mendari.evals.rater_agreement import measured, weighted_kappa
-from mendari.providers.base import METER, Meter, Metered, finite_number, get_path, select_fields
+from mendari.providers.base import (
+    METER,
+    Meter,
+    Metered,
+    finite_number,
+    get_path,
+    measuring,
+    select_fields,
+)
 
 if TYPE_CHECKING:
     from mendari.core.agent import Agent
+    from mendari.core.audit import AuditStore
     from mendari.core.decision import Decision
     from mendari.providers.judge import Judge
 
@@ -427,13 +436,16 @@ def run(
     *,
     judge: Judge,
     workers: int = 1,
+    store: AuditStore | None = None,
 ) -> WrittenRun:
     """Run every case of `dataset` (a `harness.Dataset`): the agent writes (a `slot` source: one
     decision a case) or the input is read (an `input` source: nothing is called), then the judge
     grades the text. `decision` is a store-less one made as `mendari eval` makes it: nothing is
     recorded. Refused first: a rubric the agent does not have, a slot that runs no `agent`
-    variant, a dataset whose records the agent cannot read."""
-    from mendari.evals.harness import record_problems
+    variant, a dataset whose records the agent cannot read. Where the deployment cut its calls
+    short, the agent's or the judge's, nothing is made of the run (`EvaluationCut`), and what
+    they used is written to `store`'s usage ledger (None: none to write to)."""
+    from mendari.evals.harness import not_cut_short, record_problems
     from mendari.parallel import parallel_map
     from mendari.providers.deadline import decision_deadline
 
@@ -520,7 +532,19 @@ def run(
         )
         return line, item, usage
 
-    done = parallel_map(one, dataset.records, workers)
+    # One run (`providers.base.Run`, ADR-0029, point 4), the agent's calls and the judge's: what
+    # the agent wrote, for how many cases it wrote nothing, and how far the judge agrees with
+    # clinicians are figures, and a call the deployment stopped would read as a text the agent
+    # could not write, or as an output the judge could not grade, which is left out of its
+    # agreement and can move it either way. Cut short, nothing is made of the run. Nobody waits
+    # on one of its cases, so it waits its model account's rate limit out (`providers/pace.py`).
+    with measuring(waits=True) as measured:
+        done = parallel_map(one, dataset.records, workers, cancelled=measured.abandon)
+    spent: dict[str, Metered] = {}
+    for _, _, used in done:
+        for kind, metered in used.items():
+            spent.setdefault(kind, Metered()).add(metered)
+    not_cut_short(measured, store, spent, work="written")
     models: list[str] = []
     cases, items = [], []
     usage: dict[str, Metered] = {}
@@ -692,6 +716,8 @@ def grades_problems(agent: Agent) -> list[str]:
         except AgentValidationError as error:
             problems += [f"{where}: {problem}" for problem in error.problems]
             continue
+        except Unavailable:
+            raise
         except MendariError as error:
             problems.append(str(error))
             continue

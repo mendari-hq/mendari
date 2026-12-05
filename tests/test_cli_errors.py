@@ -390,13 +390,17 @@ def test_a_server_that_cannot_listen_is_one_line(
 ) -> None:
     import uvicorn
 
-    def cannot_bind(*_: Any, **__: Any) -> None:
-        raise SystemExit(3)  # what uvicorn does when the port is in use
+    def cannot_bind(server: uvicorn.Server, *_: Any, **__: Any) -> None:
+        raise SystemExit(1)  # what uvicorn's server does when the port is in use
 
-    monkeypatch.setattr(uvicorn, "run", cannot_bind)
-    assert main(["serve", "--db", str(tmp_path / "a.db"), "--port", "8765"]) == 1
-    (line,) = capsys.readouterr().err.splitlines()
-    assert line.startswith("error: could not listen on 127.0.0.1:8765")
+    def never_started(server: uvicorn.Server, *_: Any, **__: Any) -> None:
+        return None  # what it does when it stops before it serves: `started` stays False
+
+    for run in (cannot_bind, never_started):
+        monkeypatch.setattr(uvicorn.Server, "run", run)
+        assert main(["serve", "--db", str(tmp_path / "a.db"), "--port", "8765"]) == 1
+        (line,) = capsys.readouterr().err.splitlines()
+        assert line.startswith("error: could not listen on 127.0.0.1:8765")
 
 
 def test_serve_refuses_a_typed_provider_setting_no_agent_takes(
@@ -404,7 +408,10 @@ def test_serve_refuses_a_typed_provider_setting_no_agent_takes(
 ) -> None:
     import uvicorn
 
-    monkeypatch.setattr(uvicorn, "run", lambda *_, **__: None)
+    def serves(server: uvicorn.Server, *_: Any, **__: Any) -> None:
+        server.started = True  # it served, and was stopped
+
+    monkeypatch.setattr(uvicorn.Server, "run", serves)
     db = str(tmp_path / "a.db")
     for setting in ("router=lmm", "routr=llm"):  # a variant typo, a slot typo
         assert main(["serve", "--db", db, "--provider", setting]) == 1

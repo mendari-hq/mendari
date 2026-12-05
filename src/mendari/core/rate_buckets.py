@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from mendari.core.db import Backend
+from mendari.core.db import Backend, repeatable
 
 # In each store's schema, the same in both.
 SCHEMA = """
@@ -39,7 +39,7 @@ class RateBuckets:
         across instances. More than the burst (`cost * interval > tolerance`) never fits, so
         it is refused without touching the bucket."""
         step = interval * cost
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:  # counts what a request spends
             if step > tolerance:
                 row = db.one("SELECT tat FROM rate_limits WHERE bucket = ?", (bucket,))
                 return _wait(row, step, tolerance, now)

@@ -34,7 +34,7 @@ from typing import Any
 from mendari import __version__
 from mendari.core.agent import Agent
 from mendari.core.spec import Outcome
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 from mendari.sandbox.code_systems import CHANNEL_SYSTEM, CHANNELS, SANDBOX_TAG
 from mendari.standards import audit_fhir
 from mendari.standards.fhir import (
@@ -148,6 +148,8 @@ class Terminology:
         for agent in sorted(agents, key=lambda p: p.id):
             try:
                 resources([*kept, agent])
+            except Unavailable:
+                raise
             except MendariError as error:
                 problems[agent.id] = f"terminology: {error}"
                 continue

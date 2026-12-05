@@ -71,13 +71,18 @@ SERVER_START_SECONDS = 120.0
 @dataclass(frozen=True)
 class Release:
     """A Mendari release on PyPI: its wheel (file name and address), the wheel's sha256, and
-    when it was uploaded, all from https://pypi.org/pypi/mendari/<version>/json."""
+    when it was uploaded, all from https://pypi.org/pypi/mendari/<version>/json; and the mark its
+    engine writes to its store (`core/db.py`), which every scenario checks against the database
+    the release made. A release at an older mark than this tree's is fenced once the database is
+    moved forward (ADR-0028); one at this tree's mark shares the database with it, both ways,
+    which is what going back to it rests on."""
 
     version: str
     wheel: str
     url: str
     sha256: str
     uploaded: str  # RFC 3339, UTC: dependencies are resolved as of this moment
+    mark: str  # the engine store's mark this release writes, as `ENGINE_SCHEMA.mark` names it
 
 
 RELEASES: dict[str, Release] = {
@@ -91,6 +96,7 @@ RELEASES: dict[str, Release] = {
             "mendari-0.1.2-py3-none-any.whl",
             sha256="6c31cde310dbb656d70ba847835db29acf913d7605e3228ef3946462135027ab",
             uploaded="2026-11-28T01:14:12Z",
+            mark="mendari-engine/1",
         ),
         Release(
             version="0.2.0",
@@ -100,6 +106,17 @@ RELEASES: dict[str, Release] = {
             "mendari-0.2.0-py3-none-any.whl",
             sha256="94fd097f251716df5f3369ef821e0e3d6835500735ef660afb76ae996d6ebd72",
             uploaded="2026-11-28T19:16:01Z",
+            mark="mendari-engine/1",
+        ),
+        Release(
+            version="0.2.1",
+            wheel="mendari-0.2.1-py3-none-any.whl",
+            url="https://files.pythonhosted.org/packages/13/75/"
+            "8a8b6410720e66ce0f308086fe7875876f90ba14bf28e92ebd3092dcf40b/"
+            "mendari-0.2.1-py3-none-any.whl",
+            sha256="020cff3849173ae020a7988fbd1b05a1004c6d547c174b6eda080f8e660bc45a",
+            uploaded="2026-11-29T10:55:10Z",
+            mark="mendari-engine/2",
         ),
     )
 }

@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -46,9 +47,10 @@ from mendari.core.written import (
     grade_ref,
     rubric_header,
 )
-from mendari.errors import LabelError, MendariError, NoAssignment
+from mendari.errors import LabelError, MendariError, NoAssignment, StoreBusy
 from mendari.evals import resolve_dataset, written
 from mendari.evals.written import INSUFFICIENT, WrittenLedger, WrittenRun
+from mendari.providers import deadline
 from mendari.providers.judge import Judge
 from mendari.standards import audit_fhir, fhir_structure
 from tests.conftest import HASH_KEY_B64, PHI_KEY_B64, ROOT, message, set_in_store
@@ -867,6 +869,54 @@ def test_the_operators_commands_make_assign_show_and_close_a_round(
 
 
 # -- what the review found ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("refused", ["twice", "always"])
+def test_a_round_that_meets_a_busy_store_is_tried_again_or_said_unkept(
+    refused: str,
+    tmp_path: Path,
+    triage_agent: Agent,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A round's run is paid for (its judge's calls, and its agent's where it is remote): a
+    round whose save meets a busy store is tried again as a decision's record is, until the
+    decision deadline (1 s here); one never saved says so, with nothing kept and what its calls
+    used counted. Before, the first refusal ended the command and threw the run away."""
+    monkeypatch.setenv("MENDARI_PHI_MODE", "encrypt")
+    monkeypatch.setenv("MENDARI_PHI_KEY", PHI_KEY_B64)
+    monkeypatch.setenv("MENDARI_INPUT_HASH_KEY", HASH_KEY_B64)
+    db = str(tmp_path / "mendari.db")
+    key = base64.b64decode(PHI_KEY_B64)
+    phi = PhiPolicy("encrypt", key, base64.b64decode(HASH_KEY_B64))
+    with AuditStore(db, phi=phi) as store:
+        Decision(triage_agent, store=store)({"message": {"body": "Can I get a refill?"}})
+        graders(store, 1)
+    real = WrittenStore.create_round
+    tried: list[float] = []
+
+    def busy(self: WrittenStore, *args: Any, **kwargs: Any) -> Any:
+        tried.append(time.monotonic())
+        if refused == "always" or len(tried) <= 2:
+            raise StoreBusy("lock")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(WrittenStore, "create_round", busy)
+    create = ("written", "round", "create", str(MINI), "--rubric", RUBRIC, "--dataset", "written")
+    if refused == "always":
+        monkeypatch.setattr(deadline, "due", lambda _: time.monotonic() + 1.0)
+    started = time.monotonic()
+    code, out, err = run_cli(capsys, *create, "--org", CLINIC, "--sample", "4", "--db", db)
+    took = time.monotonic() - started
+    with AuditStore(db, phi=phi) as store:
+        kept = WrittenStore(store).rounds(CLINIC)
+    if refused == "twice":
+        assert code == 0, err
+        assert len(tried) == 3 and [found["id"] for found in kept] == [json.loads(out)["round"]]
+        return
+    assert code == 1 and "could not be kept" in err, err
+    assert len(tried) >= 3 and took < 1.0 + 1.5 + 2.0, (len(tried), took)
+    assert kept == []
 
 
 def test_closing_checks_its_arguments_before_it_changes_anything(world: World) -> None:

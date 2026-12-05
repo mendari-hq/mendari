@@ -37,7 +37,7 @@ and counts: never a case's text. The text of a variant goes only into the agent'
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -47,6 +47,7 @@ from mendari.core.spec import AgentManifest, Outcome
 from mendari.errors import MendariError
 from mendari.evals import probe_tests
 from mendari.evals.canonical import canonical_input
+from mendari.evals.harness import not_cut_short, usage_of
 from mendari.evals.probe_cases import (
     Case,
     Source,
@@ -79,6 +80,7 @@ from mendari.evals.probe_variants import (
 )
 from mendari.parallel import parallel_map
 from mendari.providers.agent import ENDPOINT_ENV, AgentProvider
+from mendari.providers.base import measuring
 
 __all__ = [
     "Finding",
@@ -429,24 +431,52 @@ def run(planned: Plan) -> Probed:
     decision, writer = planned.decision, planned.writer
     manifest = decision.agent.manifest
     workers = planned.options.workers or (REMOTE_WORKERS if planned.calls_per_decision else 1)
-    before = parallel_map(decision.decide, [case.input for case in planned.cases], workers)
-    answered = {
-        case.key: result
-        for case, result in zip(planned.cases, before, strict=True)
-        if _answered(manifest, result)
-    }
-    if not answered:
-        codes = sorted({code for result in before for code in result.errors.values()})
-        raise MendariError(
-            f"the agent answered none of the {len(before)} cases as written "
-            f"({', '.join(codes) or 'refused'}): there is nothing to compare a variant with"
-        )
-    tried = [variant for variant in planned.variants if variant.case.key in answered]
-    not_written: dict[str, int] = {}
     asked = writer.calls if writer is not None else 0
-    if writer is not None:
-        tried += _written(planned, writer, answered, not_written)
-    after = parallel_map(decision.decide, [variant.input for variant in tried], workers)
+    not_written: dict[str, int] = {}
+    before: list[DecisionResult] = []
+    after: list[DecisionResult] = []
+
+    def not_cut() -> None:
+        """Nothing where the run's figures are the agent's so far; the refusal where the
+        deployment cut it short, with the calls it made."""
+        wrote = writer.calls - asked if writer is not None else 0
+        not_cut_short(measured, None, usage_of([*before, *after]), work="probe", more_calls=wrote)
+
+    # A run (`providers.base.Run`, ADR-0029, point 4): a case or a variant whose call the
+    # deployment stopped is one the agent "left to a person", and a variant its model account
+    # did not write is one never tried: fewer failures found, which reads safer than the agent
+    # is. Cut short, no report is made of it; and nobody waiting on one of its cases, it waits
+    # its model account's rate limit out (`providers/pace.py`), the writer's calls too.
+    with measuring(waits=True) as measured:
+        before = parallel_map(
+            decision.decide,
+            [case.input for case in planned.cases],
+            workers,
+            cancelled=measured.abandon,
+        )
+        not_cut()
+        answered = {
+            case.key: result
+            for case, result in zip(planned.cases, before, strict=True)
+            if _answered(manifest, result)
+        }
+        if not answered:
+            codes = sorted({code for result in before for code in result.errors.values()})
+            raise MendariError(
+                f"the agent answered none of the {len(before)} cases as written "
+                f"({', '.join(codes) or 'refused'}): there is nothing to compare a variant with"
+            )
+        tried = [variant for variant in planned.variants if variant.case.key in answered]
+        if writer is not None:
+            tried += _written(planned, writer, answered, not_written, cancelled=measured.abandon)
+            not_cut()
+        after = parallel_map(
+            decision.decide,
+            [variant.input for variant in tried],
+            workers,
+            cancelled=measured.abandon,
+        )
+    not_cut()
     findings: list[Finding] = []
     decided: list[Variant] = []
     for variant, result in zip(tried, after, strict=True):
@@ -492,6 +522,8 @@ def _written(
     writer: Writer,
     answered: Mapping[str, DecisionResult],
     not_written: dict[str, int],
+    *,
+    cancelled: Callable[[], None] | None = None,
 ) -> list[Variant]:
     """The variants the model wrote, of the cases the agent answered: those to decide. A
     denial of a finding whose label is not known is asked only where the agent itself gave the
@@ -508,7 +540,9 @@ def _written(
                 continue
         asked.append(job)
     seed = planned.options.seed
-    made = parallel_map(lambda job: written(job, writer, seed), asked, REMOTE_WORKERS)
+    made = parallel_map(
+        lambda job: written(job, writer, seed), asked, REMOTE_WORKERS, cancelled=cancelled
+    )
     taken = []
     for job, variant in zip(asked, made, strict=True):
         if isinstance(variant, str):

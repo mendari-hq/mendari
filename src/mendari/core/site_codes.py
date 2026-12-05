@@ -56,7 +56,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from mendari.core.tenancy import DEFAULT_ORG
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.agent import Agent
@@ -174,6 +174,8 @@ def check(maps: SiteCodeMaps, agents: Iterable[Agent]) -> None:
             continue
         try:
             mapping = read_mapping(agent)
+        except Unavailable:
+            raise
         except MendariError:
             continue
         for name, code_set in mapping.code_sets.items():

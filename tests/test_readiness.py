@@ -106,6 +106,8 @@ class Relay:
         self.flowing = threading.Event()  # cleared: frozen, bytes held and sockets kept open
         self.flowing.set()
         self.lock = threading.Lock()
+        self.marker: bytes | None = None  # frozen as these bytes pass towards the server
+        self.froze_at_marker = 0
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self) -> None:
@@ -120,13 +122,23 @@ class Relay:
             server = socket.create_connection(self.upstream)
             with self.lock:
                 self.sockets += [client, server]
-            for source, sink in ((client, server), (server, client)):
-                threading.Thread(target=self._pump, args=(source, sink), daemon=True).start()
+            for source, sink, asked in ((client, server, True), (server, client, False)):
+                pump = threading.Thread(target=self._pump, args=(source, sink, asked), daemon=True)
+                pump.start()
 
-    def _pump(self, source: socket.socket, sink: socket.socket) -> None:
+    def _pump(self, source: socket.socket, sink: socket.socket, asked: bool) -> None:
+        """Carry what `source` sends to `sink`; `asked`: towards the server."""
         try:
             while data := source.recv(65536):
-                self.flowing.wait()
+                marker = self.marker if asked else None
+                if marker is not None and marker in data:
+                    # Frozen before these bytes go on, so that no answer to them gets back, and
+                    # they do go on: the server has the statement, and is not heard again.
+                    self.marker = None
+                    self.froze_at_marker += 1
+                    self.flowing.clear()
+                else:
+                    self.flowing.wait()
                 sink.sendall(data)
         except OSError:
             pass
@@ -151,8 +163,18 @@ class Relay:
         """A network black hole: nothing gets through, and no connection is closed."""
         self.flowing.clear()
 
+    def freeze_at(self, marker: bytes) -> None:
+        """Freeze as `marker` passes towards the server (a statement's own text, sent in the
+        clear): those bytes get through and nothing after them, either way. For a server that
+        stops answering once a statement is under way: when the statement passes, never a time
+        after it was asked for, which a loaded machine runs out before the statement is sent
+        (the freeze then falls before the session has its connection, and another wait is the
+        one that is met: `tasks/lessons.md`). `froze_at_marker` counts it."""
+        self.marker = marker
+
     def restore(self) -> None:
         self.down = False
+        self.marker = None
         self.flowing.set()
 
 
@@ -358,8 +380,9 @@ def test_a_flood_of_readiness_during_a_black_hole_never_starves_liveness(
 def test_a_frozen_postgres_is_unreachable_within_the_bound(
     db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Postgres stops answering with its connections open (a black hole): the pool's own check
-    of a connection has no client-side limit, so readiness bounds its wait itself."""
+    """Postgres stops answering with its connections open (a black hole): readiness bounds its
+    wait itself, whatever the client's bound on the read (its time and the client's margin,
+    `core/db.py` `_WATCHDOG`, which ends the read later and frees its thread)."""
     monkeypatch.setattr(readiness, "READY_SECONDS", 0.0)
     monkeypatch.setattr(readiness, "READY_TIMEOUT_S", 1.0)
     parts = urlsplit(db_target)

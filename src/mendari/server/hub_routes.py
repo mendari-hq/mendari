@@ -42,7 +42,7 @@ from pydantic import BaseModel, Field
 from mendari.core.agent import Agent
 from mendari.core.agent_store import HUB, AgentStore, OrgPins, PhiRejected, StoreError
 from mendari.core.spec import is_agent_id, is_version
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub.client import RegistryClient, fetch, pinned_in, pinned_keys
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
@@ -254,6 +254,8 @@ def add_hub_routes(
             raise HTTPException(502, NOT_A_REGISTRY) from None
         except httpx.HTTPError:
             raise HTTPException(502, NO_ANSWER) from None
+        except Unavailable:
+            raise
         except (MendariError, TypeError, ValueError, KeyError, AttributeError):
             raise HTTPException(502, NOT_A_REGISTRY) from None
 
@@ -452,6 +454,8 @@ def add_hub_routes(
         except httpx.HTTPError:
             refused("unreachable")
             raise HTTPException(502, NO_ANSWER) from None
+        except Unavailable:
+            raise
         except MendariError:
             refused("verification")
             raise HTTPException(422, "not added: the agent does not load here") from None
@@ -467,8 +471,8 @@ def add_hub_routes(
             refused("checks")
             raise HTTPException(error.status, str(error)) from None
         security_log.event("store.pull.added", actor=by, org=org, ids=[made.digest])
-        shown = _detail(kept.version(org, made.digest))
-        return JSONResponse({**shown, "source": HUB}, status_code=201)
+        # The version as its transaction wrote it: no read after the commit (ADR-0029).
+        return JSONResponse({**_detail(made.row), "source": HUB}, status_code=201)
 
 
 def _shown(url: str) -> str:

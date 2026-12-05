@@ -25,7 +25,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Session as _Session
-from mendari.core.db import connect
+from mendari.core.db import connect, repeatable
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.rate_buckets import RateBuckets
 from mendari.errors import MendariError, WriterFenced, WritesRefused
@@ -127,7 +127,7 @@ class _Base(RateBuckets):
         """The PHI mode that first protected this database (`hash` or `encrypt`), marking it now
         (with `marks`) if this store's mode is one; None while only mode `off` has opened it. A
         store under `encrypt` also marks each key it holds as known."""
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             return self._protected_on(db, marks=marks)
 
     def ready_to_keep(self) -> None:

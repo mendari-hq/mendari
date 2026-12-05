@@ -39,6 +39,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
+from mendari.core.db import read_back
 from mendari.errors import HubError
 from mendari.hub import yank
 from mendari.hub.registry import (
@@ -218,7 +219,7 @@ def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> No
         security_log.event(
             "admin.registry_namespace.claimed", actor=principal.id, org=org, ids=[made["namespace"]]
         )
-        return shown(made)
+        return read_back(lambda: shown(made))
 
     @app.post(
         "/api/registry/namespaces/{namespace}/keys",
@@ -337,7 +338,7 @@ def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> No
         security_log.event(
             "admin.registry_site_key.added", actor=principal.id, org=org, ids=[added["key_id"]]
         )
-        return _site_shown(registry.site_record(site_id, org=org))
+        return _site_shown(read_back(lambda: registry.site_record(site_id, org=org)))
 
     @app.delete(
         "/api/registry/sites/{site_id}/keys/{key_id}",

@@ -29,7 +29,8 @@ from mendari.alerts import AlertSettings, check_webhook, deliver, retry_due
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
-from mendari.errors import MendariError
+from mendari.core.db import repeatable
+from mendari.errors import MendariError, Unavailable
 from mendari.evals.monitoring import monitor, post_alerts
 from mendari.evals.monitoring import organizations as monitored_organizations
 from mendari.server import security_log
@@ -73,6 +74,8 @@ def chain_broken_for(
         if webhook is not None:
             try:
                 check_webhook(webhook.webhook)
+            except Unavailable:
+                raise
             except MendariError:
                 monitor_logger.warning("the alert webhook is not usable: no alert is posted")
                 webhook = None
@@ -153,7 +156,11 @@ def add_scheduled_routes(
         never published as signed. The answer says only whether it held and what was recorded
         and signed. `Authorization: Bearer $CRON_SECRET` only, as the purge."""
         require_cron(request, "checkpoint")
-        status = store.record_checkpoint(signer=checkpoint_signer)
+        # A scheduled job sent again takes up where it stopped (the day's checkpoint, the purge
+        # in batches, the monitor by claimed organizations): what it writes is no part of what a
+        # busy store's answer says was kept (ADR-0029), and its `503` is sent again (`jobs.sh`).
+        with repeatable():
+            status = store.record_checkpoint(signer=checkpoint_signer)
         refused = status.get("statement_refused")
         if status["ok"]:
             published["at"] = -math.inf  # read anew on this instance
@@ -178,7 +185,8 @@ def add_scheduled_routes(
         without CRON_SECRET set it is not found."""
         require_cron(request, "retention")
         try:
-            summary = store.purge(retention_days, source="schedule")
+            with repeatable():  # resumed in its batches when sent again (`scheduled_checkpoint`)
+                summary = store.purge(retention_days, source="schedule")
         except Exception:
             scheduled_run(store, "retention", ok=False, detail="error")
             raise
@@ -216,7 +224,8 @@ def add_scheduled_routes(
         as the purge."""
         require_cron(request, "monitor")
         try:
-            answered = monitor_each_organization()
+            with repeatable():  # resumed by organization when sent again (`scheduled_checkpoint`)
+                answered = monitor_each_organization()
         except Exception:
             scheduled_run(store, "monitor", ok=False, detail="error")
             raise
@@ -234,6 +243,8 @@ def add_scheduled_routes(
         if webhook is not None:
             try:
                 check_webhook(webhook.webhook)
+            except Unavailable:
+                raise
             except MendariError:
                 monitor_logger.warning("the alert webhook is not usable: no alert is posted")
                 webhook = None

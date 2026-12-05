@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from mendari import settings
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
+from mendari.core.db import read_back
 from mendari.core.decision import Decision
 from mendari.errors import AgentNotFoundError
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, read_body
@@ -247,7 +248,7 @@ def add_fhir_routes(
         decision = decision_for(agent.id)
         focus = decide_op.focus_in(request.data, request.focus)
         result, task = decision.decide_fhir(request.data, focus=focus)
-        record = store.get(result.id)
+        record = read_back(lambda: store.get(result.id))  # recorded: answered from it
         if record is None:  # every decision this server makes is recorded
             raise RuntimeError(f"decision {result.id} is not in the audit trail")
         created = next(e for e in record["events"] if e["event"] == "decision.created")

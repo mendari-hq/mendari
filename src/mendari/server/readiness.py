@@ -20,10 +20,19 @@ readinessProbe call:
 `200`, `ready` or `degraded`. The answer holds fixed codes and the version only: no error text (a
 driver's message can name a host or a user), no agent ids, no counts.
 
+**A stop** (ADR-0029, `Stop`) is not readiness's to say: told to stop, the server takes no new
+connection at once (uvicorn closes its listener), so nothing could ask. A balancer is to stop
+sending to an instance before it is told to stop (Kubernetes takes a pod out of its Service as
+it signals it; the example's wait before the signal covers the time that takes). The work in
+flight drains (`MENDARI_DRAIN_S`), each decision's deadline falling when the drain ends
+(`providers/deadline.py` `stop_by`).
+
 **Bounded, whoever asks.** An instance checks at most once every READY_SECONDS and keeps the
 answer, a failure too. The read runs in a thread of its own, waited for at most
 READY_TIMEOUT_S plus a margin: a database that stops answering without closing the connection
-(a network black hole) holds that one thread, and no second read starts until it returns.
+(a network black hole) holds that one thread, and no second read starts until it returns, which
+the client's own bound on the read ends (`core/db.py` `_WATCHDOG`: its time and the client's
+margin).
 Callers that arrive while a check runs get the last answer at once (only the very first check
 of an instance is waited for), so readiness never holds more than one request thread, and a
 flood of it, during an outage or not, can never starve liveness. That is its rate limit: a
@@ -43,6 +52,7 @@ from typing import Any, Literal
 
 from mendari import __version__
 from mendari.errors import WritesRefused
+from mendari.providers import deadline
 
 # How long an instance reuses an answer, and how long its database read is waited for.
 READY_SECONDS = 5.0
@@ -66,6 +76,29 @@ def agents_state(*, built: int, problems: int) -> Agents:
 class Answer:
     status_code: int
     body: dict[str, Any]
+
+
+class Stop:
+    """A server told to stop (ADR-0029, point 8): from `begin` (the stop signal) on, with a
+    drain (`drain_s`, `MENDARI_DRAIN_S`; 0: as long as the work takes), every decision's
+    deadline, those in flight included, falls when the drain ends, so that a decision ends
+    recorded, with a provider that failed, not as a cut connection."""
+
+    def __init__(self, drain_s: float):
+        self.drain_s = drain_s
+        self._at: float | None = None
+
+    @property
+    def stopping(self) -> bool:
+        return self._at is not None
+
+    def begin(self) -> None:
+        """The stop signal: called once from the server's handler of it (more is nothing)."""
+        if self._at is not None:
+            return
+        self._at = time.monotonic()
+        if self.drain_s:
+            deadline.stop_by(self._at + self.drain_s)
 
 
 class Readiness:

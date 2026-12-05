@@ -118,7 +118,7 @@ class CompositeProvider(Provider):
         names); returns problems."""
         return []
 
-    def use_budget(self, acquire: Callable[[str], None]) -> None:
+    def use_budget(self, acquire: Callable[[str], object]) -> None:
         super().use_budget(acquire)
         for member in self.members.values():
             member.use_budget(acquire)

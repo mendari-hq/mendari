@@ -15,7 +15,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from mendari.core.written import WrittenStore
-from mendari.errors import AuthError, NoAssignment
+from mendari.errors import AuthError, NoAssignment, Unavailable
 from mendari.server.auth import Auth, org_of
 from mendari.server.shared import log_event
 
@@ -133,6 +133,15 @@ def add_written_routes(app: FastAPI, auth: Auth, rounds: WrittenStore) -> None:
         user, org = grader(request)
         return LabellingCounts.model_validate(rounds.labelling(user, org=org))
 
+    def logged_round(assignment_id: str, user: str, org: str) -> str | None:
+        """The round of an assignment, for the security log's line once its read or its grade
+        is recorded: a busy store then leaves the round out of the line, never the answer out of
+        a request whose work was kept (ADR-0029)."""
+        try:
+            return rounds.assignment_round(assignment_id, user, org=org)
+        except Unavailable:
+            return None
+
     @app.get(
         "/api/written/labelling/next",
         tags=["Written output"],
@@ -152,7 +161,7 @@ def add_written_routes(app: FastAPI, auth: Auth, rounds: WrittenStore) -> None:
         shown = rounds.next_item(user, org=org)
         if shown is None:
             return Response(status_code=204)
-        round_id = rounds.assignment_round(str(shown["assignment"]), user, org=org)
+        round_id = logged_round(str(shown["assignment"]), user, org)
         log_event(request, "written.item.read", ids=[round_id] if round_id else None)
         return WrittenCase.model_validate(shown)
 
@@ -176,7 +185,7 @@ def add_written_routes(app: FastAPI, auth: Auth, rounds: WrittenStore) -> None:
         except NoAssignment:
             log_event(request, "written.graded", outcome="refused", reason="no_assignment")
             raise
-        round_id = rounds.assignment_round(assignment_id, user, org=org)
+        round_id = logged_round(assignment_id, user, org)
         log_event(request, "written.graded", ids=[round_id] if round_id else None)
         return LabelRecorded.model_validate(recorded)
 

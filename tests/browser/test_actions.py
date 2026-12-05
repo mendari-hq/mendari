@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,19 @@ def decide(base: str, body: str) -> dict[str, Any]:
 
 def record(base: str, decision_id: str) -> dict[str, Any]:
     found: dict[str, Any] = httpx.get(f"{base}/api/audit/{decision_id}", timeout=30).json()
+    return found
+
+
+def reviewed(base: str, decision_id: str) -> dict[str, Any]:
+    """The decision's record once its review has reached the server, read for ten seconds at
+    the most. A review sent as the page is left goes with `keepalive` and outlives the page
+    (`review.js`, `pagehide`), so nothing on the page answers it: read at once, it can still be
+    on its way (CI run 47290150332 read the record 20 ms before it landed)."""
+    deadline = time.monotonic() + 10
+    found = record(base, decision_id)
+    while found["review_status"] == "pending" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        found = record(base, decision_id)
     return found
 
 
@@ -152,8 +166,8 @@ def test_another_label_denies_the_held_actions(console: Page, actions_server: st
     card = console.locator(f'.review-card[data-id="{decided["id"]}"]')
     card.get_by_role("button", name="Refill", exact=True).click()
     expect(card.locator(".undo-bar")).to_contain_text("Override to Refill")
-    show(console, "audit")  # leaving sends it
-    found = record(actions_server, decided["id"])
+    show(console, "audit")  # leaving the page sends it
+    found = reviewed(actions_server, decided["id"])
     assert found["human_override"] is True
     assert [a["disposition"] for a in found["actions"]] == ["released", "denied", "denied"]
 

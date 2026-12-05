@@ -19,7 +19,9 @@ out: a missed emergency, a provider behaving oddly, an agent version you are uns
 | Every organization (`--all-orgs`) | every decision on the deployment | the command line only |
 
 Holds are rows in the deployment's database, read by each decision (and reused on a server for
-at most five seconds), so a hold set anywhere reaches every instance within seconds. Setting and
+at most five seconds), so a hold set anywhere reaches every instance within seconds. A decision
+that cannot read them because the database is too busy takes itself as held, and goes to a
+person. Setting and
 lifting each append a chained event (`automation.held`, `automation.lifted`) with who and when;
 `mendari audit verify` covers them. `/api/health` shows how many holds are in force. In
 memberships mode an organization sees a hold set for every organization as what it covers and
@@ -42,6 +44,11 @@ unreachable. A hold it sets for every organization can only be lifted there. It 
 server's database from `--db` or `$DATABASE_URL`, says which one it wrote to, and refuses one
 that does not exist or has never served a decision (a typo would otherwise hold nothing), an agent
 that database never served, and a malformed digest. `mendari decide --db` honours its holds.
+
+Setting a hold is the one write that is never shed under load
+([ADR-0029](../decisions/ADR-0029-every-wait-is-bounded.md)): when the database is too busy to
+take it at once, the command line says so and tries again for up to a minute, as
+`POST /api/holds` does, and only then gives up, saying the database stayed busy.
 
 ```bash
 mendari automation hold --all-orgs --reason "incident 7" --db "$DATABASE_URL"

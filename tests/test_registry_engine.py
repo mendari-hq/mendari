@@ -34,7 +34,7 @@ from mendari.core.reference import bundled_dir, reference_agents, reference_dige
 from mendari.core.registry import SearchPath, discover, resolve_agent, version_key
 from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError
-from mendari.evals.behaviour_tests import _run, load_cases
+from mendari.evals.behaviour_tests import _outcome, load_cases
 from mendari.evals.validation import input_problems
 from mendari.hub.client import agents_cache
 from mendari.providers import build_provider
@@ -539,12 +539,13 @@ def test_mendari_test_stops_a_registry_agent_at_the_budget(tmp_path: Path) -> No
     assert spent() < BOUND_S
     assert len(alone) == 1 and alone[0].startswith("(root): checking it against the schema stopped")
     slow = outside_sorter(tmp_path / "rules", rules=slow_rules(), schema=long_message)
-    case = {
+    case: dict[str, Any] = {
         "name": "slow",
         "input": {"message": {"body": EMOJI}},
         "expect": {"recommendation": "billing"},
     }
-    failures = _run(Decision(slow), case).failures
+    decision = Decision(slow)
+    failures = _outcome(decision, case, decision.decide(case["input"])).failures
     assert any("time_budget" in failure for failure in failures)
     assert any(
         "ran out of the 1 s time budget an agent from a registry has in each decision" in failure

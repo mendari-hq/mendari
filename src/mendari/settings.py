@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Collection, Mapping, Sequence
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mendari.errors import MendariError
+
+if TYPE_CHECKING:
+    from mendari.core.db import Bounds
 
 DEFAULT_LLM_DAILY_LIMIT = 500
 DEFAULT_TIMEZONE = "America/New_York"
@@ -16,8 +20,12 @@ DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
 MIN_MAX_BODY_BYTES = 64 * 1024
 DEFAULT_RETENTION_DAYS = 30
 MAX_RETENTION_DAYS = 36500  # a century: anything longer is a typo, and overflows a date
+# What one request may take on the platform: Vercel stops a function at its `maxDuration`, 300 s
+# (vercel.json, held to this by tests/test_job_claim.py). A job's slice is one request, and has
+# this less what the request does around it (`evals/store_jobs.py` `SLICE_REQUEST_S`).
+REQUEST_LIMIT_S = 300.0
 # An LLM call at its 30 s default with one retry takes about 62 s; Vercel stops a function at
-# `maxDuration` (300 s, vercel.json), and the longest deadline leaves 30 s for the audit write.
+# `maxDuration` (`REQUEST_LIMIT_S`), and the longest deadline leaves 30 s for the audit write.
 DEFAULT_DECISION_DEADLINE_S = 120
 MIN_DECISION_DEADLINE_S = 10
 MAX_DECISION_DEADLINE_S = 270
@@ -116,6 +124,122 @@ def decision_deadline_s() -> float:
             f"{MIN_DECISION_DEADLINE_S} to {MAX_DECISION_DEADLINE_S}"
         )
     return float(raw)
+
+
+# A wait in seconds: a whole number or a decimal one (`0.5`), never an exponent or a unit.
+_SECONDS = re.compile(r"[0-9]{1,6}(\.[0-9]{1,3})?")
+# The longest wait a setting takes: anything longer is a value meant in milliseconds.
+MAX_WAIT_S = 3600
+# The most connections one pool of a store may hold.
+MAX_POOL = 100
+
+
+def _wait_s(name: str, default: float) -> float:
+    """A wait in seconds from `$name`, 0 for no bound (its off value); `default` unset."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if not _SECONDS.fullmatch(raw) or float(raw) > MAX_WAIT_S:
+        raise MendariError(f"{name} is a number of seconds, 0 (no bound) to {MAX_WAIT_S}")
+    return float(raw)
+
+
+def _count(name: str, default: int, *, least: int, most: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    if not _is_whole(raw) or not least <= int(raw) <= most:
+        raise MendariError(f"{name} is a whole number, {least} to {most}")
+    return int(raw)
+
+
+def database_bounds() -> Bounds:
+    """How long work may wait on a store's database (ADR-0029, `core/db.py` `Bounds`), from
+    `MENDARI_DB_LOCK_WAIT_S` (a lock: 5 s), `MENDARI_DB_STATEMENT_S` (a statement: 30 s),
+    `MENDARI_DB_IDLE_S` (a transaction idle between statements: 15 s) and
+    `MENDARI_DB_CONNECT_WAIT_S` (a free connection: 30 s), each 0 for no bound of Mendari's;
+    and the size of a store's two pools, `MENDARI_DB_POOL` (reads: 4) and `MENDARI_DB_WRITERS`
+    (exclusive sessions: 2). Read by every open of a store; a value that is none of these stops
+    it, naming the setting and never its value."""
+    from mendari.core.db import Bounds
+
+    default = Bounds()
+    return Bounds(
+        lock_s=_wait_s("MENDARI_DB_LOCK_WAIT_S", default.lock_s),
+        statement_s=_wait_s("MENDARI_DB_STATEMENT_S", default.statement_s),
+        idle_s=_wait_s("MENDARI_DB_IDLE_S", default.idle_s),
+        connect_s=_wait_s("MENDARI_DB_CONNECT_WAIT_S", default.connect_s),
+        readers=_count("MENDARI_DB_POOL", default.readers, least=1, most=MAX_POOL),
+        writers=_count("MENDARI_DB_WRITERS", default.writers, least=1, most=MAX_POOL),
+    )
+
+
+# The thread pool's size, the threads kept for work that calls no model, and the most work that
+# calls a model at once (ADR-0029, `server/capacity.py`).
+DEFAULT_THREADS = 40
+THREADS_KEPT = 8
+DEFAULT_MAX_DECISIONS = 32
+DEFAULT_DRAIN_S = 30.0
+
+
+def threads() -> int:
+    """The size of the server's thread pool ($MENDARI_THREADS; 40), which runs every route and
+    the admission check before each: set, not inherited. At least the threads kept for work
+    that calls no model, plus one."""
+    return _count("MENDARI_THREADS", DEFAULT_THREADS, least=THREADS_KEPT + 1, most=1000)
+
+
+def max_decisions(threads: int) -> int:
+    """How many pieces of work that call a model run at once ($MENDARI_MAX_DECISIONS; 32), never
+    more than `threads` less the threads kept for everything else (`THREADS_KEPT`): unset,
+    whichever is less. 0 is no bound."""
+    most = threads - THREADS_KEPT
+    raw = os.environ.get("MENDARI_MAX_DECISIONS", "").strip()
+    if not raw:
+        return min(DEFAULT_MAX_DECISIONS, most)
+    if not _is_whole(raw) or int(raw) > most:
+        raise MendariError(
+            f"MENDARI_MAX_DECISIONS is a whole number, 0 (no bound) to {most}: MENDARI_THREADS "
+            f"({threads}) less the {THREADS_KEPT} kept for everything that calls no model"
+        )
+    return int(raw)
+
+
+def max_decisions_per_org(total: int, threads: int) -> int | None:
+    """How many of the `total` pieces of work at once one organization holds, where there is
+    more than one ($MENDARI_MAX_DECISIONS_PER_ORG; half of them, at least one; 0: no share,
+    None). A share is never more than the work it is a share of, which could never reach it.
+    With no bound on the total (0), a share holds all the same when it is set, and is never more
+    than the total could be (`threads` less the threads kept); unset, there is none."""
+    raw = os.environ.get("MENDARI_MAX_DECISIONS_PER_ORG", "").strip()
+    most = total or threads - THREADS_KEPT
+    if raw and (not _is_whole(raw) or int(raw) > most):
+        why = (
+            f"the work at once it is a share of (MENDARI_MAX_DECISIONS, {total} here)"
+            if total
+            else f"what MENDARI_MAX_DECISIONS may be, MENDARI_THREADS ({threads}) less the "
+            f"{THREADS_KEPT} kept for everything that calls no model"
+        )
+        raise MendariError(
+            f"MENDARI_MAX_DECISIONS_PER_ORG is a whole number, 0 (no share) to {most}: {why}"
+        )
+    if not raw:
+        return max(1, total // 2) if total else None  # half of no bound is none
+    return int(raw) or None
+
+
+def drain_s() -> float:
+    """How long a server told to stop gives the work in flight ($MENDARI_DRAIN_S; 30 s, 0: as
+    long as it takes): it takes no new connection, and each decision's deadline falls when the
+    time is up (ADR-0029). The container's own grace period is this plus ten seconds."""
+    return _wait_s("MENDARI_DRAIN_S", DEFAULT_DRAIN_S)
+
+
+def drain_set() -> bool:
+    """Whether the deployment set its drain ($MENDARI_DRAIN_S), rather than taking the default:
+    `mendari serve` refuses a drain the operator set shorter than the work under way at a stop
+    may take, and only says so of the default, which no release before 0.2.2 could set."""
+    return bool(os.environ.get("MENDARI_DRAIN_S", "").strip())
 
 
 def retention_days() -> int:
@@ -358,7 +482,8 @@ def org_daily_limits() -> dict[str, int]:
     against `eval_*`, never its decisions' quotas, and still spends the deployment's daily
     budgets, which live decisions share). Unset: no per-organization quota (each one left out:
     no limit). Over a decision's quota a decision falls back to human review, as over a
-    provider's daily budget; over an evaluation's, the evaluation's remote calls fail."""
+    provider's daily budget; an evaluation that reaches its quota is not kept (ADR-0029, point
+    4: the calls it had left are not made, and would read as answers that failed)."""
     limits: dict[str, int] = {}
     for item in os.environ.get("MENDARI_ORG_DAILY_LIMITS", "").split(","):
         if not item.strip():

@@ -183,14 +183,16 @@ def trips() -> Iterator[RoundTrips]:
 
 
 def test_a_session_is_counted_in_its_three_parts(schema_url: str, trips: RoundTrips) -> None:
-    """The pool's check, `BEGIN` and the lock before the statements, `COMMIT` after them, and
-    each named by the function that opened it."""
+    """The pool's check and the one statement that begins the transaction with its bounds (and
+    takes the lock, or sets the snapshot: ADR-0029) before the statements, `COMMIT` after them,
+    and each named by the function that opened it."""
     here = f"{__name__}:test_a_session_is_counted_in_its_three_parts"
     with trips.measure() as opened, AuditStore(schema_url):
         pass
     made = opened.sessions[0]
-    # A store's open: BEGIN and the lock, then its schema under the lock, then COMMIT.
-    assert (made.kind, made.exclusive, made.opening, made.closing) == (OPEN, True, 2, 1)
+    # A store's open: one statement that begins, takes the lock and sets its bounds, then its
+    # schema under the lock, then COMMIT.
+    assert (made.kind, made.exclusive, made.opening, made.closing) == (OPEN, True, 1, 1)
     assert made.statements > 0 and made.site.startswith("mendari.")
     # The counter is shared with the lock ratchet when it runs (tests/lock_ratchet.py), so a
     # site's figure is the most any test of this worker ran there: a migrating open runs more
@@ -215,13 +217,13 @@ def test_a_session_is_counted_in_its_three_parts(schema_url: str, trips: RoundTr
                 raise ZeroDivisionError
     taken = [(s.kind, s.opening, s.statements, s.closing) for s in measured.sessions]
     assert taken == [
-        (EXCLUSIVE, 3, 2, 1),  # the check, BEGIN, the lock; two statements; COMMIT
+        (EXCLUSIVE, 2, 2, 1),  # the check, BEGIN with the lock; two statements; COMMIT
         (SHARED, 2, 1, 1),  # the check, BEGIN; one statement; COMMIT
-        (SNAPSHOT, 3, 3, 1),  # the check, BEGIN, SET TRANSACTION; three; COMMIT
-        (EXCLUSIVE, 3, 1, 1),  # and a session that failed: its statement, then ROLLBACK
+        (SNAPSHOT, 2, 3, 1),  # the check, BEGIN at its level; three; COMMIT
+        (EXCLUSIVE, 2, 1, 1),  # and a session that failed: its statement, then ROLLBACK
     ]
     assert {session.site for session in measured.sessions} == {here}
-    assert measured.under_lock == [2, 1] and measured.round_trips == 6 + 4 + 7 + 5
+    assert measured.under_lock == [2, 1] and measured.round_trips == 5 + 4 + 6 + 4
     assert trips.sites[here] == 2  # the most one exclusive session of this function ran
     assert all(s.held_s > 0 and s.lock_wait_s > 0 for s in measured.exclusive)
 

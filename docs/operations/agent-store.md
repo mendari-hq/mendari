@@ -71,11 +71,34 @@ There is no worker: a **job** is a row that runs when an author asks, a slice at
 - **A job** evaluates one store version, or an agent served here (the current one a draft was
   copied from), on one dataset, with the version's own variants unless others are named. Each
   `POST /api/store/jobs/{id}/advance` runs as many cases as fit about 20 seconds, claimed in
-  one transaction: two calls at once never decide a case twice, and a slice cut short is run
-  again by the next call. The last slice writes one evaluation report with its ledger
-  (`eval.recorded`), the same bytes a single run would write. A remote variant needs the
-  organization's evaluation quota (`eval_llm`) set and runs 200 cases at most; a job
-  runs 5,000 at most, and `store_jobs` bounds the jobs an organization makes a day.
+  one transaction for the slice's whole time (one request's, 290 s at the most), every wait of
+  the slice ending inside it: two calls at once never decide a case twice. A slice ended early,
+  whatever ended it (the database, a stop, the model account, the instance's connections or
+  host, a daily count), keeps every case it decided whole and drops only the one it was
+  deciding, which the next call decides again; where that case had calls paid for (or a save
+  could not keep paid cases), the answer carries no `Retry-After` and `"paid_again": true`, and
+  the job atomically stores a pause marker so every later advance without `{"pay_again": true}`
+  — a held console's 15 s follow-up, a second window, a reload, or a resend — receives the same
+  refusal and decides nothing. The console sends `{"pay_again": true}` only on the very first
+  advance of an explicit press made after showing that refusal (never on an automatic retry or
+  a subsequent slice), so the author advances the job only when they mean to pay for those calls
+  again. The last slice writes one evaluation
+  report with its ledger (`eval.recorded`), the same bytes a single run would write; where the
+  database was too busy for it then, the next call writes it, with nothing decided again. A
+  remote variant needs the organization's evaluation quota (`eval_llm`) set and runs 200 cases
+  at most; a job runs 5,000 at most, and `store_jobs` bounds the jobs an organization makes a
+  day. A job's
+  calls each count once against that quota, however its slices meet your model account's rate
+  limit: there a slice keeps the cases it decided and its answer says the seconds to wait
+  before the next (`retry_after`), which the console waits. A call for a job whose slice
+  another call holds (a colleague's console, an advance whose answer was lost) does nothing
+  and says so the same way (`held`, with `retry_after`: 15 s, the time the `store` rate limit
+  takes to give one write back, or your own limit's interval where you set it lower), which
+  the console waits too, until the other call's claim has ended (`held_s`; 290 s at the most,
+  the slice's own time, which its claim covers), before it gives the job back to the person. It
+  asks only while the person is on the job's view (the Agent store's Results tab, however often
+  it is painted again), or has its Evaluate dialog open: leaving, or closing the dialog, stops
+  the asks, and the job keeps what it decided.
 - **Draft against current.** `GET /api/store/comparisons?draft=…&current=…` pairs two finished
   jobs on the same dataset: each side's figures as k of n with exact intervals, each difference
   with the exact McNemar test (Holm-adjusted over the family listed), the Brier difference with

@@ -16,6 +16,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "bench_chain.json"
+CI_BASELINE = ROOT / "tests" / "baselines" / "bench_chain_ci.json"
 
 
 def _script() -> Any:
@@ -162,7 +163,7 @@ def test_runs_are_put_together_by_their_medians() -> None:
     assert merged["callers"]["8"]["lock_held_ms"] == {"p50": 10.0, "p95": 20.0}
 
 
-def test_measurements_taken_apart_are_put_together_as_runs_of_one() -> None:
+def test_measurements_taken_apart_are_put_together_as_runs_one_after_another() -> None:
     taken = []
     for per_s, load in ((61.0, [1.0, 2.0]), (59.0, [3.0, 4.0]), (60.0, [5.0, 6.0])):
         one = {**measurement(), "runs": 1, "load": [load], "taken": f"at load {load[0]}"}
@@ -176,8 +177,12 @@ def test_measurements_taken_apart_are_put_together_as_runs_of_one() -> None:
     assert merged["rows"][1]["callers"]["8"]["decisions_per_s_runs"] == [61.0, 59.0, 60.0]
     assert merged["rows"][0]["round_trips"] == {"decision": 30, "sessions": 5, "under_lock": 10}
     assert bench.check(merged, merged) == []
-    with pytest.raises(SystemExit, match="one run each"):
-        bench.merge([merged, merged])
+    # A check's measurement is several runs (CI keeps one of each as its artifact): put together
+    # with others, its runs count one by one, decisions a second their median over all of them.
+    twice = bench.merge([merged, merged])
+    assert twice["runs"] == 6
+    assert twice["rows"][1]["callers"]["8"]["decisions_per_s_runs"] == [61.0, 59.0, 60.0] * 2
+    assert twice["rows"][1]["callers"]["8"]["decisions_per_s"] == 60.0
     del taken[1]["rows"][2]
     with pytest.raises(SystemExit, match="same settings"):
         bench.merge(taken)
@@ -193,20 +198,88 @@ def one_run(per_s: float) -> dict[str, Any]:
     return taken
 
 
-def test_a_baselines_tolerance_is_the_widest_spread_of_its_runs() -> None:
+def test_each_figure_is_held_to_its_own_runs_spread() -> None:
+    """Re-check 8, N8-2: every figure was held to the widest spread of any (one caller at 1 ms,
+    a fifth), so the eight-caller figures, which measure the chain's lock and whose runs agree
+    within a few percent, could fall a fifth and pass. Each is held to its own runs' spread now,
+    at least MIN_TOLERANCE, and one whose runs are not steady is reported only."""
     runs = [one_run(per_s) for per_s in (60.0, 61.0, 59.0, 62.0, 58.0)]
+    for run, alone in zip(runs, (20.0, 24.0, 17.0, 21.0, 22.0), strict=True):
+        run["rows"][1]["callers"]["1"]["decisions_per_s"] = alone  # one caller at 1 ms
+        run["rows"][1]["callers"]["1"]["decisions_per_s_runs"] = [alone]
     merged = bench.merge(runs)
+    bench.held_by(merged, None)
+    at_1_ms = merged["rows"][1]["callers"]
     # 58 to 62 decisions a second about a median of 60: 6.7%, rounded up to the next percent.
-    assert bench.spread_tolerance(merged) == 0.07
-    assert bench.own_tolerance(merged, None) == 0.07 and bench.own_tolerance(merged, 0.2) == 0.2
-    # Steadier runs still allow the least tolerance; at 0 ms nothing is held, so nothing counts.
-    steady = bench.merge([one_run(60.0) for _ in range(5)])
-    steady["rows"][0]["callers"]["8"]["decisions_per_s_runs"] = [10.0, 200.0, 60.0, 60.0, 60.0]
-    assert bench.spread_tolerance(steady) == bench.MIN_TOLERANCE
-    # Fewer runs than a baseline takes: no spread, and the fallback.
+    assert at_1_ms["8"]["tolerance"] == 0.07
+    # 17 to 24 about 21: a third, not steady: reported only, and no other figure's tolerance.
+    assert at_1_ms["1"]["tolerance"] is None
+    # Runs that agree still allow the least tolerance; at 0 ms nothing is held.
+    assert merged["rows"][2]["callers"]["8"]["tolerance"] == bench.MIN_TOLERANCE
+    assert "tolerance" not in merged["rows"][0]["callers"]["8"]
+    now = copy.deepcopy(merged)
+    now["rows"][1]["callers"]["8"]["decisions_per_s"] = 60.0 * 0.92  # 8% below: past its 7%
+    now["rows"][1]["callers"]["1"]["decisions_per_s"] = 21.0 * 0.5  # half: reported only
+    assert bench.check(merged, now) == [
+        "direct, 1 ms, 1 process(es), 8 caller(s): 55.2 decisions a second, more than 7% below "
+        "the baseline's 60.0"
+    ]
+    assert bench.check(merged, now, tolerance=0.6) == []  # one given holds every figure to it
+    # A runner's floor: no figure tighter than it.
+    bench.held_by(merged, None, 0.13)
+    assert merged["floor"] == 0.13
+    assert merged["rows"][1]["callers"]["8"]["tolerance"] == 0.13
+    assert merged["rows"][1]["callers"]["1"]["tolerance"] is None
+    # Fewer runs than a baseline takes: no spread, and the baseline's own for every figure.
     four = bench.merge(runs[:4])
-    assert bench.spread_tolerance(four) is None
-    assert bench.own_tolerance(four, None) == bench.TOLERANCE
+    bench.held_by(four, None)
+    assert four["rows"][1]["callers"]["8"]["tolerance"] == bench.TOLERANCE
+
+
+def test_a_figure_measured_once_has_no_spread(capsys: pytest.CaptureFixture[str]) -> None:
+    """One run says nothing of how far a figure's runs spread: none is said of it, where a spread
+    of nothing would read as runs that agree. Two runs have one."""
+    taken = one_run(60.0)
+    assert bench.spread(taken["rows"][1]["callers"]["8"]) is None
+    bench.show(taken)
+    assert "spread" not in capsys.readouterr().out
+    two = bench.merge([one_run(60.0), one_run(54.0)])
+    assert bench.spread(two["rows"][1]["callers"]["8"]) == pytest.approx(6.0 / 57.0)
+    bench.show(two)
+    said = capsys.readouterr().out
+    assert "54.0 to     60.0 decisions/s (10.5% of the median)" in said
+
+
+def test_the_eight_caller_figures_falling_a_fifth_no_longer_pass() -> None:
+    """Re-check 8's reproduction, kept: the committed baseline, every eight-caller figure a fifth
+    lower, everything else as it was. Held to the widest spread (24%), it passed; held each to
+    its own, it fails at every one of them, 1 ms and 5 ms, straight and through PgBouncer."""
+    held = json.loads(BASELINE.read_text(encoding="utf-8"))
+    lower = copy.deepcopy(held)
+    for kept in lower["rows"]:
+        if float(kept["delay_ms"]) in bench.CHECKED_DELAYS_MS:
+            kept["callers"]["8"]["decisions_per_s"] *= 0.8
+    said = bench.check(held, lower)
+    assert len(said) == 8 and all("8 caller(s)" in line for line in said), said
+
+
+def test_a_check_measures_the_median_of_a_few_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--check` measures as a baseline is taken, the median of a few runs (CHECK_RUNS), so that
+    one run's dip on a shared machine is not read as the code's (re-check 8, N8-2: one run here
+    dipped 36% on an eight-caller figure); `--runs` says otherwise, and a measurement alone is
+    one run."""
+    asked: list[int] = []
+
+    def measured(args: Any) -> dict[str, Any]:
+        asked.append(args.runs)
+        return json.loads(BASELINE.read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(bench, "measure", measured)
+    url = ["--database-url", "postgresql://postgres@localhost/x"]
+    assert bench.main([*url, "--check", str(BASELINE)]) == 0
+    assert bench.main([*url, "--check", str(BASELINE), "--runs", "5"]) == 0
+    assert bench.main(url) == 0
+    assert asked == [bench.CHECK_RUNS, 5, 1] and bench.CHECK_RUNS == 3
 
 
 def test_the_command_merges_runs_into_a_baseline_and_holds_a_run_to_it(
@@ -218,12 +291,14 @@ def test_the_command_merges_runs_into_a_baseline_and_holds_a_run_to_it(
         runs[-1].write_text(json.dumps(one_run(per_s)), encoding="utf-8")
     baseline = tmp_path / "baseline.json"
     assert bench.main(["--merge", *map(str, runs), "--json", str(baseline)]) == 0
-    assert json.loads(baseline.read_text(encoding="utf-8"))["tolerance"] == 0.07  # its spread
+    written = json.loads(baseline.read_text(encoding="utf-8"))
+    assert written["rows"][1]["callers"]["8"]["tolerance"] == 0.07  # its own spread
     capsys.readouterr()
     arguments = ["--merge", *map(str, runs), "--tolerance", "0.1", "--json", str(baseline)]
     assert bench.main(arguments) == 0
     held = json.loads(baseline.read_text(encoding="utf-8"))
     assert (held["runs"], held["tolerance"]) == (5, 0.1)
+    assert "tolerance" not in held["rows"][1]["callers"]["8"]  # one given holds every figure
     assert held["rows"][1]["callers"]["8"]["decisions_per_s"] == 60.0
     assert "58.0 to     62.0 decisions/s (6.7% of the median)" in capsys.readouterr().out
     # One more run, like the others: it holds. One 20% slower at 1 ms: it does not.
@@ -231,7 +306,9 @@ def test_the_command_merges_runs_into_a_baseline_and_holds_a_run_to_it(
     again.write_text(json.dumps(one_run(57.0)), encoding="utf-8")
     slower.write_text(json.dumps(one_run(48.0)), encoding="utf-8")
     assert bench.main(["--merge", str(again), "--check", str(baseline)]) == 0
-    assert f"holds to {baseline}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"holds to {baseline}" in out
+    assert "held: direct, 1 ms, 1 proc, 8 caller(s): held, a fall of 10% passes" in out
     assert bench.main(["--merge", str(slower), "--check", str(baseline)]) == 1
     said = capsys.readouterr().out
     assert "FAIL: direct, 1 ms, 1 process(es), 8 caller(s): 48.0 decisions a second" in said
@@ -250,11 +327,20 @@ def test_a_database_is_named_with_no_startup_option_and_no_tls() -> None:
     )
 
 
-def test_the_repositorys_baseline_holds_every_setting_with_its_spread() -> None:
-    held = json.loads(BASELINE.read_text(encoding="utf-8"))
+@pytest.mark.parametrize("path", [BASELINE, CI_BASELINE], ids=["this-machine", "ci-runner"])
+def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path) -> None:
+    held = json.loads(path.read_text(encoding="utf-8"))
     assert held["format"] == bench.FORMAT and held["runs"] >= bench.BASELINE_RUNS
-    # Its tolerance is the spread of its own runs, as the script takes it.
-    assert held["tolerance"] == bench.spread_tolerance(held) and 0 < held["tolerance"] < 1
+    # Each figure's tolerance is its own runs' spread, as the script takes it, never under the
+    # baseline's floor (a runner's own, on CI's), or none where the figure is not steady.
+    assert bench.MIN_TOLERANCE <= held["floor"] < bench.STEADY_SPREAD
+    for kept in held["rows"]:
+        for got in kept["callers"].values():
+            if float(kept["delay_ms"]) not in bench.CHECKED_DELAYS_MS:
+                assert "tolerance" not in got
+                continue
+            own = bench.figure_tolerance(held, got, held["floor"])
+            assert got["tolerance"] == own and (own is None or held["floor"] <= own < 1)
     settings = {(r["target"], r["delay_ms"], r["processes"]) for r in held["rows"]}
     assert settings == {
         (target, delay, processes)
@@ -274,3 +360,14 @@ def test_the_repositorys_baseline_holds_every_setting_with_its_spread() -> None:
             # Through a proxy the wire carried what the server counted.
             assert counted.get("wire", counted["decision"]) == counted["decision"]
     assert bench.check(held, copy.deepcopy(held)) == []
+
+
+def test_ci_holds_its_runner_to_the_runner_s_own_baseline() -> None:
+    """CI's `round-trips` job checks its runner against `bench_chain_ci.json`, each figure to its
+    own tolerance there, and gives no tolerance of its own (re-check 8, N8-2: it held a runner
+    to this machine's baseline at 40%)."""
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    step = workflow[workflow.index("uv run python scripts/bench_chain.py") :]
+    step = step[: step.index("- name:")]
+    assert "--check tests/baselines/bench_chain_ci.json" in step
+    assert "--tolerance" not in step and "--runs" not in step  # the median of CHECK_RUNS

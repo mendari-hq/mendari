@@ -11,6 +11,9 @@ its slots (`LLM`), share one call a decision (a batch), answered by a fake AI Ga
 from __future__ import annotations
 
 import json
+import os
+import threading
+import time
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,6 +26,8 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, CallBudget, Decision, load_agent
 from mendari.cli import main
 from mendari.core import clock, tenancy
+from mendari.errors import StoreBusy
+from mendari.evals import harness
 from mendari.evals.harness import evaluation, resolve_dataset
 from mendari.providers.llm import LlmProvider
 from mendari.server.app import create_app
@@ -314,3 +319,121 @@ def test_mendari_eval_db_records_its_calls_as_evaluations(
         "llm",
         3,
     )
+
+
+def test_mendari_eval_db_tries_a_save_that_meets_a_busy_store_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its calls are paid for: a save the store is too busy to make once is tried again, as the
+    evaluation route's is (re-check, R4). It threw the run and its usage away at the first."""
+    gateway(monkeypatch)
+    db = tmp_path / "a.db"
+    AuditStore(db).close()
+    real = AuditStore.save_report
+    tried: list[int] = []
+
+    def busy_once(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        tried.append(1)
+        if len(tried) == 1:
+            raise StoreBusy("lock")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AuditStore, "save_report", busy_once)
+    argv = ["eval", TRIAGE, "--provider", "screen=llm", "--dataset", "test", "--limit", "3",
+            "--baseline", "none", "--db", str(db)]  # fmt: skip
+    assert main(argv) == 0
+    assert len(tried) == 2
+    with AuditStore(db) as store:
+        assert len(store.reports()) == 1
+        assert [row["calls"] for row in store.usage_ledger()] == [3]
+
+
+def test_mendari_eval_db_that_cannot_save_writes_its_usage_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A save the store stays too busy to make is tried until the decision's deadline (a
+    second here), then what the run's calls used is written and the command says the run was
+    not kept: it fails, and nothing of the report is in the store."""
+    gateway(monkeypatch)
+    monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 1.0)
+    db = tmp_path / "a.db"
+    AuditStore(db).close()
+    tried: list[float] = []
+
+    def busy(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        tried.append(time.monotonic())
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(AuditStore, "save_report", busy)
+    argv = ["eval", TRIAGE, "--provider", "screen=llm", "--dataset", "test", "--limit", "3",
+            "--baseline", "none", "--db", str(db)]  # fmt: skip
+    assert main(argv) == 1
+    assert len(tried) >= 3 and tried[-1] - tried[0] < 1.5, tried
+    assert "could not be kept" in capsys.readouterr().err
+    with AuditStore(db) as store:
+        assert store.reports() == []
+        assert [row["calls"] for row in store.usage_ledger()] == [3]
+
+
+def test_mendari_eval_db_that_cannot_save_says_what_its_out_file_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With `--out`, the report file is written before the save is tried: a save the store
+    stays too busy to make leaves it, an accurate run, and the command says so, where it said
+    that nothing of the run was saved (re-check 2, N5)."""
+    gateway(monkeypatch)
+    monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 0.5)
+    db, out = tmp_path / "a.db", tmp_path / "report" / "run.json"
+    AuditStore(db).close()
+
+    def busy(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(AuditStore, "save_report", busy)
+    argv = ["eval", TRIAGE, "--provider", "screen=llm", "--dataset", "test", "--limit", "3",
+            "--baseline", "none", "--db", str(db), "--out", str(out)]  # fmt: skip
+    assert main(argv) == 1
+    said = capsys.readouterr().err
+    assert json.loads(out.read_text())["dataset"]["limit"] == 3  # the run, as it was
+    assert list((out.parent / "ledgers").iterdir())  # and its ledger, beside it
+    assert "nothing of it was saved" not in said, said
+    assert f"written to {out}" in said and "the database did not keep it" in said, said
+    assert "its ledger beside it, in ledgers/" in said
+    with AuditStore(db) as store:
+        assert store.reports() == []
+
+
+def test_mendari_eval_db_that_cannot_save_to_an_out_that_is_no_file_names_no_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--out` a pipe, as `/dev/stdout` is: no ledger is written beside it, and the command says
+    so. Its words when the save is then refused said the ledger was "beside it, in ledgers/"
+    (re-check 3, n1)."""
+    gateway(monkeypatch)
+    monkeypatch.setattr(harness, "due", lambda _: time.monotonic() + 0.5)
+    db, fifo = tmp_path / "a.db", tmp_path / "pipe"
+    AuditStore(db).close()
+    os.mkfifo(fifo)
+    drained: list[bytes] = []
+
+    def drain() -> None:  # the pipe's reader, as a shell's would be
+        with open(fifo, "rb") as pipe:
+            drained.append(pipe.read())
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+
+    def busy(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(AuditStore, "save_report", busy)
+    argv = ["eval", TRIAGE, "--provider", "screen=llm", "--dataset", "test", "--limit", "3",
+            "--baseline", "none", "--db", str(db), "--out", str(fifo)]  # fmt: skip
+    assert main(argv) == 1
+    reader.join(10)
+    assert drained and drained[0].startswith(b"{")  # the report went down the pipe
+    said = capsys.readouterr().err
+    assert "no ledger is written beside it" in said
+    assert not (tmp_path / "ledgers").exists()
+    assert f"written to {fifo}, but the database did not keep it" in said, said
+    assert "in ledgers/" not in said, said

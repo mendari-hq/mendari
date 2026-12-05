@@ -3,18 +3,29 @@
 rate limits and the daily cap (`add_guard`); and the limit on a request's body (`BodyCap`).
 While the store writes nothing (ADR-0028: an older schema not migrated, or a newer release's
 fence), a request that writes (POST, PUT, PATCH, DELETE) is answered with a 503 first, before
-its body is read or a provider is called, and so is any request whose checks would write.
+its body is read or a provider is called, and so is any request whose checks would write. Each
+503 the guard gives (that, a busy store, no slot) is in the route's own shape, as a route's
+own is (`server/errors.py` `unavailable_response`): OAuth's at the token endpoint, a page for a
+browser signing in or launched from an EHR, an OperationOutcome on FHIR routes, else JSON.
 
 `create_app` mounts them in this order, innermost first: `BodyCap`, the FHIR media types
 (`server/fhir_routes.py`), the guard, CORS (`server/cors.py`), the security headers
 (`server/headers.py`) and the request log (`server/security_log.py`). A request the guard
 refuses reads no body, calls no provider and writes nothing to the chain.
+
+Work that calls a model takes one of the process's slots (`server/capacity.py`, ADR-0029)
+once sign-in says whose it is, and before the rate limit and the daily cap: one that finds
+none is refused at once (`Overloaded`, a `503`), having spent nothing of either. The slot is
+given back when the route has answered. The thread pool's size is set here too
+(`MENDARI_THREADS`), on each request, since each event loop has a pool of its own. Liveness
+(`/api/health/live`) passes through untouched: it takes no thread and reads no credential.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -25,15 +36,20 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from mendari import notices
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
-from mendari.errors import AuthError, NoticeNotAcknowledged, WritesRefused
+from mendari.core.db import keeping
+from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
+from mendari.server.capacity import ModelWork, Slot, model_work
 from mendari.server.errors import (
     error_response,
     fhir_route,
     identified,
     limited_response,
+    log_busy,
     operation_outcome,
+    unavailable_response,
 )
+from mendari.server.health_routes import LIVE_PATH
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.origin import OriginCheck
 from mendari.server.shared import NOTICE_HEADER, log_event, principal_of
@@ -100,11 +116,14 @@ def add_guard(
     cap: DailyCap | None,
     acknowledgement: notices.Mode,
     acknowledged: set[str],
+    work: ModelWork,
+    threads: int,
 ) -> None:
     """Mount the guard. `origins` checks where a request was started; `limiter` and `cap` are
     the rate limits and the principal's daily cap (None: no cap); `acknowledgement` says whether
     the notice is asked for, and `acknowledged` holds the chain ids found to have acknowledged
-    it (`create_app`'s set, which the notice's own routes add to)."""
+    it (`create_app`'s set, which the notice's own routes add to). `work` holds the process's
+    slots for work that calls a model, and `threads` is the thread pool's size."""
 
     def notice_refusal(request: Request) -> Response | None:
         """A signed-in person who may decide or review takes data in only once they have
@@ -133,13 +152,31 @@ def add_guard(
         refused.headers[NOTICE_HEADER] = notices.VERSION  # not a sign-in challenge
         return refused
 
+    def give_back(request: Request) -> None:
+        """The request's slot for work that calls a model, if it holds one, given back."""
+        slot: Slot | None = getattr(request.state, "model_slot", None)
+        if slot is not None:
+            request.state.model_slot = None
+            work.release(slot)
+
     def admit(request: Request) -> Response | None:
-        """The sign-in check, then the rate limit and the principal's daily cap
+        """The sign-in check, then, for work that calls a model, one of the process's slots
+        (`server/capacity.py`), then the rate limit and the principal's daily cap
         (server/limits.py), all before the route: a refused request reads no body, calls no
-        provider and writes nothing to the chain."""
+        provider and writes nothing to the chain, and one refused for want of a slot spends
+        nothing of its rate or its day."""
         refused = auth.check(request) or notice_refusal(request)
-        if refused is not None or not (limiter.on or cap):
+        if refused is not None:
             return refused
+        kind = model_work(request.method, request.url.path)
+        if kind is not None:
+            taken = work.take(principal_of(request).org or tenancy.DEFAULT_ORG, kind=kind)
+            if not isinstance(taken, Slot):
+                log_event(request, "decide.shed", outcome="limited", reason=taken)
+                return unavailable_response(request.url.path, Overloaded())
+            request.state.model_slot = taken  # given back when the request ends (`_guard`)
+        if not (limiter.on or cap):
+            return None
         permission = auth.permission(request.method, request.url.path)
         principal = principal_of(request)
         over = limiter.check(request, permission, principal.id) if limiter.on else None
@@ -157,22 +194,42 @@ def add_guard(
         credential in it, after this check. A path with an encoded `?` or `#` in it is refused
         before any of them, as a route that does not exist is (`path_is_whole`): every check
         decides on the path the router routes."""
+        if request.url.path == LIVE_PATH and request.method in ("GET", "HEAD"):
+            # Liveness: no thread, no credential, no database. Any other method meets every
+            # check below, as on every route.
+            liveness: Response = await call_next(request)
+            return liveness
+        pool = anyio.to_thread.current_default_thread_limiter()
+        if pool.total_tokens != threads:  # each event loop has a pool of its own
+            pool.total_tokens = threads
         if not path_is_whole(request):
             return JSONResponse({"detail": "Not Found"}, status_code=404)
+        # A slot for work that calls a model, taken in `admit`, is given back however the
+        # request ends: answered (a route's work is done by then: none of them streams), refused
+        # after it, failed, or cancelled while the admission's thread ran.
+        try:
+            return await guarded(request, call_next)
+        finally:
+            give_back(request)
+
+    async def guarded(request: Request, call_next: Any) -> Response:
         try:
             origins.check(request)
             if names_a_credential(request.query_params):
                 raise credential_in_url_or_form()
             writes_refused = store.writes_refused
             if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                return error_response(request.url.path, 503, writes_refused)
+                return unavailable_response(request.url.path, writes_refused)
             # A credential lookup and a limit are database work: in the thread pool, as sync
             # routes are, so a slow database never stalls the event loop.
             refused = await run_in_threadpool(admit, request)
         except AuthError as error:
             return error_response(request.url.path, error.status, error)
         except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
-            return error_response(request.url.path, 503, error)
+            return unavailable_response(request.url.path, error)
+        except StoreBusy as error:  # a credential's look-up, a limit's bucket: bounded waits
+            log_busy(error)
+            return unavailable_response(request.url.path, error)
         if refused is not None:
             return refused
         principal = getattr(request.state, "principal", None)
@@ -186,6 +243,8 @@ def add_guard(
             if who is not None and (who.org is None or tenancy.is_blank(who.org))
             else tenancy.acting_for(who.org if who else None, who.actor if who else None)
         )
-        with acting:
+        # What the route commits is recorded (`core/db.py` `keeping`): a busy store it meets
+        # after keeping part of its work is never answered as one that kept nothing.
+        with acting, keeping():
             response: Response = await call_next(request)
         return response

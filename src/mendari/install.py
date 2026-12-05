@@ -58,7 +58,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mendari import __version__
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 
 SETTINGS = ".env"
 TLS_DIR = "tls"
@@ -829,6 +829,8 @@ def _outbound(values: Mapping[str, str]) -> None:
     if webhook:
         try:
             check_webhook(webhook)
+        except Unavailable:
+            raise
         except MendariError as error:
             raise Refused(str(error)) from None
     _registry(values.get("MENDARI_REGISTRY_URL", ""))
@@ -962,6 +964,8 @@ def settings(
     with _environment({**parse("\n".join(own)), **values}):
         try:
             starts()
+        except Unavailable:
+            raise
         except MendariError as error:
             raise Refused(f"the server would not start on these answers: {error}") from None
     # Only now is anything written: the trial certificate if one is needed, then the settings.

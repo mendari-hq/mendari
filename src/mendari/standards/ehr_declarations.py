@@ -59,7 +59,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from mendari.core.tenancy import DEFAULT_ORG
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 from mendari.standards.data_coverage import source_type
 
 if TYPE_CHECKING:
@@ -243,6 +243,8 @@ def agent_excusable(agent: Agent, declared: Collection[str]) -> frozenset[str]:
         return frozenset()
     try:
         mapping = read_mapping(agent)
+    except Unavailable:
+        raise
     except MendariError:
         return frozenset()
     hooks = agent.manifest.cds_hooks

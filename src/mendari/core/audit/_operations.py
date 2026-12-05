@@ -19,6 +19,7 @@ from mendari.core.audit._schema import (
     RUN_JOBS,
     RUN_OUTCOMES,
 )
+from mendari.core.db import repeatable
 
 
 class _Operations(_Chain):
@@ -30,7 +31,7 @@ class _Operations(_Chain):
             "id", "created_at", "updated_at", "event", "org", "body", "status", "attempts",
             "next_attempt_at", "last_status", "last_error",
         )  # fmt: skip
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             db.all(
                 f"INSERT INTO alert_deliveries ({', '.join(columns)}) "
                 f"VALUES ({', '.join('?' for _ in columns)})",
@@ -58,7 +59,7 @@ class _Operations(_Chain):
         last_status: int | None,
         last_error: str | None,
     ) -> None:
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             db.all(
                 "UPDATE alert_deliveries SET status = ?, attempts = ?, updated_at = ?, "
                 "next_attempt_at = ?, last_status = ?, last_error = ? WHERE id = ?",
@@ -102,7 +103,7 @@ class _Operations(_Chain):
         if detail is not None and not re.fullmatch(r"[a-z0-9_.:-]{1,64}", detail):
             raise ValueError("a run's detail is a code: lower-case letters, digits, _ . : -")
         run = {"job": job, "ran_at": _now(), "outcome": outcome, "detail": detail}
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             db.all(
                 "INSERT INTO system_runs (job, ran_at, outcome, detail) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT (job) DO UPDATE SET ran_at = excluded.ran_at, "
@@ -125,7 +126,7 @@ class _Operations(_Chain):
         an organization new since is added. Days more than `MONITOR_KEPT_DAYS` before `day`,
         and what was said of them, are dropped."""
         kept_from = (date.fromisoformat(day) - timedelta(days=MONITOR_KEPT_DAYS)).isoformat()
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             db.all("DELETE FROM monitor_days WHERE day < ?", (kept_from,))
             db.all(
                 "DELETE FROM settings WHERE name LIKE ? AND name < ?",
@@ -147,7 +148,7 @@ class _Operations(_Chain):
         and is older than `stale_before` (a run that crashed, or ran out of time), never while
         another run may be at it, nor once it is done. One statement: two runs never both take
         it."""
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             claimed = db.all(
                 "UPDATE monitor_days SET claimed_at = ?, claimed_by = ? "
                 "WHERE day = ? AND org = ? AND done_at IS NULL "
@@ -159,7 +160,7 @@ class _Operations(_Chain):
     def finish_monitoring(self, day: str, org: str, run: str) -> None:
         """`org` was monitored on `day` by `run`, which still holds its claim (a claim taken
         again from a run that overran is the later run's to finish)."""
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             db.all(
                 "UPDATE monitor_days SET done_at = ? "
                 "WHERE day = ? AND org = ? AND claimed_by = ? AND done_at IS NULL",
@@ -205,7 +206,7 @@ class _Operations(_Chain):
 
     def report_missed_monitoring(self, day: str) -> bool:
         """Whether this caller is the one to say what `day` left (the first to ask, once)."""
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             added = db.all(
                 "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING "
                 "RETURNING name",
@@ -260,7 +261,7 @@ class _Operations(_Chain):
             "providers": _canonical(dict(providers)),
             "started_at": _now(),
         }
-        with self._db.session(exclusive=True) as db:
+        with repeatable(), self._db.session(exclusive=True) as db:
             last = db.one(
                 "SELECT release, agent_digest, providers FROM deployments "
                 "WHERE environment = ? AND agent_id = ? ORDER BY started_at DESC LIMIT 1",
@@ -295,10 +296,10 @@ class _Operations(_Chain):
             "SELECT version, since FROM capability_versions WHERE environment = ? "
             "ORDER BY since DESC LIMIT 1"
         )
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             last = db.one(latest, (environment,))
         if last is None or last["version"] != version:
-            with self._db.session(exclusive=True) as db:
+            with repeatable(), self._db.session(exclusive=True) as db:
                 last = db.one(latest, (environment,))
                 if last is None or last["version"] != version:
                     now = _now() if last is None else max(_now(), _just_after(last["since"]))

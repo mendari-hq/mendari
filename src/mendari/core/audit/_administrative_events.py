@@ -66,6 +66,7 @@ class _AdministrativeEvents(_Base):
         until: str | None = None,
         limit: int = 100,
         newest_first: bool = False,
+        long: bool = False,
     ) -> Page:
         """One page of administrative events in chain order, each `{subject, event, payload,
         created_at, hash}`: never `seq` or `prev_hash`, as an event's place in the deployment's
@@ -76,10 +77,11 @@ class _AdministrativeEvents(_Base):
         `created_at` (the stored format). An event whose payload names another organization
         than its row's is left out (`verify` reports it). `newest_first` reverses the chain
         order: each page then holds the events before the cursor's in the chain, so a window's
-        newest events come first however many it has (the dashboard's Activity tab)."""
+        newest events come first however many it has (the dashboard's Activity tab). `long`: an
+        export's page, a named long read (ADR-0029)."""
         if limit < 1:
             return Page()
-        with self._db.session(exclusive=False) as db:
+        with self._db.session(exclusive=False, long=long) as db:
             listed = _administrative(org, subject)
             if listed is None:  # no such subject here
                 if after is not None:
@@ -140,10 +142,11 @@ class _AdministrativeEvents(_Base):
     def iter_administrative_events(
         self, org: str | None, **filters: Any
     ) -> Iterator[dict[str, Any]]:
-        """Every event `administrative_events` lists, page by page (an export)."""
+        """Every event `administrative_events` lists, page by page (an export, each page a
+        named long read)."""
         after: tuple[str, str] | None = None
         while True:
-            page = self.administrative_events(org, after=after, limit=500, **filters)
+            page = self.administrative_events(org, after=after, limit=500, long=True, **filters)
             yield from page.rows
             if page.after is None:
                 return

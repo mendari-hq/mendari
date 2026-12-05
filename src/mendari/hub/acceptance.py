@@ -40,7 +40,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from mendari.core.checkpoint import key_id as raw_key_id
 from mendari.core.checkpoint import load_public
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, Unavailable
 from mendari.hub import yank
 
 FORMAT = "mendari.registry-acceptance/1"
@@ -145,6 +145,8 @@ def shipped_keys(path: Path | None = None) -> dict[str, Ed25519PublicKey]:
             raise HubError(f"{source.name}: a key is its key_id and public_key, nothing else")
         try:
             key = load_public(str(entry["public_key"]))
+        except Unavailable:
+            raise
         except MendariError:
             raise HubError(f"{source.name}: a public key is 32 bytes in base64") from None
         if raw_key_id(key) != entry["key_id"] or entry["key_id"] in found:

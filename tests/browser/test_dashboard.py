@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -129,6 +130,44 @@ def serve_board(page: Page, agent_id: str, board: dict[str, Any]) -> None:
         route.fulfill(json=body)
 
     page.route(re.compile(rf".*/api/agents/{re.escape(agent_id)}$"), handle)
+
+
+BUSY = {"error": "StoreBusy", "detail": "the database is busy: try again in a moment"}
+
+
+def test_a_view_the_server_was_too_busy_for_is_asked_again_after_its_seconds(page: Page) -> None:
+    """A 503 with a Retry-After (ADR-0029: the server kept nothing of the request) is asked
+    again after those seconds, and the view shows as if nothing had happened."""
+    asked: list[float] = []
+
+    def busy_once(route: Route) -> None:
+        asked.append(time.monotonic())
+        if len(asked) == 1:
+            route.fulfill(status=503, headers={"Retry-After": "1"}, json=BUSY)
+        else:
+            route.continue_()
+
+    page.route(re.compile(rf".*/api/agents/{re.escape(TRIAGE)}$"), busy_once)
+    open_agent(page, TRIAGE)
+    expect(page.locator("main h1")).to_have_text(TRIAGE_NAME)
+    assert len(asked) == 2 and asked[1] - asked[0] >= 0.9, asked
+
+
+def test_a_server_still_too_busy_after_three_tries_is_said(page: Page) -> None:
+    """Three tries in all: then the view says what the server said, as for any refusal, and
+    offers to try again."""
+    asked: list[float] = []
+
+    def busy(route: Route) -> None:
+        asked.append(time.monotonic())
+        route.fulfill(status=503, headers={"Retry-After": "1"}, json=BUSY)
+
+    page.route(re.compile(rf".*/api/agents/{re.escape(TRIAGE)}$"), busy)
+    page.add_init_script(f"localStorage.setItem('oh.agent', {json.dumps(TRIAGE)})")
+    page.goto("/#overview")
+    expect(page.locator("main h1")).to_have_text("Could not load this view")
+    expect(page.locator("main")).to_contain_text("the database is busy")
+    assert len(asked) == 3, asked
 
 
 @pytest.mark.parametrize("agent_id", AGENTS)

@@ -19,15 +19,18 @@ checks](#exporting-the-checks) prints them ready to copy):
 
 | Check | Request | Up when | Why |
 |---|---|---|---|
-| Readiness | `GET /api/health/ready` | `200` | The database answers, its schema is this release's, and the agents loaded. `503` when not: `checks.database` says `unreachable`, `not_migrated` (an older schema: run `mendari migrate`, [Upgrades and going back](upgrades.md)) or `fenced` (a newer release migrated it under this instance). |
+| Readiness | `GET /api/health/ready` | `200` | The database answers, its schema is this release's, and the agents loaded. `503` when not: `checks.database` says `unreachable`, `not_migrated` (an older schema: run `mendari migrate`, [Upgrades and going back](upgrades.md)) or `fenced` (a newer release migrated it under this instance). An instance told to stop takes no new connection, readiness's included: take it out of its load balancer first ([Deploying with real patient data](../deploying-with-phi.md#4-limits-and-quotas), the drain). |
 | Sign-in | `GET /auth/login?next=%2F`, redirects not followed | `302` to the identity provider (another host) | Sign-in works. Only with sign-in on. |
 | Decide | `POST /api/agents/mendari/portal-message-agent/decide` with the status key and the file's synthetic message | `200` with an `outcome` | A decision is made and recorded, end to end. |
 | Registry | `GET <registry>/v1/health` | `200` | Agents can be published and pulled. A registry under the engine (`MENDARI_REGISTRY=on`) has the base `<engine>/registry`, so the check is `GET <engine>/registry/v1/health`. |
 | Hub | `GET <hub>/` | `200` | The Hub's site loads. |
 
-Never use `/api/health` for any of them. With sign-in on, it answers `ok` without touching the
-database, so it stays green through a database outage. It is for liveness probes, which should
-not restart a server over its database.
+Never use `/api/health` or `/api/health/live` for any of them: they stay green through a
+database outage. A liveness probe, which should restart a server only when it is not answering at
+all, asks `GET /api/health/live`: it is answered with no thread, no credential and no database,
+so neither decisions waiting on a slow model nor a database that does not answer hold it up
+([ADR-0029](../decisions/ADR-0029-every-wait-is-bounded.md)). The one-machine install's engine
+is checked so.
 
 A readiness answer of `200` with `status: degraded` means an agent did not load or build: the
 deployment works, and signed-in `/api/health` lists the agent under `invalid`. Treat it as up.

@@ -48,7 +48,10 @@ def feedback_dataset(
     record's `feedback` list for a person to settle."""
     by_decision: dict[str, dict[str, Any]] = {}
     skipped: set[str] = set()
-    for item in store.feedback(agent_id=agent_id, rating=rating, limit=limit, reader=reader):
+    # An export: a named long read (ADR-0029).
+    for item in store.feedback(
+        agent_id=agent_id, rating=rating, limit=limit, reader=reader, long=True
+    ):
         record = item["record"]
         if record.get("input") is None:
             skipped.add(item["decision_id"])
@@ -97,7 +100,7 @@ def reviewed_dataset(
     the reviewer, not who recorded the outcome, and no note."""
     records = []
     skipped = 0
-    for item in store.labelled(agent_id=agent_id, limit=limit, reader=reader):
+    for item in store.labelled(agent_id=agent_id, limit=limit, reader=reader, long=True):
         if only_overrides and not item.get("human_override"):
             continue
         record = item["record"]

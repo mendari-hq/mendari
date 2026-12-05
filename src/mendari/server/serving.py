@@ -8,7 +8,8 @@ and `agent_or_404`, an organization's promoted store versions (`served_here`), a
 `/api/health` reports. Three look-ups are kept `HOLD_SECONDS` on an instance and forgotten at
 once by a change made here: automation holds (`held`, `forget_holds`), an organization's
 promoted versions (`promoted_here`, `forget_promoted`) and its agents' connections
-(`kept_connections`).
+(`kept_connections`). `longest_call` says the longest one remote call an agent served here may
+make, which a server's drain is to cover (ADR-0029).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from mendari import settings
 from mendari.core import tenancy
@@ -28,12 +30,20 @@ from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.connections import ConnectionStore
+from mendari.core.db import Bounds
 from mendari.core.decision import CallBudget, Decision
+from mendari.core.origin import NOT_OWNED_CAPS
 from mendari.core.phi import PhiPolicy
 from mendari.core.policy import GovernanceOverride
 from mendari.core.registry import SearchPath, discover, newest
 from mendari.core.site_codes import SiteCodeMaps, site_codes
-from mendari.errors import AgentNotFoundError, AgentValidationError, MendariError, NoOrganization
+from mendari.errors import (
+    AgentNotFoundError,
+    AgentValidationError,
+    MendariError,
+    NoOrganization,
+    Unavailable,
+)
 from mendari.evals import declared_dataset, load_dataset
 from mendari.evals.harness import Dataset
 from mendari.providers import slots_without_model
@@ -101,6 +111,80 @@ class Serving:
     skipped_settings: dict[str, list[str]]
     unused_settings: list[str]
     not_taken: list[str]
+
+
+class Call(NamedTuple):
+    """One remote call an agent may make: how long it may wait, and whose it is."""
+
+    seconds: float
+    whose: str
+
+
+# What a remote call is called in a sentence, by its provider's type.
+_CALLED = {"agent": "service", "llm": "LLM"}
+
+
+def longest_call(
+    built: Mapping[str, Decision], *, store: bool, deadline_s: float | None = None
+) -> Call | None:
+    """The longest one remote call an agent served here may make (ADR-0029): each served agent's
+    variants in use (`built`), a composite's members included, by each one's own timeout; and,
+    with the agent store on (`store`), what an agent an organization adds while the server runs
+    may make, held to the caps of an agent the deployment does not own (`NOT_OWNED_CAPS`). Each
+    is held to the decision's deadline (`deadline_s`): every attempt of a call waits what is
+    left of it at most (`providers/deadline.py` `clamp`). None: no agent here calls out. A call
+    under way when the server is told to stop keeps its time, so the drain is to be at least
+    this long (`mendari serve`)."""
+    calls = [
+        Call(seconds, f"{agent_id}, its `{leaf.info.slot}` {_CALLED.get(leaf.type, leaf.type)}")
+        for agent_id, decision in sorted(built.items())
+        for provider in decision.providers.values()
+        for leaf in provider.leaves()
+        if (seconds := leaf.call_timeout_s) is not None
+    ]
+    if store:
+        added = "an agent added from an organization's store, its"
+        calls.append(Call(NOT_OWNED_CAPS["llm"]["timeout_ms"] / 1000, f"{added} LLM"))
+        calls.append(Call(float(NOT_OWNED_CAPS["agent"]["timeout_seconds"]), f"{added} service"))
+    if deadline_s:
+        calls = [Call(min(call.seconds, deadline_s), call.whose) for call in calls]
+    return max(calls, key=lambda call: call.seconds, default=None)
+
+
+def longest_wait(bounds: Bounds, kind: str) -> Call | None:
+    """The longest one wait on the database a decision may have under way when the server is
+    told to stop (ADR-0029): it keeps the bound it began with, so the drain is to be at least
+    this long too (`mendari serve`). On Postgres, the wait for a free connection of a pool,
+    one statement, or a lock another transaction holds (inside a statement); on SQLite, a lock
+    (its busy timeout). A bound that is off is not counted: such a wait is the database's own.
+    None: none is bounded. A named long read (a verification, an export) keeps its longer bound,
+    and is not a decision's."""
+    named = [(bounds.lock_s, "a lock another transaction holds, MENDARI_DB_LOCK_WAIT_S")]
+    if kind == "postgres":
+        named = [
+            (bounds.connect_s, "a free connection to the database, MENDARI_DB_CONNECT_WAIT_S"),
+            (bounds.statement_s, "a statement that runs long, MENDARI_DB_STATEMENT_S"),
+            *named,
+        ]
+    waits = [Call(float(seconds), whose) for seconds, whose in named if seconds]
+    return max(waits, key=lambda wait: wait.seconds, default=None)
+
+
+def unbounded_waits(bounds: Bounds, kind: str) -> list[tuple[str, str]]:
+    """The waits a decision may have under way when the server is told to stop whose bound is
+    off (0), each as (its setting, what it waits for), in `longest_wait`'s order: on Postgres a
+    free connection of the pool (whose wait then has no end), a statement and a lock (the
+    database's own settings then hold, none unless it sets one); on SQLite a lock (its longest
+    busy timeout, 24 days). No drain covers one (ADR-0029, point 8) and `longest_wait` counts
+    none: `mendari serve` names each at start. The idle bound is no wait of a decision's."""
+    named = [(bounds.lock_s, "MENDARI_DB_LOCK_WAIT_S", "a lock another transaction holds")]
+    if kind == "postgres":
+        named = [
+            (bounds.connect_s, "MENDARI_DB_CONNECT_WAIT_S", "a free connection to the database"),
+            (bounds.statement_s, "MENDARI_DB_STATEMENT_S", "a statement that runs long"),
+            *named,
+        ]
+    return [(setting, what) for seconds, setting, what in named if not seconds]
 
 
 def kept_connections(
@@ -479,6 +563,8 @@ def start_serving(
     for agent_id in sorted(agents):
         try:
             built[agent_id] = build(agents[agent_id])
+        except Unavailable:
+            raise
         except MendariError as error:
             unbuildable[agent_id] = error
     health_providers = {
@@ -611,6 +697,8 @@ def agent_providers_for(
                     if row["state"] in ("draft", "retired"):
                         agent = kept_store.load(org, row["digest"])
                         return agent, draft_decision(agent).agent_providers()
+        except Unavailable:
+            raise
         except MendariError:
             return None  # a version that no longer loads or builds: not one to connect
         return None

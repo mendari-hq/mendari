@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from mendari.core.audit import AuditStore
 from mendari.server.app import create_app
 from mendari.server.auth import CDS_ORIGIN, Auth
-from mendari.server.cors import ALLOW_HEADERS, ALLOW_METHODS, MAX_AGE
+from mendari.server.cors import ALLOW_HEADERS, ALLOW_METHODS, EXPOSE_HEADERS, MAX_AGE
 from mendari.server.origin import REFUSED
 from tests.conftest import encrypt_mode, security_lines, signed_in, without_request_id
 from tests.jwt_signers import PUBLIC_URL, cds_token
@@ -61,6 +61,12 @@ def preflight(origin: str, method: str = "POST") -> dict[str, str]:
 
 def cors_headers(answer: Any) -> dict[str, str]:  # a TestClient's response
     return {k: v for k, v in answer.headers.items() if k.startswith("access-control-")}
+
+
+def allowed(origin: str) -> dict[str, str]:
+    """What an answer to a registered origin's page carries (a preflight's apart): that origin,
+    and `Retry-After` readable by the page, to know when to try again after a 429 or a 503."""
+    return {"access-control-allow-origin": origin, "access-control-expose-headers": EXPOSE_HEADERS}
 
 
 def varies_by_origin(answer: Any) -> bool:
@@ -108,8 +114,9 @@ def test_a_registered_origin_gets_cors_on_cds_services_only(
     signed: tuple[TestClient, str], local: tuple[TestClient, Path]
 ) -> None:
     """A page on `epic`'s origin, with `epic`'s token, lists the services and calls a hook, and
-    each answer names that origin (`Access-Control-Allow-Origin`), varies by `Origin`, and never
-    allows credentials; a refusal there names it too, so the page can read why. Off
+    each answer names that origin (`Access-Control-Allow-Origin`), lets the page read when to
+    try again (`Retry-After`), varies by `Origin`, and never allows credentials; a refusal there
+    names it too, so the page can read why. Off
     `/cds-services` the same page gets no CORS header: not on the REST API with a key, not on
     the public FHIR metadata, not on health, and its preflight there is refused as before. In
     open mode, on this machine, the page calls a hook with no token at all."""
@@ -122,7 +129,7 @@ def test_a_registered_origin_gets_cors_on_cds_services_only(
     assert (listed.status_code, called.status_code, expired.status_code) == (200, 200, 401)
     assert len(called.json()["cards"]) == 1
     for answer in (listed, called, expired):
-        assert cors_headers(answer) == {"access-control-allow-origin": APP}
+        assert cors_headers(answer) == allowed(APP)
         assert varies_by_origin(answer)
     with AuditStore(db) as store:
         key = store.create_api_key(name="rest", role="service", org="default", created_by="t")
@@ -139,7 +146,7 @@ def test_a_registered_origin_gets_cors_on_cds_services_only(
     open_mode, _ = local
     hooked = open_mode.post(HOOK, json=message_hook(), headers=page_on(APP))
     assert hooked.status_code == 200, hooked.text
-    assert cors_headers(hooked) == {"access-control-allow-origin": APP}
+    assert cors_headers(hooked) == allowed(APP)
 
 
 @pytest.mark.parametrize("mode", ["sign-in", "open"])
@@ -187,7 +194,7 @@ def test_a_preflight_is_answered_before_the_guard_without_credentials(
         assert store.query(limit=5) == []
     plain = http.options(DISCOVERY, headers=page_on(APP))
     assert plain.status_code != 204
-    assert cors_headers(plain) == {"access-control-allow-origin": APP}
+    assert cors_headers(plain) == allowed(APP)
 
 
 def test_an_unregistered_origin_gets_no_cors_and_is_refused_as_before(
@@ -265,7 +272,7 @@ def test_an_origin_registered_for_another_client_is_refused(
     refused = http.post(HOOK, json=message_hook(), headers={**page_on(APP), **bearer(theirs)})
     assert refused.status_code == 403
     assert without_request_id(refused.json(), refused)["detail"] == CDS_ORIGIN
-    assert cors_headers(refused) == {"access-control-allow-origin": APP}
+    assert cors_headers(refused) == allowed(APP)
     lines = security_lines(capsys.readouterr().out)
     assert [(e["reason"], e["actor"]) for e in lines if e["event"] != "request"] == [
         ("cds_origin", "cds:other")
@@ -277,5 +284,5 @@ def test_an_origin_registered_for_another_client_is_refused(
     for origin, sent in ((OTHER_APP, again), (APP, token(path=HOOK))):
         answer = http.post(HOOK, json=message_hook(), headers={**page_on(origin), **bearer(sent)})
         assert answer.status_code == 200, answer.text
-        assert cors_headers(answer) == {"access-control-allow-origin": origin}
+        assert cors_headers(answer) == allowed(origin)
     assert claims(db) == 2

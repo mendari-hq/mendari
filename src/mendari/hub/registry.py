@@ -111,12 +111,19 @@ from mendari import __version__
 from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
-from mendari.core.db import Backend, Baseline, Session, connect
+from mendari.core.db import Backend, Baseline, Session, connect, keeping, read_back, repeatable
 from mendari.core.https_only import is_local_host
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
-from mendari.errors import HubError, MendariError, WriterFenced, WritesRefused
+from mendari.errors import (
+    HubError,
+    MendariError,
+    StoreBusy,
+    Unavailable,
+    WriterFenced,
+    WritesRefused,
+)
 from mendari.evals import figures
 from mendari.evals.share import JOINERS, SiteReportV1, composite_members, where
 from mendari.hub import (
@@ -134,6 +141,7 @@ from mendari.hub import evaluations as publisher_evaluations
 from mendari.hub import site_reports as site_report_store
 from mendari.hub import sites as site_store
 from mendari.server.app import HSTS, SECURITY_HEADERS
+from mendari.server.errors import answered, log_busy, retry_headers
 from mendari.server.limits import Limiter, LimitSettings, Rate, client_ip, parse_rate
 
 logger = logging.getLogger("mendari.registry")
@@ -529,6 +537,8 @@ def _signing_key(to: str = "counter-sign") -> Ed25519PrivateKey | None:
     must be, never the value."""
     try:
         return yank.registry_key()
+    except Unavailable:
+        raise
     except MendariError as error:
         raise HubError(f"the registry cannot {to}: {error}", 503) from None
 
@@ -574,13 +584,14 @@ def _not_genuine(db: Session, version: Mapping[str, Any]) -> str | None:
 
 def _countersign(
     db: Session, key: Ed25519PrivateKey, version: Mapping[str, Any], by: str, *, verified: bool
-) -> bool:
+) -> dict[str, Any] | None:
     """Counter-sign one version as it becomes listed (`hub/acceptance.py`), in the caller's
     exclusive session: the record, and its chained `agent.accepted`. `verified`: the caller
     verified its archive itself (this publish, or `_not_genuine` just now); otherwise it is
-    checked again from what is stored. False, and nothing written, for one that fails."""
+    checked again from what is stored. The record signed; None, and nothing written, for one
+    that fails."""
     if not verified and _not_genuine(db, version) is not None:
-        return False
+        return None
     stored = json.loads(version["metadata"])
     digest, publisher_key = stored["digest"], stored["key_id"]
     namespace, name, number = _key(version)
@@ -605,7 +616,7 @@ def _countersign(
         | {"by": by},
         row=("acceptances", "namespace = ? AND name = ? AND version = ?", _key(version)),
     )
-    return True
+    return dict(record)
 
 
 def stated_head(statement: Any, public: Ed25519PublicKey | None = None) -> str:
@@ -706,7 +717,7 @@ class RegistryStore(
                 {"namespace": name, "publisher_type": publisher_type, "by": by},
                 row=("namespaces", "name = ?", (name,)),
             )
-        return self.namespace(name, REVIEWER)
+        return read_back(lambda: self.namespace(name, REVIEWER))
 
     def set_publisher_type(
         self, name: str, publisher_type: str, *, by: str = "operator"
@@ -724,7 +735,7 @@ class RegistryStore(
                 {"namespace": name, "publisher_type": publisher_type, "by": by},
                 row=("namespaces", "name = ?", (name,)),
             )
-        return self.namespace(name, REVIEWER)
+        return read_back(lambda: self.namespace(name, REVIEWER))
 
     def namespace(self, name: str, viewer: Viewer = PUBLIC) -> dict[str, Any]:
         """A namespace and its keys, with whether it is `listed`. Each key carries `revoked_at`:
@@ -871,7 +882,7 @@ class RegistryStore(
                     # Checked again from what is stored: one that is not genuine stays without
                     # a record, and every client of this registry refuses it.
                     _countersign(db, own, version, by, verified=False)
-        (claim_now,) = self.claims(namespace=name)
+        (claim_now,) = read_back(lambda: self.claims(namespace=name))
         return claim_now
 
     def claims(
@@ -1017,9 +1028,13 @@ class RegistryStore(
                 _check_token_caps(
                     db, namespace, org, now=created, live_most=live_most, day_most=day_most
                 )
-            db.all(
+            # The answer is the row as this write keeps it: the token is shown this once, so it
+            # is never answered from a read the store could refuse after the write was kept
+            # (ADR-0029; a busy read-back lost it, `PartlyDone`, the token kept unseen).
+            (row,) = db.all(
                 "INSERT INTO hub_publisher_tokens (id, token_sha256, namespace, org, owner, "
-                "name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                f"RETURNING {_TOKEN_FIELDS}",
                 (token_id(token), _sha(token), namespace, org, owner, name, created, expires),
             )
             record_event(
@@ -1037,8 +1052,7 @@ class RegistryStore(
                 },
                 row=("publisher_tokens", "id = ?", (token_id(token),)),
             )
-        (minted,) = self.tokens(ids=(token_id(token),))
-        return {**minted, "token": token}
+        return {**row, "last_used_day": None, "token": token}  # never used: it is new
 
     def tokens(
         self,
@@ -1105,7 +1119,7 @@ class RegistryStore(
                     },
                     row=("publisher_tokens", "id = ?", (id,)),
                 )
-        (revoked,) = self.tokens(ids=(id,))
+        (revoked,) = read_back(lambda: self.tokens(ids=(id,)))
         return revoked
 
     def publisher(self, token: str) -> dict[str, str] | None:
@@ -1119,7 +1133,7 @@ class RegistryStore(
         Outside the chain, as the rate buckets are, and a write only on a token's first use of
         a day."""
         day = clock.today().isoformat()
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             row = db.one("SELECT last_used_day FROM hub_token_use WHERE token_id = ?", (id,))
             if row is not None and str(row["last_used_day"]) >= day:
                 return
@@ -1160,6 +1174,8 @@ class RegistryStore(
         own = _signing_key()  # a key that is set and is not one fails here, before any work
         try:  # so does a setting that is not one: the operator's to fix, never the agent's
             checks = regression.enabled()
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HubError(f"the registry cannot check versions: {error}", 503) from None
         self._refuse_existing(namespace, name, version)  # before any work on the archive
@@ -1186,6 +1202,8 @@ class RegistryStore(
                         )
             except HubError:
                 raise
+            except Unavailable:
+                raise
             except MendariError as error:
                 raise HubError(f"the agent does not load: {error}") from None
             except Exception as error:  # the publisher's content: named, never a 500
@@ -1199,6 +1217,15 @@ class RegistryStore(
             raise HubError(
                 f"the agent's metadata cannot be served ({type(error).__name__})"
             ) from None
+        published = {
+            "namespace": namespace,
+            "name": name,
+            "version": version,
+            "created_at": _now(),
+            "archive_sha256": verified.sha256,
+            "metadata": stored,
+        }
+        accepted = None
         with self._db.session(exclusive=True) as db:
             _still_owned(db, token, namespace)
             if db.one(
@@ -1225,14 +1252,7 @@ class RegistryStore(
             db.all(
                 "INSERT INTO hub_versions (namespace, name, version, created_at, archive_sha256, "
                 "metadata) VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    namespace,
-                    name,
-                    version,
-                    _now(),
-                    verified.sha256,
-                    stored,
-                ),
+                tuple(published.values()),
             )
             claim = db.one("SELECT org, status FROM hub_claims WHERE namespace = ?", (namespace,))
             record_event(
@@ -1257,7 +1277,8 @@ class RegistryStore(
                     (namespace, name, version),
                 ),
             )
-            if own is not None and (claim is None or claim["status"] == "approved"):
+            listed = claim is None or claim["status"] == "approved"
+            if own is not None and listed:
                 # Listed as it is published: counter-signed with it. A pending namespace's
                 # versions are signed at approval, a refused one's never.
                 written = db.one(
@@ -1265,8 +1286,11 @@ class RegistryStore(
                     (namespace, name, version),
                 )
                 assert written is not None
-                _countersign(db, own, written, by, verified=True)
-        return self.version(namespace, name, version, REVIEWER)
+                accepted = _countersign(db, own, written, by, verified=True)
+        # Answered from what its transaction wrote, as a read would show it (a version new to
+        # the registry has no review and no recall): once it is committed, a busy store can no
+        # longer make a published version look refused (ADR-0029).
+        return _version_row(published, None, None, listed, accepted)
 
     def checkpoint(self, *, previous: Mapping[str, Any] | None = None) -> dict[str, str]:
         """The signed statement of the chain's head today (UTC), for the operator to keep
@@ -1505,23 +1529,24 @@ class RegistryStore(
         version is the one shown; each is chained."""
         found = self.version(namespace, name, version, REVIEWER)
         review_id = secrets.token_hex(8)
+        reviewed: dict[str, Any] = {
+            "id": review_id,
+            "namespace": namespace,
+            "name": name,
+            "version": version,
+            "digest": found["digest"],
+            "risk_level": risk_level,
+            "reviewer": reviewer,
+            "note": note,
+            "created_at": _now_ms(),
+        }
         with self._db.session(exclusive=True) as db:
             ordinal = db.one("SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM hub_reviews")
+            reviewed["ordinal"] = int(ordinal["n"]) if ordinal else 1
             db.all(
                 "INSERT INTO hub_reviews (id, namespace, name, version, digest, risk_level, "
                 "reviewer, note, created_at, ordinal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    review_id,
-                    namespace,
-                    name,
-                    version,
-                    found["digest"],
-                    risk_level,
-                    reviewer,
-                    note,
-                    _now_ms(),
-                    int(ordinal["n"]) if ordinal else 1,
-                ),
+                tuple(reviewed.values()),
             )
             record_event(
                 db,
@@ -1539,7 +1564,9 @@ class RegistryStore(
                 },
                 row=("reviews", "id = ?", (review_id,)),
             )
-        return self.version(namespace, name, version, REVIEWER)
+        # Answered from what its transaction wrote: the version as read before, with this review,
+        # the newest, in it (ADR-0029: no read after the commit for a busy store to refuse).
+        return _with_review(found, reviewed)
 
     def recalled(self, viewer: Viewer = PUBLIC) -> list[dict[str, Any]]:
         """Every recalled version the viewer reads: agent, version, its yank record and its
@@ -1630,7 +1657,8 @@ class RegistryStore(
                 },
                 row=("yanks", *where),
             )
-        return self.version(namespace, name, version, REVIEWER)
+        # Answered from what its transaction wrote: the version as read before, recalled.
+        return {**found, "yank": json.loads(json.dumps(stored, sort_keys=True))}
 
     def recall_as_registry(
         self, namespace: str, name: str, version: str, *, reason: str, severity: str, by: str
@@ -1664,13 +1692,14 @@ class RegistryStore(
         them."""
         found = self.version(namespace, name, version, REVIEWER)
         where = ("namespace = ? AND name = ? AND version = ?", (namespace, name, version))
+        deleted_at = _now_ms()
         with self._db.session(exclusive=True) as db:
             if db.one(f"SELECT version FROM hub_deletions WHERE {where[0]}", where[1]):
                 raise HubError(f"{namespace}/{name}@{version} is already deleted", 409)
             db.all(
                 "INSERT INTO hub_deletions (namespace, name, version, reason, deleted_by, "
                 "created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (namespace, name, version, reason, by, _now_ms()),
+                (namespace, name, version, reason, by, deleted_at),
             )
             needed = db.one(
                 "SELECT v.version FROM hub_versions v LEFT JOIN hub_deletions d ON "
@@ -1697,7 +1726,8 @@ class RegistryStore(
                 },
                 row=("deletions", *where),
             )
-        return self.version(namespace, name, version, REVIEWER)
+        # Answered from what its transaction wrote: the version as read before, deleted.
+        return {**found, "deleted": {"reason": reason, "at": deleted_at}}
 
     def verify(self, *, head: str | None = None) -> dict[str, Any]:
         """Check the chain and the rows it covers. Each event's hash and its order; then every
@@ -1711,7 +1741,8 @@ class RegistryStore(
         with that hash: a chain rewritten or cut short from before the checkpoint does not.
         `after_checkpoint` then counts the events appended since, which the checkpoint says
         nothing about."""
-        with self._db.session(exclusive=False) as db:
+        # A named long read (ADR-0029): the whole chain, every row and every archive.
+        with self._db.session(exclusive=False, long=True) as db:
             events = db.all("SELECT * FROM hub_events ORDER BY seq")
             rows = {kind: db.all(f"SELECT * FROM {table}") for kind, (table, _) in ROWS.items()}
             archives = {
@@ -1918,6 +1949,16 @@ def _version_row(
         "listed": listed,
         "checked": _checked(served, review, regression_of, accepted),
         "claimed": _claimed(served, review),
+    }
+
+
+def _with_review(found: Mapping[str, Any], review: Mapping[str, Any]) -> dict[str, Any]:
+    """A version as a read serves it (`_version_row`), `found` before `review` was written, with
+    `review` its newest: what a read would serve once the review is committed."""
+    return {
+        **found,
+        "checked": {**found["checked"], "review": _review(found, review)},
+        "claimed": _claimed(found, review),
     }
 
 
@@ -2296,6 +2337,8 @@ def registry_limit_settings() -> LimitSettings:
         elif sep and name.strip() in REGISTRY_RATES:
             try:
                 rates[name.strip()] = parse_rate(value.strip(), name.strip())
+            except Unavailable:
+                raise
             except MendariError as error:
                 raise MendariError(
                     str(error).replace("MENDARI_RATE_LIMITS", "MENDARI_REGISTRY_RATE_LIMITS")
@@ -2364,6 +2407,17 @@ def _refused_writes(error: WritesRefused) -> JSONResponse:
     return JSONResponse({"error": type(error).__name__, "detail": str(error)}, 503)
 
 
+def _busy(error: StoreBusy) -> JSONResponse:
+    """A wait on the registry's database that ran out (ADR-0029), as the engine answers one: a
+    503 with a `Retry-After` drawn between 1 and 3 s, and `store.busy` in the security log, when
+    nothing of the request was kept, so trying again is safe; else `PartlyDone`, with no
+    `Retry-After` (`server/errors.py` `answered`)."""
+    log_busy(error)
+    shown = answered(error)
+    body = {"error": type(shown).__name__, "detail": str(shown)}
+    return JSONResponse(body, 503, headers=retry_headers(shown))
+
+
 def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -2413,6 +2467,13 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
         namespace = publisher_namespace(token)
         return None if namespace is None else f"namespace:{namespace}"
 
+    @app.exception_handler(StoreBusy)
+    async def _store_busy(request: Request, error: StoreBusy) -> JSONResponse:
+        """A route's wait on the database that ran out: a 503 to try again, never a 500."""
+        response = _busy(error)
+        response.headers.update(_answer_headers(request))
+        return response
+
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, error: Exception) -> JSONResponse:
         """An error no handler names: a 500 with nothing of the error, and the headers every
@@ -2437,9 +2498,17 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
                     refused = await run_in_threadpool(
                         lambda: limiter.hit(*_rate_class(request, known))
                     )
-                response = await call_next(request) if refused is None else _rate_limited(refused)
+                if refused is None:
+                    # What the route commits is recorded (`core/db.py` `keeping`), so a busy
+                    # store it meets after is never answered as one that kept nothing.
+                    with keeping():
+                        response = await call_next(request)
+                else:
+                    response = _rate_limited(refused)
             except WritesRefused as error:  # a limit's bucket is a write
                 response = _refused_writes(error)
+            except StoreBusy as error:  # a limit's bucket waits on the database too
+                response = _busy(error)
         for name, value in _answer_headers(request).items():
             response.headers[name] = value
         if getattr(request.state, "badge", False):  # the badge's route answered: its headers

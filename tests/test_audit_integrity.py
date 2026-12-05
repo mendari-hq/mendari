@@ -322,8 +322,8 @@ def test_a_decision_chained_after_the_events_were_read_is_no_break(
     written: list[str] = []
 
     @contextmanager
-    def snapshot() -> Iterator[Any]:
-        with opened() as db:
+    def snapshot(*, long: bool = False) -> Iterator[Any]:
+        with opened(long=long) as db:
             read = db.all
 
             def all_(sql: str, params: Any = ()) -> list[dict[str, Any]]:

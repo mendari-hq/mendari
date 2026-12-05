@@ -35,7 +35,27 @@ them.
 The patterns of an agent on the bounded engine, and its input schema's checks, share one time
 budget per decision (`time_budget`, set by `Decision.decide`), counted in the CPU time of the
 decision's own thread (`time.thread_time`): waiting for a model or for another request costs it
-nothing, so the same input decides the same way on a busy server. RE2's time is linear and the
+nothing, so the same input decides the same way on a busy server. Nor does what that thread
+does for Mendari itself while the budget's block is open (ADR-0029, point 4): a wait of
+Mendari's own is stepped on the deciding thread (its store asked what a call needs, the time
+its own model account says to wait, a turn at that account: `providers/deadline.py` `ours`),
+and its CPU, with that of a try the account turned away, is given back to the budget
+(`outside_the_budget`, `not_the_patterns`), in a run and in a live decision alike. The budget
+is the agent's patterns', never Mendari's waiting. Two things that are not the agent's are
+still counted. One is a garbage collection that falls on the deciding thread inside the block.
+A server's full collection takes about a hundredth of the second (measured with its agents
+loaded and 100,000 objects alive), so it can only tip a decision whose agent already uses
+nearly all of it; taking it off the budget would change which decisions automate, a decision
+for after 0.2.2, left as it is here. The other is the pace of a thread that has just slept:
+the budget is CPU time, and the first milliseconds of work after a sleep take a thread several
+times what they take it otherwise (a slower core, nothing of its own cached), after a wait of
+Mendari's as after a model's own answer. A wait's own steps are given back to under a third of
+a millisecond whatever its length. The call made after it and its answer read, 0.15 ms of the
+thread's CPU where it did not sleep, took 0.3 to 6.4 ms after waits of 2 to 65 s (the longest
+one wait), and reading the answer of a model that took 20 s, with no wait at all, 0.2 to 4 ms
+where it takes 0.1 (one machine, at loads of 1 to 26, no faster idle than busy). That is one
+piece of work at the pace of a thread just woken: it varies from one wait to the next, and is
+not counted by the second waited, as the steps were. RE2's time is linear and the
 caps bound how many patterns run and how large they are (`core/caps.py`), but a crafted agent
 within every cap can still take seconds on adversarial text. Each search, each match a search
 yields, each step of the rules provider's own loops over a text, each schema applied and each
@@ -86,6 +106,41 @@ def time_budget(seconds: float = BOUNDED_TIME_BUDGET_S) -> Iterator[None]:
 def budget_active() -> bool:
     """Whether a time budget holds here (inside a bounded agent's decision)."""
     return _DEADLINE.get() is not None
+
+
+def cpu() -> float:
+    """This thread's CPU time so far, on the clock the budget is counted on."""
+    return time.thread_time()
+
+
+def not_the_patterns(seconds: float) -> None:
+    """`seconds` of this thread's CPU, just spent, were not its agent's patterns' nor its schema
+    checks': the budget's instant moves by them, so they cost the agent nothing. For what the
+    deciding thread does for Mendari itself inside the budget's block (`outside_the_budget`; a
+    try its own model account turned away, `providers/deadline.py` `not_the_agents`). Without a
+    budget, or with nothing spent, nothing moves."""
+    deadline = _DEADLINE.get()
+    if deadline is not None and seconds > 0:
+        _DEADLINE.set(deadline + seconds)
+
+
+@contextmanager
+def outside_the_budget() -> Iterator[None]:
+    """What this thread's CPU does inside the block is not its agent's patterns': a wait of
+    Mendari's own, which is stepped on the deciding thread (`providers/deadline.py` `ours`: its
+    store asked what a call needs, the time its own model account says to wait, a turn at that
+    account). The budget's instant moves by what the block took (`not_the_patterns`), in a run
+    and in a live decision alike, so the same input decides the same way however long Mendari
+    waited. Nothing of the agent's runs inside such a block. Without a budget (an agent the
+    deployment owns, or no decision) the block reads no clock."""
+    if _DEADLINE.get() is None:
+        yield
+        return
+    began = time.thread_time()
+    try:
+        yield
+    finally:
+        not_the_patterns(time.thread_time() - began)
 
 
 def check_time() -> None:

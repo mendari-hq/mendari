@@ -400,6 +400,9 @@ BACKEND_PUBLIC = {("GET", "/fhir/.well-known/smart-configuration"), ("POST", "/a
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 PUBLIC = {
     ("GET", "/api/health"),
+    # Liveness (ADR-0029): answered with no thread, credential or database.
+    ("GET", "/api/health/live"),
+    ("HEAD", "/api/health/live"),
     # Readiness, for status pages, uptime checks and probes (HEAD as many send it): one cached,
     # bounded database read per instance whoever asks.
     ("GET", "/api/health/ready"),
@@ -779,7 +782,10 @@ def test_every_route_principal_role_and_scope_gets_what_it_should(
             name=scope, role=role, org="default", created_by="t", scopes=registered, jwks=jwks
         )
         granted = parse_lenient(asked).narrow(parse(registered)).scope
-        token, _ = store.issue_token(client["client_id"], granted, 300)
+        # For a day: the walk proves every route against every principal, and its length grows
+        # with the machine's load (past 300 s on one), where token expiry has tests of its own
+        # (tests/test_backend_services.py): a token's five minutes ran out before the walk did.
+        token, _ = store.issue_token(client["client_id"], granted, 24 * 3600)
         principals.append(("client", role, granted, {"authorization": f"Bearer {token}"}))
 
     ehrs = {

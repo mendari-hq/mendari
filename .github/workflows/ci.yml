@@ -107,10 +107,11 @@ jobs:
     # through PgBouncer in transaction mode (tests/test_round_trips.py); the same figure for
     # every exclusive session the suite runs (tests/lock_ratchet.py); and decisions a second
     # with the database 1 and 5 ms away (scripts/bench_chain.py). The counts are the same on
-    # any machine. Decisions a second are not: their baseline was taken on a developer's
-    # machine, so this job allows a runner far more room than the baseline's own tolerance
-    # until a baseline taken here replaces it (the measurement is kept as an artifact for that).
-    # Not a required check.
+    # any machine. Decisions a second are not: this job holds a runner to a runner's own
+    # baseline (tests/baselines/bench_chain_ci.json, merged from this job's own measurements,
+    # each kept as an artifact for that), each figure to its own runs' spread and never under
+    # the spread runners showed in a day of this job (13%); at 1 ms a 4-CPU runner's figures are
+    # not steady, and are reported only (tests/baselines/README.md). Not a required check.
     runs-on: ubuntu-latest
     timeout-minutes: 60  # the whole suite on Postgres under the ratchet, then the benchmark
     env:
@@ -178,7 +179,7 @@ jobs:
       - name: Decisions a second with the database 1 and 5 ms away, straight and through the pooler
         run: >-
           uv run python scripts/bench_chain.py
-          --check tests/baselines/bench_chain.json --tolerance 0.4
+          --check tests/baselines/bench_chain_ci.json
           --json bench-chain.json
       - name: Keep the measurement
         if: always()
@@ -888,14 +889,17 @@ jobs:
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
 
   older-releases:
-    # ADR-0028, point 5: the released 0.1.2 and 0.2.0, installed from PyPI (each wheel checked by
-    # the sha256 tests/support/older.py pins, its dependencies as of its upload, wheels only),
-    # against this tree on one database, SQLite and Postgres. Started after the migration, an
-    # older engine refuses the database, its read-only commands too; running through it, an
-    # older engine or server gets 0 chained writes accepted, nothing of a refused transaction is
-    # kept and the chain verifies; a running 0.1.2 cannot resolve a review held with texts; this
-    # tree writes nothing to an older store until `mendari migrate` has run. Each run installs
-    # the releases again, so it also proves the pins still resolve. Not a required check.
+    # ADR-0028, point 5: the released 0.1.2, 0.2.0 and 0.2.1, installed from PyPI (each wheel
+    # checked by the sha256 tests/support/older.py pins, its dependencies as of its upload,
+    # wheels only), against this tree on one database, SQLite and Postgres. A release at an
+    # older mark (0.1.2, 0.2.0): started after the migration, its engine refuses the database,
+    # its read-only commands too; running through it, its engine or server gets 0 chained writes
+    # accepted, nothing of a refused transaction is kept and the chain verifies; a running 0.1.2
+    # cannot resolve a review held with texts; this tree writes nothing to an older store until
+    # `mendari migrate` has run. A release at this tree's mark (0.2.1): it and this tree write
+    # to one database in turn, each resolving the other's review, and going back to it works.
+    # Each run installs the releases again, so it also proves the pins still resolve. Not a
+    # required check.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -919,5 +923,5 @@ jobs:
           version: "0.13.6"
           python-version: "3.12"
       - run: uv sync --locked
-      - name: The released 0.1.2 and 0.2.0 against this tree, on SQLite and Postgres
+      - name: The released 0.1.2, 0.2.0 and 0.2.1 against this tree, on SQLite and Postgres
         run: uv run pytest -m older -n auto

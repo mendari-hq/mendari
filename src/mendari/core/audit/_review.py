@@ -295,14 +295,15 @@ class _Review(_Decisions):
         return items
 
     def labelled(
-        self, *, agent_id: str, limit: int = 1000, reader: str | None = None
+        self, *, agent_id: str, limit: int = 1000, reader: str | None = None, long: bool = False
     ) -> list[dict[str, Any]]:
         """An agent's decisions that someone has labelled, newest first: a reviewer's
         `final_label` (a resolved review), a downstream outcome's `observed_label`, or both
         (`truth_label` says which one counts). Each as `query` gives a decision; under PHI mode
-        `encrypt`, with inputs for a `reader`, each such read chained (`reveal_inputs`)."""
+        `encrypt`, with inputs for a `reader`, each such read chained (`reveal_inputs`).
+        `long`: an export, a named long read (ADR-0029)."""
         scope, scoped = _scope()
-        with self._db.session(exclusive=False) as db:
+        with self._db.session(exclusive=False, long=long) as db:
             rows = db.all(
                 f"SELECT d.* FROM decisions d WHERE {scope} AND d.agent_id = ? "
                 "AND (d.final_label IS NOT NULL OR d.observed_label IS NOT NULL) "

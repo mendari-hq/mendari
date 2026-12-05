@@ -170,22 +170,156 @@ export const orgPin = () => (state.accounts === "memberships" && state.me?.org ?
 // for it too (`download`): a plain link cannot send a header.
 export const OWN_REQUEST = { "x-mendari-request": "1" };
 
+// A server that cannot take a request now (ADR-0029: its database busy, as much work as it may
+// run at once, a decision it made and could not record) answers 503 with a Retry-After, having
+// kept nothing of it: asked again after those seconds, three tries in all, while less than
+// BUSY_PATIENCE_MS have passed since the first (a hold the server tried a minute is not tried
+// again here). A 503 without one is not about load, and a refusal of any other kind is the
+// view's to say, as is the last 503. Never asked again: a request whose answer never came.
+const BUSY_TRIES = 3;
+const BUSY_PATIENCE_MS = 15_000;
+
+// The seconds a 503 asks to be waited before the request is sent again (its Retry-After, whole
+// seconds, 30 at most), or null.
+function busySeconds(response) {
+  const raw = (response.headers.get("retry-after") ?? "").trim();
+  if (response.status !== 503 || !/^[0-9]+$/.test(raw)) return null;
+  const seconds = Number(raw);
+  return seconds <= 30 ? seconds : null;
+}
+
+// The answer to a request, asked again while the server says it is too busy now.
+// `retryBody`, where given, replaces the body on any automatic retry (e.g. stripping
+// `pay_again: true` so a 503 retry never confirms a paid drop created meanwhile).
+async function answered(path, init, retryBody = null) {
+  const started = Date.now();
+  for (let tried = 1; ; tried += 1) {
+    const current = tried > 1 && retryBody !== null ? { ...init, body: retryBody } : init;
+    const response = await fetch(path, current);
+    const wait = busySeconds(response);
+    const late = wait !== null && Date.now() - started + wait * 1000 > BUSY_PATIENCE_MS;
+    if (wait === null || tried >= BUSY_TRIES || late) return response;
+    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+  }
+}
+
 export async function api(path, options = {}, asked = false) {
+  const { retryBody = null, ...rest } = options;
   const pin = orgPin();
-  const headers = options.headers
-    ? { ...OWN_REQUEST, ...pin, ...options.headers }
+  const headers = rest.headers
+    ? { ...OWN_REQUEST, ...pin, ...rest.headers }
     : { "content-type": "application/json", ...OWN_REQUEST, ...pin };
-  const response = await fetch(path, { ...options, headers });
+  const response = await answered(path, { ...rest, headers }, retryBody);
   const body = await response.json().catch(() => null);
   // Refused for want of the notice's acknowledgement (a new version since the dashboard opened):
   // ask, then try once more (notice.js).
   if (response.status === 403 && response.headers.get("Mendari-Notice-Required") && !asked) {
     const { acknowledgeNotice } = await import("./notice.js");
     await acknowledgeNotice();
-    return api(path, options, true);
+    const next = retryBody !== null ? { ...rest, body: retryBody } : rest;
+    return api(path, next, true);
   }
   refusal(path, response, body);
   return body;
+}
+
+// An evaluation job advances a slice at a time (POST /api/store/jobs/{id}/advance). At this
+// deployment's model account's rate limit the server says the seconds the provider asks for
+// (`retry_after`): nothing was paid for the case turned away and the job keeps what it decided.
+// A slice that kept nothing answers 429 `JobWaiting`; one that kept cases answers its progress,
+// with the same seconds and the same words (`detail`). Either way those seconds are waited here,
+// `waiting(seconds, job)` saying so meanwhile (`job`: the job as that slice left it, where the
+// answer was its progress), so that the next advance is answered and no call is turned away for
+// nothing: then the job is advanced again (after a `JobWaiting`), or handed back with its
+// progress. `waiting`'s third argument says why it waits: "limit", "held" or "time". Only a wait
+// a limit counted by the minute can ask for, and JOB_WAITS `JobWaiting` in a row at most: a
+// longer one (a limit by the hour or the day), and every other refusal, is the caller's to show.
+// A case the job had paid for and dropped (`JobCaseUnfinished`) is one of those: advanced again
+// the job pays for its calls again, so nothing here does that unasked.
+//
+// No advance follows at once one that did nothing. Where another call holds the job's slice (the
+// same job advanced from two places, or an advance whose answer never came while its slice still
+// runs) the server answers the job as it is, with `held`, the seconds to wait (`retry_after`: 15,
+// the time the agent store's rate limit takes to give one write back, so the waiting costs the
+// person none of their allowance) and how long that call's claim still runs (`held_s`). A claim
+// covers its slice's whole request and is never renewed, so the slice is free once that claim has
+// ended: those waits are made here, `waiting(seconds, job, "held")` saying so, and the job advanced
+// again, until they come to the first such claim's end. Still held then, another caller is
+// advancing the job slice after slice: its own words are the caller's to show, and the job is
+// still running. A slice that had not the time for a case (`short_s`) says a wait too, and so is
+// advanced again after it (`waiting(seconds, job, "time")`). And an answer that leaves the job as
+// the caller last saw it (`before`) with no word of a wait at all is not followed at once either:
+// JOB_HELD_S pass first.
+//
+// The console asks for a job only while the person is still there: `wanted()` is asked before
+// every advance, and once it says no nothing more is asked and the answer is null. The job keeps
+// everything it kept, and is advanced again from it. The job's own button asks while its view is
+// shown, the Evaluate dialog while it is open; `pausing(true)` as each wait begins, and
+// `pausing(false)` as it ends, let a dialog be closed while its job waits, and not while an
+// advance is under way.
+const JOB_WAIT_MOST_S = 70;
+const JOB_WAITS = 10;
+const JOB_HELD_S = 15;
+
+const jobWait = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+const waitedHere = (seconds) => seconds > 0 && seconds <= JOB_WAIT_MOST_S;
+
+// Whether a job has cases to decide or a report to write still: it has not ended.
+export const jobGoesOn = (job) => job?.state === "queued" || job?.state === "running";
+
+export async function advanceJob(id, { waiting = () => {}, before = null, wanted = () => true, pausing = () => {}, payAgain = false } = {}) {
+  const pause = async (seconds) => {
+    pausing(true);
+    try {
+      await jobWait(seconds);
+    } finally {
+      pausing(false);
+    }
+  };
+  let confirm = Boolean(payAgain);
+  for (let waited = 0, heldFor = 0, heldMost = null; ; ) {
+    if (!wanted()) return null; // the person has left: nothing more is asked
+    // Send `{"pay_again": true}` ONLY on the very first POST of an explicit user press made
+    // after showing a paid-again refusal: never on any automatic retry (`held`, `limit`, `503`).
+    const request = confirm
+      ? { method: "POST", body: JSON.stringify({ pay_again: true }), retryBody: "{}" }
+      : { method: "POST", body: "{}" };
+    confirm = false;
+    let job;
+    try {
+      job = await api(`/api/store/jobs/${encodeURIComponent(id)}/advance`, request);
+    } catch (error) {
+      const seconds = error.code === "JobWaiting" ? Number(error.body?.retry_after) : NaN;
+      if (!waitedHere(seconds) || waited >= JOB_WAITS) throw error;
+      waiting(seconds, null, "limit");
+      await pause(seconds);
+      waited += 1;
+      continue;
+    }
+    if (!jobGoesOn(job)) return job;
+    const seconds = Number(job.retry_after);
+    if (job.held) {
+      // Another call holds its slice, and this one did nothing: waited out, then asked again, until
+      // the claim it found has ended.
+      heldMost ??= Number(job.held_s);
+      if (!waitedHere(seconds) || !(heldFor < heldMost)) throw new Error(job.detail);
+      waiting(seconds, job, "held");
+      await pause(seconds);
+      heldFor += seconds;
+      continue;
+    }
+    if (!(seconds > 0)) {
+      if (before && job.done === before.done) await pause(JOB_HELD_S); // as it was, and no word why
+      return job;
+    }
+    // Its slice kept cases and then met the limit, or had not the time for a case. A wait this loop
+    // does not make is a person's: the job's own words, as its `JobWaiting` says them, where
+    // advancing at once would be turned away again.
+    if (!waitedHere(seconds)) throw Object.assign(new Error(job.detail), { status: 429, code: "JobWaiting", body: job });
+    waiting(seconds, job, job.short_s == null ? "limit" : "time");
+    await pause(seconds);
+    return job;
+  }
 }
 
 // Throws what a refused answer means here (an ended session, launch or access; another
@@ -485,10 +619,15 @@ export async function whileBusy(button, busyText, task) {
 
 // A change asked about first, in a modal: `title` (text), `body` (trusted HTML: escape what it
 // holds), Cancel (first, focused) and the `action` button (`danger` for what takes something
-// away). The action runs `run(form)`: its result closes the dialog and is what the promise gives
-// (true for an answer without a body); a refusal is said inside the dialog (nothing under a
-// modal is heard) and leaves it open. Cancel or Escape gives null. Leaving the view closes it,
-// unless its request is running (`data-busy`): then it closes with the answer.
+// away). The action runs `run(form, relabel, pausing)`: its result closes the dialog and is what
+// the promise gives (true for an answer without a body); a refusal is said inside the dialog
+// (nothing under a modal is heard) and leaves it open. `relabel(text)` names the action anew from
+// then on, for a dialog whose first press made something and whose next one goes on with it.
+// Cancel or Escape gives null. Leaving the view closes it, unless its request is running
+// (`data-busy`): then it closes with the answer. A run that waits between its requests says so
+// (`pausing(true)`, then `pausing(false)` as it asks again): while it waits, Cancel, Escape and
+// leaving the view close the dialog, and the run sees that it is closed (`open` is false at once,
+// before its `close` event takes it out of the page) and asks nothing more.
 let dialogs = 0;
 
 export function actionDialog({ title, body, action, danger = false, run }) {
@@ -514,6 +653,15 @@ export function actionDialog({ title, body, action, danger = false, run }) {
     const cancel = dialog.querySelector('button[value="cancel"]');
     let busy = false;
     let result = null;
+    let label = action;
+    const relabel = (text) => { label = text; };
+    // Between two of its requests a run may wait: then nothing is under way, and the dialog may close.
+    const pausing = (waits) => {
+      busy = !waits;
+      if (waits) delete dialog.dataset.busy;
+      else dialog.dataset.busy = "";
+      cancel.disabled = !waits;
+    };
     cancel.addEventListener("click", () => { if (!busy) dialog.close("cancel"); });
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); }); // not mid-request
     dialog.addEventListener("close", () => {
@@ -531,13 +679,14 @@ export function actionDialog({ title, body, action, danger = false, run }) {
       dialog.dataset.busy = "";
       cancel.disabled = true;
       try {
-        const answer = await whileBusy(act, `${action}…`, () => run(form));
+        const answer = await whileBusy(act, `${label}…`, () => run(form, relabel, pausing));
         result = answer ?? true;
         dialog.close();
       } catch (failure) {
         error.textContent = failure.message;
         error.hidden = false;
       } finally {
+        act.textContent = label; // what the action does now, if its run said otherwise
         busy = false;
         delete dialog.dataset.busy;
         cancel.disabled = false;

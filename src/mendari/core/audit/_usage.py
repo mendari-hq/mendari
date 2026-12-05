@@ -5,16 +5,30 @@ daily counts a deployment's limits read: per provider, organization and principa
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from mendari.core import clock
+from mendari.core import clock, tenancy
 from mendari.core.audit._base import _Base
 from mendari.core.audit._schema import USAGE_PURPOSES
 from mendari.core.db import Session as _Session
+from mendari.core.db import repeatable
 from mendari.errors import ProviderError
 
 if TYPE_CHECKING:
     from mendari.providers.base import Metered
+
+
+@dataclass(frozen=True)
+class Counted:
+    """One remote call's count, as it was made before the call (`consume_call`,
+    `CallBudget.acquire`): the local day it was counted on, the provider type whose daily
+    budget counted it (None: none did), and the organization and metric of the quota that did
+    (None: none did). What `give_back_call` takes back."""
+
+    day: str
+    provider: str | None = None
+    quota: tuple[str, str] | None = None
 
 
 def usage_totals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -75,7 +89,48 @@ def _add_usage(db: _Session, org: str, purpose: str, usage: Mapping[str, Metered
         )
 
 
+def _count_org(db: _Session, day: str, org: str, metric: str, limit: int) -> int | None:
+    """Count one `metric` for `org` on `day` in the caller's transaction: the count it reached,
+    or None when the limit was already reached (nothing counted). One statement."""
+    row = db.one(
+        "INSERT INTO org_usage (day, org, metric, count) VALUES (?, ?, ?, 1) "
+        "ON CONFLICT (day, org, metric) DO UPDATE SET count = org_usage.count + 1 "
+        "WHERE org_usage.count < ? RETURNING count",
+        (day, org, metric, limit),
+    )
+    if row is None or int(row["count"]) > limit:  # a limit of 0 admits nothing
+        return None
+    return int(row["count"])
+
+
+def _count_call(db: _Session, day: str, provider: str, limit: int | None) -> bool:
+    """Count one call to `provider` on `day` in the caller's transaction, under `limit` (None:
+    no limit): whether it was counted. One statement."""
+    cap, params = "", list[Any]([day, provider])
+    if limit is not None:
+        cap = " WHERE provider_usage.calls < ?"
+        params.append(limit)
+    row = db.one(
+        "INSERT INTO provider_usage (day, provider, calls) VALUES (?, ?, 1) "
+        "ON CONFLICT (day, provider) DO UPDATE SET calls = provider_usage.calls + 1"
+        f"{cap} RETURNING calls",
+        params,
+    )
+    return limit is None or (row is not None and row["calls"] <= limit)
+
+
 class _Usage(_Base):
+    def add_usage(self, purpose: str, usage: Mapping[str, Metered]) -> None:
+        """Add remote calls to today's usage ledger, for the organization this request acts for,
+        in a session of their own, outside the chain: what a decision used that could not be
+        recorded (ADR-0029, `Decision.decide`). A decision recorded writes its own in its record's
+        transaction (`record`)."""
+        if not any(metered.calls for metered in usage.values()):
+            return
+        org = tenancy.current() or tenancy.DEFAULT_ORG
+        with repeatable(), self._db.session(exclusive=False) as db:
+            _add_usage(db, org, purpose, usage)
+
     def usage_ledger(
         self, org: str | None = None, *, since: str | None = None, until: str | None = None
     ) -> list[dict[str, Any]]:
@@ -105,25 +160,73 @@ class _Usage(_Base):
         ]
 
     def consume(self, provider: str, *, daily_limit: int | None) -> None:
-        """Count one call to a metered provider; raise `budget_exhausted` past the daily limit
-        (None: count without a limit). Days are local calendar days (`core.clock`)."""
-        if daily_limit is not None and daily_limit < 1:  # admits nothing, and writes nothing
+        """Count one call to a metered provider against the deployment's daily budget alone
+        (`consume_call`); raise `budget_exhausted` past the daily limit (None: count without a
+        limit). Days are local calendar days (`core.clock`)."""
+        self.consume_call(provider, budget=True, daily_limit=daily_limit)
+
+    def consume_call(
+        self,
+        provider: str,
+        *,
+        budget: bool,
+        daily_limit: int | None = None,
+        quota: tuple[str, str, int] | None = None,
+        day: str | None = None,
+    ) -> int | None:
+        """Count one remote call before it is made, against its organization's daily quota
+        (`quota`: the organization, the metric, its limit) and, with `budget`, the deployment's
+        daily budget for its provider type (`daily_limit`; None counts without a limit), in one
+        transaction (ADR-0029): both are counted, or neither. Raises `quota_exhausted` or
+        `budget_exhausted` with nothing counted, and `StoreBusy` likewise. Returns the count the
+        organization reached, None without a quota. Each count is one statement, so instances
+        never count past a limit together. `day` is the local day to count on (None: today),
+        for a caller that keeps what it counted (`Counted`)."""
+        if quota is not None and quota[2] < 1:  # admits nothing, and writes nothing
+            raise ProviderError("quota_exhausted", f"this organization's daily {quota[1]} quota")
+        if budget and daily_limit is not None and daily_limit < 1:
             raise ProviderError("budget_exhausted", f"daily {provider} limit of {daily_limit}")
-        day = clock.today().isoformat()
-        cap = ""
-        params: list[Any] = [day, provider]
-        if daily_limit is not None:
-            cap = " WHERE provider_usage.calls < ?"
-            params.append(daily_limit)
-        with self._db.session(exclusive=False) as db:
-            row = db.one(
-                "INSERT INTO provider_usage (day, provider, calls) VALUES (?, ?, 1) "
-                "ON CONFLICT (day, provider) DO UPDATE SET calls = provider_usage.calls + 1"
-                f"{cap} RETURNING calls",
-                params,
-            )
-        if daily_limit is not None and (row is None or row["calls"] > daily_limit):
-            raise ProviderError("budget_exhausted", f"daily {provider} limit of {daily_limit}")
+        if not budget and quota is None:
+            return None
+        day = day or clock.today().isoformat()
+        reached = None
+        with repeatable(), self._db.atomic() as db:
+            if quota is not None:
+                org, metric, limit = quota
+                reached = _count_org(db, day, org, metric, limit)
+                if reached is None:
+                    raise ProviderError(
+                        "quota_exhausted", f"this organization's daily {metric} quota"
+                    )
+            if budget and not _count_call(db, day, provider, daily_limit):
+                # Raised in the transaction: the organization's count is undone with it.
+                raise ProviderError("budget_exhausted", f"daily {provider} limit of {daily_limit}")
+        return reached
+
+    def give_back_call(self, counted: Counted) -> None:
+        """Take one remote call's count back, as it was made (`counted`): from its
+        organization's quota and from the deployment's daily budget, in one transaction, both
+        or neither, on the day it was counted, and never below nothing. For a call that was
+        counted, as every call is before it is sent, and then never answered: the work it was
+        for gave it up at this deployment's own model account's rate limit and makes it again
+        later, counted then (an evaluation job's slice, `evals/store_jobs.py`; re-check 5,
+        R5-4). Counted twice, such a call spent the day's budget and the quota on nothing."""
+        if counted.provider is None and counted.quota is None:
+            return
+        with repeatable(), self._db.atomic() as db:
+            if counted.quota is not None:
+                org, metric = counted.quota
+                db.all(
+                    "UPDATE org_usage SET count = count - 1 "
+                    "WHERE day = ? AND org = ? AND metric = ? AND count > 0",
+                    (counted.day, org, metric),
+                )
+            if counted.provider is not None:
+                db.all(
+                    "UPDATE provider_usage SET calls = calls - 1 "
+                    "WHERE day = ? AND provider = ? AND calls > 0",
+                    (counted.day, counted.provider),
+                )
 
     def consume_org(self, org: str, metric: str, *, daily_limit: int) -> int | None:
         """Count one `metric` (decisions, or a provider type's calls) for `org` today; the count
@@ -131,16 +234,8 @@ class _Usage(_Base):
         counted). One statement, so instances never count past the limit together."""
         if daily_limit < 1:  # admits nothing, and writes nothing (the INSERT would count one)
             return None
-        with self._db.session(exclusive=False) as db:
-            row = db.one(
-                "INSERT INTO org_usage (day, org, metric, count) VALUES (?, ?, ?, 1) "
-                "ON CONFLICT (day, org, metric) DO UPDATE SET count = org_usage.count + 1 "
-                "WHERE org_usage.count < ? RETURNING count",
-                (clock.today().isoformat(), org, metric, daily_limit),
-            )
-        if row is None or int(row["count"]) > daily_limit:  # a limit of 0 admits nothing
-            return None
-        return int(row["count"])
+        with repeatable(), self._db.session(exclusive=False) as db:
+            return _count_org(db, clock.today().isoformat(), org, metric, daily_limit)
 
     def consume_principal(self, principal: str, *, daily_limit: int, cost: int = 1) -> int | None:
         """Count `cost` decisions for `principal` (its opaque id, `Principal.id`) today, all or
@@ -151,7 +246,7 @@ class _Usage(_Base):
             raise ValueError("cost must be at least 1")
         if cost > daily_limit:  # a cap of 0 admits nothing, and writes nothing
             return None
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             row = db.one(
                 "INSERT INTO principal_usage (day, principal, count) VALUES (?, ?, ?) "
                 "ON CONFLICT (day, principal) DO UPDATE SET count = principal_usage.count + ? "

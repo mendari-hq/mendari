@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Health and readiness: `GET /api/health` and `GET` or `HEAD /api/health/ready`.
+"""Health, liveness and readiness: `GET /api/health`, and `GET` or `HEAD` `/api/health/live`
+and `/api/health/ready`.
 
 Health is public for load balancers (`status`, `version`, `sign_in`), and adds the deployment's
 settings as start-up read them for a principal that may read (`health_details`). The System
 checks are worked out from that same answer (`server/system_routes.py`), so the two never
-disagree. Readiness is `server/readiness.py`'s.
+disagree. Liveness (ADR-0029) says only that the process answers: on the event loop, with no
+thread, no credential and no database, so slow model calls holding every thread, or a database
+that does not answer, never make a liveness probe restart a server that is alive. Readiness is
+`server/readiness.py`'s.
 """
 
 from __future__ import annotations
@@ -35,6 +39,9 @@ from mendari.server.recalls import RecallWatch
 from mendari.settings import FhirValidation
 from mendari.standards.ehr_declarations import EhrDeclarations
 from mendari.standards.smart import Registration, SmartSettings
+
+# Liveness's route: the guard lets it through untouched (`server/guard.py`).
+LIVE_PATH = "/api/health/live"
 
 
 def health_details_for(
@@ -254,6 +261,22 @@ def add_health_routes(
         return {**public, **health_details(request, principal, principal.org)}
 
     @app.get(
+        LIVE_PATH,
+        tags=["Service"],
+        summary="Liveness: the process answers",
+    )
+    async def live() -> Response:
+        """Public, for liveness probes, with `GET` or `HEAD`: `status` (`ok`) and `version`,
+        always `200` while the process answers at all. It is answered on the event loop, with
+        no thread, no credential and no database: decisions waiting on a slow model, or a
+        database that does not answer, never hold it up, so a probe never restarts a server
+        that is alive. Whether the server can serve is readiness's question
+        (`/api/health/ready`)."""
+        return JSONResponse({"status": "ok", "version": __version__})
+
+    app.add_api_route(LIVE_PATH, live, methods=["HEAD"], include_in_schema=False)
+
+    @app.get(
         "/api/health/ready",
         tags=["Service"],
         summary="Readiness: the database answers and the agents loaded",
@@ -269,8 +292,8 @@ def add_health_routes(
 
         An instance reads the database at most once every 5 s, whoever asks, and waits for the
         read about 3.5 s at most; a caller that comes while a check runs gets the last answer,
-        so readiness holds one request thread at most, through any outage. Liveness stays
-        `/api/health`, which with sign-in on does no database work for an anonymous caller.
+        so readiness holds one request thread at most, through any outage. Liveness is
+        `/api/health/live`, which takes no thread and does no database work.
         """
         answer = readiness.answer()
         return JSONResponse(answer.body, answer.status_code)

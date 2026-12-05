@@ -14,7 +14,7 @@ Each is a run of routes `create_app` mounts in this order, with other modules' b
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -36,7 +36,7 @@ from mendari.core.policy import gate_of, gate_words
 from mendari.evals import compare, figures, leaderboard
 from mendari.evals.behaviour_tests import load_cases
 from mendari.evals.compare import FROM_REGISTRY, not_compared
-from mendari.evals.harness import Dataset, evaluation
+from mendari.evals.harness import REQUEST_PATIENCE_S, Dataset, evaluation, keep
 from mendari.evals.monitoring import MAX_DAYS as MONITOR_MAX_DAYS
 from mendari.evals.monitoring import MIN_DAYS as MONITOR_MIN_DAYS
 from mendari.evals.monitoring import monitor
@@ -45,6 +45,7 @@ from mendari.providers.agent import ENDPOINT_ENV as AGENT_ENDPOINT_ENV
 from mendari.providers.agent import Connection
 from mendari.server import sessions
 from mendari.server.auth import Auth, AuthSettings, org_of
+from mendari.server.capacity import EVAL_WORKERS
 from mendari.server.recalls import RecallWatch
 from mendari.server.shared import AgentFilter, AgentId, log_event, operators_hold, principal_of
 from mendari.standards import cds_hooks
@@ -60,7 +61,6 @@ class EvalRequest(BaseModel):
 
 # Evaluations that call a metered, network-bound provider must fit one function invocation.
 REMOTE_EVAL_LIMIT = 200
-REMOTE_EVAL_WORKERS = 8
 
 
 def _with_figures(report: dict[str, Any]) -> dict[str, Any]:
@@ -473,6 +473,42 @@ def add_agent_report_routes(
         return store.deployments(agent_id, limit=min(max(limit, 0), 200))
 
 
+def jobs_on_a_model(*, store_on: bool, org_limits: Mapping[str, int]) -> bool:
+    """Whether a person can make an evaluation job on an `llm` variant in this deployment: its
+    agent store is on (which it is only with sign-in, `server/app.py`: only a person makes a
+    job), and its organizations have the evaluation quota such a job needs (`eval_llm`:
+    `JobStore.create`). Where not, no refusal names a job as a road."""
+    return store_on and "eval_llm" in org_limits
+
+
+def _road(workers: int, *, job: bool, command: bool) -> str:
+    """What the evaluation route says of a run its model account's rate limit cut
+    (`errors.EvaluationCut`): how many cases it asked at once, that asking again starts it over,
+    and the roads that go on, each named only where it exists for this evaluation: fewer cases;
+    an evaluation job (`job`: this deployment runs them, and its organizations have the
+    evaluation quota a job on a model needs), which keeps what it decides and goes at the
+    account's pace; and the command (`command`: the agent is one this deployment serves from
+    disk or a registry, which `mendari eval` can run). Nothing here is said to a job or to a
+    command: each has words of its own."""
+    asked = "one case at a time" if workers == 1 else f"{workers} cases at once"
+    as_a_job = (
+        ", or run it as an evaluation job (in the Agent store, under Results), which keeps the "
+        "cases it decides and goes on at the account's pace"
+        if job
+        else ""
+    )
+    by_command = (
+        " Whoever runs this deployment can also run `mendari eval`, which waits as long as a "
+        "limit counted by the minute takes."
+        if command
+        else ""
+    )
+    return (
+        f"This evaluation asked {asked}, and asking again starts it over: the calls the account "
+        f"answers then are paid for again. Ask for fewer cases (`limit`){as_a_job}.{by_command}"
+    )
+
+
 def add_eval_routes(
     app: FastAPI,
     store: AuditStore,
@@ -483,10 +519,13 @@ def add_eval_routes(
     budget: CallBudget | None,
     deadline_s: float,
     connection_for: Callable[[str], Connection | None],
+    jobs_served: bool = False,
 ) -> None:
     """Mount the evaluation routes. An evaluation runs under the deployment's `budget` (None:
     no budget), each of its decisions under `deadline_s`, and calls the service
-    `connection_for` finds for the organization."""
+    `connection_for` finds for the organization. `jobs_served`: a person can make an evaluation
+    job on a model here (`jobs_on_a_model`), which a refusal may then name as the road that goes
+    at a model account's pace."""
 
     @app.post(
         "/api/agents/{namespace}/{name}/evals",
@@ -497,7 +536,14 @@ def add_eval_routes(
         """Evaluate the agent (or another provider configuration) on one of its datasets, and
         compare with the published benchmark (an agent from a registry: `comparison` says it is
         not compared with the benchmark it carries). Calls to remote providers are capped at 200
-        cases."""
+        cases. A run whose remote call's daily budget the database is too busy to count is not
+        kept, since its figures would count that call as an answer that failed, and neither is
+        one whose report the database stays too busy to save: `503`, nothing saved, what the
+        calls used counted (ADR-0029). Where this deployment's own model account turns calls
+        away at its rate limit, the run waits the account's own time out and goes on, for about
+        two minutes of waiting in all: past that it is a `429` with the provider's own time,
+        nothing saved, what the calls used counted, and the words say how many calls the account
+        answered, so that fewer cases can be asked for (`limit`)."""
         agent_id = f"{namespace}/{name}"
         agent = agent_or_404(agent_id)
         # A store-less Decision: evaluation traffic must not pollute the operational audit log.
@@ -521,9 +567,19 @@ def add_eval_routes(
             dataset = dataset.head(min(request.limit or REMOTE_EVAL_LIMIT, REMOTE_EVAL_LIMIT))
         elif request.limit:
             dataset = dataset.head(request.limit)
-        workers = REMOTE_EVAL_WORKERS if decision.is_remote else 1
+        workers = EVAL_WORKERS if decision.is_remote else 1  # what the outbound pools count
         log_event(http, "eval.run", ids=[agent.id], count=len(dataset.records))
-        run = evaluation(decision, dataset, workers=workers)
+        run = evaluation(
+            decision,
+            dataset,
+            workers=workers,
+            store=store,
+            # Its caller holds a request open, which a platform may end: it waits for its model
+            # account about two windows in all, then says what the account answered.
+            patience_s=REQUEST_PATIENCE_S,
+            # A store version lives in the database: no command reads it from there.
+            road=_road(workers, job=jobs_served, command=agent.origin != "store"),
+        )
         report = run.report
         baseline = benchmark(agent)
         if baseline is not None and request.dataset != agent.manifest.evaluation.benchmark_dataset:
@@ -534,7 +590,9 @@ def add_eval_routes(
                 if agent.origin == "hub"
                 else compare(report, baseline, agent.manifest.evaluation.degradation_tolerance)
             )
-        store.save_report(report, ledger=run.ledger.dumps(), usage=run.usage)
+        # Its calls are paid for: a save that meets a busy store is tried again until the
+        # deadline, and what they used is counted either way (ADR-0029).
+        keep(store, run, deadline_s=deadline_s)
         return _with_figures(report)
 
     @app.get(

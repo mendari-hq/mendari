@@ -50,7 +50,7 @@ from mendari.core.spec import (
     deployment_env_problem,
 )
 from mendari.core.text import well_formed
-from mendari.errors import AgentValidationError, MendariError, ProviderError
+from mendari.errors import AgentValidationError, MendariError, ProviderError, Unavailable
 from mendari.providers import agent_calibration, deadline, fixture, reach
 from mendari.providers.base import (
     MAX_CALL_COST_USD,
@@ -58,18 +58,23 @@ from mendari.providers.base import (
     Answer,
     Provider,
     ProviderOutput,
+    account_refused,
     finite_number,
     read_problems,
     refuse_if_over_quota,
     select_fields,
     state_fields_problem,
+    store_busy,
+    unreadable_token,
 )
 from mendari.providers.http import (
+    ALLOW_LIST_BUSY,
     allowed_origins,
     post_json,
     require_allowed,
     require_https,
     require_secure,
+    sendable,
 )
 from mendari.providers.repeat import MAX_RUNS, MIN_RUNS, repeated
 from mendari.standards.fhir_client import origin_of
@@ -81,6 +86,8 @@ TOKEN_ENV = "MENDARI_AGENT_TOKEN"
 # dashboard and the audit trail show it.
 CANNED = f"canned answers: {ENDPOINT_ENV} is not set"
 
+# Why a live call was not made when the store was too busy to read the organization's connection.
+CONNECTION_BUSY = "this agent's connection could not be read now: the database was busy"
 # Where a live call's endpoint came from (`AgentProvider.live`).
 Source = Literal["organization", "agent", "deployment"]
 
@@ -251,6 +258,12 @@ class AgentProvider(Provider):
                 return None, [f"{where}: {error.detail or error.code}"]
         return settings, []
 
+    @property
+    def call_timeout_s(self) -> float | None:
+        """Its service's timeout, whether it answers from its fixture now or not: an
+        organization's connection may reach a live service while the server runs (ADR-0021)."""
+        return self.settings.timeout_seconds
+
     def use_connection(self, source: ConnectionSource) -> None:
         """Where an organization's own connection for this agent is read from (a server's
         `Decision` wires it in, as it wires the budget): asked once for each call, for the
@@ -274,14 +287,23 @@ class AgentProvider(Provider):
         A token goes only to the endpoint it was set with: an organization's to its own
         connection, `MENDARI_AGENT_TOKEN` to `MENDARI_AGENT_URL`, none to a manifest's."""
         if self._connection is not None:
-            try:
-                connection = self._connection(self.agent.id)
-            except ProviderError:
-                raise
-            except MendariError:
-                raise ProviderError(
-                    "credential_unavailable", "this agent's connection cannot be read"
-                ) from None
+            # The store's own time, which in a run that waits is never the service's (ADR-0029,
+            # point 4: `deadline.ours`): a read that is slow and not refused takes nothing from
+            # the call.
+            with deadline.ours():
+                try:
+                    connection = self._connection(self.agent.id)
+                except ProviderError:
+                    raise
+                except Unavailable as busy:
+                    # The store could not be read now (ADR-0029): the call is not made, as one
+                    # whose budget could not be counted, and nothing says the token is broken.
+                    raise store_busy(busy, CONNECTION_BUSY) from None
+                except MendariError:
+                    # Its token does not open with this deployment's own keys: Mendari's own
+                    # state, told apart before any call (ADR-0029, point 4), so a run so failed
+                    # is not kept.
+                    raise unreadable_token("this agent's connection cannot be read") from None
             if connection is not None:
                 return Live(
                     connection.endpoint, "organization", connection.token, connection.allowed
@@ -311,11 +333,14 @@ class AgentProvider(Provider):
             require_secure(live.url, "Agent")
             return self._client
         require_https(live.url, "Agent")
-        try:
-            listed = allowed_origins()
-        except MendariError:
-            require_allowed(live.url, "Agent")  # a list that cannot be read refuses every call
-            raise
+        with deadline.ours():  # the deployment's own list, read
+            try:
+                listed = allowed_origins()
+            except Unavailable as busy:
+                raise store_busy(busy, ALLOW_LIST_BUSY) from None
+            except MendariError:
+                require_allowed(live.url, "Agent")  # a list that cannot be read refuses every call
+                raise
         if listed is not None and origin_of(live.url) in listed:
             return self._client
         if listed is not None and not live.allowed:
@@ -396,23 +421,32 @@ class AgentProvider(Provider):
 
         self.charge()
         deadline.refuse_if_past()
-        self.sending()
-
-        headers = {"idempotency-key": str(uuid.uuid4())}
-        if live.token:
-            headers["authorization"] = f"Bearer {live.token}"
-        raw = post_json(
-            client,
-            live.url,
-            body,
-            headers=headers,
-            timeout_s=self.settings.timeout_seconds,
-            max_bytes=MAX_RESPONSE_BYTES,
-            retries=1,
-            # Off the deployment's list and allowed by an operator: `_secure` just read the
-            # list, checked the host, and gave the client that opens public addresses only.
-            allowed=live.source == "organization" and live.allowed,
-        )
+        with self.sending():
+            headers = {"idempotency-key": str(uuid.uuid4())}
+            if live.token:
+                token = live.token
+                if live.source == "deployment":
+                    # The deployment's own token, read from its settings: one no header can carry
+                    # is the deployment's, told apart before any call (ADR-0029, point 4).
+                    # Whatever the service answers it is the agent's: the service is the agent
+                    # under evaluation.
+                    try:
+                        token = sendable(live.token, TOKEN_ENV)
+                    except ProviderError as unsendable:
+                        raise account_refused(unsendable, TOKEN_ENV) from None
+                headers["authorization"] = f"Bearer {token}"
+            raw = post_json(
+                client,
+                live.url,
+                body,
+                headers=headers,
+                timeout_s=self.settings.timeout_seconds,
+                max_bytes=MAX_RESPONSE_BYTES,
+                retries=1,
+                # Off the deployment's list and allowed by an operator: `_secure` just read the
+                # list, checked the host, and gave the client that opens public addresses only.
+                allowed=live.source == "organization" and live.allowed,
+            )
         parsed = validate_response(raw, self.questions, actions=self.proposes, outputs=self.outputs)
         usage = parsed["usage"]
         self.metered(usage["input_tokens"], usage["output_tokens"], usage["cost_usd"])
