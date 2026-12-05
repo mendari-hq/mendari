@@ -228,6 +228,15 @@ def test_the_hub_site_job_runs_the_hubs_tests_and_the_pinned_scanner() -> None:
     check = step(lambda s: s.get("run") == "uv run python scripts/zap_check.py /tmp/zap/zap.json")
     assert "-v /tmp/zap:/zap/wrk" in steps[scan]["run"]  # where zap_check reads the report
     assert seed < tests < started < scan < check
+    # Both ZAP scan steps (hub-site baseline and security API scan) keep ZAP's logs and only
+    # retry once when ZAP failed to write zap.json — never retrying away a real finding report.
+    api_steps = ci["jobs"]["security"]["steps"]
+    api_scan = [s for s in api_steps if "zap-api-scan.py" in s.get("run", "")]
+    assert len(api_scan) == 1
+    for zap_run in (steps[scan]["run"], api_scan[0]["run"]):
+        assert " -I -d" in zap_run
+        assert "zap.log" in zap_run
+        assert "[ -s /tmp/zap/zap.json ]" in zap_run
     headers = (HUB_TESTS / "headers.spec.ts").read_text()
     assert 'test("every page and asset carries the headers, each nonce fresh"' in headers
     assert '"/agents/hub-test/hostile-text"' in headers
