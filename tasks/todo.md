@@ -71,7 +71,9 @@ automated.
     The one scoped review against that threat model (2026-12-04) verified every check and found
     two honest-contributor bugs (`--collect-only` and mutation sessions inheriting an exported
     `MENDARI_TEST_DATABASE_URL`; `POSTGRES_IMAGE` matching percent-encoded or punctuation
-    passwords in `postgresql://` URLs), both fixed in place; ready to merge after 0.2.2. What the tests hold of each family, and no more:
+    passwords in `postgresql://` URLs), both fixed in place; merged `main` (0.2.2) into the
+    branch, wrapped 0.2.2's upper time limits in `time_bound()`, and re-took the coverage floors
+    from CI's 0.2.2 report. What the tests hold of each family, and no more:
     the move rule's verdict held to its record by a property test over drawn changes,
     definitions of different identity sharing a body among them, beside the one that holds no
     order changes it, every way two moves relate held by a case, a move's least size held where
@@ -80,10 +82,10 @@ automated.
     names the one recorded, and the server the suite runs on asked what it is; every run-time
     namespace read named by its kind; code only `python -O` runs passed by one rule; the package
     on disk held to HEAD byte for byte, for a change and for the threshold's evidence. What is
-    left is stated as a limit in each check's record. Draft pull request #397, not merged yet.
-    `core/` 96.77% of statements and 92.80% of branches, the
-    package 96.32% and 91.96%, from CI's reports of the pull request (runs 46420929763 to
-    47168921960), measured by the job `coverage-run` in three parts beside `test`, which runs as
+    left is stated as a limit in each check's record. Pull request #397, on 0.2.2.
+    `core/` 96.50% of statements and 92.75% of branches (10,904 of 11,299 and 3,478 of 3,750), the
+    package 96.32% and 92.20% (39,882 of 41,406 and 12,132 of 13,158), from CI's report of the
+    pull request on 0.2.2 (run 47468540841), measured by the job `coverage-run` in three parts beside `test`, which runs as
     before, untraced: in the eight runs of #397 whose jobs all ended (46405077805 to 47168921960,
     as `.github/workflows/ci.yml` names them) the parts took 7.1 to 12.5 minutes and `test
     (3.12)` 11.0 to 17.4, and `coverage` ended from 303 s before `test (3.12)` to 111 s after
@@ -173,11 +175,11 @@ automated.
     should. Checked first that a preview has a database of its own: a decision made on one
     preview is absent from the next one's, and a preview whose Neon branch cannot be made
     fails to deploy rather than falling back to production's database.
-- [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table. Built on
-  branch `eng/e1b-bounds` (2026-11-29): its first engineer's session ended with the second half
-  unrun; taken over, reviewed, finished and measured (ADR-0029, "What building it found").
-  PR #395, draft; the version is 0.2.2 on the branch, and the older-releases job runs the
-  released 0.2.1 too, at this release's mark, both ways (going back to it).
+- [x] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table, released.
+  Built on branch `eng/e1b-bounds` (2026-11-29): its first engineer's session ended with the
+  second half unrun; taken over, reviewed, finished and measured (ADR-0029, "What building it
+  found"). PR #395, merged on 2026-12-04 (`c38935de`); the older-releases job runs the released
+  0.2.1 too, at this release's mark, both ways (going back to it).
   - [x] Every transaction begins with its bounds, each with an off value; a test freezes a
     lock holder (`tests/test_bounds.py`).
   - [x] Two pools: four for reads, two for writes.
@@ -275,8 +277,14 @@ automated.
     POST of an explicit click made after showing the refusal (never on automatic retries or
     subsequent slices); and the changelog, ADR-0029, runbook, guides, `errors.py`, and lessons
     are updated.
-  - [ ] A focused re-check of the twelfth round; merge; release 0.2.2 (the first signed
-    release: the owner approves `ghcr`, then `pypi`).
+  - [x] Tenth re-check (focused, 2026-12-04): clean (0 in-scope defects, 0 nits; 18 adversarial
+    probes and 32/32 mutations passed). Merged PR #395 (`c38935de`), released `v0.2.2` on
+    2026-12-04 (first signed release; owner approved `ghcr` and `pypi`, run `47461580449`):
+    `verify-release` passed all 13 checks (PyPI wheel and sdist digests + Sigstore provenance,
+    clean install passes `mendari test`, GHCR `v0.2.2` and `v0.2.2-sources` indexes + SPDX SBOMs
+    + keyless cosign signatures + build provenance + anonymous `linux/amd64` and `linux/arm64`
+    pulls reporting 0.2.2); hosted engine on 0.2.2, ready; docs site redeployed from `main`
+    (run `47467477534`).
   - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
     patterns counts only their own work. Today a garbage collection that falls on the deciding
     thread counts in it (about a hundredth of the second on a server), and so does the pace of
