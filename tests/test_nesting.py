@@ -155,7 +155,10 @@ def test_a_texts_brackets_are_counted_as_its_parser_opens_them(
         b"\xff\xfe" + b"[" * 100,  # a byte order mark, then what is not UTF-16
         b"\x1f\x8b" + b"[{" * 100,  # an archive
         b"[" * 100 + b"\xff",
+        # A part of an archive sent raw, which happens to begin as a list does: bytes, not text.
+        b"[" + bytes(range(256)) * 40 + b"[{" * 100,
     ],
+    ids=["not-utf-16", "an-archive", "ends-as-no-text", "a-part-of-an-archive"],
 )
 def test_bytes_that_are_no_text_are_not_json_and_not_too_deep(text: bytes) -> None:
     with pytest.raises(ValueError, match=r"\w"):  # whatever Python's parser says of it
@@ -163,26 +166,38 @@ def test_bytes_that_are_no_text_are_not_json_and_not_too_deep(text: bytes) -> No
     assert not text_too_deep(text)
 
 
-def test_a_text_that_is_not_json_is_counted_without_being_read_twice() -> None:
-    """Four megabytes of quotes, each read as the start of a string that never ends, of brackets
-    that close at once, or of one string: a pass over each, whatever it holds."""
+def test_a_text_is_counted_in_a_few_passes_whatever_it_holds() -> None:
+    """Four megabytes that are looked into (each begins as a list does and holds more opening
+    brackets than the bound), made of what could cost a count the most: brackets that close at
+    once, strings of a bracket, quotes after a backslash, backslashes in pairs, a string that
+    never ends. Each is told right, within a bound of time, and with no more than twice the text
+    beside it: nothing is made of each quote or each bracket of the whole text at once."""
     size = 4 * 1024 * 1024
-    hostile = [
-        '"\\"' * (size // 3),
-        '"' + "\\\\" * (size // 2),
-        "[]," * (size // 3),
-        '{"a":' * 64 + '"' + "[" * size,
-        '"' + "[{" * (size // 2) + '"',
-        "[" * 64 + '"]' * (size // 2),
+    within = "[" * (MAX_DEPTH - 1)
+    texts = [
+        (within + "[]," * (size // 3), False),  # at the bound and back, again and again
+        (within + '"[",' * (size // 4), False),  # every other bracket inside a string
+        (within + '"\\"[",' * (size // 6), False),  # a quote after a backslash ends no string
+        (within + '"\\\\",' * (size // 6 | 1) + "[[", True),  # a quote after two of them does
+        (within + '"[","[","' + "\\\\" * (size // 2) + '"', False),  # one string of backslashes
+        (within + '"' + "[" * size, False),  # one string that never ends
+        ("[]," * (size // 3) + "[" * (MAX_DEPTH + 1), True),  # too deep at its very end
+        ("[" * 40 + "[]," * (size // 3) + "[" * 30, True),  # by what it opened long before
+        ("[" * (MAX_DEPTH + 1) + "1" * size, True),  # too deep at its start
     ]
-    for text in hostile:
+    for text, expected in texts:
+        body = text.encode()
         began = time.perf_counter()
-        assert not text_too_deep(text)
+        assert text_too_deep(text) is expected
+        assert text_too_deep(body) is expected
         assert time.perf_counter() - began < time_bound(2.0)
-    began = time.perf_counter()
-    assert text_too_deep("[]," * (size // 3) + "[" * 65)
-    assert text_too_deep(("[" * 65).encode() + b"1" * size)
-    assert time.perf_counter() - began < time_bound(2.0)
+        tracemalloc.start()
+        try:
+            text_too_deep(body)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert peak < 2 * len(body) + 4_000_000
 
 
 def test_a_text_with_few_brackets_is_answered_without_a_look_inside(
@@ -190,14 +205,13 @@ def test_a_text_with_few_brackets_is_answered_without_a_look_inside(
 ) -> None:
     """A decision's input is a few fields: its body costs the gate two counts."""
 
-    class Never:
-        def sub(self, *args: object) -> str:
-            raise AssertionError("looked inside")
+    def never(*args: object) -> None:
+        raise AssertionError("looked inside")
 
     body = json.dumps({"message": {"body": "refill, please", "subject": "x"}, "tags": [[1], [2]]})
     inside_a_text = json.dumps({"message": {"body": "[" * 5_000}})
     assert not text_too_deep(inside_a_text) and not text_too_deep(inside_a_text.encode())
-    monkeypatch.setattr(nesting, "_STRING", Never())
+    monkeypatch.setattr(nesting, "accumulate", never)
     assert not text_too_deep(body) and not text_too_deep(body.encode())
     for text in (inside_a_text, "[" * 65):
         with pytest.raises(AssertionError):
