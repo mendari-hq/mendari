@@ -189,11 +189,11 @@ CORE = {
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Where the suite runs on Postgres, the server is the one the installs ship
-    (`not_the_installs_postgres`), or the session stops before any test, in words; and every
-    chained insert the suite's stores make is seen, for the pin of what a writer writes
+    """Where the suite runs tests on Postgres (never `--collect-only`), the server is the one the
+    installs ship (`not_the_installs_postgres`), or the session stops before any test, in words;
+    and every chained insert the suite's stores make is seen, for the pin of what a writer writes
     (`tests/support/writer_pin.py`), in each process of the run."""
-    if _BASE_POSTGRES_URL:
+    if _BASE_POSTGRES_URL and not session.config.option.collectonly:
         import psycopg
 
         try:

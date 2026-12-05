@@ -68,7 +68,10 @@ automated.
     held by a data file (`tests/baselines/postgres.json`), a plain search of the files that name
     one, and the suite's own question to the server it runs on, once a session; the mutation
     job's times held as data (`tests/baselines/mutation_job.json`), read by no reader of prose.
-    One review against that scope, then merge. What the tests hold of each family, and no more:
+    The one scoped review against that threat model (2026-12-04) verified every check and found
+    two honest-contributor bugs (`--collect-only` and mutation sessions inheriting an exported
+    `MENDARI_TEST_DATABASE_URL`; `POSTGRES_IMAGE` matching percent-encoded or punctuation
+    passwords in `postgresql://` URLs), both fixed in place; ready to merge after 0.2.2. What the tests hold of each family, and no more:
     the move rule's verdict held to its record by a property test over drawn changes,
     definitions of different identity sharing a body among them, beside the one that holds no
     order changes it, every way two moves relate held by a case, a move's least size held where

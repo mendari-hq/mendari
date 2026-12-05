@@ -538,7 +538,7 @@ def test_only_the_mutants_mutmut_stopped_run_again_and_too_many_run_none() -> No
 
 
 def test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A mutant's tests run alone in a process group of their own: what they say is the report
     the session wrote where `MENDARI_MUTANT_REPORT` names, for the mutant it was run for, never
@@ -556,6 +556,43 @@ def test_a_session_s_verdict_is_what_it_wrote_and_its_limit_stops_all_it_started
     found = check.session(wrote, result, 30.0, "m.x_f__mutmut_1", cwd=tmp_path)
     assert found.report == check.Report(1, 2, 3, 0.01) and found.code == 1
     assert check.session(wrote, result, 30.0, "m.x_f__mutmut_2", cwd=tmp_path).code is None
+    # A developer's exported Postgres env must not leak into a mutation rerun or run_mutmut.py.
+    seen_env = tmp_path / "env.json"
+    probe = [
+        sys.executable,
+        "-c",
+        "import json, os\n"
+        f"open({str(seen_env)!r}, 'w').write(json.dumps({{k: os.environ.get(k) for k in "
+        "('MENDARI_TEST_DATABASE_URL', 'MENDARI_TEST_POOLER_URL', 'MUTANT_UNDER_TEST')}))\n",
+    ]
+    monkeypatch.setenv("MENDARI_TEST_DATABASE_URL", "postgresql://postgres:x@127.0.0.1:1/db")
+    monkeypatch.setenv("MENDARI_TEST_POOLER_URL", "postgresql://postgres:x@127.0.0.1:2/db")
+    check.session(probe, result, 30.0, "", cwd=tmp_path)
+    assert json.loads(seen_env.read_text()) == {
+        "MENDARI_TEST_DATABASE_URL": None,
+        "MENDARI_TEST_POOLER_URL": None,
+        "MUTANT_UNDER_TEST": None,
+    }
+    import mutmut.__main__
+
+    spec = importlib.util.spec_from_file_location("run_mutmut", ROOT / "scripts" / "run_mutmut.py")
+    assert spec is not None and spec.loader is not None
+    run_mutmut = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_mutmut)
+    seen_in_cli: dict[str, str | None] = {}
+    monkeypatch.setattr(
+        mutmut.__main__,
+        "cli",
+        lambda: seen_in_cli.update(
+            {
+                "MENDARI_TEST_DATABASE_URL": os.environ.get("MENDARI_TEST_DATABASE_URL"),
+                "MENDARI_TEST_POOLER_URL": os.environ.get("MENDARI_TEST_POOLER_URL"),
+            }
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", list(sys.argv))
+    run_mutmut.main([])
+    assert seen_in_cli == {"MENDARI_TEST_DATABASE_URL": None, "MENDARI_TEST_POOLER_URL": None}
     result.unlink()
     exited = [sys.executable, "-c", "raise SystemExit(1)"]
     assert check.session(exited, result, 30.0, cwd=tmp_path).code is None  # wrote nothing

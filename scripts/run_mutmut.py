@@ -24,10 +24,15 @@ operators, other than 3.8.1's.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+# The gate tests run on SQLite only, so a developer's exported Postgres env must not make
+# mutmut's forked sessions connect to Postgres or abort when their container is stopped.
+_POSTGRES_ENV = ("MENDARI_TEST_DATABASE_URL", "MENDARI_TEST_POOLER_URL")
 
 
 def check_mutants() -> Any:
@@ -46,6 +51,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     own exit status), with any arguments given, mutmut making what it skips (`unskipped`)."""
     from mutmut.__main__ import cli
 
+    for name in _POSTGRES_ENV:
+        os.environ.pop(name, None)
     sys.argv = ["mutmut", "run", *(sys.argv[1:] if argv is None else argv)]
     with check_mutants().unskipped():
         cli()

@@ -1337,7 +1337,11 @@ def session(
     """`command` run in a process group of its own, stopped (the whole group, what its tests
     started too) at `limit` seconds; what it says is the report its session wrote to `report`
     (`MENDARI_MUTANT_REPORT`) under `mutant`, None where it wrote none."""
-    environment = {k: v for k, v in os.environ.items() if k != "MUTANT_UNDER_TEST"}
+    environment = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"MUTANT_UNDER_TEST", "MENDARI_TEST_DATABASE_URL", "MENDARI_TEST_POOLER_URL"}
+    }
     environment.setdefault("PYTHONHASHSEED", "0")
     environment["MENDARI_MUTANT_REPORT"] = str(report)
     log = report.with_name("output.log")

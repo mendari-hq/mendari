@@ -7,9 +7,11 @@ steps, services and images from slipping back to tags."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import subprocess
+import sys
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -373,7 +375,7 @@ NAMING_POSTGRES = ("*.yml", "*.yaml", "*Dockerfile", "CLAUDE.md")
 # (`postgresql://postgres:secret@postgres:5432/db`); nor does a word with neither a tag nor a
 # digest (`-U postgres`, the program `postgres`, a service of that name).
 POSTGRES_IMAGE = re.compile(
-    r"(?<![\w.:/@-])(?:[a-z][a-z0-9+.-]*://)?"
+    r"(?<![\w.:/@+-])(?:(?:docker|docker-daemon|oci|containers-storage)://)?"
     r"((?:[\w.-]+(?::\d+)?/)*[\w.-]*postgres[\w.-]*"
     r"(?::\w[\w.-]*(?:@sha256:[0-9a-f]+)?|@sha256:[0-9a-f]+))"
     r"(?![\w:/@-])"
@@ -455,6 +457,10 @@ def test_the_search_finds_each_postgres_image_and_no_connection_s_address(tmp_pa
         "kubectl run pg --image=bitnami/postgresql:16": ["bitnami/postgresql:16"],
         f"named at the end of a sentence, {POSTGRES['image']}.": [POSTGRES["image"]],
         "URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test": [],
+        "URL: postgresql://postgres:p%21ss@localhost:5432/mendari": [],
+        "URL: postgresql://postgres:p!ss@localhost:5432/mendari": [],
+        "URL: postgres://postgres:p%40ss@localhost:5432/mendari": [],
+        "URL: postgresql+psycopg://postgres:p+ss@localhost:5432/mendari": [],
         "postgresql://mendari:${PASSWORD:?x}@postgres:5432/mendari": [],
         "docker exec mendari-pg pg_isready -U postgres -d mendari_test": [],
         "postgres -c fsync=off -c max_connections=400": [],
@@ -493,6 +499,25 @@ def test_the_suite_stops_on_a_postgres_other_than_the_one_the_installs_ship() ->
         assert POSTGRES["image"] in problem and "tests/baselines/postgres.json" in problem
         for word in wrong:
             assert word in problem, (said, problem)
+    # Collection runs no test or database fixture: `--collect-only` must not fail when an
+    # unreachable Postgres URL is exported in the shell.
+    env = {**os.environ, "MENDARI_TEST_DATABASE_URL": "postgresql://postgres:x@127.0.0.1:1/db"}
+    collected = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--collect-only",
+            "-q",
+            "tests/test_checks_threat_model.py",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert collected.returncode == 0, collected.stdout + collected.stderr
 
 
 @pytest.mark.parametrize("path", DOCKERFILES, ids=lambda p: str(p.relative_to(ROOT)))
