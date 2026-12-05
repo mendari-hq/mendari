@@ -151,6 +151,7 @@ from mendari.errors import (
     NoOrganization,
     OrganizationChanged,
     ScopeError,
+    Unavailable,
 )
 from mendari.server import presets, scopes, security_log, sessions
 from mendari.server.scopes import Grant
@@ -267,6 +268,8 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (method, re.compile(pattern), permission)
     for method, pattern, permission in [
         ("GET", r"^/api/health$", "public"),
+        # Liveness (ADR-0029): answered on the event loop, no thread, credential or database.
+        ("GET", r"^/api/health/live$", "public"),
         # Readiness (status pages, uptime checks, probes): one cached, bounded read per instance.
         # Its HEAD needs what GET needs, as every route's does (`permission_for`).
         ("GET", r"^/api/health/ready$", "public"),
@@ -1567,6 +1570,8 @@ def add_auth_routes(app: FastAPI, auth: Auth) -> None:
                 token = http.post_form(
                     pending["token_endpoint"], form, {"accept": "application/json"}
                 )
+            except Unavailable:
+                raise
             except MendariError as failure:
                 _signin_refused("token_exchange")
                 raise AuthError(f"the token exchange failed: {failure}") from None
@@ -1579,6 +1584,8 @@ def add_auth_routes(app: FastAPI, auth: Auth) -> None:
                     jwks_uri=pending["jwks_uri"],
                     http=http,
                 )
+            except Unavailable:
+                raise
             except MendariError:
                 _signin_refused("id_token_invalid")
                 raise

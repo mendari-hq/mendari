@@ -6,13 +6,296 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.2.2
 
+Every wait is bounded
+([ADR-0029](docs/decisions/ADR-0029-every-wait-is-bounded.md)). An overloaded deployment was
+slow without end: a writer that stalled with the audit chain's lock stopped every write of every
+organization, four waiting writers took every connection a process had, and forty decisions
+waiting on a slow model took every thread, liveness's and the review queue's included. Now each
+wait has a bound, and past it the answer is a `503` with a `Retry-After` drawn between 1 and 3 s.
+It changes no table, so it can be taken back to 0.2.1, and no decision in normal running: the
+demo agent's evaluation is as it was (326 of its 600 test cases automate).
+
+- **Every transaction begins with its bounds** (Postgres), in the one statement that begins it:
+  how long it waits for a lock (`MENDARI_DB_LOCK_WAIT_S`, 5 s), runs a statement
+  (`MENDARI_DB_STATEMENT_S`, 30 s) and sits idle (`MENDARI_DB_IDLE_S`, 15 s); a verification, an
+  export and what a store's open changes (a migration, the tables and indexes it makes) for 10
+  minutes. A store's open reads its schema with the ordinary bounds, so a cold start whose
+  database stops answering then is refused within 35 s, and started again by its platform,
+  where it waited 10 minutes. A holder that stops (a frozen instance) is ended by the
+  database after the idle bound, which frees the chain's lock. An exclusive session and a
+  snapshot make one round trip fewer than before (every request in the round-trip baseline: one
+  fewer). SQLite's busy timeout is the lock's bound. A migration's wait for a table is the same
+  setting. Each bound is off at 0. A store's open (a cold start, the break-glass) whose schema
+  is current waits for no table.
+- **A wait the database cannot end ends on the client.** Every connection is made with a bound
+  on making it (the connection's) and with TCP keepalives, so a database host that is gone is
+  given up in about a minute. A statement, `BEGIN` or `COMMIT` whose server, or pooler,
+  stopped answering with its connection open (frozen, stuck) is ended past its bound and 5 s
+  more, and the pool's check of a connection when the wait for one ends (half a second at
+  least, so that a connection that answers is never cut): refused as busy, or, a `COMMIT`, as a
+  lost connection, its outcome unknown.
+  Connection settings your database URL sets itself (`keepalives_idle`, `connect_timeout`) are
+  kept. The server runs on Linux, as every deployment Mendari documents does: Windows, where the
+  client cannot end such a wait, is no server platform of Mendari's.
+- **Readers no longer wait behind the audit chain's writers:** each store has four connections
+  for reads (`MENDARI_DB_POOL`) and two for writes to the chain (`MENDARI_DB_WRITERS`), and a
+  wait for one is 30 s at most (`MENDARI_DB_CONNECT_WAIT_S`). Six connections a store and a
+  process, where there were four: twelve where the registry is served by the engine. The
+  counters a decision writes (a daily budget, a rate limit's bucket) still use the readers'
+  connections: behind a row a frozen instance holds, each waits the lock's bound at most (5 s),
+  and under load reads waited up to 10 s until the database ended the holder at the idle bound
+  (15 s), as the decision record measured. Keeping them apart is for a later release.
+- **A decision that was paid for is not thrown away.** Its record is tried again, after a wait
+  drawn at random, until its deadline, each try's waits ending by then too (by the drain's end
+  once a stop comes); if it still cannot be recorded, the answer is a `503`
+  (`DecisionUnrecorded`: it is kept nowhere and has no effect), what its model calls used is in
+  the usage ledger, and the security log says `decide.unrecorded`. A remote call whose daily
+  budget the database is too busy to count is not made, and spends none of its organization's
+  quota, and a hold or a registry's approval it is too busy to read once the models have
+  answered is taken as the stricter answer: either way the decision, recorded, goes to a
+  person. A hold is tried again for a minute, from the console and the API and from
+  `mendari automation hold`, which reads and opens the database in each try, each of its waits
+  ending with the minute.
+- **An evaluation the deployment cut short is never kept.** A failure Mendari knows for certain
+  arose on its own side is the deployment's: a busy store (the call's daily budget that could
+  not be counted, the organization's connection for the agent that could not be read), a stop
+  (from the signal it makes no new call, and one under way then is not kept: the drain fails its
+  calls as `timeout`), a daily count that ran out part-way (the deployment's budget,
+  `MENDARI_LLM_DAILY_LIMIT`, or the organization's evaluation quota, `eval_llm`), its
+  connections to the services it calls all in use, its host short of what a connection needs at
+  every address of the service (open files, memory), its own egress proxy out of reach or
+  outbound settings that make no call, and its own account at an `llm` variant's model provider
+  refusing its key, its credit or its rate, or a key or a sealed token it cannot send. An
+  evaluation would count each call not made as an answer that failed, and so read safer than the
+  agent is: it makes no call after the cut, the route saves nothing, and a store job's slice
+  keeps the cases it decided whole before the one it was deciding, drops that one and gives its
+  claim back, so the next call, another instance's after a stop, takes it at once (below). The
+  answer says what to do: a busy store's is a `503` (`EvaluationUnrecorded`: run it again in a
+  moment), a stop's, a full pool's and a host's a `503` (`EvaluationCut`: run it again), each
+  with its `Retry-After`; a count's a `429` until midnight (raise the budget or the quota, or run
+  it again tomorrow), the model provider's rate limit, where the run could not wait it out
+  (below), a `429` with the provider's own time; the deployment's egress, keys, credit or a
+  sealed token a `503` with no `Retry-After`, which says who sets it right. An evaluation over
+  its quota used to be kept, its
+  calls left counted as `quota_exhausted` failures, and one its model provider turned away, its
+  cases counted as the agent's failures. What is the agent's is kept as it is: every answer of
+  the agent's own service, whatever its status and whoever holds its token, a connection that
+  fails, and a service that runs past its own timeout or the decision's deadline, as it would
+  for a live decision. The connection check is refused the same way, never "it could not
+  answer": a token this deployment's keys cannot open is a `503` that says to set it again,
+  where it was the check's own result. An evaluation that was paid for is kept as a decision's
+  record is: its report, or a slice's cases, tried again until the deadline (`mendari eval --db`
+  too), else what its calls used is in the usage ledger, the answer is a `503` and the security
+  log says `eval.unrecorded`, with the reason. A job's calls are now in the usage ledger too,
+  each slice's with its cases.
+- **An evaluation waits its model account's rate limit out, and finishes.** A model provider's
+  `429` on the deployment's own account says nothing of the agent, so the cases it turned away
+  are never counted as the agent's failures. A run now waits the time the provider names (half
+  a second, doubling, where it names none) and asks again, one call at a time from the first
+  refusal, where it would have been cut there, kept nothing, begun again at the same pace and
+  been billed for each try. A wait is 65 s at most and a call's waits about three minutes in
+  all, so a limit counted by the minute is waited for and one counted by the hour or the day is
+  not: then the answer is a `429` with the provider's own time. `mendari eval` waits as long as
+  the account's pace takes, and Ctrl-C ends it at once. The evaluation route waits about two
+  minutes in all, then answers `429` and says how many calls the account answered, so that
+  fewer cases can be asked for (`limit`); a draft's tests in the agent store, one request,
+  wait that long in all too. An evaluation job goes at the account's pace: a slice that meets
+  the limit keeps the cases it decided and says when to advance the job again, the provider's
+  time, which the console waits out: beside the job's progress (`retry_after`, in a `200`), or
+  as `429` `JobWaiting` where it kept no case. One that could not finish a case it had paid
+  calls for answers `429` `JobCaseUnfinished` with no `Retry-After` and `"paid_again": true`,
+  and records a pause marker with the job so every unconfirmed advance (including a held
+  caller's own follow-up, a second window, a reload, or a resend) is refused with that same
+  refusal until an advance sends `{"pay_again": true}`, so no call is paid for twice unasked. A
+  job counts each of its calls once
+  against the daily budget and its organization's `eval_llm` quota, however its slices fall: a
+  quota sized to a job's own calls carries it through a rate limit. While it waits, an
+  evaluation uses its account's whole pace, and live decisions on the same key are turned away
+  and go to a person: give evaluations a key of their own where that matters, or run them when
+  live traffic is low. A live decision is unchanged (one more try, after 2 s at most), and so is
+  every answer of the agent's own service, its `429` too.
+- **A job advanced from two places waits for its slice, and is never started over.** A call
+  for a job whose slice another call holds (a colleague's console, or an advance whose answer
+  was lost while its slice still ran) did nothing and said nothing, so the console asked
+  again at once: with the rate limit on, a person's whole allowance of the agent store's
+  writes in under a second. The answer now says `held`, with `retry_after` beside the job's
+  progress and the words in `detail`: 15 s, the time that limit takes to give one write back
+  (your own interval where you set `store` lower), so waiting costs none of the allowance.
+  The console waits that out, from the Agents view's Evaluate dialog and from a job's own
+  button alike, until the other call's claim has ended (`held_s`, in the answer), and then
+  gives the job back to the person. It asks only while the person is there: the job's button
+  while its view is shown, the dialog while it is open, and closing the dialog while it waits
+  cancels its waits; the job keeps what it decided. While it is open, the dialog keeps the job
+  it made until that job has ended: pressed again after a refusal, or once its own advances are
+  spent, it advances that job, where it made a new one that decided, and paid for, every case
+  again. And a job's call that met a busy store once it had the job's step says what the job
+  keeps and what advancing it again does (a `503` `StoreBusy` still, to send again), where it
+  said that nothing was changed: false of a call that had kept the job's last cases before its
+  report's write was refused.
+- **A job's slice never throws away a case it decided whole, and never invites a resend that
+  pays again.** A slice the deployment cut short (a store busy past its own bound, a stop,
+  connections all in use, a host short of resources) kept none of its cases, though their
+  figures were the agent's own, and its `503` with a `Retry-After` was sent again by the console
+  within 15 s: the next slice decided those cases again and paid for their calls again, with no
+  word to the person. Whatever ends a slice early now (its account's limit, its own time, a busy
+  store, a stop, connections, the host, a daily count, its way out, its account refused), it
+  keeps every case it decided whole and drops only the one it was deciding, its calls counted
+  in the usage ledger; a stop keeps the case under way at the signal too where its decision
+  returned before the drain ended. Where advancing again would pay again for calls already paid
+  (that case had some, or a save could not keep the slice's cases), the answer carries no
+  `Retry-After`, marks `"paid_again": true`, and says what advancing again pays for, and the job
+  atomically stores that refusal as a pause marker (`claim = "paused:..."`, `claimed_until =
+  NULL`, no schema change) as it releases its claim. Any later advance without
+  `{"pay_again": true}` — a held console's 15 s follow-up, a second window, a reload, or a
+  resend — receives the same refusal and decides nothing; the console sends `{"pay_again": true}`
+  only on the very first request of an explicit press made after showing that refusal (never on
+  any automatic retry or subsequent slice). A slice that paid for nothing it cannot keep keeps
+  its `Retry-After` where its cause has one. And
+  the slice's own time is not a busy store: a case begins only with room for its own first waits
+  on the database (a first try of a wait, 2.5 s), so that another decision counting its call
+  beside it no longer cuts the slice as "the database was busy"; a wait whose bound was what the
+  slice's time left, not the store's own, ends the slice at the case under way, with a wait to
+  ask again (`short_s`) at its first call and `JobCaseUnfinished` (`time`, a `503` with no
+  `Retry-After`) part-way through.
+- **A job's slice holds its job for as long as it can run, and no longer.** A slice whose last
+  case ran to the decision's deadline outlived its claim of two minutes, and a second caller
+  took it, decided the same cases and paid for their calls twice. A slice is one request now,
+  with a time of its own, 290 s (`SLICE_REQUEST_S`: Vercel's 300 s for a request, less 10 s),
+  which its claim on the job covers; every wait of the slice ends inside it, so no slice
+  outlives its claim. It starts a case only where the decision's deadline, the case's own
+  first waits and the room its save needs still fit (with the deadline at its default, for
+  20 s; at 270 s, for 9 s), and waits for its model account part-way through a case only where
+  that wait fits too; a slice that had no time left for one case starts none and says so,
+  beside the job's progress. A call
+  whose own slice lost the job to another call says how many cases it decided and could not
+  keep (`lost`), never that it did nothing. The alert a reached quota posts from a slice is
+  waited for no longer than the slice's time leaves, less the room the call's own waits after it
+  keep. The job's own button asks while the Agent store's Results tab is shown, however often
+  the view is painted again (choosing another agent in the header paints it again: the button
+  stopped there), and a job it runs is shown running on the new paint. And every time named to
+  a person is said as it is, rounded up to the second, where minutes were rounded to the
+  nearest ("ends in 2 min at the latest" of a claim of 150 s).
+- **In an evaluation, a decision's deadline and its latency count the agent's side only.** A
+  slow store before a call (its budget's count, its organization's connection) used up the
+  decision's deadline, and the call that was never made was counted as the agent's `timeout` in
+  a report that was kept. An evaluation's waits on Mendari's own side no longer take from the
+  service's time (the alert a reached quota sends among them), and a report's latency says how
+  long the agent took. Nor do they take from the second of CPU an agent from a registry or the
+  agent store has for its patterns, in an evaluation or in a live decision. A live decision's
+  deadline is one clock, as before. An evaluation the deployment cut short may have counted
+  against the daily budget, and the organization's quota, one call for each of its workers that
+  it never made; the usage ledger counts only calls made.
+- **Every figure made of an agent's answers is refused when the deployment stopped one of its
+  calls**, as an evaluation is: `mendari test` and a draft's tests in the agent store (a test
+  that expects no automation passed when its call was not made), `mendari written eval` and
+  `mendari written round create` (the agent's texts and the judge's grades), `mendari probe`,
+  and `mendari calibrate`. Each kept what it had and said nothing; each says now what stopped
+  it, and waits its model account's rate limit out as an evaluation does.
+- **No call waits for one of Mendari's own connections, nor for a name's lookup past its time.**
+  The connections to the services Mendari calls held 64 (32 for connections set in the console),
+  and a call that waited for one past its timeout failed as its service's `timeout`. Each pool
+  now holds one for every call the work at once admits (228 by default, sized from
+  `MENDARI_MAX_DECISIONS`; a command's `--workers`), a call that finds none fails at once, and a
+  call's own timeout begins once it has its connection: the decision's deadline bounds the
+  whole. A name's lookup, which no bound covered (a resolver that did not answer held a call 10
+  s), is held to what remains of its call, one lookup for every call to the same name, and
+  setting a connection's address looks its name up apart, at a person's pace; setting a
+  connection's address whose name this server cannot look up now is a `503` to send again, where
+  it waited for the resolver and was refused as an address this deployment may not call
+  (`invalid_endpoint`).
+- **Slow models cannot starve the rest:** the thread pool is `MENDARI_THREADS` (40), and at most
+  `MENDARI_MAX_DECISIONS` (32) pieces of work that call a model run at once, four of them kept
+  for CDS Hooks and, where there is more than one organization, half of them at most for one
+  (`MENDARI_MAX_DECISIONS_PER_ORG`). One more is refused at once (`Overloaded`), before its rate
+  limit and its daily cap, so it spends neither.
+- **Work that cannot be done now is never taken for work that failed.** A busy store, a store
+  that writes nothing and a full process share one base, `Unavailable` (a `MendariError` still),
+  and wherever Mendari turns an error into an answer of its own it lets them through first, as
+  a `503` in the route's own shape (OAuth's `temporarily_unavailable` at the token endpoint, a
+  page where a person signs in or is launched from an EHR, an OperationOutcome on FHIR routes,
+  `transient`, and a `Retry-After` a CDS client's page may read), with a `Retry-After` for a
+  busy store and a full process. A store this instance may not write is a `503` with no
+  `Retry-After` (`no-store` on FHIR routes, where it said `not-supported`): asked again soon it
+  changes nothing, so run the migration, or the release that wrote the database. A promoted
+  store agent is
+  no longer a `404` for a few seconds, an evaluation job is no longer failed for good, a draft's
+  tests, a job and a comparison are no longer a `422`, the registry (on its own and under the
+  engine) no longer answers a `500`, and an agent's connection that could not be read is the
+  provider's `unavailable`, not a token that does not open. A test holds every such place in the
+  package to it.
+- **Mendari's own callers ask again** a `503` that says when (`Retry-After`), after those seconds,
+  three tries in all: the console, the Hub's pages, the command line against a registry (`mendari
+  pull`, `push`, `search`, ...) and the console's Hub view, and the sandbox's worker and scripts;
+  the one-machine install's daily jobs five times, 3 s apart, where one busy moment used to fail
+  the day. None sends again a `503` without a `Retry-After`, nor a request whose answer never
+  came: until requests carry an idempotency key, that could be a second decision. [Using the
+  API](docs/guides/api.md#when-to-try-again) says the same to every caller.
+- **A `503` with a `Retry-After` kept nothing of its request.** The server records what each
+  request's work commits, and one that meets a busy store after it kept something is answered
+  so (`PartlyDone`: no `Retry-After`, and the security log says `store.partial`), never "try
+  again": sent again, it could do twice what it kept. A count of what a request spends, or a
+  write a request sent again repeats harmlessly (an agent's deployment record, an evaluation
+  job's step, whose claim, cases, report and state a job sent again takes up where it stopped, a
+  scheduled job's progress, an alert's delivery), is no part of it. Where a route can say what it
+  did, it does: a CDS
+  order hook that recorded some of its orders answers with their cards and a card naming the
+  orders it did not decide; a store's new version (an upload, a copy, an edit, an agent added
+  from a registry) and a registry's publish, review, recall and deletion are answered from what
+  their transaction wrote; an upload in parts, or a dataset, keeps its parts until it is kept or
+  refused; and a read that answers once the work is kept is tried again for ten seconds, its
+  first try given 2 s at least, as the record's is. A secret shown once is answered from the
+  write that keeps it, never from a read after it: a publisher token's mint and a site's ticket
+  read themselves back, and a busy store there kept the token, or the ticket's secret, without
+  ever showing it.
+- **Liveness has a route of its own,** `GET /api/health/live`, with no thread, no credential and
+  no database: the one-machine install, the image's health check and the Kubernetes example ask
+  it.
+- **A stop drains:** told to stop, the server takes no new connection, and each decision in
+  flight ends by `MENDARI_DRAIN_S` (30 s), recorded, with a provider that failed where its time
+  ran out; every wait on the database that begins after the stop ends with the drain too (the
+  pool's check of a connection excepted, which has half a second at least), but for the last
+  steps of work kept or cut as it ends: a decision's record, the read that answers it (FHIR
+  `$decide`'s: it was given a millisecond, and answered `503`) and a job's claim given back
+  have 2 s at least for their first try, in the six seconds the server waits past the drain.
+  What
+  is under way keeps its time: a call its own timeout, at most its decision's deadline, and a
+  wait on the database its bound (a free connection, a statement: 30 s; a lock: 5 s). So
+  `mendari serve` refuses a drain the operator set shorter than the longest of them an agent
+  served there may have under way, naming it, and says so of the default drain, with what to
+  set; it names each bound you turned off (0), whose wait no drain covers, and starts; what is
+  still running six seconds after the drain is cut, and the security log says how
+  many (`stop.cut`). The one-machine install gives its engine 40 s to stop, both set in `.env`
+  (`MENDARI_DRAIN_S`, `SITE_ENGINE_STOP_GRACE`); the Kubernetes example waits 5 s before the
+  signal (`preStop`), while the pod leaves its Service, and gives it 45 s.
 - **An input's shape is checked in the memory its depth takes.** An agent from a registry or a
   store refuses an input of more than 10,000 values, or nested more than 32 deep. A list of two
   million values (a 4 MiB body, the default limit) was copied whole, about 144 MiB, before it was
   refused; it is now refused once 10,000 were counted, holding one place for each level. Every
   input is told what it was told before, in the same order.
+- **What to do when you upgrade:** nothing, unless your database or pooler accepts few
+  connections: count six for each store an instance opens (twelve with the registry under the
+  engine) and set `MENDARI_DB_POOL` and `MENDARI_DB_WRITERS` if that is too many; or your host
+  allows a process few open files (`ulimit -n`): with every slot taken by an evaluation, an
+  instance may hold 228 connections to the services it calls at once, and up to 48 more kept
+  alive; or an agent you serve may call for longer than 30 s (its service's or its LLM's
+  timeout, held to the decision's deadline), which `mendari serve` says when it starts: give the
+  drain that time (`MENDARI_DRAIN_S`) and the container ten seconds more to stop (on the
+  one-machine install, both in `.env`: `SITE_ENGINE_STOP_GRACE`), and on Kubernetes the
+  `preStop` wait on top, which its grace period covers too (the example's: the drain and 15 s).
+  Going back to 0.2.1 works as before: the one-machine install's checks fall back to
+  `/api/health` for an engine without liveness's route; on Kubernetes, take the manifest back
+  with the image (as `kubectl rollout undo` does), since 0.2.1 has no `/api/health/live` for the
+  probe. The settings and how to choose them are in [Deploying with real patient
+  data](docs/deploying-with-phi.md#4-limits-and-quotas). CI's `older-releases` job checks going
+  back: the released 0.2.1, installed from PyPI, and this release write to one database in turn,
+  an engine of each and 0.2.1's running server beside this release, each resolving a review the
+  other left, and the chain verifies with both.
+
+It is also the first release whose images are signed, and the first that checks what it
+published.
+
 - **A release's images are signed, and say where they came from.** Each image a release pushes,
   and the image of its corresponding source, carries a Sigstore signature and a SLSA build
   provenance attestation, kept in the registry beside it. Both are made for the release
@@ -30,6 +313,22 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   provenance, and a pull. `scripts/verify_release.py --version <version>` runs the same checks
   for any release, and the new page
   [Verifying a release](docs/operations/verifying-a-release.md) gives the commands one by one.
+
+Three of its dependencies moved:
+
+- **cryptography 51.0.1 at the least:** built with OpenSSL 4.1.1 (as 51.0.0 is) and without
+  51.0.0's two Fernet regressions, the first release with no known advisory. OpenSSL 4.0.3 fixed
+  fourteen CVEs in the 4.0.2 that 0.2.1's lock held (the advisory of 29 September 2026), and
+  4.0.4 and 4.1.1 sixteen more. Mendari signs and keeps its PHI keys with it, and nothing of how
+  it does changes.
+- **opentelemetry-api below 1.46.** FastAPI 0.165.1 passes that library's `get_logger` its
+  optional arguments by position, and its 1.46.0 (4 December 2026) made them keyword-only, so
+  every request an install made without the lock answered failed. The bound goes once a FastAPI
+  release calls it by keyword. An install of 0.2.1 made since then fails the same way: install
+  this release, or add `opentelemetry-api<1.46`.
+- **tzdata 2026.6 in the lock** (used by the image and Vercel; the dependency floor stays
+  `tzdata>=2026.4`): Cuba stays at -04 (it did not fall back on 1 November 2026), where a
+  deployment takes its time zones from this package (serverless hosts, slim images).
 
 ## 0.2.1
 

@@ -49,7 +49,7 @@ from urllib.parse import urlsplit
 from mendari.core import accounts
 from mendari.core.audit import _now
 from mendari.core.spec import is_agent_id
-from mendari.errors import MendariError, ProviderError
+from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.providers import reach
 from mendari.providers.agent import Connection
 from mendari.providers.http import ALLOWED_ORIGINS_ENV, allowed_origins, require_https
@@ -160,6 +160,8 @@ def admitted(
         raise ConnectionRefused("the address is not a valid URL")
     try:
         allowed = allowed_origins()
+    except Unavailable:
+        raise
     except MendariError:
         raise ConnectionRefused(
             f"this deployment's {ALLOWED_ORIGINS_ENV} cannot be read, so no address is accepted: "
@@ -340,6 +342,8 @@ class ConnectionStore:
             else:
                 try:
                     self.store._refuse_retired(db)  # a retired key seals nothing more
+                except Unavailable:
+                    raise
                 except MendariError as error:
                     raise ConnectionRefused(str(error), 409) from None
                 sealed = self.store.phi.seal("connection", token, connection_id, org, agent_id)

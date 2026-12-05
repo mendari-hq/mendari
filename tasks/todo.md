@@ -125,8 +125,11 @@ automated.
     what holds each, in `scripts/check_mutants.py`. The job `mutation` on every change, its runs'
     times recorded in `tests/baselines/mutation_job.json`.
     Still to do: `coverage` and `mutation` made required checks of main once this merges.
-  - [ ] Images signed, with provenance; the release verifies what it published; the wheel
-    and the sdist rebuild to the same bytes.
+  - [x] Images signed, with provenance; the release verifies what it published; the wheel
+    and the sdist rebuild to the same bytes (#394, merged 2026-11-29): cosign keyless and
+    build provenance on each image by digest, PyPI published last, a job `verify-release`
+    that checks everything with no credential (`scripts/verify_release.py`, which anyone can
+    run for any version). 0.2.2 is the first release signed this way.
   - [x] The standard as a test: each statement names its checks (#386,
     `docs/engineering-standard.md`, `tests/test_engineering_standard.py`).
 - [x] Wave E1's design reviewed before any code (2026-11-28), with the released 0.1.2 and
@@ -170,17 +173,116 @@ automated.
     should. Checked first that a preview has a database of its own: a decision made on one
     preview is absent from the next one's, and a preview whose Neon branch cannot be made
     fails to deploy rather than falling back to production's database.
-- [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table.
-  - [ ] Every transaction begins with its bounds, each with an off value; a test freezes a
-    lock holder.
-  - [ ] Two pools: four for reads, two for writes.
-  - [ ] A wait that runs out is a 503 with a time to retry that varies.
-  - [ ] A record that meets a busy store is tried again while its result is in memory:
-    decisions decided and not recorded, 0. A hold is tried until it holds.
-  - [ ] A bound on work that calls a model, checked before admission, with a share for each
-    organization and slots for CDS Hooks.
-  - [ ] Liveness on a route of its own.
-  - [ ] A stop: the compose file's time, not ready, deadlines in flight clamped.
+- [ ] **Wave E1b. Every wait is bounded** (0.2.2; ADR-0029), with no change of table. Built on
+  branch `eng/e1b-bounds` (2026-11-29): its first engineer's session ended with the second half
+  unrun; taken over, reviewed, finished and measured (ADR-0029, "What building it found").
+  PR #395, draft; the version is 0.2.2 on the branch, and the older-releases job runs the
+  released 0.2.1 too, at this release's mark, both ways (going back to it).
+  - [x] Every transaction begins with its bounds, each with an off value; a test freezes a
+    lock holder (`tests/test_bounds.py`).
+  - [x] Two pools: four for reads, two for writes.
+  - [x] A wait that runs out is a 503 with a time to retry that varies
+    (`tests/test_store_busy.py`).
+  - [x] A record that meets a busy store is tried again while its result is in memory, and
+    what a decision reads after its models answered is taken as the stricter answer when the
+    store is too busy: decisions decided and not recorded, 0. A hold is tried until it holds,
+    from the route and from `mendari automation hold`.
+  - [x] A bound on work that calls a model, checked once sign-in says whose it is and before
+    the rate limit and the daily cap, with a share for each organization and slots for CDS
+    Hooks; every route placed by a test (`tests/test_capacity.py`).
+  - [x] Liveness on a route of its own.
+  - [x] A stop: the compose file's time, not ready, deadlines in flight clamped
+    (`tests/test_stop.py`).
+  - [ ] Left for wave E3, measured: counters waiting behind a frozen holder of their row take
+    the readers' connections in turn until the database ends the holder (15 s): reads waited
+    up to 10 s, readiness failed three times. Bounded, not yet apart.
+  - [x] Unexplained, seen once, not seen again in CI or the reviews: one full Postgres run of
+    four hung at its end in
+    `tests/test_two_organizations.py::test_every_route_called_as_two_organizations_shows_neither_the_others_data[memberships-postgres]`
+    (its main thread waiting on a request whose thread waited on the database; no lock wait
+    in `pg_stat_activity`). It passed in the other three full runs, alone three times and in
+    three rounds of its file under load. The first review found the likely cause in the test
+    container, not the product: started without CI's settings (no `fsync`), it logged
+    checkpoints of 509 and 639 s, which stall commits as the hang was seen.
+  - [x] Two reviews by engineers who built none of it (2026-11-29): no path where a busy store
+    lets a decision automate or a refused decision keeps a text; thirteen and nine defects,
+    each fixed test first (ADR-0029, "What the reviews found"): a busy store taken for a failure
+    of the work at 58 places (`Unavailable`, `tests/test_unavailable.py`); an evaluation a busy
+    store made look safe, now never kept; the open behind one stalled writer; a frozen
+    database (a client-side watchdog); a record past its deadline; the stop; callers retrying a
+    503 with a Retry-After; the shapes and the settings.
+  - [x] Five re-checks by engineers who built none of it, each round's defects fixed test first
+    (ADR-0029, "What the reviews found"). The fifth (2026-12-03) read the waits themselves: one
+    regression of the round before it (a job whose report met a busy store could never be
+    finished) and five lesser defects around the waits (a quota's alert inside a call's
+    deadline, the waits' steps in a bounded agent's second, a job's counts spent on calls never
+    answered, a dialog that started a job over, a test that lost a race under load), and seven
+    nits, ten parts no test held among them. Fixed in the eighth round, each with the test that
+    fails without it (99 parts taken out one at a time, each caught; eight of them were found
+    unheld by the round's own audit of its diff, after its first proof had passed).
+  - [x] A sixth re-check (2026-12-03) found each of the fifth's findings closed as reported and
+    one family left open (R6-1, R5-5's: a job's slice another call holds was answered with
+    nothing to wait for, so the console asked again at once, spent a person's allowance of the
+    agent store's writes or its 2,000 advances, and then started a job over that was still
+    running), with six nits: a refused try's CPU counted in a live decision's second, two
+    figures of the record, a busy store's words after a job's call had kept cases, a figure
+    nothing read, and one part no test held. Fixed in the ninth round (2026-12-04), each with
+    the test that fails without it, on `main` as merged with Postgres 16.16 (#408). The
+    proof's list was made from the round's diff this time, hunk by hunk.
+  - [x] A seventh re-check (2026-12-04) found each of the sixth's findings closed as reported,
+    R6-1's family holding in Chromium against the real server, and one cost the ninth round made
+    the expected outcome of R6-1's own scenario (R7-1: a slice still running when its claim of
+    two minutes ran out was taken over by a second caller, which asks every 15 s since R6-1, and
+    its cases' calls paid for twice), with four nits: "this one did nothing" said of a call that
+    had paid for cases it lost, "at the latest" rounded down, the job's button asking after its
+    view was left, and a rule that held a figure by its name. Fixed in the tenth round, each
+    with the test that fails without it: a slice is one request with a time of its own, 290 s
+    (`SLICE_REQUEST_S`, Vercel's 300 s less 10 s), which its claim covers, never renewed, every
+    wait of the slice inside it; the console waits for the claim it found (`held_s`) and asks
+    only while the person is there. The benchmark's baseline was taken again, five runs taken
+    apart and merged (29 round trips a decision, where it said 30). 204 parts taken out one at a time, each caught; five of them
+    were found unheld by the round's own first whole run of its proof (three of this round's,
+    and two of the ninth's that this round had left a test passing for another reason or made
+    equivalent), each given its test, or retired with the entry that holds it.
+  - [x] An eighth re-check (2026-12-04) found each of the seventh's findings closed as
+    reported, and two ways a slice was cut and its cases paid for twice: a case begun at the
+    edge of a slice's time had nothing for its own waits on the database, so another count
+    holding the day's row for 20 ms cut the slice as "the database was busy" (R8-1, the tenth
+    round's); and a slice the deployment cut (a busy store, a stop, connections, the host) kept
+    none of the cases it had decided whole, and its `503` with a `Retry-After` was sent again by
+    the console, paying for them again (R8-2, older than the round). With three nits: the job's
+    button stopped on a repaint of its own view, the benchmark held every figure to the widest
+    spread of any, and a test read a millisecond of noise as a give-back. Fixed in the eleventh
+    round by one rule, held by one test over every way a slice can end early, through the route
+    on both databases and in Chromium: a slice never throws away a case it decided whole, no
+    answer invites a resend that would pay again, its own time is not a busy store
+    (`OutOfTime`), and a case begins only with room for its own first waits. The benchmark
+    holds each figure to its own runs' spread, and CI holds a runner to a runner's own
+    baseline. Each part taken out one at a time, and a test fails: the eleventh round's
+    hand-over (`e1b-fix11/REPORT.md`) says how many.
+  - [x] A ninth re-check (2026-12-04) found each of the eighth's findings and nits closed as
+    reported (0 High, 0 Medium), one Low (R9-1: with two callers on one job, a held console's
+    automatic 15 s follow-up claimed the next slice and paid again for a case the first slice
+    had dropped part-way, with no press after the cut), and two nits (N9-1: `CHANGELOG.md`'s
+    0.2.2 dependency lines on cryptography 51.0.1, OpenSSL 4.0.3's fourteen CVEs, and tzdata
+    2026.6 in the lock; N9-2: the record understated where the slice's own time ends a case's
+    database wait after account waits part-way through a case). Fixed in the twelfth round
+    (`e1b-fix12`): paid drops atomically write a `"paused:..."` marker in `store_jobs.claim`
+    with `claimed_until = NULL` (no schema change, `mendari-engine/2` kept); every paid-drop
+    refusal carries `"paid_again": true` and no `Retry-After`; unconfirmed advances without
+    `{"pay_again": true}` receive the stored refusal (`JobPaused`) and decide nothing; the
+    console (`ui.js`, `store.js`, `agents.js`) sends `{"pay_again": true}` only on the first
+    POST of an explicit click made after showing the refusal (never on automatic retries or
+    subsequent slices); and the changelog, ADR-0029, runbook, guides, `errors.py`, and lessons
+    are updated.
+  - [ ] A focused re-check of the twelfth round; merge; release 0.2.2 (the first signed
+    release: the owner approves `ghcr`, then `pypi`).
+  - [ ] After 0.2.2, a decision of the owner's: whether a bounded agent's second for its
+    patterns counts only their own work. Today a garbage collection that falls on the deciding
+    thread counts in it (about a hundredth of the second on a server), and so does the pace of
+    a thread that has just slept (up to 6 ms after a wait, 4 after a model's answer); taking
+    either off changes which decisions automate. `core/patterns.py` and ADR-0029, point 4, say
+    where it stands.
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
   model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives

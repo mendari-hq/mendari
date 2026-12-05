@@ -137,7 +137,7 @@ shasum -a 256 dist/mendari-0.2.0*
 3b3cf522cbc47f0855b2f1aec96e193cba06a914f03a480686e9a920771d103d  dist/mendari-0.2.0.tar.gz
 ```
 
-These are the digests PyPI lists. Every release so far (0.1.0, 0.1.1, 0.1.2, 0.2.0 and 0.2.1)
+These are the digests PyPI lists. Every release up to 0.2.1 (0.1.0, 0.1.1, 0.1.2, 0.2.0 and 0.2.1)
 rebuilds this way to the files PyPI serves, on another machine and operating system than the one
 that built them. Use uv, which builds with the Python the repository names (3.12): another Python
 may compress the same files differently.

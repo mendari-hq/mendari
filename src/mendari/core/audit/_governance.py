@@ -14,6 +14,11 @@ from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import NOTICE_EVENT
 from mendari.errors import ReviewError
 
+# How long a caller that sets a hold tries it again while the store is busy (ADR-0029): stopping
+# automation is the one write that is never shed. The route that sets one
+# (`server/governance_routes.py`) and `mendari automation hold`, the break-glass, both.
+HOLD_TRIES_S = 60.0
+
 
 class _Governance(_Chain):
     # -- governance approvals -------------------------------------------------------------------
@@ -92,7 +97,8 @@ class _Governance(_Chain):
     ) -> dict[str, Any]:
         """Stop automation (AUTO becomes HUMAN_REVIEW) for every decision a hold covers: an
         organization (None: every one), an agent (None: every agent) and a digest (None: every
-        version). Chained as `automation.held`; it lasts until lifted."""
+        version). Chained as `automation.held`; it lasts until lifted. A busy store refuses it
+        as it refuses any write (`StoreBusy`): its callers try it again for `HOLD_TRIES_S`."""
         reason = " ".join(reason.split())
         if not reason or len(reason) > 200:
             raise ReviewError("a hold needs a reason of at most 200 characters")

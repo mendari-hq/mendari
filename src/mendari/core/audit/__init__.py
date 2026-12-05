@@ -81,7 +81,7 @@ from mendari.core.audit._decisions import (
     _withhold,
 )
 from mendari.core.audit._feedback import _Feedback, _feedback_item, _right_answer
-from mendari.core.audit._governance import _Governance
+from mendari.core.audit._governance import HOLD_TRIES_S, _Governance
 from mendari.core.audit._machines import _jwks, _key_status, _key_summary, _Machines, _thumbprint
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._operations import _Operations
@@ -159,7 +159,7 @@ from mendari.core.audit._sessions import (
     _Sessions,
 )
 from mendari.core.audit._statistics import _DAILY_REVIEWS, _percentile, _Statistics, truth_label
-from mendari.core.audit._usage import _add_usage, _Usage, usage_totals
+from mendari.core.audit._usage import Counted, _add_usage, _Usage, usage_totals
 from mendari.core.audit._verify import (
     _DECISION_CHAINED,
     _DECISION_STATES,

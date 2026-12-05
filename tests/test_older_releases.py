@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The released 0.1.2 and 0.2.0, installed from PyPI, against this tree on one database, SQLite
-and Postgres: what the database accepts from an older engine once this tree has moved it
-forward (ADR-0028, point 5). `uv run pytest -m older`: they need the network the first time and
-take minutes, so they are kept out of the default run, and CI runs them in a job of their own
-(`older-releases`).
+"""The released 0.1.2, 0.2.0 and 0.2.1, installed from PyPI, against this tree on one database,
+SQLite and Postgres (ADR-0028, point 5): what the database accepts from a release at an older
+mark once this tree has moved it forward, and that a release at this tree's mark shares it with
+this tree. `uv run pytest -m older`: they need the network the first time and take minutes, so
+they are kept out of the default run, and CI runs them in a job of their own (`older-releases`).
+
+A release at an older mark (0.1.2 and 0.2.0 write `mendari-engine/1`; `Release.mark`):
 
 - **Started after the migration.** An older engine that opens the database afterwards refuses
   it, and so do its read-only commands, and none of them writes anything.
@@ -18,10 +20,21 @@ take minutes, so they are kept out of the default run, and CI runs them in a job
 - **A newer engine and an older store.** This tree writes nothing to a database an older
   release made until the named migration has run, and writes once it has.
 
+A release at this tree's mark (0.2.1 for 0.2.2, which changes no table: ADR-0029):
+
+- **Both ways.** This tree's named step finds nothing to do on a database the release made and
+  writes nothing, and the two then write to it in turn, as an upgrade that rolls out and a
+  return to the release do: an engine of each, and the release's running server beside this
+  tree. Each decides, resolves a review the other left and asks for an action on it; the
+  release started again after this tree has written opens the database and decides; the chain
+  verifies with both.
+
 The database is moved forward by `tests/support/older.py`'s `step`: this tree's own way
 (`bring_to_current`), or, with `MENDARI_OLDER_STEP=mark`, the marks raised by hand, as the
-ADR's reviewers showed what `main` does. Each scenario records what it saw and asserts once, so
-a failure reports every number. The messages decided on are synthetic."""
+ADR's reviewers showed what `main` does. A release at this tree's mark meets this tree's own
+way only, since raising its mark by hand would fence it as it fences a release at an older one.
+Each scenario records what it saw and asserts once, so a failure reports every number. The
+messages decided on are synthetic."""
 
 from __future__ import annotations
 
@@ -34,7 +47,7 @@ import pytest
 from mendari import AuditStore, Decision, load_agent
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.spec import Outcome
-from tests.conftest import TRIAGE_DIR, message
+from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, message, releasing
 from tests.support.older import (
     DEMO_AGENT,
     RELEASES,
@@ -60,7 +73,12 @@ from tests.test_held_texts import LETTER, held, writing
 
 pytestmark = pytest.mark.older
 
-VERSIONS = list(RELEASES)
+# A release at an older mark is fenced once the database is moved forward; one at this tree's
+# mark shares the database with it.
+OLDER = [version for version, release in RELEASES.items() if release.mark != ENGINE_SCHEMA.mark]
+AT_THIS_MARK = [
+    version for version, release in RELEASES.items() if release.mark == ENGINE_SCHEMA.mark
+]
 # The release's bundled demo agent automates a refill, and holds a general question for the
 # front desk (a reply it wrote, and two actions, held with it).
 AUTOMATED = message("Please refill my lisinopril, I am running low.", subject="Refill")
@@ -68,6 +86,7 @@ FOR_REVIEW = message("Hello, I have a question about my bill from last month.")
 DECIDE = f"/api/agents/{DEMO_AGENT}/decide"
 ACTIONS = f"/api/agents/{DEMO_AGENT}/actions"
 OLDER_REVIEWER = "rn-older"
+CURRENT_REVIEWER = "rn-current"
 # An action asked for after the decision, with arguments the agent did not propose: new, so
 # asking records it.
 ASKED: dict[str, Any] = {"name": "assign_queue", "arguments": {"queue": "scheduling"}}
@@ -87,6 +106,8 @@ def history(engine: OlderEngine, target: str) -> str:
     assert automated.ok and automated.result["outcome"] == "AUTO", automated
     pending = engine.step("decide", input=FOR_REVIEW)
     assert pending.ok and pending.result["outcome"] == "HUMAN_REVIEW", pending
+    # The mark the release is listed with is the one it writes.
+    assert snapshot(target).marks["mendari-engine"] == RELEASES[engine.version].mark
     return str(pending.result["id"])
 
 
@@ -103,7 +124,7 @@ def refused_as_newer(reply: Reply) -> bool:
 # -- started after the migration ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", OLDER)
 def test_an_older_engine_started_after_the_migration_refuses_the_database(
     db_target: str, version: str, tmp_path: Path
 ) -> None:
@@ -155,7 +176,7 @@ def test_an_older_engine_started_after_the_migration_refuses_the_database(
 # -- running through the migration ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", OLDER)
 def test_an_older_engine_running_through_the_migration_writes_nothing_after_it(
     db_target: str, version: str, tmp_path: Path
 ) -> None:
@@ -208,7 +229,7 @@ def test_an_older_engine_running_through_the_migration_writes_nothing_after_it(
     ), f"{version}, running through the database being moved forward:\n{evidence}"
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", OLDER)
 def test_an_older_server_running_through_the_migration_writes_nothing_after_it(
     db_target: str, version: str, tmp_path: Path
 ) -> None:
@@ -331,7 +352,7 @@ def decided_by_this_tree(target: str) -> tuple[bool, str]:
     return True, f"decided {result.outcome.value}"
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", OLDER)
 def test_this_tree_writes_nothing_to_an_older_store_until_the_named_migration_has_run(
     db_target: str, version: str, tmp_path: Path
 ) -> None:
@@ -371,3 +392,155 @@ def test_this_tree_writes_nothing_to_an_older_store_until_the_named_migration_ha
         and after_ok
         and migrated.events > made.events
     ), f"this tree, on a database {version} made:\n{evidence}"
+
+
+# -- a release at this tree's mark ---------------------------------------------------------------
+
+
+def this_tree_takes_part(target: str, theirs: str) -> tuple[str | None, list[str]]:
+    """This tree opens `target` as a server would (not told to migrate), decides with the demo
+    agent once to automate and once for a person, and resolves the review `theirs` that the
+    release left, releasing what it holds. The decision it left for a person (None when a step
+    was refused or decided otherwise), and what each step said."""
+    said: list[str] = []
+    try:
+        with AuditStore(target) as store:
+            decide = Decision(load_agent(DEMO_AGENT_DIR), store=store)
+            automated = decide(AUTOMATED)
+            pending = decide(FOR_REVIEW)
+            said.append(f"decided {automated.outcome.value} and {pending.outcome.value}")
+            store.resolve_review(
+                theirs,
+                final_label="other",
+                reviewer=CURRENT_REVIEWER,
+                texts=releasing(store.get(theirs)),
+            )
+            said.append(f"resolved the release's review: {review_status(target, theirs)}")
+    except Exception as error:
+        said.append(f"{type(error).__name__}: {error}")
+        return None, said
+    if (automated.outcome, pending.outcome) != (Outcome.AUTO, Outcome.HUMAN_REVIEW):
+        return None, said
+    return pending.id, said
+
+
+@pytest.mark.parametrize("version", AT_THIS_MARK)
+def test_a_release_at_this_trees_mark_and_this_tree_share_the_database_both_ways(
+    db_target: str, version: str, tmp_path: Path
+) -> None:
+    """The release's engine makes the database and keeps running; this tree's named step finds
+    nothing to do and writes nothing, and this tree decides on it and resolves the release's
+    review; the running release then decides, resolves this tree's review and asks for an action
+    on it, each accepted; the release started again (a return to it) opens the database and
+    decides, and its `audit verify` passes; the chain verifies with this tree and with the
+    release, at one head."""
+    release = installed(version)
+    evidence = Evidence()
+    attempts: list[Reply] = []
+    with older_engine(release, tmp_path / "running") as engine:
+        theirs = history(engine, db_target)
+        made = snapshot(db_target)
+        check = current_command("migrate", "--check", "--db", db_target)
+        how = bring_to_current(db_target)
+        moved = snapshot(db_target)
+        evidence.add(f"{version} made the database: {described(made)}")
+        evidence.add(f"mendari migrate --check: exit {check.returncode}")
+        evidence.add(f"{how}: {described(moved)}; written: {made.changed(moved) or 'none'}")
+        ours, said = this_tree_takes_part(db_target, theirs)
+        joined = snapshot(db_target)
+        evidence.add(f"this tree, on it: {'; '.join(said)}: {described(joined)}")
+        if ours is not None:
+            attempts = [
+                engine.step("decide", input=AUTOMATED),
+                engine.step(
+                    "resolve",
+                    decision_id=ours,
+                    label="other",
+                    reviewer=OLDER_REVIEWER,
+                    texts="release",
+                ),
+                engine.step("action", decision_id=ours, **ASKED),
+            ]
+        evidence.add(f"{version}, running: " + "; ".join(a.summary() for a in attempts))
+    ran = snapshot(db_target)
+    with older_engine(release, tmp_path / "return") as engine:
+        opened = engine.step("open", target=db_target)
+        back = [opened, engine.step("decide", input=FOR_REVIEW)] if opened.ok else [opened]
+        itself = engine.step("verify") if opened.ok else opened
+    evidence.add(f"{version}, started again: " + "; ".join(a.summary() for a in back))
+    command = older_command(release, tmp_path / "cli", "audit", "verify", "--db", db_target)
+    evidence.add(f"{version} mendari audit verify: exit {command.returncode}")
+    final = snapshot(db_target)
+    verified = verify_with_current(db_target)
+    evidence.add(f"the chain, verified by this tree: {verified}")
+    evidence.add(f"the chain, verified by {version}: {itself.result or itself.error}")
+    assert (
+        check.returncode == 0
+        and moved == made
+        and ours is not None
+        and joined.events > made.events
+        and len(attempts) == 3
+        and all(attempt.ok for attempt in attempts)
+        and ran.events > joined.events
+        and all(step.ok for step in back)
+        and final.events > ran.events
+        and command.returncode == 0
+        and verified.get("ok") is True
+        and itself.ok
+        and (itself.result["events"], itself.result["head"])
+        == (verified["events"], verified["head"])
+    ), f"{version} and this tree on one database:\n{evidence}"
+
+
+@pytest.mark.parametrize("version", AT_THIS_MARK)
+def test_a_running_server_at_this_trees_mark_keeps_writing_beside_this_tree(
+    db_target: str, version: str, tmp_path: Path
+) -> None:
+    """The release's own server, as a site or the hosted service runs one while an upgrade rolls
+    out: it makes the database; this tree's named step finds nothing to do, and this tree decides
+    on it and resolves the review the server left; the server then decides, resolves this tree's
+    review and asks for an action on it, each accepted; the chain verifies with this tree."""
+    release = installed(version)
+    evidence = Evidence()
+    answers = []
+    with older_server(release, db_target, tmp_path / "server") as server:
+        automated = server.http.post(DECIDE, json=AUTOMATED)
+        assert automated.status_code == 200 and automated.json()["outcome"] == "AUTO", automated
+        waiting = server.http.post(DECIDE, json=FOR_REVIEW)
+        assert waiting.status_code == 200, waiting.text
+        assert waiting.json()["outcome"] == "HUMAN_REVIEW", waiting.text
+        made = snapshot(db_target)
+        assert made.marks["mendari-engine"] == release.release.mark, made.marks
+        how = bring_to_current(db_target)
+        moved = snapshot(db_target)
+        evidence.add(f"{version}'s server made the database: {described(made)}")
+        evidence.add(f"{how}: {described(moved)}; written: {made.changed(moved) or 'none'}")
+        ours, said = this_tree_takes_part(db_target, waiting.json()["id"])
+        joined = snapshot(db_target)
+        evidence.add(f"this tree, on it: {'; '.join(said)}: {described(joined)}")
+        if ours is not None:
+            with AuditStore(db_target, read_only=True) as store:
+                texts = releasing(store.get(ours))
+            review: dict[str, Any] = {"final_label": "other", "reviewer": OLDER_REVIEWER}
+            answers = [
+                server.post("decide", DECIDE, AUTOMATED),
+                server.post(
+                    "review",
+                    f"/api/review/{ours}",
+                    {**review, **({"texts": texts} if texts else {})},
+                ),
+                server.post("action", ACTIONS, {"decision_id": ours, **ASKED}),
+            ]
+        evidence.add(f"{version}'s server: " + "; ".join(answer.summary() for answer in answers))
+    after = snapshot(db_target)
+    verified = verify_with_current(db_target)
+    evidence.add(f"the chain, verified by this tree: {verified}")
+    assert (
+        moved == made
+        and ours is not None
+        and joined.events > made.events
+        and len(answers) == 3
+        and all(answer.accepted for answer in answers)
+        and after.events > joined.events
+        and verified.get("ok") is True
+    ), f"{version}'s server beside this tree on one database:\n{evidence}"

@@ -278,7 +278,7 @@ def add_audit_routes(
                 # sync generator in a threadpool where each step runs in its own Context copy.
                 with tenancy.acting_for(org):
                     page = store.events(
-                        agent_id=agent_id, since=since, until=until, after_seq=after
+                        agent_id=agent_id, since=since, until=until, after_seq=after, long=True
                     )
                 if not page:
                     break

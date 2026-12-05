@@ -48,6 +48,21 @@ data:
   # /registry/v1/... on this database. MENDARI_REGISTRY_SIGNING_KEY goes in mendari-secrets.
   # MENDARI_REGISTRY: "on"
   # MENDARI_REGISTRY_REVIEW_ORG: registry-review
+  # Every wait is bounded (ADR-0029). Unset, each of these has the default shown
+  # (docs/deploying-with-phi.md, "Limits and quotas", says how to choose each; 0 turns a wait's
+  # bound off). Each pod opens MENDARI_DB_POOL plus MENDARI_DB_WRITERS connections a store: count
+  # them, times the replicas, against what your database or its pooler accepts.
+  # MENDARI_DB_LOCK_WAIT_S: "5"          # a lock another transaction holds
+  # MENDARI_DB_STATEMENT_S: "30"         # one statement (a verification or an export: 10 minutes)
+  # MENDARI_DB_IDLE_S: "15"              # a transaction idle between two statements
+  # MENDARI_DB_CONNECT_WAIT_S: "30"      # a free connection of the pools below
+  # MENDARI_DB_POOL: "4"                 # connections for reads, for each store
+  # MENDARI_DB_WRITERS: "2"              # connections for the audit chain's writes, each store
+  # MENDARI_THREADS: "40"                # the engine's thread pool
+  # MENDARI_MAX_DECISIONS: "32"          # work that calls a model at once (threads less 8 at most)
+  # MENDARI_MAX_DECISIONS_PER_ORG: "16"  # one organization's share of it (half, unless set)
+  # MENDARI_DRAIN_S: "30"                # a stop; terminationGracePeriodSeconds (below) is the
+  #                                      # preStop wait, this and ten more: change them together
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -65,26 +80,38 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+      # A stop (ADR-0029): the wait before the signal (preStop, below), then the engine's drain
+      # (MENDARI_DRAIN_S, 30 s unless set) and ten seconds more, for the decisions in flight to
+      # end recorded. Change the three together. `exec`, so the signal reaches the engine.
+      terminationGracePeriodSeconds: 45
       containers:
         - name: engine
           image: ghcr.io/mendari-hq/mendari-engine:RELEASE
-          command: ["sh", "-c", "mendari serve --host 0.0.0.0 --port 8000 --db \"$DATABASE_URL\""]
+          command: ["sh", "-c", "exec mendari serve --host 0.0.0.0 --port 8000 --db \"$DATABASE_URL\""]
           ports:
             - containerPort: 8000
           envFrom:
             - configMapRef: {name: mendari-config}
             - secretRef: {name: mendari-secrets}
+          # Told to stop, the engine takes no new connection. Kubernetes takes the pod out of
+          # the Service as it stops it, and this wait lets that reach every node (and the
+          # ingress) first: the pod serves meanwhile. Raise it to what your ingress or load
+          # balancer takes to stop sending to a pod being removed.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           # Readiness reads the database (at most once every 5 s per pod, waited for about
           # 3.5 s) and the agents: a pod whose database does not answer leaves the Service until
-          # it does. With sign-in on, liveness does no database work, so a database outage
-          # never restarts the pods.
+          # it does. Liveness takes no thread and does no database work (ADR-0029), so neither
+          # slow models nor a database outage restart the pods.
           readinessProbe:
             httpGet: {path: /api/health/ready, port: 8000}
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
           livenessProbe:
-            httpGet: {path: /api/health, port: 8000}
+            httpGet: {path: /api/health/live, port: 8000}
             periodSeconds: 30
           resources:
             requests: {cpu: 250m, memory: 512Mi}

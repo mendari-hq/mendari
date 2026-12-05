@@ -12,8 +12,8 @@ uv run pytest tests/test_<area>.py        # and the file for what you changed (n
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
-# The released 0.1.2 and 0.2.0, from PyPI (cached in var/older-releases), against this tree, as
-# CI's older-releases job (ADR-0028): with MENDARI_TEST_DATABASE_URL, on Postgres too.
+# The released 0.1.2, 0.2.0 and 0.2.1, from PyPI (cached in var/older-releases), against this
+# tree, as CI's older-releases job (ADR-0028): with MENDARI_TEST_DATABASE_URL, on Postgres too.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older
 MENDARI_WRITE_PIN=1 uv run pytest -n 6     # write the pin of a mark no tag holds yet (tests/pins/)

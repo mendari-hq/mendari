@@ -25,6 +25,7 @@ from mendari.core.decision import Decision
 from mendari.core.registry import SearchPath, discover
 from mendari.evals import evaluate, resolve_dataset
 from mendari.providers import slots_without_model
+from mendari.server import app as app_module
 from mendari.server.app import (
     DASHBOARD_DIR,
     DEMO_AGENT,
@@ -324,25 +325,39 @@ def test_remote_evaluations_are_capped_and_budgeted(
 
     llm_set_up(monkeypatch)
     monkeypatch.setattr(llm, "post_json", unreachable)
-    app = create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 5})
-    report = TestClient(app).post(f"{AGENT}/evals", json={"dataset": "test"}).json()
+    app = create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 500})
+    client = TestClient(app)
+    report = client.post(f"{AGENT}/evals", json={"dataset": "test"}).json()
     assert report["dataset"]["n"] == 200 and report["dataset"]["limit"] == 200
     assert report["providers"]["router"]["model"] == "test-model"
-    # Five calls fit the budget (and time out); the rest are refused by the budget.
-    assert report["errors"] == {"timeout": 5, "budget_exhausted": 195}
+    assert report["errors"] == {"timeout": 200}  # the model's own failure: kept as it is
     assert report["decisions"]["automation"]["n"] == 0  # nothing automated without the model
+    # The deployment's daily budget runs out part-way (5 calls left of it): the calls left are
+    # not made, so the run is not kept (ADR-0029, point 4; it was kept, its errors
+    # `{"timeout": 5, "budget_exhausted": 195}`). A `429` until midnight that says what to raise.
+    spent = TestClient(
+        create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 205})
+    ).post(f"{AGENT}/evals", json={"dataset": "test"})
+    assert spent.status_code == 429, spent.text
+    assert spent.json()["error"] == "EvaluationCut" and "retry-after" in spent.headers
+    assert "MENDARI_LLM_DAILY_LIMIT" in spent.json()["detail"]
+    assert len(client.get("/api/evals").json()) == 1  # the first run's alone
 
 
 def test_calls_that_cannot_authenticate_use_no_budget(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The deployment's model key is missing: no call is made, and none is counted. An evaluation
+    is refused (ADR-0029, point 4: a key of the deployment's own that does not open says nothing
+    of the agent), where it was kept with every case failed; the refusal names the key to set."""
     llm_set_up(monkeypatch, key=None)
     client = TestClient(
         create_app(db_path=db_target, providers={"router": "llm"}, budget_limits={"llm": 5})
     )
-    report = client.post(f"{AGENT}/evals", json={"dataset": "critical"}).json()
-    critical = (TRIAGE_DIR / "data" / "critical.jsonl").read_text().splitlines()
-    assert report["errors"] == {"credential_unavailable": len(critical)}
+    refused = client.post(f"{AGENT}/evals", json={"dataset": "critical"})
+    assert refused.status_code == 503, refused.text
+    assert "LLM_API_KEY" in refused.json()["detail"] and "retry-after" not in refused.headers
+    assert client.get("/api/evals").json() == []
     assert client.get("/api/health").json()["llm"]["calls_today"] == 0
 
 
@@ -422,9 +437,14 @@ def test_a_release_offers_the_demo_agent_first(
 # Decision, records no deployment and waits on no lock, whatever an agent holds or a decision is
 # doing (a signed-in caller's session may be refreshed, as on any route).
 # An agent's deployment is recorded on its first use instead (tests/test_governance.py).
-HEALTH_BOUND_S = time_bound(0.1)  # health alone takes milliseconds
-# Beside a decision spending its whole CPU budget in another thread.
-BUSY_HEALTH_BOUND_S = time_bound(0.5)
+# Health's own work, in the CPU time of the thread that computes its answer: milliseconds, where a
+# decision on the pathological agent would compute for seconds. Not wall time, which a loaded
+# machine stretches while the work stays the same (0.119 s, at load 80), nor the process's CPU,
+# which the worker's other threads add to (0.71 s once, in a whole-suite run).
+HEALTH_CPU_S = time_bound(0.25)
+BUSY_HEALTH_BOUND_S = time_bound(
+    0.5
+)  # beside a decision spending its whole CPU budget in another thread
 # Ten thousand characters (the most a bounded agent reads) on which each of `SLOW` takes about
 # half a second: the eight take four times the budget together, and stay within every cap beside
 # the fixture's own patterns (2,840 of 3,000).
@@ -506,6 +526,29 @@ def searches_timed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, float]]
 
     monkeypatch.setattr(patterns._Re2Pattern, "finditer", finditer)
     return steps
+
+
+def details_cpu(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The CPU each health answer's details took in the thread that computed them
+    (`time.thread_time`), for the app made next: what health itself does, whatever the process's
+    other threads do meanwhile."""
+    spent: list[float] = []
+    real = app_module.health_details_for
+
+    def made(*args: Any, **kwargs: Any) -> Any:
+        details = real(*args, **kwargs)
+
+        def timed(*inner: Any, **named: Any) -> Any:
+            began = time.thread_time()
+            try:
+                return details(*inner, **named)
+            finally:
+                spent.append(time.thread_time() - began)
+
+        return timed
+
+    monkeypatch.setattr(app_module, "health_details_for", made)
+    return spent
 
 
 def health_span(client: TestClient) -> tuple[float, float]:
@@ -597,18 +640,23 @@ def test_health_answers_within_its_bound_with_a_pathological_agent_loaded(
 ) -> None:
     """An owned agent runs its patterns on `re`, so a decision on this one would hold the
     interpreter for as long as it backtracks (LP-16 conflict 15); loaded, it costs health
-    nothing, from the first call on."""
+    nothing, from the first call on: no decision built, nothing written, and milliseconds of CPU
+    in the thread that computes health's answer. Not the process's CPU, which every other thread
+    of a test worker adds to (0.71 s once, in a whole-suite run at load 38)."""
     nested = [{"name": "nested", "pattern": "(a+)+$", "weight": 8}]
     root = outside_copy(agent_copy, "someone/triage", nested)
     paths = [SearchPath(root.parent, "local"), SearchPath(FIXTURE_AGENTS, "maintained")]
+    spent = details_cpu(monkeypatch)
     client = TestClient(create_app(db_path=tmp_path / "a.db", agents_paths=paths))
     built = decisions_built(monkeypatch)
+    writes = exclusive_sessions(monkeypatch)
     for _ in range(3):
-        assert timed_health(client) < HEALTH_BOUND_S
+        health_span(client)
+    assert len(spent) == 3 and max(spent) < HEALTH_CPU_S, spent
     health = client.get("/api/health").json()
     assert health["providers"]["someone/triage"] == OFFLINE
     assert health["agents_by_origin"]["local"] == 1
-    assert built == []
+    assert built == [] and writes == []
 
 
 def test_health_answers_within_its_bound_while_a_registry_agents_decision_runs(

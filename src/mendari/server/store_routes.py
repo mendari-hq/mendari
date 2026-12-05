@@ -20,27 +20,49 @@ names ids, digests and counts only; the access line names the route's template."
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from mendari.core.agent import MANIFEST, Agent
 from mendari.core.agent_store import DRAFT, AgentStore, PhiRejected, StoreError
-from mendari.core.decision import Decision
-from mendari.errors import HubError, MendariError
+from mendari.core.db import repeatable
+from mendari.core.decision import Decision, DecisionResult
+from mendari.errors import HubError, MendariError, Unavailable, job_held, job_short, job_waits
+from mendari.evals.harness import REQUEST_PATIENCE_S, not_cut_short, usage_of
+from mendari.providers.base import Patience, measuring
 from mendari.server import security_log
 from mendari.server.auth import Auth, org_of
+from mendari.server.errors import log_waiting, provider_s
+from mendari.server.limits import DEFAULT_RATES, Rate
 
 TAG = "Agent store"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 MAX_EDITED_FILES = 20
 MAX_TEST_CASES = 500
 _TOP_LEVEL_ID = re.compile(r"^id:[^\n]*$", re.MULTILINE)
+# How soon a call that found a job's slice held by another call is told to ask again
+# (`advance_job`; re-check 6, R6-1): the time the `store` rate limit takes to give one write back
+# at its default, 240 an hour, so 15 s (`server/limits.py`). A caller that waits what it is told
+# then has one write of its allowance in use at any moment, the advance it just sent, however
+# long the slice is held: for as long as one call can hold a slice at the most (its claim, which
+# covers the slice's whole request: `store_jobs.SLICE_REQUEST_S`), and beyond.
+HELD_RETRY_S = math.ceil(DEFAULT_RATES["store"].interval_ms / 1000)
+
+
+def held_retry_s(rate: Rate) -> int:
+    """The same for a deployment's own `store` limit (`rate`): its interval where it admits
+    fewer writes an hour, so that waiting is within that limit too, and never under the
+    default's. Each advance takes the chain's lock for its first look at the job, and a held
+    slice is not asked for more often because a limit was raised."""
+    return max(HELD_RETRY_S, math.ceil(rate.interval_ms / 1000))
 
 
 class UploadRequest(BaseModel):
@@ -80,6 +102,18 @@ class JobRequest(BaseModel):
         description='a dataset the agent declares, `{"name": "test"}`, or yours, `{"id": ...}`'
     )
     variants: dict[str, str] | None = Field(default=None, description="slot -> variant")
+
+
+class AdvanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pay_again: StrictBool = Field(
+        default=False,
+        description=(
+            "true: confirm paying again for a case an earlier slice dropped part-way, "
+            "or cases a save could not keep"
+        ),
+    )
 
 
 class ImprovementRequest(BaseModel):
@@ -153,10 +187,13 @@ def add_store_routes(
     jobs: Any = None,
     limits: Callable[[], Mapping[str, int]] = dict,
     on_promotion: Callable[[], None] = lambda: None,
+    held_wait_s: int = HELD_RETRY_S,
 ) -> None:
     """Mount the store's routes. `served`: the agents this deployment serves from disk (what a
     copy is made from); `claimed(org, namespace)`: whether an approved registry claim lets
-    `org` use another namespace than its id (with the registry mounted)."""
+    `org` use another namespace than its id (with the registry mounted); `held_wait_s`: the
+    seconds a call that found a job's slice held is told to wait (`held_retry_s`, of the
+    deployment's own `store` rate limit)."""
 
     def person(request: Request) -> tuple[str, str]:
         """Who the guard let through, by id, and the organization they act for."""
@@ -203,7 +240,9 @@ def add_store_routes(
             )
             raise _refused(error) from None
         security_log.event("store.version.created", actor=by, org=org, ids=[made.digest])
-        return JSONResponse(_detail(store.version(org, made.digest)), status_code=201)
+        # The version as its transaction wrote it: no read after the commit, which a busy store
+        # would refuse after the version was kept (ADR-0029).
+        return JSONResponse(_detail(made.row), status_code=201)
 
     def owned(org: str, digest: str, *, states: tuple[str, ...] | None = None) -> dict[str, Any]:
         try:
@@ -346,13 +385,31 @@ def add_store_routes(
     )
     def finish_upload(request: Request, upload_id: str) -> JSONResponse:
         """Join the parts, check their size and SHA-256, then the archive as
-        `POST /api/store/versions` checks one."""
+        `POST /api/store/versions` checks one. The upload is gone once its archive was checked,
+        whatever the check found; a busy store that keeps the version from being made leaves it
+        whole, to be finished again."""
         by, org = person(request)
         try:
-            data = store.finish_upload(org, upload_id)
+            data = store.uploaded(org, upload_id)
         except StoreError as error:
+            if error.status != 404:  # parts that make no archive: gone, as a refused one is
+                finished(org, upload_id)
             raise _refused(error) from None
-        return checked_archive(org, by, data)
+        try:
+            answer = checked_archive(org, by, data)
+        except Unavailable:
+            raise  # nothing kept: its parts are all there, and the same request is sent again
+        except BaseException:
+            finished(org, upload_id)  # refused: gone, whatever the check found
+            raise
+        finished(org, upload_id)
+        return answer
+
+    def finished(org: str, upload_id: str) -> None:
+        """An upload removed once its archive was checked. A busy store leaves it to the drop of
+        uploads a day old: the version, or the refusal, is the answer all the same."""
+        with suppress(Unavailable):
+            store.finish_upload(org, upload_id)
 
     @app.post(
         "/api/store/copies",
@@ -433,9 +490,17 @@ def add_store_routes(
             cases = every_case(agent)
             if len(cases) > MAX_TEST_CASES:
                 raise HTTPException(422, f"a version has at most {MAX_TEST_CASES} tests here")
-            outcomes = run_behaviour_tests(Decision(agent, origin_cap=False, deadline_s=deadline_s))
+            # A request, which a platform may end: it waits for its model account about two
+            # windows in all (`harness.REQUEST_PATIENCE_S`), as an evaluation's does. In all:
+            # one patience for its behaviour tests and for each run of its accepted proposals.
+            patience = Patience(REQUEST_PATIENCE_S)
+            outcomes = run_behaviour_tests(
+                Decision(agent, origin_cap=False, deadline_s=deadline_s), patience=patience
+            )
         except (StoreError, HubError) as error:
             raise _refused(error) from None
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HTTPException(422, f"the tests cannot run: {error}") from None
         accepted = (
@@ -445,7 +510,7 @@ def add_store_routes(
                 item
                 for dataset_id in {d for d, _ in store.proposals(org, digest)}
                 for item in proposed_results(
-                    org, digest, dataset_id, reader=reader, only_accepted=True
+                    org, digest, dataset_id, reader=reader, only_accepted=True, patience=patience
                 )
             ]
         )
@@ -498,24 +563,39 @@ def add_store_routes(
         by, org = person(request)
         if (body.content is None) == (body.upload is None):
             raise HTTPException(422, "send the dataset as content or as an upload, not both")
+        upload = None if body.upload is None else str(body.upload)
         try:
-            # The day's quota before the parts are joined (an upload refused today stays for
-            # tomorrow); the size again, with the content's bytes, before it is parsed.
+            # The day's quota before the parts are joined: an upload refused today stays for
+            # tomorrow.
             store.refuse_over_dataset_quota(org)
-            raw = (
-                body.content.encode("utf-8")
-                if body.content is not None
-                else store.finish_upload(org, str(body.upload))
-            )
+        except StoreError as error:
+            raise _refused(error) from None
+        joined = False
+        try:
+            # The size again, with the content's bytes, before it is parsed. An upload's parts
+            # stay until the dataset is kept or refused: a busy store that keeps it from being
+            # made leaves them whole, to be sent again (ADR-0029).
+            if upload is None:
+                raw = str(body.content).encode("utf-8")
+            else:
+                raw, joined = store.uploaded(org, upload), True
             made = store.add_dataset(org, raw, by=by, name=body.name, digest=body.version)
+        except Unavailable:
+            raise
         except PhiRejected as error:
+            if upload is not None:
+                finished(org, upload)
             security_log.event(
                 "store.dataset.refused", outcome="refused", reason="phi", actor=by, org=org,
                 count=len(error.report["findings"]),
             )  # fmt: skip
             return JSONResponse({"detail": str(error), "phi": error.report}, status_code=422)
         except StoreError as error:
+            if upload is not None and (joined or error.status != 404):
+                finished(org, upload)  # refused: gone, whatever the check found
             raise _refused(error) from None
+        if upload is not None:
+            finished(org, upload)
         security_log.event("store.dataset.created", actor=by, org=org, ids=[made["id"]])
         return JSONResponse(made, status_code=201)
 
@@ -562,6 +642,8 @@ def add_store_routes(
             )
         except StoreError as error:
             raise _refused(error) from None
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HTTPException(422, str(error)) from None
         security_log.event("store.job.created", actor=by, org=org, ids=[made["id"]])
@@ -578,20 +660,108 @@ def add_store_routes(
             raise _refused(error) from None
 
     @app.post("/api/store/jobs/{job_id}/advance", tags=[TAG], summary="Run a job's next slice")
-    def advance_job(request: Request, job_id: str) -> dict[str, Any]:
+    def advance_job(
+        request: Request, job_id: str, body: AdvanceRequest | None = None
+    ) -> dict[str, Any]:
         """Run the next slice of a job: as many cases as fit about 20 seconds. Safe to call
         twice: a slice another call holds is not run again. The last slice writes its report
         with its ledger (chained `eval.recorded`). On the improvement dataset it needs the
         permission to read inputs, and each case decided is chained as your read of its
-        decision's input."""
+        decision's input. At this deployment's model account's rate limit the job goes at the
+        account's pace. When the provider turned a case's first call away, nothing was paid for
+        that case and the answer says the seconds to wait before advancing again
+        (`retry_after`, with the words for a person in `detail`): beside the job's progress, a
+        `200`, where this slice kept cases; `429` `JobWaiting`, with a `Retry-After` too, where
+        it kept none. Advanced before that time, the job's next call is turned away again.
+        `429` `JobCaseUnfinished`, with no `Retry-After` and `"paid_again": true`, when the job
+        dropped a case it had paid calls for: advanced again it pays for them again, so do it
+        only when you mean to (ADR-0029). A slice ended early in any other way (its own time, a
+        busy database, a stop, connections all in use, a host short of resources, a daily count,
+        this deployment's egress or account) keeps every case it decided whole and drops only
+        the one it was deciding: its refusal carries no `Retry-After` and `"paid_again": true`
+        where that case had calls paid for (or a save could not keep the cases it paid for), and
+        advancing again pays for them again; `JobCaseUnfinished` is a `503` where the slice's
+        own time ran out part-way through a case. Once any slice drops paid calls, the job
+        remembers that refusal and refuses every later advance without `{"pay_again": true}`
+        (including a held caller's own follow-up, a second window, or a resend) with the same
+        status, error code, words, `"paid_again": true`, and no `Retry-After`, deciding nothing
+        until an advance sends `{"pay_again": true}`. Where another call holds the job's slice
+        (the same job advanced from two places, or a call whose answer never came while its
+        slice still runs), this one does nothing and says so beside the job's progress, a `200`:
+        `held`, `held_s` (how long that call's claim still runs, in whole seconds rounded up: a
+        slice's claim covers its whole time and is never renewed, so the slice is free by then
+        at the latest), `retry_after` (15 s: the time the agent store's rate limit takes to give
+        one write back at its default, more where this deployment sets it lower), and the words
+        for a person in `detail`. Waiting that out costs none of your allowance of the agent
+        store's writes, however long the slice is held; advanced at once again, the answer is
+        the same. A call whose own slice lost the job to another call says so the same way, with
+        `lost`, the cases it decided and could not keep; a call whose slice had not the time for
+        one case starts none and answers `short_s`, `retry_after` and `detail`, and so does one
+        whose time ran out while its next case waited for the database, beside the cases it
+        kept."""
         _, org = person(request)
+        asked = body or AdvanceRequest()
         try:
             reader = None
             if improvement(org, with_jobs().job(org, job_id).get("dataset")):
                 reader = case_reader(request, "running a job on the improvement dataset")
-            return dict(with_jobs().advance(org, job_id, reader=reader))
+            # A job advances where it stopped, whatever an earlier call kept (its claim, a
+            # slice's cases, its report): sent again, it takes up the next step, so what it
+            # writes is no part of what a busy store's answer says was kept (ADR-0029).
+            with repeatable():
+                job = dict(
+                    with_jobs().advance(org, job_id, reader=reader, pay_again=asked.pay_again)
+                )
         except StoreError as error:
             raise _refused(error) from None
+        # A slice its model account's rate limit ended, with cases kept: the provider's own
+        # time beside the job's progress, in whole seconds and in the words `JobWaiting` says
+        # (`errors.job_waits`), as that refusal's body carries them, so that a caller waits it
+        # out and its next advance is not turned away for nothing.
+        turned = job.pop("turned", None)
+        if turned is not None:
+            job["retry_after"] = provider_s(turned.named_s)
+            job["detail"] = job_waits(turned, done=job["done"], total=job["total"])
+            log_waiting(job["retry_after"])
+        # Another call holds the job's slice: said beside the job's progress with the seconds to
+        # wait before asking again, so that no caller's loop sends its next advance at once
+        # (`JobStore._left_to`; re-check 6, R6-1), and how long that call's claim still runs, in
+        # whole seconds rounded up: a claim covers its slice's whole request and is never
+        # renewed, so the slice is free by then at the latest, and a caller waits no longer
+        # (re-check 7, R7-1). What this call did is said as it was: nothing, from its first look,
+        # or the cases its own slice decided and lost to that call (`lost`; re-check 7, n1).
+        claim_s = job.pop("held_s", None)
+        lost = job.get("lost")
+        if claim_s is not None:
+            job["held"] = True
+            job["held_s"] = math.ceil(claim_s)
+            job["retry_after"] = held_wait_s
+        if (claim_s is not None or lost is not None) and job["state"] in ("queued", "running"):
+            job["detail"] = job_held(
+                done=job["done"],
+                total=job["total"],
+                claim_s=claim_s,
+                again_s=held_wait_s,
+                lost=lost,
+            )
+        # A slice that had not the time for one case (re-check 7, R7-1), or whose time ran out
+        # as its next case waited for the database, before any call of that case was made
+        # (`ran_out`, after the cases it kept: re-check 8, R8-1): nothing of that case was done,
+        # and the next advance, after the same wait, goes on.
+        case_s = job.get("short_s")
+        ran_out, kept_now = bool(job.pop("ran_out", False)), int(job.pop("kept_now", 0))
+        if case_s is not None:
+            job["short_s"] = math.ceil(case_s)
+            job["retry_after"] = held_wait_s
+            job["detail"] = job_short(
+                done=job["done"],
+                total=job["total"],
+                case_s=case_s,
+                again_s=held_wait_s,
+                ran_out=ran_out,
+                kept=kept_now,
+            )
+        return job
 
     @app.get("/api/store/comparisons", tags=[TAG], summary="Draft against current")
     def store_comparison(request: Request, draft: str, current: str) -> dict[str, Any]:
@@ -610,6 +780,8 @@ def add_store_routes(
             return compare_jobs(with_jobs(), org, draft, current)
         except StoreError as error:
             raise _refused(error) from None
+        except Unavailable:
+            raise
         except MendariError as error:
             raise HTTPException(422, str(error)) from None
 
@@ -639,37 +811,59 @@ def add_store_routes(
             return False  # the job's own lookup refuses it, with why
 
     def proposed_results(
-        org: str, digest: str, dataset_id: str, *, reader: str, only_accepted: bool = False
+        org: str,
+        digest: str,
+        dataset_id: str,
+        *,
+        reader: str,
+        only_accepted: bool = False,
+        patience: Patience | None = None,
     ) -> list[dict[str, Any]]:
         """Each case of an improvement dataset as a behaviour test of the version: its case id,
         what it expects (the reviewer's label of the primary question), whether the version
         decides it, and what the authors decided of it. Never its input, though what the version
         decides of it is read from it: each case decided is chained as `reader`'s read of that
-        decision's input."""
+        decision's input. `patience` is the request's, when this run is one of several it
+        makes (a draft's tests); alone, the request's whole patience is this run's."""
         agent = store.load(org, digest)
         decision = Decision(agent, origin_cap=False, deadline_s=deadline_s)
         decided = store.proposals(org, digest)
         primary = agent.manifest.policy.primary
         results = []
-        for record in store.dataset_records(org, dataset_id):
-            case = str(record.get("id"))
-            state = decided.get((dataset_id, case), "proposed")
-            if only_accepted and state != "accepted":
-                continue
-            wanted = (record.get("labels") or {}).get(primary)
-            got = decision.decide(record["input"]).recommendation
-            passed = got == wanted
-            failures = [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
-            results.append(
-                {
-                    "case": case,
-                    "expect": {"recommendation": wanted},
-                    "passed": passed,
-                    "failures": failures,
-                    "state": state,
-                }
-            )
-        store.store.chain_input_reads(org, [str(r["case"]) for r in results], reader=reader)
+        made: list[DecisionResult] = []
+        # A run (`providers.base.Run`, ADR-0029, point 4): whether a case passes is a figure
+        # about the version, and a call the deployment stopped would fail it, or pass it, by
+        # nothing the version did. Cut short, nothing is answered of it; nobody waits on one of
+        # its cases, so it waits its model account out as an evaluation's request does.
+        with measuring(waits=True, patience=patience or Patience(REQUEST_PATIENCE_S)) as run:
+            for record in store.dataset_records(org, dataset_id):
+                case = str(record.get("id"))
+                state = decided.get((dataset_id, case), "proposed")
+                if only_accepted and state != "accepted":
+                    continue
+                if run.cut_short() is not None:
+                    break
+                wanted = (record.get("labels") or {}).get(primary)
+                result = decision.decide(record["input"])
+                made.append(result)
+                got = result.recommendation
+                passed = got == wanted
+                failures = [] if passed else [f"recommendation: expected {wanted!r}, got {got!r}"]
+                results.append(
+                    {
+                        "case": case,
+                        "expect": {"recommendation": wanted},
+                        "passed": passed,
+                        "failures": failures,
+                        "state": state,
+                    }
+                )
+        # Each case it ran was read, whatever becomes of the run: recorded as the read it is,
+        # which a request sent again records again (`db.repeatable`), so a run cut short is
+        # still answered with what cut it.
+        with repeatable():
+            store.store.chain_input_reads(org, [str(r["case"]) for r in results], reader=reader)
+        not_cut_short(run, None, usage_of(made), work="tests")
         return results
 
     @app.post(

@@ -133,7 +133,9 @@ as they were.
      ready with the reason (`not_migrated`), answers a write with a 503 and logs
      `store.not_migrated`: run the migration, then restart it. It stays `not_migrated` until
      it is restarted, the database migrated or not: its refusal never lifts while it runs.
-   - **A migration waits for a table 5 s at most** (added after the review of the release).
+   - **A migration waits for a table 5 s at most** (added after the review of the release;
+     from 0.2.2 this wait is the lock's bound, `MENDARI_DB_LOCK_WAIT_S`, set in the open's
+     first statement: [ADR-0029](ADR-0029-every-wait-is-bounded.md)).
      Once the schema's lock is held and the mark read, the migration sets its transaction's
      `lock_timeout` on Postgres (`MIGRATION_LOCK_WAIT_S`); a table another transaction holds
      longer than that makes it roll back and refuse, saying that another transaction holds the

@@ -21,20 +21,25 @@ from typing import Any
 import pytest
 
 from mendari import Decision, load_agent
-from mendari.core import patterns
+from mendari.core import decision, patterns
 from mendari.core.origin import Origin
 from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError
-from mendari.evals.behaviour_tests import _run
+from mendari.evals.behaviour_tests import _outcome
 from tests.support.engine import SORTER_SCHEMA, pulled, sorter
 from tests.support.timing import time_bound
 
 EMOJI = "\U0001f600" * 10_000
 # Each takes about half a second on EMOJI and the nine stay within every cap (2,700 of 3,000).
 SLOW = [rf"\W{{1,299}}{i}" for i in range(9)]
-# The budget (1 s of CPU), one step under way (about 2.5 s at worst) and headroom for a busy
-# runner: before the budget these took 5.5 s, 17.5 s and minutes.
-BOUND_S = time_bound(6.0)
+# The budget (1 s of the decision thread's CPU), one step under way (about 2.5 s at worst) and
+# headroom: before the budget these took 5.5 s, 17.5 s and minutes of CPU. Measured as the budget
+# is, in the decision thread's CPU time (`time.thread_time`), never in wall time, which a loaded
+# machine stretches while the work stays the same (re-check 3: 7.40 s of wall time and 1.71 s of
+# the thread's CPU, at load 135).
+BOUND_S = time_bound(4.0)
+# The wall time a decision may take however loaded the machine: past it, a hang, not a bound.
+HANG_S = time_bound(60.0)
 
 
 def long_message(schema: dict[str, Any]) -> None:
@@ -58,9 +63,17 @@ def slow_rules(*, negatable: bool = False) -> Any:
 
 
 def timed(agent: Any, inputs: dict[str, Any]) -> tuple[Any, float]:
-    started = time.monotonic()
-    result = Decision(agent).decide(inputs)
-    return result, time.monotonic() - started
+    """The decision, and the CPU time its thread took to make it: the budget's own clock (the
+    bounded agent's providers run on the calling thread)."""
+    return thread_time(lambda: Decision(agent).decide(inputs))
+
+
+def thread_time(work: Any) -> tuple[Any, float]:
+    started, cpu = time.monotonic(), time.thread_time()
+    done = work()
+    took = time.thread_time() - cpu
+    assert time.monotonic() - started < HANG_S, "a hang, not a bound"
+    return done, took
 
 
 def test_a_bounded_agents_rules_stop_at_the_budget_and_a_person_decides(tmp_path: Path) -> None:
@@ -224,8 +237,13 @@ def test_the_budget_counts_the_decisions_own_cpu_time_not_waiting() -> None:
 
 def test_an_agent_test_that_runs_out_of_time_says_so(tmp_path: Path) -> None:
     agent = pulled(sorter(tmp_path, rules=slow_rules(), schema=long_message))
-    case = {"name": "slow", "input": {"message": EMOJI}, "expect": {"recommendation": "billing"}}
-    failures = _run(Decision(agent), case).failures
+    case: dict[str, Any] = {
+        "name": "slow",
+        "input": {"message": EMOJI},
+        "expect": {"recommendation": "billing"},
+    }
+    decision = Decision(agent)
+    failures = _outcome(decision, case, decision.decide(case["input"])).failures
     assert any("time_budget" in failure for failure in failures)
     assert any("ran out of the 1 s time budget" in failure for failure in failures)
 
@@ -292,14 +310,25 @@ def test_a_property_named_like_a_keyword_is_allowed(tmp_path: Path) -> None:
 
 def test_a_bounded_agents_input_holds_a_bounded_number_of_values(tmp_path: Path) -> None:
     """Its schema applies to every value: a subschema with no keyword on 2 million items took
-    15.7 s before (the budget never checked)."""
+    15.7 s before (the budget never checked).
+
+    Refused before any keyword, what the decision takes is the engine's own look at its input
+    (`decision._not_finite`: one pass over every value, half a microsecond each here), whatever
+    the agent's schema says: nine tenths of the decision's CPU. That pass is the machine's speed
+    and no bound of the budget's. It is a second here and was 4.002 s on a CI runner, against
+    the 4.0 s this test held the decision to (2026-12-04). So the pass is measured here, on the
+    same input, and the decision is held to three of them and the budget's own second, where the
+    schema applied to every value took sixteen."""
 
     def many(schema: dict[str, Any]) -> None:
         schema["properties"]["xs"] = {"type": "array", "items": {"x-note": 1}}
 
     agent = pulled(sorter(tmp_path, schema=many))
-    result, took = timed(agent, {"message": "my bill", "xs": [1] * 2_000_000})
-    assert took < BOUND_S and result.outcome is Outcome.BLOCK  # refused before any keyword
+    huge = {"message": "my bill", "xs": [1] * 2_000_000}
+    _, look = thread_time(lambda: decision._not_finite(huge))
+    result, took = timed(agent, huge)
+    assert took < 3 * look + patterns.BOUNDED_TIME_BUDGET_S  # refused before any keyword
+    assert result.outcome is Outcome.BLOCK
     assert result.reasons == (
         "input rejected: (root): more than 10,000 values, the most an agent from a registry reads",
     )
@@ -382,9 +411,9 @@ def test_mendari_validate_checks_test_inputs_within_the_budget(tmp_path: Path) -
         cases.read_text() + '- name: noted\n  input: {message: "my bill", note: x}\n'
         "  expect: {recommendation: billing}\n"
     )
-    started = time.monotonic()
-    found = [str(problem) for problem in input_problems(pulled(root))]
-    assert time.monotonic() - started < BOUND_S
+    agent = pulled(root)
+    found, took = thread_time(lambda: [str(problem) for problem in input_problems(agent)])
+    assert took < BOUND_S
     assert any("checking its input against the schema stopped" in problem for problem in found)
 
 

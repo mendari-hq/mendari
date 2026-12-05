@@ -49,7 +49,7 @@ from mendari.core import accounts, clock
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 from mendari.server import security_log, smart_check, system
 from mendari.server.auth import Auth, AuthSettings, Principal, org_of
 from mendari.server.readiness import Readiness
@@ -213,6 +213,8 @@ def add_system_routes(
             raise HTTPException(409, "no alert webhook is set here (MENDARI_ALERT_WEBHOOK)")
         try:
             check_webhook(alerts.webhook)
+        except Unavailable:
+            raise
         except MendariError as error:  # its own words name no address
             logged(request, "system.alert.tested", ok=False, reason="webhook_unusable")
             raise HTTPException(409, str(error)) from None

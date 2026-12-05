@@ -128,6 +128,8 @@ _EXPORTS = re.compile(
     r"|agents/[^/]+/[^/]+/(feedback/export|committee-packet))$"
 )
 _OUTBOUND = re.compile(r"^/api/(hub/(search|agents/[^/]+/[^/]+)|connections/[^/]+/[^/]+/check)$")
+# Where an agent's connection is set: setting its address looks its name up.
+_CONNECTION = re.compile(r"^/api/connections/[^/]+/[^/]+$")
 
 
 @dataclass(frozen=True)
@@ -354,6 +356,10 @@ class Limiter:
             return "label"
         if permission == "author" and method != "GET":  # the agent store's writes (LP-20f)
             return "store"
+        if method == "PUT" and _CONNECTION.match(path):
+            # Setting a connection's address looks its name up on this server (`reach`), with a
+            # cap of its own: counted per person at a person's pace, as its check is (R4-4).
+            return "label"
         if _OUTBOUND.match(path):
             # What a person's click makes this server ask of another service, one request there
             # each: a search or a listing of the deployment's registry (`server/hub_routes.py`),

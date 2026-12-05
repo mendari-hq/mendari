@@ -16,8 +16,8 @@ handshake of several exchanges: connections opened are counted apart (`connectio
 `snapshot`, `ping`, and the open itself (`open`), which makes or checks the store's schema
 under the chain's lock, or in one snapshot when read-only. Each is counted in three parts:
 
-- `opening`: the pool's check of the connection, `BEGIN`, and the statement that takes the
-  chain's lock (or sets the snapshot);
+- `opening`: the pool's check of the connection, and the one statement that begins the
+  transaction with its bounds and takes the chain's lock, or sets the snapshot (ADR-0029);
 - `statements`: what the caller ran. In an exclusive session these are the statements between
   taking the lock and the commit, the figure the baselines hold down;
 - `closing`: `COMMIT` or `ROLLBACK`. The lock is held until it is answered, so an exclusive
@@ -375,13 +375,14 @@ def _wrap_backend(counter: RoundTrips) -> None:
             counter._done(counted)
 
     @contextmanager
-    def counted_session(self: PostgresBackend, *, exclusive: bool) -> Iterator[Any]:
+    def counted_session(self: PostgresBackend, *, exclusive: bool, **kwargs: Any) -> Iterator[Any]:
         kind = EXCLUSIVE if exclusive else SHARED
-        yield from in_session(kind, exclusive, lambda: session(self, exclusive=exclusive))
+        opened = lambda: session(self, exclusive=exclusive, **kwargs)  # noqa: E731
+        yield from in_session(kind, exclusive, opened)
 
     @contextmanager
-    def counted_snapshot(self: PostgresBackend) -> Iterator[Any]:
-        yield from in_session(SNAPSHOT, False, lambda: snapshot(self))
+    def counted_snapshot(self: PostgresBackend, **kwargs: Any) -> Iterator[Any]:
+        yield from in_session(SNAPSHOT, False, lambda: snapshot(self, **kwargs))
 
     def counted_ping(self: PostgresBackend, *args: Any, **kwargs: Any) -> Any:
         counted = counter._ask(PING, exclusive=False)

@@ -36,6 +36,7 @@ from mendari.core import tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
+from mendari.retrying import Retrying
 from mendari.sandbox.code_systems import SANDBOX_TAG
 from mendari.server.origin import OWN_REQUEST
 from mendari.standards.fhir import FhirAdapter
@@ -115,7 +116,7 @@ def run(
     agent_id = agent.id
     patient = patient or find_patient(fhir, agent)
     iss = f"{launcher.rstrip('/')}/v/r4/fhir"
-    with httpx.Client(follow_redirects=False, timeout=60) as browser:
+    with httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()) as browser:
         started = browser.get(
             f"{engine}/smart/launch",
             params={"iss": iss, "launch": launch_value(patient, provider), "agent": agent_id},
@@ -174,7 +175,7 @@ def from_launch_url(url: str, *, engine: str) -> dict[str, Any]:
     engine = engine.rstrip("/")
     if not url.startswith(f"{engine}/smart/launch?"):
         raise MendariError(f"the launch URL is not {engine}/smart/launch")
-    with httpx.Client(follow_redirects=False, timeout=60) as browser:
+    with httpx.Client(follow_redirects=False, timeout=60, transport=Retrying()) as browser:
         started = browser.get(url)
         authorize = _redirect(started, "the engine's launch")
         binding = _cookie(started, LAUNCH, "launch")

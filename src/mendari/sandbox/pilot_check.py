@@ -37,6 +37,7 @@ import httpx
 from mendari.core.registry import resolve_agent
 from mendari.errors import MendariError
 from mendari.evals.behaviour_tests import load_cases
+from mendari.retrying import Retrying
 from mendari.sandbox import DEMO_AGENT
 from mendari.sandbox.fhir_workflow import labelled_cases
 from mendari.server.origin import OWN_REQUEST
@@ -146,7 +147,8 @@ def run(
     loaded = resolve_agent(agent)
     governed = None if approve is None else resolve_agent(approve)
     primary = loaded.manifest.questions[loaded.manifest.policy.primary]
-    with httpx.Client(follow_redirects=False, timeout=60, transport=transport) as http:
+    # A busy engine (ADR-0029: a 503 with a Retry-After) is asked again.
+    with httpx.Client(follow_redirects=False, timeout=60, transport=Retrying(transport)) as http:
         pilot = Pilot(engine, http)
         health = pilot.expect(pilot.call("GET", "/api/health", {}), 200, "health")
         if not health.get("sign_in"):

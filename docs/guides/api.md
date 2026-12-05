@@ -206,6 +206,99 @@ What each call needs (public, `read`, `decide`, an administrator, …) comes fro
 rules; a running server's `/docs` lists every call with it. Setting up sign-in, roles and keys is
 in [Deploying with real patient data](../deploying-with-phi.md).
 
+## When to try again
+
+A `503` with a `Retry-After` (seconds, between 1 and 3) is a deployment that could not take your
+request now: its database was too busy, it runs as much work that calls a model as it may at
+once, it made a decision it could not record, it could not look up the name of an address you
+set, or, while it evaluated an agent or checked a connection, it was told to stop, its
+connections to the services it calls, or its lookups of their names, were all in use, or its
+host refused what a connection needs ([Every wait is
+bounded](../decisions/ADR-0029-every-wait-is-bounded.md)). It kept nothing of the request that
+sending it again would do twice (below), a decision's included (one it made and could not record
+has no effect: act on none of it), so **send it again after those seconds**, a few times.
+Mendari's own callers do: the console, the Hub's pages, the command line's commands against a
+registry or an engine, the sandbox's worker and scripts, and the one-machine install's daily
+jobs, three tries in all (the jobs, five).
+
+Do not send again:
+
+- **a `503` without a `Retry-After`**: it is not about load (a provider this deployment has not
+  set up, an instance whose database it may not write to, an evaluation cut short by this
+  deployment's own egress proxy, keys or model provider's credit, or by a connection's token its
+  keys cannot open: `EvaluationCut`, whose `detail` says who sets what), or the request changed
+  something before the database became busy (`PartlyDone`), and sent again it could do twice
+  what it did, or an evaluation job's slice ended early having paid for calls it could not keep
+  (below), and advanced again the job pays for them again: look at what it was to change first.
+  Its `detail` says which. A `503` with a `Retry-After` is never one of these: the server
+  records what each request commits, and answers so only a request that kept nothing but what
+  sending it again repeats harmlessly, and that spent nothing sending it again would spend
+  twice. That is what it spends (a rate limit's bucket, a daily budget or quota, the usage
+  ledger, a token's day of use), what it records once (this server's record of an agent it
+  serves, a key's pin, the database's protection marks), a read of an input, recorded as the
+  read it is, an evaluation job's step (sent again, the job takes up its next one, and pays for
+  no call it paid for before), a scheduled job's progress and an alert's delivery;
+- **another refusal**: a `429` says when its limit has room again (`Retry-After`, up to the
+  day's end for a daily cap, a quota or a budget: an evaluation one of those cut short is a
+  `429` too, `EvaluationCut`, whose `detail` says what to raise), and a `4xx` will be refused
+  the same way. An evaluation waits this deployment's model provider's rate limit out by
+  itself. Where it could not (about two minutes of waiting in all on the evaluation route, or a
+  limit counted by the hour or the day), the `429` carries the provider's own time, and sent
+  again the evaluation starts over and pays again for the calls the account answers: its
+  `detail` says how many it answered, so ask for fewer cases (`limit`), or run it as a job. An
+  evaluation job's `advance` says when to advance it again where the provider turned away a
+  case's first call: nothing was paid for that case, the job keeps what it decided, and
+  `retry_after` in the body is the seconds to wait (`detail` says it in words). Where the slice
+  kept cases that is a `200` with the job's progress; where it kept none, `429` `JobWaiting`,
+  with a `Retry-After` too. Advance it sooner and the job's next call is turned away again,
+  unbilled. `429` `JobCaseUnfinished` has no `Retry-After` and sets `"paid_again": true`: the
+  job dropped a case it had paid calls for, and advancing it pays for them again, so do it only
+  when you mean to. Once any slice drops a case with paid calls (or a save cannot complete after
+  paid calls), the job remembers that refusal and refuses every later `advance` without
+  `{"pay_again": true}` — including a held caller's own follow-up, a second window, a reload, or
+  a resend — with the exact same status, error code, `detail`, `"paid_again": true`, and no
+  `Retry-After`, deciding nothing until an advance explicitly sends `{"pay_again": true}` (empty
+  body or `{}` means `pay_again: false`; unknown fields or non-boolean values are refused `422`).
+  Where
+  another call holds the job's slice (the same job advanced from two places, or an advance
+  whose answer never came while its slice still runs), `advance` does nothing and says so
+  beside the job's progress, a `200` with `held: true`, `held_s`, `retry_after` and `detail`.
+  `held_s` is how long that call's claim still runs, in whole seconds rounded up: a slice is
+  one request, and its claim covers the slice's whole time and is never renewed, so the slice
+  is free by then at the latest (290 s (`SLICE_REQUEST_S`) at the most). The wait is 15 s: the
+  time the agent store's rate limit takes to give one write back at its default (240 an hour,
+  60 at once), so a caller that waits what it is told has one write of its allowance in use at
+  any moment, the advance it just sent, however long the slice is held. A deployment that
+  admits fewer writes an hour answers its own interval, and none answers less than 15 s.
+  Advanced again at once, the answer is the same, and sixty such advances spend the whole
+  allowance. Two answers more leave the job as it was and say so beside its progress: a call
+  whose own slice lost the job to another call (it ran past its claim, on a machine too loaded
+  to run it) answers `lost`, the cases it decided and could not keep, whose calls are counted
+  and paid for again as the job goes on, with `held` as above while that call holds it; and a
+  call whose slice had not the time for one case (what it read first took the time a case may
+  need, or its time ran out while its next case waited for the database, before any call of
+  that case was made) starts none, gives the slice back, and answers `short_s` (what a case may
+  take), `retry_after` and `detail`. A slice ended early keeps every case it decided whole and
+  drops only the one it was deciding, whatever ended it: this deployment's model account's rate
+  limit (above), its own time, its database busy past its own bound, a stop, connections all in
+  use, its host short of resources, a daily count, its egress, its own account. Where that case
+  had calls paid for, or the slice's save could not keep the cases it paid for, the refusal
+  (`EvaluationCut`, `EvaluationUnrecorded`, or `JobCaseUnfinished`: a `503` where the slice's
+  own time ran out part-way through a case) carries no `Retry-After` and sets
+  `"paid_again": true`, and advancing again requires `{"pay_again": true}` and pays for those
+  calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
+  its `Retry-After` where its cause has one, and sent again pays for nothing twice;
+- **a request whose answer never came** (the connection was cut, your client gave up waiting):
+  it may have been done. Until requests carry an idempotency key, a decision sent again then
+  can be a second decision.
+
+The answer is in the route's own shape: Mendari's JSON (`{"error": "StoreBusy", ...}`) on
+`/api` and CDS Hooks, an OperationOutcome on FHIR routes (`transient`; `no-store` from an
+instance that may not write its database, a `503` with no `Retry-After`; `processing` for a
+request that changed something before it stopped, `PartlyDone`), OAuth's
+`temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
+may read the `Retry-After`.
+
 ## An organization's agent store
 
 Where the operator turns it on (`MENDARI_AGENT_STORE=on`, memberships mode), a person who holds
@@ -227,7 +320,7 @@ organization the person acts for; no key or client reaches them.
 | `GET`, `POST /api/store/keys`, `DELETE /api/store/keys/{key_id}` | Authors' keys (administrators) |
 | `GET`, `POST /api/store/datasets`, `GET …/{dataset_id}` | Your labelled datasets, checked as a version is |
 | `POST /api/store/jobs`, `GET /api/store/jobs`, `GET …/{job_id}` | Evaluation jobs: a version (or the agent it was copied from) on a dataset |
-| `POST /api/store/jobs/{job_id}/advance` | Run a job's next slice (about 20 s); the last writes its report |
+| `POST /api/store/jobs/{job_id}/advance` | Run a job's next slice (about 20 s); optional `{"pay_again": true}` confirms resuming after a paid drop; the last writes its report |
 | `GET /api/store/comparisons?draft=…&current=…` | Two finished jobs, paired on the same cases |
 | `POST /api/store/agents/{namespace}/{name}/improvement` | The improvement dataset from reviewers' corrections (needs reading inputs too) |
 | `GET /api/store/versions/{digest}/proposed-tests?dataset=…`, `POST …/proposed-tests/{dataset}/{case}` | The corrections as proposed tests; accept or dismiss one |

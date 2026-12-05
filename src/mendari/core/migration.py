@@ -75,8 +75,8 @@ def migrate_database(
     `check`: none, only read), in the order engine, registry. A SQLite file that is not there
     is refused, never made; a store this release cannot read (a pre-release one, a newer one)
     is refused before any store is migrated. Each store migrates in a transaction of its own,
-    so a later store's refusal (a table another transaction held too long, `core/db.py`
-    `MIGRATION_LOCK_WAIT_S`) leaves an earlier one migrated: `each` hears of every store as
+    so a later store's refusal (a table another transaction held past the lock's bound,
+    `MENDARI_DB_LOCK_WAIT_S`) leaves an earlier one migrated: `each` hears of every store as
     soon as it is done, so that the caller says what was done before the refusal. Nothing is
     said of a database that holds no store."""
     stores = _stores()

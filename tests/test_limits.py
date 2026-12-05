@@ -26,7 +26,7 @@ from mendari import alerts as alerts_module
 from mendari import cli, settings
 from mendari.alerts import AlertSettings
 from mendari.core import clock, tenancy
-from mendari.core.audit import AuditStore
+from mendari.core.audit import AuditStore, Counted
 from mendari.core.decision import CallBudget, Decision
 from mendari.errors import MendariError, ProviderError
 from mendari.providers import llm
@@ -611,6 +611,8 @@ EXPECTED_CLASSES = {
     # A check of an agent's connection sends one request to its service (ADR-0021): counted per
     # person at a person's pace, as the console's reads of the deployment's registry are.
     ("POST", "/api/connections/{namespace}/{name}/check"): "label",
+    # Setting an address looks its name up: a person's pace, as its check (re-check 4, R4-4).
+    ("PUT", "/api/connections/{namespace}/{name}"): "label",
     # An operator's actions (the System view): each reads the whole chain or calls out, so they
     # are counted per person at a person's pace, as a labeller's are. Reading the checks is not.
     ("POST", "/api/system/audit/verify"): "label",
@@ -705,6 +707,120 @@ def test_each_organization_has_its_own_quota_and_evaluations_spend_their_own(
     ]  # once each, when reached
 
 
+def test_a_count_given_back_is_taken_off_the_quota_and_the_budget_together(
+    store: AuditStore,
+) -> None:
+    """The budget's count says what it counted (`Counted`): the day, the deployment's budget
+    and the organization's quota. A call counted, as every call is before it is sent, and then
+    given up at the deployment's own model account's rate limit by work that makes it again (an
+    evaluation job's slice) gives that count back, from both in one transaction, so the call
+    is counted once when it is made (re-check 5, R5-4)."""
+    reached: list[tuple[str, str, int]] = []
+    budget = CallBudget(
+        store,
+        {"llm": 10},
+        org_limits={"eval_llm": 3},
+        on_quota_reached=lambda *args: reached.append(args),
+    ).for_evaluation()
+    day = clock.today().isoformat()
+    with tenancy.acting_for("north"):
+        mine = Counted(day, "llm", ("north", "eval_llm"))
+        assert [budget.acquire("llm") for _ in range(3)] == [mine] * 3
+        with pytest.raises(ProviderError, match="quota_exhausted"):
+            budget.acquire("llm")
+        store.give_back_call(mine)
+        assert store.org_usage("north") == {"eval_llm": 2} and store.usage("llm") == 2
+        assert budget.acquire("llm") == mine  # the call, made: counted once
+        assert store.org_usage("north") == {"eval_llm": 3} and store.usage("llm") == 3
+        assert budget.acquire("agent") is None  # no budget and no quota count it: nothing to
+    # The quota's hook hears each time the count reaches it: again once a count was given back.
+    assert reached == [("north", "eval_llm", 3)] * 2
+    # Another organization's count, and another day's, are not this one's to give back.
+    store.give_back_call(Counted(day, None, ("south", "eval_llm")))
+    store.give_back_call(Counted("2026-01-01", "llm", ("north", "eval_llm")))
+    assert store.org_usage("north") == {"eval_llm": 3} and store.usage("llm") == 3
+    assert store.org_usage("south") == {}
+    # Nor below nothing: a count is given back once, by whoever holds it.
+    for _ in range(5):
+        store.give_back_call(mine)
+    assert store.org_usage("north") == {"eval_llm": 0} and store.usage("llm") == 0
+
+
+def test_a_count_made_just_before_midnight_is_given_back_on_its_own_day(
+    store: AuditStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count is made on one local day and given back on the next: it is taken off the day
+    it was counted on, and the new day's counts stand."""
+    from datetime import date
+
+    budget = CallBudget(store, {"llm": 10}, org_limits={"llm": 5})
+    with tenancy.acting_for("north"):
+        monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 3))
+        late = budget.acquire("llm")
+        monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 4))
+        budget.acquire("llm")
+        assert late is not None and late.day == "2026-12-03"
+        store.give_back_call(late)
+        assert store.org_usage("north") == {"llm": 1} and store.usage("llm") == 1
+        monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 3))
+        assert store.org_usage("north") == {"llm": 0} and store.usage("llm") == 0
+
+
+def test_a_count_is_made_on_the_day_its_budget_read_whatever_day_it_is_a_moment_later(
+    store: AuditStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Midnight falls between the budget's read of the day and the store's count. The count is
+    made on the day the budget read, the one it names in what it counted (`Counted.day`), never
+    on a day the store reads for itself a moment later: what is given back is then taken off
+    the row the count is on."""
+    from datetime import date
+
+    days = iter([date(2026, 12, 3)])  # the budget's one read; midnight has passed at any later
+    monkeypatch.setattr(clock, "today", lambda: next(days, date(2026, 12, 4)))
+    budget = CallBudget(store, {"llm": 10}, org_limits={"llm": 5})
+    with tenancy.acting_for("north"):
+        counted = budget.acquire("llm")
+    assert counted is not None and counted.day == "2026-12-03"
+    assert store.org_usage("north") == {} and store.usage("llm") == 0  # nothing on the 4th
+    store.give_back_call(counted)
+    monkeypatch.setattr(clock, "today", lambda: date(2026, 12, 3))
+    assert store.org_usage("north") == {"llm": 0} and store.usage("llm") == 0
+
+
+def test_a_call_the_budget_refuses_spends_no_quota(store: AuditStore) -> None:
+    """A remote call is counted against its organization's quota and the deployment's daily
+    budget together, before it is made: refused by either, it is counted by neither. Before,
+    the organization's count was committed first, so a call the budget then refused was never
+    made and still spent the organization's quota."""
+    budget = CallBudget(store, {"llm": 1}, org_limits={"llm": 5, "eval_llm": 5})
+    with tenancy.acting_for("north"):
+        budget.acquire("llm")  # counted by both
+        for spending in (budget, budget.for_evaluation()):
+            with pytest.raises(ProviderError, match="budget_exhausted"):
+                spending.acquire("llm")
+    assert store.org_usage("north") == {"llm": 1}
+    assert store.usage("llm") == 1
+
+
+def test_a_call_a_busy_store_refuses_spends_no_quota(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer holds today's row of the deployment's budget, stalled: the call is not
+    made (`unavailable`), and its organization's quota is not spent either (Postgres: on
+    SQLite the writer holds the whole database, which the quota's count waits for too)."""
+    from tests.test_bounds import budget_row_held
+
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    with AuditStore(db_target) as store:
+        budget = CallBudget(store, {"llm": 100}, org_limits={"llm": 5})
+        with tenancy.acting_for("north"):
+            budget.acquire("llm")
+            with budget_row_held(store, db_target), pytest.raises(ProviderError) as refused:
+                budget.acquire("llm")
+        assert refused.value.code == "unavailable"
+        assert store.org_usage("north") == {"llm": 1}
+
+
 def test_every_quota_is_read_and_an_evaluation_s_large_quota_is_warned_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -744,14 +860,19 @@ def test_the_quota_alert_says_what_an_evaluation_quota_stops(
 def test_an_evaluation_over_its_quota_never_lowers_a_live_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The organization's evaluations use up their LLM quota: the rest of the evaluation's
-    calls fail (`quota_exhausted`), and its live decisions are automated as before."""
+    """The organization's evaluations use up their LLM quota (3 calls, of the 5 the run needs):
+    the calls left are not made, so the run is not kept (ADR-0029, point 4: its report would
+    count them as answers that failed, re-check 2; it was kept, `200`), and its live decisions
+    are automated as before."""
     llm_answers(monkeypatch)
     monkeypatch.setenv("MENDARI_ORG_DAILY_LIMITS", "decisions=10,llm=10,eval_llm=3")
     db = str(tmp_path / "quota.db")
     client = TestClient(create_app(db_path=db, providers=AUTOMATING))
     run = client.post(f"/api/agents/{INBOX}/evals", json={"dataset": "test", "limit": 5})
-    assert run.status_code == 200, run.text
+    assert run.status_code == 429, run.text
+    assert run.json()["error"] == "EvaluationCut" and "retry-after" in run.headers
+    assert "eval_llm in MENDARI_ORG_DAILY_LIMITS" in run.json()["detail"]  # what to raise
+    assert client.get("/api/evals").json() == []  # nothing saved
     with AuditStore(db) as store:
         assert store.org_usage("default") == {"eval_llm": 3}
     outcomes = [client.post(DECIDE, json=message(ROUTINE)).json() for _ in range(2)]
@@ -871,7 +992,17 @@ def test_mendari_serve_trusts_forwarded_addresses_only_from_the_proxies_given(
     ran: dict[str, Any] = {}
     monkeypatch.setenv("FORWARDED_ALLOW_IPS", "restored after the test")  # serve sets it
     monkeypatch.delenv("FORWARDED_ALLOW_IPS")
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: ran.update(kwargs))
+
+    def serves(server: Any, *_: Any, **__: Any) -> None:
+        config = server.config  # what `mendari serve` gave uvicorn
+        ran.update(
+            proxy_headers=config.proxy_headers,
+            forwarded_allow_ips=config.forwarded_allow_ips,
+            access_log=config.access_log,
+        )
+        server.started = True
+
+    monkeypatch.setattr("uvicorn.Server.run", serves)
     db = str(tmp_path / "serve.db")
     assert cli.main(["serve", "--db", db]) == 0
     assert ran["proxy_headers"] is True and ran["forwarded_allow_ips"] == "127.0.0.1"

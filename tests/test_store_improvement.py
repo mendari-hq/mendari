@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ from typing import Any
 import pytest
 
 from mendari.core.agent_store import AgentStore
+from mendari.evals.harness import REQUEST_PATIENCE_S
+from mendari.providers import base, deadline
+from mendari.providers.base import Patience
 from tests.conftest import member
 from tests.support.registry import TRIAGE
 from tests.test_store_uploads import ORG_A, ORG_B, Store, store_world
@@ -125,6 +129,29 @@ def test_the_dataset_is_sealed_and_no_route_returns_its_cases(world: Store) -> N
         answer = world.client.get(path, headers=reader)
         assert answer.status_code == 200, (path, answer.text)
         assert not any(body in answer.text for body in BODIES), path
+
+
+def test_proposed_tests_the_deployment_cut_short_answer_what_cut_them_and_no_figure(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether a reviewer's correction passes is a figure about the version (ADR-0029, point 4):
+    a run of them the deployment cut short answers what cut it, and no case's result. Here the
+    process is told to stop: a `503` to send again, where the route answered a list with every
+    case left out, as if the dataset held none."""
+    _corrected(world)
+    reader = _author_reader(world)
+    digest = _draft(world, reader)
+    made = _build(world, reader, digest).json()
+    path = f"/api/store/versions/{digest}/proposed-tests?dataset={made['id']}"
+    whole = world.client.get(path, headers=reader)
+    assert whole.status_code == 200 and len(whole.json()["cases"]) == 3
+    monkeypatch.setattr(deadline, "_STOP", time.monotonic() + 30)  # told to stop
+    cut = world.client.get(path, headers=reader)
+    assert cut.status_code == 503, cut.text
+    said = cut.json()
+    assert said["error"] == "EvaluationCut" and "cases" not in said
+    assert said["detail"].startswith("The tests were cut short, so nothing of them was saved")
+    assert 1 <= int(cut.headers["retry-after"]) <= 3 and "no-store" in cut.headers["cache-control"]
 
 
 def test_an_author_who_may_not_read_inputs_cannot_build_it(world: Store) -> None:
@@ -278,6 +305,54 @@ def test_an_accepted_proposal_runs_with_the_drafts_tests(world: Store) -> None:
     tested = world.client.post(f"/api/store/versions/{digest}/tests", headers=reader).json()
     assert [c["case"] for c in tested["proposed"]["cases"]] == [first]
     assert tested["proposed"]["passed"] + tested["proposed"]["failed"] == 1
+
+
+def test_a_draft_s_tests_are_one_request_with_one_patience_for_its_model_account(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-check 5, n5. A draft's tests are one request and several runs: its behaviour tests,
+    then one run for each improvement dataset with accepted proposals. A request waits for its
+    model account about two windows in all (`REQUEST_PATIENCE_S`), so its runs share one
+    patience, where each was opened with the whole of it."""
+    _corrected(world)
+    reader = _author_reader(world)
+    digest = _draft(world, reader)
+    made = _build(world, reader, digest).json()
+    shown = world.client.get(
+        f"/api/store/versions/{digest}/proposed-tests",
+        params={"dataset": made["id"]},
+        headers=reader,
+    ).json()
+    accepted = world.client.post(
+        f"/api/store/versions/{digest}/proposed-tests/{made['id']}/{shown['cases'][0]['case']}",
+        json={"accept": True},
+        headers=reader,
+    )
+    assert accepted.status_code == 200, accepted.text
+    opened: list[Patience | None] = []
+
+    class Recorded(base.Run):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            opened.append(self.patience)
+
+    monkeypatch.setattr(base, "Run", Recorded)
+    tested = world.client.post(f"/api/store/versions/{digest}/tests", headers=reader)
+    assert tested.status_code == 200, tested.text
+    assert len(opened) == 2  # its behaviour tests, and its one dataset of accepted proposals
+    (shared,) = {id(patience) for patience in opened}
+    assert opened[0] is not None and id(opened[0]) == shared
+    assert opened[0].total_s == REQUEST_PATIENCE_S
+    # The proposed tests asked for alone are a request of their own, with a patience of its own.
+    opened.clear()
+    alone = world.client.get(
+        f"/api/store/versions/{digest}/proposed-tests",
+        params={"dataset": made["id"]},
+        headers=reader,
+    )
+    assert alone.status_code == 200, alone.text
+    (own,) = opened
+    assert own is not None and own.total_s == REQUEST_PATIENCE_S and id(own) != shared
 
 
 def test_no_chained_event_or_log_holds_an_input(

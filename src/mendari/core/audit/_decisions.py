@@ -21,6 +21,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.audit._usage import _add_usage
 from mendari.core.db import Session as _Session
+from mendari.core.db import repeatable
 from mendari.core.query import Atom, Page, Query, Within
 
 if TYPE_CHECKING:
@@ -265,7 +266,7 @@ class _Decisions(_Notes):
         own = [str(item["id"]) for item in items] if own_notes else []
         note_ids = list(dict.fromkeys([*refs, *own]))
         marks = ", ".join("?" for _ in ids)
-        with self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False) as db:
             rows = db.all(
                 "SELECT decision_id, ciphertext, details FROM decision_inputs "
                 f"WHERE decision_id IN ({marks})",
@@ -311,7 +312,7 @@ class _Decisions(_Notes):
         chained: list[dict[str, Any]] = []
         if reads:
             marks = ", ".join("?" for _ in reads)
-            with self._db.session(exclusive=True) as db:
+            with repeatable(), self._db.session(exclusive=True) as db:
                 orgs = {
                     row["id"]: row["org"]
                     for row in db.all(
@@ -413,9 +414,11 @@ class _Decisions(_Notes):
         until: str | None = None,
         after_seq: int = 0,
         limit: int = 500,
+        long: bool = False,
     ) -> list[dict[str, Any]]:
         """Chained events in order, each with its decision's agent and record, for exports. Pages
-        by `after_seq` (the last `seq` returned); `since` / `until` bound `created_at` (ISO)."""
+        by `after_seq` (the last `seq` returned); `since` / `until` bound `created_at` (ISO).
+        `long`: an export's page, a named long read (ADR-0029)."""
         scope, scoped = _scope()
         clauses: list[str] = ["e.seq > ?", scope]
         params: list[Any] = [after_seq, *scoped]
@@ -427,7 +430,7 @@ class _Decisions(_Notes):
             if value is not None:
                 clauses.append(clause)
                 params.append(value)
-        with self._db.session(exclusive=False) as db:
+        with self._db.session(exclusive=False, long=long) as db:
             rows = db.all(
                 f"SELECT {_JOINED} WHERE {' AND '.join(clauses)} ORDER BY e.seq LIMIT ?",
                 (*params, limit),
@@ -487,9 +490,10 @@ class _Decisions(_Notes):
         return Page(events, (events[-1]["seq"],) if more else None, total)
 
     def iter_events(self, **filters: Any) -> Iterator[dict[str, Any]]:
-        """Every event `events()` matches, page by page, without loading the whole chain."""
+        """Every event `events()` matches, page by page, without loading the whole chain: an
+        export, each page a named long read (ADR-0029)."""
         after = 0
-        while page := self.events(**filters, after_seq=after):
+        while page := self.events(**filters, after_seq=after, long=True):
             yield from page
             after = page[-1]["seq"]
 

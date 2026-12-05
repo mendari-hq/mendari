@@ -11,11 +11,78 @@ request an author (or the command line) makes, and nothing runs when nobody asks
 - **A slice** is claimed in one transaction (`claimed_until`), runs as many cases as fit
   `SLICE_SECONDS`, each decision under the bounded engine's budget and the deployment's
   deadline, and keeps its ledger lines with the job. A slice asked for while another holds the
-  claim does nothing; a claim that outlived its function expires and the next call repeats it.
+  claim does nothing, and its call is answered how long that claim still runs (`held_s`:
+  `_left_to`), so that its caller waits before it asks again (re-check 6, R6-1: answered the
+  job alone, a console advanced it again at once, 2,000 times, and then started another); a
+  claim that outlived its function expires and the next call repeats it.
+- **The claim covers the slice, always** (re-check 7, R7-1: a slice whose last case ran past a
+  claim of two minutes was taken over by a second caller and its cases paid for twice). A slice
+  is one request, and has `SLICE_REQUEST_S` of its own from its call's first look at the job,
+  what a platform lets one request take less what the request does around the slice; its claim
+  holds the job for exactly that, and is never renewed. Every wait the slice makes ends inside
+  it, leaving the agent of the case under way its whole deadline and the slice's last steps
+  their room (`SAVE_ROOM_S`): its database's waits (`within`, by what is left: `_slice`), a
+  wait for its model account (`fits`), the post of a quota's alert on a call's path
+  (`server/app.py` `quota_alert`, `db.time_left`); and a case is started only where the agent's
+  whole deadline still ends inside it, a first try of a wait kept for the case's own first
+  waits (`WAIT_ROOM_S`; re-check 8, R8-1). A deadline counts the agent's side only in a run,
+  so a case's own time is its agent's deadline and Mendari's waits, each bounded but not in
+  all: what bounds them in all is the slice's time, which is the claim's. So the longest one
+  call holds a job is `SLICE_REQUEST_S`, and a call told that another holds the slice is told
+  when that claim ends: it ends the slice at the latest. A wait on its database whose bound was
+  the slice's time, not the store's own, and which ran out, is that time's (`OutOfTime`),
+  never a busy store's: the slice ends at the case under way (below).
+- **A slice never throws away a case it decided whole** (re-check 8, R8-2). Whatever ends it
+  before its time and its first 20 s (its model account's rate limit, its own time, a store
+  busy past its own bound, a stop's drain, connections all in use, a host short of what a
+  connection needs, a daily count, its way out, its own account refused), it keeps every case
+  it decided whole before the case under way and drops that one only, what its calls used
+  counted in the usage ledger (`_slice`, `advance`): the figures of a case the deployment cut
+  would count the call it stopped as an answer that failed, and those of the cases before it
+  are the agent's own. A save that cannot complete keeps none, as it cannot. No answer invites
+  a resend that would pay again: where advancing again pays again for calls already paid (a
+  case dropped part-way through, cases a save could not keep), the refusal carries no
+  `Retry-After` (`paid_again`) and says what advancing again pays for; one that paid for
+  nothing it cannot keep keeps its `Retry-After` where its cause has one. The slice's own time
+  ends it with a wait to ask again at a case's first call (`short_s`), `JobCaseUnfinished`
+  part-way through. A single run's report (the evaluation route, `mendari eval`) is one whole,
+  and stays unkept when the deployment cuts it.
   The lines are those `ledger.build` writes, with each model named instead of numbered, so the
   joined ledger is byte for byte the one a single run would write.
+- **At its model account's rate limit** (ADR-0029, point 4; `providers/pace.py`) a slice goes at
+  the account's pace and pays for no call twice unasked. A wait the provider asks for that ends
+  inside the slice's own time is waited. One that does not, at the **first** call of a case,
+  ends the slice there: nothing of that case is paid for, the cases before it are kept, and
+  the slice says the provider's own time: beside the job's progress where it kept cases
+  (`turned` in what `advance` answers), as `JobWaiting` where it kept none (a `429`). Either
+  way the job goes on after that time, and a caller that waits it out has its next call
+  answered. One **part-way through** a case, which has calls paid for, is waited out
+  under a run's bounds and `REQUEST_PATIENCE_S` in all for the slice (a slice is a request, which
+  a platform may end), where the case, its wait made, still ends inside the slice's time.
+  Where it does not fit, the case is dropped with what it paid counted, the cases before it
+  kept, and the answer is `JobCaseUnfinished`, which nothing advances the job from by itself:
+  decided again, the case's calls are paid for again. So a job pays for no call twice unasked,
+  whatever ends a slice (above).
+- **A job counts each of its calls once**, as one run does, however its slices fall. A call is
+  counted against the day's budget and its organization's quota before it is sent. The one the
+  account turned away, which ended the slice and which the slice did not wait for, was never
+  answered, and the job makes it again in a later slice, counted then: so its count is given
+  back when the slice ends (`_give_back`). A quota sized to the job's own calls carries it
+  through a rate limit (re-check 5, R5-4: it spent two counts a window on calls never
+  answered).
 - **Finished**, the job writes one `eval_reports` row with its ledger through `save_report`
-  (chained `eval.recorded`), and names it.
+  (chained `eval.recorded`), and names it. Whichever call finds every case kept writes it
+  (`_report`): the one that kept the last of them, or, where that one met a busy store at the
+  report, the next, which has nothing to decide and runs no slice.
+- **A call answers from what it wrote.** A slice that kept cases answers the job as that save
+  left it, and the call that wrote the report the job as that write left it: no read stands
+  between kept work and its answer for a busy store to refuse. A busy store met once a call
+  has the job's step (its slice claimed, or every case kept and the report due) is refused in
+  the job's own words (`_busy_step`): what the job keeps, and what advancing it again does.
+  "Nothing was changed", any request's word, is said only where the claim itself was refused:
+  it is false of the call that kept the job's last cases and then met the busy store at the
+  report (re-check 6, n4), and not the job's word for a slice that was claimed and did not
+  run.
 - **The comparison** is `paired.compare` over two finished jobs on the same dataset SHA-256, with
   each side's figures (`figures.report`: k of n with exact intervals) and the changed cases by
   the dataset's own ids. A figure under the method's floor reads "insufficient evidence".
@@ -27,24 +94,75 @@ import json
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from functools import partial
+from typing import Any, Literal
 
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
-from mendari.core.audit import AuditStore, _canonical, _now
-from mendari.core.decision import Decision, DecisionResult
-from mendari.errors import MendariError
+from mendari.core.audit import AuditStore, Counted, _add_usage, _canonical, _now
+from mendari.core.db import (
+    CHECK_FLOOR_S,
+    FIRST_TRY_S,
+    WAIT_ROOM_S,
+    last_step,
+    read_back,
+    retried,
+    within,
+)
+from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
+from mendari.errors import (
+    AccountRefused,
+    EvaluationUnrecorded,
+    JobCaseUnfinished,
+    JobPaused,
+    JobWaiting,
+    MendariError,
+    OutOfTime,
+    StoreBusy,
+    TurnedAway,
+    Unavailable,
+    cut_refusal,
+    slice_cut,
+    slice_unkept,
+)
 from mendari.evals import figures, paired
 from mendari.evals import ledger as ledgers
-from mendari.evals.harness import Dataset, record_problems
+from mendari.evals.harness import (
+    REQUEST_PATIENCE_S,
+    Dataset,
+    counted,
+    record_problems,
+    usage_of,
+)
 from mendari.evals.result import result_from_ledger, result_sha256
+from mendari.providers import deadline
+from mendari.providers.base import Metered, measuring
+from mendari.providers.deadline import within_stop
+from mendari.settings import REQUEST_LIMIT_S
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
-SLICE_SECONDS = 20.0  # well under a function's limit (vercel.json: 300 s)
-CLAIM_SECONDS = 120  # a slice not finished by then is repeated by the next call
+# Prefix stored in `store_jobs.claim` (with `claimed_until` NULL) when a slice dropped a case
+# with paid calls or could not save paid cases (re-check 9, R9-1). Disjoint from active claims
+# (32-char lowercase UUID4 hex), requires no schema change (`mendari-engine/2`), and is never
+# exposed by `_shown()`.
+_PAUSED = "paused:"
+SLICE_SECONDS = 20.0  # a slice starts a case only while it has run less than this
+# A slice's own time, from its call's first look at the job until its cases are kept: one
+# request's, what the platform lets a request take (`REQUEST_LIMIT_S`: Vercel ends a function at
+# its `maxDuration`, 300 s) less 10 s for what the request does around the slice (sign-in, its
+# rate limit and its slot before the first look; its answer after). The claim holds the job for
+# exactly this, never renewed, and every wait of the slice ends inside it (the module's
+# docstring): the longest one call can hold a job's slice.
+SLICE_REQUEST_S = REQUEST_LIMIT_S - 10.0
+# What a slice's time keeps for its last steps once its cases are decided: the count of a call
+# it gave up given back, the reads of its cases' inputs chained, and its cases kept, each a first
+# try of a wait (`WAIT_ROOM_S`: `FIRST_TRY_S` at the least, and the pool's check of a connection
+# half a second more at worst), and a second for the work between its waits.
+SAVE_ROOM_S = 3 * WAIT_ROOM_S + 1.0
 REMOTE_LIMIT = 200  # a remote arm's cases, as the evaluation route caps them
 MAX_CASES = 5000
 
@@ -92,6 +210,60 @@ def _joined(
         "models": models,
     }
     return ledgers.Ledger(joined, cases)
+
+
+@dataclass(frozen=True)
+class _Whole:
+    """The cases a slice decided whole, one at least: their ledger lines (models named), the
+    ledger's header, each decision's latency, and the cases' own ids."""
+
+    lines: list[dict[str, Any]]
+    header: dict[str, Any]
+    latencies: list[int]
+    cases: list[str]
+
+
+@dataclass(frozen=True)
+class _Slice:
+    """What a slice did: the cases it decided whole (`whole`; None: not one, so there is no
+    line, no header and nothing to keep, which the type says to every reader), what its remote
+    calls used (the case under way's too), and the deadline its decisions ran under (how long
+    its cases' save is tried, `JobStore._keep`).
+
+    `ended`: what ended it before its time, its first 20 s or its cases did, the first cause
+    its run was cut by (`providers.base.Run.cut_short`): its model account's rate limit
+    (`AccountRefused` with `turned`), its own time at a wait on its database (`OutOfTime`), a
+    store busy past its own bound (`StoreBusy`), or the deployment (a `Cut`: a stop, connections
+    all in use, a host short of resources, a daily count, its way out, its account refused).
+    Whatever ended it, every case it decided whole before is in `whole` (re-check 8, R8-2).
+    `under_way`: it ended at a case it was deciding, which is not among its cases, and whose
+    calls are in `usage` all the same; `paid`: that case had calls paid for, which deciding it
+    again pays for again. `gave_up`: why the slice did not make the wait for its account that
+    ended it (`JobCaseUnfinished.why`). `short_s`: where it started no case at all, because what
+    it did first left less of its time than one case may take (its agent's whole deadline, its
+    first waits and the last steps' room), how long a case may take: the slice is free again at
+    once."""
+
+    whole: _Whole | None
+    usage: dict[str, Metered]
+    deadline_s: float | None
+    ended: Unavailable | None = None
+    under_way: bool = False
+    paid: bool = False
+    gave_up: Literal["refusal", "patience", "time"] = "refusal"
+    short_s: float | None = None
+
+    @property
+    def turned(self) -> TurnedAway | None:
+        """What its model account's rate limit said, where that ended it."""
+        ended = self.ended
+        return ended.turned if isinstance(ended, AccountRefused) else None
+
+    @property
+    def case_s(self) -> float:
+        """What one case may take of a slice's time to begin: its agent's whole deadline, its
+        first waits (`WAIT_ROOM_S`) and the slice's last steps (`SAVE_ROOM_S`)."""
+        return (self.deadline_s or 0.0) + WAIT_ROOM_S + SAVE_ROOM_S
 
 
 class JobStore:
@@ -203,83 +375,473 @@ class JobStore:
             payload = {"job": job_id, **named, "dataset_sha256": data.sha256, "by": by}
             chained = self.store._bound(payload, org)
             self.store._append(db, f"store_job:{job_id}", "store_job.created", chained)
-        return self.job(org, job_id)
+        return read_back(lambda: self.job(org, job_id))
 
-    def advance(self, org: str, job_id: str, *, reader: str | None = None) -> dict[str, Any]:
-        """Run the job's next slice, if no other call holds it: claim it in one transaction,
-        decide as many cases as fit `SLICE_SECONDS`, keep their ledger lines, and, on the last
-        slice, write the report with its ledger (`save_report`, chained `eval.recorded`). Called
-        twice at once, the second does nothing; each case is decided once. With a `reader` (a
-        job on the improvement dataset, whose cases are decisions' inputs), each case decided is
-        chained as their read of that decision's input (`chain_input_reads`)."""
-        claim, now = uuid.uuid4().hex, datetime.now(UTC)
+    def advance(
+        self,
+        org: str,
+        job_id: str,
+        *,
+        reader: str | None = None,
+        pay_again: bool = False,
+    ) -> dict[str, Any]:
+        """Take the job's next step, if no other call holds it. While it has cases to decide,
+        that is a slice: claimed in one transaction, as many cases decided as fit
+        `SLICE_SECONDS`, their ledger lines kept, and, on the last slice, the report written
+        with its ledger (`save_report`, chained `eval.recorded`). Called twice at once, the
+        second does nothing; each case is decided once. With a `reader` (a job on the
+        improvement dataset, whose cases are decisions' inputs), each case decided is chained as
+        their read of that decision's input (`chain_input_reads`).
+
+        Once a slice drops a case with paid calls (or a save cannot complete after paid calls),
+        the job records a pause marker in `claim` (with `claimed_until` NULL) atomically as it
+        releases its claim (re-check 9, R9-1). Any later advance without `pay_again=True` (a held
+        caller's own ask, a second window, a reload, a resend) is refused with that stored
+        refusal (`JobPaused`: exact status, error code, words, `paid_again=True`, no
+        `Retry-After`), deciding nothing and leaving the pause marker intact. Passing
+        `pay_again=True` overwrites the pause marker with a new active claim and runs the next
+        slice (unless another call actively holds the claim, in which case `held` is answered
+        without clearing anything).
+
+        A job with every case kept and no report (the call that kept its last cases met a busy
+        store at the report, or ended before it) has nothing to decide: its step is the report,
+        with no slice claimed or run (`_report`), never blocked by a pause marker.
+
+        Answers the job as its step left it: as the save of a slice's cases left it, or the
+        report's write, never from a read made after, which a busy store could refuse a call
+        that had kept something. A slice its model account's rate limit ended at a case's
+        first call, with cases kept, adds what it met there (`turned`, a `TurnedAway`: the
+        provider's own time among it): the job goes on after that time, and advanced before it,
+        its next call is turned away again. A call that took no step because another holds the
+        job's slice adds how long that call's claim still runs (`held_s`, `_left_to`): asked
+        again at once, it is answered the same. A call whose own slice lost the job to another
+        call adds how many cases it decided and did not keep (`lost`); one whose slice had not
+        the time for one case adds how long a case may take (`short_s`)."""
+        claim, now, claimed = uuid.uuid4().hex, datetime.now(UTC), time.monotonic()
+        ends = self.clock() + SLICE_REQUEST_S  # the slice's own time, on the job's clock
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
             if row["state"] not in (QUEUED, RUNNING):
                 return self._shown(row)
             until = row["claimed_until"]
             if until is not None and datetime.fromisoformat(str(until)) > now:
-                return self._shown(row)  # another call holds this slice
-            db.all(
-                "UPDATE store_jobs SET state = ?, claim = ?, claimed_until = ? WHERE id = ?",
-                (RUNNING, claim, (now + timedelta(seconds=CLAIM_SECONDS)).isoformat(), job_id),
-            )
+                return self._left_to(row, now)  # another call holds this slice
             done, total = int(row["done"]), int(row["total"])
+            if done < total:
+                if until is None and not pay_again:
+                    paused = _paused(row["claim"])
+                    if paused is not None:
+                        raise paused
+                held = (now + timedelta(seconds=SLICE_REQUEST_S)).isoformat()
+                db.all(
+                    "UPDATE store_jobs SET state = ?, claim = ?, claimed_until = ? WHERE id = ?",
+                    (RUNNING, claim, held, job_id),
+                )
+        if done >= total:
+            return self._report(org, job_id, total)
         try:
-            lines, header, latencies, cases = self._slice(org, row, done, total)
+            part = self._slice(org, row, done, total, ends)
+        except Unavailable as refused:
+            # Nothing of the slice was kept: the next call takes it again at once, rather than
+            # when its claim expires (when the store can say so now). A busy store met as the
+            # slice read what it runs (a refusal of its own has its own words) is the job's to
+            # say.
+            self._release(org, job_id, claim)
+            if type(refused) is StoreBusy:
+                raise _busy_step(refused, done, total) from None
+            raise
         except (MendariError, StoreError) as error:
-            return self._fail(org, job_id, claim, str(error))
-        if reader is not None:
-            self.store.chain_input_reads(org, cases, reader=reader)
+            try:
+                return self._fail(org, job_id, claim, str(error))
+            except Unavailable as refused:
+                # Nor of this one, whose job could not be written failed: its claim is given
+                # back all the same, and the next call ends the job.
+                self._release(org, job_id, claim)
+                if type(refused) is StoreBusy:
+                    raise _busy_step(refused, done, total, cannot=str(error)) from None
+                raise
+        if part.short_s is not None:
+            # It had not the time for one case: nothing decided, nothing paid for, and the
+            # slice free again at once. The job as its claim left it, with why.
+            self._release(org, job_id, claim)
+            return {**self._shown(row), "state": RUNNING, "short_s": part.short_s}
+        self._give_back(part)
+        # Its cases are paid for: what is written of them meets a busy store and is tried again
+        # while the claim holds, every wait ending by its end (the pool's check of a connection
+        # half a second at worst past what it is given: `CHECK_FLOOR_S`), and the deadline its
+        # decisions ran under allows (ADR-0029). The cases left the room for it (`SAVE_ROOM_S`).
+        # A slice ended before its time keeps them all the same: whatever ended it, the cases it
+        # decided whole before the case under way are the agent's own (re-check 8, R8-2).
+        until = claimed + SLICE_REQUEST_S - CHECK_FLOOR_S
+        if part.deadline_s is not None:
+            until = min(until, time.monotonic() + part.deadline_s)
+        instant = partial(within_stop, until)
+
+        def end_refusal(*, kept: int, kept_now: int, unkept: int) -> Unavailable:
+            """The refusal for a slice that ended early (either part-way through a paid case,
+            or at a case's first call / before its next case for a store busy or deployment
+            `Cut`)."""
+            ended, turned = part.ended, part.turned
+            assert ended is not None
+            if turned is not None:
+                return JobCaseUnfinished(
+                    turned,
+                    done=kept,
+                    total=total,
+                    kept=kept_now,
+                    why=part.gave_up,
+                    patience_s=REQUEST_PATIENCE_S,
+                    slice_s=SLICE_REQUEST_S,
+                    calls_unkept=unkept,
+                    command="agent" in json.loads(row["target"]),  # an agent served here
+                )
+            if isinstance(ended, OutOfTime):
+                return JobCaseUnfinished(
+                    None,
+                    done=kept,
+                    total=total,
+                    kept=kept_now,
+                    why="time",
+                    patience_s=REQUEST_PATIENCE_S,
+                    slice_s=SLICE_REQUEST_S,
+                    calls_unkept=unkept,
+                )
+            return cut_refusal(
+                ended,
+                calls_unkept=unkept,
+                work="slice",
+                said=slice_cut(
+                    ended,
+                    under_way=part.under_way,
+                    paid=part.paid,
+                    kept=kept_now,
+                    done=kept,
+                    total=total,
+                    calls_unkept=unkept,
+                ),
+                paid_again=part.paid,
+            )
+
+        whole, unkept = part.whole, 0
+        shown: dict[str, Any] | None = None  # the job as this slice's save left it
+        refused_paid: Unavailable | None = None
+        if whole is not None:
+            kept_now = len(whole.lines)
+            kept = done + kept_now
+            if part.paid:
+                refused_paid = end_refusal(kept=kept, kept_now=kept_now, unkept=0)
+            pause = None if refused_paid is None else _pause(refused_paid)
+            try:
+                if reader is not None:
+                    retried(
+                        lambda: self.store.chain_input_reads(org, whole.cases, reader=reader),
+                        until=instant,
+                        first_s=RECORD_FIRST_S,
+                    )
+                saved, shown = retried(
+                    lambda: self._keep(org, job_id, claim, done, whole, part.usage, pause=pause),
+                    until=instant,
+                    first_s=RECORD_FIRST_S,
+                )
+            except StoreBusy as busy:
+                # A save that cannot complete keeps none of the slice's cases. What its calls
+                # used is counted first so the exact refusal words are known before releasing the
+                # claim (and, where any call was paid for, writing the pause marker atomically in
+                # its place so no unconfirmed advance pays for them again).
+                with tenancy.acting_for(org):
+                    unkept = counted(self.store, part.usage, instant)
+                paid = any(metered.calls for metered in part.usage.values())
+                unrecorded = EvaluationUnrecorded(
+                    busy.wait,
+                    calls_unkept=unkept,
+                    work="slice",
+                    said=slice_unkept(
+                        decided=len(whole.lines),
+                        paid=paid,
+                        done=done,
+                        total=total,
+                        calls_unkept=unkept,
+                    ),
+                    paid_again=paid,
+                )
+                self._release(org, job_id, claim, pause=_pause(unrecorded) if paid else None)
+                raise unrecorded from None
+            if not saved:  # this slice outlived its claim: the next call has it
+                return shown
+        else:
+            # It decided no case whole: none to keep. What the case under way's calls used is
+            # counted first so the exact refusal words are known before releasing the claim (or
+            # replacing it atomically with a pause marker where that case had calls paid for).
+            kept_now, kept = 0, done
+            with tenancy.acting_for(org):
+                unkept = counted(self.store, part.usage, instant)
+            if part.paid:
+                refused_paid = end_refusal(kept=kept, kept_now=0, unkept=unkept)
+            self._release(
+                org, job_id, claim, pause=None if refused_paid is None else _pause(refused_paid)
+            )
+        if refused_paid is not None:
+            raise refused_paid
+        ended, turned = part.ended, part.turned
+        if ended is None or (not part.under_way and kept >= total):
+            # Nothing of it was cut: it ended at its time, or a stop came once it had decided
+            # every case the job had left, each whole, and the report is the job's next step.
+            if kept >= total:
+                return self._report(org, job_id, total)
+            assert shown is not None  # a slice that ended at its time decided a case at least
+            return shown
+        if turned is not None:  # its model account's rate limit, at a case's first call
+            if shown is None:  # nothing was paid for: after the provider's time, it goes on
+                raise JobWaiting(turned, done=kept, total=total)
+            # It kept cases: the same time, said beside the job's progress as its save left it.
+            return {**shown, "turned": turned}
+        if isinstance(ended, OutOfTime):  # its own time, at a case's first call
+            # Nothing of that case was paid for, and the slice ends with a wait to ask again, as
+            # one with no time for a case does (`short_s`).
+            answer = shown if shown is not None else {**self._shown(row), "state": RUNNING}
+            return {**answer, "short_s": part.case_s, "ran_out": True, "kept_now": kept_now}
+        # A store busy past its own bound, or the deployment (a `Cut`), at a case's first call or
+        # before its next case: nothing of that case was paid for.
+        raise end_refusal(kept=kept, kept_now=kept_now, unkept=unkept)
+
+    def _give_back(self, part: _Slice) -> None:
+        """Give back the count of the call a slice's model account turned away and the slice
+        did not wait for (`_Slice.turned`): counted before it was sent, as every call is, and
+        never answered, and the job makes it again in a later slice, counted then (the module's
+        docstring). In a transaction of its own, outside the chain's lock, as it was counted
+        (`AuditStore.give_back_call`), before the slice's cases are saved: once the slice's
+        run has ended that count is no call's, whatever becomes of the slice. Its waits end as
+        a first try's do (`FIRST_TRY_S`), so it takes next to nothing of the time the cases'
+        save has; a store too busy for it leaves the count spent."""
+        turned = part.turned
+        counted = None if turned is None else turned.counted
+        if not isinstance(counted, Counted):
+            return
+        with suppress(Unavailable), within(time.monotonic() + FIRST_TRY_S):
+            self.store.give_back_call(counted)
+
+    def _keep(
+        self,
+        org: str,
+        job_id: str,
+        claim: str,
+        done: int,
+        whole: _Whole,
+        usage: Mapping[str, Metered],
+        *,
+        pause: str | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Keep a slice's cases with the job, and what its remote calls used in the usage
+        ledger, in one transaction. Whether they were kept, and the job to answer with: as this
+        write left it once kept, read from no later transaction (what it changes of what a job
+        shows is its count of cases decided); as it is when the slice outlived its claim
+        (`_left_to`: another call's now, if that call holds it still), where its calls are
+        counted all the same (they were made), and the answer says how many cases it decided
+        and could not keep (`lost`: never "did nothing", re-check 7, n1). Its claim covers its
+        time and every wait of it ends inside it, so this is only reached where something past
+        Mendari's own waits held the slice (a machine too loaded to run it). Where `pause` is set
+        (the slice dropped a case with paid calls), `claim` is updated to `pause` atomically as
+        `claimed_until` is cleared, leaving no window for an unconfirmed caller."""
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
-            if row["claim"] != claim:  # this slice outlived its claim: the next call has it
-                return self._shown(row)
-            kept = json.loads(row["lines"]) + lines
-            timing = json.loads(row["latencies"] or "[]") + latencies
+            _add_usage(db, org, "evaluation", usage)
+            if row["claim"] != claim:
+                return False, self._left_to(row, lost=len(whole.lines))
+            kept = json.loads(row["lines"]) + whole.lines
+            timing = json.loads(row["latencies"] or "[]") + whole.latencies
             db.all(
                 "UPDATE store_jobs SET done = ?, lines = ?, latencies = ?, header = ?, "
-                "claim = NULL, claimed_until = NULL WHERE id = ?",
-                (done + len(lines), _canonical(kept), _canonical(timing),
-                 row["header"] or _canonical(header), job_id),
+                "claim = ?, claimed_until = NULL WHERE id = ?",
+                (done + len(whole.lines), _canonical(kept), _canonical(timing),
+                 row["header"] or _canonical(whole.header), pause, job_id),
             )  # fmt: skip
-        if done + len(lines) >= total:  # the last slice's header lists the manifest's order
-            return self._finish(org, job_id, list(header["questions"]))
-        return self.job(org, job_id)
+        return True, {**self._shown(row), "done": done + len(whole.lines)}
+
+    def _release(self, org: str, job_id: str, claim: str, *, pause: str | None = None) -> None:
+        """Give back the claim of a slice that kept nothing, so that the next call takes it at
+        once (another instance's, when a stop cut it: a last step, given 2 s at the least past
+        the drain, `db.last_step`); a store too busy for that lets the claim expire instead.
+        Where `pause` is set, atomically replaces the active claim with the pause marker while
+        clearing `claimed_until`, only if this slice still owns `claim`."""
+        with suppress(Unavailable), last_step(), self.store._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE store_jobs SET claim = ?, claimed_until = NULL "
+                "WHERE id = ? AND org = ? AND claim = ?",
+                (pause, job_id, org, claim),
+            )
 
     def _slice(
-        self, org: str, row: Mapping[str, Any], done: int, total: int
-    ) -> tuple[list[dict[str, Any]], dict[str, Any], list[int], list[str]]:
-        """Decide the next cases (one at least) within `SLICE_SECONDS`: their ledger lines (models
-        named), the ledger's header, each decision's latency, and the cases' own ids."""
+        self, org: str, row: Mapping[str, Any], done: int, total: int, ends: float
+    ) -> _Slice:
+        """Decide the next cases within `SLICE_SECONDS`, inside the slice's own time, which ends at
+        `ends` (the job's clock) and which its claim covers whole (the module's docstring).
+
+        **A slice never throws away a case it decided whole** (re-check 8, R8-2). Whatever ends
+        it before its time (`_Slice.ended`: its model account's rate limit, its own time at a
+        wait on its database, a store busy past its own bound, a stop, connections all in use, a
+        host short of what a connection needs, a daily count it keeps run out, its way out or its
+        own account refused), it decides no case after the one under way, and that case only is
+        not among its cases (`_Slice.under_way`), what its calls used counted all the same: its
+        figures would count the call the deployment stopped as an answer that failed. Every case
+        before it was decided whole, one after another, with no call of it stopped, and is
+        kept (`advance`). A case is decided whole when its decision returns with its run not
+        cut: where the process was told to stop meanwhile, only if it returned before the
+        stop's drain ended, since a call under way at the signal is cut at the drain's end,
+        which no failure tells from the agent's own time.
+
+        Its time holds every wait of it (re-check 7, R7-1). A case is started only where its
+        agent's whole deadline, a first try of a wait for its own first waits (`WAIT_ROOM_S`)
+        and the room its last steps keep (`SAVE_ROOM_S`) still end inside it (re-check 8,
+        R8-1): where not even the first fits, the slice decides none (`_Slice.short_s`). Each of
+        its waits of Mendari's own ends early enough that the case under way, its agent's side
+        whole after it, still does (`room`): the database's, which `within` ends by then, and a
+        quota's alert's (`db.time_left`). A wait on the database that the slice's time ends
+        before the store's own bound would have is that time's, `OutOfTime`, never a busy
+        store's: the slice ends at the case under way (`advance`). A wait for its model account
+        is made where it fits and leaves the case a first try of a wait after it (`fits`):
+        where it does not, the slice ends at the case that was turned away.
+
+        Before its first case, its reads have the slice's whole time less its last steps: the
+        slice's time can end one only once the store has kept the slice waiting for over four
+        and a half minutes, which is a busy store's, said as one (`advance`, `_busy_step`)."""
+        case_s = 0.0  # what a case may take: its agent's whole deadline, once that is known
+
+        def room() -> float:
+            """What the slice's waits of Mendari's own may still take now: its time, less its
+            last steps' room, less what the decision under way still owes its agent
+            (`deadline.agents_left`; between two cases, a whole deadline)."""
+            owed = deadline.agents_left()
+            agents = case_s if owed is None else max(owed, 0.0)
+            return ends - self.clock() - SAVE_ROOM_S - agents
+
+        # What it reads first: whether a case then still fits is asked after (`fits_a_case`).
+        with within(lambda: time.monotonic() + room()):
+            target = self._agent(org, row)
+            data = self._dataset(org, target, json.loads(row["dataset"]))
+            if data.sha256 != row["dataset_sha256"]:
+                raise StoreError("the job's dataset changed since it was created")
+            decision = self.decision_for(target, json.loads(row["config"])["variants"])
+        case_s = decision.deadline_s or 0.0
+        started = self.clock()
+        results: list[DecisionResult] = []
+        under_way: DecisionResult | None = None  # the case it ended at, which is not kept
+        held_s = 0.0  # the waits it made part-way through a case past its first 20 s
+        gave_up: Literal["refusal", "patience", "time"] = "refusal"
+
+        def fits(seconds: float, mid_case: bool) -> bool:
+            """Whether the slice waits `seconds` for its model account now (`Run.fits`): the
+            case, its wait made, keeps a first try of a wait for the waits it makes after it."""
+            nonlocal held_s, gave_up
+            inside = self.clock() + seconds <= started + SLICE_SECONDS
+            if not inside and not mid_case:
+                return False  # nothing of the case is paid for: the slice ends here
+            if not inside and held_s + seconds > REQUEST_PATIENCE_S:
+                gave_up = "patience"  # as long as a request may wait in all (`harness.py`)
+                return False
+            if seconds + WAIT_ROOM_S > room():
+                gave_up = "time"  # the case, its wait made, would end past the slice's time
+                return False
+            if not inside:
+                held_s += seconds
+            return True
+
+        def fits_a_case() -> bool:
+            """Whether a case begun now ends inside the slice's time, its first waits, its
+            agent's whole deadline and the last steps' room after it."""
+            return ends - self.clock() - SAVE_ROOM_S - WAIT_ROOM_S >= case_s
+
+        if not fits_a_case():
+            return _Slice(None, {}, decision.deadline_s, short_s=case_s + WAIT_ROOM_S + SAVE_ROOM_S)
+        with (
+            measuring(waits=True, fits=fits) as run,
+            within(lambda: time.monotonic() + room(), own=True),
+        ):
+            for record in data.records[done:total]:
+                if run.cut_short() is not None:  # told to stop since the case before
+                    break
+                if results and self.clock() - started > SLICE_SECONDS:
+                    break
+                if results and not fits_a_case():
+                    break
+                result = decision.decide(record["input"])
+                if run.cut is not None or _drained():
+                    under_way = result  # cut as it was decided: not among its cases
+                    break
+                results.append(result)
+        ended = run.cut_short()
+        usage = usage_of([*results, *([] if under_way is None else [under_way])])
+        whole = None
+        if results:
+            part = replace(data, records=data.records[done : done + len(results)])
+            built = ledgers.build(decision, part, results)
+            ids = [str(record.get("id")) for record in part.records]
+            latencies = [int(r.latency_ms) for r in results]
+            whole = _Whole(_lines(built), built.header, latencies, ids)
+        paid = under_way is not None and run.paid_calls(under_way.usage) > 0
+        return _Slice(
+            whole,
+            usage,
+            decision.deadline_s,
+            ended=ended,
+            under_way=under_way is not None,
+            paid=paid,
+            gave_up=gave_up,
+        )
+
+    def _agent(self, org: str, row: Mapping[str, Any]) -> Agent:
+        """The agent a job runs, when it is still the one the job was made for: each slice
+        decides with it, and the report reads its manifest's question order. One that is gone
+        (a draft withdrawn, an agent no longer served here) or changed since is a `StoreError`,
+        the job's own reason to fail (`_fail`)."""
         named = json.loads(row["target"])
         target, _ = self._target(org, *_named(named))
         if target.digest != named["digest"]:
             raise StoreError("the agent this job runs is no longer the one it was created for")
-        data = self._dataset(org, target, json.loads(row["dataset"]))
-        if data.sha256 != row["dataset_sha256"]:
-            raise StoreError("the job's dataset changed since it was created")
-        decision = self.decision_for(target, json.loads(row["config"])["variants"])
-        started = self.clock()
-        results: list[DecisionResult] = []
-        for record in data.records[done:total]:
-            if results and self.clock() - started > SLICE_SECONDS:
-                break
-            results.append(decision.decide(record["input"]))
-        part = replace(data, records=data.records[done : done + len(results)])
-        built = ledgers.build(decision, part, results)
-        ids = [str(record.get("id")) for record in part.records]
-        return _lines(built), built.header, [int(r.latency_ms) for r in results], ids
+        return target
 
-    def _finish(self, org: str, job_id: str, order: Sequence[str]) -> dict[str, Any]:
-        """Write the report of a job whose every case is decided, once, in one transaction with
-        the job's own state. `order` is the manifest's question order."""
+    def _report(self, org: str, job_id: str, total: int) -> dict[str, Any]:
+        """The step of a job whose every case is kept: its report (`_finish`), whichever call
+        finds it so. The call that kept the last cases comes here, and so does any later one
+        when that call met a busy store at the report, or ended before it: it has nothing to
+        decide, so it claims and runs no slice (re-check 5, R5-1: such a call asked a slice
+        that had decided nothing for the report's question order, and failed for good).
+
+        The models of the report's ledger are numbered reading each case's answers in the
+        manifest's question order, which is the job's own agent's (`_agent`): never what a
+        slice happened to decide. A job whose agent is gone or changed by then cannot be
+        reported as what it was made for: it is failed with that reason, as a slice that finds
+        the same fails it, where a refusal would be met again by every later call and the job
+        never end.
+
+        A busy store met here is the job's to say, in its own words (`_busy_step`): the call
+        may be the one that kept the last cases, of which "nothing was changed" is false, and
+        whichever call it is, the job keeps its `total` cases and takes this step when it is
+        advanced again (re-check 6, n4)."""
+        cannot: str | None = None  # why the job cannot be reported, once that is known
+        try:
+            with self.store._db.session(exclusive=False) as db:
+                row = self._row(db, org, job_id)
+            if row["state"] != RUNNING or row["report_id"] is not None:
+                return self._shown(row)
+            try:
+                order = list(self._agent(org, row).manifest.questions)
+            except Unavailable:
+                raise
+            except MendariError as error:
+                cannot = str(error)
+                return self._fail(org, job_id, None, cannot)
+            return self._finish(org, row, order)
+        except StoreBusy as busy:
+            raise _busy_step(busy, total, total, cannot=cannot) from None
+
+    def _finish(self, org: str, row: Mapping[str, Any], order: Sequence[str]) -> dict[str, Any]:
+        """Write the report of a job whose every case is decided (`row`, as just read), once,
+        in one transaction with the job's own state, and answer the job as that write left it
+        (`RETURNING`, as `_fail` does: no later read, which a busy store could refuse a call
+        whose job is done). `order` is the manifest's question order."""
         from mendari.evals import metrics
 
-        with self.store._db.session(exclusive=False) as db:
-            row = self._row(db, org, job_id)
-        if row["state"] != RUNNING or row["report_id"] is not None:
-            return self._shown(row)
+        job_id = str(row["id"])
         header, total = json.loads(row["header"]), int(row["total"])
         n = int(row["dataset_cases"])
         joined = _joined(header, json.loads(row["lines"]), n, None if total == n else total, order)
@@ -298,23 +860,39 @@ class JobStore:
                 return self._shown(row)
             recorded = self.store.report_record(report, org)
             self.store._insert_report(db, report, run, recorded, org, joined.dumps(), None)
-            db.all(
+            (done,) = db.all(
                 "UPDATE store_jobs SET state = ?, report_id = ?, finished_at = ?, lines = ?, "
-                "claim = NULL, claimed_until = NULL WHERE id = ?",
+                "claim = NULL, claimed_until = NULL WHERE id = ? RETURNING *",
                 (DONE, run["id"], _now(), "[]", job_id),
             )
-        return self.job(org, job_id)
+        return self._shown(done)
 
-    def _fail(self, org: str, job_id: str, claim: str, why: str) -> dict[str, Any]:
-        with self.store._db.session(exclusive=True) as db:
+    def _fail(self, org: str, job_id: str, claim: str | None, why: str) -> dict[str, Any]:
+        """Write the job failed, for a reason of its own (`why`: its agent or its dataset changed
+        since it was made), unless another call holds its slice now or ended the job meanwhile,
+        and answer from that transaction: the row as its write left it (`RETURNING`), which is
+        what every later read of the job answers. `claim` is the failing slice's own; None for the
+        report's step (`_report`), which holds none and needs none: a job with every case kept
+        has no slice to hold, so a claim still on its row is one nobody gave back, never
+        another call's work. A last step (`db.last_step`), as a claim given back is: a slice
+        that fails as a stop's drain ends still writes it, where it was given a millisecond and
+        the claim held the slice for its whole time."""
+        with last_step(), self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
-            if row["claim"] == claim:
-                db.all(
-                    "UPDATE store_jobs SET state = ?, error = ?, finished_at = ?, claim = NULL, "
-                    "claimed_until = NULL WHERE id = ?",
-                    (FAILED, why[:300], _now(), job_id),
-                )
-        return self.job(org, job_id)
+            if claim is None:
+                its_step = int(row["done"]) >= int(row["total"])
+            else:
+                its_step = row["claim"] == claim
+            if not its_step or row["state"] != RUNNING:
+                # A slice that took the job's step and decided no case: never "did nothing",
+                # said only from a first look (re-check 7, n1). The report's step took no slice.
+                return self._left_to(row, lost=None if claim is None else 0)
+            (failed,) = db.all(
+                "UPDATE store_jobs SET state = ?, error = ?, finished_at = ?, claim = NULL, "
+                "claimed_until = NULL WHERE id = ? RETURNING *",
+                (FAILED, why[:300], _now(), job_id),
+            )
+        return self._shown(failed)
 
     # -- reads -------------------------------------------------------------------------------
 
@@ -323,6 +901,32 @@ class JobStore:
         if found is None:
             raise StoreError("no such job in this organization", 404)
         return found
+
+    def _left_to(
+        self, row: Mapping[str, Any], now: datetime | None = None, *, lost: int | None = None
+    ) -> dict[str, Any]:
+        """The job as `row` holds it, as a call answers that leaves the job to whichever call has
+        it: with how long that call's claim on the job's slice still runs (`held_s`, seconds),
+        where the job has not ended and a claim holds it at `now`. A claim covers its slice
+        whole and is never renewed, so that is how long the slice can be held at the most. Said
+        by the call, never kept with the job: a claim is given back long before it ends.
+
+        Three answers of `advance` that leave a running job to another call are made here, each
+        with what this call did (re-check 7, n1). Its first look found the slice held: it took
+        no step (`lost` None). Or it took the slice and lost it to another call: its slice ran
+        past its claim and decided `lost` cases it could not keep, their calls paid for and
+        counted (`_keep`), or it decided none and would have ended a job its slice no longer
+        held (`_fail`, `lost` 0). Every other answer that leaves such a job as it was says why in
+        words of its own: a slice that had not the time for a case (`short_s`), a refusal."""
+        shown = self._shown(row)
+        if lost is not None:
+            shown["lost"] = lost
+        until = row["claimed_until"]
+        if until is not None and shown["state"] in (QUEUED, RUNNING):
+            held = datetime.fromisoformat(str(until)) - (now or datetime.now(UTC))
+            if held.total_seconds() > 0:
+                shown["held_s"] = held.total_seconds()
+        return shown
 
     def _shown(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {
@@ -352,6 +956,78 @@ class JobStore:
                 "SELECT * FROM store_jobs WHERE org = ? ORDER BY created_at DESC, id", (org,)
             )
         return [self._shown(row) for row in rows]
+
+
+def _pause(refused: Unavailable) -> str:
+    """The pause marker kept in `store_jobs.claim` (with `claimed_until` NULL) when a slice
+    dropped a case with paid calls or could not save paid cases: the refusal's HTTP status,
+    error code, and words."""
+    return _PAUSED + _canonical(
+        {
+            "status": refused.status,
+            "error": type(refused).__name__,
+            "detail": str(refused),
+        }
+    )
+
+
+def _paused(claim: Any) -> JobPaused | None:
+    """The refusal stored in a paused job's `claim`, or None where `claim` is not a pause
+    marker."""
+    if not isinstance(claim, str) or not claim.startswith(_PAUSED):
+        return None
+    data = json.loads(claim[len(_PAUSED) :])
+    return JobPaused(
+        str(data["detail"]),
+        status=int(data["status"]),
+        error=str(data["error"]),
+    )
+
+
+def _drained() -> bool:
+    """Whether the process was told to stop and its drain has ended: a case decided after that
+    may have had a call cut at the drain's end, which no failure tells from the agent's own time
+    (`providers.base.Run.cut_short`), so it is not decided whole."""
+    stops = deadline.stops_at()
+    return stops is not None and time.monotonic() >= stops
+
+
+def _keeps(done: int, total: int) -> str:
+    """What a job keeps when one of its slices is not kept, as that slice's refusal says it: a
+    refusal's words belong to the road, and a job is advanced again from what it decided, where
+    an evaluation by any other road starts over (re-check 5, n4)."""
+    return (
+        f"The job keeps the {done} of {total} cases it has decided: advanced again, it goes on "
+        "from them."
+    )
+
+
+def _busy_step(busy: StoreBusy, done: int, total: int, *, cannot: str | None = None) -> StoreBusy:
+    """A busy store met by a call that has the job's step, as the job says it: what it keeps
+    (`done` of `total` cases) and what advancing it again does. The step is a slice it claimed
+    and could not run (the store refused what the slice reads), or, with every case kept, the
+    report (`JobStore._report`). The same wait, the same `503` to send again (a job's step is
+    repeated harmlessly), and none of any request's words ("Nothing was changed"), which are
+    false of the call that kept the job's last cases before it came to the report (re-check 6,
+    n4). `cannot`: why the job cannot go on, or be reported (its agent or its dataset is gone
+    or changed), where what the store refused was the write that ends it. Each sentence says
+    what this call did and what the next one finds, so it holds whatever another call does
+    meanwhile: the report's step holds no claim, and two calls may be at it together."""
+    kept = f"The job keeps the {done} of {total} cases it has decided"
+    reported = done >= total
+    if cannot is not None:
+        said = (
+            f"{kept} and cannot {'be reported' if reported else 'go on'} ({cannot}), and the "
+            "database was too busy to end it. Advanced again, it is ended, with that reason."
+        )
+    elif reported:
+        said = (
+            f"{kept}, and this call did not write its report: the database was busy. Advanced "
+            "again, it writes its report, or answers the one another call wrote meanwhile."
+        )
+    else:
+        said = f"The database was busy, so this slice of the job did not run. {_keeps(done, total)}"
+    return StoreBusy(busy.wait, message=said)
 
 
 def _named(target: Mapping[str, Any]) -> tuple[str | None, str | None]:

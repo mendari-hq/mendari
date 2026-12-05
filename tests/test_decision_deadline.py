@@ -10,6 +10,7 @@ Connect answer here through `httpx.MockTransport`s: nothing leaves the machine.
 
 from __future__ import annotations
 
+import ast
 import json
 import socket
 import threading
@@ -30,7 +31,7 @@ from mendari.core.spec import Outcome, Priority
 from mendari.errors import MendariError, ProviderError
 from mendari.evals.behaviour_tests import load_cases
 from mendari.parallel import parallel_map
-from mendari.providers import deadline, http, reach
+from mendari.providers import deadline, http, pace, reach
 from mendari.providers.agent import AgentProvider
 from mendari.providers.llm import LlmProvider
 from mendari.server.app import create_app
@@ -273,6 +274,44 @@ def test_the_cpu_budget_is_not_the_deadline(
     assert late.answers["topic"].label == "billing"
 
 
+# -- one clock -----------------------------------------------------------------------------------
+
+
+def clock_imports(module: Any) -> list[tuple[str, str | None]]:
+    """Each name `module` imports from `time`, with the name it is held under, anywhere in its
+    source: `("time", None)` for the module itself."""
+    found: list[tuple[str, str | None]] = []
+    for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found += [("time", name.asname) for name in node.names if name.name == "time"]
+        elif isinstance(node, ast.ImportFrom) and node.module == "time":
+            found += [(name.name, name.asname) for name in node.names]
+    return found
+
+
+def test_the_deadlines_clock_has_one_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every deadline is read on one clock, which `providers/deadline.py` holds under one name,
+    `_now`: a test that moves time replaces it there, and every other module reads it through
+    `deadline.now()`. The module holds no other way to the time. It does not import `time`
+    itself, so nothing in it can read another clock, and a test that replaces another name fails
+    where it patches instead of moving nothing. One moved nothing while the module held both:
+    it replaced the module's `time`, the deadline it meant to move was read on the real clock
+    through `_now`, and its linked reads never met it (`tests/test_epic_data_fit.py`, the
+    suite's one failure at `24423170`). What waits on the deadlines' behalf, a run's pace on its
+    model account (`providers/pace.py`), holds one name the same way, for its sleep, and reads
+    the time on the deadlines' clock only."""
+    assert clock_imports(deadline) == [("monotonic", "_now")]
+    assert deadline._now is time.monotonic and not hasattr(deadline, "time")
+    assert clock_imports(pace) == [("sleep", "_sleep")]
+    assert pace._sleep is time.sleep and not hasattr(pace, "time")
+    real = time.monotonic
+    with deadline.decision_deadline(5):
+        left = deadline.remaining()
+        assert left is not None and 4 < left <= 5
+        monkeypatch.setattr(deadline, "_now", lambda: real() + 7)  # seven seconds on
+        assert deadline.past() and deadline.now() == pytest.approx(real() + 7, abs=1)
+
+
 # -- HTTP --------------------------------------------------------------------------------------
 
 
@@ -288,9 +327,13 @@ def test_post_json_clamps_its_timeout_to_what_remains() -> None:
     with deadline.decision_deadline(5):
         http.post_json(client, URL, {}, headers={}, timeout_s=30)
         http.post_json(client, URL, {}, headers={}, timeout_s=2)
-    assert set(seen[0].values()) == {30}  # outside a decision, as before
-    assert all(0 < step <= 5 for step in seen[1].values())  # connect, read, write, pool
-    assert set(seen[2].values()) == {2}
+    # Connect, read and write; a pooled connection is never waited for (ADR-0029, point 4: each
+    # pool holds one for every call the process may make at once), so its own wait is none.
+    steps = [{k: v for k, v in timeout.items() if k != "pool"} for timeout in seen]
+    assert {timeout["pool"] for timeout in seen} == {0.0}
+    assert set(steps[0].values()) == {30}  # outside a decision, as before
+    assert all(0 < step <= 5 for step in steps[1].values())
+    assert set(steps[2].values()) == {2}
     with deadline.decision_deadline(EXPIRED), pytest.raises(ProviderError) as error:
         http.post_json(client, URL, {}, headers={}, timeout_s=30)
     assert error.value.code == "timeout" and len(seen) == 3  # no request

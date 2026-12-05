@@ -63,7 +63,12 @@ services:
       # A proxy on the host reaches the engine from the network's gateway (below), so that is
       # where X-Forwarded-For is trusted from; a proxy elsewhere: set it in .env.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.0.1}
-    command: ["sh", "-c", "mendari serve --host 0.0.0.0 --port 8000 --db \"$$DATABASE_URL\""]
+    # `exec`, so the stop signal reaches the engine: told to stop, it takes no new connection,
+    # and each decision in flight ends by its drain (MENDARI_DRAIN_S, 30 s unless set in .env),
+    # recorded (ADR-0029).
+    command: ["sh", "-c", "exec mendari serve --host 0.0.0.0 --port 8000 --db \"$$DATABASE_URL\""]
+    # The engine's drain and ten seconds more: change the two together.
+    stop_grace_period: 40s
     ports:
       - "127.0.0.1:8000:8000"  # put your TLS reverse proxy in front
     restart: unless-stopped

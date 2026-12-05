@@ -347,6 +347,19 @@ def _no_postgres_pool_outlives_its_test(monkeypatch: pytest.MonkeyPatch) -> Iter
 
 
 @pytest.fixture(autouse=True)
+def _provider_pools_as_they_were() -> Iterator[None]:
+    """The connections each pool of the providers' clients holds is the process's setting
+    (`providers/http.py` `size_pools`): a server sets it from its slots as it starts, a command
+    from its workers. Each test finds it as the one before found it."""
+    from mendari.providers import http
+
+    before = http.pool_size()
+    yield
+    if http.pool_size() != before:
+        http.size_pools(before)
+
+
+@pytest.fixture(autouse=True)
 def _no_vercel_oidc_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test mints a Vercel OIDC token: without one in the environment, the vercel library
     would mint one through the developer's Vercel CLI login for a linked project (a `.vercel`

@@ -17,7 +17,7 @@
 import { connectionDialog, connectionWords } from "./connection.js";
 import { holdsFor, originBadge, agentOptions } from "./manifest.js";
 import { views, wire } from "./router.js";
-import { $, actionDialog, api, emptyState, esc, focusHeading, icon, may, signedIn, state, time, toast, toastError } from "./ui.js";
+import { $, actionDialog, advanceJob, api, emptyState, esc, focusHeading, icon, jobGoesOn, may, signedIn, state, time, toast, toastError } from "./ui.js";
 
 const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
 const short = (digest) => esc(String(digest ?? "").replace("sha256:", "").slice(0, 12));
@@ -294,6 +294,13 @@ async function evaluate(digest, name) {
     });
     return null;
   }
+  // The job this dialog made, kept while it is open. A job's refusal says to advance it again,
+  // and it keeps every case it decided: pressed again, the dialog's action advances that job,
+  // where it made another, which started over and paid for every case again.
+  let job = null;
+  // Armed only after this dialog showed a `paid_again` refusal for `job`, consumed on the very
+  // first POST of the next explicit press (never on automatic retries or subsequent slices).
+  let confirmPayAgain = false;
   return actionDialog({
     title: `Evaluate ${name}?`,
     body: `<p>The agent decides every case of the dataset here, on this server, and the figures are kept for your organization.
@@ -302,15 +309,64 @@ async function evaluate(digest, name) {
       <select id="evaluate-dataset" name="labelled">${datasets.map((d) => `<option>${esc(d)}</option>`).join("")}</select></div>
       <p class="muted" data-progress aria-live="polite"></p>`,
     action: "Evaluate",
-    run: async (form) => {
+    run: async (form, relabel, pausing) => {
       const progress = form.querySelector("[data-progress]");
-      let job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
-      const id = encodeURIComponent(job.id);
-      for (let i = 0; i < 2000 && (job.state === "queued" || job.state === "running"); i += 1) {
-        progress.textContent = `${job.done} of ${job.total} cases decided…`;
-        job = await post(`/api/store/jobs/${id}/advance`, {});
+      if (!job) {
+        job = await post("/api/store/jobs", { version: digest, dataset: { name: form.labelled.value } });
+        form.labelled.disabled = true; // the job's dataset now: advanced again, it evaluates no other
+        relabel("Advance again");
       }
-      if (job.state !== "done") throw new Error(`The evaluation stopped: ${job.error ?? job.state}.`);
+      const payAgain = confirmPayAgain;
+      confirmPayAgain = false;
+      // The dialog asks for its job while it is open, and only then (`wanted`, before every
+      // advance): closing it while the job waits is how its waits are cancelled. The job keeps
+      // every case it decided, and stays under Results with its own button. Its being open, not
+      // its form in the page: a dialog closed is taken out of the page by its `close` event, a
+      // moment later, and a wait that ends in that moment would ask once more.
+      const wanted = () => form.closest("dialog").open;
+      for (let i = 0; i < 2000 && jobGoesOn(job); i += 1) {
+        const decided = `${job.done} of ${job.total} cases decided`;
+        progress.textContent = `${decided}…`;
+        // At the model account's rate limit the job waits the provider's own time and goes on:
+        // said with how far it is now, where the slice that met the limit kept cases. Where
+        // another call holds its slice, the seconds the server says pass before it is asked again.
+        let next;
+        try {
+          next = await advanceJob(job.id, {
+            waiting: (seconds, now, why) => {
+              const far = now ? `${now.done} of ${now.total} cases decided` : decided;
+              const said = {
+                limit: `Waiting ${seconds} s for the model account's rate limit`,
+                held: `Another call is running this job: asking again in ${seconds} s`,
+                time: `The job's slice had not the time for a case: asking again in ${seconds} s`,
+              }[why];
+              progress.textContent = `${far}. ${said}, while this dialog is open. Cancel stops asking; the job keeps what it decided.`;
+            },
+            before: job,
+            wanted,
+            pausing,
+            payAgain: i === 0 && payAgain,
+          });
+        } catch (error) {
+          if (error.body?.paid_again === true) confirmPayAgain = true;
+          throw error;
+        }
+        if (!next) return null; // closed while it waited: nothing more is asked
+        job = next;
+      }
+      if (jobGoesOn(job)) {
+        // The loop is spent and the job has not ended: it keeps every case it decided, and the
+        // dialog keeps the job. Its action advances it again, where a new job paid for them all.
+        throw new Error(`The evaluation is still running: ${job.done} of ${job.total} cases decided. Advance it again to go on.`);
+      }
+      if (job.state !== "done") {
+        // A job that ended failed is over: the next press makes a new one.
+        const stopped = `The evaluation stopped: ${job.error ?? job.state}.`;
+        job = null;
+        form.labelled.disabled = false;
+        relabel("Evaluate");
+        throw new Error(stopped);
+      }
       toast("Evaluated: its report is kept");
       return job;
     },

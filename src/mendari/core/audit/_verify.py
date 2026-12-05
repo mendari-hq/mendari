@@ -28,7 +28,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.db import Session as _Session
 from mendari.core.phi import token_key
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -201,8 +201,9 @@ class _Verification(_Notes):
         """`verify`, and the last event checked (`seq`, `hash`; None for none)."""
         # Every read is of one snapshot: an event and the rows it is about are committed
         # together, so the rows read are those the events read account for, whatever is written
-        # while the verification runs (the next one checks that).
-        with self._db.snapshot() as db:
+        # while the verification runs (the next one checks that). A named long read (ADR-0029):
+        # it reads the whole chain, and hashes between its statements.
+        with self._db.snapshot(long=True) as db:
             recorded = _checkpoints(db)
             start = recorded[-1] if since_checkpoint and recorded else None
             # The events checked are those up to the head (`top`), read a page at a time
@@ -368,6 +369,8 @@ class _Verification(_Notes):
                 continue
             try:
                 body = self._note_body(row)
+            except Unavailable:
+                raise
             except MendariError:
                 # Unopenable only for want of a key this database held; anything else, a forged
                 # key id included, was altered.

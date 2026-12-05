@@ -25,6 +25,7 @@ from mendari.core.agent import Agent
 from mendari.core.registry import resolve_agent
 from mendari.errors import MendariError
 from mendari.evals.harness import Dataset, resolve_dataset
+from mendari.retrying import Retrying
 from mendari.sandbox import DEMO_AGENT
 from mendari.sandbox.code_systems import CASE_SYSTEM, SANDBOX_TAG
 from mendari.sandbox.fhir_records import message_entries
@@ -130,7 +131,9 @@ def post(fhir: str, bundle: dict[str, Any]) -> None:
 def run_worker(fhir: str, engine: str, *, agent_id: str, interval: float, once: bool) -> None:
     fhir, engine = fhir.rstrip("/"), engine.rstrip("/")
     namespace, name = agent_id.split("/")
-    with httpx.Client(timeout=30) as client:
+    # A busy engine (ADR-0029: a 503 with a Retry-After, its decision not recorded) is asked
+    # again, and so is a FHIR server that says when to.
+    with httpx.Client(timeout=30, transport=Retrying()) as client:
         while True:
             processed = _process_batch(
                 client, fhir, f"{engine}/api/agents/{namespace}/{name}/fhir/decide"

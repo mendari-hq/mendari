@@ -13,14 +13,17 @@ from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequenc
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from jsonschema import ValidationError
 
-from mendari.core import actions, input_schema, tenancy
+from mendari.core import actions, clock, input_schema, tenancy
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
+from mendari.core.audit import Counted
+from mendari.core.db import FIRST_TRY_S, retried, within
 from mendari.core.origin import (
     MAX_BOUNDED_TEXT_CHARS,
     UNAPPROVED,
@@ -47,16 +50,26 @@ from mendari.core.text import well_formed
 from mendari.errors import (
     AgentNotFoundError,
     AgentValidationError,
+    DecisionUnrecorded,
     FhirStructureError,
     HubError,
     MendariError,
     ProviderError,
+    StoreBusy,
 )
-from mendari.providers import Answer, Provider, ProviderInfo, build_provider
+from mendari.providers import Answer, Provider, ProviderInfo, build_provider, deadline
 from mendari.providers.agent import AgentProvider, ConnectionSource
-from mendari.providers.base import METER, OVER_QUOTA, Meter, Metered
+from mendari.providers.base import (
+    METER,
+    OVER_QUOTA,
+    Meter,
+    Metered,
+    count_ran_out,
+    refuse_if_cut,
+    store_busy,
+)
 from mendari.providers.batch import batching
-from mendari.providers.deadline import deadline_until, decision_deadline, due
+from mendari.providers.deadline import deadline_until, due, within_stop
 from mendari.providers.signals import Signals
 from mendari.settings import FhirValidation, decision_deadline_s
 
@@ -238,6 +251,21 @@ class DecisionResult:
 
 # Called the first time an organization reaches one of its daily quotas (org, metric, limit).
 QuotaReached = Callable[[str, str, int], None]
+# What a decision's record is given at the least for its first try, and what it used for its
+# write when it stays unrecorded (ADR-0029): a decision whose remote call was cut at its
+# deadline, or at a stop's drain, reaches its record then, and is still tried. The record and
+# the read that answers it (`db.read_back`) are under the six seconds `mendari serve` waits
+# beyond the drain (`db.FIRST_TRY_S` each, and the pool's check of a connection at worst).
+RECORD_FIRST_S = FIRST_TRY_S
+# Why a remote call was not made when the store was too busy to count its budget.
+BUDGET_BUSY = "its daily budget could not be counted: the database was busy"
+# Read once the models have answered, and been paid for (ADR-0029): a hold, or a registry's
+# approval of a pulled agent, that the store is too busy to read then is taken as the stricter
+# answer, so the decision, recorded, goes to a person rather than being thrown away.
+HOLD_UNREAD = "the holds could not be read (the database was busy), so one is assumed"
+APPROVAL_UNREAD = (
+    "an agent from a registry whose approval could not be read (the database was busy)"
+)
 
 
 class CallBudget:
@@ -249,8 +277,11 @@ class CallBudget:
     A provider over budget fails like any other provider (`budget_exhausted`). A decision over
     its organization's quota fails its remote calls (`quota_exhausted`, `providers/base.py`
     `OVER_QUOTA`): local providers still answer, and the policy holds the decision for a
-    person. `on_quota_reached` hears of each quota once a day per organization: when the call
-    that reaches it is counted.
+    person. `on_quota_reached` hears of each quota when the call that reaches it is counted:
+    once a day per organization, and once more each time that call's count was given back and
+    the quota reached again (an evaluation job at its model account's rate limit, at the
+    quota's last call, each time its account turned that call away:
+    `AuditStore.give_back_call`).
     """
 
     def __init__(
@@ -268,15 +299,52 @@ class CallBudget:
         self.on_quota_reached = on_quota_reached
         self.evaluation = evaluation  # its calls count against `eval_<type>`, never a decision's
 
-    def acquire(self, provider_type: str) -> None:
-        refused = OVER_QUOTA.get()
-        if refused is not None:
-            raise refused
+    def acquire(self, provider_type: str) -> Counted | None:
+        """Count one call of `provider_type` before it is made, or refuse it. What it counted
+        (None: nothing counts this type's calls here), for whoever gives that count back
+        (`AuditStore.give_back_call`)."""
+        over = OVER_QUOTA.get()
+        if over is not None:  # a live decision over its organization's decisions quota
+            raise count_ran_out(over, "decisions")
         metric = f"eval_{provider_type}" if self.evaluation else provider_type
-        if metric in self.org_limits:
-            self._charge_org(metric)
-        if provider_type in self.limits:
-            self.store.consume(provider_type, daily_limit=self.limits[provider_type])
+        org = tenancy.current() or tenancy.DEFAULT_ORG
+        limit = self.org_limits.get(metric)
+        budget = provider_type in self.limits
+        day = clock.today().isoformat()
+        # The store's own time, which in a run that waits is never the service's (ADR-0029,
+        # point 4: `deadline.ours`): a count that is slow and not refused takes nothing from
+        # the call it is for.
+        with deadline.ours():
+            try:
+                # The organization's quota and the deployment's budget in one transaction: a
+                # call either refuses, or a busy store, is counted by neither, since it is
+                # never made.
+                reached = self.store.consume_call(
+                    provider_type,
+                    budget=budget,
+                    daily_limit=self.limits.get(provider_type),
+                    quota=None if limit is None else (org, metric, limit),
+                    day=day,
+                )
+            except StoreBusy as busy:
+                # A call whose budget could not be counted is not made (ADR-0029): the provider
+                # fails as one that cannot answer does, and the decision, recorded, goes to a
+                # person, where the calls already made for it would otherwise be thrown away. A
+                # run (an evaluation's) is not kept at all: it makes no more calls.
+                raise store_busy(busy, BUDGET_BUSY) from None
+            except ProviderError as refused:
+                # A count this deployment keeps ran out (ADR-0029, point 4): the call is not
+                # made. A live decision records the failure and goes to a person; a run (an
+                # evaluation's) is cut, since the calls it had left would read as answers that
+                # failed.
+                metric_ran_out = provider_type if refused.code == "budget_exhausted" else metric
+                raise count_ran_out(refused, metric_ran_out) from None
+        if reached is not None and reached == limit and self.on_quota_reached is not None:
+            self.on_quota_reached(org, metric, limit)
+        if not budget and limit is None:
+            return None  # neither a budget nor a quota counts this type's calls here
+        quota = None if limit is None else (org, metric)
+        return Counted(day, provider_type if budget else None, quota)
 
     def admit_decision(self) -> None:
         """Count one decision against its organization's quota (`quota_exhausted` over it).
@@ -719,7 +787,13 @@ class Decision:
         inputs = well_formed(inputs)  # half a character is read as U+FFFD, wherever it is kept
         unread = tuple(sorted(set(unreadable)))
         unread_reasons = tuple(f"could not read {key}: {reason}" for key, reason in unread)
-        started = time.perf_counter()
+        # Its time, read on the deadlines' clock, and what of it was Mendari's own so far: in a
+        # run that waits, a case's latency counts the agent's side only, as its deadline does
+        # (`providers/deadline.py` `own_s`). A live decision's is the whole, as before.
+        started, own_before = deadline.now(), deadline.own_s()
+        # Until when its record is tried (`_record`): the decision's deadline, an instant of
+        # `time.monotonic`, which starts at the provider loop when nothing started it before.
+        record_until = due_at if due_at is not None else due(self.deadline_s)
         manifest = self.agent.manifest
         if self.store is not None:
             # A store that writes nothing (ADR-0028: an older schema not migrated, or a newer
@@ -812,16 +886,16 @@ class Decision:
                     # The deadline's clock starts here, for this decision's remote calls, or
                     # before its linked reads (`decide_fhir`), which then share it: past it they
                     # fail with `timeout`, and local providers still answer.
-                    started_clock = (
-                        decision_deadline(self.deadline_s)
-                        if due_at is None
-                        else deadline_until(due_at)
-                    )
-                    with started_clock, batching(self.providers.values()):
+                    if due_at is None:
+                        due_at = record_until = due(self.deadline_s)
+                    with deadline_until(due_at), batching(self.providers.values()):
                         for slot, provider in self.providers.items():
                             try:
                                 if stopped is not None:
                                     raise stopped
+                                # A run the deployment cut short (an evaluation's) asks
+                                # nothing more: not its store, nor a provider.
+                                refuse_if_cut()
                                 provider.preflight()
                                 output = provider.answer(inputs)
                             except ProviderError as error:
@@ -847,8 +921,14 @@ class Decision:
                     cost = None
                 expected_scores(manifest, answers)
                 variants = {slot: info.variant for slot, info in self.provider_info.items()}
-                hold = self.hold_source(self.agent) if self.hold_source is not None else None
-                origin_holds = self._origin_holds()
+                try:
+                    hold = self.hold_source(self.agent) if self.hold_source is not None else None
+                except StoreBusy:
+                    hold = HOLD_UNREAD
+                try:
+                    origin_holds = self._origin_holds()
+                except StoreBusy:
+                    origin_holds = [APPROVAL_UNREAD]
                 shadow_note = "shadow mode: held for clinician comparison" if shadow else None
                 hold = "; ".join(filter(None, [*origin_holds, hold, shadow_note])) or None
                 if over_quota is not None:
@@ -902,7 +982,7 @@ class Decision:
             fallback=manifest.policy.fallback if policy.outcome in _FALLBACK else None,
             errors=failures,
             rule=policy.rule,
-            latency_ms=(time.perf_counter() - started) * 1000,
+            latency_ms=max(0.0, deadline.now() - started - (deadline.own_s() - own_before)) * 1000,
             cost_usd=cost,
             input_tokens=tokens_in,
             output_tokens=tokens_out,
@@ -925,8 +1005,45 @@ class Decision:
             outputs=written,
         )
         if self.store is not None:
-            self.store.record(result, inputs, store_input=manifest.audit.store_input)
+            self._record(result, inputs, store_input=manifest.audit.store_input, until=record_until)
         return result
+
+    def _record(
+        self,
+        result: DecisionResult,
+        inputs: Mapping[str, Any],
+        *,
+        store_input: Literal["full", "hash"],
+        until: float | None,
+    ) -> None:
+        """Record a decision that was made (ADR-0029): its result is in memory and its model
+        calls are paid for, so a record that meets a busy store is tried again, after a wait
+        drawn at random, until the decision's deadline (`until`; the process's stop, when that
+        comes first, read again before each try and each wait), and every wait of a try ends by
+        then too (`db.retried`). Still refused: what it used is written to the usage ledger in a
+        session of its own, and `DecisionUnrecorded` is raised (the route answers `503`). The
+        first try, and that write, have `RECORD_FIRST_S` at least: a decision whose remote call
+        was cut at its deadline reaches its record then."""
+        store = self.store
+        assert store is not None
+        instant = None if until is None else partial(within_stop, until)
+        try:
+            retried(
+                lambda: store.record(result, inputs, store_input=store_input),
+                until=instant,
+                first_s=RECORD_FIRST_S,
+            )
+        except DecisionUnrecorded:
+            raise
+        except StoreBusy as busy:
+            unkept = 0
+            try:
+                least = time.monotonic() + RECORD_FIRST_S
+                with within(None if instant is None else max(instant(), least)):
+                    store.add_usage("decision", result.usage)
+            except StoreBusy:
+                unkept = sum(metered.calls for metered in result.usage.values())
+            raise DecisionUnrecorded(result.id, busy.wait, calls_unkept=unkept) from None
 
     def decide_fhir(
         self,

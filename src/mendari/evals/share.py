@@ -36,7 +36,7 @@ from pydantic import (
     model_validator,
 )
 
-from mendari.errors import MendariError
+from mendari.errors import MendariError, Unavailable
 from mendari.evals.ledger import Ledger
 from mendari.evals.result import CONFIDENCE, OUTCOMES, PREDICTED, TRUTH
 from mendari.providers import PROVIDER_TYPES
@@ -616,6 +616,8 @@ def unchanged_by_suppression(report: SiteReportV1) -> bool:
     shared = report.model_dump(mode="json")
     try:
         return suppress(shared) == shared
+    except Unavailable:
+        raise
     except MendariError:
         return False
 
@@ -626,6 +628,8 @@ def adds_up(report: SiteReportV1) -> bool:
     publisher's evaluation, whose counts are not suppressed (`hub/evaluations.py`)."""
     try:
         _add_up(report.model_dump(mode="json"))
+    except Unavailable:
+        raise
     except MendariError:
         return False
     return True

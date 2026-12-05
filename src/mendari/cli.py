@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 import textwrap
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
@@ -20,14 +21,17 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from mendari import __version__
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
-from mendari.core.audit import SYSTEM_ID, AuditStore, break_glass_reason
+from mendari.core.audit import HOLD_TRIES_S, SYSTEM_ID, AuditStore, break_glass_reason
+from mendari.core.db import CHECK_FLOOR_S, FIRST_TRY_S
 from mendari.core.decision import Decision
 from mendari.core.registry import discover, newest, resolve_agent
-from mendari.errors import AgentValidationError, HubError, MendariError
+from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
+from mendari.providers import http as provider_http
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
     daily_limits,
+    decision_deadline_s,
     fhir_validation,
     parse_providers,
     providers_for,
@@ -265,10 +269,12 @@ def cmd_decide(args: argparse.Namespace) -> int:
 
 def cmd_eval(args: argparse.Namespace) -> int:
     from mendari.core.card import benchmark
+    from mendari.errors import EvaluationUnrecorded, usage_said
     from mendari.evals import compare, confidence, gate, operating_point, resolve_dataset
     from mendari.evals.compare import FROM_REGISTRY, not_compared
-    from mendari.evals.harness import evaluation
+    from mendari.evals.harness import evaluation, keep
     from mendari.evals.render import comparison_text, report_markdown, report_text
+    from mendari.settings import decision_deadline_s
 
     if args.json and args.markdown:
         raise MendariError("choose --json or --markdown, not both")
@@ -312,7 +318,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         if args.limit:
             dataset = dataset.head(args.limit)
     workers = args.workers or (8 if decision.is_remote else 1)
-    run = evaluation(decision, dataset, workers=workers, targets=targets)
+    run = evaluation(decision, dataset, workers=workers, targets=targets, store=kept)
     report = run.report
     checked = None
     if stated.stated or held is not None:
@@ -336,16 +342,32 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 comparison = compare(report, baseline, tolerance)
             report["comparison"] = comparison
 
+    ledger_beside = False  # whether a ledger was written beside --out, in ledgers/
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        if not out.exists() or out.is_file():  # a file: its ledger goes beside it, first
+        ledger_beside = not out.exists() or out.is_file()
+        if ledger_beside:  # a file: its ledger goes beside it, first
             _write_ledger(out, run.ledger.dumps(), run.ledger.file_name)
         else:  # a device such as /dev/stdout
             print("note: --out is not a file, so no ledger is written beside it", file=sys.stderr)
         out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if kept is not None:
-        kept.save_report(report, ledger=run.ledger.dumps(), usage=run.usage)
+        # Its calls are paid for: a save that meets a busy store is tried again until the
+        # deployment's decision deadline; still refused, what they used is written and the
+        # command says the run was not kept (ADR-0029), as the evaluation route does, and what
+        # it wrote with --out, an accurate run, which stays.
+        try:
+            keep(kept, run, deadline_s=decision_deadline_s())
+        except EvaluationUnrecorded as refused:
+            if not args.out:
+                raise
+            beside = " (its ledger beside it, in ledgers/)" if ledger_beside else ""
+            raise MendariError(
+                f"The evaluation ran and its report was written to {args.out}{beside}, but the "
+                "database did not keep it: it stayed busy until the run's deadline. "
+                f"{usage_said(refused.calls_unkept)} Run it again with --db to keep it."
+            ) from None
     if publisher_key is not None:
         # Counts only (mendari.publisher-evaluation/1), signed with a namespace key, sent with
         # its publisher token: the registry re-runs a local configuration and refuses counts
@@ -858,16 +880,37 @@ def cmd_written_round_create(args: argparse.Namespace) -> int:
             dataset = dataset.head(args.limit)
         judge = Judge(agent, args.rubric, mode=args.judge)
         workers = args.workers or (8 if decision.is_remote or not judge.canned else 1)
-        run = written.run(decision, dataset, args.rubric, judge=judge, workers=workers)
-        made = store.create_round(
-            args.org,
-            agent,
-            args.rubric,
-            run,
-            sample=args.sample,
-            seed=args.seed,
-            created_by=_command_line_actor(),
-        )
+        # A run the deployment cut short is refused, what its calls used written for the
+        # round's organization (ADR-0029, point 4).
+        with tenancy.acting_for(args.org):
+            run = written.run(
+                decision, dataset, args.rubric, judge=judge, workers=workers, store=store.store
+            )
+        # The run's remote calls are paid for (the judge's, and the agent's where it is remote):
+        # a round that meets a busy store is tried again as a decision's record is, until the
+        # decision deadline; still refused, what the calls used is counted (ADR-0029).
+        from mendari.core.db import retried
+        from mendari.core.decision import RECORD_FIRST_S
+        from mendari.evals.harness import unrecorded
+        from mendari.providers.deadline import due
+
+        try:
+            made = retried(
+                lambda: store.create_round(
+                    args.org,
+                    agent,
+                    args.rubric,
+                    run,
+                    sample=args.sample,
+                    seed=args.seed,
+                    created_by=_command_line_actor(),
+                ),
+                until=due(decision_deadline_s()),
+                first_s=RECORD_FIRST_S,
+            )
+        except StoreBusy as busy:
+            with tenancy.acting_for(args.org):
+                raise unrecorded(store.store, run.usage, busy) from None
     _print_json(made)
     print(
         f"created in {shown}: give its items to graders with "
@@ -1172,6 +1215,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     not_taken = app.state.provider_settings_not_taken
     if args.provider and not_taken:
         raise MendariError(f"--provider settings no served agent takes: {', '.join(not_taken)}")
+    _check_the_drain(app)
     # No uvicorn access log: its line carries the query string (a sign-in callback's code and
     # state, a search's values). Mendari's own access line (server/security_log.py) replaces it.
     _run_server(
@@ -1185,20 +1229,137 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+# How much longer than its drain the server waits for the work in flight at a stop before it
+# cancels what is left (ADR-0029, point 8): the last steps of work kept or cut as the drain ends,
+# two at most for a request (a decision's record and the read that answers it, or the write of
+# what an unrecorded one used; a slice's cases' usage and its claim given back), each given its
+# first try (`FIRST_TRY_S`, 2 s) and the pool's check of a connection half a second more at worst
+# (`CHECK_FLOOR_S`), and a second for the request to answer: six seconds. The site's container
+# is given the drain plus ten.
+DRAIN_MARGIN_S = 2 * (FIRST_TRY_S + CHECK_FLOOR_S) + 1.0
+
+
+def _check_the_drain(app: Any) -> None:
+    """The drain (`MENDARI_DRAIN_S`) against what a decision in flight when the server is told to
+    stop may still take (ADR-0029): its remote call under way (`app.state.longest_call`, each
+    held to the decision's deadline), or its wait on the database under way
+    (`app.state.longest_wait`), each of which keeps the time it began with; what begins after
+    the stop ends with the drain. A drain the operator set shorter than either stops `mendari
+    serve` before it listens: a decision would be cut, unrecorded. The default drain shorter
+    than either is said on stderr, with what to set: a deployment that never set one (no
+    release before 0.2.2 had one) still starts. 0, no drain, waits as long as the work takes."""
+    from mendari import settings
+
+    stop = app.state.stop
+    if not stop.drain_s:
+        return
+    # A wait whose bound is off is the database's own, which may have none: no drain covers it,
+    # and nothing below counts it. Said, never refused: off is how a bound that proves wrong in
+    # production is taken off, which a refusal would turn into a server that does not start.
+    for setting, what in getattr(app.state, "unbounded_waits", ()):
+        print(
+            f"note: {setting} is 0 (off): a decision waiting for {what} when the server is told "
+            "to stop has no bound of Mendari's, and waits as long as the database lets it: no "
+            "drain covers it, and one still waiting six seconds after the drain is cut, "
+            f"unrecorded (`stop.cut`). Set {setting} again for the drain to cover it",
+            file=sys.stderr,
+        )
+    longer = [
+        (needed, what)
+        for needed, what in (
+            (app.state.longest_call, "call an agent served here may make"),
+            (
+                app.state.longest_wait,
+                "wait on the database a decision may have under way when the server is told to "
+                "stop",
+            ),
+        )
+        if needed is not None and needed.seconds > stop.drain_s
+    ]
+    if not longer:
+        return
+    needed, what = max(longer, key=lambda item: item[0].seconds)
+    # The container's grace period: the drain and ten seconds more, and a wait before the stop
+    # signal on top, which counts against it too (the Kubernetes example's `preStop`).
+    grace = (
+        f"give the container {needed.seconds + 10:g} s to stop ({needed.seconds + 15:g} s on the "
+        "Kubernetes example, whose preStop waits 5 s first)"
+    )
+    if settings.drain_set():
+        raise MendariError(
+            f"MENDARI_DRAIN_S ({stop.drain_s:g} s) is shorter than the longest {what}, "
+            f"{needed.seconds:g} s ({needed.whose}): a decision under way when the server is "
+            "told to stop keeps that time, and would be cut, unrecorded. Set MENDARI_DRAIN_S to "
+            f"{needed.seconds:g} or more and {grace}, or MENDARI_DRAIN_S to 0 to wait as long "
+            "as the work takes"
+        )
+    print(
+        f"note: the drain (MENDARI_DRAIN_S, unset: {stop.drain_s:g} s) is shorter than the "
+        f"longest {what}, {needed.seconds:g} s ({needed.whose}): a decision under way when the "
+        "server is told to stop would be cut, unrecorded. To give it that time, set "
+        f"MENDARI_DRAIN_S to {needed.seconds:g} and {grace}",
+        file=sys.stderr,
+    )
+
+
+def _server(app: Any, host: str, port: int, **options: Any) -> Any:
+    """The uvicorn server `_run_server` runs. At the stop signal uvicorn takes no new connection
+    (it closes its listener at once), and the app's stop begins (`server/readiness.py` `Stop`,
+    ADR-0029): every decision's deadline falls when the drain (`MENDARI_DRAIN_S`) ends. uvicorn
+    waits for the work in flight the drain and `DRAIN_MARGIN_S` more at most, then cancels what
+    is left, and the security log says how many requests it cut (`stop.cut`): their callers get
+    uvicorn's own 500, no answer of Mendari's, and a thread cannot be stopped, so what one was
+    doing ends with the process. A drain of 0 waits as long as the work takes, as before."""
+    import uvicorn
+
+    stop = getattr(app.state, "stop", None)  # the registry's own app has none
+    drain_s = 0.0 if stop is None else stop.drain_s
+
+    class Draining(uvicorn.Server):
+        def handle_exit(self, sig: int, frame: Any) -> None:
+            if stop is not None:
+                stop.begin()
+            super().handle_exit(sig, frame)
+
+        async def shutdown(self, sockets: list[Any] | None = None) -> None:
+            running = set(self.server_state.tasks)  # the requests in flight at the stop
+            await super().shutdown(sockets)
+            # Those not done by now were cancelled at the end of the wait (a request's thread
+            # runs on: its task ends with it, if the process lasts that long).
+            cut = [task for task in running if not task.done() or task.cancelled()]
+            if cut:
+                from mendari.server import security_log
+
+                security_log.event("stop.cut", outcome="error", count=len(cut))
+
+    config = uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        timeout_graceful_shutdown=round(drain_s + DRAIN_MARGIN_S) if drain_s else None,
+        **options,
+    )
+    return Draining(config)
+
+
 def _run_server(app: Any, host: str, port: int, **options: Any) -> None:
     """uvicorn, whose failure to start (a port in use, a host it cannot bind) is one line and
     exit 1 like any other error, not its own exit code."""
-    import uvicorn
-
+    server = _server(app, host, port, **options)
+    refused = MendariError(
+        f"could not listen on {host}:{port} (in use, or not allowed here): choose another "
+        "--port or --host"
+    )
     try:
-        uvicorn.run(app, host=host, port=port, log_level="info", **options)
+        server.run()
+    except KeyboardInterrupt:
+        pass
     except SystemExit as stop:
         if stop.code not in (None, 0):
-            raise MendariError(
-                f"could not listen on {host}:{port} (in use, or not allowed here): choose another "
-                "--port or --host"
-            ) from None
-        raise
+            raise refused from None
+    if not server.started:
+        raise refused
 
 
 def cmd_migrate(args: argparse.Namespace) -> int:
@@ -1325,43 +1486,52 @@ def _probe(
 ) -> tuple[bool, bool]:
     """(the database has Mendari's `tables`, they hold anything: a decision, a deployment or a
     hold, or a row of `also`'s tables that it has), read without writing: nothing is created or
-    migrated in a database that is not Mendari's."""
-    tables = tables or _MENDARI_TABLES
-    if target.startswith(("postgres://", "postgresql://")):
-        import psycopg
+    migrated in a database that is not Mendari's. A read of its own with the deployment's
+    bounds (ADR-0029: on Postgres, `core/db.py` `reading`), which asks whether a table holds a
+    row, never how many."""
+    from mendari.settings import database_bounds
 
-        with psycopg.connect(target) as connection:
-            found = connection.execute(
-                "SELECT count(*) FROM unnest(%s::text[]) AS t WHERE to_regclass(t) IS NOT NULL",
-                (list(tables),),
-            ).fetchone()
-            if not found or found[0] != len(tables):
+    tables = tables or _MENDARI_TABLES
+    names = [*tables, *(table for table in also if table not in tables)]
+    if target.startswith(("postgres://", "postgresql://")):
+        from mendari.core.db import reading
+
+        with reading(target) as db:
+            present = {
+                row["name"]
+                for row in db.all(
+                    "SELECT t AS name FROM unnest(?::text[]) AS t WHERE to_regclass(t) IS NOT NULL",
+                    (names,),
+                )
+            }
+            if not set(tables) <= present:
                 return False, False
-            present = [
-                table
-                for table in also
-                if (connection.execute("SELECT to_regclass(%s)", (table,)).fetchone() or (None,))[0]
-            ]
-            rows = sum(
-                (connection.execute(f"SELECT count(*) FROM {table}").fetchone() or (0,))[0]
-                for table in (*tables, *present)
+            row = db.one(
+                "SELECT "
+                + " OR ".join(f"EXISTS (SELECT 1 FROM {name})" for name in names if name in present)
+                + " AS held"
             )
-        return True, rows > 0
+        return True, bool(row and row["held"])
     import sqlite3
 
     # as_uri() escapes what a URI would read otherwise ("#", "?", "%", spaces).
-    lite = sqlite3.connect(Path(target).resolve().as_uri() + "?mode=ro", uri=True)
+    lite = sqlite3.connect(
+        Path(target).resolve().as_uri() + "?mode=ro",
+        uri=True,
+        timeout=database_bounds().sqlite_busy_s,
+    )
     try:
-        names = {
+        found = {
             row[0] for row in lite.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        if not set(tables) <= names:
+        if not set(tables) <= found:
             return False, False
-        rows = 0
-        for table in (*tables, *(table for table in also if table in names)):
-            counted = lite.execute(f"SELECT count(*) FROM {table}").fetchone()
-            rows += counted[0] if counted else 0
-        return True, rows > 0
+        held = any(
+            lite.execute(f"SELECT EXISTS (SELECT 1 FROM {name})").fetchone()[0]
+            for name in names
+            if name in found
+        )
+        return True, held
     finally:
         lite.close()
 
@@ -1373,11 +1543,23 @@ def _hold_store(target: str | None) -> tuple[AuditStore, str]:
     is created in it). A Mendari store nothing has used yet is held all the same: a backup made
     before the first decision, restored, would otherwise start automating once served (the
     one-machine install's restore holds it). Returns it and its name as shown (no password)."""
+    target, shown = _hold_target(target)
+    return AuditStore(target), shown
+
+
+def _hold_target(target: str | None) -> tuple[str, str]:
+    """The deployment's database for the break-glass, as `_hold_store` checks it, without
+    opening it: the target, and its name as shown (no password)."""
+    target = _given_target(target)
+    return target, _servers_database(target, used=False)
+
+
+def _given_target(target: str | None) -> str:
+    """The database a break-glass command was given: `--db`, else `DATABASE_URL`."""
     target = target or os.environ.get("DATABASE_URL", "").strip() or None
     if target is None:
         raise MendariError("give --db (the server's database) or set DATABASE_URL")
-    shown = _servers_database(target, used=False)
-    return AuditStore(target), shown
+    return target
 
 
 def _servers_database(
@@ -1397,6 +1579,8 @@ def _servers_database(
         raise MendariError(f"no database at {shown}: give the server's --db")
     try:
         mendari, held = _probe(target, tables or _MENDARI_TABLES, also)
+    except Unavailable:
+        raise  # the database is busy: the command says so, and the break-glass tries again
     except Exception as error:
         raise MendariError(f"cannot read {shown} ({type(error).__name__})") from None
     if not mendari:
@@ -1416,21 +1600,50 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
     Running servers see it within a few seconds."""
     if args.digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest):
         raise MendariError("--digest is an agent's digest (sha256:<64 hex>)")
-    store, shown = _hold_store(args.db)
-    if args.agent is not None:
-        served = {d["agent_digest"] for d in store.deployments(args.agent, limit=1000)}
-        if not served:
-            raise MendariError(f"{shown} has never served {args.agent}")
-        if args.digest is not None and args.digest not in served:
-            raise MendariError(f"{shown} has never served {args.agent} at {args.digest}")
+    target = _given_target(args.db)
+    shown = _shown(target)
     org = None if args.all_orgs else args.org
-    hold = store.hold_automation(
-        org=org,
-        agent_id=args.agent,
-        agent_digest=args.digest,
-        reason=args.reason,
-        set_by=_command_line_actor(),
-    )
+    refused: list[StoreBusy] = []
+
+    def held() -> dict[str, Any]:
+        # Read, opened and held in each try: a read of what the database holds (`_probe`) or an
+        # open that meets a busy store (a table held whole, the schema's lock, which is the
+        # chain's) is tried again as the hold is, never the end of the command; and each of
+        # their waits ends by the end of the tries (`retried`), so the command takes the hold's
+        # time at most.
+        try:
+            _servers_database(target, used=False)
+            with AuditStore(target) as store:
+                if args.agent is not None:
+                    served = {d["agent_digest"] for d in store.deployments(args.agent, limit=1000)}
+                    if not served:
+                        raise MendariError(f"{shown} has never served {args.agent}")
+                    if args.digest is not None and args.digest not in served:
+                        raise MendariError(
+                            f"{shown} has never served {args.agent} at {args.digest}"
+                        )
+                return store.hold_automation(
+                    org=org,
+                    agent_id=args.agent,
+                    agent_digest=args.digest,
+                    reason=args.reason,
+                    set_by=_command_line_actor(),
+                )
+        except StoreBusy as busy:
+            if not refused:
+                print(
+                    f"the database is busy: trying the hold again for up to {HOLD_TRIES_S:g} s",
+                    file=sys.stderr,
+                )
+            refused.append(busy)
+            raise
+
+    # Stopping automation is the one write that is never shed (ADR-0029): a database too busy to
+    # take it now is asked again, as the route that sets a hold asks, for HOLD_TRIES_S from the
+    # first try.
+    from mendari.core.db import retried
+
+    hold = retried(held, until=time.monotonic() + HOLD_TRIES_S)
     _print_json(hold)
     print(f"held in {shown}", file=sys.stderr)
     return 0
@@ -1893,6 +2106,8 @@ def cmd_sandbox_pilot_check(args: argparse.Namespace) -> int:
         result = pilot_check.run(
             engine=args.engine, messages=args.messages, agent=args.agent, approve=args.approve
         )
+    except Unavailable:
+        raise
     except MendariError as failure:
         print(f"pilot-check: {failure}", file=sys.stderr)
         return 1
@@ -2048,6 +2263,8 @@ def _registry_checkpoint(
         )
     try:
         stated_head(statement, None if public_key is None else load_public(public_key))
+    except Unavailable:
+        raise
     except MendariError as error:
         raise MendariError(f"{flag}: {error}") from None
     return statement
@@ -2735,6 +2952,8 @@ def _registry_client(args: argparse.Namespace) -> Any:
         try:
             saved_url, saved_token = default_registry()
             token = saved_token if saved_url == args.registry.rstrip("/") else None
+        except Unavailable:
+            raise
         except MendariError:
             pass
     else:
@@ -5239,6 +5458,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = build_parser().parse_args(arguments)
         if tenancy.is_blank(getattr(args, "org", None)):
             raise MendariError("--org names an organization: it is never empty")
+        _pools_for(args)
         code = int(args.handler(args))
         sys.stdout.flush()  # here, where a closed pipe is caught, not at interpreter exit
         return code
@@ -5264,6 +5484,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     finally:
         quiet()
+
+
+def _pools_for(args: argparse.Namespace) -> None:
+    """A command that decides on `--workers` threads makes as many remote calls at once: each pool
+    they go out through holds a connection for every one where that is more than it holds by
+    default, so that no call waits for one (ADR-0029, point 4; a server's are its slots')."""
+    workers = getattr(args, "workers", None)
+    if isinstance(workers, int) and workers > provider_http.DEFAULT_POOL_SIZE:
+        provider_http.size_pools(workers)
 
 
 _DEBUG_ON = ("1", "on", "true", "yes")

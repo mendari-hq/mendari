@@ -1,5 +1,508 @@
 # Lessons
 
+## 2026-12-04 - process
+
+### What happened
+The eleventh fix round changed the record (the runbook, the ADR, the guides) after its first
+whole run of the suite, ran only the tests of its own areas, and pushed. CI's full suite failed
+on the runbook's test (`tests/test_runbook_reasons.py`), which reads the runbook's entry for
+`eval.unrecorded` for a sentence the change had moved and begun with a capital.
+
+### Root cause
+Tests here read the record's words (the runbook's entries, the vocabulary, the API examples, the
+site), and a change of words was treated as one no test reads.
+
+### Rule
+After a change to the record, run the whole suite before calling it done, as after a change to
+the code: a commit of words only is still a commit the suite holds.
+
+### Verification
+The hand-over's final checks run the whole suite at the head that holds the round's last change
+of words.
+
+## 2026-12-04 - testing
+
+### What happened
+The eleventh fix round's proof took out each part of its change, and its first run found three
+that no test failed for. One (a plain SQLite session's write) had no test, and got one. Two had a
+test meant for them. A test of a database wait with no bound of its own accepted either the
+lock's or the statement's timeout as the one that ended it; on Postgres both were set to the
+same instant, the server named the statement, whose own bound was on, and the part about the
+lock's bound being off was never reached. And the console's memory of the jobs it runs was
+tested only through a page loaded anew, which starts that memory empty, so a run that never left
+it passed.
+
+### Root cause
+A test that accepts two outcomes holds neither branch on its own, and which one a run takes was
+not the test's to choose. A test that reloads the page between two acts sees none of what a
+module remembers between them.
+
+### Rule
+Where a test accepts more than one outcome, set it up so that every outcome it accepts takes the
+branch it is about (here: both bounds off, so either timeout is the instant's alone). A test of
+what the console keeps between two acts makes both in the same page, with no reload between.
+
+### Verification
+The proof (`mutations.py` in the hand-over) takes each part out and names the test that fails:
+`an-off-bound-is-never-the-instant-s` (Postgres) and `running-job-never-done` are PROVEN by
+`test_a_wait_with_no_bound_of_its_own_or_for_the_chain_s_lock_is_its_time_s_too` and
+`test_leaving_the_results_view_while_its_job_waits_stops_the_job_s_button`.
+
+## 2026-12-04 - architecture
+
+### What happened
+Re-check 8 found two ways a job's slice was cut and its cases paid for twice (R8-1, R8-2). A
+slice the deployment cut (a busy store, a stop, connections, the host) kept none of the cases it
+had decided whole, and answered a `503` with a `Retry-After`, which the console sends again by
+itself: the next slice paid for those cases again. Only the account's rate limit kept the cases
+before the case under way, because its round had asked for it; each other way had been reviewed
+for whether the run was marked, never for what the slice threw away. And the tenth round gave
+the slice's time a bound on every wait of a case without keeping that case room for its own
+waits, so the slice's time, not the store, cut the case begun last, as "the database was busy".
+
+### Root cause
+One rule ("a run the deployment cut short is never kept") was right for a single run's report,
+which is one whole, and carried over to a slice, whose cases are each whole, without asking
+which of them the cut touched. And a bound was added (the slice's time) without telling its
+running out apart from the bound that was already there (the store's), so the old answer, and
+its old words, were given for a new cause.
+
+### Rule
+Where work is kept in parts, a failure throws away the part it touched and no other: keep every
+part finished before it, and hold that with one test over every way the work can end early,
+listed from the code (every cause that marks it), not from the review. Where a new bound is laid
+over an old one, its running out is told apart at the place the wait is bounded (which bound was
+the binding one as the wait began), and answered in its own words. An answer that a client acts
+on by itself (`Retry-After`, a `held` wait) is given only where acting on it costs nothing
+already paid; where a concurrent state change can turn an already-invited retry into a paid
+re-run (such as a held slice dropping a case with paid calls), the server itself must refuse any
+unconfirmed follow-up rather than relying on the earlier answer alone.
+
+### Verification
+`tests/test_slice_ends.py` and `tests/browser/test_slice_ends.py`: every way a slice ends early
+(including held callers, reloads, and confirmed presses meeting `held` or `503 Retry-After`),
+through the route on both databases and in Chromium, the cases decided whole kept, no call paid
+twice unasked, the answer's headers and words true. `tests/test_bounds.py`: `OutOfTime` only
+where the work's own time was the binding bound.
+
+## 2026-12-04 - testing
+
+### What happened
+The benchmark held every figure to the widest spread of any (one caller at 1 ms, a fifth), so the
+figures that measure the chain's lock, whose runs agree within a few percent, could fall a fifth
+and pass; and CI held a runner of four processors to a developer machine's baseline at 40%
+(re-check 8, N8-2). A test of the bounded second held the CPU of one try as the difference of
+two decisions, with no room below, and a millisecond of noise in the first failed it (N8-3).
+
+### Root cause
+A tolerance was taken once for the whole file, from its least steady figure, and a measure was
+taken across two runs, where everything one run does that the other does not lands in it.
+
+### Rule
+Hold each figure to its own spread, and report a figure that is not steady rather than hold
+everything else to its noise. A check measures as the baseline was taken (the median of a few
+runs), and a machine other than the baseline's is held to a baseline of its own, its floor
+measured from its own spread across machines. A figure a test holds is measured inside the one
+run, around the work it is about; where it cannot be, the bound has room on both sides.
+
+### Verification
+`tests/test_bench_chain.py` (each figure to its own spread; every eight-caller figure a fifth
+lower fails; `--check` measures three runs; both baselines hold every setting with their own
+tolerances). `tests/test_bounded_second.py` measures the overloaded try around the try, and holds
+against a millisecond of noise outside it.
+
+## 2026-12-04 - testing
+
+### What happened
+CI's browser job failed once (run 47290150332) in a test of release 0.2.0 that the ninth fix
+round had not touched: `tests/browser/test_actions.py::test_another_label_denies_the_held_actions`
+(`assert None is True`). The test leaves the review queue, which sends the review, and read the
+decision's record at once. The job's log shows the read answered 20 ms before the review's POST:
+the record had no verdict yet. It had passed for weeks.
+
+### Root cause
+The test read the server's state right after an act of the page's, as if the page's request had
+landed by then. Its sibling waits for the POST's answer; this one cannot, because it leaves by
+loading the page anew, so the review goes out with `keepalive` as the page goes, and no answer
+returns to a page that is gone.
+
+### Rule
+A test that reads what the server holds after the page sent something waits for that state (here:
+the record's review no longer pending), never for time to pass, and not for the page where the
+page may be gone. A race found in CI is first made on purpose (the server made slow at the one
+step, in the test's own process), so that the unfixed test fails every time and the fix is seen to
+pass under the same order.
+
+### Verification
+`tests/browser/test_actions.py` `reviewed` reads the record until its review has landed, ten
+seconds at the most. With the server half a second slow at `AuditStore.resolve_review`, the test
+as it was fails every time and the test as it is passes, and a control finds the review not yet
+landed when the record is read at once (in the lead's working notes, outside the repository:
+`handoff/e1b-lead-race/` and the ninth round's `handoff/e1b-fix9/before/ci-browser-race/`).
+
+## 2026-12-04 - architecture
+
+### What happened
+A job's slice held its job by a claim of two minutes, renewed only for a wait part-way through a
+case. A slice decides for 20 s and then the case under way, which may take the decision's whole
+deadline and Mendari's own waits besides: alive and well, it outlived its claim, and a second
+caller took the slice and paid for its cases again (re-check 7, R7-1). The overlap was old; the
+fix of the round before (a caller that finds the slice held asks again every 15 s) made the
+second caller come at the claim's end, every time.
+
+### Root cause
+The claim's length was a figure of its own, chosen beside the work it guards, not derived from
+it. The work's waits were each bounded, but not in all, so nothing bounded the work under the
+claim. And a fix that brought a second caller was not checked against the end of every lease it
+could now meet.
+
+### Rule
+A lease covers the longest the work it guards can run, derived from that work's own bounds, in
+one place, and every other figure that rests on it (a client's patience, the record's number)
+is taken from that place, never restated. Where the work's waits are bounded each but not in
+all, the lease is the work's own time limit, and every wait inside the work is held to end
+inside it, the work starting nothing it has not the time to finish. A change that brings a new
+caller to a shared thing is checked against the end of every lease and claim it can now reach.
+
+### Verification
+`tests/test_job_claim.py` (the reviewer's reproduction; a slice past the old claim at the real
+figures with a caller every 15 s; each wait held; the one figure, restated nowhere).
+
+## 2026-12-04 - testing
+
+### What happened
+The Evaluate dialog's "still wanted" check was its form being in the page. A dialog closed is
+taken out of the page by its `close` event a moment later, and a wait that ended in that moment
+asked once more: the test of the fix caught it, on a stopped clock, where a real clock makes
+the moment rare. The same round's rule test for a pace's figures had held a figure by its name
+on any object (re-check 7, n4), and passed with the figure read nowhere.
+
+### Root cause
+Both checks read a state that follows the one that matters (the page after the dialog; a name
+after an object), and is true for a while, or for other things, when the one that matters is
+not.
+
+### Rule
+A check reads the state it is about, the one that changes at once (`dialog.open`), never one
+that follows it on a later event. A rule test holds its property on the objects it is
+about, and a second test holds that every name those objects go by is one it reads; each is
+proven by taking out the one thing it guards.
+
+### Verification
+`tests/browser/test_agent_store.py` (each wait, the button and the dialog, closed by Cancel and
+by Escape); `tests/test_account_pace.py` (the rule, and the names), and the reviewer's
+`n5_rule_by_name.sh`, which fails at this head for `Pace.answered` and `Pace.began`.
+
+## 2026-12-04 - testing
+
+### What happened
+Fix 10 took the benchmark's baseline again with `--runs 5`, as its docstring says, in one
+sitting: its runs agreed to 1%, so its tolerance was 0.07. The next run, at a quieter moment
+and at the same code, fell 21% short of it with one caller at 1 ms, a round trip on that path
+taking 1.59 ms where the sitting's took 1.42: the baseline failed a check nothing had changed.
+
+### Root cause
+Runs in one sitting share the machine's state (its timers, its scheduling, the proxy's path),
+so their spread says how steady a sitting is, not how far the next one may land.
+
+### Rule
+A baseline whose tolerance is taken from its own runs is made of runs taken apart (the tool's
+`--merge` of one-run measurements at separate quiet moments), and before it is committed, a
+run taken after it is held to it.
+
+### Verification
+`scripts/bench_chain.py --merge` of the one-run files names the loads of five moments; each of
+them, and a run after, holds to `tests/baselines/bench_chain.json`.
+
+## 2026-12-04 - process
+
+### What happened
+The same round changed the dialog's check a second time (from its form in the page to whether it
+is open), in the file that makes the check, and the action dialog's own comment in another file
+went on naming the first. Nothing ran it: it was found by reading the round's whole diff once
+more before the proof (fix 10, `635806f6`).
+
+### Root cause
+The second change was made where the mechanism is, and the words about it live elsewhere too;
+nobody searched for them.
+
+### Rule
+A change that replaces a mechanism searches the tree for the words that name the old one (its
+key phrase, `git grep`) and corrects each in the same commit: comments, docstrings, the record.
+
+### Verification
+`git grep -n "form no longer in the page"` finds nothing.
+
+## 2026-12-04 - testing
+
+### What happened
+The last push of fix 9 changed words in a record, and CI's Postgres suite failed on it:
+`tests/test_bounded_budget.py::test_a_bounded_agents_input_holds_a_bounded_number_of_values`
+took 4.002 s of its thread's CPU against a bound of 4.0. The same code had passed twice that
+day. The test refuses an input of two million values, and nine tenths of what it times is the
+engine's own pass over the input, which no budget cuts short: a second on the machine the
+bound was chosen on, four on a runner a third as fast.
+
+### Root cause
+The bound was written for work a budget caps (a second of CPU and one step), and applied to
+work that is linear in the input. Measuring in the thread's CPU time took the machine's load
+out of the figure, not its speed.
+
+### Rule
+A bound in seconds holds only work that a budget of the product's own cuts short. Work that
+grows with the input is held to a reference measured in the same test, on the same input and
+the same machine (the pass itself, timed alone), times a factor that still fails what the
+test is there to catch. A test that fails once in CI and passes when run again is fixed, not
+run again: its bound is read against the runner's speed first.
+
+### Verification
+The test times `decision._not_finite` on its input and holds the decision to three such
+passes and the budget's second, where the defect it guards took sixteen.
+
+## 2026-12-04 - architecture
+
+### What happened
+Re-check 6 held a job's slice with another call's claim and pressed "Evaluate". The server
+answered each advance at once with the job as it is, and nothing else. The console's loop sent
+the next advance at once: 59 in 0.7 s with the rate limit on, a person's whole allowance of the
+agent store's writes; 2,000 with it off, after which the dialog took "not done" for "over",
+forgot a job that was still running, and started another. Fix 8 had closed the case re-check 5
+reported (a refusal, then a new job) and left this door of the same family.
+
+### Root cause
+Two halves of one mistake. The server had an answer that means "nothing happened, and it will
+be so for a while" and gave its caller nothing to wait for. And the client read the end of its
+own loop as the end of the job: a state the server never named.
+
+### Rule
+An answer that can leave a caller exactly where it was says why and when to ask again, in
+seconds, and those seconds are chosen against the limit the asking is counted by (here the
+time the limit takes to give one request back). A client's loop waits before it follows any
+answer that made no progress, whatever the server said, and treats a thing as over only on a
+state the server names as its end; when the loop itself gives up, it keeps what it was
+working on and says that it is still going. A fix for "the client starts over" is checked
+against every way its loop can end, not the one that was reported.
+
+### Verification
+`tests/test_job_held.py` (the answer, its seconds against the limiter's own arithmetic, a
+caller that waits what it is told for the longest a slice can be held);
+`tests/browser/test_agent_store.py` (the dialog and the job's button wait, give the job back
+in its words, keep it; two browsers on one job; an answer that says nothing).
+
+## 2026-12-04 - communication
+
+### What happened
+A job's call that kept its slice's cases and then met a busy store at the report was told
+"Nothing was changed: try again in a moment" (re-check 6, n4). The sentence belongs to the
+error's type, written for a request that is one transaction. A job's advance is several, and
+the error was raised after two of them had committed.
+
+### Root cause
+A refusal's words claimed something about the whole request from a place that knows one
+transaction. Fix 8 had given the job's slice its own words at two places and not asked where
+else the same error could be raised after something was kept.
+
+### Rule
+Where work commits in several transactions, no error raised after the first commit carries
+words about the request as a whole unless they are written there, by code that knows what was
+kept. Better, the work is shaped so the claim cannot arise: a step answers from its own write,
+so no read stands between what it kept and its answer. The family is held by refusing every
+session in turn and reading each refusal against the row before and after: only a call that
+left it as it found it may be told that nothing was changed.
+
+### Verification
+`tests/test_job_steps.py::test_whichever_session_is_refused_no_call_that_changed_the_job_is_told_nothing_was_changed`,
+and the two tests beside it that make every later read busy.
+
+## 2026-12-04 - communication
+
+### What happened
+Three sentences fix 8 wrote in the record were not as the code is (re-check 6, n1 to n3): a
+try's CPU "given back in a run and in a live decision alike" (true of a run only); a cut run
+that "has counted the call it gave up: one count" (one for each worker, eight on the route);
+and a figure that joined the count measured at one setting with the cases kept at another.
+
+### Root cause
+Each sentence was written from the fix's intent, at the setting its author had in mind, and no
+test stood on it. "Alike", "one" and a figure are claims a test can hold.
+
+### Rule
+A sentence of the record that says two cases behave alike is held by one test run over both.
+A count it states is the one a test asserts, and a figure is written with the setting it was
+measured at, measured again when the sentence is written. Where the code and such a sentence
+differ, the lead decides which moves; here the code moved for n1 and the words for n2 and n3.
+
+### Verification
+`tests/test_bounded_second.py` (the refused try, in a run and live, and the last try);
+`tests/test_rate_limit_cost.py` (what a cut run has counted, by road and by workers);
+`logs/n3-at-01644573/` of the round's hand-over (the figure, measured on the tree before).
+
+## 2026-12-03 - testing
+
+### What happened
+Re-check 5 took parts of fix 7's work out one at a time and found ten that no test held (n7).
+Fix 8 gave each a test, then wrote its own proof the same way fix 7 had: a list of the parts it
+remembered, each beside the test written for it. All of it came back proven. Read hunk by hunk
+afterwards, the round's own source diff held 15 more parts the list did not name, and 8 of them
+were held by no test: a give-back at a busy store, its bound of two seconds, its place before
+the save, the day a count is made on, a give-back as spending and not kept work, a fit's total,
+and two parts of a dialog.
+
+### Root cause
+A proof written from the tests proves the tests. Its list is what its author thought of while
+writing them, which is what they already hold; the parts nobody tested are the parts nobody
+listed.
+
+### Rule
+Before a hand-over the proof's list is made from the diff, not from the tests. Every changed
+hunk of source is read, and each line that could be wrong in a way someone would see is taken
+out against the whole tests of its area, not the one test written for it. What comes back with
+every test passing gets a test, and its entry joins the proof. A part that can only be taken
+out by moving a line is moved, not deleted: deleting it is another part.
+
+### Verification
+The round's hand-over holds the audit beside the proof (`prove/candidates.py` and its runs,
+`prove/mutations.py`); every part the audit found is an entry of the proof, with its test.
+
+## 2026-12-03 - testing
+
+### What happened
+R5-3's fix gives the CPU of Mendari's own waits back to a bounded agent's second. The
+reviewer's trial of it sleeps 20 s for real and holds the wait to one millisecond of the
+second against a model that answers at once. After the fix it measured 3.3, 0.1, 1.8, 1.6, 1.2
+and 1.3 ms. Taken apart, the wait's own steps were given back every time, to under a third of a
+millisecond; the rest was the next milliseconds of work costing a thread that had just slept
+several times their usual CPU, which a model that takes 20 s to answer costs it too.
+
+### Root cause
+CPU time is not work done. The same code takes a thread more of it right after a sleep (a
+slower core, nothing of its own cached), so two CPU budgets compared across a real sleep
+measure the machine, and a decision that never slept is not what any decision on a real model
+is.
+
+### Rule
+A test of what a CPU budget counts spends the CPU on purpose, on a clock of its own, far above
+the noise, and sleeps nowhere. A trial on the real clock is a measurement: it is reported with
+the machine's load and taken apart (what the block took, how far the budget moved, what the
+code after it cost, and the same for a control that slept for another reason), never a line to
+pass. What a budget in CPU time counts beside the work it is for is said where the budget is
+described.
+
+### Verification
+`tests/test_bounded_second.py` sleeps nowhere and switches the collector off while it
+measures. `core/patterns.py` names the two things still counted that are not the agent's, with
+what each was measured to take.
+
+## 2026-12-03 - architecture
+
+### What happened
+An evaluation job keeps a slice's cases and writes its report in two transactions. The
+report's question order was read from the header of the slice that had just run. A rewrite of
+the slice (for the rate limit) let a slice that decided no case return no header, which was
+right for the case it was written for. But the call that finds every case kept and no report,
+after a busy store refused the report once, runs such a slice too: it asked the empty header
+for its questions, and every later call was a `500`. The job's paid cases never became a report
+(re-check 5, R5-1). No test refused the report's write and then advanced the job again.
+
+### Root cause
+One step took what it needed from what the step before it happened to produce, not from where
+that thing comes from (the job's own agent). And work done in several transactions was tested
+with each transaction succeeding, or one named one failing, never each in turn.
+
+### Rule
+A step reads what it needs from its source, never from a by-product of the step before it; a
+value that is sometimes absent is a type that says so (`_Slice.whole`), so the type checker
+finds every reader. Work that commits in several transactions has one test that refuses each of
+them in turn, by counting the sessions it opens, and asks for the same end each time.
+
+### Verification
+`tests/test_job_steps.py::test_whichever_session_a_busy_store_refuses_the_job_reaches_its_one_report`
+refuses every session of a job's calls (once, twice running, and with every session after it
+until the call ends) and expects the report of a job nothing refused, byte for byte, once.
+
+## 2026-12-03 - process
+
+### What happened
+The lesson below this one ends "a wait for something to be under way is a wait for it, never a
+sleep". It was written the same day as the tests it came from were fixed, and two timers and
+three sleeps of exactly that kind were left in the suite, one of them in the file the lesson
+names: a relay frozen 0.1 s after a read began, a stop 0.3 s after a call, and three
+"the other call has queued by now" after 0.2 s. The first failed one run in ten on a loaded
+machine (re-check 5, R5-6), for a wait the test does not test.
+
+### Root cause
+The rule was applied to the tests that had failed and not searched for. A lesson that names a
+kind of defect describes more places than the ones that showed it.
+
+### Rule
+When a lesson names a kind of defect, search for the kind the same day (here: every
+`threading.Timer` and every `time.sleep` in the tests) and fix each, or say beside it why it is
+not one (a duration that is the thing tested, a poll inside a wait). What stands for "it has
+happened by now" becomes a wait for it to be seen, or an order made by construction: the relay
+freezes as the statement's own bytes pass, a stop comes once the run's pace is closed.
+
+### Verification
+`grep -rn "threading.Timer(" tests` finds none outside the browser's own. In
+`tests/test_account_pace.py` each sleep left is a call held in flight on purpose or a poll
+inside a wait for a state (`once_it_waits`, `waits_for_its_turn`).
+
+## 2026-12-03 - testing
+
+### What happened
+Finishing wave E1b (R4-3: a run waits its model account out, in turn), four weaknesses of the
+tests showed under load, none in what a test was for. (1) On the clock the tests replace time
+with, a thread that sleeps moved the time for every thread at once, so a minute passed inside a
+call another thread had sent: with calls held in flight, eight workers' calls were turned away
+three times in 6 runs of 180. (2) The lookup tests released their blocked resolvers at teardown
+and did not wait for the lookups to end, so the next test found its table full of another
+test's. (3) The tests' server gave a wait for the chain's lock a third of a second, which is
+for a test of a busy store, and tests of other things used it: at a load of 60 to 98 one budget
+count was refused, and an evaluation with it. (4) The Hub's fixture runs the registry's re-run
+in the test process, where the product runs it in a child: one full garbage collection inside
+a bounded decision took its second of CPU, and the registry refused its own fixture, once in
+CI.
+
+### Root cause
+Each test shared something with its process or its machine that the product does not share:
+one clock for all threads, a module's table between tests, a bound set for another kind of
+test, a heap grown by thousands of tests. None showed on a quiet machine.
+
+### Rule
+A test clock that threads share passes only while each of them waits (`Steady`,
+`tests/test_account_pace.py`). A fixture that leaves a thread to end waits for it, before and
+after (`no_lookup_left`). A helper's short bound is for the tests of that bound: any other
+test takes the unhurried one (`unhurried`, `tests/test_store_busy.py`). What the product runs
+in a child is not run in the test process without saying what the process adds. And a wait for
+something to be under way is a wait for it, never a sleep.
+
+### Verification
+The whole suite on SQLite and on Postgres, each beside the other, on a machine at a load over
+100 (`sweeps/` of the hand-over): no test fails. With calls held in flight
+(`prove/clock_probe_*.py`) the plain clock fails and the steady one does not.
+
+## 2026-12-03 - process
+
+### What happened
+A stress script was run for 25 rounds and reported as 4,000 runs passed. One round's line said
+"1 failed, 159 passed": the count was of lines that hold "passed", and the loop kept only each
+round's last line, so the failure's output was gone. Explaining it took an afternoon, and
+found a real gap in the code and a weakness of the tests' clock, neither provably the one that
+had failed. Later the same day a second run of the whole suite was started under the label of
+the first, and its script wrote over the first run's log.
+
+### Root cause
+A loop of runs was judged by a pattern in its output, not by each run's exit status, and kept
+nothing of a run that failed. A script wrote its log without looking for one.
+
+### Rule
+A loop of runs counts failures by exit status and keeps the whole output of every run that
+fails. A script that writes a log refuses to write over one. A figure given to the lead is read
+from the log's lines themselves, not from a count of them.
+
+### Verification
+`prove/stress.sh` and `sweeps/full-pg.sh` of the hand-over: a failed round's output is kept
+beside the log, and a label already used is refused.
+
 ## 2026-11-30 - testing
 
 ### What happened
@@ -27,6 +530,29 @@ that excuses something names each thing it excused, in the report a reviewer rea
 sides, and names each (`tests/test_coverage_floors.py`,
 `test_new_code_is_not_passed_as_moved_by_removing_its_twin`).
 
+## 2026-11-29 - process
+
+### What happened
+Fixing the re-check of wave E1b, four commits were pushed one after another, each after its own
+tests and a type check of the files it touched (`uv run mypy <those files>`). CI's type check
+(`mypy src tests`, no cache) failed from the third on: `server/app.py`, which the commit had not
+type-checked, read `bounds` from the abstract `Backend`, which only its two subclasses declared,
+and a new test read a Postgres-only pool through the same base. The lead saw it in CI.
+
+### Root cause
+The type check was scoped to the files changed, and a change that adds an attribute a caller
+elsewhere reads is checked where it is read, not where it is written. The 2026-11-29 rule below
+(run it `--no-incremental` before a report) was kept for the report only, while every commit
+was pushed.
+
+### Rule
+Every push is preceded by `uv run mypy src tests --no-incremental` over the whole tree, never a
+list of files: a branch's every pushed commit is one CI checks. The file-scoped run is for the
+edit loop only, as the incremental one is.
+
+### Verification
+The command log shows the whole-tree, `--no-incremental` run before each `git push`.
+
 ## 2026-11-29 - testing
 
 ### What happened
@@ -52,6 +578,34 @@ in the same sentence as the figure.
 `scripts/check_mutants.py` fails on a function with no mutant and no record;
 `tests/test_gate_constants.py` holds what mutmut does not reach; `scripts/check_coverage.py`
 fails on an unmeasured file and maps every changed line to its statement.
+
+## 2026-11-29 - testing
+
+### What happened
+Wave E1b was taken over from an engineer whose session ended. Its committed half and its WIP
+had never been run whole: the full suite failed 10 tests on SQLite and one file hung. The WIP
+ran uvicorn's `Server` itself instead of `uvicorn.run` (for the drain), and three tests still
+patched `uvicorn.run`: they started real servers, and on a free port one served forever, so a
+run stopped at 96% with no output. The other failures were a new route missing from four route
+inventories (auth, origin, two organizations) and a new keyword (`long=`) on `session` and
+`snapshot` that two tests patching those methods did not take.
+
+### Root cause
+A seam a test patches was changed without searching the tests for the old one, and a change to
+a shared signature and to the route table was committed after running only the tests written
+for it.
+
+### Rule
+When a function stops being called on a path (`uvicorn.run`), or a method every caller shares
+gains a parameter (`session`, `snapshot`), grep `tests/` for every patch of it (`setattr` of
+the name, a replacement `def` with its old signature) in the same change. A new route is added
+to the route inventories in the same change (`grep -rn '/api/health/ready' tests/` finds
+them). A wave's commit is preceded by the full suite, not the new test files alone; a run that
+stops making progress is a hang to find, never one to wait out.
+
+### Verification
+The commit that changes a seam names the tests it updated; the full suite's exit code and its
+`FAILED` count are in the report.
 
 ## 2026-11-29 - testing
 

@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any
 from mendari.core.agent import Agent
 from mendari.core.spec import Question
 from mendari.errors import AgentValidationError, MendariError, ProviderError
-from mendari.providers.base import ProviderOutput, read_problems
+from mendari.providers.base import ProviderOutput, fitted_from, read_problems
 from mendari.providers.calibration import (
     fit_temperature,
     log_probabilities,
@@ -247,9 +247,10 @@ def fit(
 
     Refused (`MendariError`): an agent that answers from its canned examples (they are not its
     confidence), a service that reports no `service_version` (a calibration is for a version), and
-    one that reported more than one version while it was asked (the cases are of two agents)."""
+    one that reported more than one version while it was asked (the cases are of two agents).
+    A fit whose calls the deployment stopped is refused whole (`base.fitted_from`): the agent's
+    own failures are counted (`failures`), the deployment's never are."""
     from mendari.evals import metrics
-    from mendari.parallel import parallel_map
 
     where = f"{provider.info.slot}/{provider.info.variant}"
     provider.preflight()
@@ -265,7 +266,7 @@ def fit(
         except ProviderError as error:
             return error.code
 
-    outputs = parallel_map(ask, records, workers)
+    outputs = fitted_from(ask, records, workers)
     failures: dict[str, int] = {}
     cost: float | None = 0.0
     versions: dict[str | None, int] = {}

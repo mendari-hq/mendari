@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mendari.core import accounts
-from mendari.errors import FhirError, MendariError
+from mendari.errors import FhirError, MendariError, Unavailable
 from mendari.server import scopes
 from mendari.server.auth import DEFAULT_ORG, auth_settings
 from mendari.standards import oidc, smart
@@ -72,6 +72,8 @@ def check(base: str) -> list[Finding]:
         allowed = allowed_servers()
         ehrs = smart.smart_ehrs()
         signing_in = auth_settings()
+    except Unavailable:
+        raise
     except MendariError as error:  # the server would not start with these settings
         say("fail", "settings", str(error))
         return found

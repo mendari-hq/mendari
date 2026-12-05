@@ -23,6 +23,7 @@ from mendari.core.spec import Outcome
 from mendari.errors import MendariError
 from mendari.hub import yank
 from mendari.hub.client import agents_cache, pull
+from mendari.server import recalls
 from mendari.server.app import create_app
 from mendari.server.recalls import UNSIGNED, RecallWatch, fetch_signs, fetch_yanks
 from tests.support.timing import time_bound
@@ -310,7 +311,7 @@ class _Registry(BaseHTTPRequestHandler):
             self.end_headers()
             try:
                 self.wfile.write(b"[")
-                for _ in range(40):
+                for _ in range(DRIP_CHUNKS):
                     time.sleep(0.05)
                     self.wfile.write(b" ")
                     self.wfile.flush()
@@ -345,8 +346,20 @@ class _Registry(BaseHTTPRequestHandler):
         pass
 
 
+# The drip's chunks, 0.05 s apart: 20 s for the whole answer, which a read with no deadline of
+# its own would wait out.
+DRIP_CHUNKS = 400
+
+
 @pytest.fixture
-def local_registry() -> Any:
+def local_registry(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A registry on this machine, on a thread of the test's own process. On a loaded machine
+    that thread may not run for seconds, which says nothing of a registry: each read of it may
+    wait a minute (`recalls.TIMEOUT_S`, 5 s, raised), so that only what a test is about (a
+    status, a shape, a size, the whole answer's deadline) ends one. A read held past 5 s raised
+    httpx's own `ReadTimeout` from `fetch_yanks` and `fetch_signs`, which no test here is
+    about."""
+    monkeypatch.setattr(recalls, "TIMEOUT_S", 60.0)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Registry)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -372,7 +385,9 @@ def test_a_registrys_answer_is_bounded_in_size_time_and_shape(local_registry: st
     started = time.monotonic()
     with pytest.raises(MendariError, match="took too long"):
         fetch_yanks(f"{local_registry}/drip", deadline_s=0.5)
-    assert time.monotonic() - started < time_bound(1.9)
+    # Its deadline ended it, not the answer's end (20 s): about 0.55 s on a quiet machine, and
+    # a margin that load does not reach.
+    assert time.monotonic() - started < time_bound(10)
 
 
 def test_whether_a_registry_has_a_key_is_read_from_its_status_only(local_registry: str) -> None:

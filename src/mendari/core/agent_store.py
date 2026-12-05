@@ -48,7 +48,7 @@ import threading
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
@@ -56,8 +56,9 @@ from typing import TYPE_CHECKING, Any, Final
 from mendari.core import accounts, clock
 from mendari.core.agent import MANIFEST, Agent, agent_digest, load_agent
 from mendari.core.audit import _canonical, _now, store_version_sha256
+from mendari.core.db import read_back, repeatable
 from mendari.core.origin import Origin
-from mendari.errors import HubError, MendariError
+from mendari.errors import HubError, MendariError, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -97,7 +98,9 @@ class StoreError(MendariError):
 
 @dataclass(frozen=True)
 class Stored:
-    """A version as `put` wrote it."""
+    """A version as `put` wrote it: `row` is the version as a read of it answers (`version`),
+    from what its transaction wrote, so that it is answered with no read after its commit
+    (ADR-0029: a busy store there would make a version kept look refused)."""
 
     id: str
     org: str
@@ -106,6 +109,7 @@ class Stored:
     version: str
     state: str
     valid: bool
+    row: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 def _kept(path: str) -> bool:
@@ -154,6 +158,8 @@ def _load(root: Path, origin: Origin = "store") -> Agent:
     registry: `origin` `hub`), on the bounded engine; a `StoreError` naming why not."""
     try:
         return load_agent(root, origin=origin)
+    except Unavailable:
+        raise
     except MendariError as error:
         raise StoreError(f"the agent does not load: {error}") from None
     except Exception as error:  # someone else's files: named, never a 500
@@ -255,6 +261,8 @@ def _dataset_reports(agent: Agent) -> list[dict[str, Any]]:
     for name in agent.manifest.evaluation.datasets:
         try:
             dataset = declared_dataset(agent, name)
+        except Unavailable:
+            raise
         except MendariError:
             continue
         reports.append(dataset_checks.check(agent, dataset).data)
@@ -649,7 +657,10 @@ class AgentStore:
                 }
             chained = self.store._bound(payload, org)
             self.store._append(db, f"store_version:{version_id}", "store_version.created", chained)
-        return Stored(version_id, org, agent.digest, agent.id, agent.version, state, not validation)
+        kept = _row({**row, "state": state, "state_at": now})
+        return Stored(
+            version_id, org, agent.digest, agent.id, agent.version, state, not validation, kept
+        )
 
     def _org_shas(self, db: Any, org: str) -> set[str]:
         held: set[str] = set()
@@ -979,24 +990,35 @@ class AgentStore:
             )
         return {"upload": upload_id, "part": n, "received": received}
 
-    def finish_upload(self, org: str, upload_id: str) -> bytes:
+    def uploaded(self, org: str, upload_id: str) -> bytes:
         """The archive an upload's parts make, joined in order and checked against its declared
-        size and SHA-256; the upload is gone afterwards whatever the check found."""
+        size and SHA-256. The upload stays until `finish_upload`: a version made of it that a
+        busy store did not keep is made again from the same parts (ADR-0029)."""
         org = _org(org)
-        with self.store._db.session(exclusive=True) as db:
+        with self.store._db.session(exclusive=False) as db:
             found = self._upload(db, org, upload_id)
             parts = db.all(
                 "SELECT n, data FROM store_upload_parts WHERE upload_id = ? ORDER BY n",
                 (upload_id,),
             )
-            db.all("DELETE FROM store_upload_parts WHERE upload_id = ?", (upload_id,))
-            db.all("DELETE FROM store_uploads WHERE id = ?", (upload_id,))
         if [int(part["n"]) for part in parts] != list(range(len(parts))):
             raise StoreError("a part is missing: parts are numbered from 0 with none left out")
         data = b"".join(bytes(part["data"]) for part in parts)
         if len(data) != int(found["size"]) or hashlib.sha256(data).hexdigest() != found["sha256"]:
             raise StoreError("the parts do not join into the archive declared (size or sha256)")
         return data
+
+    def finish_upload(self, org: str, upload_id: str) -> None:
+        """An upload and its parts removed, once its archive was checked, whatever the check
+        found: kept as a version, or refused."""
+        org = _org(org)
+        with self.store._db.session(exclusive=True) as db:
+            db.all(
+                "DELETE FROM store_upload_parts WHERE upload_id IN "
+                "(SELECT id FROM store_uploads WHERE id = ? AND org = ?)",
+                (upload_id, org),
+            )
+            db.all("DELETE FROM store_uploads WHERE id = ? AND org = ?", (upload_id, org))
 
     # -- datasets (LP-20g) ------------------------------------------------------------------
 
@@ -1048,6 +1070,8 @@ class AgentStore:
         agent = self.load(org, digest)
         try:
             data = load_dataset(f"{name}.jsonl", name=name, raw=raw, label=f"{name}.jsonl")
+        except Unavailable:
+            raise
         except MendariError as error:
             raise StoreError(str(error)) from None
         report = dataset_checks.check(agent, data, training={})
@@ -1088,7 +1112,7 @@ class AgentStore:
                        "cases": len(data.records), "by": by}  # fmt: skip
             chained = self.store._bound(payload, org)
             self.store._append(db, f"store_dataset:{dataset_id}", "store_dataset.created", chained)
-        return self.dataset(org, dataset_id)
+        return read_back(lambda: self.dataset(org, dataset_id))
 
     def _dataset_row(self, org: str, dataset_id: str) -> Any:
         org = _org(org)
@@ -1258,7 +1282,7 @@ class AgentStore:
             self.store._append(db, f"store_version:{row['id']}", "store_version.promoted", chained)
         if before is not None:
             self._forget(str(before["digest"]))
-        return self.promotion(org, promotion_id)
+        return read_back(lambda: self.promotion(org, promotion_id))
 
     def retire(self, org: str, promotion_id: str, *, by: str) -> dict[str, Any]:
         """Withdraw a promotion: its version is `retired`, and the organization serves no version
@@ -1289,7 +1313,7 @@ class AgentStore:
                 db, f"store_version:{found['version_id']}", "store_version.retired", chained
             )
         self._forget(str(found["digest"]))
-        return self.promotion(org, promotion_id)
+        return read_back(lambda: self.promotion(org, promotion_id))
 
     def promotion(self, org: str, promotion_id: str) -> dict[str, Any]:
         with self.store._db.session(exclusive=False) as db:
@@ -1385,7 +1409,8 @@ class AgentStore:
         problems: list[str] = []
         kept: dict[str, bytes] = {}
         sizes: dict[str, int] = {}
-        with self.store._db.session(exclusive=False) as db:
+        # A named long read (ADR-0029): every file's bytes.
+        with self.store._db.session(exclusive=False, long=True) as db:
             # Each file's content and size in one read: a purge meanwhile removes both or neither.
             for row in db.all("SELECT sha256, size, data FROM store_files"):
                 kept[str(row["sha256"])] = bytes(row["data"])
@@ -1447,7 +1472,7 @@ class OrgPins:
         if not changed:
             return
         now = _now()
-        with self.store._db.session(exclusive=True) as db:
+        with repeatable(), self.store._db.session(exclusive=True) as db:
             for registry, name, value in changed:
                 db.all(
                     "INSERT INTO store_pins (org, registry, name, value, pinned_by, pinned_at) "

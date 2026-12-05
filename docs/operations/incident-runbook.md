@@ -58,6 +58,87 @@ Treat anything that looks like the opposite as SEV1.
      `--administrative` for keys, clients and holds);
    - the security log lines for the window (stdout, JSON lines).
 
+## Overloaded: 503s with a time to retry
+
+Every wait is bounded ([ADR-0029](../decisions/ADR-0029-every-wait-is-bounded.md)): an
+overloaded deployment answers `503` with a `Retry-After` where it used to be slow, and says why
+in the security log. Count the lines by event and `reason` for the window:
+
+- `store.busy`: a wait on the database ran out. `lock`: a transaction waited for a lock another
+  held (the chain's, or a counter's row) past `MENDARI_DB_LOCK_WAIT_S`; `statement` or `idle`: a
+  statement ran, or a transaction sat, past its bound; `connection`: no connection of the
+  process's pools was free in time. A burst of `lock` with no load says a holder stalled: the
+  database ends it after `MENDARI_DB_IDLE_S`, and the waits end with it.
+- `decide.shed`: work that calls a model was refused for want of a slot (`slots`), or because
+  its organization held its share (`org_share`). Many in one organization: its agent's own
+  service is slow or down, and holds its slots for a deadline each.
+- `decide.unrecorded`: a decision was made and could not be recorded, so it had no effect, after
+  its record was tried again until its deadline. This is to be 0; any is the database failing to
+  keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
+  the usage ledger).
+- `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept (or a draft's tests
+  in the agent store, which are refused the same way). Its `reason` says why: a wait (`lock`,
+  `statement`, `idle`, `connection`) is a busy store, which stopped one of
+  its remote calls (its budget could not be counted, its agent's connection could not be read)
+  or kept its report from being saved before its deadline: run it again once the database
+  answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
+  it ran: it is run again elsewhere. `budget_exhausted` and `quota_exhausted` are a daily count
+  that ran out part-way (the deployment's budget, an organization's `eval_llm` quota): raise it,
+  or run it again tomorrow. `connections` is every connection to the services the instance
+  calls, or every lookup of their names, in use, and `resources` its host refusing what a
+  connection needs at every address of the service (open files, buffers, memory, a thread): both
+  are to be 0, and a run of them says the host's limits are too low for the work at once
+  (`ulimit -n` above all). `outbound` is the deployment's own egress proxy out of reach, or
+  outbound settings that make no client (`HTTPS_PROXY`, `SSL_CERT_FILE`): fix them. A proxy that
+  turns a call away (`403`, `407`) answers for where the call was going, which the service's DNS
+  chooses: that is the agent's, in the report, and a report whose every call failed so says the
+  proxy turned them all away. `credential_unavailable`, `insufficient_credit` and `rate_limited`
+  are the deployment's own account at an `llm` variant's model provider refusing its key, its
+  credit or its rate (or a key it lacks, or cannot send): set the key or add credit. An
+  evaluation waits a rate limit out, so `rate_limited` is one it could not wait for: a limit
+  counted by the hour or the day, something else using the account at once, or, on the
+  evaluation route, more than about two minutes of waiting in all (run it as a job, or with
+  fewer cases). For a job's slice it is a case dropped part-way (`JobCaseUnfinished`): one
+  case makes more calls than the account answers in the time a slice may wait, or, with a long
+  decision deadline, the slice's own time had no room for the wait (its words say which).
+  `time` is a job's slice whose own time ran out while a case waited for the database part-way
+  through it (`JobCaseUnfinished`): not a busy store, whose own bound had not run out, but a
+  store slower than what the case had left, at a long decision deadline or after the slice
+  waited for its model account part-way through that case; a run of them says the database
+  answers slowly, the model account's rate limit is holding cases back, or the deadline leaves
+  slices too little time.
+  `unreadable` is an organization's saved token for the agent's connection that the deployment's
+  keys cannot open: its administrator sets it again, or the key it was sealed with is restored.
+  A refusal of the agent's own service is never one of these: it is the agent's, and kept.
+  Nothing of an evaluation's run was saved either way, and its model calls are in the usage
+  ledger. A job's slice keeps every case it decided whole before the case it was deciding, drops
+  that one, its calls in the usage ledger too, and is advanced again from them; where that case
+  had calls paid for, its answer carried no `Retry-After` and `"paid_again": true`, and the job
+  refuses every advance without `{"pay_again": true}` until a person advances it, paying for
+  those calls again.
+- `eval.waiting`: an evaluation job's slice ended at the model account's rate limit, at a
+  case's first call, with nothing paid for that case, and the job goes on once the provider's
+  time has passed (`count`: those seconds). The slice's answer says that time: beside the job's
+  progress where it kept cases, as `JobWaiting` where it kept none. Not a fault: the job is
+  going at the account's pace, and it keeps what it decided. Many of them while live decisions
+  go to people with `rate_limited` say the evaluation and the live traffic share one account's
+  limit: give evaluations a key of their own.
+- `store.partial`: a request met a busy store after it had changed something (a CDS order hook
+  that recorded some of its orders, a write whose answer could not be read back), and was
+  answered so: a `503` with no `Retry-After` (`PartlyDone`), or, for an order hook, the cards of
+  the orders it decided and one naming the rest. Its caller is not told to send it again, which
+  could do twice what it did. Read the line beside it (`store.busy`, `decide.unrecorded`) for
+  why.
+- `stop.cut`: an instance told to stop still had requests running six seconds after its drain
+  (`MENDARI_DRAIN_S`), and cancelled them: their callers got no answer of Mendari's, and a
+  decision among them may or may not have been recorded (its id is in the audit trail if it
+  was). This is to be 0; any says the drain is shorter than the work it held, or the database
+  was too slow to take the last records.
+
+A hold is tried for a minute before it is refused, so holding automation (First moves, 1) works
+through an overload that refuses other writes. Liveness (`/api/health/live`) stays up throughout:
+a probe does not restart an overloaded engine.
+
 ## Telling people
 
 - **The organizations affected**: tell their administrators, whom the organization ids in the

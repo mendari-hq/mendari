@@ -43,7 +43,7 @@ from mendari.cli import main
 from mendari.core import db as db_module
 from mendari.core.audit import _CHAIN_LOCK, _TABLES, ENGINE_SCHEMA, AuditStore, _migrate
 from mendari.core.db import Baseline
-from mendari.errors import MendariError, NotMigrated
+from mendari.errors import MendariError, NotMigrated, StoreBusy
 from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore, create_registry_app
 from mendari.install import main as install_main
 from mendari.mcp import McpServer
@@ -365,16 +365,17 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
     that holds it, as a verification or an export reading the chain does until it ends; and
     while the migration waits, every other reader of that table, readiness's read of the mark
     and every chained write of every engine (behind the schema's lock) wait behind it. So the
-    migration waits for a table at most `MIGRATION_LOCK_WAIT_S` (5 s), then gives up with the
-    store as it was and says why, and the same step run again once the reader has ended
-    migrates. On SQLite a reader never holds a writer back (WAL): the migration goes on.
+    migration waits for a table at most the lock's bound (`MENDARI_DB_LOCK_WAIT_S`, 5 s;
+    ADR-0029), then gives up with the store as it was and says why, and the same step run again
+    once the reader has ended migrates. On SQLite a reader never holds a writer back (WAL): the
+    migration goes on.
 
     `mendari migrate` migrates the engine's store, then the registry's, each in a transaction of
     its own: when the registry's gives up, the engine's stays migrated, and its line is said
     before the error."""
     populated(db_target, triage_agent)
     schema, rows = catalog(db_target), contents(db_target)
-    monkeypatch.setattr(db_module, "MIGRATION_LOCK_WAIT_S", 1.0)  # the test's, not 5 s
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "1")  # the test's, not 5 s
     opener = AuditStore if kind == "engine" else RegistryStore
     if not postgres(db_target):
         with reading_the_chain(db_target, kind):
@@ -414,22 +415,30 @@ def test_a_migration_waits_a_bounded_time_for_a_reader_of_the_chain(
     assert mark_of(db_target, "registry") == "mendari-registry/2"
 
 
-def test_a_lock_timeout_of_the_server_s_own_is_not_said_to_be_the_migration_s(
-    db_target: str,
+def test_an_open_that_migrates_nothing_and_waits_too_long_is_not_said_to_be_the_migration(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A role or a database can set a `lock_timeout` of its own. An open that migrates nothing
-    and meets it (here, the schema's index on a table another transaction writes) raises the
-    driver's error as it is: only a migration's own bound says that the migration waited."""
+    """An open that migrates nothing and waits for a table past the lock's bound (here, making
+    the schema's index a current store lacks, on a table another transaction writes) says the
+    database is busy (`StoreBusy`, ADR-0029): only a migration's wait says that the migration
+    waited. A `lock_timeout` of the role's or the database's own is the one that holds where
+    the bound is off, and it says the same."""
     if not postgres(db_target):
         pytest.skip("Postgres's lock_timeout")
     import psycopg
 
     AuditStore(db_target).close()  # a current store: its open migrates nothing
+    with psycopg.connect(db_target, autocommit=True) as dropper:
+        dropper.execute("DROP INDEX decisions_created")  # what its next open makes again
     impatient = db_target + "%20-clock_timeout%3D200"  # the session's default, 200 ms
-    with psycopg.connect(db_target) as writer, writer.transaction():
-        writer.execute("LOCK TABLE decisions IN ROW EXCLUSIVE MODE")  # as an insert holds it
-        with pytest.raises(psycopg.errors.LockNotAvailable):
-            AuditStore(impatient)
+    for bound in ("0.2", "0"):
+        monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", bound)
+        with psycopg.connect(db_target) as writer, writer.transaction():
+            writer.execute("LOCK TABLE decisions IN ROW EXCLUSIVE MODE")  # as an insert holds it
+            with pytest.raises(StoreBusy) as busy:
+                AuditStore(impatient)
+        assert busy.value.wait == "lock"
+        assert "migration" not in str(busy.value)
 
 
 def test_mendari_migrate_says_when_the_registry_is_not_there(
@@ -565,6 +574,27 @@ def test_a_server_on_an_older_store_is_not_ready_and_answers_503_with_the_step(
     assert catalog(db_target) == schema and contents(db_target) == rows
     lines = security_lines(capsys.readouterr().out)
     assert any(line["event"] == "store.not_migrated" for line in lines)
+
+
+def test_a_fhir_route_on_a_store_that_writes_nothing_says_no_store(
+    db_target: str, triage_agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FHIR route answers a store this instance may not write (an older schema not migrated,
+    or a newer release's fence) with FHIR R4's code for a persistent store that is unavailable,
+    `no-store`, where it said `not-supported` (the operation is not supported at all: re-check
+    2's round, D), and no `Retry-After`: asked again soon, this instance changes nothing. A
+    busy store's stays `transient` (`tests/test_store_busy.py`)."""
+    from tests.test_decide_op import TRIAGE, load, parameters
+
+    populated(db_target, triage_agent)
+    monkeypatch.delenv("MENDARI_MIGRATE", raising=False)
+    client = TestClient(create_app(db_path=db_target, agents_paths=[TRIAGE_DIR]))
+    refused = client.post("/fhir/$decide", json=parameters(TRIAGE, load("triage.json")))
+    assert refused.status_code == 503, refused.text
+    assert refused.headers["content-type"].startswith("application/fhir+json")
+    (issue,) = refused.json()["issue"]
+    assert issue["code"] == "no-store" and "mendari migrate" in issue["diagnostics"], issue
+    assert "retry-after" not in refused.headers
 
 
 def test_a_server_told_to_migrate_migrates_at_start(

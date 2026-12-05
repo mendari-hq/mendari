@@ -2,16 +2,41 @@
 """How the server answers an error, and the handlers that give those answers.
 
 `{"error", "detail"}` on Mendari's own API; an OperationOutcome on FHIR routes (`fhir_route`,
-`operation_outcome`); a page where a browser is signing in or was launched from an EHR; OAuth's
-shape at the token endpoint (`error_response`, `limited_response`). A Mendari error's status is
-its type's (`_STATUS`), a provider's its code's (`_PROVIDER_STATUS`). `add_error_handlers`
-registers the handlers: a Mendari error, a request FastAPI refuses (answered without the
-`input` it would echo), an HTTP error, and a bug, which is a `500` that says nothing about the
-input.
+`operation_outcome`); a page where a browser is signing in or was launched from an EHR
+(`page_route`); OAuth's shape at the token endpoint (`error_response`, `limited_response`,
+`unavailable_response`). A Mendari error's status is its type's (`_STATUS`), a provider's its
+code's (`_PROVIDER_STATUS`). `add_error_handlers` registers the handlers: a Mendari error, a
+request FastAPI refuses (answered without the `input` it would echo), an HTTP error, and a bug,
+which is a `500` that says nothing about the input.
+
+Work that cannot be done now (`Unavailable`) is a `503` in the route's own shape
+(`unavailable_response`), whether the guard meets it or a route does: OAuth's
+`temporarily_unavailable` at the token endpoint, a page for a browser signing in or launched,
+an OperationOutcome on FHIR routes (`transient`; `no-store` for a store that writes nothing,
+FHIR R4's code for a persistent store that is unavailable; `processing` for `PartlyDone`, which
+is not to be sent again unchanged), else JSON (CDS Hooks give an error no body of their own).
+A wait on the database that ran out (`StoreBusy`, ADR-0029), work that calls a model refused for
+want of a slot (`Overloaded`), and work a stop cut short (`Stopping`), a wait for a connection to
+the services the server calls (`ConnectionsFull`) or a host short of what a connection needs
+(`OutOfResources`), carry a `Retry-After` drawn between 1 and 3 s (`retry_after_busy`): a fixed
+time would bring back together the callers that failed together; work a daily count cut short
+(`Exhausted`) is a `429` until midnight, and one its own account's rate limit cut short
+(`AccountRefused`) a `429` with the provider's own time (`provider_s`: a minute where it named
+none). The security log says `store.busy` with the wait that ran out, `decide.unrecorded` for a
+decision made and not recorded (`DecisionUnrecorded`), or `eval.unrecorded` for an evaluation
+run and not kept (`EvaluationUnrecorded`, `EvaluationCut`).
+
+**A `503` with a `Retry-After` kept nothing of the request** (`answered`): the guard keeps a
+record of what each request's route commits (`core/db.py` `keeping`), and a busy store met
+after the route kept part of its work is answered `PartlyDone`, with no `Retry-After` (its
+callers would send it again) and words that say part of it was done (`store.partial` in the
+security log), unless the route says what was done in its own shape first.
 """
 
 from __future__ import annotations
 
+import math
+import random
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -22,30 +47,48 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mendari.core import clock
+from mendari.core.db import kept
 from mendari.core.https_only import is_local_host
 from mendari.errors import (
+    AccountRefused,
     AgentNotFoundError,
     AgentValidationError,
     AuthError,
     CdsHooksError,
     ClientError,
+    ConnectionsFull,
+    Cut,
+    DecisionUnrecorded,
+    EvaluationCut,
+    EvaluationUnrecorded,
+    Exhausted,
     FhirError,
     FhirStructureError,
     InvitationRefused,
+    JobCaseUnfinished,
+    JobPaused,
+    JobWaiting,
     LabelError,
+    LookupUnavailable,
     MendariError,
     NoAssignment,
     NoteError,
+    OutOfResources,
+    Overloaded,
+    PartlyDone,
     PrefetchRequired,
     ProviderError,
     ReviewError,
     ScopeError,
     SmartError,
+    Stopping,
+    StoreBusy,
+    Unavailable,
     UnknownCard,
     WritesRefused,
 )
 from mendari.server import security_log
-from mendari.server.backend_services import TOKEN_PATH, oauth_error, throttled
+from mendari.server.backend_services import TOKEN_PATH, oauth_error, throttled, unavailable
 from mendari.server.headers import HSTS, SECURITY_HEADERS
 from mendari.server.limits import RateLimited
 from mendari.server.smart_routes import error_page
@@ -68,7 +111,18 @@ _STATUS = {
     # This instance writes nothing to its database (ADR-0028): an older schema nobody told it to
     # migrate, or a newer release's fence. Not the caller's: another instance may take it.
     WritesRefused: 503,
+    # A wait on the database ran out (ADR-0029): nothing was changed, and trying again is safe.
+    StoreBusy: 503,
+    # As much work that calls a model as this process runs at once (ADR-0029): refused at once.
+    Overloaded: 503,
 }
+# The least and the most `Retry-After` a busy store's 503 gives, in whole seconds.
+BUSY_RETRY_S = (1, 3)
+# The `Retry-After` of work that a service's rate limit on this deployment's own account cut short
+# (`AccountRefused`) where the provider named no time of its own: providers count their limits by
+# the minute (requests and tokens a minute). And the longest one sent: a day.
+RATE_LIMIT_RETRY_S = 60
+LONGEST_RETRY_S = 86_400
 # A provider that cannot answer: not set up here, or the upstream service failed; never a client
 # error.
 _PROVIDER_STATUS = {
@@ -80,6 +134,8 @@ _PROVIDER_STATUS = {
     "invalid_input": 400,
 }
 _PROVIDER_UPSTREAM = 502
+# A provider's failure for a daily count that ran out: it starts over at local midnight.
+_SPENT = ("budget_exhausted", "quota_exhausted")
 # FHIR routes answer errors with an OperationOutcome: its issue type, by HTTP status.
 _FHIR_ROUTE = re.compile(r"^/(fhir/|api/agents/[^/]+/[^/]+/fhir/)")
 
@@ -119,28 +175,157 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     headers = {"WWW-Authenticate": asked} if asked else {}
     headers.update(retry_headers(error))
     if not fhir_route(path):
-        said: dict[str, Any] = {"error": type(error).__name__, "detail": str(error)}
+        name = error.error if isinstance(error, JobPaused) else type(error).__name__
+        said: dict[str, Any] = {"error": name, "detail": str(error)}
         if isinstance(error, InvitationRefused):  # which refusal: a fixed code
             said["reason"] = error.reason
+        if isinstance(error, JobWaiting):  # the seconds to wait, for a caller that reads no header
+            said["retry_after"] = provider_s(error.turned.named_s)
+        if getattr(error, "paid_again", False):
+            said["paid_again"] = True
         return JSONResponse(identified(said), status, headers=headers)
     if isinstance(error, FhirStructureError):
         return operation_outcome(status, [{"code": "structure", **i} for i in error.issues])
     code = _ISSUE_TYPE.get(status, "processing")
     if isinstance(error, AgentNotFoundError):
         code = "not-found"
+    if isinstance(error, StoreBusy | Overloaded | Stopping | ConnectionsFull | OutOfResources):
+        code = "transient"
+    if isinstance(error, WritesRefused):
+        code = "no-store"  # FHIR R4: the persistent store is unavailable (a kind of transient)
+    if isinstance(error, PartlyDone):
+        code = "processing"  # sent again unchanged, it could do twice what was done
     return operation_outcome(status, [{"code": code, "diagnostics": str(error)}], headers)
 
 
+def retry_after_busy() -> int:
+    """A busy store's `Retry-After`: drawn at random between 1 and 3 s, so that callers refused
+    together do not come back together."""
+    least, most = BUSY_RETRY_S
+    return random.randint(least, most)
+
+
+def provider_s(named: float | None) -> int:
+    """The `Retry-After` of work this deployment's own model account's rate limit stopped: the
+    provider's own time, in whole seconds (rounded up, a day at most), or a minute where it
+    named none: providers count their limits by the minute."""
+    if not named or named <= 0:
+        return RATE_LIMIT_RETRY_S
+    return min(math.ceil(named), LONGEST_RETRY_S)
+
+
 def retry_headers(error: MendariError) -> dict[str, str]:
-    """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, and for a
-    daily budget or quota, which start over at local midnight."""
+    """`Retry-After` (and `no-store`, so no cache keeps the refusal) for a rate limit, for a
+    daily budget or quota, which start over at local midnight (and work one cut short,
+    `Exhausted`), for work a service's rate limit on this deployment's own account cut short,
+    or a job waits for (the provider's own time, a minute where it named none: `provider_s`),
+    and for a busy store, a full process, work a stop cut short, a wait for a connection
+    to the services the server calls and a host short of what one needs (drawn between 1 and 3
+    s: sent again, another instance takes it, or this one once it has room). None where asking
+    again soon changes nothing (a store that writes nothing, the deployment's own egress or
+    credentials, which a person sets right), and none where it would pay again for calls already
+    paid (a job's slice cut part-way through a case, or whose save could not keep its cases:
+    `paid_again`), so that no client sends it again by itself (re-check 8, R8-2)."""
+    if getattr(error, "paid_again", False):
+        return {}
+    cause = error.cause if isinstance(error, EvaluationCut) else error
+    spent = isinstance(error, ProviderError) and error.code in _SPENT
     if isinstance(error, RateLimited):
         seconds = error.retry_after
-    elif isinstance(error, ProviderError) and error.code in ("budget_exhausted", "quota_exhausted"):
+    elif spent or isinstance(cause, Exhausted):
         seconds = clock.seconds_until_tomorrow()
+    elif isinstance(cause, AccountRefused) and cause.reason == "rate_limited":
+        seconds = provider_s(cause.turned.named_s if cause.turned is not None else None)
+    elif isinstance(error, JobWaiting):
+        seconds = provider_s(error.turned.named_s)
+    elif isinstance(
+        cause,
+        StoreBusy | Overloaded | Stopping | ConnectionsFull | OutOfResources | LookupUnavailable,
+    ):
+        seconds = retry_after_busy()
     else:
         return {}
     return {"Retry-After": str(seconds), "Cache-Control": "no-store"}
+
+
+def log_busy(error: StoreBusy) -> None:
+    """The security log's line for a busy store's 503: `store.busy` with the wait that ran out;
+    for a decision made and not recorded, `decide.unrecorded` with its id, the wait, and the
+    remote calls whose usage the ledger could not keep either (`count`; 0: it kept them); for
+    an evaluation run and not kept, `eval.unrecorded` with the wait and that count."""
+    if isinstance(error, DecisionUnrecorded):
+        security_log.event(
+            "decide.unrecorded",
+            outcome="error",
+            reason=error.wait,
+            ids=[error.decision_id],
+            count=error.calls_unkept,
+        )
+        return
+    if isinstance(error, EvaluationUnrecorded):
+        security_log.event(
+            "eval.unrecorded", outcome="error", reason=error.wait, count=error.calls_unkept
+        )
+        return
+    security_log.event("store.busy", outcome="error", reason=error.wait)
+
+
+def log_cut(error: EvaluationCut) -> None:
+    """The security log's line for an evaluation the deployment cut short (ADR-0029, point 4):
+    `eval.unrecorded` with what cut it (`errors.CutReason`: `stop`, `budget_exhausted`,
+    `quota_exhausted`, `connections`, `resources`, `outbound`, or the deployment's own account
+    refused: `credential_unavailable`, `insufficient_credit`, `rate_limited`, `unreadable`) and,
+    as `count`, the remote calls whose usage the ledger could not keep either."""
+    security_log.event(
+        "eval.unrecorded", outcome="error", reason=error.reason, count=error.calls_unkept
+    )
+
+
+def log_waiting(seconds: int) -> None:
+    """The security log's line for an evaluation job that waits at this deployment's own model
+    account's rate limit (ADR-0029, point 4): `eval.waiting`, with the provider's own time
+    (`seconds`, as `count`), after which the job goes on."""
+    security_log.event("eval.waiting", reason="rate_limited", count=seconds)
+
+
+def log_job(error: JobWaiting | JobCaseUnfinished) -> None:
+    """The security log's line for an evaluation job's slice that ended at this deployment's own
+    model account's rate limit (ADR-0029, point 4): `eval.waiting` for one that goes on after
+    the provider's own time (`log_waiting`; a slice that kept cases says the same from its
+    route, `server/store_routes.py`), `eval.unrecorded` for a case it had paid calls for and
+    dropped (`rate_limited`; as `count`, the remote calls whose usage the ledger could not keep
+    either); and for one the slice's own time ended part-way, at a wait on its database
+    (`time`, re-check 8, R8-1)."""
+    if isinstance(error, JobWaiting):
+        log_waiting(provider_s(error.turned.named_s))
+        return
+    reason = "rate_limited" if error.turned is not None else "time"
+    security_log.event("eval.unrecorded", outcome="error", reason=reason, count=error.calls_unkept)
+
+
+def answered(error: Unavailable) -> Unavailable:
+    """What a request is answered for work that cannot be done now: `error`, unless it is a
+    busy store, or work the deployment cut short (`Cut`, `EvaluationCut`), met after the
+    request's route kept part of its work (`core/db.py` `kept`), which is answered `PartlyDone`
+    (no `Retry-After`), and said in the security log (`store.partial`, with the wait or the
+    cut's reason). So an answer with a `Retry-After` never answers a request that kept
+    anything."""
+    if isinstance(error, StoreBusy):
+        reason: str = error.wait
+    elif isinstance(error, Cut | EvaluationCut):
+        reason = error.reason
+    else:
+        return error
+    if not kept():
+        return error
+    security_log.event("store.partial", outcome="error", reason=reason)
+    return PartlyDone(reason, busy=isinstance(error, StoreBusy))
+
+
+def page_route(path: str) -> bool:
+    """Whether `path` answers a browser: one signing in or launched from an EHR, under `/auth/`
+    or `/smart/`, but the token endpoint, which machines call (OAuth's shape)."""
+    return path.startswith(("/auth/", "/smart/")) and path != TOKEN_PATH
 
 
 def limited_response(path: str, error: RateLimited) -> Response:
@@ -149,13 +334,33 @@ def limited_response(path: str, error: RateLimited) -> Response:
     Always with `Retry-After` and `no-store`."""
     if path == TOKEN_PATH:
         return oauth_error(throttled(error.retry_after))
-    if path in ("/auth/login", "/smart/launch"):
+    if page_route(path):
         page = error_page(
             f"Too many sign-ins from your network: try again in {error.retry_after} s.", 429
         )
         page.headers.update(retry_headers(error))
         return page
     return error_response(path, 429, error)
+
+
+def unavailable_response(path: str, error: Unavailable) -> Response:
+    """A `503` for work that cannot be done now (`Unavailable`: a busy store, a full process, a
+    store that writes nothing), in the shape the route speaks, wherever it was met: OAuth's
+    `temporarily_unavailable` at the token endpoint, a page for a browser signing in or launched
+    from an EHR, an OperationOutcome on FHIR routes, else JSON. With `Retry-After` and
+    `no-store` where trying again soon can work (`retry_headers`): never once the request kept
+    part of its work (`answered`). A busy store's is logged (`log_busy`) by whoever met it.
+    Its status is the refusal's (`Unavailable.status`): `503`, or `429` for work a daily count
+    cut short."""
+    error = answered(error)
+    if path == TOKEN_PATH:
+        seconds = retry_headers(error).get("Retry-After")
+        return oauth_error(unavailable(None if seconds is None else int(seconds)))
+    if page_route(path):
+        page = error_page(str(error), error.status)
+        page.headers.update(retry_headers(error))
+        return page
+    return error_response(path, error.status, error)
 
 
 def operation_outcome(
@@ -185,12 +390,20 @@ def add_error_handlers(app: FastAPI, *, csp: str) -> None:
 
     @app.exception_handler(MendariError)
     async def _error(request: Request, error: MendariError) -> Response:
+        if isinstance(error, Unavailable):  # work that cannot be done now: the route's 503
+            if isinstance(error, StoreBusy):
+                log_busy(error)
+            elif isinstance(error, EvaluationCut):
+                log_cut(error)
+            elif isinstance(error, JobWaiting | JobCaseUnfinished):
+                log_job(error)
+            return unavailable_response(request.url.path, error)
         status = next((code for kind, code in _STATUS.items() if isinstance(error, kind)), 400)
         if isinstance(error, SmartError | AuthError):
             status = error.status
         if isinstance(error, ProviderError):
             status = _PROVIDER_STATUS.get(error.code, _PROVIDER_UPSTREAM)
-        if request.url.path.startswith(("/smart/", "/auth/")):
+        if page_route(request.url.path):
             page = error_page(str(error), status)
             page.headers.update(retry_headers(error))
             return page
