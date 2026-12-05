@@ -11,9 +11,11 @@ read itself back. Each route that answers such a secret answers from its own wri
 now, and reads nothing after it.
 
 - **Held by a machine** (`MADE`): every place in the package that makes a random value
-  (`secrets.token_*`) is listed, as a secret shown once in an answer, with the route that answers
-  it, or as something else (an id, a nonce, a salt, a sign-in's state, a file's secret). A new
-  one fails here until it is placed.
+  (`secrets.token_*`, or the engine's own draw of the same, `core/ids.py`) is listed, as a
+  secret shown once in an answer, with the route that answers it, or as something else (an
+  id, a nonce, a salt, a sign-in's state, a file's secret). A new one fails here until it is
+  placed. What a seed can fix (`ids.seeded`, ADR-0031) is an id, a salt or a nonce, never a
+  secret: `SEEDABLE`.
 - **Each route that answers one**, with every session opened after the secret's row is written
   refused as busy: the answer still holds the secret. A session's id is answered in a cookie as
   its row is written, with no store call after it (`server/auth.py` `callback` and `by_records`,
@@ -85,11 +87,21 @@ MADE: dict[tuple[str, str], str] = {
     ("hub/site_signing.py", "init_site"): "a site's own secret, written to its file",
     ("install.py", "_key"): "the install's secrets, written to its `.env`",
     ("install.py", ""): "the install's secrets, written to its `.env`",
+    ("core/ids.py", "token_bytes"): "the engine's own draw, for the places below that take it",
 }
+# What a place that draws through `core/ids.py` may be making: under a seed (a simulation's, a
+# test's) its bytes are the same every run, so it is never a secret.
+SEEDABLE = {"an id", "a note's salt", "a salt", "a nonce"}
+# The engine's own draws of what `secrets` gives (`core/ids.py`), by the names a module calls
+# them through.
+IDS = {"ids", "engine_ids"}
+DRAWS = {"token_hex", "token_bytes"}
 
 
-def made() -> set[tuple[str, str]]:
-    """Every place in the package that calls `secrets.<anything>`: (file, function)."""
+def made(*, seedable: bool = False) -> set[tuple[str, str]]:
+    """Every place in the package that calls `secrets.<anything>`, or takes the engine's own
+    draw of the same (`ids.token_hex`, `ids.token_bytes`): (file, function). `seedable`: only
+    the places that take the engine's draw, which a seed can fix."""
     found = set()
     for path in sorted(PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
@@ -99,18 +111,30 @@ def made() -> set[tuple[str, str]]:
                 for node in ast.walk(function):
                     owner[id(node)] = function.name
         for node in ast.walk(tree):
-            if (
+            if not (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "secrets"
             ):
+                continue
+            module, drawn = node.func.value.id, node.func.attr
+            through_ids = module in IDS and drawn in DRAWS
+            if through_ids or (module == "secrets" and not seedable):
                 found.add((path.relative_to(PACKAGE).as_posix(), owner.get(id(node), "")))
     return found
 
 
 def test_every_secret_the_package_makes_is_placed() -> None:
     assert made() == set(MADE), (made() - set(MADE), set(MADE) - made())
+
+
+def test_what_a_seed_can_fix_is_an_id_a_salt_or_a_nonce_never_a_secret() -> None:
+    """A place that draws through `core/ids.py` writes the same bytes each run under a seed:
+    a secret shown once, a sign-in's state or a file's secret draws from `secrets` itself,
+    which no seed reaches."""
+    through_ids = made(seedable=True)
+    assert through_ids  # the walk finds them
+    assert {place: MADE[place] for place in through_ids if MADE[place] not in SEEDABLE} == {}
 
 
 def busy_once_written(monkeypatch: pytest.MonkeyPatch, table: str) -> list[str]:
