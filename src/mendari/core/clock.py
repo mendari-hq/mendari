@@ -94,13 +94,34 @@ def perf_counter() -> float:
     return sources.monotonic() if sources else _time.perf_counter()
 
 
+class UncomparableTime(ValueError):
+    """A stored time that cannot be set against an instant, and why: it `is not a time`, or it
+    `has no offset`."""
+
+
 def chain_timestamp(previous: str | None, database_now: str) -> str:
+    """The time a chained event is stamped with: the database's own (`database_now`), or the
+    time of the event before it (`previous`; None for a chain's first) where that is the later
+    of the two, so that a chain's time never goes back; under an override that says so
+    (`chain_uses_clock`), the engine's clock. A `previous` that cannot be compared raises
+    `UncomparableTime`: only an altered database holds one."""
     sources = _local.get() or _shared
     if sources and sources.chain_uses_clock:
         return utc_iso()
-    if previous and datetime.fromisoformat(previous) > datetime.fromisoformat(database_now):
+    if previous is not None and _instant(previous) > datetime.fromisoformat(database_now):
         return previous
     return database_now
+
+
+def _instant(stored: str) -> datetime:
+    """The instant a stored ISO-8601 time names; `UncomparableTime` where it names none."""
+    try:
+        instant = datetime.fromisoformat(stored)
+    except (TypeError, ValueError):
+        raise UncomparableTime("is not a time") from None
+    if instant.utcoffset() is None:
+        raise UncomparableTime("has no offset")
+    return instant
 
 
 def zone() -> ZoneInfo:

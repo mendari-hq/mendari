@@ -6,7 +6,7 @@ from __future__ import annotations
 import ast
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -181,14 +181,31 @@ def test_the_guard_sees_each_documented_way_to_decode_a_token(source: str) -> No
     assert clock_reads(ast.parse(source), LIBRARY_CLOCKS)
 
 
+def database_now(store: AuditStore) -> datetime:
+    """The database's own clock, asked for itself and not through the chain's query."""
+    with store._db.session(exclusive=False) as db:
+        if db.kind == "postgres":
+            row = db.one("SELECT clock_timestamp() AS now")
+            assert row is not None
+            return cast(datetime, row["now"])
+        row = db.one("SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') AS now")
+        assert row is not None
+        return datetime.fromisoformat(row["now"])
+
+
 def test_database_clock_survives_process_skew_and_backwards_steps(db_target: str) -> None:
+    """Two instances whose own clocks are a minute ahead and a minute behind chain in the
+    database's time, in order. The stamps are held between two reads of the database's own
+    clock, not the test's: a database on another machine keeps another time than this process
+    (a container's ran 1.24 ms behind its host's in the review of this wave's first phase, F13),
+    and the chain follows the database."""
     import time
 
-    before = datetime.now(UTC)
     with AuditStore(db_target) as first, AuditStore(db_target) as second:
+        before = database_now(first)
         stamps = []
         for store, skew in ((first, 60), (second, -60)):
-            instant = before + timedelta(seconds=skew)
+            instant = datetime.now(UTC) + timedelta(seconds=skew)
 
             def simulated_now(value: datetime = instant) -> datetime:
                 return value
@@ -204,8 +221,10 @@ def test_database_clock_survives_process_skew_and_backwards_steps(db_target: str
                 )
                 assert rows[0]["created_at"] == rows[1]["created_at"]
                 stamps.append(datetime.fromisoformat(rows[0]["created_at"]))
-        assert before - timedelta(milliseconds=1) <= stamps[0] <= stamps[1] <= datetime.now(UTC)
-        future = before + timedelta(days=1)
+        after = database_now(second)
+        kept = timedelta(milliseconds=1)  # a stamp keeps milliseconds of the instant it was read
+        assert before - kept <= stamps[0] <= stamps[1] <= after + kept
+        future = datetime.now(UTC) + timedelta(days=1)
         with (
             clock.override(utc=lambda: future, monotonic=time.monotonic, chain_uses_clock=True),
             first._db.session(exclusive=True) as db,
@@ -214,6 +233,111 @@ def test_database_clock_survives_process_skew_and_backwards_steps(db_target: str
         with second._db.session(exclusive=True) as db:
             rows = second._append_many(db, "deployment.recorded", [("deployment:test", {})])
         assert rows[0]["created_at"] == future.isoformat(timespec="milliseconds")
+
+
+@pytest.mark.parametrize(
+    ("stamp", "why"),
+    [
+        ("2030-01-01T00:00:00.000", "has no offset"),
+        ("noon, more or less", "is not a time"),
+        ("2030-13-45T00:00:00.000+00:00", "is not a time"),
+        ("", "is not a time"),
+    ],
+)
+def test_a_head_whose_time_cannot_be_compared_refuses_by_name_and_says_which_row(
+    db_target: str, stamp: str, why: str
+) -> None:
+    """Only an altered database holds a newest event whose time is not one, or has no offset.
+    The clamp reads that time at every append, so nothing can be chained after such a row: the
+    refusal is a named one that says which row and writes nothing, where a bare `TypeError`
+    (or `ValueError`) said neither (the review of this wave's first phase, F16). It never
+    repeats what the row holds. Set right again, the chain takes writes."""
+    from mendari.errors import ChainHeadUnreadable, Unavailable
+
+    def events(store: AuditStore) -> list[dict[str, Any]]:
+        with store._db.session(exclusive=False) as db:
+            return db.all("SELECT seq, created_at FROM audit_events ORDER BY seq")
+
+    with AuditStore(db_target) as store:
+        with store._db.session(exclusive=True) as db:
+            store._append(db, "deployment:test", "deployment.recorded", {})
+        [head] = events(store)
+        with store._db.session(exclusive=True) as db:
+            db.all("UPDATE audit_events SET created_at = ? WHERE seq = ?", (stamp, head["seq"]))
+        with (
+            pytest.raises(ChainHeadUnreadable) as refused,
+            store._db.session(exclusive=True) as db,
+        ):
+            store._append(db, "deployment:test", "deployment.recorded", {})
+        assert isinstance(refused.value, Unavailable) and refused.value.status == 503
+        said = str(refused.value)
+        assert f"audit_events (seq {head['seq']})" in said and why in said
+        assert (not stamp or stamp not in said) and "nothing was written" in said
+        assert (refused.value.table, refused.value.seq) == ("audit_events", head["seq"])
+        assert events(store) == [{"seq": head["seq"], "created_at": stamp}]
+        with store._db.session(exclusive=True) as db:
+            db.all(
+                "UPDATE audit_events SET created_at = ? WHERE seq = ?",
+                (head["created_at"], head["seq"]),
+            )
+        with store._db.session(exclusive=True) as db:
+            store._append(db, "deployment:test", "deployment.recorded", {})
+        assert len(events(store)) == 2 and store.verify()["ok"]
+
+
+def test_a_registry_head_whose_time_cannot_be_compared_refuses_by_name(db_target: str) -> None:
+    from mendari.errors import ChainHeadUnreadable
+    from mendari.hub.registry import RegistryStore
+
+    with RegistryStore(db_target) as registry:
+        registry.create_namespace("first", "community", "First")
+        with registry._db.session(exclusive=True) as db:
+            [head] = db.all("SELECT seq FROM hub_events ORDER BY seq DESC LIMIT 1")
+            db.all("UPDATE hub_events SET created_at = ? WHERE seq = ?", ("noon", head["seq"]))
+        with pytest.raises(ChainHeadUnreadable, match=rf"hub_events \(seq {head['seq']}\)"):
+            registry.create_namespace("second", "community", "Second")
+        with registry._db.session(exclusive=False) as db:
+            assert len(db.all("SELECT seq FROM hub_events")) == head["seq"]
+
+
+def test_a_decision_over_an_unreadable_head_is_a_503_that_names_the_row(tmp_path: Path) -> None:
+    """Over HTTP the refusal is the store's (`503`, by name, with the row), not a `500`: the
+    decision was not recorded, nothing says to try again soon, and reads still answer."""
+    from fastapi.testclient import TestClient
+
+    from mendari.server.app import create_app
+    from tests.conftest import TRIAGE_DIR, message
+
+    database = tmp_path / "audit.db"
+    app = create_app(db_path=database, agents_paths=[TRIAGE_DIR])
+    with TestClient(app) as client:
+        decide = "/api/agents/mendari-test/triage/decide"
+        assert client.post(decide, json=message("Please refill my lisinopril")).status_code == 200
+        with AuditStore(database) as store, store._db.session(exclusive=True) as db:
+            [head] = db.all("SELECT seq FROM audit_events ORDER BY seq DESC LIMIT 1")
+            altered = ("2030-01-01T00:00:00", head["seq"])
+            db.all("UPDATE audit_events SET created_at = ? WHERE seq = ?", altered)
+        refused = client.post(decide, json=message("Please refill my lisinopril"))
+        assert refused.status_code == 503 and "retry-after" not in refused.headers
+        body = refused.json()
+        assert body["error"] == "ChainHeadUnreadable" and body["request_id"]
+        assert f"audit_events (seq {head['seq']})" in body["detail"]
+        assert "has no offset" in body["detail"] and altered[0] not in refused.text
+        listed = client.get("/api/audit")
+        assert listed.status_code == 200 and len(listed.json()) == 1
+
+
+def test_an_override_s_own_fault_is_not_taken_for_the_head_s() -> None:
+    """A clock given a time with no offset is the override's fault and stays a `ValueError`."""
+    import time
+
+    naive = datetime(2031, 1, 1)
+    with (
+        clock.override(utc=lambda: naive, monotonic=time.monotonic, chain_uses_clock=True),
+        pytest.raises(ValueError, match="aware") as refused,
+    ):
+        clock.chain_timestamp("2030-01-01T00:00:00.000+00:00", "2030-01-01T00:00:00.001+00:00")
+    assert not isinstance(refused.value, clock.UncomparableTime)
 
 
 def test_mixed_precision_head_is_compared_as_an_instant() -> None:

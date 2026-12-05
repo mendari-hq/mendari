@@ -111,6 +111,7 @@ from typing import Any, Literal, TypeVar
 
 from mendari.core import clock
 from mendari.errors import (
+    ChainHeadUnreadable,
     MendariError,
     NotMigrated,
     OutOfTime,
@@ -1014,18 +1015,24 @@ class Session(ABC):
 
 
 def chain_head(db: Session, table: Literal["audit_events", "hub_events"]) -> tuple[str | None, str]:
-    """Read the head and database time together, including for an empty chain."""
+    """Read the head and database time together, including for an empty chain: the head's hash,
+    and the time the next event is stamped with (`clock.chain_timestamp`). A head whose own time
+    cannot be compared with the database's raises `ChainHeadUnreadable`, which says which row."""
     now = (
         """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
         if db.kind == "postgres"
         else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
     )
     row = db.one(
-        f"SELECT h.hash, h.created_at, {now} AS db_now FROM (SELECT 1) AS seed "
-        f"LEFT JOIN (SELECT hash, created_at FROM {table} ORDER BY seq DESC LIMIT 1) AS h ON TRUE"
+        f"SELECT h.seq, h.hash, h.created_at, {now} AS db_now FROM (SELECT 1) AS seed LEFT JOIN "
+        f"(SELECT seq, hash, created_at FROM {table} ORDER BY seq DESC LIMIT 1) AS h ON TRUE"
     )
     assert row is not None
-    return row["hash"], clock.chain_timestamp(row["created_at"], row["db_now"])
+    try:
+        return row["hash"], clock.chain_timestamp(row["created_at"], row["db_now"])
+    except clock.UncomparableTime as error:
+        # Nothing can be chained after a head whose time is not one: say which row, by name.
+        raise ChainHeadUnreadable(table, row["seq"], str(error)) from None
 
 
 class Backend(ABC):
