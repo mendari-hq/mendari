@@ -25,6 +25,7 @@ from typing import Literal
 from mendari.core import input_schema
 from mendari.core.agent import MANIFEST, Agent, manifest_template_problems
 from mendari.core.decision import Decision, _schema_rule, _where
+from mendari.core.nesting import TOO_DEEP, too_deep
 from mendari.core.origin import bounded_reader, shape_problem
 from mendari.core.patterns import OutOfTime, time_budget
 from mendari.errors import AgentValidationError, MendariError, Unavailable
@@ -147,8 +148,6 @@ def input_problems(agent: Agent) -> list[Problem]:
     validator = input_schema.validator(agent.input_schema, formats=False, bounded=bounded)
     found: list[Problem] = []
     for tests, number, case in every_case(agent):
-        if (case.get("expect") or {}).get("outcome") == "BLOCK":
-            continue  # a test of the input contract itself
         place = f"case {number}"
         where = f"{tests} {place} ({case.get('name', 'unnamed')})"
 
@@ -157,6 +156,13 @@ def input_problems(agent: Agent) -> list[Problem]:
         ) -> Problem:
             return Problem("tests", tests, place, f"{where}: {text}")
 
+        if too_deep(case.get("input")):
+            # Whatever it expects: such an input is no decision at all (`core/nesting.py`), so
+            # no test of the input contract can be made of it.
+            found.append(problem(f"its input {TOO_DEEP}: no decision is made of it"))
+            continue
+        if (case.get("expect") or {}).get("outcome") == "BLOCK":
+            continue  # a test of the input contract itself
         shape = shape_problem(case.get("input"), reader) if bounded else None
         if shape is not None:
             found.append(problem(f"its input is too large: {shape}"))

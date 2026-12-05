@@ -64,6 +64,7 @@ from mendari.errors import (
     Exhausted,
     FhirError,
     FhirStructureError,
+    InputRefused,
     InvitationRefused,
     JobCaseUnfinished,
     JobPaused,
@@ -100,6 +101,7 @@ _STATUS = {
     ReviewError: 409,
     WorkflowRunConflict: 409,
     WorkflowRunRefused: 422,
+    InputRefused: 422,  # nested past the bound (`core/nesting.py`): nothing of it was kept
     NoteError: 422,
     FhirStructureError: 400,  # before FhirError: the first match wins
     PrefetchRequired: 412,  # CDS Hooks 2.0: neither the prefetch nor a fhirServer to read it from

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from mendari.core import tenancy
-from mendari.core.audit._base import _scope
+from mendari.core.audit._base import _record, _scope
 from mendari.core.audit._decisions import _Decisions
 from mendari.core.spec import Outcome
 from mendari.core.workflow_runs import MAX_READ, MAX_RUN, RunRow, ordered
@@ -63,7 +63,7 @@ class _WorkflowRuns(_Decisions):
                     f"SELECT id, record FROM decisions WHERE id IN ({dmarks}) AND org = ?",
                     (*missing, org),
                 ):
-                    parsed = json.loads(rec["record"])
+                    parsed = _record(rec["record"])
                     agent = parsed.get("agent") if isinstance(parsed, Mapping) else None
                     digests[str(rec["id"])] = (
                         str(agent.get("digest", "")) if isinstance(agent, Mapping) else ""
