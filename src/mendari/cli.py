@@ -12,7 +12,6 @@ import re
 import shutil
 import sys
 import textwrap
-import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
@@ -1643,7 +1642,7 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
     # first try.
     from mendari.core.db import retried
 
-    hold = retried(held, until=time.monotonic() + HOLD_TRIES_S)
+    hold = retried(held, until=clock.monotonic() + HOLD_TRIES_S)
     _print_json(hold)
     print(f"held in {shown}", file=sys.stderr)
     return 0

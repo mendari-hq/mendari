@@ -49,7 +49,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -704,7 +704,7 @@ class AgentStore:
     def purge(self, *, now: datetime | None = None) -> int:
         """Remove each kept file that no version holds but one withdrawn more than
         `PURGE_AFTER_DAYS` ago; how many were removed. The rows and events stay."""
-        cutoff = ((now or datetime.now(UTC)) - timedelta(days=PURGE_AFTER_DAYS)).isoformat()
+        cutoff = ((now or clock.utc_now()) - timedelta(days=PURGE_AFTER_DAYS)).isoformat()
         with self.store._db.session(exclusive=True) as db:
             needed: set[str] = set()
             for row in db.all("SELECT files, state, state_at FROM store_versions"):
@@ -938,7 +938,7 @@ class AgentStore:
             )
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise StoreError("sha256 is 64 lower-case hexadecimal digits")
-        stale = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        stale = (clock.utc_now() - timedelta(days=1)).isoformat()
         with self.store._db.session(exclusive=True) as db:
             for row in db.all("SELECT id FROM store_uploads WHERE created_at < ?", (stale,)):
                 db.all("DELETE FROM store_upload_parts WHERE upload_id = ?", (row["id"],))
@@ -1223,14 +1223,14 @@ class AgentStore:
         if automate and int(agent.manifest.risk.level) >= 4:
             raise StoreError("an agent of risk level 4 or above never automates (ADR-0002)")
         with self.store._db.session(exclusive=True) as db:
-            for report_id in reports:
+            for at, report_id in enumerate(reports):
                 found = db.one(
                     "SELECT report FROM eval_reports WHERE id = ? AND org = ?", (report_id, org)
                 )
                 named = None if found is None else json.loads(found["report"]).get("agent", {})
                 if named is None or named.get("digest") != digest:
                     raise StoreError(
-                        f"report {report_id} is not this organization's evaluation of this version",
+                        f"reports[{at}] is not this organization's evaluation of this version",
                         422,
                     )
             current = db.one("SELECT state FROM store_versions WHERE id = ?", (row["id"],))

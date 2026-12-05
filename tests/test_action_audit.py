@@ -719,7 +719,7 @@ def test_a_decision_that_is_unknown_anothers_or_another_agents_is_one_answer(
         for unknown in ("no-such-decision", theirs, triaged):
             with pytest.raises(AgentNotFoundError) as refused:
                 decision.authorize_action(unknown, "look_up_medications", {})
-            assert str(refused.value) == f"no decision {unknown} of mendari-test/actions-mini"
+            assert str(refused.value) == "no such decision of mendari-test/actions-mini"
     with tenancy.acting_for("clinic-a"):
         assert ask(decision, theirs, "look_up_medications") == ("released", "with_decision")
     assert len(chained(store)) == len(before) + 1  # only the one that was theirs to ask

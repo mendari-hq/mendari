@@ -188,7 +188,7 @@ class _Review(_Decisions):
         with self._db.session(exclusive=True) as db:
             item = _decision(db, decision_id)
             if item is None or item["agent_id"] != agent_id:
-                raise AgentNotFoundError(f"no decision {decision_id} of {agent_id}")
+                raise AgentNotFoundError(f"no such decision of {agent_id}")
             events = _events_of(db, [decision_id])[decision_id]
             asked = ask(item, events)
             for action in actions.state(events):

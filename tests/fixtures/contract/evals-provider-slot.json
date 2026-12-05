@@ -1,0 +1,6 @@
+{
+  "about": "A provider slot the agent does not have came back in the 422 (core/decision.py).",
+  "requests": [
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/evals", "json": {"dataset": "test", "limit": 2, "providers": {"zq-made-up-slot": "rules"}}, "status": 422, "never": ["zq-made-up-slot"]}
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "about": "The hook a CDS client named came back in the 422 (standards/cds_hooks.py).",
+  "requests": [
+    {"method": "POST", "path": "/cds-services/mendari-test.triage", "json": {"hook": "zq-made-up-hook", "hookInstance": "d1577c69-dfbe-44ad-ba6d-3e05e953b2ea", "context": {}}, "status": 422, "never": ["zq-made-up-hook"]}
+  ]
+}

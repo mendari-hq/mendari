@@ -1,0 +1,16 @@
+{
+  "target": "core.pattern_problem",
+  "input": {
+    "tuple": [
+      {
+        "text": "a{1,40000}"
+      },
+      {
+        "json": true
+      }
+    ]
+  },
+  "found": "a stall: checking the pattern takes seconds of CPU inside the RE2 compile, and four times as long for twice the count (13 s at 99,999), before the size cap is applied",
+  "within_s": 0.5,
+  "pending": "F4 of the review of wave E2's first phase (main, branch fix/hostile-input-on-main)"
+}

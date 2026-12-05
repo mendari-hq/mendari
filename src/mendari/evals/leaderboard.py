@@ -19,9 +19,9 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, datetime
 from typing import Any
 
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.evals import figures, ranking, stats
 from mendari.evals.render import INTERVALS, evidence, num, shown
@@ -121,7 +121,7 @@ def build(
         "format": FORMAT,
         "agent": {"id": agent.id, "version": agent.version, "digest": agent.digest},
         "ranking": {"method": ranking.METHOD, "min_positives": MIN_POSITIVES},
-        "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "updated_at": clock.utc_iso("seconds"),
         "rows": ranking.rank(list(rows.values()), agent.digest),
     }
 

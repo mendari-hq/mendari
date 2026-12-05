@@ -1,0 +1,17 @@
+{
+  "target": "standards.verify_id_token",
+  "input": {
+    "tuple": [
+      {
+        "text": "\ud800.\ud800.\ud800"
+      },
+      {
+        "json": {
+          "keys": []
+        }
+      }
+    ]
+  },
+  "found": "UnicodeEncodeError: an id token that holds half a character (JSON carries it, UTF-8 does not) failed inside the library before anything was read, where the parser documents AuthError",
+  "fixed": "standards/oidc.py verify_id_token: the header's read refuses it as not a JWT"
+}

@@ -33,11 +33,11 @@ import hmac
 import json
 import secrets
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from mendari.core import clock
 from mendari.errors import HubError
 from mendari.evals import figures
 from mendari.evals.share import SiteReportV1, composite_members, unchanged_by_suppression
@@ -237,7 +237,7 @@ class SiteReportStore:
                 raise HubError("that record was sent before (its nonce is used)", 409)
             db.all(
                 "INSERT INTO hub_site_nonces (site, nonce, created_at) VALUES (?, ?, ?)",
-                (submission.site, submission.nonce, _iso(datetime.now(UTC))),
+                (submission.site, submission.nonce, _iso(clock.utc_now())),
             )
             correction = db.one(
                 "SELECT supersedes FROM hub_ticket_corrections WHERE ticket = ?",
@@ -261,7 +261,7 @@ class SiteReportStore:
                     body_sha256,
                     body,
                     # To the millisecond: reports are listed in the order they arrived.
-                    datetime.now(UTC).isoformat(timespec="milliseconds"),
+                    clock.utc_iso(),
                     None if correction is None else correction["supersedes"],
                 ),
             )
@@ -311,7 +311,7 @@ class SiteReportStore:
             version,
         ):
             raise HubError("no such ticket for this version", 404)
-        status = _status(ticket, _iso(datetime.now(UTC)))
+        status = _status(ticket, _iso(clock.utc_now()))
         if status != "open":
             raise HubError(f"the ticket is {status}: it takes no report", 409)
 
@@ -364,7 +364,7 @@ class SiteReportStore:
             raise HubError(
                 "a correction supersedes a report of the same digest and configuration", 409
             )
-        now = _iso(datetime.now(UTC))
+        now = _iso(clock.utc_now())
         for other in db.all(
             "SELECT t.status, t.expires_at FROM hub_ticket_corrections c JOIN hub_tickets t "
             "ON t.id = c.ticket WHERE c.supersedes = ?",

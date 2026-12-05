@@ -91,16 +91,16 @@ request an author (or the command line) makes, and nothing runs when nobody asks
 from __future__ import annotations
 
 import json
-import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
 
-from mendari.core import clock, tenancy
+from mendari.core import clock as engine_clock
+from mendari.core import tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
 from mendari.core.audit import AuditStore, Counted, _add_usage, _canonical, _now
@@ -277,13 +277,13 @@ class JobStore:
         *,
         served: Callable[[], Mapping[str, Agent]],
         decision_for: Callable[[Agent, Mapping[str, str]], Decision],
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.agents = agents
         self.store: AuditStore = agents.store
         self.served = served
         self.decision_for = decision_for
-        self.clock = clock
+        self.clock = engine_clock.monotonic if clock is None else clock
 
     # -- what a job runs ---------------------------------------------------------------------
 
@@ -305,12 +305,19 @@ class JobStore:
 
     def _dataset(self, org: str, agent: Agent, ref: Mapping[str, str]) -> Dataset:
         """A job's dataset: one the agent declares (`{"name": ...}`) or one of the organization's
-        uploaded datasets (`{"id": ...}`), loaded with its case key."""
+        uploaded datasets (`{"id": ...}`), loaded with its case key. A reference holds that one
+        key: the job keeps it as it is given, and answers with it."""
         from mendari.evals.harness import declared_dataset, load_dataset
 
+        if set(ref) not in ({"name"}, {"id"}):
+            raise StoreError(
+                'a job names its dataset by one key: {"name": ...} for one the agent declares, '
+                'or {"id": ...} for one of the organization\'s'
+            )
         if "name" in ref:
-            if ref["name"] not in agent.manifest.evaluation.datasets:
-                raise StoreError(f"{agent.id} declares no dataset {ref['name']!r}")
+            declared = sorted(agent.manifest.evaluation.datasets)
+            if ref["name"] not in declared:
+                raise StoreError(f"{agent.id} declares no dataset of that name (it has {declared})")
             return declared_dataset(agent, ref["name"])
         raw, name = self.agents.dataset_bytes(org, str(ref.get("id")))
         return load_dataset(f"{name}.jsonl", name=name, raw=raw, label=name)
@@ -340,7 +347,8 @@ class JobStore:
         slots = target.manifest.providers
         for slot, variant in (variants or {}).items():
             if slot not in slots or variant not in slots[slot].variants:
-                raise StoreError(f"{target.id} has no variant {variant!r} in slot {slot!r}")
+                has = {name: sorted(slots[name].variants) for name in sorted(slots)}
+                raise StoreError(f"{target.id} has no such variant in such a slot (it has {has})")
         decision = self.decision_for(target, variants or {})
         total = min(len(data.records), MAX_CASES)
         if decision.is_remote:
@@ -355,7 +363,7 @@ class JobStore:
         job_id, now = str(uuid.uuid4()), _now()
         config = {"variants": dict(sorted((variants or {}).items()))}
         quota = (limits or {}).get("store_jobs")
-        day = clock.today().isoformat()
+        day = engine_clock.today().isoformat()
         with self.store._db.session(exclusive=True) as db:
             used = db.one("SELECT jobs FROM store_usage WHERE org = ? AND day = ?", (org, day))
             if quota is not None and (int(used["jobs"]) if used else 0) >= quota:
@@ -417,7 +425,7 @@ class JobStore:
         again at once, it is answered the same. A call whose own slice lost the job to another
         call adds how many cases it decided and did not keep (`lost`); one whose slice had not
         the time for one case adds how long a case may take (`short_s`)."""
-        claim, now, claimed = uuid.uuid4().hex, datetime.now(UTC), time.monotonic()
+        claim, now, claimed = uuid.uuid4().hex, engine_clock.utc_now(), engine_clock.monotonic()
         ends = self.clock() + SLICE_REQUEST_S  # the slice's own time, on the job's clock
         with self.store._db.session(exclusive=True) as db:
             row = self._row(db, org, job_id)
@@ -474,7 +482,7 @@ class JobStore:
         # decided whole before the case under way are the agent's own (re-check 8, R8-2).
         until = claimed + SLICE_REQUEST_S - CHECK_FLOOR_S
         if part.deadline_s is not None:
-            until = min(until, time.monotonic() + part.deadline_s)
+            until = min(until, engine_clock.monotonic() + part.deadline_s)
         instant = partial(within_stop, until)
 
         def end_refusal(*, kept: int, kept_now: int, unkept: int) -> Unavailable:
@@ -617,7 +625,7 @@ class JobStore:
         counted = None if turned is None else turned.counted
         if not isinstance(counted, Counted):
             return
-        with suppress(Unavailable), within(time.monotonic() + FIRST_TRY_S):
+        with suppress(Unavailable), within(engine_clock.monotonic() + FIRST_TRY_S):
             self.store.give_back_call(counted)
 
     def _keep(
@@ -715,7 +723,7 @@ class JobStore:
             return ends - self.clock() - SAVE_ROOM_S - agents
 
         # What it reads first: whether a case then still fits is asked after (`fits_a_case`).
-        with within(lambda: time.monotonic() + room()):
+        with within(lambda: engine_clock.monotonic() + room()):
             target = self._agent(org, row)
             data = self._dataset(org, target, json.loads(row["dataset"]))
             if data.sha256 != row["dataset_sha256"]:
@@ -754,7 +762,7 @@ class JobStore:
             return _Slice(None, {}, decision.deadline_s, short_s=case_s + WAIT_ROOM_S + SAVE_ROOM_S)
         with (
             measuring(waits=True, fits=fits) as run,
-            within(lambda: time.monotonic() + room(), own=True),
+            within(lambda: engine_clock.monotonic() + room(), own=True),
         ):
             for record in data.records[done:total]:
                 if run.cut_short() is not None:  # told to stop since the case before
@@ -848,7 +856,7 @@ class JobStore:
         found = result_from_ledger(joined)
         run = {
             "id": str(uuid.uuid4()),
-            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "created_at": engine_clock.utc_iso("seconds"),
             "latency_ms": metrics.percentiles(json.loads(row["latencies"] or "[]")),
             "engine": _engine(),
             "job": job_id,
@@ -923,7 +931,7 @@ class JobStore:
             shown["lost"] = lost
         until = row["claimed_until"]
         if until is not None and shown["state"] in (QUEUED, RUNNING):
-            held = datetime.fromisoformat(str(until)) - (now or datetime.now(UTC))
+            held = datetime.fromisoformat(str(until)) - (now or engine_clock.utc_now())
             if held.total_seconds() > 0:
                 shown["held_s"] = held.total_seconds()
         return shown
@@ -989,7 +997,7 @@ def _drained() -> bool:
     may have had a call cut at the drain's end, which no failure tells from the agent's own time
     (`providers.base.Run.cut_short`), so it is not decided whole."""
     stops = deadline.stops_at()
-    return stops is not None and time.monotonic() >= stops
+    return stops is not None and engine_clock.monotonic() >= stops
 
 
 def _keeps(done: int, total: int) -> str:

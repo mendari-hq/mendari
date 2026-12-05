@@ -67,8 +67,8 @@ def test_a_key_keeps_its_scopes_as_given_deduplicated_and_sorted() -> None:
         ("system/*.*", "serves only 'rs'"),
         ("system/NamingSystem.rs", "serves only 'r'"),  # no NamingSystem search
         ("system/NamingSystem.read", "serves only 'r'"),
-        ("system/Patient.rs", "serves no Patient resources"),
-        ("system/Questionnaire.r", "serves no Questionnaire resources"),
+        ("system/Patient.rs", "serves no resources of that type"),
+        ("system/Questionnaire.r", "serves no resources of that type"),
         ("patient/Task.rs", "only system/ scopes"),
         ("user/*.rs", "only system/ scopes"),
         ("system/Task.rs?status=completed", "granular"),
@@ -78,10 +78,18 @@ def test_a_key_keeps_its_scopes_as_given_deduplicated_and_sorted() -> None:
         ("system/Task", "not a scope Mendari knows"),
     ],
 )
-def test_a_key_s_scope_mendari_does_not_grant_is_refused_by_name(scope: str, reason: str) -> None:
+def test_a_key_s_scope_mendari_does_not_grant_is_refused_by_its_place(
+    scope: str, reason: str
+) -> None:
+    """Which scope, by where it is among those sent, and why: never its text (an error repeats
+    no value it was sent, `tests/test_openapi_contract.py`)."""
     with pytest.raises(ScopeError, match=reason) as refused:
         parse(f"system/Task.r {scope}")
-    assert repr(scope[:100]) in str(refused.value)
+    assert str(refused.value).startswith("scope 2 of 2 is not granted here: ")
+    assert scope not in str(refused.value)
+    with pytest.raises(ScopeError, match=reason) as alone:
+        parse(scope)
+    assert str(alone.value).startswith("the scope is not granted here: ")
 
 
 def test_an_empty_scope_is_refused() -> None:
@@ -90,11 +98,11 @@ def test_an_empty_scope_is_refused() -> None:
             parse(scope)
 
 
-def test_a_refused_scope_is_repeated_only_in_part() -> None:
-    long = "system/" + "A" * 400 + ".rs"
-    with pytest.raises(ScopeError) as refused:
-        parse(long)
-    assert long not in str(refused.value) and long[:100] in str(refused.value)
+def test_a_refused_scope_is_not_repeated_in_any_part() -> None:
+    for scope in ("system/" + "A" * 400 + ".rs", "system/Zzqx.rs", "zzqx"):
+        with pytest.raises(ScopeError) as refused:
+            parse(scope)
+        assert "AAAA" not in str(refused.value) and "zzqx" not in str(refused.value).lower()
 
 
 @pytest.mark.parametrize(

@@ -51,13 +51,14 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from mendari import __version__
+from mendari.core import clock
 from mendari.errors import MendariError, Unavailable
 
 SETTINGS = ".env"
@@ -676,7 +677,7 @@ def self_signed(host: str) -> tuple[bytes, bytes]:
         alternative: x509.GeneralName = x509.IPAddress(ipaddress.ip_address(host))
     except ValueError:
         alternative = x509.DNSName(host)
-    now = datetime.now(UTC)
+    now = clock.utc_now()
     certificate = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -740,7 +741,7 @@ def certificate(directory: Path) -> Certificate | None:
     ):
         raise Refused(f"{TLS_DIR}/{PRIVATE_KEY} is not the key of {TLS_DIR}/{CERTIFICATE}")
     expires = leaf.not_valid_after_utc
-    if expires <= datetime.now(UTC):
+    if expires <= clock.utc_now():
         raise Refused(f"the certificate in {TLS_DIR}/ expired on {expires:%Y-%m-%d}")
     try:
         extension = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName)
@@ -773,7 +774,7 @@ def make_self_signed(directory: Path, host: str) -> Certificate:
     write_private(folder / CERTIFICATE, chain.decode(), 0o644)
     write_private(
         folder / SELF_SIGNED_NOTE,
-        f"The certificate in this folder was made by the installer on {datetime.now(UTC):%Y-%m-%d}"
+        f"The certificate in this folder was made by the installer on {clock.utc_now():%Y-%m-%d}"
         f" for {host}. It is signed by its own key: browsers warn about it, and it proves\n"
         "nothing about who answers. It is for a trial on a private network only.\n\n"
         f"Before anyone else uses this deployment, replace {CERTIFICATE} and {PRIVATE_KEY} with\n"

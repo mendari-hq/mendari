@@ -107,9 +107,11 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
+from mendari.core import clock
 from mendari.errors import (
+    ChainHeadUnreadable,
     MendariError,
     NotMigrated,
     OutOfTime,
@@ -234,9 +236,9 @@ def _left() -> float | None:
     (`CHECK_FLOOR_S`). None otherwise."""
     instant = _UNTIL.get()
     if instant is not None:
-        return max(instant() - time.monotonic(), _LEAST_S)
+        return max(instant() - clock.monotonic(), _LEAST_S)
     stops = stops_at()
-    return None if stops is None else max(stops - time.monotonic(), _LEAST_S)
+    return None if stops is None else max(stops - clock.monotonic(), _LEAST_S)
 
 
 @dataclass(frozen=True)
@@ -497,7 +499,7 @@ def _no_sooner(instant: Callable[[], float] | None, seconds: float) -> Callable[
     """`instant`, but `seconds` from now at the soonest (None stays None: no instant)."""
     if instant is None:
         return None
-    least = time.monotonic() + seconds
+    least = clock.monotonic() + seconds
     return lambda: max(instant(), least)
 
 
@@ -528,7 +530,7 @@ def retried(
         except StoreBusy:
             tries += 1
             wait = random.uniform(0.0, min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
-            if instant is None or time.monotonic() + wait >= instant():
+            if instant is None or clock.monotonic() + wait >= instant():
                 raise
             time.sleep(wait)
 
@@ -557,7 +559,7 @@ def last_step(seconds: float = FIRST_TRY_S) -> Iterator[None]:
     if stops is None:
         yield
         return
-    with within(max(stops, time.monotonic() + seconds)):
+    with within(max(stops, clock.monotonic() + seconds)):
         yield
 
 
@@ -569,7 +571,7 @@ def read_back(read: Callable[[], _T]) -> _T:
     record it answers was: past a stop's drain, a decision recorded in the last seconds is still
     answered (FHIR `$decide` reads its Provenance back). Still busy, it raises, and the
     request's answer says that part of its work was done (`server/errors.py` `answered`)."""
-    until = time.monotonic() + READ_BACK_S
+    until = clock.monotonic() + READ_BACK_S
 
     def instant() -> float:
         stops = stops_at()
@@ -712,7 +714,7 @@ _HANDED_BY: ContextVar[float | None] = ContextVar("mendari_db_handed_by", defaul
 def _handed_within(seconds: float) -> Iterator[None]:
     """The connection taken from a pool in the block is handed out within `seconds`, its
     check included (`_checked`)."""
-    token = _HANDED_BY.set(time.monotonic() + seconds)
+    token = _HANDED_BY.set(clock.monotonic() + seconds)
     try:
         yield
     finally:
@@ -747,7 +749,7 @@ def _checked(connection: Any) -> None:
     seconds = (
         CLIENT_MARGIN_S
         if ends is None
-        else min(CLIENT_MARGIN_S, max(ends - time.monotonic(), CHECK_FLOOR_S))
+        else min(CLIENT_MARGIN_S, max(ends - clock.monotonic(), CHECK_FLOOR_S))
     )
     armed = _WATCHDOG.arm(connection, seconds)
     try:
@@ -1010,6 +1012,27 @@ class Session(ABC):
         """Which of `names` (tables and indexes) the database holds now, from its catalog in one
         statement: no table is locked."""
         raise NotImplementedError
+
+
+def chain_head(db: Session, table: Literal["audit_events", "hub_events"]) -> tuple[str | None, str]:
+    """Read the head and database time together, including for an empty chain: the head's hash,
+    and the time the next event is stamped with (`clock.chain_timestamp`). A head whose own time
+    cannot be compared with the database's raises `ChainHeadUnreadable`, which says which row."""
+    now = (
+        """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
+        if db.kind == "postgres"
+        else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
+    )
+    row = db.one(
+        f"SELECT h.seq, h.hash, h.created_at, {now} AS db_now FROM (SELECT 1) AS seed LEFT JOIN "
+        f"(SELECT seq, hash, created_at FROM {table} ORDER BY seq DESC LIMIT 1) AS h ON TRUE"
+    )
+    assert row is not None
+    try:
+        return row["hash"], clock.chain_timestamp(row["created_at"], row["db_now"])
+    except clock.UncomparableTime as error:
+        # Nothing can be chained after a head whose time is not one: say which row, by name.
+        raise ChainHeadUnreadable(table, row["seq"], str(error)) from None
 
 
 class Backend(ABC):

@@ -109,7 +109,7 @@ def check_roles(roles: Iterable[str]) -> list[str]:
         raise ValueError("a membership holds at least one role")
     for role in chosen:
         if role not in MEMBERSHIP_ROLES:
-            raise ValueError(f"unknown role {role!r} (one of {', '.join(MEMBERSHIP_ROLES)})")
+            raise ValueError(f"unknown role (one of {', '.join(MEMBERSHIP_ROLES)})")
     return chosen
 
 

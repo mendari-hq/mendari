@@ -13,13 +13,14 @@ import base64
 import hashlib
 import secrets
 import threading
-import time
 from collections.abc import Mapping
 from typing import Any
 
 import jwt
 
+from mendari.core import clock
 from mendari.errors import AuthError
+from mendari.standards import jwt_time
 from mendari.standards.fhir_client import GuardedHttp
 
 ALGORITHMS = ["RS256", "ES384"]
@@ -59,13 +60,13 @@ class Discovery:
     def get(self, issuer: str, http: GuardedHttp) -> dict[str, Any]:
         with self._lock:
             found = self._found.get(issuer)
-        if found is not None and time.monotonic() - found[0] < self.ttl:
+        if found is not None and clock.monotonic() - found[0] < self.ttl:
             for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
                 http.check(found[1][key])
             return found[1]
         config = discover(issuer, http)
         with self._lock:
-            self._found[issuer] = (time.monotonic(), config)
+            self._found[issuer] = (clock.monotonic(), config)
         return config
 
 
@@ -92,7 +93,9 @@ def verify_id_token(
 ) -> dict[str, Any]:
     try:
         header = jwt.get_unverified_header(id_token)
-    except jwt.PyJWTError:
+    except (jwt.PyJWTError, ValueError):
+        # A `ValueError`: text UTF-8 cannot carry (half a character, which JSON can), that the
+        # library fails to encode before it reads anything.
         raise AuthError("the id_token is not a JWT") from None
     alg = header.get("alg")
     if alg not in ALGORITHMS:
@@ -107,14 +110,14 @@ def verify_id_token(
     last: Exception | None = None
     for jwk in matching:
         try:
-            claims: dict[str, Any] = jwt.decode(
+            claims = jwt_time.decode(
                 id_token,
                 jwt.PyJWK(jwk, algorithm=alg).key,
                 algorithms=[alg],
                 audience=audience,
                 issuer=issuer,
-                options={"require": ["exp", "iss", "aud"]},
                 leeway=60,
+                require=["exp", "iss", "aud"],
             )
             break
         except (jwt.PyJWTError, ValueError, TypeError, KeyError) as error:

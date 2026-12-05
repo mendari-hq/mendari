@@ -45,12 +45,12 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from mendari import __version__
+from mendari.core import clock
 from mendari.errors import WritesRefused
 from mendari.providers import deadline
 
@@ -96,7 +96,7 @@ class Stop:
         """The stop signal: called once from the server's handler of it (more is nothing)."""
         if self._at is not None:
             return
-        self._at = time.monotonic()
+        self._at = clock.monotonic()
         if self.drain_s:
             deadline.stop_by(self._at + self.drain_s)
 
@@ -125,7 +125,7 @@ class Readiness:
         if refusal is not None:  # known without a read, and never lifted while this runs
             return self._answer(refusal.code)
         last = self._last
-        if last is not None and time.monotonic() - last[0] < READY_SECONDS:
+        if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
             return last[1]
         if last is not None:
             if not self._lock.acquire(blocking=False):
@@ -134,10 +134,10 @@ class Readiness:
             return self._answer("unreachable")  # the first check outlived its own bound
         try:
             last = self._last
-            if last is not None and time.monotonic() - last[0] < READY_SECONDS:
+            if last is not None and clock.monotonic() - last[0] < READY_SECONDS:
                 return last[1]  # checked while this caller waited
             answer = self._answer(self._database())
-            self._last = (time.monotonic(), answer)
+            self._last = (clock.monotonic(), answer)
             return answer
         finally:
             self._lock.release()

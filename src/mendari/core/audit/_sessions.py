@@ -7,10 +7,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import time
 from collections.abc import Mapping
 from typing import Any
 
+from mendari.core import clock
 from mendari.core.audit._base import _canonical, _now, break_glass_reason
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import (
@@ -45,7 +45,7 @@ class _Sessions(_Chain):
     ) -> None:
         row = _session_key(kind, key)
         stored = _sealed(row, kind, key, data, secret)
-        now = int(time.time())
+        now = int(clock.epoch_s())
         with self._db.session(exclusive=False) as db:
             # A bounded purge on the expiry index: a flood of anonymous sign-ins (each leaves a
             # ten-minute pending row) costs every later put at most this many deletes, and
@@ -72,7 +72,7 @@ class _Sessions(_Chain):
             row = db.one(
                 "SELECT data, expires_at FROM smart_sessions WHERE key_sha256 = ? AND kind = ? "
                 "AND expires_at > ?",
-                (row_key, kind, int(time.time())),
+                (row_key, kind, int(clock.epoch_s())),
             )
             if row is None:
                 return None
@@ -93,7 +93,7 @@ class _Sessions(_Chain):
             moved = db.all(
                 "UPDATE smart_sessions SET expires_at = ? WHERE key_sha256 = ? AND kind = ? "
                 "AND expires_at > ? AND expires_at < ? RETURNING key_sha256",
-                (until, row_key, kind, int(time.time()), until),
+                (until, row_key, kind, int(clock.epoch_s()), until),
             )
         return bool(moved)
 
@@ -114,7 +114,7 @@ class _Sessions(_Chain):
             replaced = db.all(
                 "UPDATE smart_sessions SET data = ?, expires_at = ? WHERE key_sha256 = ? "
                 "AND kind = ? AND expires_at > ? RETURNING key_sha256",
-                (_canonical(stored), expires_at, row_key, kind, int(time.time())),
+                (_canonical(stored), expires_at, row_key, kind, int(clock.epoch_s())),
             )
         return bool(replaced)
 
@@ -132,7 +132,7 @@ class _Sessions(_Chain):
                 "RETURNING data, expires_at",
                 (row_key, kind),
             )
-        if row is None or row["expires_at"] <= int(time.time()):
+        if row is None or row["expires_at"] <= int(clock.epoch_s()):
             return None
         return _opened(row_key, kind, row["data"], opener)
 
@@ -161,7 +161,7 @@ class _Sessions(_Chain):
                 f"DELETE FROM smart_sessions WHERE kind IN ({marks}) RETURNING expires_at",
                 tuple(kinds),
             )
-            now = int(time.time())
+            now = int(clock.epoch_s())
             ended = {
                 "kinds": kinds,
                 "ended": sum(1 for row in gone if int(row["expires_at"]) > now),
@@ -180,7 +180,7 @@ class _Sessions(_Chain):
         rows, as each put does: a CDS client's every call leaves a claim, which would otherwise
         stay in the table for good."""
         row_key = _session_key(kind, value)
-        now = int(time.time())
+        now = int(clock.epoch_s())
         if expires_at <= now:
             raise ValueError("a claim must expire in the future")
         with self._db.session(exclusive=False) as db:

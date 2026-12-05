@@ -123,7 +123,6 @@ import logging
 import os
 import re
 import secrets
-import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -134,7 +133,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from mendari.core import accounts, tenancy
+from mendari.core import accounts, clock, tenancy
 from mendari.core.audit import (
     KEY_DAYS,
     KEY_MAX_DAYS,
@@ -1538,7 +1537,9 @@ def add_auth_routes(app: FastAPI, auth: Auth) -> None:
             # Only this browser may finish the sign-in (login CSRF): its cookie's digest.
             "browser": sessions.bind(response, request, sessions.SIGNIN)[0],
         }
-        store.smart_put(state, "oidc-pending", pending, int(time.time()) + sessions.PENDING_SECONDS)
+        store.smart_put(
+            state, "oidc-pending", pending, int(clock.epoch_s()) + sessions.PENDING_SECONDS
+        )
         return response
 
     @app.get("/auth/callback", include_in_schema=False)
@@ -1615,7 +1616,7 @@ def add_auth_routes(app: FastAPI, auth: Auth) -> None:
                 "claims": kept_claims(claims, options),
                 "org": org,
             },
-            int(time.time()),
+            int(clock.epoch_s()),
             auth.lifetime,
         )
         previous = sessions.read(request, COOKIE)
@@ -1681,7 +1682,7 @@ def add_auth_routes(app: FastAPI, auth: Auth) -> None:
                 "org": None if chosen is None else chosen["org"],
                 "membership": None if chosen is None else chosen["id"],
             },
-            int(time.time()),
+            int(clock.epoch_s()),
             auth.lifetime,
         )
         previous = sessions.read(request, COOKIE)
@@ -1912,7 +1913,7 @@ def add_membership_routes(app: FastAPI, auth: Auth) -> None:
     def select(sid: str, session: Mapping[str, Any], org: str, membership_id: str) -> bool:
         """Act for `org`'s `membership_id` from now on, in this browser; the session's time
         limits stay as they were. False when the session has ended since."""
-        until = int(time.time()) + auth.lifetime.idle
+        until = int(clock.epoch_s()) + auth.lifetime.idle
         absolute = session.get("absolute_at")
         if isinstance(absolute, int):
             until = min(until, absolute)

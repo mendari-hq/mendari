@@ -1,0 +1,7 @@
+{
+  "about": "A scope Mendari does not grant came back in the 422, and its resource type in the reason (server/scopes.py).",
+  "requests": [
+    {"method": "POST", "path": "/api/auth/keys", "json": {"name": "a key", "role": "viewer", "scope": "zq-made-up-scope"}, "status": 422, "never": ["zq-made-up-scope"]},
+    {"method": "POST", "path": "/api/auth/keys", "json": {"name": "a key", "role": "viewer", "scope": "system/Task.rs system/Zqmadeup.rs"}, "status": 422, "never": ["Zqmadeup"]}
+  ]
+}

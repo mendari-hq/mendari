@@ -1,0 +1,8 @@
+{
+  "about": "A key the caller made up, at any depth of a body, came back in the 422's loc (server/errors.py).",
+  "requests": [
+    {"method": "POST", "path": "/cds-services/mendari-test.triage/feedback", "json": {"feedback": [], "zq-made-up-key": 1}, "status": 422, "never": ["zq-made-up-key"]},
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/evals", "json": {"dataset": "test", "providers": {"zq-made-up-key": 5}}, "status": 422, "never": ["zq-made-up-key"]},
+    {"method": "POST", "path": "/cds-services/mendari-test.triage/feedback", "json": {"feedback": [{"card": "c", "outcome": "accepted", "outcomeTimestamp": "2026-12-01T10:00:00Z", "acceptedSuggestions": [{"id": "s", "zq-made-up-key": 1}]}]}, "status": 422, "never": ["zq-made-up-key"]}
+  ]
+}

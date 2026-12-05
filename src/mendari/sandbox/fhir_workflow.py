@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.core.registry import resolve_agent
 from mendari.errors import MendariError
@@ -37,14 +38,14 @@ _NO_CACHE = {**_FHIR_JSON, "cache-control": "no-cache"}
 
 
 def wait_for(fhir: str, seconds: int) -> None:
-    deadline = time.monotonic() + seconds
+    deadline = clock.monotonic() + seconds
     while True:
         try:
             if httpx.get(f"{fhir}/metadata", timeout=10, headers=_FHIR_JSON).is_success:
                 return
         except httpx.HTTPError:
             pass
-        if time.monotonic() > deadline:
+        if clock.monotonic() > deadline:
             raise MendariError(f"FHIR server {fhir} not ready after {seconds}s")
         time.sleep(3)
 

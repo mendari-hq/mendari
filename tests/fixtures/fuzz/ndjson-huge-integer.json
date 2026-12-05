@@ -1,0 +1,13 @@
+{
+  "target": "standards.read_ndjson",
+  "input": {
+    "repeat": [
+      {
+        "bytes": "MQ=="
+      },
+      5000
+    ]
+  },
+  "found": "ValueError: a line that holds an integer of more digits than Python reads (4,300), which is not the JSONDecodeError the reader catches. The same function and the same fault as F15, which lists two exceptions: this is a third",
+  "pending": "F15 of the review of wave E2's first phase, a third exception found by this sweep (main, branch fix/hostile-input-on-main)"
+}

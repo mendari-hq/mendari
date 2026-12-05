@@ -64,12 +64,12 @@ failed with one, as numbers) is its data-coverage record's `links` section.
 
 from __future__ import annotations
 
-import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from mendari.core import clock
 from mendari.errors import FhirError, ReadReason
 from mendari.providers import deadline
 from mendari.standards import fhir_structure
@@ -112,7 +112,7 @@ def budget(purpose: Purpose) -> int:
 
 
 def _now() -> float:
-    return time.monotonic()
+    return clock.monotonic()
 
 
 def reads_links(mapping: FhirMapping) -> bool:

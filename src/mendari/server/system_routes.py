@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -312,7 +311,7 @@ def system_deployment_for(
         return system.Deployment(
             health={**public, **health_details(request, principal, org_of(principal))},
             ready=readiness.answer().body,
-            now=datetime.now(UTC),
+            now=clock.utc_now(),
             accounts="open"
             if not auth.enabled
             else "memberships"

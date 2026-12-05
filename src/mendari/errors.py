@@ -244,9 +244,10 @@ _WAITED = {
 
 class Unavailable(MendariError):
     """The work cannot be done here now, and nothing of it was done: the store's database is
-    busy (`StoreBusy`) or writes nothing (`WritesRefused`), or this process runs as much as it
-    may (`Overloaded`), or the deployment cut short work whose figures are an agent's (`Cut`,
-    `EvaluationCut`). A route answers `503` (`status`; a daily count that ran out, or a rate
+    busy (`StoreBusy`), writes nothing (`WritesRefused`) or holds a chain nothing can be added
+    to (`ChainHeadUnreadable`), or this process runs as much as it may (`Overloaded`), or the
+    deployment cut short work whose figures are an agent's (`Cut`, `EvaluationCut`). A route
+    answers `503` (`status`; a daily count that ran out, or a rate
     limit, `429`). It is never a failure of the work itself: code
     that catches `MendariError` to make an answer of its own (a 404, a 422, a job failed, a
     provider's error, an agent listed as broken) lets it through first, with `except
@@ -1247,6 +1248,22 @@ class Overloaded(Unavailable):
         super().__init__(
             "This server is running as many decisions at once as it can: nothing was done, "
             "and nothing of your rate or your day was spent. Try again in a moment."
+        )
+
+
+class ChainHeadUnreadable(Unavailable):
+    """The newest event of a chain (`table`, `seq`) holds a time that cannot be compared with
+    the database's own: it is not a time, or it has no offset (`why`). Only an altered database
+    holds such a row. Each event is stamped no earlier than the one before it (ADR-0031), so
+    none can be chained after that row: every chained write raises this, having written nothing,
+    until the row is set right. It says which row and never what the row holds."""
+
+    def __init__(self, table: str, seq: int, why: str):
+        self.table, self.seq, self.why = table, seq, why
+        super().__init__(
+            f"The newest event of {table} (seq {seq}) holds a time that {why}, so no event can "
+            "be chained after it: nothing was written. Only an altered database holds such a "
+            "row: verify the chain, and restore the row or the database from a backup."
         )
 
 

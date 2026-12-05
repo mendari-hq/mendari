@@ -106,17 +106,17 @@ import json
 import logging
 import re
 import sys
-import time
 import traceback
 import uuid
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
-from datetime import UTC, datetime
 from typing import Any, Literal, TextIO
 
 from starlette.requests import Request
 from starlette.routing import BaseRoute, Match, Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from mendari.core import clock
 
 LOGGER = "mendari.security"
 FIELDS = (
@@ -215,7 +215,7 @@ def event(
     """Write one line; the current request's id, method, route and address are added. The
     parameters are the allow-list: there is no way to pass free text."""
     fields: dict[str, Any] = {
-        "ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "ts": clock.utc_iso().replace("+00:00", "Z"),
         **(_request.get() or {}),
         "event": name,
         "outcome": outcome,
@@ -336,7 +336,7 @@ class RequestLog:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        started = time.perf_counter()
+        started = clock.perf_counter()
         rid = new_request_id(scope, on_vercel=self.on_vercel)
         # The state is shared with the request objects downstream, and with the exception
         # handler that answers a 500 outside this middleware (`_unexpected`).
@@ -382,7 +382,7 @@ class RequestLog:
                     status=status,
                     actor=actor,
                     org=org,
-                    latency_ms=round((time.perf_counter() - started) * 1000),
+                    latency_ms=round((clock.perf_counter() - started) * 1000),
                 )
             _request.reset(token)
 

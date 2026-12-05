@@ -1,0 +1,6 @@
+{
+  "about": "The id of a card no decision of the service answered came back in the 404 (core/audit/_feedback.py).",
+  "requests": [
+    {"method": "POST", "path": "/cds-services/mendari-test.triage/feedback", "json": {"feedback": [{"card": "zq-made-up-card", "outcome": "overridden", "outcomeTimestamp": "2026-12-01T10:00:00Z"}]}, "status": 404, "never": ["zq-made-up-card"]}
+  ]
+}

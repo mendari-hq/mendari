@@ -25,16 +25,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mendari import __version__
+from mendari.core import clock
 from mendari.core.agent import Agent, not_json
 from mendari.core.db import retried, within
 from mendari.core.decision import RECORD_FIRST_S, Decision, DecisionResult
@@ -288,7 +287,7 @@ def counted(
     `until` and `RECORD_FIRST_S` from now at the soonest: the calls were made and are paid for,
     whatever becomes of the run. How many calls the ledger could not keep either (0: all kept)."""
     unkept = sum(metered.calls for metered in usage.values())
-    least = time.monotonic() + RECORD_FIRST_S
+    least = clock.monotonic() + RECORD_FIRST_S
     if store is not None:
         try:
             with within(least if until is None else max(until(), least)):
@@ -353,7 +352,7 @@ def build_evaluation(
     found = result_from_ledger(ledger)
     run = {
         "id": str(uuid.uuid4()),
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "created_at": clock.utc_iso("seconds"),
         "latency_ms": metrics.percentiles([res.latency_ms for res in results]),
         "engine": __version__,
         # Advice on the automation threshold, from what each decision kept in memory: in the

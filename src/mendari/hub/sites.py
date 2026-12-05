@@ -31,13 +31,14 @@ import json
 import re
 import secrets
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from mendari.core import clock
 from mendari.core.db import read_back
 from mendari.core.origin import COMPOSITE_PROVIDER_TYPES, LOCAL_PROVIDER_TYPES
 from mendari.errors import HubError
@@ -216,7 +217,7 @@ def _ticket_shown(row: Mapping[str, Any]) -> dict[str, Any]:
         **{k: row[k] for k in row if k not in ("configuration", "remote_consent")},
         "configuration": json.loads(row["configuration"]),
         "remote_consent": bool(row["remote_consent"]),
-        "status": _status(row, _iso(datetime.now(UTC))),
+        "status": _status(row, _iso(clock.utc_now())),
     }
 
 
@@ -274,7 +275,7 @@ def live_result(
     ticket not yet expired, a reported one (whose report LP-22f may supersede), or a withdrawn
     one: withdrawing a ticket never frees its dataset for a second run (the adversarial review
     of LP-22e). An expired ticket stays counted as unreported, for good."""
-    now = _iso(datetime.now(UTC))
+    now = _iso(clock.utc_now())
     rows = db.all(
         "SELECT id, status, expires_at FROM hub_tickets WHERE site = ? AND digest = ? AND "
         "configuration = ? AND commitment = ?",
@@ -594,7 +595,7 @@ class SiteStore:
         _refuse_skew(record)
         # Nonces older than twice the skew can never be sent again (their record's time is
         # refused), so they are forgotten (the adversarial review of LP-22e).
-        forget = datetime.now(UTC) - timedelta(seconds=2 * site_signing.MAX_SKEW_S)
+        forget = clock.utc_now() - timedelta(seconds=2 * site_signing.MAX_SKEW_S)
         db.all("DELETE FROM hub_site_nonces WHERE created_at < ?", (_iso(forget),))
         if db.one(
             "SELECT nonce FROM hub_site_nonces WHERE site = ? AND nonce = ?",
@@ -603,7 +604,7 @@ class SiteStore:
             raise HubError("that record was sent before (its nonce is used)", 409)
         db.all(
             "INSERT INTO hub_site_nonces (site, nonce, created_at) VALUES (?, ?, ?)",
-            (record["site"], record["nonce"], _iso(datetime.now(UTC))),
+            (record["site"], record["nonce"], _iso(clock.utc_now())),
         )
         return signer
 
@@ -708,7 +709,7 @@ class SiteStore:
                 )
             secret = secrets.token_urlsafe(32)
             ticket_id = secrets.token_hex(8)
-            created = datetime.now(UTC)
+            created = clock.utc_now()
             # The answer is the row as this write keeps it, with its secret, shown this once:
             # never a read the store could refuse after the write was kept (ADR-0029; a busy
             # read lost the secret, `PartlyDone`, the ticket kept and never usable).
@@ -788,7 +789,7 @@ class SiteStore:
                 raise HubError("no such ticket", 404)
             # An expired ticket is not withdrawn: it stays unreported, for good (the
             # adversarial review of LP-22e: withdrawing it would hide the run).
-            status = _status(ticket, _iso(datetime.now(UTC)))
+            status = _status(ticket, _iso(clock.utc_now()))
             if status != "open":
                 raise HubError(f"the ticket is {status}", 409)
             db.all("UPDATE hub_tickets SET status = 'withdrawn' WHERE id = ?", (ticket_id,))
@@ -838,7 +839,7 @@ class SiteStore:
                 "ORDER BY t.created_at, t.id",
                 (namespace, name),
             )
-        now = _iso(datetime.now(UTC))
+        now = _iso(clock.utc_now())
         groups: dict[tuple[str, str, str, int], dict[str, Any]] = {}
         for row in rows:
             key = (row["site"], row["digest"], row["configuration"], int(row["remote_consent"]))

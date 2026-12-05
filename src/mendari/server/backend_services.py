@@ -47,7 +47,6 @@ import binascii
 import json
 import os
 import re
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -60,6 +59,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.errors import AuthError, ClientError, MendariError, ScopeError
 from mendari.server import scopes, security_log
@@ -74,6 +74,7 @@ from mendari.server.auth import (
 )
 from mendari.server.limits import Limiter, client_ip
 from mendari.server.origin import checked_public_url
+from mendari.standards import jwt_time
 
 ALGORITHMS = {"RS384": "RSA", "ES384": "EC"}  # the signing algorithm, and its key type
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -361,14 +362,15 @@ def verify_assertion(
         raise _Refused("key", client_id)
     try:
         key = jwt.PyJWK(matching[0], algorithm=alg).key
-        claims: dict[str, Any] = jwt.decode(
+        claims = jwt_time.decode(
             assertion,
             key,
             algorithms=[alg],
             audience=audience,
             issuer=client_id,
             leeway=SKEW,
-            options={"require": ["iss", "sub", "aud", "exp", "jti"], "strict_aud": True},
+            require=["iss", "sub", "aud", "exp", "jti"],
+            strict_aud=True,
         )
     except jwt.InvalidSignatureError:
         raise _Refused("signature", client_id) from None
@@ -381,7 +383,7 @@ def verify_assertion(
     except (jwt.PyJWTError, ValueError, TypeError):
         raise _Refused("claims", client_id) from None
     expires = claims["exp"]
-    if not isinstance(expires, int | float) or expires > time.time() + MAX_LIFETIME + SKEW:
+    if not isinstance(expires, int | float) or expires > clock.epoch_s() + MAX_LIFETIME + SKEW:
         raise _Refused("lifetime", client_id)
     jti = claims["jti"]
     if not isinstance(jti, str) or not 1 <= len(jti) <= MAX_JTI:
@@ -426,7 +428,7 @@ def exchange(
         if form.get("client_id", client_id) != client_id:
             raise _Refused("identity", client_id)
         # Only now, with the assertion verified, the one write it may cause before the token.
-        until = max(expires + SKEW, int(time.time()) + 1)
+        until = max(expires + SKEW, int(clock.epoch_s()) + 1)
         if not store.smart_claim("jti", f"{client_id}\n{jti}", until):
             raise _Refused("replayed", client_id)
         try:

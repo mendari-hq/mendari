@@ -18,14 +18,13 @@ import json
 import logging
 import re
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
 from mendari import settings
-from mendari.core import tenancy
+from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
@@ -209,7 +208,7 @@ def kept_connections(
             return None
         org = tenancy.current() or tenancy.DEFAULT_ORG
         key = (org, agent_id)
-        now = time.monotonic()
+        now = clock.monotonic()
         cached = connection_cache.get(key)
         if cached is not None and now - cached[0] < HOLD_SECONDS:
             return cached[1]
@@ -303,7 +302,7 @@ def start_serving(
             return {}
         if org is None:
             return {}
-        now = time.monotonic()
+        now = clock.monotonic()
         cached = promoted_cache.get(org)
         if cached is not None and now - cached[0] < HOLD_SECONDS:
             return cached[2]
@@ -331,7 +330,7 @@ def start_serving(
             served = promoted_here().get(agent_id)
             agent = None if served is None else served[0]
         if agent is None:
-            raise AgentNotFoundError(f"no agent {agent_id!r}")
+            raise AgentNotFoundError("no such agent")
         return agent
 
     skipped_settings: dict[str, list[str]] = {}
@@ -535,7 +534,7 @@ def start_serving(
         """Why automation is held for this agent in the caller's organization now, or None."""
         org = tenancy.current() or tenancy.DEFAULT_ORG
         key = (org, agent.id, agent.digest)
-        now = time.monotonic()
+        now = clock.monotonic()
         cached = hold_cache.get(key)
         if cached is not None and now - cached[0] < HOLD_SECONDS:
             return cached[1]
@@ -621,7 +620,7 @@ def start_serving(
             return declared_dataset(agent, name)
         path = local_datasets(agent).get(name)
         if not _DATASET_NAME.match(name) or path is None:
-            raise AgentNotFoundError(f"unknown dataset {name!r}")
+            raise AgentNotFoundError("unknown dataset")
         return load_dataset(path)
 
     return Serving(

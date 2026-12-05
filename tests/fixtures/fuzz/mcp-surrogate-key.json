@@ -1,0 +1,10 @@
+{
+  "target": "server_hub.mcp_session",
+  "input": {
+    "json": [
+      "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/call\", \"params\": {\"name\": \"list_agents\", \"arguments\": {\"\\ud800\": null}}}"
+    ]
+  },
+  "found": "UnicodeEncodeError: a tool call whose argument key holds half a character is answered with the key, which standard output cannot encode, and the session ends",
+  "pending": "F14 of the review of wave E2's first phase (main, branch fix/hostile-input-on-main)"
+}

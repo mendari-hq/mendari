@@ -452,8 +452,8 @@ def test_an_unknown_decision_another_agents_and_an_unknown_agent_are_404s(
     unknown = client.post(f"{BASE}/actions", json={"decision_id": "no-such", **body})
     other = client.post(f"{BASE}/actions", json={"decision_id": plain["id"], **body})
     assert unknown.status_code == other.status_code == 404
-    assert unknown.json()["detail"] == f"no decision no-such of {AGENT}"
-    assert other.json()["detail"] == f"no decision {plain['id']} of {AGENT}"
+    assert unknown.json()["detail"] == f"no such decision of {AGENT}"
+    assert other.json()["detail"] == f"no such decision of {AGENT}"
     # This agent's decision asked of another agent, and an agent nothing serves.
     crossed = client.post(
         f"/api/agents/{PLAIN}/actions", json={"decision_id": decided["id"], **body}
