@@ -1,0 +1,8 @@
+{
+  "target": "standards.read_ndjson",
+  "input": {
+    "bytes": "//4="
+  },
+  "found": "UnicodeDecodeError: an export file that is not UTF-8, where the reader documents BulkError naming the file and the line",
+  "pending": "F15 of the review of wave E2's first phase (main, branch fix/hostile-input-on-main)"
+}

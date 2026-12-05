@@ -93,7 +93,9 @@ def verify_id_token(
 ) -> dict[str, Any]:
     try:
         header = jwt.get_unverified_header(id_token)
-    except jwt.PyJWTError:
+    except (jwt.PyJWTError, ValueError):
+        # A `ValueError`: text UTF-8 cannot carry (half a character, which JSON can), that the
+        # library fails to encode before it reads anything.
         raise AuthError("the id_token is not a JWT") from None
     alg = header.get("alg")
     if alg not in ALGORITHMS:

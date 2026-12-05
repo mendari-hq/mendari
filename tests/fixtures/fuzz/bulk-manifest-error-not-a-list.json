@@ -1,0 +1,22 @@
+{
+  "target": "standards.bulk_manifest",
+  "input": {
+    "list": [
+      {
+        "tuple": [
+          {
+            "json": 200
+          },
+          {
+            "json": null
+          },
+          {
+            "bytes": "eyJvdXRwdXQiOiBbXSwgImVycm9yIjogdHJ1ZX0="
+          }
+        ]
+      }
+    ]
+  },
+  "found": "TypeError: an export's manifest whose `error` is true, not a list of files, was counted with len(), where the reader documents BulkError",
+  "fixed": "standards/bulk.py _wait: an `error` that is not a list is an error all the same, uncounted"
+}

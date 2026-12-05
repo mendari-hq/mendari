@@ -1,140 +1,421 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Round trips across the manifest, workflow, template and sealed-value readers."""
+"""Hostile input into the core's parsers of untrusted input (ADR-0031, section 2): an agent's
+files, a decision's input, patterns and templates, the ids of a workflow run, sealed values, a
+signed checkpoint, a proposed action.
+
+Each target is one parser, the input its boundary can receive, and the errors it documents
+(`tests/support/parser_cases.py` `fuzz`): it returns or raises one of those, within a bound of
+CPU. The inventory of every module of the package, and which of these files fuzzes it, is
+`tests/support/fuzz_inventory.py`; the last test here holds it to `src/`."""
 
 from __future__ import annotations
 
+import ast
+import base64
 import datetime
-import json
+import shutil
+import tempfile
+from pathlib import Path
 from typing import Any
 
 import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from hypothesis import given
 from hypothesis import strategies as st
 
-from mendari.core import agent, checkpoint, origin, patterns, phi, templates, text, workflow_runs
-from tests.support.parser_cases import documents, parser_settings, word
+from mendari.core import (
+    actions,
+    agent,
+    checkpoint,
+    origin,
+    patterns,
+    phi,
+    session_seal,
+    templates,
+    text,
+    workflow_runs,
+)
+from mendari.core.decision import Decision
+from mendari.core.spec import Outcome
+from mendari.errors import (
+    AgentNotFoundError,
+    AgentValidationError,
+    MendariError,
+    WorkflowRunConflict,
+    WorkflowRunRefused,
+)
+from tests.conftest import TRIAGE_DIR, message
+from tests.support import fuzz_inventory
+from tests.support.parser_cases import (
+    DEEPEST,
+    JSON_BYTES_FORMS,
+    JSON_FORMS,
+    LONE,
+    YAML_BYTES_FORMS,
+    Nested,
+    anything,
+    fuzz,
+    joined,
+    json_bytes,
+    json_values,
+    keyed,
+    shaped,
+    wild_text,
+    yaml_bytes,
+)
+
+KEY = bytes(range(32))
+SIGNER = Ed25519PrivateKey.from_private_bytes(KEY)
+PUBLIC = SIGNER.public_key()
+
+# -- an agent's files -----------------------------------------------------------------------------
 
 
-@parser_settings
-@given(value=documents)
-def test_serialized_values_keep_their_meaning(value: Any) -> None:
-    raw = json.dumps(value).encode()
-    assert agent.parse_json(raw, "fixture.json", "synthetic") == value
-    assert agent.parse_yaml(yaml.safe_dump(value).encode(), "fixture.yaml", "synthetic") == value
-    assert origin.shape_problem(value, "fixture") is None
-    assert origin.long_text(value) is None
-    assert text.well_formed(value) == value
-    key = bytes(range(32))
-    sealed = phi.seal_with(key, b"synthetic", value)
-    assert phi.open_with([key], b"synthetic", sealed, "fixture") == (value, phi.key_id(key))
+@fuzz(json_bytes, AgentValidationError, examples=JSON_BYTES_FORMS)
+def test_parse_json(data: bytes) -> None:
+    agent.parse_json(data, "agent.json", "the manifest")
 
 
-@parser_settings
-@given(ids=st.lists(st.uuids(version=4), min_size=1, max_size=4), literal=word, day=st.dates())
-def test_workflow_names_templates_and_signed_checkpoints(
-    ids: list[Any], literal: str, day: datetime.date
-) -> None:
-    names = [str(i) for i in ids]
-    assert workflow_runs.named([" " + i for i in names]) == tuple(dict.fromkeys(names))
-    assert patterns.search("^" + literal + "$", literal, bounded=True)
-    assert templates.template_problems(literal, ()) == []
-    key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
-    pub = checkpoint.load_public(checkpoint.public_text(key.public_key()))
-    assert checkpoint.problem(checkpoint.sign("a" * 64, day, key), pub) is None
+@fuzz(yaml_bytes, AgentValidationError, examples=YAML_BYTES_FORMS)
+def test_parse_yaml(data: bytes) -> None:
+    agent.parse_yaml(data, "agent.yaml", "the manifest")
 
 
-@parser_settings
-@given(value=documents)
-def test_manifest_loader_and_parser_refusals(value: Any) -> None:
-    """A partial synthetic manifest gets an ordinary validation error at the public entry point."""
-    from pathlib import Path
-    from tempfile import TemporaryDirectory
-
-    import pytest
-
-    from mendari.errors import AgentValidationError
-
-    with TemporaryDirectory() as temp:
-        manifest = Path(temp) / "agent.yaml"
-        manifest.write_text(json.dumps({"name": value}))
-        with pytest.raises(AgentValidationError):
-            agent.load_agent(manifest)
-    truncated = json.dumps({"value": value}).encode()[:-1]
-    with pytest.raises(AgentValidationError):
-        agent.parse_json(truncated, "fixture.json", "synthetic")
-    with pytest.raises(AgentValidationError):
-        agent.parse_yaml(truncated, "fixture.yaml", "synthetic")
+# A copy of the triage fixture, whose manifest each example rewrites: a whole agent but for it.
+FOLDER = Path(tempfile.mkdtemp(prefix="mendari-fuzz-agent-"))
+shutil.copytree(TRIAGE_DIR, FOLDER / "agent")
+# Under an id no release bundles, so that it loads as a registry's or a store's agent too.
+MANIFEST = {**yaml.safe_load((TRIAGE_DIR / "agent.yaml").read_text()), "id": "mendari-test/fuzzed"}
 
 
-@parser_settings
-@given(ids=st.lists(st.uuids(version=4), min_size=1, max_size=6, unique=True))
-def test_workflow_readers_follow_parents_before_children(ids: list[Any]) -> None:
-    from mendari.core.spec import Outcome
-
-    names = list(map(str, ids))
-    rows = [
-        workflow_runs.RunRow(
-            name,
-            "2030-01-01",
-            Outcome.AUTO,
-            "not_required",
-            "digest",
-            tuple(names[max(i - 1, 0) : i]),
-            None,
-        )
-        for i, name in enumerate(names)
-    ]
-    assert workflow_runs.ordered(list(reversed(rows))) == rows
-    link = workflow_runs.link((names[-1],), names[0], rows, digest="digest", shadow=False)
-    assert {u.id for u in link.upstream} == set(names)
-    assert all(u.state == "settled" for u in link.upstream)
+def manifest_bytes(value: Any) -> bytes:
+    """A manifest as YAML, or as JSON where YAML will not write it (a lone surrogate)."""
+    try:
+        return yaml.safe_dump(value, allow_unicode=True).encode()
+    except (UnicodeEncodeError, yaml.YAMLError, RecursionError):
+        return b"spec_version: '0.4'\nname: \"\\ud800\"\n"
 
 
-def test_reviewed_parser_inventory_is_exercised() -> None:
-    """Every reviewed module must have a direct parser call in a property test."""
-    import ast
-    from pathlib import Path
+manifests = yaml_bytes | shaped(MANIFEST).map(manifest_bytes) | json_values.map(manifest_bytes)
+ORIGINS = ("local", "hub", "store")
 
-    groups = {
-        "core": {
-            "core": "agent origin patterns templates workflow_runs text phi checkpoint",
-        },
-        "standards": {
-            "standards": "fhir_structure fhir fhir_search search us_core cds_hooks oidc smart bulk",
-        },
-        "server_hub": {
-            "server": (
-                "shared auth backend_services cds_clients scopes origin limits "
-                "security_log audit_routes"
-            ),
-            "providers": "agent llm http",
-            "hub": "archive site_reports site_signing evaluations acceptance yank checkpoint",
-            "": "mcp",
-        },
-    }
-    for suite, packages in groups.items():
-        target = Path(__file__).with_name(f"test_fuzz_{suite}_parsers.py")
-        tree = ast.parse(target.read_text())
-        imports = {
-            item.asname or item.name: f"{node.module}.{item.name}"
-            for node in tree.body
-            if isinstance(node, ast.ImportFrom)
-            for item in node.names
-        }
-        called = set()
+
+@fuzz(
+    st.tuples(manifests, st.sampled_from(ORIGINS)),
+    AgentValidationError,
+    examples=(
+        *((manifest_bytes(MANIFEST), where) for where in ORIGINS),  # the seed itself loads
+        *((form, "hub") for form in YAML_BYTES_FORMS),
+    ),
+)
+def test_load_agent(case: tuple[bytes, Any]) -> None:
+    """A whole agent folder whose manifest is hostile, loaded as its own and as one from a
+    registry or a store (checked as it will run, on the bounded engine)."""
+    data, where = case
+    (FOLDER / "agent" / "agent.yaml").write_bytes(data)
+    agent.load_agent(FOLDER / "agent", origin=where)
+
+
+# -- a decision's input ---------------------------------------------------------------------------
+
+
+@fuzz(anything, examples=JSON_FORMS)
+def test_shape_problem(value: Any) -> None:
+    found = origin.shape_problem(value, "the reader")
+    assert found is None or isinstance(found, str)
+
+
+@fuzz(anything, examples=JSON_FORMS)
+def test_long_text(value: Any) -> None:
+    found = origin.long_text(value)
+    assert found is None or isinstance(found, str)
+
+
+@fuzz(anything, examples=JSON_FORMS)
+def test_well_formed(value: Any) -> None:
+    text.well_formed(value)
+
+
+TRIAGE = Decision(agent.load_agent(TRIAGE_DIR))
+inputs = (
+    keyed("message", "body", "subject", "channel", "patient", "age")
+    | shaped(message("I have crushing chest pain"))
+    | st.fixed_dictionaries({"message": anything})
+    | st.fixed_dictionaries({"message": st.fixed_dictionaries({"body": anything})})
+)
+
+
+@fuzz(
+    inputs,
+    examples=(
+        {},
+        {"message": None},
+        {"message": {"body": LONE}},
+        {"message": {"body": "x" * 200_000}},
+        {"message": {"body": "hello", "more": Nested(DEEPEST, "list")}},
+        {LONE: {LONE: float("nan")}},
+    ),
+)
+def test_decide(body: dict[str, Any]) -> None:
+    """Any JSON object as a decision's input: decided, or refused as a decision (`BLOCK`), never
+    raised. The input is the patient's, and nothing checked it before this."""
+    result = Decision.decide(TRIAGE, body)
+    assert isinstance(result.outcome, Outcome)
+
+
+# -- patterns and templates -----------------------------------------------------------------------
+
+# A pattern's own pieces. No counted repeat over nine: `a{1,99999}` takes thirteen seconds to
+# check (the review of this wave's first phase, F4), fixed on main apart from this wave; its
+# input is in the corpus as pending, and the pieces come back here with that fix.
+PIECES: tuple[str, ...] = (
+    *"()[]{}|*+?.^$\\-,:<>=!#Pabd019",
+    "(?",
+    "(?P<",
+    "{9}",
+    "{1,9}",
+    "{0,}",
+    "\\p{",
+    "\\x",
+)
+PIECES += ("\\u", "(?i)", "(?=", "(?<!", "\\1", "[[:alpha:]]", "\\d", "\\b", "(?:", "[^", LONE)
+regex_like = st.one_of(wild_text, joined(*PIECES, most=20))
+PATTERN_FORMS: tuple[str, ...] = (
+    "",
+    "(",
+    ")",
+    "[",
+    "(?P<a>x)(?P<a>y)",
+    "\\",
+    "a**",
+    "(?<=a+)b",
+    "\\p{Nope}",
+)
+PATTERN_FORMS += (
+    "(a+)+$",
+    "\\1",
+    "(?i)" * 50,
+    "(" * 500,
+    "[" + "a-" * 500,
+    LONE,
+    "\x00",
+    "a{9}{9}",
+)
+
+
+@fuzz(st.tuples(regex_like, st.booleans()), examples=tuple((p, True) for p in PATTERN_FORMS))
+def test_pattern_problem(case: tuple[str, bool]) -> None:
+    found = patterns.problem(case[0], bounded=case[1])
+    assert found is None or isinstance(found, str)
+
+
+@fuzz(
+    st.tuples(regex_like, wild_text),
+    examples=tuple((p, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab" + LONE) for p in PATTERN_FORMS),
+)
+def test_pattern_search(case: tuple[str, str]) -> None:
+    """A pattern that passed its check, run on any text, on the bounded engine."""
+    pattern, subject = case
+    if patterns.problem(pattern, bounded=True) is None:
+        patterns.search(pattern, subject, bounded=True)
+
+
+template_like = st.one_of(
+    wild_text,
+    joined(
+        *("{", "}", "{{", "}}", "{priority}", "{priority!r}", "{priority:>9}", "{a.b}", "{a[0]}"),
+        *("{0}", "{}", "{topic}", "{" + LONE + "}", "{" * 50, "x", "{topic", "topic}", "{:}"),
+    ),
+)
+TEMPLATE_FORMS: tuple[str, ...] = (
+    "",
+    "{",
+    "}",
+    "{}",
+    "{0}",
+    "{topic!r}",
+    "{topic:{topic}}",
+    "{topic.__class__}",
+)
+TEMPLATE_FORMS += ("{topic[0]}", "{" * 5000, "{" + LONE + "}", "{{topic}}", "{ topic }", "{\x00}")
+
+
+@fuzz(template_like, examples=TEMPLATE_FORMS)
+def test_template_problems(template: str) -> None:
+    assert isinstance(templates.template_problems(template, ("topic",)), list)
+    templates.unknown_placeholders(template, ("topic",))
+
+
+# -- a workflow run -------------------------------------------------------------------------------
+
+ID = "00000000-0000-4000-8000-00000000000"
+ids = st.sampled_from([ID + digit for digit in "0123456"])
+id_like = st.one_of(ids, wild_text, ids.map(lambda i: f" {i}\n"), ids.map(str.upper))
+
+
+@fuzz(
+    st.lists(id_like, max_size=20),
+    WorkflowRunRefused,
+    examples=([""], [ID + "0"] * 17, [ID + "0\n"], [LONE], [ID + "0", " " + ID + "0 "]),
+)
+def test_named(after: list[str]) -> None:
+    found = workflow_runs.named(after)
+    assert len(set(found)) == len(found) <= len(after)
+
+
+rows = st.lists(
+    st.builds(
+        workflow_runs.RunRow,
+        id=ids,
+        created_at=st.sampled_from(["2030-01-01", "2030-01-02", "", LONE]),
+        outcome=st.sampled_from(list(Outcome)),
+        review_status=st.sampled_from(["not_required", "pending", "resolved", "", LONE]),
+        digest=st.sampled_from(["one", "another", ""]),
+        after=st.lists(ids | wild_text, max_size=4).map(tuple),
+        held_from=st.none() | st.sampled_from(list(Outcome)),
+    ),
+    max_size=8,
+    unique_by=lambda row: row.id,  # a decision's id is its table's key: no store holds one twice
+)
+
+
+@fuzz(
+    st.tuples(st.lists(ids, min_size=1, max_size=3).map(tuple), rows, st.booleans()),
+    AgentNotFoundError,
+    WorkflowRunConflict,
+    WorkflowRunRefused,
+)
+def test_run_rows(case: tuple[tuple[str, ...], list[workflow_runs.RunRow], bool]) -> None:
+    """A workflow run as a store may hold it once altered: decisions that follow themselves,
+    each other, or ones that are not there. Ordering it ends and loses none; linking to it
+    answers or refuses."""
+    after, held, shadow = case
+    ordered = workflow_runs.ordered(held)
+    assert sorted(map(id, ordered)) == sorted(map(id, held))
+    found = workflow_runs.link(after, ID + "0", held, digest="one", shadow=shadow)
+    workflow_runs.caps(found)
+
+
+# -- sealed values and signed statements ----------------------------------------------------------
+
+SEALED = phi.seal_with(KEY, b"aad", {"a": 1})
+sealed_like = st.one_of(
+    wild_text,
+    joined("v2:", "v1:", ":", phi.key_id(KEY), "A" * 20, "=", "é", "\x00", SEALED[:30], SEALED),
+    st.tuples(st.integers(0, len(SEALED) - 1), st.characters()).map(
+        lambda t: SEALED[: t[0]] + t[1] + SEALED[t[0] + 1 :]
+    ),
+    st.binary(max_size=80).map(lambda b: f"v2:{phi.key_id(KEY)}:" + base64.b64encode(b).decode()),
+)
+SEALED_FORMS: tuple[str, ...] = (
+    "",
+    "v2:",
+    "v2::",
+    f"v2:{phi.key_id(KEY)}:",
+    SEALED[:-1],
+    SEALED + "=",
+    "v9:" + SEALED,
+)
+SEALED_FORMS += (SEALED.replace("v2", "v1"), LONE, "v2:" + "0" * 16 + ":" + "A" * 64)
+
+
+@fuzz(sealed_like, MendariError, examples=SEALED_FORMS)
+def test_open_with(token: str) -> None:
+    phi.open_with([KEY], b"aad", token, "a sealed value")
+
+
+ROW = session_seal.seal({"sub": "u1"}, secret="s" * 32, kind="user", row_key="k1")
+stored_like = (
+    anything
+    | shaped(ROW)
+    | st.fixed_dictionaries(
+        {"sealed": sealed_like | st.binary(max_size=40).map(base64.b64encode).map(bytes.decode)}
+    )
+)
+
+
+@fuzz(stored_like, session_seal.SealError, examples=(*JSON_FORMS, {"sealed": ""}, {"sealed": LONE}))
+def test_unseal(stored: Any) -> None:
+    """A session's stored row, which a writer to the database can change: opened, or refused."""
+    session_seal.unseal(stored, secret="s" * 32, kind="user", row_key="k1")
+
+
+public_like = wild_text | st.binary(max_size=64).map(lambda b: base64.b64encode(b).decode())
+
+
+@fuzz(public_like, MendariError, examples=("", "ed25519:", "ed25519:" + "A" * 43, LONE, "=" * 44))
+def test_load_public(shown: str) -> None:
+    checkpoint.load_public(shown)
+
+
+STATEMENT = checkpoint.sign("a" * 64, datetime.date(2030, 1, 1), SIGNER)
+statement_like = (
+    anything | shaped(STATEMENT) | keyed("format", "head", "date", "key_id", "signature")
+)
+
+
+@fuzz(statement_like, examples=JSON_FORMS)
+def test_checkpoint_problem(statement: Any) -> None:
+    found = checkpoint.problem(statement, PUBLIC)
+    assert found is None or isinstance(found, str)
+
+
+# -- a proposed action ----------------------------------------------------------------------------
+
+proposal_like = st.tuples(
+    wild_text | st.sampled_from(["send_reply", "", "a" * 65]) | anything, anything
+)
+
+
+@fuzz(proposal_like, examples=tuple(("send_reply", form) for form in JSON_FORMS))
+def test_action_shape(case: tuple[Any, Any]) -> None:
+    """An action's name and arguments as an agent's answer or a caller's request brings them."""
+    found = actions.shape_problem(*case)
+    assert found is None or isinstance(found, str)
+    listed = actions.proposals_problem([{"name": case[0], "arguments": case[1]}, case[1]])
+    assert listed is None or isinstance(listed, str)
+    actions.proposals_problem(case[1])
+
+
+# -- the inventory --------------------------------------------------------------------------------
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "mendari"
+
+
+def test_every_module_of_the_package_is_on_the_inventory() -> None:
+    """A module that is not on the reviewed list fails here: a new one is placed there, as a
+    parser that a fuzz file calls or under the reason it reads no untrusted input."""
+    found = {path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")}
+    listed = fuzz_inventory.every_module()
+    assert sorted(found - set(listed)) == [], "not on tests/support/fuzz_inventory.py"
+    assert sorted(set(listed) - found) == [], "on the inventory, and not in src/"
+    assert len(listed) == len(set(listed)), "a module is on the inventory twice"
+
+
+def test_each_parser_on_the_inventory_is_called_by_a_target_of_its_file() -> None:
+    """A parser on the list is one a target calls: a fuzz file that stops calling it fails
+    here, and so does a module said to rest on a parser that no file fuzzes."""
+    called: dict[str, set[str]] = {}
+    for name in sorted(set(fuzz_inventory.FUZZED.values())):
+        tree = ast.parse(Path(__file__).with_name(name).read_text())
+        modules = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("mendari"):
+                for item in node.names:
+                    modules[item.asname or item.name] = f"{node.module}.{item.name}"
+        called[name] = set()
         for test in tree.body:
-            if isinstance(test, ast.FunctionDef) and any(
-                isinstance(d, ast.Name) and d.id == "parser_settings" for d in test.decorator_list
-            ):
-                for call in ast.walk(test):
-                    if isinstance(call, ast.Call):
-                        alias = ast.unparse(call.func).partition(".")[0]
-                        if alias in imports:
-                            called.add(imports[alias])
-        expected = {
-            ".".join(filter(None, ("mendari", package, module)))
-            for package, names in packages.items()
-            for module in names.split()
-        }
-        assert expected <= called, expected - called
+            marked = isinstance(test, ast.FunctionDef) and any(
+                isinstance(d, ast.Call) and ast.unparse(d.func) == "fuzz"
+                for d in test.decorator_list
+            )
+            if marked:
+                for node in ast.walk(test):
+                    if isinstance(node, ast.Name) and node.id in modules:
+                        called[name].add(modules[node.id])
+    for module, name in fuzz_inventory.FUZZED.items():
+        dotted = "mendari." + module.removesuffix(".py").replace("/", ".")
+        assert any(found == dotted or found.startswith(dotted + ".") for found in called[name]), (
+            f"{name} has no fuzz target that calls {dotted}"
+        )
+    for module, entry in {**fuzz_inventory.THROUGH, **fuzz_inventory.AFTER}.items():
+        assert entry in fuzz_inventory.FUZZED, f"{module} rests on {entry}, which no file fuzzes"

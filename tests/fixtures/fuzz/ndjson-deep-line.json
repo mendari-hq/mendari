@@ -1,0 +1,13 @@
+{
+  "target": "standards.read_ndjson",
+  "input": {
+    "repeat": [
+      {
+        "bytes": "Ww=="
+      },
+      100000
+    ]
+  },
+  "found": "RecursionError: a line nested past the parser's depth, where the reader documents BulkError naming the file and the line",
+  "pending": "F15 of the review of wave E2's first phase (main, branch fix/hostile-input-on-main)"
+}

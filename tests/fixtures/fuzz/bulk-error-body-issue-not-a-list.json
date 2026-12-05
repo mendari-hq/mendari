@@ -1,0 +1,22 @@
+{
+  "target": "standards.bulk_manifest",
+  "input": {
+    "list": [
+      {
+        "tuple": [
+          {
+            "json": 500
+          },
+          {
+            "json": null
+          },
+          {
+            "bytes": "eyJpc3N1ZSI6IDV9"
+          }
+        ]
+      }
+    ]
+  },
+  "found": "TypeError: an error body whose `issue` is a number, iterated as a list of issues, where the reader documents BulkError",
+  "fixed": "standards/bulk.py _diagnostics: only a list of issues is read, and only codes that are text"
+}

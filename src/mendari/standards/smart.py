@@ -33,7 +33,6 @@ launch's, never the server's.
 from __future__ import annotations
 
 import base64
-import math
 import os
 import re
 import secrets
@@ -44,6 +43,7 @@ from urllib.parse import urlencode, urlsplit
 
 from mendari.core import clock
 from mendari.errors import AuthError, FhirError, MendariError, SmartError
+from mendari.providers.base import finite_number
 from mendari.standards import oidc
 from mendari.standards.fhir_client import GuardedHttp, allowed_servers, origin_of
 
@@ -281,12 +281,9 @@ def complete(
                 403,
                 reason="user_type",
             )
-    expires_in = token.get("expires_in")
-    lifetime = (
-        int(expires_in)
-        if isinstance(expires_in, int | float) and math.isfinite(expires_in) and expires_in > 0
-        else 3600
-    )
+    # A number a float holds: an integer of hundreds of digits is JSON too, and no lifetime.
+    expires_in = finite_number(token.get("expires_in"))
+    lifetime = int(expires_in) if expires_in is not None and expires_in > 0 else 3600
     session = {
         "iss": pending["iss"],
         "access_token": access,

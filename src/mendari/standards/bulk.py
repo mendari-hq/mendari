@@ -49,6 +49,7 @@ MAX_EXPORT_BYTES = 16 * MAX_FILE_BYTES  # one export's files together
 MAX_TOKEN_CHARS = 16 * 1024
 _TOKEN = re.compile(r"[\x21-\x7e]+")  # RFC 6749 VSCHAR without the space: safe in a header
 MAX_WAIT_SECONDS = 3600
+MAX_CODE_CHARS = 64  # an issue code, as an error names it (FHIR's are a word or two)
 _ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 # What became of the request to delete a finished export (`export`'s `delete`): the server
 # accepted it (any 2xx), answered anything else (a 4xx, a 5xx, a redirect), did not answer in
@@ -249,8 +250,10 @@ def _wait(
                 raise BulkError("the export's manifest is not JSON") from None
             if not isinstance(manifest, dict):
                 raise BulkError("the export's manifest is not a JSON object")
-            if manifest.get("error"):
-                raise BulkError(f"the export reported {len(manifest['error'])} error file(s)")
+            errors = manifest.get("error")
+            if errors:  # a list of error files; anything else it holds is an error all the same
+                count = f"{len(errors)} error file(s)" if isinstance(errors, list) else "errors"
+                raise BulkError(f"the export reported {count}")
             return manifest
         # 202: still running. 429: polled too soon, which Bulk Data STU2 says a server SHOULD
         # answer with Retry-After: waited out the same way, never a failed export.
@@ -280,12 +283,18 @@ def _retry_after(value: str | None) -> float | None:
 
 
 def _diagnostics(body: bytes) -> str:
-    """The issue codes of an OperationOutcome body (codes only, never free text)."""
+    """The issue codes of an OperationOutcome body (codes only, never free text): of a body
+    that is one, the codes that are text, each cut to a code's length. Any other body names
+    none: not JSON, nested past the parser's depth, or holding no list of issues."""
     try:
-        issues = json.loads(body).get("issue", [])
-    except (ValueError, AttributeError):
+        found = json.loads(body)
+    except (ValueError, RecursionError):
         return ""
-    codes = sorted({str(i.get("code")) for i in issues if isinstance(i, dict) and i.get("code")})
+    issues = found.get("issue") if isinstance(found, dict) else None
+    if not isinstance(issues, list):
+        return ""
+    named = [issue.get("code") for issue in issues if isinstance(issue, dict)]
+    codes = sorted({code[:MAX_CODE_CHARS] for code in named if isinstance(code, str) and code})
     return f" ({', '.join(codes)})" if codes else ""
 
 

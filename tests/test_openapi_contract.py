@@ -166,7 +166,7 @@ def test_every_documented_operation(
 
 def test_missing_agent_query_stays_out_of_error_detail(tmp_path: Path) -> None:
     case = json.loads(
-        (Path(__file__).parent / "fixtures/fuzz/missing-agent-query.json").read_text()
+        (Path(__file__).parent / "fixtures/contract/missing-agent-query.json").read_text()
     )
     app = create_app(db_path=tmp_path / "audit.db", agents_paths=[TRIAGE_DIR])
     with TestClient(app) as client:

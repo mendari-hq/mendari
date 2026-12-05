@@ -1,0 +1,39 @@
+{
+  "target": "standards.bulk_manifest",
+  "input": {
+    "list": [
+      {
+        "tuple": [
+          {
+            "json": 500
+          },
+          {
+            "json": null
+          },
+          {
+            "join": [
+              {
+                "repeat": [
+                  {
+                    "bytes": "Ww=="
+                  },
+                  100000
+                ]
+              },
+              {
+                "repeat": [
+                  {
+                    "bytes": "XQ=="
+                  },
+                  100000
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "found": "RecursionError: a server that answers an export's status with an error whose body nests past the parser's depth; the issue codes were read from it with no thought for that, where the reader documents BulkError",
+  "fixed": "standards/bulk.py _diagnostics: a body that cannot be read names no codes"
+}
