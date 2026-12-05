@@ -1455,3 +1455,47 @@ dialog.connection-dialog { width: min(640px, calc(100vw - 2 * var(--space-4))); 
 .agent-fields label:has(> input[type="checkbox"]) { display: flex; gap: var(--space-2); align-items: baseline; }
 .agent-fields > label { display: block; font-weight: var(--weight-medium); }
 .agent-fields :is(input:not([type="checkbox"]), select) { width: 100%; margin: var(--space-1) 0 var(--space-2); }
+
+/* Workflow runs (workflow-run.js, ui.js): a decision's place in its run, and the run's steps. */
+.workflow-run-context {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--color-text);
+}
+.workflow-run-steps {
+  list-style: none;
+  margin: var(--space-4) 0 0;
+  padding: 0 0 0 var(--space-5);
+  border-left: 2px solid var(--color-border);
+  display: grid;
+  gap: var(--space-3);
+}
+.workflow-run-steps > li {
+  position: relative;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.workflow-run-steps > li.is-current { border-color: var(--color-accent); }
+.workflow-run-steps > li::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-5) - var(--space-1-5));
+  top: var(--space-4);
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+.workflow-run-step-meta {
+  margin: var(--space-1-5) 0 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--color-text-muted);
+}
+.workflow-run-step-meta b { color: var(--color-text); }

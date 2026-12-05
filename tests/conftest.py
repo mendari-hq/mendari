@@ -184,7 +184,8 @@ CORE = {
     "test_governance.py", "test_hold.py", "test_gate.py", "test_audit.py", "test_evals.py",
     "test_registry_engine.py", "test_rater_agreement.py", "test_stats.py", "test_spec_04.py",
     "test_actions.py", "test_caps_together.py", "test_triage_fixture.py",
-    "test_fixture_agents.py",
+    "test_fixture_agents.py", "test_workflow_runs.py", "test_workflow_run_store.py",
+    "test_workflow_run_verify.py", "test_workflow_run_decisions.py",
 }  # fmt: skip
 
 

@@ -6,6 +6,58 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## 0.3.0
+
+Workflow runs link related decisions of an agent into one auditable run
+([ADR-0030](docs/decisions/ADR-0030-a-workflow-run-links-decisions.md)): pass `?after=<id>` or
+`X-Mendari-After` on `/api/agents/{namespace}/{name}/decide`, `/api/agents/{namespace}/{name}/fhir/decide`
+or `/fhir/$decide` (or `after` on `mendari mcp`'s `decide`), and
+read the run whole at `GET /api/workflow-runs/{decision_id}` or in the console at
+`#workflow-run/<id>`. Whenever any earlier decision in the workflow run waits for a person, was
+blocked, or was made by another version of the agent, automation is lowered to a person
+(`apply_policy` step 9, never lifted). Unlinked live decisions keep their exact record and hash;
+below is everything a one-decision agent or caller may notice.
+
+- **Every served FHIR `Task` now carries `groupIdentifier`**
+  (`https://mendari.co/fhir/NamingSystem/workflow-run-id`, published at
+  `/fhir/NamingSystem/workflow-run-id`), set to the workflow run's id (the decision's own id when
+  it started a run). Search a workflow run's tasks with `GET /fhir/Task?group-identifier=<id>`
+  (scoped credentials with `system/Task.s` / `system/Task.rs` read workflow runs here;
+  `GET /api/workflow-runs/{decision_id}` returns `403` to scoped credentials per ADR-0004).
+- **`shadow` in every shadow decision's record and answer:** every shadow decision now records
+  `shadow: {"held_from": "<outcome>"}`, not only those held from `AUTO`. Live and shadow decisions
+  cannot share a workflow run (`409`); inside a shadow workflow run, an earlier step held from
+  `AUTO` by shadow mode alone counts as settled so a shadow run shows how far a workflow would
+  have automated without a person.
+- **`workflow_run` in every linked decision's record and answer:** `{id, after, upstream}` (the
+  run's id, the immediate parents, and each transitive earlier decision's state and version as
+  read when this step decided). Live unlinked decisions carry neither `workflow_run` nor `shadow`.
+- **Five new keys on decision items** (`GET /api/audit`, `GET /api/audit/{id}`, `GET /api/review`):
+  `workflow_run_id`, `after_ids`, `agent_digest` and `held_from` (each nullable), plus
+  `followed_by` on `GET /api/audit/{id}` and `GET /api/review` for a workflow run's first decision
+  when one or more decisions follow it.
+- **`POST /fhir/$decide` now takes shadow mode** (and `after`), where it previously ignored the
+  `X-Mendari-Shadow` header.
+- **Shadow mode is now read from every value sent** (all `shadow` query parameters and all
+  `X-Mendari-Shadow` header values), with **any yes winning** over a no.
+- **Unified shadow parsing across header and query:** `X-Mendari-Shadow` now takes the query
+  parameter's words in any letter case (`true`, `false`, `1`, `0`, `yes`, `no`, `on`, `off`, `t`,
+  `f`, `y`, `n`):
+  - `t` and `y` in `X-Mendari-Shadow`, read as live until now, now mean shadow;
+  - a header value that is neither a yes nor a no, read as live until now, is now refused (`422`);
+  - the query parameter's own words are unchanged, and spaces around a query value, refused until
+    now, are stripped and read.
+- **`after` and shadow mode are refused (`422`) on deciding routes that do not take them**
+  (`POST /cds-services/{service_id}` and `POST /api/smart/decide`), instead of being dropped
+  silently.
+- **Database migration (`mendari-engine/3`, ADR-0028):** adds nullable columns `workflow_run_id`,
+  `after_ids`, `agent_digest` and `held_from` to `decisions`, adds partial index
+  `decisions_workflow_run` on `(workflow_run_id) WHERE workflow_run_id IS NOT NULL`, and advances
+  the write fence trigger. Run `mendari migrate` (or
+  `./mendari-site upgrade`) before starting 0.3.0; older releases (0.1.2, 0.2.0, 0.2.1 and 0.2.2)
+  are at older marks and cannot open or write a mark-3 database (no earlier release shares
+  `mendari-engine/3`, so going back from 0.3.0 means restoring a pre-upgrade backup).
+
 ## 0.2.2
 
 Every wait is bounded

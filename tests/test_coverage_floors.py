@@ -3601,8 +3601,10 @@ def test_every_part_of_the_package_has_a_floor_and_no_floor_names_another() -> N
 
 
 def test_the_gate_code_is_complete_in_what_a_change_touches() -> None:
+    from tests.test_mutation_score import GATE
+
     held = check.Baseline.read(BASELINE)
-    assert held.complete == ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]
+    assert held.complete == list(GATE)
     assert all((ROOT / path).is_file() for path in held.complete)
     assert 0 < held.margin.points < held.slack and held.margin.count >= 1
 

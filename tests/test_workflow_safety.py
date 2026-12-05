@@ -507,6 +507,7 @@ def test_the_history_is_scanned_for_secrets() -> None:
         [r"^deploy/onprem/\.env\.example$"],
         [r"^src/mendari/server/connection_routes\.py$"],
         [r"^tests/support/evaluation_pages\.py$"],
+        [r"^tests/test_workflow_run_routes\.py$"],
     ]
     # No other allowance: no ignore file, no inline marker.
     assert not (ROOT / ".gitleaksignore").exists()

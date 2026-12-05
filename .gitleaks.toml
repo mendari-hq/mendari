@@ -35,3 +35,13 @@ condition = "AND"
 paths = ['''^tests/support/evaluation_pages\.py$''']
 regexTarget = "match"
 regexes = ['''^key: Ed25519PrivateKey\s*$''']
+
+[[allowlists]]
+description = """tests/test_workflow_run_routes.py used a synthetic marker string named `secret` \
+to assert patient text never appears in GET /api/workflow-runs/{id} (commit 68e043f8, line 528; \
+subsequently renamed to `marker`). Not a credential."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_workflow_run_routes\.py$''']
+regexTarget = "match"
+regexes = ['''^secret = "SYNTHETIC-SECRET-PHRASE-98765"$''']

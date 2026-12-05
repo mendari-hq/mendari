@@ -23,6 +23,7 @@ const SHAPES = {
   "registry-review": () => `${repeat(2, bar("card"))}`,
   store: () => `${bar("tabs")}${repeat(2, bar("card"))}`,
   agents: () => `${bar("tabs")}${repeat(3, bar("card"))}`,
+  "workflow-run": () => rows(4),
 };
 
 export function skeleton(view) {

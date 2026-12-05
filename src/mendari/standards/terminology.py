@@ -15,7 +15,8 @@ what Mendari emits. The server serves them and CI loads them into the HL7 valida
 
 The agent-version system is a `fragment`: decisions made by agents no longer served keep their
 codes. Agents that share a performer system share one CodeSystem, with the union of their codes.
-The NamingSystems are for decision ids, input hashes, and agent versions acting as the engine.
+The NamingSystems are for decision ids, workflow run ids, input hashes, and agent versions
+acting as the engine.
 
 **Versions.** One `url|version` must never name two contents, in any deployment. The fixed
 systems carry the Mendari version (a test pins their content to it). A system whose content
@@ -43,6 +44,7 @@ from mendari.standards.fhir import (
     DECISION_ID_SYSTEM,
     MANUAL_TRIAGE,
     OUTCOME_SYSTEM,
+    WORKFLOW_RUN_ID_SYSTEM,
     FhirAdapter,
     display,
     narrative,
@@ -97,6 +99,12 @@ NAMING_SYSTEMS = (
         DECISION_ID_SYSTEM,
         "Mendari decision id",
         "A decision's id: the Task's identifier, and what its AuditEvents and Provenances target.",
+    ),
+    (
+        "workflow-run-id",
+        WORKFLOW_RUN_ID_SYSTEM,
+        "Mendari workflow run id",
+        "A workflow run's id: its first decision's id, as Task.groupIdentifier.",
     ),
     (
         "input-hash",

@@ -1,6 +1,6 @@
 [project]
 name = "mendari"
-version = "0.2.2"
+version = "0.3.0"
 description = "Open-source governance and evaluation for healthcare AI agents: policy, human review, audit and published evaluations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -110,13 +110,13 @@ packages = ["src/mendari"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Browser tests (tests/browser) need Chromium and a live server: run them with `-m browser`.
-# The older releases' tests install 0.1.2, 0.2.0 and 0.2.1 from PyPI: run them with `-m older`.
+# The older releases' tests install 0.1.2, 0.2.0, 0.2.1 and 0.2.2 from PyPI: run them with `-m older`.
 addopts = "-q -m 'not browser and not slow and not older'"
 markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
     "core: the edit loop, about a minute: manifest loading, decisions, policy (uv run pytest -m core)",
-    "older: the released 0.1.2, 0.2.0 and 0.2.1, from PyPI, against this tree (uv run pytest -m older)",
+    "older: the released 0.1.2, 0.2.0, 0.2.1 and 0.2.2, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
     "error",
@@ -154,12 +154,16 @@ directory = "var/coverage/html"
 # Mutation testing of the gate code (CI's job `mutation`; scripts/check_mutants.py holds it to
 # tests/baselines/mutation.json). mutmut runs through scripts/run_mutmut.py, which makes what
 # mutmut alone skips (the arguments of `len` and `isinstance`, an f-string's words). It copies
-# src/ and the files the tests read to mutants/, changes the two modules one mutant at a time,
+# src/ and the files the tests read to mutants/, changes the gate modules one mutant at a time,
 # and runs the tests below that reach the function it changed: the gate code's own tests, which
 # must notice every change a caller could.
 [tool.mutmut]
 source_paths = ["src"]
-only_mutate = ["src/mendari/core/policy.py", "src/mendari/core/spec.py"]
+only_mutate = [
+    "src/mendari/core/policy.py",
+    "src/mendari/core/spec.py",
+    "src/mendari/core/workflow_runs.py",
+]
 also_copy = ["agents", "docs"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
 pytest_add_cli_args_test_selection = [
@@ -175,6 +179,7 @@ pytest_add_cli_args_test_selection = [
     "tests/test_manifest_hostile.py",
     "tests/test_policy_reasons.py",
     "tests/test_manifest_problems.py",
+    "tests/test_workflow_runs.py",
 ]
 
 [tool.ruff]
@@ -224,7 +229,8 @@ containers = ["mendari.core.audit"]
 exhaustive = true
 layers = [
     """_review | _feedback | _reports | _retention | _rotation | _verify | _sessions | \
-    _governance | _operations | _machines | _accounts | _administrative_events | _statistics""",
+    _governance | _operations | _machines | _accounts | _administrative_events | _statistics | \
+    _workflow_runs""",
     "_decisions",
     "_notes | _usage",
     "_chain",

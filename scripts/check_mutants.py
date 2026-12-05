@@ -7,10 +7,10 @@ is killed by a test or recorded as equivalent, and every function with no mutant
         [--summary FILE]
 
 mutmut (`[tool.mutmut]` in pyproject.toml) makes one small change at a time to the gate code,
-`core/policy.py` and `core/spec.py`: a mutant (`>=` for `>`, `or` for `and`, a constant or a
-string changed, an argument dropped). For each it runs the tests that reach the function it
-changed. A mutant they fail on is killed; one they pass survives, and is a change to the gate
-code that no test would notice.
+`core/policy.py`, `core/spec.py` and `core/workflow_runs.py`: a mutant (`>=` for `>`, `or` for
+`and`, a constant or a string changed, an argument dropped). For each it runs the tests that reach
+the function it changed. A mutant they fail on is killed; one they pass survives, and is a change
+to the gate code that no test would notice.
 
 **Where a verdict comes from.** mutmut reads a mutant's verdict from the exit code of the process
 it forks for the mutant's tests, and its own code raising in that process before any test runs
@@ -28,13 +28,13 @@ the same mutant, left in a `mutants/` mutmut reused, confirms nothing. mutmut's 
 else is unconfirmed, and is run again alone, as a stop is (below), and judged by the report of
 that run. A `mutants/` whose run left no name fails as a whole.
 
-**What the score covers.** The body of every function and method of the two modules that mutmut
+**What the score covers.** The body of every function and method of the gate modules that mutmut
 mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each instead:
 
 - the code at module and class level. `tests/test_gate_constants.py` holds it, outside the
   score: each constant and table, each class whole (each field's type, bounds and default, a
   model's settings, the enumerations), each value at module level as plain data of exactly its
-  kind, each bound at its edge. The shape rule (`tests/test_mutation_score.py`) keeps both
+  kind, each bound at its edge. The shape rule (`tests/test_mutation_score.py`) keeps the gate
   modules' levels to what that reads: no `if`, `try` or `with`, no unpacking, no class in a
   class, and no lambda outside a function's body;
 - a decorated function (but one with a bare `@staticmethod` or `@classmethod`), `__new__`,
@@ -46,7 +46,7 @@ mutates. All that mutmut 3.8.1 (pinned) never mutates, and what holds each inste
 - every decorator, every annotation, and a parameter's default that is more than a name, a
   number or a string. At a module's or a class's level each decorator and each default is held
   as written (`DECORATORS`, `PARAMETER_DEFAULTS`), and each field's type with its class; no
-  function's annotation runs, since both modules import `annotations` from `__future__` (the
+  function's annotation runs, since the gate modules import `annotations` from `__future__` (the
   shape rule holds it), and nothing in the package reads one, since what reads a function's
   annotations must be handed it, and the package hands no function of the gate code on but to
   the builtin `sorted`, as its key, however a module names it (`tests/test_mutation_score.py`,
@@ -1708,7 +1708,8 @@ def summary(
         "## Mutation score of the gate code",
         "",
         f"**{verdict.score:.2f}%** (floor {baseline.floor:.2f}%): {verdict.killed} of the "
-        f"{verdict.mutants - verdict.equivalent} mutants of `core/policy.py` and `core/spec.py` "
+        f"{verdict.mutants - verdict.equivalent} mutants of `core/policy.py`, `core/spec.py` and "
+        "`core/workflow_runs.py` "
         f"not recorded as equivalent are killed; {verdict.equivalent} are recorded as "
         f"equivalent, of {verdict.mutants} in all.",
         "",

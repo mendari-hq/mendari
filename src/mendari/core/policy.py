@@ -31,20 +31,24 @@ Order of evaluation:
    ABSTAIN) keeps its outcome and gets the same reason; a BLOCK stands, with the cap as a note
    (a block is final: no person decides). Nothing lifts one, governance included, and no
    manifest switches one off.
-8. The `actions` cap (spec §13.7, ADR-0023), last: what the agent asks to do, once what it
-   answered is settled. A proposed action that could not be released with an AUTO decision (one
-   the manifest does not declare, arguments that do not match their schema, a composite
-   member's proposal, or an action never released without a person) turns AUTO into
-   HUMAN_REVIEW, with the reason; a decision already going to a person keeps its outcome and
-   gets the same reason, and a BLOCK stands and says nothing more (it blocks every action).
-   Nothing lifts it.
+8. The `actions` cap (spec §13.7, ADR-0023): what the agent asks to do, once what it answered is
+   settled. A proposed action that could not be released with an AUTO decision (one the manifest
+   does not declare, arguments that do not match their schema, a composite member's proposal, or
+   an action never released without a person) turns AUTO into HUMAN_REVIEW, with the reason; a
+   decision already going to a person keeps its outcome and gets the same reason, and a BLOCK
+   stands and says nothing more (it blocks every action). Nothing lifts it.
+9. The `workflow_run` cap (ADR-0030), last: a decision is never more automated than the workflow
+   run before it (`core/workflow_runs.py`). AUTO becomes HUMAN_REVIEW, with the reason; a
+   decision already going to a person keeps its outcome and gets the same reason; a BLOCK
+   stands, with the cap as a note (`lowered`). Nothing lifts it, governance included, and no
+   manifest switches it off.
 
-Steps 3 to 8 only lower automation: none turns any outcome into AUTO, and none turns a
-decision that goes to a person into a BLOCK. `apply_policy` is all eight, and it is the only
+Steps 3 to 9 only lower automation: none turns any outcome into AUTO, and none turns a
+decision that goes to a person into a BLOCK. `apply_policy` is all nine, and it is the only
 way a decision, or a replay of one (`PolicyInputs.apply`), gets its outcome.
 
 How the reasons read. The first says what the rules or the thresholds decided; each cap that
-applies follows, in the order above, once. A reason of steps 7 and 8 ends "; a person decides"
+applies follows, in the order above, once. A reason of steps 7, 8 and 9 ends "; a person decides"
 (`PERSON_DECIDES`) wherever a person does, so several read as one list:
 
     confidence 0.97 >= auto threshold 0.90
@@ -123,6 +127,7 @@ def apply_policy(
     canned: str | None = None,
     caps: Sequence[str] = (),
     actions: Sequence[str] = (),
+    workflow_run: Sequence[str] = (),
 ) -> PolicyResult:
     """`variants` is the running variant of each provider slot, for `automation_requires`;
     without it, an agent that sets `automation_requires` never automates. A
@@ -136,9 +141,10 @@ def apply_policy(
     says why the answers are canned (`ProviderOutput.canned`): AUTO and a rule's BLOCK become
     HUMAN_REVIEW, and the reason is given whatever the outcome. `caps` are the reasons a provider
     found that the decision may not be automated (`Signals.reasons`: the version cap, then the
-    second signal's), and `actions` says, for each proposed action that could not be released
-    with an AUTO decision, why (`action_stops`): for either, AUTO becomes HUMAN_REVIEW, and
-    nothing else changes (`lowered`, `_action_capped`)."""
+    second signal's), `actions` says, for each proposed action that could not be released with an
+    AUTO decision, why (`action_stops`), and `workflow_run` names why an earlier decision in the
+    workflow run caps automation (`workflow_runs.caps`): for each, AUTO becomes HUMAN_REVIEW,
+    and nothing else changes (`lowered`, `_action_capped`)."""
     translated = tuple(sorted(set(site_code)))
     limits = tuple(dict.fromkeys(not_offered))
     policy = manifest.policy
@@ -238,9 +244,9 @@ def apply_policy(
     if outcome is Outcome.ABSTAIN:
         recommendation = None
     decided = PolicyResult(outcome, recommendation, priority, tuple(reasons), rule_name)
-    # Steps 7 and 8, after every other cap and in this order: each only adds reasons, and
+    # Steps 7, 8 and 9, after every other cap and in this order: each only adds reasons, and
     # turns AUTO into HUMAN_REVIEW and no other outcome into anything.
-    return _action_capped(lowered(decided, caps), actions)
+    return lowered(_action_capped(lowered(decided, caps), actions), workflow_run)
 
 
 @dataclass(frozen=True)
@@ -264,6 +270,8 @@ class PolicyInputs:
     caps: Sequence[str] = ()
     # Why each proposed action could not be released with an AUTO decision (`action_stops`).
     actions: Sequence[str] = ()
+    # Why an earlier decision in the workflow run caps automation (`workflow_runs.caps`).
+    workflow_run: Sequence[str] = ()
 
     def apply(self, manifest: AgentManifest) -> PolicyResult:
         return apply_policy(
@@ -279,20 +287,22 @@ class PolicyInputs:
             canned=self.canned,
             caps=self.caps,
             actions=self.actions,
+            workflow_run=self.workflow_run,
         )
 
 
-# How a reason of steps 7 and 8 ends wherever a person decides (as the `canned` cap's does).
+# How a reason of steps 7, 8 and 9 ends wherever a person decides (as the `canned` cap's does).
 PERSON_DECIDES = "; a person decides"
 
 
 def lowered(result: PolicyResult, caps: Sequence[str]) -> PolicyResult:
-    """`result` under the caps its providers found (step 7, ADR-0024): with any, AUTO becomes
-    HUMAN_REVIEW, each cap a reason that says a person decides. A result that already goes to a
-    person (HUMAN_REVIEW, ABSTAIN) keeps its outcome, its recommendation, its priority and its
-    rule, and gets the same reasons; a BLOCK keeps them too and gets each cap as it is (a block
-    is final: no person decides). It can only lower automation: AUTO is never what it returns
-    unless there is no cap and `result` was AUTO, and no other outcome changes."""
+    """`result` under step 7 (the caps its providers found, ADR-0024) or step 9 (the workflow
+    run cap, ADR-0030): with any, AUTO becomes HUMAN_REVIEW, each cap a reason that says a person
+    decides. A result that already goes to a person (HUMAN_REVIEW, ABSTAIN) keeps its outcome,
+    its recommendation, its priority and its rule, and gets the same reasons; a BLOCK keeps them
+    too and gets each cap as it is (a block is final: no person decides). It can only lower
+    automation: AUTO is never what it returns unless there is no cap and `result` was AUTO, and
+    no other outcome changes."""
     found = tuple(dict.fromkeys(caps))
     if not found:
         return result

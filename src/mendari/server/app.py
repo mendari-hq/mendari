@@ -666,7 +666,9 @@ def create_app(
         free text and `source`: `answer` when it came with the agent's answer, `request` when
         a caller asked for it afterwards. A review releases those two kinds only by name."""
         limit = min(max(limit, 0), 500)  # never negative: SQLite reads LIMIT -1 as no limit
-        queue = store.pending_reviews(agent_id, limit=limit, reader=input_reader(request))
+        queue = store.pending_reviews(
+            agent_id, limit=limit, reader=input_reader(request), followers=True
+        )
         logged_reads(request, queue)
         return queue
 

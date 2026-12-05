@@ -9,11 +9,12 @@ query is an AND of conditions, each an OR of atoms over named fields:
 - `Within(field, low, high)`: `low <= field < high` on a stored timestamp (a None side is open),
   or outside that range.
 
-Decision fields: `id`, `outcome`, `priority`, `agent` (`(agent_id, agent_version)` pairs), `state`,
-`created` and `updated`. A decision's `state` is `refused` (a BLOCK with no primary confidence:
-the input was refused before any provider ran), else `pending` (waiting for review), else
-`final`. `updated` is when the last event that changed its result was chained
-(`RESULT_EVENTS`).
+Decision fields: `id`, `workflow_run`, `outcome`, `priority`, `agent`
+(`(agent_id, agent_version)` pairs), `state`, `created` and `updated`. A decision's `state` is
+`refused` (a BLOCK with no primary confidence: the input was refused before any provider ran),
+else `pending` (waiting for review), else `final`. `updated` is when the last event that changed
+its result was chained (`RESULT_EVENTS`). `workflow_run` is the workflow run's id (a decision's
+own id when it started its run, otherwise its `workflow_run_id`).
 
 Event fields: `event` (`(decision_id, seq)` pairs), `decision`, `kind` and `recorded`.
 """

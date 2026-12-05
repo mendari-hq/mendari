@@ -13,7 +13,7 @@ beside it), a REPEATABLE READ, READ ONLY transaction on Postgres.
 
 **The baseline** (`Baseline`). The first release's schema is each store's baseline: the
 transaction that makes a store's schema also marks it, a row `schema` naming `<store>/<version>`
-(`mendari-engine/2`, `mendari-registry/2` now). Every open, read-only included, reads the mark
+(`mendari-engine/3`, `mendari-registry/2` now). Every open, read-only included, reads the mark
 before anything else: a write open in the schema lock, a read-only one in one snapshot (it never
 waits for a writer), which holds a schema and its mark together since they commit together. A
 store whose anchor table is there without its mark was made by a pre-release Mendari: it is
@@ -843,37 +843,67 @@ def fenced_message(baseline: Baseline) -> str:
     )
 
 
-def _fence(db: Session, kind: str, baseline: Baseline) -> None:
-    """The rule on the store's chain at the baseline's version, in place of any before it: a
-    new row names that writer, or the database refuses it, with `fenced_message` and nothing of
-    the row, and nothing of its transaction is kept. A trigger before insert on both databases:
-    it reads the new row only, never one already there."""
+def _fence_statements(kind: str, baseline: Baseline) -> list[str]:
+    """The DDL statements for the rule on the store's chain at the baseline's version, in place
+    of any before it: a new row names that writer, or the database refuses it, with
+    `fenced_message` and nothing of the row, and nothing of its transaction is kept. A trigger
+    before insert on both databases: it reads the new row only, never one already there."""
     table, name, version = baseline.anchor, fence_name(baseline), baseline.version
     said = fenced_message(baseline)
     if kind == "sqlite":
-        db.all(f"DROP TRIGGER IF EXISTS {name}")
-        db.all(
+        return [
+            f"DROP TRIGGER IF EXISTS {name};",
             f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW "
-            f"WHEN NEW.writer IS NOT {version} BEGIN SELECT RAISE(ROLLBACK, '{said}'); END"
-        )
-        return
-    db.all(
+            f"WHEN NEW.writer IS NOT {version} BEGIN SELECT RAISE(ROLLBACK, '{said}'); END;",
+        ]
+    return [
         f"CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $fence$ "
         f"BEGIN IF NEW.writer IS DISTINCT FROM {version} THEN RAISE EXCEPTION '{said}' "
         f"USING ERRCODE = 'check_violation', TABLE = '{table}', CONSTRAINT = '{name}'; "
-        "END IF; RETURN NEW; END $fence$"
-    )
-    db.all(f"DROP TRIGGER IF EXISTS {name} ON {table}")
-    db.all(f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()")
+        f"END IF; RETURN NEW; END $fence$;",
+        f" DROP TRIGGER IF EXISTS {name} ON {table};",
+        f" CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}();",
+    ]
 
 
-def migration_waited(baseline: Baseline, waited_s: float) -> str:
+def _fence(db: Session, kind: str, baseline: Baseline) -> None:
+    """Install the fence on `db` statement by statement (for tests simulating a newer release;
+    `_open_schema` runs `_fence_statements` through `run_ddl`, one round trip on Postgres)."""
+    for statement in _fence_statements(kind, baseline):
+        db.all(statement)
+
+
+# The table a migration DDL statement locks (`migration_waited`): ALTER TABLE, trigger change,
+# or index creation.
+_LOCKED_TABLE = re.compile(
+    r"\b(?:ALTER\s+TABLE|"
+    r"(?:DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?\w+|"
+    r"CREATE\s+TRIGGER\s+\w+\s+BEFORE\s+INSERT|"
+    r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\w+)\s+ON)\s+"
+    r"([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.IGNORECASE,
+)
+
+
+def _locked_table(sql: str) -> str | None:
+    """The table a migration DDL statement was waiting to lock, if recognisable from `sql`."""
+    found = _LOCKED_TABLE.search(sql)
+    return None if found is None else found.group(1)
+
+
+def migration_waited(baseline: Baseline, waited_s: float, table: str | None = None) -> str:
     """What a migration that gave up waiting `waited_s` for a table says (the lock's bound)."""
+    held = table or baseline.anchor
+    what = (
+        f"{held}, the chain's (a verification or an export reading the chain holds it until "
+        "it ends)"
+        if held == baseline.anchor
+        else f"{held} (a verification, an export or another long read holds it until it ends)"
+    )
     return (
         f"The migration of {baseline.name} waited {waited_s:g} s for a table and "
         f"gave up, so nothing of {baseline.name} was changed: another transaction holds "
-        f"{baseline.anchor}, the chain's (a verification or an export reading the chain holds "
-        "it until it ends). Once it has ended, run the migration again "
+        f"{what}. Once it has ended, run the migration again "
         "(docs/operations/upgrades.md)."
     )
 
@@ -924,12 +954,12 @@ def _open_schema(
             return found, NotMigrated(baseline.name, found, baseline.version)
         bound_waits()
         migration(db, found)
-    if found == baseline.version:
+    if found is not None:
         statements = _missing(db, statements)
     if statements:
         run_ddl(statements)
     if found is None or found < baseline.version:
-        _fence(db, kind, baseline)
+        run_ddl(_fence_statements(kind, baseline))
         _mark(db, baseline, found)
     return found, None
 
@@ -949,6 +979,8 @@ def _statements(script: str) -> list[str]:
 
 
 class Session(ABC):
+    # The database dialect this session speaks (`"sqlite"` or `"postgres"`).
+    kind: str = ""
     # Whether this session is an exclusive one (`Backend.session`): the hash chain is appended
     # to in such a session only (`AuditStore._append_many` refuses any other).
     exclusive: bool = False
@@ -1114,6 +1146,8 @@ def _immediate(
 
 
 class SqliteSession(Session):
+    kind = "sqlite"
+
     def __init__(
         self,
         connection: sqlite3.Connection,
@@ -1389,6 +1423,8 @@ def _pg_sql(sql: str, has_params: bool) -> str:
 
 
 class PostgresSession(Session):
+    kind = "postgres"
+
     def __init__(
         self,
         connection: Any,
@@ -1416,6 +1452,9 @@ class PostgresSession(Session):
         # under the chain's lock. A statement with parameters cannot carry them (Postgres takes
         # one statement with parameters at a time): they are sent on their own before it then.
         self.carry: str | None = None
+        # The last statement sent on this session, so a migration that times out waiting for a
+        # table lock can name the table it waited for (`migration_waited`).
+        self.last_sql: str = ""
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         bound = tuple(params)
@@ -1426,6 +1465,8 @@ class PostgresSession(Session):
         None: none to look for), ended on the client past `client_s`: a session's own `BEGIN`
         comes here as it is."""
         import psycopg
+
+        self.last_sql = sql
 
         carried, self.carry = self.carry, None
         if carried is not None and params:
@@ -1529,6 +1570,7 @@ class PostgresBackend(Backend):
             # its mark), and a migration that waits longer for a table another transaction holds
             # is rolled back and the open refused (`migration_waited`).
             stage = ["schema lock"]
+            opened_db: list[PostgresSession | None] = [None]
             # An open made `within` an instant (the break-glass's tries) waits for nothing
             # past it: the schema's lock, the connection, what the open runs.
             left = _left()
@@ -1552,6 +1594,7 @@ class PostgresBackend(Backend):
                     client_s = _client_s(bounds.statement(left=left))
                     try:
                         db = PostgresSession(connection, exclusive=True, client_s=client_s)
+                        opened_db[0] = db
                         changing = [False]
 
                         def change() -> None:
@@ -1567,6 +1610,7 @@ class PostgresBackend(Backend):
                             change()
                             carried, db.carry = db.carry, None
                             script = "".join(statements)  # one script, one trip
+                            db.last_sql = script
                             with _watched(connection, db.client_s):
                                 connection.execute(f"{carried}; {script}" if carried else script)
 
@@ -1594,7 +1638,10 @@ class PostgresBackend(Backend):
                 if busy is None:
                     raise
                 if busy.wait == "lock" and stage[0] == "migration":
-                    raise MendariError(migration_waited(baseline, bounds.lock_s)) from None
+                    last_sql = "" if opened_db[0] is None else opened_db[0].last_sql
+                    raise MendariError(
+                        migration_waited(baseline, bounds.lock_s, table=_locked_table(last_sql))
+                    ) from None
                 if busy.wait == "lock" and stage[0] == "schema lock":
                     raise StoreBusy(
                         "lock",

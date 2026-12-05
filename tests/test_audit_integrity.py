@@ -14,6 +14,7 @@ from urllib.parse import quote
 import pytest
 
 from mendari import Agent, AuditStore, Decision, DecisionResult
+from mendari.core.audit import ENGINE_SCHEMA
 from tests.conftest import message, set_in_store
 
 Decide = Callable[[str], DecisionResult]
@@ -116,7 +117,8 @@ def test_the_database_refuses_a_second_event_after_the_same_head(
         tamper(
             store,
             "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, hash, "
-            "writer) VALUES ('x', 'deployment.recorded', '{}', '2026-01-01', ?, ?, 2)",
+            "writer) VALUES ('x', 'deployment.recorded', '{}', '2026-01-01', ?, ?, "
+            f"{ENGINE_SCHEMA.version})",
             ("0" * 64, "e" * 64),
         )
 

@@ -469,3 +469,53 @@ def test_an_agent_its_registry_recalls_stops_automating_as_on_the_server(tmp_pat
         assert recalled["outcome"] == "HUMAN_REVIEW"
         assert any("recalled (high) by its registry" in r for r in recalled["reasons"])
         assert authorized(automated["id"], again=True) == ("blocked", "not_automated")
+
+
+def test_the_decide_tool_links_a_decision_and_shows_its_workflow_run(server: McpServer) -> None:
+    """`decide` accepts optional `after` (at most 16 ids; `[]` means no link), caps automation
+    when an earlier step waits, and includes `workflow_run` in the answer when linked."""
+    # Empty list means no link.
+    first_res = call(server, "decide", {"agent": AGENT, "input": URGENT, "after": []})
+    assert first_res["isError"] is False
+    first = first_res["structuredContent"]
+    assert first["outcome"] == "HUMAN_REVIEW"
+    assert "workflow_run" not in first
+    # Linked decision sees waiting step 1, goes to a person, and shows `workflow_run`.
+    later_res = call(server, "decide", {"agent": AGENT, "input": REFILL, "after": [first["id"]]})
+    assert later_res["isError"] is False
+    later = later_res["structuredContent"]
+    assert later["outcome"] == "HUMAN_REVIEW"
+    assert later["workflow_run"] == {
+        "id": first["id"],
+        "after": [first["id"]],
+        "upstream": [{"id": first["id"], "state": "waits", "version": "same"}],
+    }
+    assert any(first["id"][:8] in reason for reason in later["reasons"])
+    # Bad shapes (including explicit null) and > 16 ids are tool errors.
+    bad_type = call(server, "decide", {"agent": AGENT, "input": REFILL, "after": first["id"]})
+    assert bad_type["isError"] is True
+    null_after = call(server, "decide", {"agent": AGENT, "input": REFILL, "after": None})
+    assert null_after["isError"] is True
+    too_many = call(
+        server, "decide", {"agent": AGENT, "input": REFILL, "after": [first["id"]] * 17}
+    )
+    assert too_many["isError"] is True
+
+
+def test_the_decide_tool_refuses_another_organizations_decision_as_unknown(
+    server: McpServer,
+) -> None:
+    """RM2: with no organization set in MCP, another organization's decision is unknown."""
+    import uuid
+
+    from mendari.core import tenancy
+
+    with tenancy.acting_for("other-org"):
+        in_other = server._decision(AGENT).decide(REFILL)
+    unknown = str(uuid.uuid4())
+    res_other = call(server, "decide", {"agent": AGENT, "input": REFILL, "after": [in_other.id]})
+    res_unknown = call(server, "decide", {"agent": AGENT, "input": REFILL, "after": [unknown]})
+    assert res_other["isError"] is True and res_unknown["isError"] is True
+    assert res_other["structuredContent"]["error"].replace(in_other.id, "ID") == res_unknown[
+        "structuredContent"
+    ]["error"].replace(unknown, "ID")

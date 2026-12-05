@@ -10,7 +10,7 @@
 
 import { actionsList, inputView, labelName, NOT_RELEASED, statusNotice, textsList } from "./manifest.js";
 import { refreshReviewCount, views } from "./router.js";
-import { $, announce, api, emptyState, esc, focusHeading, icon, may, outcomeBadge, pct, PRIORITY_TEXT, priorityBadge, reducedMotion, signedIn, state, storageGet, storageSet, time, toast, toastError } from "./ui.js";
+import { $, announce, api, emptyState, esc, focusHeading, icon, may, outcomeBadge, pct, PRIORITY_TEXT, priorityBadge, reducedMotion, signedIn, state, storageGet, storageSet, time, toast, toastError, workflowRunContext } from "./ui.js";
 
 const PRIORITIES = ["stat", "asap", "urgent", "routine"];
 
@@ -493,6 +493,7 @@ function reviewCard(item) {
       <span class="muted"><time datetime="${esc(item.created_at)}">${esc(time(item.created_at))}</time></span>
       ${recordLink(item.id)}
     </div>
+    ${workflowRunContext(item)}
     ${inputView(record.input, { restricted: item.input_restricted })}
     <ul class="reasons">${record.reasons.filter((r) => item.priority !== "stat" || !r.startsWith("rule ")).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
     ${item.outputs?.length ? `<h4>What the agent wrote</h4>

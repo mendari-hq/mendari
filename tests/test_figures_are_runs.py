@@ -633,6 +633,7 @@ LIVE = "a live decision: one case, recorded, and sent to a person where a call f
 OWN_PATH = "a provider's own path: a decision, or a run, asks it"
 NOT_A_RUN: dict[tuple[str, str], str] = {
     ("cli.py", "cmd_decide"): LIVE,
+    ("mcp.py", "_decide"): LIVE,
     ("server/decide_routes.py", "decide"): LIVE,
     ("server/decide_routes.py", "decide_fhir"): LIVE,
     ("server/fhir_routes.py", "fhir_decide"): LIVE,

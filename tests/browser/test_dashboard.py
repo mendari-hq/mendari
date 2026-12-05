@@ -2970,3 +2970,238 @@ def test_an_input_kept_encrypted_says_who_can_read_it(page: Page, live_server: s
     open_agent(page, TRIAGE, "audit")
     page.goto(f"/?agent={TRIAGE}#audit/{decided['id']}")
     expect(page.locator(".drawer")).to_contain_text("Input kept encrypted (PHI mode)")
+
+
+# -- workflow runs (Task 8) ----------------------------------------------------------------------
+
+
+def _decide_after(
+    base: str,
+    agent_id: str,
+    payload: dict[str, Any],
+    *,
+    after: list[str] | None = None,
+    shadow: bool = False,
+) -> dict[str, Any]:
+    params: list[tuple[str, str]] = []
+    for decision_id in after or ():
+        params.append(("after", decision_id))
+    if shadow:
+        params.append(("shadow", "true"))
+    response = httpx.post(
+        f"{base}/api/agents/{agent_id}/decide", params=tuple(params), json=payload, timeout=30
+    )
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
+def _chart_example(example_id: str) -> dict[str, Any]:
+    path = ROOT / "tests" / "fixtures" / "agents" / "chart-summary" / "data" / "examples.jsonl"
+    for line in path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        if row["id"] == example_id:
+            return dict(row["input"])
+    raise KeyError(example_id)
+
+
+def test_a_workflow_run_page_lists_its_steps_in_order_with_their_states(
+    page: Page, live_server: str, console_errors: list[str]
+) -> None:
+    """#workflow-run/<id> renders every step in order with outcomeBadge, time, #audit/<id> link,
+    exact state labels (L10), and a truncation note when truncated."""
+    refill = {"message": {"body": "Can you send a refill for metformin to my pharmacy?"}}
+    emergency = {"message": {"body": "Crushing chest pain and my left arm is numb"}}
+    unsure = {"message": {"body": "hello?"}}
+
+    step1 = _decide_after(live_server, TRIAGE, refill)
+    assert (
+        httpx.post(
+            f"{live_server}/api/review/{step1['id']}",
+            json={"final_label": "pharmacy", "reviewer": "rn-confirm"},
+            timeout=30,
+        ).status_code
+        == 200
+    )
+    step2 = _decide_after(live_server, TRIAGE, refill, after=[step1["id"]])
+    assert (
+        httpx.post(
+            f"{live_server}/api/review/{step2['id']}",
+            json={"final_label": "billing", "reviewer": "rn-override"},
+            timeout=30,
+        ).status_code
+        == 200
+    )
+    step3 = _decide_after(live_server, TRIAGE, unsure, after=[step2["id"]])
+    assert (
+        httpx.post(
+            f"{live_server}/api/review/{step3['id']}",
+            json={"final_label": "front_desk", "reviewer": "rn-abstain"},
+            timeout=30,
+        ).status_code
+        == 200
+    )
+    step4 = _decide_after(live_server, TRIAGE, emergency, after=[step3["id"]])
+    step5 = _decide_after(live_server, TRIAGE, {"message": {}}, after=[step4["id"]])
+
+    # Opening from any member shows the full run in order.
+    page.goto(f"/#workflow-run/{step4['id']}")
+    expect(page.locator("main h1")).to_have_text("Workflow run")
+    expect(page.locator("#view")).not_to_have_attribute("aria-busy", "true")
+
+    steps = page.locator(".workflow-run-steps > li")
+    expect(steps).to_have_count(5)
+    expected = [
+        (step1["id"], "Confirmed by rn-confirm"),
+        (step2["id"], "Overridden by rn-override"),
+        (step3["id"], "Resolved by rn-abstain"),
+        (step4["id"], "Waits for a person"),
+        (step5["id"], "Blocked"),
+    ]
+    for index, (decision_id, state_label) in enumerate(expected):
+        row = steps.nth(index)
+        expect(row).to_contain_text(state_label)
+        expect(row.locator("time")).to_be_visible()
+        expect(row.locator(".badge")).to_be_visible()
+        link = row.locator(f'a[href="#audit/{decision_id}"]').first
+        expect(link).to_have_text(decision_id[:8])
+
+    # Automated state (chart-summary automates routine cases on live_server) and truncation note.
+    routine_chart = _chart_example("chart-examples-001")
+    auto_step = _decide_after(live_server, CHART, routine_chart)
+    assert auto_step["outcome"] == "AUTO"
+    page.goto(f"/#workflow-run/{auto_step['id']}")
+    expect(page.locator("main h1")).to_have_text("Workflow run")
+    expect(page.locator(".workflow-run-steps > li").first).to_contain_text("Automated")
+
+    def mark_truncated(route: Route) -> None:
+        body = route.fetch().json()
+        body["truncated"] = True
+        route.fulfill(json=body)
+
+    page.route(f"**/api/workflow-runs/{step1['id']}", mark_truncated)
+    page.goto(f"/#workflow-run/{step1['id']}")
+    expect(page.locator("main")).to_contain_text(re.compile("truncated", re.IGNORECASE))
+    assert console_errors == []
+
+
+def test_a_shadow_workflow_run_page_says_which_steps_would_have_run_alone(
+    page: Page, live_server: str, console_errors: list[str]
+) -> None:
+    """In a shadow workflow run, the heading is 'Shadow workflow run' and steps held only by
+    shadow mode say they would have run automatically."""
+    routine_chart = _chart_example("chart-examples-001")
+    soon_chart = _chart_example("chart-examples-002")
+
+    first = _decide_after(live_server, CHART, routine_chart, shadow=True)
+    second = _decide_after(live_server, CHART, routine_chart, after=[first["id"]], shadow=True)
+    third = _decide_after(live_server, CHART, soon_chart, after=[second["id"]], shadow=True)
+    assert first["shadow"] == {"held_from": "AUTO"}
+    assert second["shadow"] == {"held_from": "AUTO"}
+    assert third["shadow"] == {"held_from": "HUMAN_REVIEW"}
+
+    page.goto(f"/#workflow-run/{first['id']}")
+    expect(page.locator("main h1")).to_have_text("Shadow workflow run")
+    steps = page.locator(".workflow-run-steps > li")
+    expect(steps).to_have_count(3)
+    expect(steps.nth(0)).to_contain_text("Would have run automatically")
+    expect(steps.nth(1)).to_contain_text("Would have run automatically")
+    expect(steps.nth(2)).not_to_contain_text("Would have run automatically")
+    assert console_errors == []
+
+
+def test_a_review_card_names_the_earlier_decision_it_waited_on(
+    page: Page, live_server: str, console_errors: list[str]
+) -> None:
+    """On a linked decision's review card (between title row and input) and in its audit drawer
+    (after the time and id line), workflowRunContext names the earlier decision, what state it was
+    in when decided, and links to #workflow-run/<id>."""
+    first = _decide_after(
+        live_server,
+        TRIAGE,
+        {"message": {"body": "Crushing chest pain and my left arm is numb (wf-wait-1)"}},
+    )
+    second = _decide_after(
+        live_server,
+        TRIAGE,
+        {"message": {"body": "Can you send a refill for metformin? (wf-wait-2)"}},
+        after=[first["id"]],
+    )
+
+    open_agent(page, TRIAGE, "review")
+    card = page.locator(f'.review-card[data-id="{second["id"]}"]')
+    context = card.locator(".workflow-run-context")
+    expect(context).to_be_visible()
+    expect(context).to_contain_text("Part of a workflow run, after")
+    expect(context).to_contain_text("when this was decided")
+    expect(context.locator(f'a[href="#audit/{first["id"]}"]')).to_have_text(first["id"][:8])
+    run_link = context.locator(f'a[href="#workflow-run/{first["id"]}"]')
+    expect(run_link).to_have_text("See the workflow run")
+
+    # Placed between the title row and inputView (.message).
+    order = card.evaluate("""(el) => {
+        const title = el.querySelector('.card-title')?.closest('.row');
+        const ctx = el.querySelector('.workflow-run-context');
+        const msg = el.querySelector('.message');
+        return Boolean(
+            title && ctx && msg
+            && (title.compareDocumentPosition(ctx) & Node.DOCUMENT_POSITION_FOLLOWING)
+            && (ctx.compareDocumentPosition(msg) & Node.DOCUMENT_POSITION_FOLLOWING)
+        );
+    }""")
+    assert order is True
+
+    # Also shown in the audit drawer after the time and id line.
+    page.goto(f"/?agent={TRIAGE}#audit/{second['id']}")
+    drawer_ctx = page.locator(".drawer .workflow-run-context")
+    expect(drawer_ctx).to_be_visible()
+    expect(drawer_ctx).to_contain_text("Part of a workflow run, after")
+    expect(drawer_ctx.locator(f'a[href="#workflow-run/{first["id"]}"]')).to_have_text(
+        "See the workflow run"
+    )
+    assert console_errors == []
+
+
+def test_the_first_decision_of_a_workflow_run_links_to_it(
+    page: Page, live_server: str, console_errors: list[str]
+) -> None:
+    """FL2: a workflow run's first decision shows how many decisions follow it and links to the
+    workflow run, both on its review card and in its audit drawer."""
+    first = _decide_after(
+        live_server,
+        TRIAGE,
+        {"message": {"body": "Crushing chest pain and shortness of breath (wf-first-1)"}},
+    )
+    second = _decide_after(
+        live_server,
+        TRIAGE,
+        {"message": {"body": "Can you send a refill for metformin? (wf-first-2)"}},
+        after=[first["id"]],
+    )
+
+    open_agent(page, TRIAGE, "review")
+    card = page.locator(f'.review-card[data-id="{first["id"]}"]')
+    ctx = card.locator(".workflow-run-context")
+    expect(ctx).to_be_visible()
+    expect(ctx).to_contain_text("Starts a workflow run: 1 decision follows it.")
+    run_link = ctx.locator(f'a[href="#workflow-run/{first["id"]}"]')
+    expect(run_link).to_have_text("See the workflow run")
+
+    # Add a second follower and inspect the audit drawer (plural wording).
+    _decide_after(
+        live_server,
+        TRIAGE,
+        {"message": {"body": "Can you send a refill for metformin? (wf-first-3)"}},
+        after=[second["id"]],
+    )
+    page.goto(f"/?agent={TRIAGE}#audit/{first['id']}")
+    drawer_ctx = page.locator(".drawer .workflow-run-context")
+    expect(drawer_ctx).to_be_visible()
+    expect(drawer_ctx).to_contain_text("Starts a workflow run: 2 decisions follow it.")
+    drawer_link = drawer_ctx.locator(f'a[href="#workflow-run/{first["id"]}"]')
+    expect(drawer_link).to_have_text("See the workflow run")
+
+    # Clicking the link opens the workflow run page with all 3 steps.
+    drawer_link.click()
+    expect(page.locator("main h1")).to_have_text("Workflow run")
+    expect(page.locator(".workflow-run-steps > li")).to_have_count(3)
+    assert console_errors == []

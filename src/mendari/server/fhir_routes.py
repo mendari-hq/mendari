@@ -33,7 +33,14 @@ from mendari.errors import AgentNotFoundError
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, read_body
 from mendari.server.backend_services import DISCOVERY_PATH, BackendSettings
 from mendari.server.errors import fhir_route, operation_outcome
-from mendari.server.shared import JsonBody, mounted_routes
+from mendari.server.shared import (
+    AfterQuery,
+    JsonBody,
+    ShadowQuery,
+    links,
+    mounted_routes,
+    shadow_mode,
+)
 from mendari.standards import audit_fhir, capability, decide_op, fhir_search
 from mendari.standards.search import SPECS, SearchError, handling, searchset
 from mendari.standards.search import parse as parse_search
@@ -231,14 +238,26 @@ def add_fhir_routes(
         tags=["FHIR and CDS Hooks"],
         summary="$decide: a decision as FHIR",
     )
-    def fhir_decide(payload: JsonBody) -> JSONResponse:
+    def fhir_decide(
+        http: Request,
+        payload: JsonBody,
+        after: AfterQuery = None,
+        shadow: ShadowQuery = None,
+    ) -> JSONResponse:
         """Mendari's FHIR operation (system level, POST only): `Parameters` in (`agent`, `version`,
         `data` as a Bundle, `focus`), a `collection` Bundle out. Its first entry, a
         `GuidanceResponse`, is the decision; act on `outputParameters.outcome`, never on
         `status`. Then a RequestGroup and the Task (under BLOCK and ABSTAIN, the agent's fallback),
         the answers as Parameters, an OperationOutcome when there are findings, and the audit
         trail's Provenance. The definition: `/fhir/OperationDefinition/decide`. Errors are
-        OperationOutcomes."""
+        OperationOutcomes.
+
+        Pass `?after=<id>` or header `X-Mendari-After` (at most 16) to link into an existing
+        workflow run (`422` malformed/empty/full, `404` unknown/other org/other agent, `409` two
+        runs or shadow/live mix), and `?shadow=true` or `X-Mendari-Shadow: 1` for shadow mode;
+        read the workflow run at `GET /api/workflow-runs/{decision_id}`."""
+        after_ids = links(http)
+        is_shadow = shadow_mode(http)
         request = decide_op.parse(payload)
         agent = agent_or_404(request.agent)
         if request.version is not None and request.version != agent.version:
@@ -247,7 +266,9 @@ def add_fhir_routes(
             )
         decision = decision_for(agent.id)
         focus = decide_op.focus_in(request.data, request.focus)
-        result, task = decision.decide_fhir(request.data, focus=focus)
+        result, task = decision.decide_fhir(
+            request.data, focus=focus, shadow=is_shadow, after=after_ids
+        )
         record = read_back(lambda: store.get(result.id))  # recorded: answered from it
         if record is None:  # every decision this server makes is recorded
             raise RuntimeError(f"decision {result.id} is not in the audit trail")
@@ -301,8 +322,8 @@ def add_fhir_routes(
         summary="Read a Mendari NamingSystem",
     )
     def fhir_naming_system(resource_id: str) -> JSONResponse:
-        """One of the identifier systems Mendari's FHIR uses (decision ids, input hashes, agent
-        versions)."""
+        """One of the identifier systems Mendari's FHIR uses (decision ids, workflow run ids,
+        input hashes, agent versions)."""
         return conformance(terms.get("NamingSystem", resource_id))
 
     @app.get(

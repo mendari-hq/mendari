@@ -18,6 +18,7 @@ import "./registry.js";
 import "./written.js";
 import "./store.js";
 import "./agents.js";
+import "./workflow-run.js";
 import { defaultAgent, agentOptions } from "./manifest.js";
 import { setupPalette } from "./palette.js";
 import { onHashChange, render, route, views } from "./router.js";

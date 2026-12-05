@@ -43,7 +43,8 @@ together. This reads the JSON report of that data and holds it to
   as a file the report holds and the checkout does not (a limit; on 2026-12-04 every name in the
   package was ASCII).
 - **The gate code is complete.** Every statement and branch of the files `changed.complete`
-  names (`core/policy.py`, `core/spec.py`) runs, and coverage excludes none of their lines.
+  names (`core/policy.py`, `core/spec.py`, `core/workflow_runs.py`) runs, and coverage excludes
+  none of their lines.
 - **Every statement can run.** Code that cannot be reached where it stands (after a `return`, a
   `raise`, a `continue` or a `break` of its block, under a condition that is always false) is no
   statement to coverage.py, since Python's compiler drops it, so neither a floor nor the lines a

@@ -8,9 +8,9 @@ at its edge.
   `Literal`), its alias and its default; and each model's settings (`model_config`). Each bound
   is checked at its edge: the value at it (or just inside it) loads, and the next one past it is
   refused, for that bound.
-- Each name `core/spec.py` and `core/policy.py` bind at module level, wherever the binding
-  sits (the limits, the risk levels a governance approval lifts, the judge's floors, each
-  effect's gate, the patterns), and each enumeration's members.
+- Each name `core/spec.py`, `core/policy.py` and `core/workflow_runs.py` bind at module level,
+  wherever the binding sits (the limits, the risk levels a governance approval lifts, the
+  judge's floors, each effect's gate, the patterns), and each enumeration's members.
 - Each dataclass's fields, in order, and their defaults, and whether it is frozen (`core/
   policy.py`'s `PolicyResult` names no rule unless a rule decided: `rule = None`).
 - Each default a function gives a parameter (mutmut changes `True`, `False`, a number or a
@@ -62,12 +62,12 @@ from pydantic import BaseModel, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
-from mendari.core import policy, spec
+from mendari.core import policy, spec, workflow_runs
 from mendari.core.policy import Gate
 from mendari.core.spec import Effect, Priority, RiskLevel
 from tests.conftest import ROOT
 
-MODULES = (spec, policy)
+MODULES = (spec, policy, workflow_runs)
 REQUIRED = "required"
 BOUND_KEYS = ("ge", "gt", "le", "lt", "min_length", "max_length", "pattern")
 
@@ -431,6 +431,18 @@ CONSTANTS: dict[str, Any] = {
         "since its arguments can hold free text."
     ),
     "mendari.core.policy.Review": Literal["none", "pending", "confirmed", "overridden"],
+    "mendari.core.workflow_runs.MAX_AFTER": 16,
+    "mendari.core.workflow_runs.MAX_RUN": 200,
+    "mendari.core.workflow_runs.MAX_SAID": 3,
+    "mendari.core.workflow_runs.MAX_READ": 400,
+    "mendari.core.workflow_runs.SETTLED": "settled",
+    "mendari.core.workflow_runs.WAITS": "waits",
+    "mendari.core.workflow_runs.BLOCKED": "blocked",
+    "mendari.core.workflow_runs.SAME": "same",
+    "mendari.core.workflow_runs.OTHER": "other",
+    "mendari.core.workflow_runs.DECISION_ID": re.compile(
+        r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z"
+    ),
 }
 # Each enumeration's members, by name and value.
 ENUMS: dict[str, dict[str, Any]] = {
@@ -493,6 +505,35 @@ DATACLASSES: dict[str, dict[str, Any]] = {
             "canned": None,
             "caps": (),
             "actions": (),
+            "workflow_run": (),
+        },
+    },
+    "mendari.core.workflow_runs.RunRow": {
+        "frozen": True,
+        "fields": {
+            "id": REQUIRED,
+            "created_at": REQUIRED,
+            "outcome": REQUIRED,
+            "review_status": REQUIRED,
+            "digest": REQUIRED,
+            "after": REQUIRED,
+            "held_from": REQUIRED,
+        },
+    },
+    "mendari.core.workflow_runs.Upstream": {
+        "frozen": True,
+        "fields": {
+            "id": REQUIRED,
+            "state": REQUIRED,
+            "version": REQUIRED,
+        },
+    },
+    "mendari.core.workflow_runs.RunLink": {
+        "frozen": True,
+        "fields": {
+            "id": REQUIRED,
+            "after": REQUIRED,
+            "upstream": REQUIRED,
         },
     },
 }
@@ -510,6 +551,7 @@ PARAMETER_DEFAULTS: dict[str, dict[str, str]] = {
         "canned": "None",
         "caps": "()",
         "actions": "()",
+        "workflow_run": "()",
     },
     "mendari.core.policy.gate_of": {
         "allow_auto": "True",
@@ -571,6 +613,9 @@ DECORATORS: dict[str, list[str]] = {
     "mendari.core.policy.GovernanceOverride": ["dataclass(frozen=True)"],
     "mendari.core.policy.PolicyResult": ["dataclass(frozen=True)"],
     "mendari.core.policy.PolicyInputs": ["dataclass(frozen=True)"],
+    "mendari.core.workflow_runs.RunRow": ["dataclass(frozen=True)"],
+    "mendari.core.workflow_runs.Upstream": ["dataclass(frozen=True)"],
+    "mendari.core.workflow_runs.RunLink": ["dataclass(frozen=True)"],
 }
 
 # Each class of the gate code as written (`ast.unparse`), its methods' bodies aside: its name
@@ -856,12 +901,35 @@ CLASS_BODIES: dict[str, list[str]] = {
         "canned: str | None = None",
         "caps: Sequence[str] = ()",
         "actions: Sequence[str] = ()",
+        "workflow_run: Sequence[str] = ()",
     ],
     "mendari.core.policy.Gate": [
         "class Gate(StrEnum)",
         "DECISION = 'decision'",
         "AUTO = 'auto'",
         "PERSON = 'person'",
+    ],
+    "mendari.core.workflow_runs.RunRow": [
+        "class RunRow",
+        "id: str",
+        "created_at: str",
+        "outcome: Outcome",
+        "review_status: str",
+        "digest: str",
+        "after: tuple[str, ...]",
+        "held_from: Outcome | None",
+    ],
+    "mendari.core.workflow_runs.Upstream": [
+        "class Upstream",
+        "id: str",
+        "state: str",
+        "version: str",
+    ],
+    "mendari.core.workflow_runs.RunLink": [
+        "class RunLink",
+        "id: str",
+        "after: tuple[str, ...]",
+        "upstream: tuple[Upstream, ...]",
     ],
 }
 

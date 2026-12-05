@@ -381,13 +381,13 @@ function ehrLens(detail) {
   const origin = location.origin;
   const rows = [
     ["REST decide (live)", `POST ${origin}${agentPath()}/decide`],
-    ["Shadow mode header", `X-Mendari-Shadow: 1`],
+    ["Shadow mode header (REST & $decide)", `X-Mendari-Shadow: 1`],
     ["FHIR R4 $decide", `POST ${origin}/fhir/$decide`],
     ...(detail.cds_service ? [["CDS Hooks 2.0 service", `POST ${origin}/cds-services/${detail.cds_service}`]] : []),
     ["CDS Hooks discovery", `GET ${origin}/cds-services`],
     ["SMART App Launch", `${origin}/smart/launch`],
   ];
-  return `<p class="muted mt-2">Connect an EHR workqueue, CDS Hooks service, or SMART App Launch directly to this deployment. Send <code>X-Mendari-Shadow: 1</code> during a pilot to hold automation while recording full comparison metrics.</p>
+  return `<p class="muted mt-2">Connect an EHR workqueue, CDS Hooks service, or SMART App Launch directly to this deployment. Send <code>X-Mendari-Shadow: 1</code> on REST decide or FHIR <code>$decide</code> calls during a pilot to hold automation while recording full comparison metrics (CDS Hooks and SMART App Launch refuse it; use an automation hold for those).</p>
     <div class="ehr-list mt-3">${rows.map(([label, value], idx) => `<div class="ehr-row">
       <span class="ehr-label muted">${esc(label)}</span>
       <code class="break-anywhere">${esc(value)}</code>

@@ -33,7 +33,7 @@ from collections.abc import Callable, Mapping
 from typing import IO, Any
 
 from mendari import __version__
-from mendari.core import actions, tenancy
+from mendari.core import actions, tenancy, workflow_runs
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision, DecisionResult
@@ -75,12 +75,22 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Governed decision",
         "description": "Run one agent on one input under its policy. Returns the outcome (AUTO, "
         "HUMAN_REVIEW, ABSTAIN or BLOCK), the recommendation, priority, confidence and the "
-        "reasons, and records the decision in the audit trail.",
+        "reasons, and records the decision in the audit trail. Pass optional after (ids of "
+        "earlier decisions in the same workflow run, at most 16) to link into that run and cap "
+        "automation whenever anything earlier waits for a person, was blocked, or used another "
+        "version of the agent.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "agent": {"type": "string", "description": "the agent's id, e.g. ns/name"},
                 "input": {"type": "object", "description": "the input, per the agent's schema"},
+                "after": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": workflow_runs.MAX_AFTER,
+                    "description": "ids of earlier decisions in the same workflow run (at most "
+                    "16); an empty array links nothing",
+                },
             },
             "required": ["agent", "input"],
             "additionalProperties": False,
@@ -225,13 +235,24 @@ class McpServer:
         return {"agents": agents}
 
     def _decide(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        _only(arguments, {"agent", "input"})
-        agent, payload = arguments.get("agent"), arguments.get("input")
+        _only(arguments, {"agent", "input", "after"})
+        agent, payload, after = (
+            arguments.get("agent"),
+            arguments.get("input"),
+            arguments.get("after"),
+        )
         if not isinstance(agent, str) or not agent:
             raise ToolError("agent: give an agent's id (list_agents shows them)")
         if not isinstance(payload, dict):
             raise ToolError("input: give an object matching the agent's input schema")
-        return _shown(self._decision(agent)(payload))
+        if "after" in arguments:
+            if not isinstance(after, list) or not all(isinstance(item, str) for item in after):
+                raise ToolError("after: give a list of decision ids")
+            if len(after) > workflow_runs.MAX_AFTER:
+                raise ToolError(
+                    f"after names {len(after)} decisions, more than {workflow_runs.MAX_AFTER}"
+                )
+        return _shown(self._decision(agent).decide(payload, after=after or ()))
 
     def _authorize_action(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """Whether one declared action may be run for a recorded decision, by the gate the REST
@@ -311,8 +332,10 @@ def _describe(agent: Agent) -> dict[str, Any]:
 
 def _shown(result: DecisionResult) -> dict[str, Any]:
     proposed = {} if result.actions is None else {"actions": [a.to_dict() for a in result.actions]}
+    run = {} if result.workflow_run is None else {"workflow_run": result.workflow_run.to_dict()}
     return {
         **proposed,
+        **run,
         "id": result.id,
         "agent": result.agent_id,
         "version": result.agent_version,

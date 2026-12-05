@@ -58,6 +58,7 @@
       <ul>
         <li><a href="#what">What Mendari is</a></li>
         <li><a href="#quickstart">Quickstart</a></li>
+        <li><a href="#workflow-runs">Workflow runs</a></li>
         <li><a href="#fhir">FHIR in, FHIR out</a></li>
         <li><a href="#auth">Authentication</a></li>
         <li><a href="#more">Reference and more</a></li>
@@ -134,6 +135,12 @@
         <!-- landing:setup -->
         <ol class="docs-steps"><!-- landing:quickstart --></ol>
         <p>Check <code>outcome</code>, not only the status code: an input that fails the agent's schema is a recorded decision with <code>outcome: BLOCK</code>.</p>
+      </section>
+
+      <section class="docs-section" id="workflow-runs" aria-labelledby="workflow-runs-title">
+        <h2 id="workflow-runs-title">Workflow runs</h2>
+        <p>Link related decisions of the same agent into one workflow run with <code>?after=&lt;id&gt;</code> (repeatable) or <code>X-Mendari-After</code>, and read the run whole at <code>GET /api/workflow-runs/{decision_id}</code> (or via FHIR <code>GET /fhir/Task?group-identifier=&lt;workflow_run_id&gt;</code> for scoped credentials). Whenever an earlier decision in the run waits for a person, was blocked, or was made by another version of the agent, automation is lowered to a person.</p>
+        <ol class="docs-steps"><!-- landing:workflow-runs --></ol>
       </section>
 
       <section class="docs-section" id="fhir" aria-labelledby="fhir-title">

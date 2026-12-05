@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
 OUTCOME_SYSTEM = "https://mendari.co/fhir/CodeSystem/decision-outcome"
 DECISION_ID_SYSTEM = "https://mendari.co/fhir/NamingSystem/decision-id"
+WORKFLOW_RUN_ID_SYSTEM = "https://mendari.co/fhir/NamingSystem/workflow-run-id"
 # An agent version (`namespace/name@version`) is a code in `meta.tag` (the CodeSystem), and an
 # identifier when it acts as the engine, an AuditEvent `agent` (the NamingSystem).
 AGENT_TAG_SYSTEM = "https://mendari.co/fhir/CodeSystem/agent-version"

@@ -65,6 +65,7 @@ from mendari.core.audit._decisions import (
     _Decisions,
     _events_of,
     _Field,
+    _followed_by,
     _give_evidence,
     _held_input,
     _joined,
@@ -179,6 +180,7 @@ from mendari.core.audit._verify import (
     _Verification,
     store_version_sha256,
 )
+from mendari.core.audit._workflow_runs import _run_decision, _WorkflowRuns
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Baseline, connect
 from mendari.core.db import Session as _Session
@@ -210,7 +212,7 @@ from mendari.errors import (
 #   _decisions       a decision's record and its reads
 #   and the parts, none reading another: _review, _feedback, _reports, _retention, _rotation,
 #   _verify, _sessions, _governance, _operations, _machines, _accounts,
-#   _administrative_events, _statistics
+#   _administrative_events, _statistics, _workflow_runs
 
 
 class AuditStore(
@@ -228,6 +230,7 @@ class AuditStore(
     _Accounts,
     _AdministrativeEvents,
     _Statistics,
+    _WorkflowRuns,
 ):
     def __enter__(self) -> AuditStore:
         return self

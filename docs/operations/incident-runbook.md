@@ -255,8 +255,8 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 ## Starting over
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
-tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/2` since
-0.2.1), and so does the registry (`hub_meta` row `schema`: `mendari-registry/2`). Every start,
+tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/3` since
+0.3.0), and so does the registry (`hub_meta` row `schema`: `mendari-registry/2`). Every start,
 and every command that opens the database, read-only ones included, reads the mark before
 anything else. The engine and the registry may share one database, as the hosted deployment's
 do: each checks only its own tables and mark.
@@ -268,11 +268,11 @@ do: each checks only its own tables and mark.
 - **"This database was made by a newer Mendari."** The mark names a later schema than this
   release's. Run that release, or a later one, on it. Going back to this release is a restore
   of a backup this release made ([Backup and restore](#backup-and-restore)).
-- **"This database's mendari-engine schema is /1, older than this release's /2"** (readiness:
+- **"This database's mendari-engine schema is /2, older than this release's /3"** (readiness:
   `not_migrated`). An older release made it, and nobody migrated it: this release reads it and
   writes nothing. Stop every engine of the older release, back it up, and run `mendari migrate
   --db "$DATABASE_URL"` ([Upgrades and going back](upgrades.md)). Nothing needs starting over.
-- **"this database was migrated to mendari-engine/2: stop this engine and run the release that
+- **"this database was migrated to mendari-engine/3: stop this engine and run the release that
   writes that mark"**, in an engine's error, or **`WriterFenced`** (readiness: `fenced`). A
   newer release migrated the database under this engine: retire it and run that release.
 

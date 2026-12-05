@@ -121,6 +121,7 @@ nav:
       - "ADR-0027: No free text is released unread": decisions/ADR-0027-no-free-text-is-released-unread.md
       - "ADR-0028: An older writer is refused by the database": decisions/ADR-0028-an-older-writer-is-refused-by-the-database.md
       - "ADR-0029: Every wait is bounded": decisions/ADR-0029-every-wait-is-bounded.md
+      - "ADR-0030: A workflow run links decisions": decisions/ADR-0030-a-workflow-run-links-decisions.md
   - Project:
       - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md

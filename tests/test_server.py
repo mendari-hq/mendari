@@ -269,7 +269,7 @@ def test_dashboard_is_served(client: TestClient) -> None:
     )
     assert sorted(stamped) == [f"/static/{name}" for name in modules]
     for url in stamped.values():
-        assert re.fullmatch(r"/static/[a-z]+\.js\?v=[0-9a-f]{12}", url)
+        assert re.fullmatch(r"/static/[a-z-]+\.js\?v=[0-9a-f]{12}", url)
         assert f'<link rel="modulepreload" href="{url}">' in page.text
         assert "javascript" in client.get(url).headers["content-type"]
 

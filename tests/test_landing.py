@@ -20,7 +20,7 @@ from tests.conftest import ROOT, calm_agent, encrypt_mode
 from tests.test_backend_services import PUBLIC_URL
 from tests.test_backend_services import on as backend_services_on
 
-SECTIONS = ("what", "quickstart", "fhir", "auth", "more")
+SECTIONS = ("what", "quickstart", "workflow-runs", "fhir", "auth", "more")
 _INLINE = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S)
 
 

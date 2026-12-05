@@ -12,7 +12,7 @@ uv run pytest tests/test_<area>.py        # and the file for what you changed (n
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
 uv run pytest -m slow                     # the structural R4 gate over HL7's 5,309 R4 examples (if cached)
-# The released 0.1.2, 0.2.0 and 0.2.1, from PyPI (cached in var/older-releases), against this
+# The released 0.1.2, 0.2.0, 0.2.1 and 0.2.2, from PyPI (cached in var/older-releases), against this
 # tree, as CI's older-releases job (ADR-0028): with MENDARI_TEST_DATABASE_URL, on Postgres too.
 # MENDARI_OLDER_STEP=mark raises the marks by hand instead of migrating (how main fails).
 uv run pytest -m older
@@ -46,7 +46,7 @@ uv run python scripts/bench_chain.py --runs 5 --json tests/baselines/bench_chain
 # A test's upper bound of time is `time_bound(seconds)` (tests/support/timing.py): none under the tracer.
 uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage combine && uv run coverage json
 uv run python scripts/check_coverage.py --base origin/main
-# The gate code's mutation score (core/policy.py, core/spec.py; CI: the job mutation, its runs'
+# The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py; CI: the job mutation, its runs'
 # times in tests/baselines/mutation_job.json; a Mac about 2 minutes with the 1,754 mutants at load
 # 2 to 3, 2.3 and 3.9 with 2,129 at load 5 rising to 20, and 2.3 in two with the 2,134 at load 3 to
 # 12, 2026-12-03): every survivor
@@ -101,7 +101,7 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
   keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with
-  one migration since (`core/db.py`: `mendari-engine/2`, `mendari-registry/2`, ADR-0028), and a
+  its migrations since (`core/db.py`: `mendari-engine/3`, `mendari-registry/2`, ADR-0028), and a
   database a pre-release made is refused, never read or migrated. Every other format the release
   writes is at `/1`.
 - **An older writer is refused by the database** (ADR-0028). Every chained insert names the
@@ -128,15 +128,15 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   enumeration's `__init__` or `_generate_next_value_`; a decorator, an annotation, or a default
   more than a name, a number or a string; nor, in a function's body, the arguments of `len` and
   `isinstance`, or a function or class defined there; nor the words of an f-string, or a
-  triple-quoted string. So a validator or property in `core/spec.py` or
-  `core/policy.py` only hands its work to a function of the module (`_checked_labels`), which
+  triple-quoted string. So a validator or property in `core/spec.py`, `core/policy.py` or
+  `core/workflow_runs.py` only hands its work to a function of the module (`_checked_labels`), which
   mutmut mutates; a function with no mutant is recorded in `tests/baselines/mutation.json` with
   why; the job's mutmut makes the mutants of `len`'s and `isinstance`'s arguments and of an
   f-string's words (`scripts/run_mutmut.py`); and the code at module and class level is pinned by
   `tests/test_gate_constants.py`, which a change to it updates: each class whole, as written
   (each field's type and constraints, a model's settings, an enumeration's members, a
   dataclass's fields), each value at module level as plain data of exactly its kind, each
-  parameter's default and decorator, each bound checked at its edge. Both modules keep to the
+  parameter's default and decorator, each bound checked at its edge. The gate modules keep to the
   shape mutmut and the checks read: no `if`, `try` or `with` at module or class level, no
   lambda outside a function's body, no function, class or lambda's default in a function's
   body, no triple-quoted string in a function but its docstring, and `from __future__ import
@@ -166,7 +166,16 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
 - **A calibration is tied to the service version it was fitted for** (ADR-0024): when the
   agent's service reports another version, or none, nothing is rescaled and the decision is
   capped. The version cap and the second signal's are `apply_policy`'s step 7, the actions'
-  cap its step 8, in that order (the module's docstring; `tests/test_caps_together.py`).
+  cap its step 8, and the workflow run cap its step 9 (ADR-0030), in that order (the module's
+  docstring; `tests/test_caps_together.py`).
+- **A workflow run only lowers automation** (ADR-0030): linking a decision with `after` joins the
+  workflow run of those earlier decisions (`core/workflow_runs.py`, measured by mutation with
+  `core/policy.py` and `core/spec.py`). Its cap is `apply_policy`'s step 9 (last): any earlier
+  decision in the run that waits for a person, was blocked, or was made by another version of the
+  agent lowers `AUTO` to `HUMAN_REVIEW`, and nothing lifts it. Shadow runs record `held_from` and
+  never mix with live runs (`409`); `GET /api/workflow-runs/{decision_id}` and
+  `#workflow-run/<id>` show ids and states only; served FHIR `Task`s carry `groupIdentifier` and
+  search by `group-identifier` (which scoped credentials use).
 - **A judge's figure is withheld unless validated.** Written output (ADR-0025): an agent's
   manifest declares `outputs` and `rubrics`; clinicians grade blind, a model judge grades
   every text, and the judge's pass share for ungraded texts is reported only where its agreement

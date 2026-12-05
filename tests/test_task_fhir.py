@@ -13,8 +13,8 @@ import pytest
 
 from mendari import Agent, AuditStore, Decision, DecisionResult
 from mendari.core.phi import PhiPolicy
-from mendari.standards import audit_fhir, task_fhir
-from mendari.standards.fhir import AGENT_ID_SYSTEM
+from mendari.standards import audit_fhir, fhir_structure, task_fhir
+from mendari.standards.fhir import AGENT_ID_SYSTEM, DECISION_ID_SYSTEM, WORKFLOW_RUN_ID_SYSTEM
 from tests.conftest import ROOT, message
 
 EMERGENCY = "Crushing chest pain and my left arm is numb"  # stat HUMAN_REVIEW -> nurse
@@ -303,3 +303,28 @@ def test_the_pinned_chain_is_a_copy_safe_input() -> None:
     before = copy.deepcopy(item)
     task_fhir.task_versions(item, BASE)
     assert item == before
+
+
+def test_a_task_names_its_workflow_run_by_group_identifier(
+    store: AuditStore, triage_agent: Agent
+) -> None:
+    """Every Task carries groupIdentifier naming its workflow run's id: its own id when it
+    started the run, and the first decision's id when it joined one."""
+    engine = Decision(triage_agent, providers=SCREEN_AGENT, store=store)
+    first = engine.decide(message(ROUTINE))
+    second = engine.decide(message(EMERGENCY), after=(first.id,))
+    store.resolve_review(second.id, final_label="nurse", reviewer="rn-1")
+
+    first_task = current(store, first.id)
+    assert first_task["identifier"] == [{"system": DECISION_ID_SYSTEM, "value": first.id}]
+    assert first_task["groupIdentifier"] == {"system": WORKFLOW_RUN_ID_SYSTEM, "value": first.id}
+    assert fhir_structure.check(first_task) == []
+
+    second_item = store.item(second.id)
+    assert second_item is not None
+    versions = task_fhir.task_versions(second_item, BASE)
+    assert len(versions) == 2
+    for task in versions:
+        assert task["identifier"] == [{"system": DECISION_ID_SYSTEM, "value": second.id}]
+        assert task["groupIdentifier"] == {"system": WORKFLOW_RUN_ID_SYSTEM, "value": first.id}
+        assert fhir_structure.check(task) == []

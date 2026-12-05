@@ -29,7 +29,16 @@ from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
 from mendari.server.errors import log_busy
 from mendari.server.limits import DailyCap, Limiter
-from mendari.server.shared import NOTICE, JsonBody, principal_of
+from mendari.server.shared import (
+    NOTICE,
+    AfterQuery,
+    JsonBody,
+    ShadowQuery,
+    links,
+    principal_of,
+    refuse_links,
+    shadow_mode,
+)
 from mendari.standards import cds_hooks
 from mendari.standards.ehr_declarations import EhrDeclarations
 from mendari.standards.smart import Registration, SmartSettings, registration
@@ -62,12 +71,6 @@ def add_decide_routes(
     """Mount an agent's decide routes. `agent_or_404` and `decision_for` are
     `server/serving.py`'s: a served agent, and its Decision."""
 
-    def _is_shadow(request: Request, shadow: bool = False) -> bool:
-        if shadow:
-            return True
-        header = (request.headers.get("x-mendari-shadow") or "").strip().lower()
-        return header in {"1", "true", "yes", "on"}
-
     @app.post(
         "/api/agents/{namespace}/{name}/decide",
         tags=["Decisions"],
@@ -78,7 +81,8 @@ def add_decide_routes(
         namespace: str,
         name: str,
         payload: JsonBody,
-        shadow: bool = False,
+        after: AfterQuery = None,
+        shadow: ShadowQuery = None,
     ) -> dict[str, Any]:
         """Run the agent on one input (its `input_schema`; see `GET …/examples` for synthetic ones).
 
@@ -86,6 +90,15 @@ def add_decide_routes(
         `ABSTAIN` or `BLOCK`. **An input that fails the agent's schema is not an HTTP error:** it
         is a recorded decision with `outcome: BLOCK` and the reason in `reasons`, so check
         `outcome`, not only the status code.
+
+        Pass `?after=<id>` (repeatable) or header `X-Mendari-After: <id>, ...` (at most 16) to
+        link this decision into the workflow run of those earlier decisions (ADR-0030): any
+        earlier step in the run that waits for a person, was blocked, or was made by another
+        version of the agent lowers automation to a person. An empty, malformed or over-limit
+        `after` or a full workflow run (200 decisions) is `422`; an unknown, other-organization
+        or other-agent id is `404`; ids from two runs or mixing shadow and live is `409` — all
+        before the organization's quota or any provider runs. Read the whole workflow run at
+        `GET /api/workflow-runs/{decision_id}`.
 
         Pass `?shadow=true` or header `X-Mendari-Shadow: 1` to evaluate in shadow mode: automation
         is held for clinician comparison while recording what the agent would have automated.
@@ -99,8 +112,10 @@ def add_decide_routes(
         when the decision waits for a person, and then `outputs` carries the text as that
         person's draft (the review queue keeps it for them); `not_released` with an automated
         or a blocked decision, which returns none of what the agent wrote and keeps none."""
+        after_ids = links(request)
+        is_shadow = shadow_mode(request)
         decided = decision_for(f"{namespace}/{name}").decide(
-            payload, shadow=_is_shadow(request, shadow)
+            payload, shadow=is_shadow, after=after_ids
         )
         drafts = decided.drafts()
         return {**decided.to_dict(), **({"outputs": drafts} if drafts else {}), **NOTICE}
@@ -115,7 +130,8 @@ def add_decide_routes(
         namespace: str,
         name: str,
         payload: JsonBody,
-        shadow: bool = False,
+        after: AfterQuery = None,
+        shadow: ShadowQuery = None,
     ) -> dict[str, Any]:
         """Decide from FHIR R4 resources: a Bundle, one resource, or a CDS Hooks prefetch object.
         The agent's `fhir/mapping.yaml` maps them onto its input. Returns the decision and a FHIR
@@ -129,13 +145,20 @@ def add_decide_routes(
         `enforce` blocks. An error on this route is an `OperationOutcome`. For FHIR out as well,
         use `POST /fhir/$decide`.
 
+        Pass `?after=<id>` or header `X-Mendari-After` (at most 16) to link into an existing
+        workflow run (`422` malformed/empty/full, `404` unknown/other org/other agent, `409` two
+        runs or shadow/live mix), and `?shadow=true` or `X-Mendari-Shadow: 1` for shadow mode;
+        read the workflow run at `GET /api/workflow-runs/{decision_id}`.
+
         A note whose data does not decode, or that is only a link (`url`), cannot be read: the
         decision is ABSTAIN with the reason (`undecodable`, `not_fetched`). This route never reads
         a link, so a reference the record does not hold is `not_fetched` too (spec §9.4).
         `decision.data_coverage` says what the mapping looked for and found, as counts and the
         agent's own codes."""
+        after_ids = links(request)
+        is_shadow = shadow_mode(request)
         result, task = decision_for(f"{namespace}/{name}").decide_fhir(
-            payload, shadow=_is_shadow(request, shadow)
+            payload, shadow=is_shadow, after=after_ids
         )
         return {"decision": result.to_dict(), "task": task, **NOTICE}
 
@@ -241,6 +264,7 @@ def add_cds_routes(
         prefetch key of a type the site declared that `fhirServer` does not offer
         (`MENDARI_EHR_DECLARATIONS`) is not read for an agent that may read its list without it:
         the decision records the declaration, and never automates."""
+        refuse_links(http)
         agent = next(
             (
                 p

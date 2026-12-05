@@ -136,16 +136,20 @@ def test_every_compatible_entry_says_why(store: str) -> None:
         assert {"kind", "document", "table", "index"} & set(entry), entry
 
 
-@pytest.mark.parametrize("store", STORES)
-def test_a_released_mark_s_pin_is_what_the_last_tag_held(store: str) -> None:
+@pytest.mark.parametrize(
+    "pin_file", sorted(writer_pin.PINS.glob("*.json")), ids=lambda path: path.stem
+)
+def test_a_released_mark_s_pin_is_what_the_last_tag_held(pin_file: Path) -> None:
     """A pin no release shipped may still be written (`MENDARI_WRITE_PIN=1`); once a tag holds
     it, its schema and keys are what that tag held, and its compatible entries are only added
-    to. Read from the repository's last tag: a clone without tags cannot say."""
-    mark = writer_pin.marks()[store]
+    to. Read from the repository's last tag: a clone without tags cannot say. Checks every
+    released pin in `tests/pins/`, including earlier marks kept beside the current one."""
+    now = json.loads(pin_file.read_text())
+    mark = now["mark"]
     text = writer_pin.released_text(mark)
     if text is None:
         pytest.skip(f"no tag holds a pin of {mark} (not released yet, or no tags in this clone)")
-    released, now = json.loads(text), pin(store)
+    released = json.loads(text)
     assert released["schema"] == now["schema"]
     assert released["kinds"] == now["kinds"]
     assert released["documents"] == now["documents"]

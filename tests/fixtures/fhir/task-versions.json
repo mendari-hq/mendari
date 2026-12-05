@@ -22,6 +22,10 @@
         "value": "2b3f6c1e-8d4a-4f0b-9c71-5e2d8a6b4c90"
       }
     ],
+    "groupIdentifier": {
+      "system": "https://mendari.co/fhir/NamingSystem/workflow-run-id",
+      "value": "2b3f6c1e-8d4a-4f0b-9c71-5e2d8a6b4c90"
+    },
     "status": "requested",
     "businessStatus": {
       "coding": [
@@ -93,6 +97,10 @@
         "value": "2b3f6c1e-8d4a-4f0b-9c71-5e2d8a6b4c90"
       }
     ],
+    "groupIdentifier": {
+      "system": "https://mendari.co/fhir/NamingSystem/workflow-run-id",
+      "value": "2b3f6c1e-8d4a-4f0b-9c71-5e2d8a6b4c90"
+    },
     "status": "completed",
     "businessStatus": {
       "coding": [
@@ -179,6 +187,10 @@
         "value": "2b3f6c1e-8d4a-4f0b-9c71-5e2d8a6b4c90"
       }
     ],
+    "groupIdentifier": {
+      "system": "https://mendari.co/fhir/NamingSystem/workflow-run-id",
+      "value": "2b3f6c1e-8d4a-4f0b-9c71-5e2d8a6b4c90"
+    },
     "status": "completed",
     "businessStatus": {
       "coding": [

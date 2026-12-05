@@ -85,6 +85,8 @@ from mendari.errors import (
     StoreBusy,
     Unavailable,
     UnknownCard,
+    WorkflowRunConflict,
+    WorkflowRunRefused,
     WritesRefused,
 )
 from mendari.server import security_log
@@ -96,6 +98,8 @@ from mendari.server.smart_routes import error_page
 _STATUS = {
     AgentNotFoundError: 404,
     ReviewError: 409,
+    WorkflowRunConflict: 409,
+    WorkflowRunRefused: 422,
     NoteError: 422,
     FhirStructureError: 400,  # before FhirError: the first match wins
     PrefetchRequired: 412,  # CDS Hooks 2.0: neither the prefetch nor a fhirServer to read it from
