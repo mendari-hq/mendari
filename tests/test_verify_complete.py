@@ -11,8 +11,9 @@ import json
 import math
 import shutil
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -286,6 +287,7 @@ def test_moving_the_boundary_between_a_notes_salt_and_text_breaks_verification(
         '{"salt": "!!", "text": "x"}',
         "plain",
         b"{}",
+        json.dumps({"salt": SALT, "text": "\ud800"}),  # a lone surrogate: text with no UTF-8
     ],
 )
 def test_a_note_row_no_check_can_read_breaks_verification(
@@ -314,11 +316,12 @@ def test_a_note_row_no_check_can_read_breaks_verification(
         (lambda p: "{", "payload"),
         (lambda p: "[" * 100_000 + "]" * 100_000, "payload"),  # deeper than the parser reads
         (lambda p: json.dumps({**p, "record_sha256": 5}), "payload"),
-        (lambda p: json.dumps({**p, "record_sha256": "0" * 64}), None),  # read: not the hash
+        # Read, and not the record's hash: the row is not the record the event chained.
+        (lambda p: json.dumps({**p, "record_sha256": "0" * 64}), "decision"),
     ],
 )
 def test_a_decision_created_payload_verify_cannot_read_fails_it(
-    store: AuditStore, decide: Decide, make: Callable[[dict[str, Any]], str], reason: str | None
+    store: AuditStore, decide: Decide, make: Callable[[dict[str, Any]], str], reason: str
 ) -> None:
     """A chain rewritten whole around a payload no `decision.created` holds (the survey's
     AC-11 counterexample: a KeyError, the route's 500, and no alert)."""
@@ -327,7 +330,7 @@ def test_a_decision_created_payload_verify_cannot_read_fails_it(
     (first,) = rows(store, "SELECT seq, payload FROM audit_events ORDER BY seq LIMIT 1")
     rehash(store, first["seq"], make(json.loads(first["payload"])))
     expected = {"ok": False, "events": 2, "broken_at": first["seq"]}
-    assert store.verify() == (expected if reason is None else {**expected, "reason": reason})
+    assert store.verify() == {**expected, "reason": reason}
 
 
 @pytest.mark.parametrize(
@@ -367,7 +370,45 @@ def test_a_row_verify_cannot_read_fails_it(store: AuditStore, decide: Decide) ->
         unreadable.append(b"{}")
     for record in unreadable:
         tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (record, automated.id))
-        assert store.verify() == {"ok": False, "events": 1, "broken_at": 1}, record[:5]
+        assert store.verify() == {
+            "ok": False,
+            "events": 1,
+            "broken_at": 1,
+            "reason": "decision",
+        }, record[:5]
+
+
+def test_an_event_column_that_is_not_text_fails_it_with_a_reason(
+    store: AuditStore, decide: Decide
+) -> None:
+    """An event whose columns are not text has no hash to recompute: it fails as an event
+    `verify` cannot read, with a reason, rather than as no reason at all."""
+    if store.backend != "sqlite":
+        pytest.skip("only SQLite keeps bytes in a text column")
+    decide(message(ROUTINE))
+    for column, value in (("payload", b"{}"), ("decision_id", b"d")):
+        with keeping_events(store):
+            tamper(store, f"UPDATE audit_events SET {column} = ?", (value,))
+            assert store.verify() == {
+                "ok": False,
+                "events": 1,
+                "broken_at": 1,
+                "reason": "payload",
+            }, column
+
+
+@contextmanager
+def keeping_events(store: AuditStore) -> Iterator[None]:
+    """Put every event back as it was afterwards."""
+    before = rows(store, "SELECT * FROM audit_events")
+    yield
+    for row in before:
+        tamper(
+            store,
+            "UPDATE audit_events SET decision_id = ?, payload = ? WHERE seq = ?",
+            (row["decision_id"], row["payload"], row["seq"]),
+        )
+    assert store.verify()["ok"] is True
 
 
 def test_a_note_s_event_no_check_can_read_breaks_verification(store: AuditStore) -> None:
@@ -392,6 +433,197 @@ def test_a_measure_is_the_records_as_it_rounds_and_keeps_it() -> None:
     assert _same_number(1, 1.0) and not _same_number(True, 1) and not _same_number("1", 1)
     assert _same_rounded(0.12345649, 0.123456, 6) and not _same_rounded(0.1234566, 0.123456, 6)
     assert _same_rounded(float("inf"), float("inf"), 3) and not _same_rounded("x", 1.0, 3)
+    # An integer no float holds is compared as it is, never converted (an `OverflowError`).
+    huge = 10**400
+    assert not _same_number(1.0, huge) and not _same_number(None, huge) and _same_number(huge, huge)
+    assert not _same_rounded(0.5, huge, 6) and _same_rounded(huge, huge, 6)
+    assert not _same_number(huge, nan) and not _same_rounded(huge, 0.5, 3)
+
+
+@pytest.mark.parametrize("measure", ["confidence", "latency_ms", "cost_usd"])
+def test_a_record_measure_no_float_holds_fails_verification(
+    store: AuditStore, decide: Decide, measure: str
+) -> None:
+    """A record rewritten with a measure of `10**400`, its digest chained anew and the chain
+    rehashed whole (the review's counterexample: an `OverflowError` out of `verify`, the route's
+    500, no alert). The row's measure is not the record's: it fails, with its reason."""
+    automated = decide(message(ROUTINE))
+    at = rehash_record(store, automated.id, {measure: 10**400})
+    broken = {"ok": False, "events": 1, "broken_at": at, "reason": "decision"}
+    assert store.verify() == broken
+    assert store.verify(since_checkpoint=True) == broken
+
+
+def rehash_record(store: AuditStore, decision_id: str, fields: dict[str, Any]) -> int:
+    """Rewrite fields of a decision's record, chain its new digest in its `decision.created`
+    and rehash the chain whole: only the row's own check can tell. That event's `seq`."""
+    (row,) = rows(store, "SELECT record FROM decisions WHERE id = ?", (decision_id,))
+    record = {**json.loads(row["record"]), **fields}
+    tamper(store, "UPDATE decisions SET record = ? WHERE id = ?", (json.dumps(record), decision_id))
+    seq = seq_of(store, decision_id, "decision.created")
+    (event,) = rows(store, "SELECT payload FROM audit_events WHERE seq = ?", (seq,))
+    payload = {**json.loads(event["payload"]), "record_sha256": _sha(record)}
+    rehash(store, seq, json.dumps(payload))
+    return seq
+
+
+# -- a checkpoint that names no place (review, AC-11) ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("seq", "x"), ("seq", 2.5), ("seq", b"\x01"), ("hash", b"h")],
+)
+def test_a_checkpoint_that_names_no_place_fails_verification(
+    store: AuditStore, decide: Decide, column: str, value: Any
+) -> None:
+    """A checkpoint's place that is no integer (beside one that is: sorting the two raised a
+    `TypeError`; reading it from a checkpoint, a `ValueError`) or a hash that is no text: the
+    checkpoint was altered, and every verification fails, with its reason, and records none."""
+    if store.backend != "sqlite":
+        pytest.skip("only SQLite keeps text or bytes in a BIGINT column")
+    decide(message(ROUTINE))
+    assert store.record_checkpoint()["recorded"] is not None
+    decide(message(ROUTINE))
+    assert store.record_checkpoint()["recorded"] is not None
+    first, second = store.checkpoints()
+    tamper(store, f"UPDATE audit_checkpoints SET {column} = ? WHERE seq = ?", (value, first["seq"]))
+    tamper(store, "UPDATE audit_checkpoints SET seq = 999 WHERE seq = ?", (second["seq"],))
+    broken = {"ok": False, "events": 0, "reason": "checkpoint"}
+    assert store.verify() == broken
+    assert store.verify(since_checkpoint=True) == broken
+    decide(message(ROUTINE))
+    assert store.record_checkpoint()["recorded"] is None
+
+
+# -- text that is not UTF-8 (review, AC-11) ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "reason"),
+    [
+        ("audit_events", "payload", "payload"),
+        ("audit_events", "decision_id", "payload"),
+        ("decisions", "record", "decision"),
+        ("decisions", "reviewer", "decision"),
+        ("notes", "sealed", None),
+    ],
+)
+def test_text_that_is_not_utf8_fails_verification(
+    store: AuditStore, decide: Decide, table: str, column: str, reason: str | None
+) -> None:
+    """SQLite keeps whatever bytes a text column is given, and its driver raised reading bytes
+    that are not UTF-8 (`OperationalError`, the route's 500). `verify` reads them as the bytes
+    they are, which match nothing, and fails there; every other read is as it was."""
+    if store.backend != "sqlite":
+        pytest.skip("Postgres keeps only UTF-8 text")
+    reviewed = decide(message(EMERGENCY))
+    store.resolve_review(reviewed.id, final_label="nurse", reviewer="rn-1", note="seen")
+    first = f"(SELECT MIN(rowid) FROM {table})"
+    tamper(
+        store, f"UPDATE {table} SET {column} = CAST(? AS TEXT) WHERE rowid = {first}", (b"{\xff}",)
+    )
+    noted = store.verify(notes=True)
+    assert noted["ok"] is False
+    if reason is not None:
+        at = seq_of(store, reviewed.id, "review.resolved") if column == "reviewer" else 1
+        found = store.verify()
+        assert (found["ok"], found["broken_at"], found["reason"]) == (False, at, reason)
+        assert store.verify(since_checkpoint=True) == found
+    else:  # a note is read by `--notes` only
+        assert store.verify()["ok"] is True
+        assert noted["broken_at"] == seq_of(store, reviewed.id, "review.resolved")
+    with pytest.raises(sqlite3.OperationalError, match="UTF-8"):  # the reads outside, as before
+        rows(store, f"SELECT {column} FROM {table}")
+
+
+# -- AC-09 through a decision (review) ---------------------------------------------------------
+
+
+def test_a_decision_on_an_input_whose_keys_are_not_strings_verifies(
+    store: AuditStore, decide: Decide
+) -> None:
+    """Through `Decision`, not the store alone: its input hash sorted the keys as they are and
+    raised a bare `TypeError` on `{1: ..., "b": ...}` before anything was recorded. Two keys
+    that write alike are refused there, and nothing is recorded."""
+    decide(message(ROUTINE, extra={1: "a", "b": 2}))
+    assert store.verify()["ok"] is True
+    with pytest.raises(ValueError, match="same JSON key"):
+        decide(message(ROUTINE, extra={1: "a", "1": "b"}))
+    assert store.verify() == {**store.verify(), "ok": True, "events": 1}
+
+
+def test_an_input_hash_is_the_one_of_the_input_read_back(
+    tmp_path: Path, triage_agent: Agent
+) -> None:
+    """Under `encrypt` with a hash key, `{10: ..., 9: ...}` was hashed over its keys sorted as
+    numbers and reads back as `{"10", "9"}`: `phi_check` reported a genuine record's
+    `input_hash`. It is taken over the text it reads back as."""
+    from mendari.core.phi import PhiPolicy
+    from tests.conftest import INPUT_HASH_KEY, PHI_KEY
+
+    with AuditStore(
+        str(tmp_path / "audit.db"),
+        phi=PhiPolicy(mode="encrypt", key=PHI_KEY, hash_key=INPUT_HASH_KEY),
+    ) as store:
+        Decision(triage_agent, providers=SCREENED, store=store)(
+            message(ROUTINE, extra={10: "a", 9: "b"})
+        )
+        checked = store.phi_check()
+        assert checked["ready"] is True, checked
+        assert store.verify()["ok"] is True
+
+
+# -- a review's time (review) -----------------------------------------------------------------
+
+
+def test_a_reviewed_rows_time_that_is_no_time_breaks_verification(
+    store: AuditStore, decide: Decide
+) -> None:
+    reviewed = decide(message(EMERGENCY))
+    store.resolve_review(reviewed.id, final_label="nurse", reviewer="rn-1")
+    for forged in ("yesterday", "2020-01-01T00:00:00", 5):  # no time, no offset, a number
+        with keeping(store):
+            tamper(
+                store, "UPDATE decisions SET resolved_at = ? WHERE id = ?", (forged, reviewed.id)
+            )
+            assert store.verify()["reason"] == "decision", forged
+
+
+def test_a_review_time_is_the_engines_clock_which_no_bound_on_the_chains_holds(
+    store: AuditStore, decide: Decide
+) -> None:
+    """Why `resolved_at` is held to being a time and no more: it is the engine's clock, the
+    review's event the database's. A genuine review under an engine clock a day ahead of the
+    database (a skewed host, a simulation) has a time after its event's, and before its
+    decision's under one a day behind: a bound on either would fail a genuine record."""
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from mendari.core import clock
+
+    for shift in (timedelta(days=1), timedelta(days=-1)):
+        reviewed = decide(message(EMERGENCY))
+
+        def shifted(by: timedelta = shift) -> datetime:
+            return datetime.now(UTC) + by
+
+        with clock.override(utc=shifted, monotonic=time.monotonic):
+            store.resolve_review(reviewed.id, final_label="nurse", reviewer="rn-1")
+        (row,) = rows(
+            store, "SELECT created_at, resolved_at FROM decisions WHERE id = ?", (reviewed.id,)
+        )
+        (event,) = rows(
+            store,
+            "SELECT created_at FROM audit_events WHERE decision_id = ? AND event = ?",
+            (reviewed.id, "review.resolved"),
+        )
+        resolved = datetime.fromisoformat(row["resolved_at"])
+        if shift > timedelta(0):
+            assert resolved > datetime.fromisoformat(event["created_at"])
+        else:
+            assert resolved < datetime.fromisoformat(row["created_at"])
+        assert store.verify()["ok"] is True
 
 
 @pytest.mark.parametrize(
@@ -463,12 +695,16 @@ def test_the_notes_keys_are_read_in_the_verifications_snapshot(
 
 # -- family K: any single-field change to a chained column -----------------------------------
 
-# Every column of the two tables the chain accounts for, with what is not chained left out:
+# Every column of the tables the chain accounts for, with what is not chained left out:
 # `audit_events.seq` (its order is checked by the links, its number is no one's word) and
-# `writer` (never hashed, ADR-0028). `decisions.resolved_at` is checked set or not only (the
-# review chains its own time), and an `agent_digest` set to NULL reads as a row made before
-# 0.3.0 had the column (`_workflow_run_as_chained`): both are kept to that in `changed`.
+# `writer` (never hashed, ADR-0028); of a note, its id, decision, event and what it keeps; of a
+# checkpoint, its place and hash. `decisions.resolved_at` is checked to be a time only (the
+# engine's clock, which nothing chains: `_review_as_chained`), and an `agent_digest` set to NULL
+# reads as a row made before 0.3.0 had the column (`_workflow_run_as_chained`): both are kept
+# to that in `changed`.
 EVENT_COLUMNS = ("decision_id", "event", "payload", "created_at", "prev_hash", "hash")
+NOTE_COLUMNS = ("id", "decision_id", "event", "sealed")
+CHECKPOINT_COLUMNS = ("seq", "hash")
 
 
 def changed(column: str, before: Any, after: Any) -> bool:
@@ -485,15 +721,35 @@ def changed(column: str, before: Any, after: Any) -> bool:
 
         return shown(before) != shown(after)
     if column == "resolved_at":
-        return (before is None) != (after is None)
+        return (before is None) != (after is None) or (after is not None and not a_time(after))
     if column == "agent_digest" and after is None:
         return False
-    if column == "record" and isinstance(before, str) and isinstance(after, str):
+    if column in ("record", "sealed") and isinstance(before, str) and isinstance(after, str):
         try:
             return bool(json.loads(before) != json.loads(after))
         except ValueError:
             return True
     return type(before) is not type(after) or before != after
+
+
+def a_time(value: Any) -> bool:
+    try:
+        return datetime.fromisoformat(value).utcoffset() is not None
+    except (TypeError, ValueError):
+        return False
+
+
+class NotUtf8(bytes):
+    """Bytes written to a column as text (`CAST(? AS TEXT)`): what SQLite keeps, and its driver
+    raised reading where they are not UTF-8."""
+
+
+def as_found(raw: bytes) -> str | bytes:
+    """A text value as `verify` reads it (`Session.text_as_found`)."""
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        return raw
 
 
 TEXT = st.text(st.characters(codec="utf-8"), max_size=24)
@@ -503,6 +759,7 @@ ANY_VALUE = st.one_of(
     st.floats(),
     TEXT,
     st.binary(max_size=16),
+    st.binary(min_size=1, max_size=8).map(NotUtf8),
 )
 
 
@@ -515,6 +772,7 @@ def near(value: Any) -> st.SearchStrategy[Any]:
             st.just(value.upper()),
             st.just(value.replace('"', "'", 1)),
             st.just(value.replace(",", ", ", 1)),
+            st.just(NotUtf8(value.encode() + b"\xff")),
         )
     if isinstance(value, bool | int):
         return st.sampled_from([value + 1, value - 1, -value, float(value)])
@@ -526,7 +784,8 @@ def near(value: Any) -> st.SearchStrategy[Any]:
 @pytest.fixture(scope="module")
 def chained_database(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A database holding each kind of decision row: automated with an outcome recorded,
-    reviewed with an override and a note, waiting with no recommendation, refused."""
+    reviewed with an override and a note, waiting with no recommendation, refused; and two
+    checkpoints, one in the chain's middle and one at its head."""
     from mendari import load_agent
     from tests.conftest import TRIAGE_DIR
 
@@ -535,62 +794,189 @@ def chained_database(tmp_path_factory: pytest.TempPathFactory) -> Path:
         decide = Decision(load_agent(TRIAGE_DIR), providers=SCREENED, store=store)
         automated = decide(message(ROUTINE))
         store.record_outcome(automated.id, final_label="nurse", source="ehr", recorded_by="rn-1")
+        assert store.record_checkpoint()["recorded"] is not None
         overridden = decide(message(EMERGENCY))
         store.resolve_review(overridden.id, final_label="billing", reviewer="rn-1", note="seen")
         decide(message(REVIEW))
         decide(REFUSED)
+        assert store.record_checkpoint()["recorded"] is not None
         assert store.verify(notes=True)["ok"] is True
     return path
+
+
+def verified(store: AuditStore) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Every verification there is, of what the database holds now: none may raise."""
+    return store.verify(), store.verify(notes=True), store.verify(since_checkpoint=True)
 
 
 def test_any_single_field_change_to_a_chained_column_fails_verification(
     chained_database: Path, tmp_path: Path
 ) -> None:
-    """Family K: change one field of one row of `decisions` or `audit_events`, to anything at
-    all or to something one edit away. `verify` is never ok, and never raises."""
+    """Family K: change one field of one row of `decisions`, `audit_events`, `notes` or
+    `audit_checkpoints`, to anything at all (text that is not UTF-8 included) or to something
+    one edit away. A full `verify` is never ok, and no verification raises."""
     path = tmp_path / "audit.db"
     shutil.copy(chained_database, path)
     connection = sqlite3.connect(path, isolation_level=None)
+    connection.text_factory = as_found
     decision_columns = [
         str(row[1]) for row in connection.execute("PRAGMA table_info(decisions)").fetchall()
     ]
+
+    def of(table: str, columns: Sequence[str]) -> list[tuple[str, int, str]]:
+        found = connection.execute(f"SELECT rowid FROM {table}").fetchall()
+        assert found, table
+        return [(table, rowid, column) for (rowid,) in found for column in columns]
+
     targets = [
-        ("decisions", rowid, column)
-        for (rowid,) in connection.execute("SELECT rowid FROM decisions").fetchall()
-        for column in decision_columns
-    ] + [
-        ("audit_events", seq, column)
-        for (seq,) in connection.execute("SELECT seq FROM audit_events").fetchall()
-        for column in EVENT_COLUMNS
+        *of("decisions", decision_columns),
+        *of("audit_events", EVENT_COLUMNS),
+        *of("notes", NOTE_COLUMNS),
+        *of("audit_checkpoints", CHECKPOINT_COLUMNS),
     ]
     store = AuditStore(str(path))
 
+    def attempt(table: str, rowid: int, column: str, value: Any) -> None:
+        where = f"FROM {table} WHERE rowid = ?"
+        (before,) = connection.execute(f"SELECT {column} {where}", (rowid,)).fetchone()
+        written = "CAST(? AS TEXT)" if isinstance(value, NotUtf8) else "?"
+        if isinstance(value, NotUtf8):
+            value = bytes(value)
+        try:
+            connection.execute(
+                f"UPDATE {table} SET {column} = {written} WHERE rowid = ?", (value, rowid)
+            )
+        except (sqlite3.IntegrityError, OverflowError):  # NOT NULL, a unique link, too large
+            return
+        try:
+            (after,) = connection.execute(f"SELECT {column} {where}", (rowid,)).fetchone()
+            full, noted, _ = verified(store)
+            if changed(column, before, after):
+                assert noted["ok"] is False, (table, column, before, after)
+                if table != "notes":  # read by `--notes` only
+                    assert full["ok"] is False, (table, column, before, after)
+        finally:
+            connection.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (before, rowid))
+
     @settings(
-        max_examples=150,
+        max_examples=200,
         deadline=None,
         suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
     )
     @given(data=st.data())
     def check(data: st.DataObject) -> None:
         table, rowid, column = data.draw(st.sampled_from(targets), label="field")
-        where = f"FROM {table} WHERE rowid = ?"
-        (before,) = connection.execute(f"SELECT {column} {where}", (rowid,)).fetchone()
-        value = data.draw(st.one_of(ANY_VALUE, near(before)), label="value")
-        try:
-            connection.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (value, rowid))
-        except (sqlite3.IntegrityError, OverflowError):  # NOT NULL, a unique link, too large
-            return
-        try:
-            (after,) = connection.execute(f"SELECT {column} {where}", (rowid,)).fetchone()
-            if changed(column, before, after):
-                assert store.verify(notes=True)["ok"] is False, (table, column, before, after)
-                assert store.verify()["ok"] is False, (table, column, before, after)
-        finally:
-            connection.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (before, rowid))
+        (before,) = connection.execute(
+            f"SELECT {column} FROM {table} WHERE rowid = ?", (rowid,)
+        ).fetchone()
+        attempt(table, rowid, column, data.draw(st.one_of(ANY_VALUE, near(before)), label="value"))
 
     try:
+        # The review's counterexamples first, each of which raised: the newest checkpoint's
+        # place as text (`int()` of it, from a checkpoint), and text that is not UTF-8.
+        (last,) = connection.execute("SELECT MAX(rowid) FROM audit_checkpoints").fetchone()
+        attempt("audit_checkpoints", last, "seq", "x")
+        for table, column in (("audit_events", "payload"), ("notes", "sealed")):
+            (first,) = connection.execute(f"SELECT MIN(rowid) FROM {table}").fetchone()
+            attempt(table, first, column, NotUtf8(b"{\xff}"))
         check()
         assert store.verify(notes=True)["ok"] is True  # each change was undone
     finally:
         store.close()
         connection.close()
+
+
+# JSON a forger could chain: any number (one no float holds), any text (a lone surrogate, which
+# has no UTF-8, included), nested.
+JSON_TEXT = st.text(
+    st.one_of(st.characters(codec="utf-8"), st.sampled_from(["\ud800", "\udfff"])), max_size=12
+)
+JSON_VALUE = st.recursive(
+    st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(),
+        st.sampled_from([10**400, -(10**400)]),
+        st.floats(),
+        JSON_TEXT,
+    ),
+    lambda inner: st.one_of(
+        st.lists(inner, max_size=3), st.dictionaries(JSON_TEXT, inner, max_size=3)
+    ),
+    max_leaves=6,
+)
+DELETED = object()  # a key taken out
+
+
+def test_any_change_rehashed_into_the_chain_never_makes_verify_raise(
+    chained_database: Path, tmp_path: Path
+) -> None:
+    """Family K, past the hashes: change one field of a decision's record (and chain its new
+    digest), of an event's payload, or of a note, to any JSON at all, and rehash the chain whole,
+    so every reader behind the hash check runs on it. No verification raises."""
+    with AuditStore(str(chained_database)) as store:
+        events = rows(store, "SELECT seq, event, decision_id, payload FROM audit_events")
+        records = rows(store, "SELECT id, record FROM decisions")
+        notes = rows(store, "SELECT id, sealed FROM notes")
+    created = {
+        event["decision_id"]: event["seq"]
+        for event in events
+        if event["event"] == "decision.created"
+    }
+    targets = [
+        *(("record", row["id"], key) for row in records for key in json.loads(row["record"])),
+        *(
+            ("payload", event["seq"], key)
+            for event in events
+            for key in json.loads(event["payload"])
+        ),
+        *(("note", row["id"], key) for row in notes for key in ("salt", "text")),
+    ]
+
+    def rewrite(kind: str, where: Any, key: str, value: Any) -> None:
+        path = tmp_path / "audit.db"
+        shutil.copy(chained_database, path)
+        with AuditStore(str(path)) as store:
+            if kind == "note":
+                (row,) = rows(store, "SELECT sealed FROM notes WHERE id = ?", (where,))
+                body = edited(json.loads(row["sealed"]), key, value)
+                tamper(store, "UPDATE notes SET sealed = ? WHERE id = ?", (json.dumps(body), where))
+            elif kind == "record":
+                (row,) = rows(store, "SELECT record FROM decisions WHERE id = ?", (where,))
+                record = edited(json.loads(row["record"]), key, value)
+                tamper(
+                    store,
+                    "UPDATE decisions SET record = ? WHERE id = ?",
+                    (json.dumps(record), where),
+                )
+                seq = created[where]
+                (event,) = rows(store, "SELECT payload FROM audit_events WHERE seq = ?", (seq,))
+                payload = {**json.loads(event["payload"]), "record_sha256": _sha(record)}
+                rehash(store, seq, json.dumps(payload))
+            else:
+                (event,) = rows(store, "SELECT payload FROM audit_events WHERE seq = ?", (where,))
+                rehash(store, where, json.dumps(edited(json.loads(event["payload"]), key, value)))
+            verified(store)
+
+    @settings(
+        max_examples=60,
+        deadline=None,
+        suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+    )
+    @given(data=st.data())
+    def check(data: st.DataObject) -> None:
+        kind, where, key = data.draw(st.sampled_from(targets), label="field")
+        rewrite(kind, where, key, data.draw(st.one_of(st.just(DELETED), JSON_VALUE), label="value"))
+
+    # The review's counterexamples first, each of which raised: a measure no float holds, and a
+    # note whose text has no UTF-8.
+    for measure in ("confidence", "latency_ms", "cost_usd"):
+        rewrite("record", records[0]["id"], measure, 10**400)
+    rewrite("note", notes[0]["id"], "text", "\ud800")
+    check()
+
+
+def edited(found: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
+    if value is DELETED:
+        return {name: kept for name, kept in found.items() if name != key}
+    return {**found, key: value}

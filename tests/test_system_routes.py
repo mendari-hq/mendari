@@ -396,6 +396,30 @@ def test_a_chain_rewritten_around_a_payload_verify_cannot_read_raises_the_alert(
     assert site.check("audit_chain")["state"] == "attention"
 
 
+def test_a_checkpoint_that_names_no_place_raises_the_alert(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkpoint's place made text beside one made another number: sorting them raised a
+    `TypeError`, the route answered 500 and nobody was told, so tampering with a checkpoint hid
+    the broken chain's alert."""
+    if site.store.backend != "sqlite":
+        pytest.skip("only SQLite keeps text in a BIGINT column")
+    hook = Webhook()
+    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    decide(site.store)
+    assert site.store.record_checkpoint()["recorded"] is not None
+    decide(site.store)
+    assert site.store.record_checkpoint()["recorded"] is not None
+    first, second = site.store.checkpoints()
+    with site.store._db.session(exclusive=True) as db:
+        db.all("UPDATE audit_checkpoints SET seq = 'x' WHERE seq = ?", (first["seq"],))
+        db.all("UPDATE audit_checkpoints SET seq = 999 WHERE seq = ?", (second["seq"],))
+    answer = site.client.post("/api/system/audit/verify", headers=site.operator)
+    assert answer.status_code == 200, answer.text
+    assert (answer.json()["ok"], answer.json()["reason"]) == (False, "checkpoint")
+    assert [post["body"]["event"] for post in hook.sent] == ["audit.broken"]
+
+
 # -- the test alert -------------------------------------------------------------------------------
 
 

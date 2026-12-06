@@ -5,9 +5,10 @@ a protected database carries (and what they refuse), and the small helpers the p
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from mendari.core.audit._schema import (
     RETIRED,
     _migrate,
 )
+from mendari.core.canonical import canonical
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Session as _Session
 from mendari.core.db import connect, repeatable
@@ -65,62 +67,27 @@ def _just_after(stamp: str) -> str:
 
 
 def _canonical(value: Any) -> str:
-    """`value` as canonical JSON: keys sorted, no spaces. What is hashed is what is kept, and
-    what is kept reads back with every key a string, so the keys are sorted as the strings JSON
-    writes (`_json_keyed`): a Python caller's `{10: ..., 9: ...}` is kept, and hashed, as the
-    `{"10": ..., "9": ...}` it reads back as, and a genuine record always verifies (AC-09)."""
-    return json.dumps(_json_keyed(value), sort_keys=True, separators=(",", ":"), default=str)
+    """`value` as canonical JSON (`core/canonical.py`): keys sorted as the strings JSON writes,
+    so what is hashed is what is kept and reads back, and a genuine record always verifies
+    (AC-09)."""
+    return canonical(value)
 
 
-def _json_keyed(value: Any) -> Any:
-    """`value` itself when every key in it is a string (all but a Python caller's input), else a
-    copy with each key as JSON writes it (`10` as `"10"`, `True` as `"true"`). Two keys that
-    write alike (`1` and `"1"`) are refused: JSON keeps only one of them, so what was hashed
-    would not be what is kept."""
-    if not _odd_keys(value):
-        return value
-    return _rekeyed(value)
+# A commitment's salt, in bytes: a note's (`_keep_note`) and a grade's (`core/written.py`).
+# `verify` refuses one of any other length: moving the boundary between salt and what follows
+# it keeps the commitment and changes what is shown (AC-10).
+SALT_BYTES = 32
 
 
-def _odd_keys(value: Any) -> bool:
-    """Whether a key anywhere in `value` (its dicts, lists and tuples, as JSON writes them) is
-    not a string. Walked without recursion: a record kept before inputs were bounded in depth
-    can nest as deep as JSON's own writer goes."""
-    containers = [value] if isinstance(value, _CONTAINERS) else []
-    while containers:
-        found = containers.pop()
-        items: Iterable[Any] = found
-        if isinstance(found, dict):
-            for key in found:
-                if type(key) is not str:
-                    return True
-            items = found.values()
-        for item in items:
-            if isinstance(item, _CONTAINERS):
-                containers.append(item)
-    return False
-
-
-_CONTAINERS = (dict, list, tuple)  # what JSON writes as an object or an array
-
-
-def _rekeyed(value: Any) -> Any:
-    if isinstance(value, dict):
-        rekeyed = {_json_key(key): _rekeyed(item) for key, item in value.items()}
-        if len(rekeyed) != len(value):
-            raise ValueError("two keys of a mapping write as the same JSON key")
-        return rekeyed
-    if isinstance(value, list | tuple):
-        return [_rekeyed(item) for item in value]
-    return value
-
-
-def _json_key(key: Any) -> str:
-    """A key as JSON writes it (a `TypeError` for one it does not write)."""
-    if type(key) is str:
-        return key
-    (written,) = json.loads(json.dumps({key: None}))
-    return str(written)
+def _commitment_salt(value: Any) -> bytes | None:
+    """A kept commitment's salt, None unless it is base64 of exactly `SALT_BYTES`."""
+    if not isinstance(value, str):
+        return None
+    try:
+        salt = base64.b64decode(value, validate=True)
+    except ValueError:  # binascii.Error is one
+        return None
+    return salt if len(salt) == SALT_BYTES else None
 
 
 def _parsed(text: Any) -> Any:

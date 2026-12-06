@@ -50,7 +50,15 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from mendari.core import accounts, ids
-from mendari.core.audit import AuditStore, _add_usage, _canonical, _now, _parsed
+from mendari.core.audit import (
+    SALT_BYTES,
+    AuditStore,
+    _add_usage,
+    _canonical,
+    _commitment_salt,
+    _now,
+    _parsed,
+)
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
 
@@ -176,7 +184,7 @@ def check_stored(
             body = _parsed(row["grades"]) if row else None
             if row is None or not isinstance(body, dict) or not isinstance(ref, Mapping):
                 return seq, counts
-            salt = _grade_salt(body.get("salt"))
+            salt = _commitment_salt(body.get("salt"))
             values = body.get("values") or {}
             if salt is None or not isinstance(values, Mapping):
                 return seq, counts
@@ -208,21 +216,6 @@ def check_stored(
         for key, row in rounds.items()
     )
     return (0 if unchained or unclosed else None), counts
-
-
-# A stored grade's salt, in bytes: `check_stored` refuses a grade whose salt is any other length.
-GRADE_SALT_BYTES = 32
-
-
-def _grade_salt(value: Any) -> bytes | None:
-    """A stored grade's salt, None unless it is base64 of exactly `GRADE_SALT_BYTES`."""
-    if not isinstance(value, str):
-        return None
-    try:
-        salt = base64.b64decode(value, validate=True)
-    except ValueError:  # binascii.Error is one
-        return None
-    return salt if len(salt) == GRADE_SALT_BYTES else None
 
 
 def grade_ref(
@@ -899,7 +892,7 @@ class WrittenStore:
                 raise LabelError(problem)
             given = {key: values[key] for key in questions}
             round_id, item = str(row["round_id"]), str(row["item"])
-            salt = ids.token_bytes(GRADE_SALT_BYTES)
+            salt = ids.token_bytes(SALT_BYTES)
             now = _now()
             db.all(
                 "UPDATE written_assignments SET grades = ?, graded_at = ?, ended_at = ? "

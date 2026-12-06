@@ -4,19 +4,25 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
 import json
 import math
 from collections import Counter
 from collections.abc import Iterator, Mapping
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from mendari.core import clock
-from mendari.core.audit._base import _canonical, _now, _parsed, _record, _sha
+from mendari.core.audit._base import (
+    _canonical,
+    _commitment_salt,
+    _now,
+    _parsed,
+    _record,
+    _sha,
+)
 from mendari.core.audit._chain import _chain_hash
-from mendari.core.audit._notes import NOTE_SALT_BYTES, _commitment, _Notes
+from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._schema import (
     _REVIEWABLE,
     _WRITTEN_COMMITTED,
@@ -97,12 +103,14 @@ class _Verification(_Notes):
         verification also requires every decision row to have its `decision.created`, its
         review state and outcome label to be what its events say, and every decision taken off
         the review queue to have a chained review (`_unsettled`): `reason: "decision"`. A
-        payload a check reads that is not the JSON object it must be fails with `reason:
-        "payload"`: whatever the database holds, `verify` answers, and never raises. With
-        `notes` (`mendari audit verify
-        --notes`), also each kept note against the commitment its event chained: a note
-        changed, moved to another decision, or missing without a chained `note.erased` breaks
-        verification at that event (`_check_notes`).
+        payload a check reads that is not the JSON object it must be, or an event column that
+        is not text, fails with `reason: "payload"`, and a checkpoint row that names no place in
+        the chain with `reason: "checkpoint"`: whatever the database holds, `verify` answers,
+        and never raises (a text that is not UTF-8 reads as its bytes, `text_as_found`, and
+        matches nothing). With `notes` (`mendari audit verify --notes`), also each kept note
+        against the commitment its event chained: a note changed, moved to another decision, or
+        missing without a chained `note.erased` breaks verification at that event
+        (`_check_notes`).
 
         With `since_checkpoint`, only what came after the last checkpoint: its event must still
         be the one it recorded, and each later event is checked as above (`events` counts
@@ -212,8 +220,12 @@ class _Verification(_Notes):
         # together, so the rows read are those the events read account for, whatever is written
         # while the verification runs (the next one checks that). A named long read (ADR-0029):
         # it reads the whole chain, and hashes between its statements.
-        with self._db.snapshot(long=True) as db:
+        with self._db.snapshot(long=True) as db, db.text_as_found():
             recorded = _checkpoints(db)
+            if not all(_names_a_place(row) for row in recorded):
+                # A checkpoint that names no event (a place that is no integer, a hash that is
+                # no text) was altered: what it vouched for is unknown, from it or before it.
+                return {"ok": False, "events": 0, "reason": "checkpoint"}, None
             start = recorded[-1] if since_checkpoint and recorded else None
             # The events checked are those up to the head (`top`), read a page at a time
             # (`_chain_pages`), so a long chain is never held whole.
@@ -381,8 +393,9 @@ class _Verification(_Notes):
 
         A note is its 32-byte salt and its text (`_keep_note`): a salt of another length was
         altered, as moving the boundary between salt and text keeps the commitment and changes
-        the note shown (AC-10). A note row that is neither a note's JSON nor a sealed token, or
-        an event whose payload is not a JSON object, was altered too: never an exception."""
+        the note shown (AC-10). A note row that is neither a note's JSON nor a sealed token, a
+        note whose text is no text a note can hold (a lone surrogate, which has no UTF-8), or an
+        event whose payload is not a JSON object, was altered too: never an exception."""
         counts = {"checked": 0, "erased": 0, "unchecked": 0}
         unopenable: Counter[str] = Counter()
         missing = known - self.phi.ring_ids  # keys this database held that this ring lacks
@@ -431,11 +444,15 @@ class _Verification(_Notes):
                     return event["seq"], counts, dict(unopenable)
                 counts["unchecked"] += 1
                 continue
-            salt = _note_salt(body.get("salt")) if isinstance(body, Mapping) else None
+            salt = _commitment_salt(body.get("salt")) if isinstance(body, Mapping) else None
             text = body.get("text") if isinstance(body, Mapping) else None
             if salt is None or not isinstance(text, str):
                 return event["seq"], counts, dict(unopenable)
-            if _commitment(salt, text) != ref.get("sha256"):
+            try:
+                said = _commitment(salt, text)
+            except UnicodeEncodeError:  # a lone surrogate, which no note `_keep_note` kept holds
+                return event["seq"], counts, dict(unopenable)
+            if said != ref.get("sha256"):
                 return event["seq"], counts, dict(unopenable)
             counts["checked"] += 1
         return None, counts, dict(unopenable)
@@ -445,17 +462,6 @@ def _known_keys(db: _Session) -> set[str]:
     """The PHI keys this database's deployments held (`KNOWN`), by key id."""
     rows = db.all("SELECT name FROM settings WHERE name LIKE ?", (KNOWN + "%",))
     return {str(row["name"])[len(KNOWN) :] for row in rows}
-
-
-def _note_salt(value: Any) -> bytes | None:
-    """A kept note's salt, None unless it is base64 of exactly `NOTE_SALT_BYTES` (`_keep_note`)."""
-    if not isinstance(value, str):
-        return None
-    try:
-        salt = base64.b64decode(value, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    return salt if len(salt) == NOTE_SALT_BYTES else None
 
 
 def store_version_sha256(row: Mapping[str, Any]) -> str:
@@ -529,12 +535,14 @@ def _chain_break(
     its hash's own), or None. `expected` loses its checkpoint, `states` takes its state, and
     `observed` (a full verification's) the label of a decision's latest `outcome.recorded`.
 
-    Total: an event whose fields are not text has no hash to match, and a payload this check
-    reads that is not a JSON object with the fields it reads breaks the chain at that event
-    (`reason: "payload"`), never raises (AC-11)."""
+    Total: an event with a column that is not text (`_EVENT_TEXTS`) has no hash to match, and a
+    payload this check reads that is not a JSON object with the fields it reads breaks the
+    chain at that event (`reason: "payload"`: an event it cannot read), never raises (AC-11).
+    A `decision.created` whose decision row is gone, or whose record is not the one it chained
+    (or no JSON at all), breaks it with `reason: "decision"`: the event holds, its row does not."""
     seq = event["seq"]
     if not all(isinstance(event[field], str) for field in _EVENT_TEXTS):
-        return {"broken_at": seq}
+        return {"broken_at": seq, "reason": "payload"}
     chained = _chain_hash(
         prev, event["decision_id"], event["event"], event["payload"], event["created_at"]
     )
@@ -553,7 +561,7 @@ def _chain_break(
         if not isinstance(digest, str):
             return {"broken_at": seq, "reason": "payload"}
         if record is None or digest != _kept_sha(record):
-            return {"broken_at": seq}
+            return {"broken_at": seq, "reason": "decision"}
         row = rows_of[decision_id]
         if not _row_as_chained(row, record):
             return {"broken_at": seq, "reason": "decision"}
@@ -611,11 +619,17 @@ def _reviewed(payload: Mapping[str, Any]) -> tuple[Any, Any, Any] | None:
 def _review_as_chained(row: Mapping[str, Any], reviewed: tuple[Any, Any, Any]) -> bool:
     """Whether a reviewed decision's row is resolved by the review its `review.resolved`
     chained (`_reviewed`): statistics and training labels read the row's label, override and
-    reviewer, never the event, so a label rewritten past the store breaks `verify` there."""
+    reviewer, never the event, so a label rewritten past the store breaks `verify` there.
+
+    Its `resolved_at` must be a time (`_is_instant`), and no more: it is the engine's clock
+    (`resolve_review`), which nothing chains, while the event's own time is the database's
+    (`clock.chain_timestamp`). The two differ by the skew between the engine's host and
+    Postgres, and by any `clock.override`, so no bound between them holds for every genuine
+    review; a forged review time that is a time goes unnoticed (threat model, T1)."""
     label, override, reviewer = reviewed
     return (
         row["review_status"] == "resolved"
-        and row["resolved_at"] is not None
+        and _is_instant(row["resolved_at"])
         and row["final_label"] == label
         and row["human_override"] == (None if override is None else int(override))
         and row["reviewer"] == reviewer
@@ -637,7 +651,7 @@ _ROUNDED = {"confidence": 6, "latency_ms": 3}
 # What a review's `review.resolved` chains of its row (`_reviewed`).
 _REVIEW_CHAINED = ("final_label", "human_override", "reviewer")
 # A decision row's columns a review or an outcome sets, each against its chained event
-# (`_review_as_chained`, `_unsettled`); `resolved_at` is not chained, only whether it is set.
+# (`_review_as_chained`, `_unsettled`); `resolved_at` is not chained, only whether it is a time.
 _DECISION_REVIEWED = (*_REVIEW_CHAINED, "resolved_at", "observed_label")
 # The mark-3 workflow-run columns on `decisions` (`_workflow_run_as_chained`, ADR-0030).
 _WORKFLOW_RUN_COLUMNS = ("workflow_run_id", "after_ids", "agent_digest", "held_from")
@@ -830,11 +844,18 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
 
+def _is_nan(value: Any) -> bool:
+    """Whether `value` is a NaN: only a float is (an integer, however large, never is, and is
+    never converted to one: a record's `10**400` has no float)."""
+    return isinstance(value, float) and math.isnan(value)
+
+
 def _same_number(stored: Any, chained: Any) -> bool:
     """Whether a stored measure is the chained one: both None, or the same number (a NaN,
-    which SQLite keeps as NULL, as either)."""
-    if _is_number(chained) and math.isnan(chained):
-        return stored is None or (_is_number(stored) and math.isnan(stored))
+    which SQLite keeps as NULL, as either). Numbers compare exactly, an integer too large for a
+    float included, so no number makes this raise."""
+    if _is_nan(chained):
+        return stored is None or _is_nan(stored)
     if chained is None or stored is None:
         return stored is chained
     return _is_number(stored) and _is_number(chained) and stored == chained
@@ -842,10 +863,20 @@ def _same_number(stored: Any, chained: Any) -> bool:
 
 def _same_rounded(stored: Any, chained: Any, places: int) -> bool:
     """`_same_number` for a measure the record keeps rounded to `places`: the row keeps it
-    whole, so it must round to the record's."""
-    if _is_number(stored) and math.isfinite(stored):
+    whole, so it must round to the record's (an integer is already whole)."""
+    if isinstance(stored, float) and math.isfinite(stored):
         stored = round(stored, places)
     return _same_number(stored, chained)
+
+
+def _is_instant(value: Any) -> bool:
+    """Whether `value` is a time as the engine writes one: ISO-8601 text with an offset."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.fromisoformat(value).utcoffset() is not None
+    except ValueError:
+        return False
 
 
 def _unsettled(
@@ -898,6 +929,12 @@ def _settled_as_chained(row: Mapping[str, Any], reviewed: bool, observed: str | 
 def _at(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
     """A checkpoint's place in the chain: its event's `seq` and `hash`."""
     return {"seq": checkpoint["seq"], "hash": checkpoint["hash"]}
+
+
+def _names_a_place(checkpoint: Mapping[str, Any]) -> bool:
+    """Whether a checkpoint row names a place in the chain: an integer `seq` and a text `hash`
+    (SQLite keeps whatever is written in either)."""
+    return type(checkpoint["seq"]) is int and isinstance(checkpoint["hash"], str)
 
 
 def _checkpoints(db: _Session) -> list[dict[str, Any]]:

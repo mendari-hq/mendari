@@ -74,9 +74,11 @@ class Verified(BaseModel):
     verified_at: str
     reason: str | None = Field(
         default=None,
-        description="When it failed, which check did: `chain` (an event's hash), `checkpoint`, "
-        "`organization`, `decision`, `store`, `written`, `payload` (an event's payload it "
-        "cannot read).",
+        description="When it failed, which check did: `chain` (an event's hash), `checkpoint` "
+        "(a checkpoint's event, or a checkpoint that names none), `organization`, `decision` (a "
+        "decision row against what its events chained), `store`, `written`, `payload` (an event "
+        "it cannot read: a payload that is not the JSON a check reads, or a column that is not "
+        "text).",
     )
     broken_at: int | None = Field(
         default=None, description="The place in the chain of the first event that fails."
