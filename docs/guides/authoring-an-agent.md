@@ -531,12 +531,14 @@ publish on the same engine.
 `(?<!...)`), back references (`\1`, `(?P=name)`), conditional groups (`(?(1)...|...)`), atomic
 groups (`(?>...)`), possessive quantifiers (`*+`, `++`, `?+`, `{m,n}+`), a `$` with more of
 the pattern after it (unless in multi-line mode, `(?m)`), a `\B` where the text may be empty,
-and `\S`, `\W` or `\D` (or a class leaving out `\s`, `\w` or `\d`) inside `(?a:...)`. A
-rule's pattern (not a schema's) must also match at least one character, repeat nothing that may
-match no characters, and end with `\Z` rather than `$` (unless in multi-line mode): the rules
-read where each match starts, and RE2 would start them elsewhere. Counts nested inside
-each other may multiply to at most 1,000, and a pattern must fit in RE2's memory for one pattern
-once compiled. A registry refuses to publish a pattern that breaks one of these, and `mendari
+and `\S`, `\W` or `\D` (or a class leaving out `\s`, `\w` or `\d`) inside `(?a:...)`, where
+the class as a whole matches more in ASCII. A negatable rule's pattern (`negatable: true`, in an
+agent with `negation_cues`; not a schema's) must also match at least one character, repeat
+nothing that may match no characters, and end with `\Z` rather than `$` (unless in multi-line
+mode): such a rule reads where each match starts, for the cues before it, and RE2 would start
+them elsewhere. Any other rule reads only whether its pattern matches, where RE2 and `re`
+agree. Counts nested inside each other may multiply to at most 1,000, and a pattern must fit in
+RE2's memory for one pattern once compiled. A registry refuses to publish a pattern that breaks one of these, and `mendari
 archive verify` refuses an archive that holds one; each says what to write instead:
 
 | Instead of | Write | Why |
@@ -551,9 +553,9 @@ archive verify` refuses an archive that holds one; each says what to write inste
 | `pain$\W`, `[a-z]$\Z` | `pain\n\Z`, `[a-z]\Z` | A `$` with more after it: in `re` it stops before a newline that ends the text, without taking it, which RE2 cannot; end the pattern with `\Z`, or `\n?\Z` for the end or a newline that ends it |
 | `\B`, `a*\B`, `\B(?:itis)?` | `\Bitis` | A `\B` where the text may be empty: `re` finds none in an empty text (before Python 3.14), RE2 does; put it beside a character the pattern must match there |
 | `(?a:\S)`, `(?a:[^\s])` | `(?a)\S` at the start of the pattern, or `[^ \t\n\r\f\v]` | `re` itself reads such a class two ways (Unicode where its search looks for where a match may begin, ASCII where it matches), so RE2 cannot match what it does |
-| a rule `a*`, `\b`, `(?:chest )?(?:pain)?` | `a+`, `\bpain`, `(?:chest )?pain` | A rule's pattern that may match no characters: after an empty match `re` looks again at the same place, RE2 a character on, so which match a negation cue comes before differs |
-| a rule `(?:\s*,?)+pain`, `(?:a?)*` | `[\s,]*pain`, `a*` | A rule that repeats what may match no characters: RE2 ends that match elsewhere, and the next one starts elsewhere |
-| a rule `pain$` | `pain\Z`, `pain\n?\Z` | `$` in a rule: `re` stops before a newline that ends the text, RE2 takes it, and the next match starts elsewhere |
+| a negatable rule `a*`, `\b`, `(?:chest )?(?:pain)?` | `a+`, `\bpain`, `(?:chest )?pain` | A rule's pattern that may match no characters: after an empty match `re` looks again at the same place, RE2 a character on, so which match a negation cue comes before differs |
+| a negatable rule `(?:\s*,?)+pain`, `(?:a?)+b` | `[\s,]*pain`, `a*b` | A rule that repeats what may match no characters: RE2 ends that match elsewhere, and the next one starts elsewhere |
+| a negatable rule `pain$` | `pain\Z`, `pain\n?\Z` | `$` in a rule: `re` stops before a newline that ends the text, RE2 takes it, and the next match starts elsewhere |
 | `(?:\w{1,20}\s?){1,60}` | `(?:\w{1,20}\s?){1,20}` | Counts nested inside each other may multiply to at most 1,000 |
 | `\w{0,1000}` | `\w*`, or a smaller count | Too large once compiled: `\w` is every letter and digit in Unicode, a large class |
 

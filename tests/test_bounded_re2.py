@@ -24,7 +24,7 @@ from hypothesis import strategies as st
 from jsonschema import Draft202012Validator
 
 from mendari import Decision, load_agent
-from mendari.core import input_schema, patterns, re2_syntax
+from mendari.core import caps, input_schema, patterns, re2_syntax
 from mendari.core.agent import authored_patterns
 from mendari.core.re2_syntax import translate
 from mendari.core.registry import SearchPath, discover
@@ -75,16 +75,22 @@ def bounded_agent(
     rules: Sequence[str] = (),
     schema: dict[str, Any] | None = None,
     agent_id: str = SORTER_ID,
+    negatable: bool = False,
+    negation_cues: Sequence[str] = (),
 ) -> Path:
-    """The synthetic sorter under `base`, with `rules` as its billing patterns, its message up to
-    10,000 characters, and `schema` merged into the message's schema. Loaded with `pulled`, it
-    runs on the bounded engine; with `load_agent`, it is the deployment's own."""
+    """The synthetic sorter under `base`, with `rules` as its billing patterns (each
+    `negatable` as given, the agent's `negation_cues` these), its message up to 10,000
+    characters, and `schema` merged into the message's schema. Loaded with `pulled`, it runs on
+    the bounded engine; with `load_agent`, it is the deployment's own."""
 
     def billing(config: dict[str, Any]) -> None:
         if rules:
             config["questions"]["topic"]["labels"]["billing"] = [
-                {"name": f"p{i}", "pattern": text, "weight": 8} for i, text in enumerate(rules)
+                {"name": f"p{i}", "pattern": text, "weight": 8, "negatable": negatable}
+                for i, text in enumerate(rules)
             ]
+        if negation_cues:
+            config["negation_cues"] = list(negation_cues)
 
     def message(document: dict[str, Any]) -> None:
         document["properties"]["message"]["maxLength"] = 10_000
@@ -584,7 +590,12 @@ def test_a_class_a_scoped_ascii_widens_is_refused_on_re2(pattern: str, text: str
 
 
 @pytest.mark.parametrize(
-    "pattern", [r"(?a)\S", r"(?a)[^\s]", r"(?a:\s)", r"(?a:\w)", r"(?a:\d)", r"(?a:[^\S])"]
+    "pattern",
+    [
+        *(r"(?a)\S", r"(?a)[^\s]", r"(?a:\s)", r"(?a:\w)", r"(?a:\d)", r"(?a:[^\S])"),
+        # Classes whose categories, weighed together, are narrower in ASCII or the same.
+        *(r"(?a:[^\W\d])", r"(?a:[\S\s])", r"(?a:[^\W\s])", r"(?a:[\w\W])"),
+    ],
 )
 def test_ascii_for_the_whole_pattern_or_a_class_it_narrows_runs_on_re2(pattern: str) -> None:
     assert patterns.problem(pattern, bounded=True) is None
@@ -625,18 +636,98 @@ def test_a_rule_whose_matches_re2_would_start_elsewhere_is_refused(
     assert patterns.problem(pattern, flags, bounded=True) is None  # it runs, alone
     problem = re2_syntax.each_match(pattern, flags)
     assert problem is not None and problem.startswith(says)
+    cues = ["no", "but"]
     with pytest.raises(AgentValidationError) as raised:
-        pulled(bounded_agent(tmp_path, rules=[pattern]))
+        pulled(bounded_agent(tmp_path, rules=[pattern], negatable=True, negation_cues=cues))
     assert raised.value.problems == [f"{RULES}: questions.topic.labels.billing[0] (p0): {problem}"]
-    load_agent(bounded_agent(tmp_path / "local", rules=[pattern], agent_id="local/sorter"))
+    local = tmp_path / "local"
+    load_agent(bounded_agent(local, rules=[pattern], agent_id="local/sorter", negatable=True))
     # A schema reads only whether a pattern matches, where the two engines agree.
     assert patterns.problem(pattern, bounded=True) is None
+
+
+@pytest.mark.parametrize(
+    "pattern", [r"pain$", r"invoice$", *(pattern for pattern, _, _ in EACH_MATCH)]
+)
+@pytest.mark.parametrize(
+    ("negatable", "cues"), [(False, ["no", "but"]), (True, []), (False, [])], ids=str
+)
+def test_a_rule_that_reads_no_negation_cue_keeps_what_re2_reads_alike(
+    tmp_path: Path, pattern: str, negatable: bool, cues: list[str]
+) -> None:
+    """A rule not negatable, or an agent with no negation cues, reads only whether the pattern
+    matches at all (`_matches` returns at the first match), where RE2 and `re` agree: such a
+    rule loads, as it did before the check of where each match starts."""
+    agent = pulled(
+        bounded_agent(tmp_path, rules=[pattern], negatable=negatable, negation_cues=cues)
+    )
+    assert agent.bounded
+    flags = patterns.RULES_FLAGS
+    found = patterns.compile(pattern, flags, bounded=True)
+    reader = _reader(cues or ["no"], 40)
+    if not cues:
+        reader._negation = None
+    for text in ["", "my invoice", "my invoice\n", "invoice\ninvoice", "pain\n", "no.", ".K"]:
+        assert (found.search(text) is None) is (re.search(pattern, text, flags) is None)
+        on_re = re.compile(pattern, flags)
+        assert reader._matches(found, text, negatable) is reader._matches(on_re, text, negatable)
+
+
+def test_a_negatable_rule_in_quotes_is_read_as_the_provider_reads_it(tmp_path: Path) -> None:
+    """`negatable: "true"` is negatable to the provider (pydantic reads it so), and so to the
+    check: the check never reads a rule as reading no cue where the provider reads one."""
+
+    def quoted(config: dict[str, Any]) -> None:
+        config["negation_cues"] = ["no"]
+        config["questions"]["topic"]["labels"]["billing"] = [
+            {"name": "p0", "pattern": "pain$", "weight": 8, "negatable": "true"}
+        ]
+
+    with pytest.raises(AgentValidationError, match=r"uses \$ in a rule"):
+        pulled(sorter(tmp_path, rules=quoted))
+
+
+@pytest.mark.parametrize(("negatable", "checked"), [(True, True), ("yes", True), ("maybe", False)])
+def test_the_check_reads_negatable_as_the_provider_does(negatable: Any, checked: bool) -> None:
+    """A value the provider reads as a truth value is read so; one it refuses (`"maybe"`) is
+    left to the provider, which says what is wrong with it."""
+    rule = {"name": "p", "pattern": "pain$", "weight": 1, "negatable": negatable}
+    rules = {"negation_cues": ["no"], "questions": {"q": {"labels": {"a": [rule]}}}}
+    assert bool(caps.rules_problems(RULES, rules)) is checked
 
 
 def test_a_pattern_re_refuses_is_left_to_the_check_that_says_why() -> None:
     assert re2_syntax.each_match("(", patterns.RULES_FLAGS) is None
     assert patterns.problem("(", patterns.RULES_FLAGS, bounded=True) is not None
     assert re2_syntax.each_match(r"(?:no )?pain(?m:$)", patterns.RULES_FLAGS) is None
+    # One RE2 cannot run at all is told that first, not that it may match nothing.
+    assert re2_syntax.each_match(r"(?=pain)", patterns.RULES_FLAGS) is None
+
+
+# A `\B` beside what RE2 cannot run at all: the author is told of that first, not of the `\B`
+# alone, whose fix would leave a pattern still refused.
+@pytest.mark.parametrize(
+    ("pattern", "says"),
+    [
+        (r"\B(?!x)", "negative lookahead"),
+        (r"(?=x)\B", "lookahead"),
+        (r"a++\B", "possessive quantifier"),
+        (r"(?>a)\B", "atomic group"),
+    ],
+)
+def test_what_re2_cannot_run_is_said_before_a_non_boundary(pattern: str, says: str) -> None:
+    problem = patterns.problem(pattern, bounded=True)
+    assert problem is not None and says in problem and "\\B where" not in problem
+
+
+# What each refusal suggests writing instead is itself accepted, alone and as a rule.
+@pytest.mark.parametrize(
+    "pattern", [r"a*b", r"[\s,]*pain", r"a+", r"\bpain", r"pain\Z", r"pain\n?\Z", r"\Bitis"]
+)
+def test_what_a_refusal_suggests_is_accepted(pattern: str) -> None:
+    flags = patterns.RULES_FLAGS
+    assert patterns.problem(pattern, flags, bounded=True) is None
+    assert re2_syntax.each_match(pattern, flags) is None
 
 
 def test_every_maintained_rule_starts_its_matches_where_re_does() -> None:
@@ -654,7 +745,7 @@ def test_every_maintained_rule_starts_its_matches_where_re_does() -> None:
 _ATOMS = st.sampled_from(
     [
         *(r"\b", r"\B", "$", "^", "", ".", "x", r"\W", "no", r"\.", " ", r"\w", r"\s", r"\n"),
-        *(r"\Z", r"(?m:$)", r"(?m:^)", "a", r"[^x]", r"(?a:\S)", r"\d"),
+        *(r"\Z", r"(?m:$)", r"(?m:^)", "a", r"[^x]", r"(?a:\S)", r"\d", "A", r"(?-i:a)"),
     ]
 )
 _QUANTIFIERS = st.sampled_from(["*", "+", "?", "*?", "??", "+?", "{0,2}", "{1,3}", "{2}"])
@@ -667,10 +758,12 @@ PATTERNS = st.recursive(
     ),
     max_leaves=8,
 )
-# ASCII texts and a newline: next to a letter or digit outside ASCII, a boundary is RE2's ASCII
-# one where the pattern allows nothing there (a difference left, the module docstring's).
+# ASCII texts, in both cases (the rules fold case), and a newline: next to a letter or digit
+# outside ASCII, a boundary is RE2's ASCII one where the pattern allows nothing there (a
+# difference left, the module docstring's).
 TEXTS = st.lists(
-    st.sampled_from(["no", " ", ".", "x", "xx", "!", "but ", "\n", "a", "7"]), max_size=7
+    st.sampled_from(["no", " ", ".", "x", "xx", "!", "but ", "\n", "a", "7", "A", "X", "NO"]),
+    max_size=7,
 ).map("".join)
 _DIFFERENTIAL = settings(max_examples=400, deadline=None, database=None)
 

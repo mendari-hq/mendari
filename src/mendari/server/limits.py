@@ -48,8 +48,11 @@ mode, comma-separated: `MENDARI_RATE_LIMITS=on,decide=1200/min:200,evaluate=20/h
 (`count/[n]unit[:burst]`, unit `s`, `min` or `h`). A bad value fails at startup.
 
 **The algorithm** is GCRA, one statement on one row per bucket (`AuditStore.rate_take`): a
-bucket admits `burst` requests at once and then one every `period / count`, with no burst at
-window edges, constant storage and an exact `Retry-After`. A weighted take (`cost` requests at
+bucket admits `burst` requests at once and then one every `period / count` rounded up to a
+whole millisecond (`Rate.interval_ms`), with no burst at window edges, constant storage and an
+exact `Retry-After`. So a rate whose count does not divide its period in milliseconds is held
+lower than written (`700/s` refills every 2 ms: 500 a second), and none admits more than 1,000
+a second; health shows the rate as set. A weighted take (`cost` requests at
 once) is admitted whole or not at all, and never more than the burst. Buckets are named by
 class and key, never by a secret: `decide|key:<id>`, `decide|ehr:<hash>`, `signin|ip:<address>`.
 """

@@ -44,8 +44,9 @@ lookbehind, back references, conditional groups, atomic groups and possessive qu
 is what it would run otherwise than `re` reads it: a `\B` where the text may be empty (`re`
 finds none in an empty text before Python 3.14, RE2 does), and a class that `(?a:...)` makes
 match more than in Unicode (`(?a:\S)`, which `re`'s own search reads as Unicode where a pattern
-begins with it, and its match as ASCII). A rule's pattern, whose matches are read one after
-another, is held to more (`each_match`): every match `re` finds, RE2 starts at the same place.
+begins with it, and its match as ASCII). A negatable rule's pattern (of an agent with negation
+cues), whose matches are read one after another, is held to more (`each_match`): every match
+`re` finds, RE2 starts at the same place.
 
 `size` is how much of RE2's work a pattern can make on each character of a text
 (`core/caps.py` caps a bounded agent's total). `copies` is how many parts a pattern is written
@@ -93,20 +94,25 @@ def translate(pattern: str, flags: int = 0) -> str:
     would be written out as more than `MAX_WRITTEN` characters."""
     tree = _parsed(pattern, flags)
     _ends(list(tree), tree.state.flags)
+    written = _Writer().sequence(list(tree), tree.state.flags)
+    # After the writer, which refuses what RE2 cannot run at all (lookaround, an atomic group, a
+    # possessive count): what follows reads such an item as matching nothing.
     _non_boundaries(list(tree))
     _scoped_ascii(list(tree), tree.state.flags, bool(tree.state.flags & _c.SRE_FLAG_ASCII))
-    return _Writer().sequence(list(tree), tree.state.flags)
+    return written
 
 
 def each_match(pattern: str, flags: int = 0) -> str | None:
     """Why the matches of `pattern`, read one after another (`finditer`: the rules provider
     reads where each starts, `providers/rules.py` `_matches`), may start in other places on
-    RE2 than on `re`, or None; also None for a pattern `re` refuses (`translate` says why).
+    RE2 than on `re`, or None; also None for a pattern `re` refuses or RE2 cannot run
+    (`translate` says why).
     After an empty match `re` looks again at the same place for a longer one, RE2 a character
     on; a count of what may match nothing ends its match elsewhere on RE2; and `re`'s `$` stops
     before a newline that ends the text, where RE2's takes it. A pattern with none of these
     starts its matches where `re` starts them."""
     try:
+        translate(pattern, flags)
         tree = _parsed(pattern, flags)
         items = list(tree)
         if _least(items) == 0:
@@ -733,14 +739,15 @@ def _least(items: Sequence[Item]) -> int:
     return total
 
 
-def _non_boundaries(items: Sequence[Item], alone: bool = True) -> None:
-    """Refuse a `\\B` that may be met in an empty text: everything around it in the pattern may
-    match nothing (`alone`, for the items of a group, its alternatives or a count's copy). `re`
+def _non_boundaries(items: Sequence[Item]) -> None:
+    """Refuse a `\\B` that may be met in an empty text: everything around it in `items` may
+    match nothing, and `items` are the whole pattern or, where that holds of them too, a
+    group's, an alternative's or a count's copy (the other copies may match nothing). `re`
     finds no `\\B` there before Python 3.14 (3.14's does), and RE2 does, so `\\B`, `a*\\B`
     and `\\B|x` match an empty text on RE2 only."""
     least = [_least([item]) for item in items]
     for index, (op, av) in enumerate(items):
-        if not alone or any(least[:index]) or any(least[index + 1 :]):
+        if any(least[:index]) or any(least[index + 1 :]):
             continue
         name = str(op)
         if name == "AT" and str(av) == "AT_NON_BOUNDARY":
@@ -781,14 +788,35 @@ def _scoped_ascii(items: Sequence[Item], flags: int, whole: bool) -> None:
             _scoped_ascii(list(av[2]), flags, whole)
 
 
+# The characters whose class depends on ASCII: each is in no category of `re`'s ASCII classes,
+# and in these of its Unicode ones (a digit outside ASCII, as "٣"; another letter, as "é"; a
+# space outside ASCII's six, as "\\xa0" or "\\x1c"). Every other character is in the same
+# categories either way.
+_UNICODE_ONLY = ({"DIGIT", "WORD"}, {"WORD"}, {"SPACE"})
+
+
 def _wider_in_ascii(members: Any) -> bool:
-    """Whether a class (an IN's members) matches characters in ASCII that it does not in
-    Unicode: one that names a category left out (`\\S`), or leaves a category out (`[^\\s]`)."""
+    """Whether a class (an IN's members) matches a character in ASCII that it does not in
+    Unicode: the class whole, its categories weighed together (`\\S`, `[^\\s]` are wider in
+    ASCII; `[^\\W\\d]`, `[\\S\\s]` are not). Its characters and ranges are the same
+    either way, and taken to hold none of those characters: a class that lists them all is
+    refused too."""
     negated = any(str(kind) == "NEGATE" for kind, _ in members)
-    for kind, value in members:
-        if str(kind) == "CATEGORY" and str(value).startswith("CATEGORY_NOT_") != negated:
+    categories = [
+        str(value).removeprefix("CATEGORY_") for kind, value in members if str(kind) == "CATEGORY"
+    ]
+    for unicode_only in _UNICODE_ONLY:
+        in_unicode = any(_in_category(name, unicode_only) for name in categories)
+        in_ascii = any(_in_category(name, set()) for name in categories)
+        if (in_unicode and not in_ascii) if negated else (in_ascii and not in_unicode):
             return True
     return False
+
+
+def _in_category(name: str, holding: set[str]) -> bool:
+    """Whether a character in the categories `holding` is in category `name` (`DIGIT`,
+    `NOT_SPACE`)."""
+    return (name.removeprefix("NOT_") in holding) != name.startswith("NOT_")
 
 
 _MAY_MATCH_NOTHING = (
@@ -799,16 +827,17 @@ _MAY_MATCH_NOTHING = (
     f"({_GUIDE})"
 )
 _COUNTS_NOTHING = (
-    "repeats something that may match no characters ((?:a?)+, (?:\\s*,?)*), which RE2 (the "
-    "engine agents from a registry or a store run on) reads differently: it ends such a match "
-    "in another place than re does, so the rule's next match starts elsewhere; repeat what "
-    f"must match ((?:a)*, not (?:a?)+) ({_GUIDE})"
+    "repeats something that may match no characters (as (?:a?)+b or (?:\\s*,?)+pain do), "
+    "which RE2 (the engine agents from a registry or a store run on) reads differently: it ends "
+    "such a match in another place than re does, so the rule's next match, and which of them a "
+    "negation cue comes before, differ; repeat what must match (a*b, [\\s,]*pain) "
+    f"({_GUIDE})"
 )
 _END_IN_A_RULE = (
     "uses $ in a rule, which RE2 (the engine agents from a registry or a store run on) reads "
     "differently: re's $ stops before a newline that ends the text, RE2's takes it, so the "
-    "rule's next match starts elsewhere; write \\Z for the end of the text, or \\n?\\Z for "
-    f"the end or a newline that ends it ({_GUIDE})"
+    "rule's next match, and which of them a negation cue comes before, differ; write \\Z for "
+    f"the end of the text, or \\n?\\Z for the end or a newline that ends it ({_GUIDE})"
 )
 
 

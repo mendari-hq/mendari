@@ -414,6 +414,13 @@ def rules_patterns(rules: Any) -> Iterator[tuple[str, str]]:
     (`questions.<q>.labels.<label>[i].pattern`). Each object is visited once, by identity, so a
     rule or a list of rules shared through YAML aliases is one rule, found where it first is.
     Anything else in the file is the provider's to refuse when it is built."""
+    for where, item in rules_items(rules):
+        yield where, item["pattern"]
+
+
+def rules_items(rules: Any) -> Iterator[tuple[str, dict[str, Any]]]:
+    """(where, rule) for every rule of a `rules` config whose `pattern` is a string, as
+    `rules_patterns` finds them: the rule whole, for what else it says (`negatable`)."""
     questions = rules.get("questions") if isinstance(rules, dict) else None
     if not isinstance(questions, dict):
         return
@@ -436,7 +443,7 @@ def rules_patterns(rules: Any) -> Iterator[tuple[str, str]]:
                     where = f"questions.{question}.labels.{label}[{index}]"
                     if isinstance(name, str):
                         where += f" ({name})"
-                    yield where, item["pattern"]
+                    yield where, item
 
 
 def schema_patterns(schema: Any) -> Iterator[tuple[str, str]]:
