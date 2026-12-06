@@ -458,15 +458,16 @@ def add_store_routes(
         except StoreError as error:
             raise _refused(error) from None
         trained = _trained_files(agent)
-        for edited in body.files:
+        for at, edited in enumerate(body.files):
+            # By where each is in the request: an error does not repeat a value.
             if edited.path not in files:
-                raise HTTPException(422, f"{edited.path}: not a file of this version")
+                raise HTTPException(422, f"files[{at}]: not a file of this version")
             if edited.path in trained:
-                raise HTTPException(422, f"{edited.path}: a trained file is not edited here")
+                raise HTTPException(422, f"files[{at}]: a trained file is not edited here")
             try:
                 files[edited.path].decode("utf-8")
             except UnicodeDecodeError:
-                raise HTTPException(422, f"{edited.path}: not a text file") from None
+                raise HTTPException(422, f"files[{at}]: not a text file") from None
             files[edited.path] = edited.content.encode("utf-8")
         if _trained_paths(files.get(MANIFEST, b"")) != trained:
             raise HTTPException(422, "an edit does not change which files are trained")

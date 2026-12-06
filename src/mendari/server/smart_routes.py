@@ -507,7 +507,8 @@ def decide_for(
     adapter = FhirAdapter.for_agent(decision.agent)
     kind, _, resource_id = focus_ref.partition("/")
     if kind != adapter.mapping.focus or not _ID.fullmatch(resource_id):
-        raise FhirError(f"this agent decides about a {adapter.mapping.focus}, not {focus_ref!r}")
+        takes = adapter.mapping.focus  # what it takes, never what was sent
+        raise FhirError(f"this agent decides about a {takes}: name one as {takes}/<id>")
     focus = fhir.read(f"{kind}/{resource_id}")
     about = focus.get("id") if kind == "Patient" else _subject_id(focus)
     if about != patient_id:

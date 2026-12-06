@@ -1494,29 +1494,32 @@ def test_an_expired_key_is_refused_like_any_credential_that_is_not_valid(
 
 
 @pytest.mark.parametrize(
-    ("role", "scope", "named"),
+    ("role", "scope", "which"),
     [
-        ("service", "system/Task.c", "system/Task.c"),  # no REST create (ADR-0003)
-        ("service", "system/Patient.rs", "system/Patient.rs"),
-        ("service", "system/NamingSystem.rs", "system/NamingSystem.rs"),
-        ("service", "patient/Task.rs", "patient/Task.rs"),
-        ("service", "system/Task.rs?status=completed", "system/Task.rs?status=completed"),
-        ("service", "system/*.write", "system/*.write"),
-        ("service", "openid system/Task.rs", "openid"),
-        ("viewer", f"system/Task.rs {DECIDE}", DECIDE),  # a viewer cannot decide
-        ("viewer", OUTCOME, OUTCOME),
+        ("service", "system/Task.c", "the scope"),  # no REST create (ADR-0003)
+        ("service", "system/Patient.rs", "the scope"),
+        ("service", "system/NamingSystem.rs", "the scope"),
+        ("service", "patient/Task.rs", "the scope"),
+        ("service", "system/Task.rs?status=completed", "the scope"),
+        ("service", "system/*.write", "the scope"),
+        ("service", "openid system/Task.rs", "scope 1 of 2"),
+        ("viewer", f"system/Task.rs {DECIDE}", "scope 2 of 2"),  # a viewer cannot decide
+        ("viewer", OUTCOME, "the scope"),
         ("service", "", None),
     ],
 )
-def test_a_scope_mendari_does_not_grant_is_refused_by_name(
-    app: TestClient, idp: FakeIdp, role: str, scope: str, named: str | None
+def test_a_scope_mendari_does_not_grant_is_refused_by_its_place(
+    app: TestClient, idp: FakeIdp, role: str, scope: str, which: str | None
 ) -> None:
+    """The answer says which scope by where it is among those sent, and why, and repeats none:
+    an error repeats no value of the request's body."""
     sign_in(app, idp, roles=["admin"])
     refused = app.post("/api/auth/keys", json={"name": "x", "role": role, "scope": scope})
     assert refused.status_code == 422
     assert refused.json()["error"] == "ScopeError"
-    if named:
-        assert repr(named) in refused.json()["detail"]
+    if which:
+        assert refused.json()["detail"].startswith(f"{which} is not granted here: ")
+    assert not any(name in refused.json()["detail"] for name in scope.split())
     assert app.get("/api/auth/keys").json() == []  # nothing made
 
 

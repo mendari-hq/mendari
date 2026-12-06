@@ -28,6 +28,7 @@ from playwright.sync_api import Browser, Page, Request, Route, expect
 
 from mendari.core.audit import _thumbprint
 from mendari.server.presets import PRESETS
+from mendari.server.scopes import SERVED
 from tests.browser.access_site import (
     Site,
     access,
@@ -286,7 +287,8 @@ def test_a_refused_scope_reads_as_its_message(site: Site) -> None:
     page.fill("#key-name", "ehr")
     page.get_by_role("button", name="Create key").click()
     expect(page.locator("#toast")).to_have_text(
-        "scope 'system/Patient.rs' is not granted here: Mendari serves no Patient resources"
+        "the scope is not granted here: Mendari serves no resources of that type "
+        f"(it serves {', '.join(SERVED)})"
     )
     expect(page.locator("dialog")).to_have_count(0)
     assert site.store.api_keys("clinic-a") == []

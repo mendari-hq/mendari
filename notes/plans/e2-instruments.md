@@ -210,6 +210,18 @@ working notes outside the repository: all 24 findings `E2D-1`–`E2D-24` folded 
     `docs/decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md` (measured figures +
     "What building it found"), `notes/engineering.md`, `tasks/todo.md`, `CHANGELOG.md`
     (`## Unreleased`).
+  - The changelog names what phase 1 changed for a caller, which no commit of its own said: **an
+    error repeats no value it was sent** (ADR-0031, section 3). The messages reworded for it: an
+    unknown agent in a query (`no such agent`), an unknown dataset, an unknown decision of an
+    agent, an unknown role, an administrative event kind that is none, a review's label; then,
+    with the seeded contract test, a provider slot or a variant the agent does not have, a
+    rating's expected question and label, a CDS hook's name, a card no decision answered (by its
+    place, `feedback[0]`), a key's or a client's scope (by its place, `scope 2 of 3`, and no
+    resource type), an edit's file path (`files[0]`), a promotion's report (`reports[0]`), a job's
+    dataset name and variants, a launch's focus; and a validation error's `loc` holds the
+    route's own names only. Also: a job's dataset reference takes exactly one key (`name` or
+    `id`), and four answers declare what they always hold in the API's document
+    (`DecisionAnswer`, `TrailRecord`, `PendingByAgent`).
 - **Verification:**
   - Demo agent evaluation: **326 of 600** automated unchanged.
   - `scripts/bench_chain.py --check tests/baselines/bench_chain.json` + `tests/test_round_trips.py`

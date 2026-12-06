@@ -40,8 +40,10 @@ def test_invalid_input_is_blocked_without_calling_providers(triage: Decision) ->
 
 
 def test_unknown_provider_slot_is_rejected(triage_agent: Agent) -> None:
-    with pytest.raises(AgentValidationError, match="unknown provider slots"):
+    with pytest.raises(AgentValidationError, match="unknown provider slot") as refused:
         Decision(triage_agent, providers={"nope": "rules"})
+    # What the agent has, never what was asked for.
+    assert "['router', 'screen']" in str(refused.value) and "nope" not in str(refused.value)
 
 
 def test_swapping_providers_keeps_the_contract(triage_agent: Agent) -> None:

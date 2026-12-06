@@ -1,0 +1,9 @@
+{
+  "about": "A decision's input nested 400 deep is kept, and from then on every read that renders the record is a 500 (the review's F3).",
+  "pending": "F3 of the phase 1 review, a defect on main: fixed on fix/hostile-input-on-main, not in this tree yet",
+  "requests": [
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/decide", "json": {"message": {"body": "hello", "more": {"$nested": 400}}}, "keep": "id"},
+    {"method": "GET", "path": "/api/audit/{id}"},
+    {"method": "GET", "path": "/api/audit"}
+  ]
+}

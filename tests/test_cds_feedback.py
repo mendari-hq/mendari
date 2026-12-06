@@ -190,14 +190,13 @@ def test_feedback_naming_another_organizations_agents_or_callers_decision_answer
         "another caller's": refused(other_caller, overridden(card)),
         "nothing's": refused(mine, overridden(nothing)),
     }
-    named = {"another organization's": their_card, "another agent's": chart}
-    named |= {"another caller's": card, "nothing's": nothing}
     for which, body in shown.items():
         assert body["error"] == "UnknownCard", which
-        assert body["detail"] == f"no card of this service: {named[which]}", which
+        # Which by its place in the request, never its id: an error repeats no value it was sent.
+        assert body["detail"] == "no card of this service: feedback[0]", which
     assert refused(theirs, overridden(card))["error"] == "UnknownCard"  # the reverse too
     mixed = refused(mine, accepted(card), overridden(nothing))
-    assert mixed["detail"] == f"no card of this service: {nothing}"  # all or nothing
+    assert mixed["detail"] == "no card of this service: feedback[1]"  # all or nothing
     assert refused(mine, overridden(card), path="/cds-services/nope/feedback")["error"] == (
         "AgentNotFoundError"
     )

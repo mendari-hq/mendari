@@ -301,6 +301,29 @@ def test_a_remote_arm_needs_the_organizations_quota_and_stops_at_it(world: Store
     assert made["total"] == store_jobs.REMOTE_LIMIT < len(CASES)
 
 
+def test_a_job_names_its_dataset_by_one_key_and_keeps_no_other(world: Store) -> None:
+    """A job's dataset is `{"name": ...}` or `{"id": ...}`: a reference with a key more, both, or
+    neither is refused, and none of it is kept (the row and the job's answer would hold a
+    caller's own key for good)."""
+    digest = _copy(world)
+    uploaded = _dataset(world, digest).json()["id"]
+    for ref in (
+        {"id": uploaded, "a-key-of-the-callers": "x"},
+        {"name": "critical", "a-key-of-the-callers": "x"},
+        {"name": "critical", "id": uploaded},
+        {},
+    ):
+        refused = world.client.post(
+            "/api/store/jobs", json={"version": digest, "dataset": ref}, headers=_author(world)
+        )
+        assert refused.status_code == 422, (ref, refused.text)
+        assert "name" in refused.json()["detail"] and "a-key-of-the-callers" not in refused.text
+    with world.db._db.session(exclusive=False) as db:
+        assert db.all("SELECT id FROM store_jobs") == []
+    for ref in ({"id": uploaded}, {"name": "critical"}):
+        assert _job(world, version=digest, dataset=ref)["dataset"] == ref
+
+
 def test_a_dataset_with_phi_like_content_is_refused(world: Store) -> None:
     digest = _copy(world)
     phi = json.dumps({"id": "p1", "input": {"message": {"body": f"call {SECRET_PHONE}"}},

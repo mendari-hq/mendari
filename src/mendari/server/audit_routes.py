@@ -27,7 +27,14 @@ from mendari.core import checkpoint, clock, tenancy
 from mendari.core.audit import ADMINISTRATIVE_KINDS, OFF_DECISION_KINDS, AuditStore, usage_totals
 from mendari.core.checkpoint import key_id, public_text
 from mendari.server.auth import Auth, scope_of
-from mendari.server.shared import AgentFilter, LoggedReads, input_reader, log_event, principal_of
+from mendari.server.shared import (
+    AgentFilter,
+    LoggedReads,
+    TrailRecord,
+    input_reader,
+    log_event,
+    principal_of,
+)
 from mendari.standards import audit_fhir
 from mendari.standards.search import encode_cursor
 from mendari.standards.search import stored as stored_instant
@@ -181,6 +188,7 @@ def add_audit_routes(
         "/api/audit",
         tags=["Audit"],
         summary="List decisions",
+        responses={200: {"model": list[TrailRecord]}},
     )
     def audit_log(
         agent_id: AgentFilter = None,
@@ -385,6 +393,7 @@ def add_audit_routes(
         "/api/audit/{decision_id}",
         tags=["Audit"],
         summary="Get a decision",
+        responses={200: {"model": TrailRecord}},
     )
     def audit_record(request: Request, decision_id: str) -> dict[str, Any]:
         """One decision with every event recorded on it. An event with a note has `note_status`

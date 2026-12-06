@@ -1,0 +1,6 @@
+{
+  "about": "A variant a slot does not have came back in the 422 (providers/__init__.py).",
+  "requests": [
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/evals", "json": {"dataset": "test", "limit": 2, "providers": {"router": "zq-made-up-variant"}}, "status": 422, "never": ["zq-made-up-variant"]}
+  ]
+}
