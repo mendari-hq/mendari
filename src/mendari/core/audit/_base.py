@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -65,7 +65,62 @@ def _just_after(stamp: str) -> str:
 
 
 def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    """`value` as canonical JSON: keys sorted, no spaces. What is hashed is what is kept, and
+    what is kept reads back with every key a string, so the keys are sorted as the strings JSON
+    writes (`_json_keyed`): a Python caller's `{10: ..., 9: ...}` is kept, and hashed, as the
+    `{"10": ..., "9": ...}` it reads back as, and a genuine record always verifies (AC-09)."""
+    return json.dumps(_json_keyed(value), sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _json_keyed(value: Any) -> Any:
+    """`value` itself when every key in it is a string (all but a Python caller's input), else a
+    copy with each key as JSON writes it (`10` as `"10"`, `True` as `"true"`). Two keys that
+    write alike (`1` and `"1"`) are refused: JSON keeps only one of them, so what was hashed
+    would not be what is kept."""
+    if not _odd_keys(value):
+        return value
+    return _rekeyed(value)
+
+
+def _odd_keys(value: Any) -> bool:
+    """Whether a key anywhere in `value` (its dicts, lists and tuples, as JSON writes them) is
+    not a string. Walked without recursion: a record kept before inputs were bounded in depth
+    can nest as deep as JSON's own writer goes."""
+    containers = [value] if isinstance(value, _CONTAINERS) else []
+    while containers:
+        found = containers.pop()
+        items: Iterable[Any] = found
+        if isinstance(found, dict):
+            for key in found:
+                if type(key) is not str:
+                    return True
+            items = found.values()
+        for item in items:
+            if isinstance(item, _CONTAINERS):
+                containers.append(item)
+    return False
+
+
+_CONTAINERS = (dict, list, tuple)  # what JSON writes as an object or an array
+
+
+def _rekeyed(value: Any) -> Any:
+    if isinstance(value, dict):
+        rekeyed = {_json_key(key): _rekeyed(item) for key, item in value.items()}
+        if len(rekeyed) != len(value):
+            raise ValueError("two keys of a mapping write as the same JSON key")
+        return rekeyed
+    if isinstance(value, list | tuple):
+        return [_rekeyed(item) for item in value]
+    return value
+
+
+def _json_key(key: Any) -> str:
+    """A key as JSON writes it (a `TypeError` for one it does not write)."""
+    if type(key) is str:
+        return key
+    (written,) = json.loads(json.dumps({key: None}))
+    return str(written)
 
 
 def _record(text: str) -> Any:
