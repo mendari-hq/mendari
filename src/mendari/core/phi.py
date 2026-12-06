@@ -41,7 +41,6 @@ import hmac
 import json
 import os
 import re
-import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -49,6 +48,7 @@ from typing import Any, Literal
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from mendari.core import ids
 from mendari.errors import MendariError, Unavailable
 
 PhiMode = Literal["off", "hash", "encrypt"]
@@ -148,7 +148,7 @@ def seal_with(key: bytes, aad: bytes, value: Any) -> str:
     """`value` (as canonical JSON) sealed with AES-256-GCM under `key`, bound to `aad`: a fresh
     nonce for every seal, re-seals included; `v2:<key id>:<base64>`. The PHI policy binds each
     value to its own associated data."""
-    nonce = secrets.token_bytes(12)
+    nonce = ids.token_bytes(12)
     plain = _canonical(value).encode()
     sealed = base64.b64encode(nonce + AESGCM(key).encrypt(nonce, plain, aad)).decode()
     return f"v2:{key_id(key)}:{sealed}"

@@ -7,7 +7,6 @@ import hashlib
 import json
 import math
 import re
-import uuid
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -17,7 +16,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from jsonschema import ValidationError
 
-from mendari.core import actions, clock, input_schema, tenancy, workflow_runs
+from mendari.core import actions, clock, failpoints, input_schema, tenancy, workflow_runs
+from mendari.core import ids as engine_ids
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
 from mendari.core.audit import Counted
@@ -612,6 +612,8 @@ class Decision:
         # Read before the store's own session opens: a hold or an approval is a read of it.
         vouched = self.vouched()
         automating = self.automation_stopped() is None
+        if failpoints.ENABLED:
+            failpoints.hit("decision.authorize.after_hold_read")
         digest = self.agent.digest
 
         def ask(row: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> Asked:
@@ -972,6 +974,8 @@ class Decision:
                     hold = self.hold_source(self.agent) if self.hold_source is not None else None
                 except StoreBusy:
                     hold = HOLD_UNREAD
+                if failpoints.ENABLED:
+                    failpoints.hit("decision.hold.after_read")
                 try:
                     origin_holds = self._origin_holds()
                 except StoreBusy:
@@ -1021,7 +1025,7 @@ class Decision:
         # Keyed under the deployment's input hash key when it has one (`core/phi.py`).
         hashed = input_hash(inputs) if self.store is None else self.store.phi.input_hash(inputs)
         result = DecisionResult(
-            id=str(uuid.uuid4()),
+            id=str(engine_ids.uuid4()),
             created_at=clock.utc_iso(),
             agent_id=self.agent.id,
             agent_version=self.agent.version,
@@ -1060,7 +1064,11 @@ class Decision:
             outputs=written,
         )
         if self.store is not None:
+            if failpoints.ENABLED:
+                failpoints.hit("decision.record.before")
             self._record(result, inputs, store_input=manifest.audit.store_input, until=record_until)
+            if failpoints.ENABLED:
+                failpoints.hit("decision.record.after")
         return result
 
     def _record(

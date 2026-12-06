@@ -25,7 +25,6 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import secrets
 from collections.abc import Mapping
 from typing import Any
 
@@ -33,6 +32,8 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from mendari.core import ids
 
 SALT = b"mendari-session-seal-v1"
 AAD = b"mendari-session-v1\x00"
@@ -47,7 +48,7 @@ class SealError(Exception):
 
 def seal(data: Mapping[str, Any], *, secret: str, kind: str, row_key: str) -> dict[str, str]:
     """`data` sealed for the row `row_key` of `kind`, under a key derived from `secret`."""
-    nonce = secrets.token_bytes(_NONCE)
+    nonce = ids.token_bytes(_NONCE)
     plain = json.dumps(dict(data), sort_keys=True, separators=(",", ":")).encode()
     sealed = AESGCM(_key(secret, kind)).encrypt(nonce, plain, _aad(kind, row_key))
     return {FIELD: PREFIX + base64.b64encode(nonce + sealed).decode()}

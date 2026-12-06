@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from mendari.core import clock
+from mendari.core import clock, failpoints
 from mendari.errors import MendariError
 
 if TYPE_CHECKING:
@@ -320,9 +320,13 @@ def _post(
     if settings.secret is not None:
         headers["mendari-signature"] = signature(settings.secret, body, int(clock.epoch_s()))
     try:
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.alert.before")
         response = httpx.post(
             settings.webhook, content=body, headers=headers, timeout=timeout, follow_redirects=False
         )
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.alert.after")
     except (httpx.HTTPError, httpx.InvalidURL) as failure:
         return None, type(failure).__name__
     if 200 <= response.status_code < 300:

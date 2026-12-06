@@ -30,6 +30,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from mendari.core import failpoints
 from mendari.errors import FhirError, MendariError, ReadReason
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -128,6 +129,8 @@ class GuardedHttp:
         in a header (Bulk export). Redirects are refused, as everywhere."""
         self.check(url)
         try:
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.before")
             with self._client.stream(method, url, headers=headers, **kwargs) as response:
                 if response.is_redirect:
                     raise _redirected(response.status_code)
@@ -136,6 +139,8 @@ class GuardedHttp:
                     body += chunk
                     if len(body) > MAX_BYTES:
                         raise _too_large()
+                if failpoints.ENABLED:
+                    failpoints.hit("upstream.fhir.after")
                 return response.status_code, response.headers, bytes(body)
         except httpx.HTTPError as error:
             raise _unreachable(error) from None
@@ -147,6 +152,8 @@ class GuardedHttp:
         self.check(url)
         size = 0
         try:
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.before")
             with self._client.stream("GET", url, headers=headers) as response:
                 if response.is_redirect or not response.is_success:
                     status = response.status_code
@@ -162,6 +169,8 @@ class GuardedHttp:
                                 reason="too_large",
                             )
                         out.write(chunk)
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.after")
         except httpx.HTTPError as error:
             path.unlink(missing_ok=True)
             raise FhirError(
@@ -177,6 +186,8 @@ class GuardedHttp:
         stop: Callable[[], bool] | None = kwargs.pop("stop", None)
         cap = min(MAX_BYTES, kwargs.pop("max_bytes", MAX_BYTES))
         try:
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.before")
             with self._client.stream(method, url, **kwargs) as response:
                 if response.is_redirect:
                     raise _redirected(response.status_code)
@@ -197,6 +208,8 @@ class GuardedHttp:
                 kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
                 if kind not in _JSON_TYPES:
                     raise FhirError("the server did not answer with JSON", reason="not_json")
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.after")
         except httpx.HTTPError as error:
             raise _unreachable(error) from None
         try:

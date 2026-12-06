@@ -44,13 +44,12 @@ import base64
 import hashlib
 import json
 import math
-import secrets
 import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from mendari.core import accounts
+from mendari.core import accounts, ids
 from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
@@ -336,12 +335,12 @@ class WrittenStore:
         ranked = sorted(run.items, key=lambda item: _ranked(seed, item.item))
         drawn = {item.item for item in ranked[:sample]}
         chosen = [item for item in run.items if item.item in drawn]  # the run's order
-        round_id, now = str(uuid.uuid4()), _now()
+        round_id, now = str(ids.uuid4()), _now()
         ledger = run.ledger.dumps().decode("utf-8")
         sealing = phi.mode == "encrypt"
         rows = []
         for item in chosen:
-            row_id = str(uuid.uuid4())
+            row_id = str(ids.uuid4())
             body = {"written": item.text, "context": item.context}
             kept = phi.seal("written", body, row_id) if sealing else _canonical(body)
             rows.append((row_id, round_id, org, item.item, kept, int(sealing), now))
@@ -492,7 +491,7 @@ class WrittenStore:
                         free,
                         key=lambda user: (loads[user], _ranked(seed, hashes[row_id], user)),
                     )
-                    made.append((str(uuid.uuid4()), row_id, grader))
+                    made.append((str(ids.uuid4()), row_id, grader))
                     holders[row_id].append(grader)
                     loads[grader] += 1
             for start in range(0, len(made), _INSERT_BATCH):
@@ -883,7 +882,7 @@ class WrittenStore:
                 raise LabelError(problem)
             given = {key: values[key] for key in questions}
             round_id, item = str(row["round_id"]), str(row["item"])
-            salt = secrets.token_bytes(32)
+            salt = ids.token_bytes(32)
             now = _now()
             db.all(
                 "UPDATE written_assignments SET grades = ?, graded_at = ?, ended_at = ? "

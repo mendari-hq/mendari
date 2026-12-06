@@ -75,7 +75,7 @@ from urllib.parse import urlparse
 import httpcore
 import httpx
 
-from mendari.core import clock, patterns
+from mendari.core import clock, failpoints, patterns
 from mendari.core.text import well_formed
 from mendari.errors import (
     ConnectionsFull,
@@ -809,6 +809,8 @@ def _post_once(
     asked = clock.monotonic()
     attempt = _ATTEMPT.set(own)
     try:
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.provider.before")
         with session.stream(
             "POST",
             endpoint,
@@ -840,6 +842,8 @@ def _post_once(
                 if size > max_bytes:
                     raise ProviderError("invalid_response", "response too large")
                 chunks.append(chunk)
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.provider.after")
     except httpx.HTTPError as error:
         raise _failed(error) from None
     except UnicodeEncodeError:

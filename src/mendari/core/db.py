@@ -95,7 +95,6 @@ from __future__ import annotations
 
 import math
 import os
-import random
 import re
 import socket
 import sqlite3
@@ -109,7 +108,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
-from mendari.core import clock
+from mendari.core import clock, failpoints, ids
 from mendari.errors import (
     ChainHeadUnreadable,
     MendariError,
@@ -529,10 +528,10 @@ def retried(
                 return work()
         except StoreBusy:
             tries += 1
-            wait = random.uniform(0.0, min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
+            wait = ids.jitter(min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
             if instant is None or clock.monotonic() + wait >= instant():
                 raise
-            time.sleep(wait)
+            clock.sleep(wait)
 
 
 # How long a read a request makes to answer, once its work was kept, is tried again while the
@@ -1161,7 +1160,11 @@ def _immediate(
     _sqlite(connection, "BEGIN IMMEDIATE", timed)
     try:
         yield
+        if failpoints.ENABLED:
+            failpoints.hit("db.commit.before")
         _sqlite(connection, "COMMIT", timed)
+        if failpoints.ENABLED:
+            failpoints.hit("db.commit.after")
     except BaseException:
         if connection.in_transaction:
             connection.execute("ROLLBACK")
@@ -1187,13 +1190,18 @@ class SqliteSession(Session):
         self.timed = timed
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.before", sql=sql)
         try:
-            return [dict(row) for row in self.connection.execute(sql, tuple(params)).fetchall()]
+            rows = [dict(row) for row in self.connection.execute(sql, tuple(params)).fetchall()]
         except sqlite3.DatabaseError as error:
             refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
             if refused is None:
                 raise
             raise _ran_out(refused, self.timed) from None
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.after", sql=sql)
+        return rows
 
     def columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA table_info({table})")}
@@ -1250,6 +1258,8 @@ class SqliteBackend(Backend):
         # not at all, waited for SCHEMA_LOCK_WAIT_S at most (with the lock's bound on). An older
         # store not told to migrate is left as it was: nothing is run.
         lock_s = self.bounds.lock_s
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=True)
         opening = self._connect(max(SCHEMA_LOCK_WAIT_S, lock_s) if lock_s else None)
         with opening as (connection, timed):
             _sqlite(connection, "BEGIN IMMEDIATE", timed)
@@ -1263,7 +1273,11 @@ class SqliteBackend(Backend):
                 found, self.refusal = _open_schema(
                     db, self.kind, baseline, _statements(ddl), run_ddl, migration, migrate=migrate
                 )
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.before")
                 connection.execute("COMMIT")
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.after")
             except BaseException:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
@@ -1321,6 +1335,8 @@ class SqliteBackend(Backend):
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
             raise self.refusal
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=exclusive)
         with self._connect() as (connection, timed):
             if self.refusal is not None and self._memory is not None:
                 connection.execute("PRAGMA query_only=1")  # fenced since it was opened
@@ -1346,6 +1362,8 @@ class SqliteBackend(Backend):
             raise MendariError("this database was opened read-only: nothing is written to it")
         if self.refusal is not None:
             raise self.refusal
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=True)
         with self._connect() as (connection, timed):
             before = connection.total_changes
             with _immediate(connection, timed):
@@ -1365,6 +1383,8 @@ class SqliteBackend(Backend):
 
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=False)
         with self._connect() as (connection, timed):
             # Deferred: the first read starts the read transaction, and every read after it is
             # of that snapshot (WAL), while writers commit beside it. The in-memory database's
@@ -1480,8 +1500,13 @@ class PostgresSession(Session):
         self.last_sql: str = ""
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.before", sql=sql)
         bound = tuple(params)
-        return self._execute(_pg_sql(sql, bool(bound)), bound)
+        rows = self._execute(_pg_sql(sql, bool(bound)), bound)
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.after", sql=sql)
+        return rows
 
     def _execute(self, sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
         """Run a statement as Postgres takes it (`%s` placeholders: `all` translates its `?`;
@@ -1597,6 +1622,8 @@ class PostgresBackend(Backend):
             # An open made `within` an instant (the break-glass's tries) waits for nothing
             # past it: the schema's lock, the connection, what the open runs.
             left = _left()
+            if failpoints.ENABLED:
+                failpoints.hit("db.session.open", backend=self, lock=True)
             try:
                 direct = migrate_url or url
                 with psycopg.connect(
@@ -1651,8 +1678,12 @@ class PostgresBackend(Backend):
                             migrate=migrate,
                             bound_waits=bound_waits,
                         )
+                        if failpoints.ENABLED:
+                            failpoints.hit("db.commit.before")
                         with _watched(connection, db.client_s):
                             connection.commit()
+                        if failpoints.ENABLED:
+                            failpoints.hit("db.commit.after")
                     except BaseException:
                         _roll_back(connection)
                         raise
@@ -1745,6 +1776,8 @@ class PostgresBackend(Backend):
         the client, which is raised as the driver raised it: whether it committed is unknown."""
         import psycopg
 
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=lock_key is not None)
         # The waits its work's own time bounds (`_instant_bounds`), as each begins: the wait for
         # a connection, then its transaction's lock and statements. Run out, each is that time's.
         timed: frozenset[str] = frozenset()
@@ -1774,8 +1807,12 @@ class PostgresBackend(Backend):
                 except BaseException:
                     _roll_back(connection)
                     raise
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.before")
                 with _watched(connection, client_s):
                     connection.commit()
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.after")
                 if session.changed:  # committed, and it wrote
                     _wrote()
         except psycopg.Error as error:

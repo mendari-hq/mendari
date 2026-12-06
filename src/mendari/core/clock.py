@@ -27,6 +27,7 @@ class _Sources:
     utc: Callable[[], datetime]
     monotonic: Callable[[], float]
     chain_uses_clock: bool
+    sleep: Callable[[float], None] | None = None
 
 
 _local: ContextVar[_Sources | None] = ContextVar("mendari_clock", default=None)
@@ -41,10 +42,13 @@ def override(
     monotonic: Callable[[], float],
     chain_uses_clock: bool = False,
     process_wide: bool = False,
+    sleep: Callable[[float], None] | None = None,
 ) -> Iterator[None]:
-    """Use supplied clocks in this context or across workers for one simulation."""
+    """Use supplied clocks in this context or across workers for one simulation. `sleep`,
+    if given, is what waiting on the clock does (`sleep`, below): a simulation's moves its own
+    time and hands the run on, where the operating system's would stand still."""
     global _shared
-    sources = _Sources(utc, monotonic, chain_uses_clock)
+    sources = _Sources(utc, monotonic, chain_uses_clock, sleep)
     if process_wide:
         if not _shared_lock.acquire(blocking=False):
             raise RuntimeError("another thread owns the process-wide clock")
@@ -92,6 +96,17 @@ def monotonic() -> float:
 def perf_counter() -> float:
     sources = _local.get() or _shared
     return sources.monotonic() if sources else _time.perf_counter()
+
+
+def sleep(seconds: float) -> None:
+    """Wait `seconds` on the engine's clock: the operating system's, or what an override gave
+    for it (`override`'s `sleep`). What waits between two tries of a write the store refused
+    (`core/db.py` `retried`), so that a clock that is moved by hand never waits for real."""
+    sources = _local.get() or _shared
+    if sources is not None and sources.sleep is not None:
+        sources.sleep(seconds)
+    else:
+        _time.sleep(seconds)
 
 
 class UncomparableTime(ValueError):
