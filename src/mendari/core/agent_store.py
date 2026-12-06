@@ -606,12 +606,14 @@ class AgentStore:
             held = self._org_shas(db, org)
             new = {sha: len(data) for sha, data in by_sha.items() if sha not in held}
             self._refuse_over_bytes(db, org, sum(new.values()), held)
-            for sha, data in by_sha.items():
-                db.all(
-                    "INSERT INTO store_files (sha256, size, data) VALUES (?, ?, ?) "
-                    "ON CONFLICT (sha256) DO NOTHING",
-                    (sha, len(data), data),
-                )
+            # Every file in one statement: one round trip under the chain's lock, however many
+            # files (at most MAX_FILES, three parameters each).
+            db.all(
+                "INSERT INTO store_files (sha256, size, data) VALUES "
+                + ", ".join("(?, ?, ?)" for _ in by_sha)
+                + " ON CONFLICT (sha256) DO NOTHING",
+                [value for sha, data in by_sha.items() for value in (sha, len(data), data)],
+            )
             now, version_id = _now(), str(uuid.uuid4())
             row = {
                 "id": version_id,
