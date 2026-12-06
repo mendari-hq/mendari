@@ -164,6 +164,16 @@ working notes outside the repository: all 24 findings `E2D-1`–`E2D-24` folded 
     asserts all 6 are caught.
 - **Verification:** `pytest tests/test_simulator.py tests/test_simulator_faults.py -v` on SQLite
   and Postgres 16.16 + `MENDARI_LOCK_RATCHET=check`.
+- **As built (Tasks 5 and 6; ADR-0031, section 5, says each in full):** the fail points'
+  switch is `failpoints.ENABLED`; `core/ids.py` also draws a retry's wait (`jitter`) and a
+  deployment's id, and a refused write waits on `clock.sleep`; no lock path of the
+  simulation's own was put in `core/db.py` (the scheduler asks the database whether the lock
+  is held, on its own connection), so `_transaction` and `SqliteBackend._connect` are as they
+  were but for their fail points; the function that takes `recall_background` is
+  `start_serving`; a run's stores take a lock wait of one second and no idle bound; the
+  planted faults are `tests/sim/planted.py`, and `PF-1` is found as the chain's unique index
+  refusing the second writer; `tests/sim/seeds.json` holds a fourth hold window the
+  simulator found (`forgetting`).
 
 #### Task 7: PHI-free OpenTelemetry traces & metrics, W3C trace context, and PHI canary
 - **Files:**

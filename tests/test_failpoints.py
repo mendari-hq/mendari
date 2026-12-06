@@ -37,6 +37,7 @@ import pytest
 from mendari import AuditStore, Decision, alerts, load_agent
 from mendari.core import clock, failpoints, ids
 from mendari.core import db as db_module
+from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.phi import PhiPolicy
 from mendari.errors import FhirError, ProviderError, StoreBusy
 from mendari.providers import http
@@ -440,9 +441,11 @@ def test_an_open_that_fails_before_its_commit_leaves_an_empty_database(db_target
         pytest.raises(failpoints.Crash),
     ):
         AuditStore(db_target)
+    assert db_module.found_version(db_target, ENGINE_SCHEMA) is None  # no table, no mark
     with AuditStore(db_target) as store:
         hold(store)
         assert store.verify()["ok"] is True
+    assert db_module.found_version(db_target, ENGINE_SCHEMA) == ENGINE_SCHEMA.version
 
 
 def test_a_failure_before_the_commit_keeps_nothing(store: AuditStore) -> None:

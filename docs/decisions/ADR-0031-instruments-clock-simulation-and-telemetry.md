@@ -308,66 +308,115 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   per decision so Postgres runs stay strictly within `tests/baselines/lock_ratchet.json`
   (`_Decisions.record`: 22 statements; `_Review.resolve_review`: 11 statements).
 
-### 5. Fail points (`core/failpoints.py`), seeded IDs (`core/ids.py`), and deterministic baton simulator (`tests/sim/`)
+### 5. Fail points (`core/failpoints.py`), seeded ids (`core/ids.py`), and the deterministic simulator (`tests/sim/`)
 
-- **Zero-overhead fail points (`src/mendari/core/failpoints.py`).**
-  - Guarded by a module-level boolean `_ENABLED = False`; production overhead is a single false
-    boolean check with zero allocation and zero locking.
-  - Named points cover every commit boundary, lock boundary, hold check, and outbound upstream
-    call:
-    - `db.session.open`, `db.statement.before`, `db.statement.after`, `db.commit.before`,
-      `db.commit.after` (`core/db.py`),
-    - `decision.hold.after_read` (`core/decision.py:968`), `decision.authorize.after_hold_read`
-      (`core/decision.py:613`), `decision.record.before`, `decision.record.after`
-      (`core/decision.py`),
-    - `upstream.provider.before`, `upstream.provider.after` (`providers/http.py`),
-    - `upstream.fhir.before`, `upstream.fhir.after` (`standards/fhir_client.py`),
-    - `upstream.alert.before`, `upstream.alert.after` (`alerts.py`).
-- **Seeded IDs and nonces (`src/mendari/core/ids.py`).**
-  - Exposes only what production actually calls: `uuid4()`, `token_hex(nbytes)`, and
-    `token_bytes(nbytes)` (production default: stdlib `uuid.uuid4`, `secrets.token_hex`,
-    `secrets.token_bytes`; no unused `urandom()` or `token_urlsafe()`).
-  - Routes `core/decision.py`, `core/actions.py`, `core/phi.py`, `core/session_seal.py`,
-    `core/written.py`, `core/audit/_notes.py`, `core/audit/_governance.py`,
-    `core/audit/_feedback.py` through `core/ids.py`. Under `ids.seeded(seed)` (simulation/tests
-    only), draws deterministically from an isolated `random.Random(seed)` so repeated runs produce
-    identical IDs, salts, AES-GCM nonces, `note_ref`s, and SHA-256 chain hashes.
-- **Deadlock-free baton scheduler (`core/db.py` simulation hook + `tests/sim/`).**
-  - **Postgres non-waiting exclusive lock:** in simulation mode, `_transaction` executes
-    `BEGIN ...; SET LOCAL ...; SELECT pg_try_advisory_xact_lock(K) AS acquired`, drains all
-    result sets via `while cursor.nextset():` to read `acquired`, and whenever `acquired is False`,
-    rolls back and **exits `pool.connection()`** before notifying the baton scheduler
-    (`blocked_on_lock`) and yielding — retrying from outside `pool.connection()` once unblocked.
-  - **Postgres pool sizing:** simulation constructs Postgres backends with
-    `Bounds(readers=max(8, n_workers + 2), writers=max(4, n_workers), lock_s=0.001)` so no worker
-    exhausts the reader pool or blocks on row locks while holding the baton.
-  - **SQLite non-blocking WAL:** simulation always uses **file-based SQLite WAL** (never
-    `:memory:`, whose single `RLock` serializes readers and writers). `Bounds.sqlite_busy_s` and
-    `_at_most` stay unchanged (`lock_s=0` remains the documented "off" sentinel returning
-    `SQLITE_LONGEST_WAIT_S`); instead, when non-blocking simulation mode is active,
-    `SqliteBackend._connect` bypasses both `sqlite_busy_s` and `_at_most` and sets `waited = 0.0`
-    directly so `SQLITE_BUSY`/`SQLITE_LOCKED` raises immediately and yields to the scheduler.
-  - **`db.retried()` under simulation:** routes retry jitter and sleep through a simulation hook
-    (seeded PRNG + baton yield + simulated clock step, never unseeded `random.uniform` or real
-    `time.sleep` while holding the baton).
-  - **Multi-instance `Serving` without thread leaks:** `build_serving` accepts
-    `recall_background: bool = True`; simulation passes `recall_background=False` so creating two
-    instances to exercise `build_serving`'s `held` closure / `hold_cache` spawns zero background
-    `RecallWatch` threads.
-- **Exit criteria (Statement 1):**
-  1. **Bitwise deterministic replay:** running the same seed twice on SQLite (and twice on
-     Postgres 16.16) under `clock.override(..., chain_uses_clock=True)` + `ids.seeded(seed)`
-     produces the exact same schedule trace, event sequence, `latency_ms`, and final chain head.
-  2. **Live 0.3.0 hold faults caught from committed seeds (`tests/sim/seeds.json`):** reproduces
-     all three unmodified 0.3.0 hold faults (single-instance `decide` TOCTOU, single-instance
-     `authorize_action` TOCTOU, and cross-instance `HOLD_SECONDS` cache) on SQLite and Postgres
-     via `check_hold_order(events, decisions_by_id)`.
-  3. **Six planted faults caught (`tests/test_simulator_faults.py`):** all 6 planted faults
-     (`PF-1` missing chain lock verified on Postgres, `PF-2` double review resolution, `PF-3`
-     held text released without verdict, `PF-4` denied action released, `PF-5` workflow-run
-     upstream cap ignored, `PF-6` silent drop on commit failure) are injected strictly from test
-     code (zero conditional branches in `src/mendari/`, protecting 100.00% mutation score) and
-     **all 6** must be caught on CI.
+- **A fail point is a named place where a test makes the engine fail, stop or hand over**
+  (`src/mendari/core/failpoints.py`). Every site is the same two lines,
+  `if failpoints.ENABLED: failpoints.hit("<name>", ...)`: with nothing installed it is one
+  false check, with no call, no allocation and no lock (`ENABLED`, which the draft called
+  `_ENABLED`: every site reads it). Measured, the check takes 2.6 ns, and a recorded decision
+  passes 32 sites on SQLite and 36 on Postgres: about 90 ns of a decision that takes
+  milliseconds. `tests/test_failpoints.py` walks the package: each site is
+  one guarded `hit` of a listed point and nothing else, each point has a site, and the package
+  uses nothing else of the module, so no branch of the product exists for a test.
+  - Fifteen points: `db.session.open` (which says whether the session takes the lock every
+    other such session waits for), `db.statement.before`, `db.statement.after`,
+    `db.commit.before`, `db.commit.after` (`core/db.py`, on both databases, a store's own open
+    among them); `decision.hold.after_read`, `decision.authorize.after_hold_read`,
+    `decision.record.before`, `decision.record.after` (`core/decision.py`);
+    `upstream.provider.before` and `.after` (one attempt of a call, `providers/http.py`);
+    `upstream.fhir.before` and `.after` (one request, `standards/fhir_client.py`);
+    `upstream.alert.before` and `.after` (one post, `alerts.py`). Each upstream point is inside
+    what places a failure of its call, so an `httpx` error raised there is placed as the same
+    error from the network is.
+  - `install` holds for a block, in the context that installed it and in its copies (a thread
+    a test runs in one), never in another thread's. An action is any callable: `fail` raises an
+    error; `crash` raises `Crash`, which is no `Exception`, so nothing the engine does with an
+    error catches it; one action may be given for every point (a scheduler's).
+- **Ids, salts, nonces and a retry's wait are drawn in one place**
+  (`src/mendari/core/ids.py`): `uuid4()`, `token_hex()`, `token_bytes()` and `jitter()`, the
+  operating system's randomness unless `ids.seeded(seed)` fixes them (a block, in its context
+  and its copies). A decision, its actions, notes, holds, approvals, ratings, written rounds,
+  sealed values and sealed sessions, a deployment's record, and the wait before a refused
+  write is tried again draw there (`core/decision.py`, `core/actions.py`, `core/phi.py`,
+  `core/session_seal.py`, `core/written.py`, `core/db.py`, and `_notes.py`, `_governance.py`,
+  `_feedback.py`, `_operations.py` of `core/audit/`), so seeded work writes the same bytes
+  twice: ids, salts and their commitments, AES-GCM nonces, the chain's hashes. What a seed can
+  fix is never a secret: each place that draws there is listed as an id, a salt or a nonce,
+  and a secret shown once, a sign-in's state and a file's secret draw from `secrets` itself
+  (`tests/test_secrets_shown_once.py`). A refused write waits on the engine's clock
+  (`clock.sleep`), and an override may say what waiting does.
+- **The scheduler** (`tests/sim/scheduler.py`): several workers, each a thread, one running at
+  a time. A worker hands the baton back at the engine's fail points, and a seed says who runs
+  next. Time is the scheduler's: a tick is a millisecond of both clocks, a sleeper goes on when
+  its time has come, and time jumps to the soonest sleeper when nobody else can run. A run that
+  cannot go on is stuck and says who waits for what; it never hangs.
+- **No worker waits while it holds the baton, and nothing in `core/db.py` knows of a
+  simulation.** A session about to take the chain's lock says so at `db.session.open`, and its
+  worker is not chosen while the lock is held. Whether it is held, the scheduler asks the
+  database itself, with a call that does not wait, on a connection of its own
+  (`pg_try_advisory_lock` and its unlock on Postgres; `BEGIN IMMEDIATE` with no busy wait,
+  rolled back, on SQLite), never a book of its own. So the lock path that runs is the engine's
+  own, the one production runs; a product that took no lock is not made to wait for one (the
+  first planted fault); and a store's open, which takes the same lock, waits its turn the same
+  way. The draft put the non-waiting call in `_transaction` and a bypass in
+  `SqliteBackend._connect`, each a branch of the product that only a simulation would take:
+  neither was built. A run is on file-based SQLite (WAL), never `:memory:` (one connection),
+  or on Postgres with pools that hold a connection for every worker at once
+  (`MENDARI_DB_POOL`, `MENDARI_DB_WRITERS`), a lock wait of one second (no session of a run
+  should wait at all: one that did fails soon, where the draft's millisecond could fail a wait
+  that was no fault) and no idle bound (a worker that waits its turn inside a transaction is
+  idle on the operating system's clock).
+- **The simulator** (`tests/sim/simulator.py`) runs the engine itself: `Decision`, `AuditStore`
+  and, served, `start_serving` (with `recall_background=False`, so several instances in one
+  process start no thread). One or two instances and several workers, each deciding (alone or
+  after earlier decisions), asking for actions, setting and lifting holds, reviewing (rightly,
+  wrongly, a second time), recording outcomes and ratings, waiting. An operation may be told
+  to crash (its instance dies with every operation under way on it, and is opened again), to
+  meet a commit that ran out of time, or one that failed. Each operation takes effect at the
+  commit of its one exclusive session, which the scheduler sees with no other worker running:
+  there the reference model is told of it, and the engine's answer is held to what the model
+  then says. At the end of a run the chain verifies, `check_hold_order` reads it, every
+  decision is in the store as the model has it (`Steps.check`, the state machine's own
+  comparison), and the store holds the decisions and the holds that were committed, no more
+  and no fewer.
+- **A seed is a run** (`tests/sim/seeds.json`, `tests/test_simulator.py`): the same seed gives
+  the same hand-overs, the same operations and answers, the same `latency_ms` and the same
+  chain to the byte, twice on SQLite, twice on Postgres 16.16, and on one as on the other.
+- **The live hold faults of 0.3.0, each from a committed seed, on both databases**, found by
+  `check_hold_order` on the run's chain and by the model at the commit: a decision automated
+  past a hold committed while it was being made; an action released on a decision's own word
+  past such a hold; a decision automated on one served instance, within the seconds it keeps
+  what it read, past a hold committed on the other before the decision began. Wave E4 closes
+  them; each test then finds nothing, and is turned to say so.
+- **Six planted faults, each caught** (`tests/sim/planted.py`,
+  `tests/test_simulator_faults.py`): each is a patch a test makes and undoes, and the seed's
+  run of unchanged code finds nothing at all. `PF-1`, no chain lock (Postgres); `PF-2`, a
+  review resolved twice; `PF-3`, a held text released without a verdict; `PF-4`, a denied
+  action released; `PF-5`, a workflow run's cap ignored; `PF-6`, a commit that failed and was
+  not said.
+- **What building it found.**
+  - *A fourth window.* On the instance that set a hold, a decision another request begins
+    between the hold's commit and that instance forgetting what it kept of the holds is
+    automated past it: the route commits first and forgets after. The same kept look-up as the
+    third fault, and wave E4's to close with it; a seed is committed for it (`forgetting`).
+  - *A chain with no lock does not fork on Postgres.* The chain's unique index on `prev_hash`
+    refuses the second writer that chains after the same head, so the fault shows as a write
+    refused (`UniqueViolation`), not as a chain that no longer verifies. The planted fault is
+    found as that error.
+  - *What a shadow decision says it was held from can be out of date* by the first fault's
+    window: `held_from` AUTO, recorded with a hold in force at its commit. A shadow decision is
+    never automated, so no hold is passed; the model excuses it as a late read.
+  - *The same seed is the same run on both databases*, sequence numbers aside (Postgres skips
+    those a rolled-back insert took): the simulator found no difference between the two in
+    what a run reads or writes.
+  - *Showing each test failing* (84 properties broken one at a time, each put back): one was
+    not caught at first, a retry's wait drawn outside the seed, because no replayed seed tried
+    a write again. The run whose commits all run out of time is now replayed.
+- **Limits** are said where the simulator is described (`tests/sim/simulator.py`, *Limits*):
+  one agent and one organization with canned answers, so no provider, budget or tenancy; hand-
+  overs between statements only; an oracle as wide as the reference model; a late read of the
+  holds excused for as long as it can be late; a crash of the process, never of the machine.
 
 ### 6. PHI-free traces, metrics, W3C trace context, and daily service levels (`core/telemetry.py`, `core/slo.py`)
 
@@ -451,8 +500,9 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
 - **Database round trips & chain lock:** **+0** sessions, **+0** round trips, **+0** statements
   under the chain lock across all 17 `round_trips.json` scenarios and all 101 `lock_ratchet.json`
   sites.
-- **Production overhead:** ~30 ns per clock call, ~10 ns per disabled fail point, no-op OTel
-  objects when no SDK is configured; verified via `scripts/bench_chain.py` before and after.
+- **Production overhead:** ~30 ns per clock call, 2.6 ns per fail point with nothing installed
+  (measured: 32 of them in a recorded decision on SQLite, 36 on Postgres), no-op OTel objects
+  when no SDK is configured; verified via `scripts/bench_chain.py` before and after.
 - **CI wall-clock:** Splitting fuzzers into 3 files and state machines into 2 files keeps
   `--dist loadscope` and `coverage-run` balanced across xdist workers (target <= 2 min net wall
   time added; measured and recorded on merge).
@@ -474,6 +524,12 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
    write path); reproducing all three live 0.3.0 hold faults proves the simulator catches real bugs.
 5. **Adding a `service_levels` table (`mendari-engine/4`).** Rejected: computing daily SLOs from
    existing tables keeps E2 cleanly reversible to 0.3.0.
+6. **A lock path of the simulation's own in `core/db.py`** (the draft's: a non-waiting advisory
+   lock in `_transaction`, and SQLite's busy wait bypassed in `_connect`, when a simulation
+   runs). Rejected while building: each is a branch of the product that only a simulation
+   takes, so a run would exercise another lock path than production's. The scheduler asks the
+   database whether the lock is held, on a connection of its own, before it lets a worker
+   take it (section 5).
 
 ## Consequences
 
