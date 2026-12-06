@@ -10,10 +10,7 @@ the target that found it, every time, beside what the targets draw.
   `{"list": [...]}` of those, `{"repeat": [<one of those>, n]}` for a long run of one piece,
   `{"join": [...]}` of texts or of bytes, and `{"nested": [depth, kind]}`;
 - `found`: what the parser did with it when it was found, and `fixed`: what holds it now;
-- `within_s` (optional): the CPU the parser may take on it, where what was found is a stall;
-- `pending` (in place of `fixed`): the defect is fixed elsewhere and not yet here. The input is
-  expected to fail until that fix is merged, and passes from then on: the mark is removed with
-  the merge, and whatever its target leaves out of what it draws comes back with it.
+- `within_s` (optional): the CPU the parser may take on it, where what was found is a stall.
 """
 
 from __future__ import annotations
@@ -36,7 +33,7 @@ from tests.support.timing import time_bound
 
 CORPUS = Path(__file__).parent / "fixtures" / "fuzz"
 FILES = (test_fuzz_core_parsers, test_fuzz_standards_parsers, test_fuzz_server_hub_parsers)
-FIELDS = {"target", "input", "found"}
+FIELDS = {"target", "input", "found", "fixed"}
 
 
 def value_of(written: dict[str, Any]) -> Any:
@@ -61,23 +58,15 @@ def value_of(written: dict[str, Any]) -> Any:
 
 
 def cases() -> list[Any]:
-    found = []
-    for path in sorted(CORPUS.glob("*.json")):
-        case = json.loads(path.read_text(encoding="utf-8"))
-        pending = case.get("pending")
-        marks = [pytest.mark.xfail(reason=pending, strict=False)] if pending else []
-        found.append(pytest.param(case, id=path.stem, marks=marks))
-    return found
+    return [
+        pytest.param(json.loads(path.read_text(encoding="utf-8")), id=path.stem)
+        for path in sorted(CORPUS.glob("*.json"))
+    ]
 
 
 @pytest.mark.parametrize("case", cases())
 def test_an_input_fuzzing_found_stays_handled(case: dict[str, Any]) -> None:
-    assert set(case) in (
-        FIELDS | {"fixed"},
-        FIELDS | {"pending"},
-        FIELDS | {"fixed", "within_s"},
-        FIELDS | {"pending", "within_s"},
-    ), sorted(case)
+    assert set(case) in (FIELDS, FIELDS | {"within_s"}), sorted(case)
     began = time.thread_time()
     TARGETS[case["target"]](value_of(case["input"]))
     spent = time.thread_time() - began

@@ -589,17 +589,9 @@ MCP_FORMS += tuple(
 )
 
 
-# One kind of message is left out until main's fix is merged (the review of this wave's first
-# phase, F14: a tool call whose argument key holds a lone surrogate is answered with the key,
-# which standard output cannot encode, and the session ends): it is in the corpus as pending.
-def written(message: Any) -> str | None:
-    """A message as a line of the stdio transport, or None for one that holds half a
-    character."""
-    line = json.dumps(message)
-    return None if "\\ud" in line else line
-
-
-lines = (rpc | calls | tool_calls).map(written).filter(lambda line: line is not None)
+# A message as a line of the stdio transport, half a character in it included (`"\\ud800"`:
+# an argument's key that holds one once ended the session).
+lines = (rpc | calls | tool_calls).map(json.dumps)
 lines |= plain_text.filter(lambda s: "\n" not in s) | st.sampled_from(MCP_FORMS)
 INTERNAL_ERROR = -32603  # what the transport answers when the server raised: a fault of its own
 

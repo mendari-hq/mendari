@@ -9,5 +9,5 @@
     ]
   },
   "found": "RecursionError: a line nested past the parser's depth, where the reader documents BulkError naming the file and the line",
-  "pending": "F15 of the review of wave E2's first phase (main, branch fix/hostile-input-on-main)"
+  "fixed": "on main, apart from this wave (#430): a line nested past what JSON from outside may be (core/nesting.py) is a BulkError that names the file and the line"
 }

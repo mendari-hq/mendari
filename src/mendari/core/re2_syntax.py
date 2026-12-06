@@ -86,7 +86,7 @@ def translate(pattern: str, flags: int = 0) -> str:
     """The RE2 pattern for a `re` pattern compiled with `flags` (module docstring). Raises
     `re.error` for a pattern `re` refuses, and `Unsupported` for one RE2 cannot run or one that
     would be written out as more than `MAX_WRITTEN` characters."""
-    tree = _parser.parse(pattern, flags)
+    tree = _parsed(pattern, flags)
     _ends(list(tree), tree.state.flags)
     return _Writer().sequence(list(tree), tree.state.flags)
 
