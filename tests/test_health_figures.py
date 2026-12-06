@@ -6,12 +6,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari.core import clock
 from mendari.core.audit import AuditStore
 from mendari.core.db import SqliteBackend
 from mendari.server.app import create_app
@@ -71,3 +73,26 @@ def test_the_figures_are_those_the_store_reads_apart(tmp_path: Path) -> None:
         )
         assert (unasked.calls_today, unasked.principal_used, unasked.holds) == (None, None, 2)
         assert unasked.org_used == {}
+
+
+def test_every_figure_is_of_the_same_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Midnight falling between two of the snapshot's reads changes none of its figures: the day
+    is read once, and each usage figure is of that day."""
+    with AuditStore(tmp_path / "a.db") as store:
+        store.consume_call("llm", budget=True)
+        assert store.consume_principal("key:k1", daily_limit=10, cost=3) == 3
+        assert store.consume_org("north", "decisions", daily_limit=10) == 1
+        today = clock.today()
+        asked: list[date] = []
+
+        def turning() -> date:  # the first read is today's; every later one, tomorrow's
+            asked.append(today if not asked else today + timedelta(days=1))
+            return asked[-1]
+
+        monkeypatch.setattr(clock, "today", turning)
+        figures = store.health_figures(
+            org="north", usage_org="north", principal="key:k1", calls_of="llm"
+        )
+    assert len(asked) == 1
+    assert (figures.calls_today, figures.principal_used) == (1, 3)
+    assert figures.org_used == {"decisions": 1}

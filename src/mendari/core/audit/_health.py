@@ -9,10 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from mendari.core import clock
 from mendari.core.audit._base import _Base
 from mendari.core.audit._governance import _holds
 from mendari.core.audit._retention import _last_purge
-from mendari.core.audit._usage import _calls_today, _org_used, _principal_used
+from mendari.core.audit._usage import _calls_on, _org_used, _principal_used
 
 
 @dataclass(frozen=True)
@@ -39,12 +40,14 @@ class _Health(_Base):
         """Health's figures, in one snapshot: the last purge; the calls counted today against
         `calls_of`'s daily budget (None: not asked); how many holds are in force for `org` (its
         own and the deployment's); what `principal` asked for today (None: not asked); and what
-        `usage_org` used today, by metric."""
+        `usage_org` used today, by metric. Today is one day for every figure: read once, it never
+        falls on either side of midnight between two of them."""
+        day = clock.today().isoformat()
         with self._db.snapshot() as db:
             return HealthFigures(
                 last_purge=_last_purge(db),
-                calls_today=None if calls_of is None else _calls_today(db, calls_of),
+                calls_today=None if calls_of is None else _calls_on(db, calls_of, day),
                 holds=len(_holds(db, org)),
-                principal_used=None if principal is None else _principal_used(db, principal),
-                org_used=_org_used(db, usage_org),
+                principal_used=None if principal is None else _principal_used(db, principal, day),
+                org_used=_org_used(db, usage_org, day),
             )

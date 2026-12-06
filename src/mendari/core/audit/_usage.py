@@ -119,31 +119,24 @@ def _count_call(db: _Session, day: str, provider: str, limit: int | None) -> boo
     return limit is None or (row is not None and row["calls"] <= limit)
 
 
-def _principal_used(db: _Session, principal: str) -> int:
-    """The decisions `principal` asked for today, read in the caller's session."""
+def _principal_used(db: _Session, principal: str, day: str) -> int:
+    """The decisions `principal` asked for on `day` (ISO), read in the caller's session."""
     row = db.one(
-        "SELECT count FROM principal_usage WHERE day = ? AND principal = ?",
-        (clock.today().isoformat(), principal),
+        "SELECT count FROM principal_usage WHERE day = ? AND principal = ?", (day, principal)
     )
     return int(row["count"]) if row else 0
 
 
-def _org_used(db: _Session, org: str) -> dict[str, int]:
-    """What `org` has used today, by metric, read in the caller's session."""
-    rows = db.all(
-        "SELECT metric, count FROM org_usage WHERE day = ? AND org = ?",
-        (clock.today().isoformat(), org),
-    )
+def _org_used(db: _Session, org: str, day: str) -> dict[str, int]:
+    """What `org` used on `day` (ISO), by metric, read in the caller's session."""
+    rows = db.all("SELECT metric, count FROM org_usage WHERE day = ? AND org = ?", (day, org))
     return {row["metric"]: int(row["count"]) for row in rows}
 
 
-def _calls_today(db: _Session, provider: str) -> int:
-    """The calls counted today against `provider`'s daily budget, read in the caller's
+def _calls_on(db: _Session, provider: str, day: str) -> int:
+    """The calls counted on `day` (ISO) against `provider`'s daily budget, read in the caller's
     session."""
-    row = db.one(
-        "SELECT calls FROM provider_usage WHERE day = ? AND provider = ?",
-        (clock.today().isoformat(), provider),
-    )
+    row = db.one("SELECT calls FROM provider_usage WHERE day = ? AND provider = ?", (day, provider))
     return int(row["calls"]) if row else 0
 
 
@@ -286,15 +279,15 @@ class _Usage(_Base):
     def principal_usage(self, principal: str) -> int:
         """The decisions `principal` asked for today."""
         with self._db.session(exclusive=False) as db:
-            return _principal_used(db, principal)
+            return _principal_used(db, principal, clock.today().isoformat())
 
     def org_usage(self, org: str) -> dict[str, int]:
         """What `org` has used today, by metric."""
         with self._db.session(exclusive=False) as db:
-            return _org_used(db, org)
+            return _org_used(db, org, clock.today().isoformat())
 
     # -- rate limits: `RateBuckets` (`core/rate_buckets.py`) ---------------------------------
 
     def usage(self, provider: str) -> int:
         with self._db.session(exclusive=False) as db:
-            return _calls_today(db, provider)
+            return _calls_on(db, provider, clock.today().isoformat())
