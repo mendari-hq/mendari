@@ -13,7 +13,8 @@ draft's tests and the proposed results, and the connection check.
 - **One more is refused at once** (`Overloaded`: a `503` with a `Retry-After`), before the
   rate limit and the daily cap, so that a refusal spends none of the caller's rate or of its
   day's allowance (`server/guard.py`). It is not queued: a queue hides overload from the caller
-  and holds what the caller would retry elsewhere. The security log says `decide.shed`.
+  and holds what the caller would retry elsewhere. The security log says `decide.shed`, and a
+  deployment that listens for metrics counts it (`mendari.decide.shed`, `core/telemetry.py`).
 - **CDS Hooks keep slots of their own** (`CDS_SLOTS`, four; a quarter of the slots where there
   are fewer than sixteen): an EHR does not retry a hook. The other routes share the rest, and a
   hook takes one of the rest when its own are taken.
@@ -37,6 +38,8 @@ import re
 import threading
 from dataclasses import dataclass
 from typing import Literal
+
+from mendari.core.telemetry import count_shed
 
 # The slots CDS Hooks keep for themselves, at most.
 CDS_SLOTS = 4
@@ -113,7 +116,14 @@ class ModelWork:
         self._first: str | None = None  # the one organization that has asked, until a second
 
     def take(self, org: str, *, kind: Kind) -> Slot | Shed:
-        """A slot for `org`'s work, or why there is none: at once, never waited for."""
+        """A slot for `org`'s work, or why there is none: at once, never waited for. Work
+        refused is counted where a deployment listens (`mendari.decide.shed`, by why)."""
+        taken = self._take(org, kind=kind)
+        if not isinstance(taken, Slot):
+            count_shed(taken)
+        return taken
+
+    def _take(self, org: str, *, kind: Kind) -> Slot | Shed:
         with self._lock:
             if not self._several:
                 if self._first is None:

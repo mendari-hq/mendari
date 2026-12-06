@@ -1,0 +1,8 @@
+{
+  "target": "standards.read_ndjson",
+  "input": {
+    "bytes": "//4="
+  },
+  "found": "UnicodeDecodeError: an export file that is not UTF-8, where the reader documents BulkError naming the file and the line",
+  "fixed": "on main, apart from this wave (#430): read_ndjson refuses a file that is not UTF-8 as a BulkError that names the file and the line (standards/bulk.py)"
+}

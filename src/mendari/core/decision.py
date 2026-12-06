@@ -7,19 +7,17 @@ import hashlib
 import json
 import math
 import re
-import time
-import uuid
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Concatenate, Literal, ParamSpec
 
 from jsonschema import ValidationError
 
-from mendari.core import actions, clock, input_schema, tenancy, workflow_runs
+from mendari.core import actions, clock, failpoints, input_schema, tenancy, workflow_runs
+from mendari.core import ids as engine_ids
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
 from mendari.core.audit import Counted
@@ -48,6 +46,7 @@ from mendari.core.policy import (
 from mendari.core.registry import origin_of, resolve_agent
 from mendari.core.site_codes import SiteCodeMap, SiteCodeMaps
 from mendari.core.spec import AgentManifest, Outcome, Priority
+from mendari.core.telemetry import deciding, provider_call
 from mendari.core.text import well_formed
 from mendari.core.workflow_runs import RunLink
 from mendari.errors import (
@@ -399,6 +398,37 @@ class CallBudget:
             self.on_quota_reached(org, metric, limit)
 
 
+_Asked = ParamSpec("_Asked")
+
+
+def _observed(
+    decide: Callable[Concatenate[Decision, Mapping[str, Any], _Asked], DecisionResult],
+) -> Callable[Concatenate[Decision, Mapping[str, Any], _Asked], DecisionResult]:
+    """`Decision.decide`, observed where a deployment listens (`core/telemetry.py`
+    `deciding`): a span around the whole of it, its providers and its record included, and its
+    measurements. What is said is the loaded agent's id and version, whether the decision is a
+    shadow one or follows others, and what it came to: nothing of its input.
+
+    Only a decision a store records is one of the deployment's. One made with no store (an
+    evaluation's case, a test's, a probe's) is kept nowhere and decides nothing for anyone: it
+    has no span and is not counted, so that a deployment's decisions, as it measures them, are
+    the ones its audit trail holds. The slots it asks are observed as any are."""
+
+    @wraps(decide)
+    def observed(
+        self: Decision, inputs: Mapping[str, Any], *args: _Asked.args, **kwargs: _Asked.kwargs
+    ) -> DecisionResult:
+        if self.store is None:
+            return decide(self, inputs, *args, **kwargs)
+        shadow, linked = bool(kwargs.get("shadow")), bool(kwargs.get("after"))
+        with deciding(self.agent.id, self.agent.version, shadow=shadow, linked=linked) as seen:
+            result = decide(self, inputs, *args, **kwargs)
+            seen.decided(result.outcome.value, result.priority.value)
+            return result
+
+    return observed
+
+
 class Decision:
     """A loaded agent bound to concrete providers. Call it with an agent input."""
 
@@ -448,9 +478,10 @@ class Decision:
         (`AgentProvider.live`). Without one, as for every decision the command line makes, no
         organization's connection is read."""
         overrides = dict(providers or {})
-        unknown = set(overrides) - set(agent.manifest.providers)
-        if unknown:
-            raise AgentValidationError(agent.id, [f"unknown provider slots {sorted(unknown)}"])
+        if not set(overrides) <= set(agent.manifest.providers):
+            # What the agent has, never what was asked for: an error does not repeat a value.
+            slots = sorted(agent.manifest.providers)
+            raise AgentValidationError(agent.id, [f"unknown provider slot: it has {slots}"])
         self.agent = agent
         self.governance = governance
         self.governance_source = governance_source
@@ -613,6 +644,8 @@ class Decision:
         # Read before the store's own session opens: a hold or an approval is a read of it.
         vouched = self.vouched()
         automating = self.automation_stopped() is None
+        if failpoints.ENABLED:
+            failpoints.hit("decision.authorize.after_hold_read")
         digest = self.agent.digest
 
         def ask(row: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> Asked:
@@ -774,6 +807,7 @@ class Decision:
                     break
             return reasons
 
+    @_observed
     def decide(
         self,
         inputs: Mapping[str, Any],
@@ -939,13 +973,14 @@ class Decision:
                     with deadline_until(due_at), batching(self.providers.values()):
                         for slot, provider in self.providers.items():
                             try:
-                                if stopped is not None:
-                                    raise stopped
-                                # A run the deployment cut short (an evaluation's) asks
-                                # nothing more: not its store, nor a provider.
-                                refuse_if_cut()
-                                provider.preflight()
-                                output = provider.answer(inputs)
+                                with provider_call(self.agent.id, slot, provider.info.variant):
+                                    if stopped is not None:
+                                        raise stopped
+                                    # A run the deployment cut short (an evaluation's) asks
+                                    # nothing more: not its store, nor a provider.
+                                    refuse_if_cut()
+                                    provider.preflight()
+                                    output = provider.answer(inputs)
                             except ProviderError as error:
                                 failed = dict.fromkeys(manifest.providers[slot].answers, error.code)
                                 failures.update(failed)
@@ -973,6 +1008,8 @@ class Decision:
                     hold = self.hold_source(self.agent) if self.hold_source is not None else None
                 except StoreBusy:
                     hold = HOLD_UNREAD
+                if failpoints.ENABLED:
+                    failpoints.hit("decision.hold.after_read")
                 try:
                     origin_holds = self._origin_holds()
                 except StoreBusy:
@@ -1022,8 +1059,8 @@ class Decision:
         # Keyed under the deployment's input hash key when it has one (`core/phi.py`).
         hashed = input_hash(inputs) if self.store is None else self.store.phi.input_hash(inputs)
         result = DecisionResult(
-            id=str(uuid.uuid4()),
-            created_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+            id=str(engine_ids.uuid4()),
+            created_at=clock.utc_iso(),
             agent_id=self.agent.id,
             agent_version=self.agent.version,
             agent_digest=self.agent.digest,
@@ -1061,7 +1098,11 @@ class Decision:
             outputs=written,
         )
         if self.store is not None:
+            if failpoints.ENABLED:
+                failpoints.hit("decision.record.before")
             self._record(result, inputs, store_input=manifest.audit.store_input, until=record_until)
+            if failpoints.ENABLED:
+                failpoints.hit("decision.record.after")
         return result
 
     def _record(
@@ -1094,7 +1135,7 @@ class Decision:
         except StoreBusy as busy:
             unkept = 0
             try:
-                least = time.monotonic() + RECORD_FIRST_S
+                least = clock.monotonic() + RECORD_FIRST_S
                 with within(None if instant is None else max(instant(), least)):
                     store.add_usage("decision", result.usage)
             except StoreBusy:

@@ -1,0 +1,6 @@
+{
+  "about": "An unknown agent in a query string came back in the 404's detail.",
+  "requests": [
+    {"method": "GET", "path": "/api/monitoring", "query": {"agent_id": "synthetic-missing-agent"}, "status": 404, "never": ["synthetic-missing-agent"]}
+  ]
+}

@@ -18,14 +18,13 @@ import json
 import logging
 import re
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
 from mendari import settings
-from mendari.core import tenancy
+from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
@@ -209,7 +208,7 @@ def kept_connections(
             return None
         org = tenancy.current() or tenancy.DEFAULT_ORG
         key = (org, agent_id)
-        now = time.monotonic()
+        now = clock.monotonic()
         cached = connection_cache.get(key)
         if cached is not None and now - cached[0] < HOLD_SECONDS:
             return cached[1]
@@ -239,12 +238,17 @@ def start_serving(
     validation: FhirValidation,
     deadline_s: float,
     connection_for: Callable[[str], Connection | None],
+    recall_background: bool = True,
 ) -> Serving:
     """Find the agents and build each one's Decision, once, at start-up. `agents_paths`,
     `providers`, `default_providers` and `datasets_dir` are `create_app`'s own; the rest is
     what it read of the deployment's settings before this: `sign_in` (None: open mode), the
     registered `ehrs` and `cds` clients, the `phi` policy, the remote calls' `budget`, the FHIR
     `validation` mode, a decision's deadline and the connections' look-up (`kept_connections`).
+    `recall_background` (a server's: on) reads the registries' recalls in threads of their own
+    (`server/recalls.py`); off, this serving starts no thread, as several built in one process
+    need (a simulation's instances): an agent from a registry is then held until its recalls
+    are read by hand (`RecallWatch.refresh`).
     An agent that is not installed here, or a site code map or EHR declaration that is wrong,
     fails here, at startup; an agent whose providers cannot be built never does."""
     found = discover(agents_paths)
@@ -303,7 +307,7 @@ def start_serving(
             return {}
         if org is None:
             return {}
-        now = time.monotonic()
+        now = clock.monotonic()
         cached = promoted_cache.get(org)
         if cached is not None and now - cached[0] < HOLD_SECONDS:
             return cached[2]
@@ -331,7 +335,7 @@ def start_serving(
             served = promoted_here().get(agent_id)
             agent = None if served is None else served[0]
         if agent is None:
-            raise AgentNotFoundError(f"no agent {agent_id!r}")
+            raise AgentNotFoundError("no such agent")
         return agent
 
     skipped_settings: dict[str, list[str]] = {}
@@ -524,7 +528,7 @@ def start_serving(
     # a hold set on another instance takes effect within HOLD_SECONDS, one set here at once.
     hold_cache: dict[tuple[str, str, str], tuple[float, str | None]] = {}
     # The recalls of the registries the served agents came from, read in the background (LP-18e).
-    recall_watch = RecallWatch(agents.values())
+    recall_watch = RecallWatch(agents.values(), background=recall_background)
     hold_generation = [0]  # bumped by every hold set or lifted here: older look-ups are not kept
 
     def forget_holds() -> None:
@@ -535,7 +539,7 @@ def start_serving(
         """Why automation is held for this agent in the caller's organization now, or None."""
         org = tenancy.current() or tenancy.DEFAULT_ORG
         key = (org, agent.id, agent.digest)
-        now = time.monotonic()
+        now = clock.monotonic()
         cached = hold_cache.get(key)
         if cached is not None and now - cached[0] < HOLD_SECONDS:
             return cached[1]
@@ -621,7 +625,7 @@ def start_serving(
             return declared_dataset(agent, name)
         path = local_datasets(agent).get(name)
         if not _DATASET_NAME.match(name) or path is None:
-            raise AgentNotFoundError(f"unknown dataset {name!r}")
+            raise AgentNotFoundError("unknown dataset")
         return load_dataset(path)
 
     return Serving(

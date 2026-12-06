@@ -236,7 +236,7 @@ def invoke(
     if hooks is None:
         raise FhirError(f"agent {decision.agent.id} is not a CDS service")
     if request.get("hook") != hooks.hook:
-        raise FhirError(f"service expects hook {hooks.hook!r}, got {request.get('hook')!r}")
+        raise FhirError(f"service expects hook {hooks.hook!r}")
     orders: list[dict[str, Any]] = []
     if hooks.hook in ORDER_HOOKS:
         # One decision per draft order the agent is about (e.g. each referral, not the lab
@@ -261,7 +261,7 @@ def invoke(
     _require_r4(sent)
     if orders:
         _require_r4(orders)
-    _require_one_patient(request, sent)
+    _require_one_patient(request, sent, declared=hooks.prefetch)
     # A key left out, or sent empty, is fetched, as before; a null value is "no data" (CDS
     # Hooks 2.0), never fetched.
     missing = [key for key in hooks.prefetch if _left_out(sent, key)]
@@ -300,7 +300,7 @@ def invoke(
             unreadable[key] = "unsupported_type"
         prefetch[key] = value
     prefetch.update(found)
-    _require_one_patient(request, prefetch)
+    _require_one_patient(request, prefetch, declared=hooks.prefetch)
     templates = hooks.prefetch
     linking = linker(decision, request)
     left: list[dict[str, Any]] = []  # the orders not decided, once the store became busy
@@ -529,10 +529,13 @@ def _no_data(value: Any) -> bool:
     )
 
 
-def _require_one_patient(request: Mapping[str, Any], prefetch: Mapping[str, Any]) -> None:
+def _require_one_patient(
+    request: Mapping[str, Any], prefetch: Mapping[str, Any], *, declared: Mapping[str, Any]
+) -> None:
     """Every Patient in the prefetch (a resource, or a search's entry) is the hook's own
     `context.patientId`: a decision is never made on one patient's record for another. A
-    mismatch is the client's error, refused before anything is decided."""
+    mismatch is the client's error, refused before anything is decided. The refusal names a key
+    the service `declared`, never one the client made up (ADR-0031, section 3)."""
     context = request.get("context")
     patient = context.get("patientId") if isinstance(context, Mapping) else None
     if not isinstance(patient, str) or not patient:
@@ -552,7 +555,8 @@ def _require_one_patient(request: Mapping[str, Any], prefetch: Mapping[str, Any]
                 and resource.get("resourceType") == "Patient"
                 and resource.get("id") != patient
             ):
-                raise FhirError(f"prefetch {key!r} holds a Patient other than context.patientId")
+                named = f"prefetch {key!r}" if key in declared else "an undeclared prefetch key"
+                raise FhirError(f"{named} holds a Patient other than context.patientId")
 
 
 def _require_r4(sent: Mapping[str, Any] | list[dict[str, Any]]) -> None:

@@ -67,7 +67,6 @@ import math
 import os
 import re
 import threading
-import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -76,6 +75,7 @@ from urllib.parse import urlsplit
 import jwt
 from starlette.requests import Request
 
+from mendari.core import clock as engine_clock
 from mendari.core.audit import AuditStore
 from mendari.core.https_only import is_local_host
 from mendari.errors import ClientError, FhirError, MendariError
@@ -90,6 +90,7 @@ from mendari.server.origin import (
     trusted_origins,
 )
 from mendari.server.origin import origin_of as browser_origin
+from mendari.standards import jwt_time
 from mendari.standards.fhir_client import GuardedHttp, allowed_servers, origin_of
 from mendari.standards.smart import Registration, normalize_base
 
@@ -210,12 +211,12 @@ class JwksCache:
         allowed: Collection[str],
         ttl: float = KEYS_SECONDS,
         refetch: float = REFETCH_SECONDS,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
     ):
         self.allowed = frozenset(allowed)
         self.ttl = ttl
         self.refetch = refetch
-        self._clock = clock
+        self._clock = engine_clock.monotonic if clock is None else clock
         self._kept: dict[str, tuple[float, tuple[dict[str, Any], ...]]] = {}
         self._tried: dict[str, float] = {}
         self._running: dict[str, threading.Event] = {}
@@ -347,14 +348,16 @@ def verify(
     except (jwt.PyJWTError, ValueError, TypeError, KeyError, binascii.Error):
         raise CdsRefused("key", client.id) from None
     try:
-        claims: dict[str, Any] = jwt.decode(
+        claims = jwt_time.decode(
             token,
             public,
             algorithms=[alg],
             audience=audience,
             issuer=client.iss,
             leeway=SKEW,
-            options={"require": ["iss", "aud", "exp", "iat", "jti"], "strict_aud": True},
+            require=["iss", "aud", "exp", "iat", "jti"],
+            strict_aud=True,
+            now=now,
         )
     except jwt.InvalidSignatureError:
         raise CdsRefused("signature", client.id) from None
@@ -371,7 +374,7 @@ def verify(
         raise CdsRefused("claims", client.id)
     if expires <= now - SKEW:
         raise CdsRefused("expired", client.id)
-    if issued > now + SKEW:  # as PyJWT checks it, against the `now` given here
+    if issued > now + SKEW:  # as the decode checks it, to the fraction of a second
         raise CdsRefused("not_yet_valid", client.id)
     longest = MAX_LIFETIME + SKEW
     if expires - issued > longest or expires > now + longest:
@@ -389,7 +392,7 @@ def verify(
     if admit is not None:
         admit(client)
     # Last, the one write a token may cause: claimed until it expires, once per client.
-    until = max(int(expires) + SKEW, int(time.time()) + 1)
+    until = max(int(expires) + SKEW, int(engine_clock.epoch_s()) + 1)
     if not claim(f"{client.id}\n{jti}", until):
         raise CdsRefused("replayed", client.id)
     return CdsCaller(client)
@@ -481,7 +484,7 @@ class CdsRegistry:
         return verify(
             token,
             audience=self.audience(path),
-            now=time.time(),
+            now=engine_clock.epoch_s(),
             clients=self.by_iss,
             keys=self.keys.keys,
             claim=lambda value, until: store.smart_claim("cds-jti", value, until),

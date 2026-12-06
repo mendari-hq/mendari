@@ -6,9 +6,10 @@ period, each erasure chained."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any, Literal
 
+from mendari.core import clock
 from mendari.core.audit._base import _now, _scope
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._decisions import _decision, _held_input
@@ -49,7 +50,7 @@ class _Retention(_Chain):
     def purge_notes(self, older_than_days: int) -> int:
         """Retention, with inputs (`purge`): erase notes older than N days, in batches of
         `PURGE_BATCH`, each chained with its `note.erased` events."""
-        cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat()
+        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
         retention = {"reason": "retention", "retention_days": older_than_days}
         total = 0
         while True:
@@ -178,7 +179,7 @@ class _Retention(_Chain):
         round, how many, never an item's text). Closing a round erases its texts at once
         (`core/written.py`); this is the backstop for a round left open. An item whose text is
         gone is no longer shown to its grader."""
-        cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat()
+        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
         total = 0
         while True:
             with self._db.session(exclusive=True) as db:
@@ -220,7 +221,7 @@ class _Retention(_Chain):
         """Retention: delete kept (encrypted) inputs older than N days (0: all of them), in
         batches of `PURGE_BATCH`, each chained with its `input.purged` events; the chain is
         untouched. Notes have their own purge (`purge_notes`); `purge` runs both."""
-        cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).isoformat()
+        cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
         purged = {"retention_days": older_than_days}
         total = 0
         while True:

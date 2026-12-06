@@ -70,7 +70,7 @@ import hashlib
 import json
 import tempfile
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -79,6 +79,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from mendari import __version__
+from mendari.core import clock
 from mendari.core.origin import is_local
 from mendari.core.spec import Provenance
 from mendari.errors import HubError, MendariError, Unavailable
@@ -274,7 +275,7 @@ def evaluation_id(record: Mapping[str, Any]) -> str:
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return clock.utc_iso("seconds").replace("+00:00", "Z")
 
 
 def sign(fields: Mapping[str, Any], key: Ed25519PrivateKey) -> dict[str, Any]:
@@ -387,7 +388,7 @@ def verify(record: Mapping[str, Any], public: Ed25519PublicKey) -> Evaluated:
 
 def skewed(created_at: str, *, now_: datetime | None = None) -> bool:
     when = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-    current = now_ or datetime.now(UTC)
+    current = now_ or clock.utc_now()
     return abs((current - when).total_seconds()) > MAX_SKEW_S
 
 

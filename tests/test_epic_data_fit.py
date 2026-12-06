@@ -352,8 +352,8 @@ def test_a_note_field_stops_reading_once_its_text_is_longer_than_the_input_takes
 
 
 class Clock:
-    """A monotonic clock for the linked reads and the decision deadline, moved on by the fake
-    EHR: each read takes `step` seconds."""
+    """The engine's monotonic clock (the linked reads' and the decision deadline's), moved on by
+    the fake EHR: each read takes `step` seconds."""
 
     def __init__(self, step: float):
         self.now = 1_000.0
@@ -375,7 +375,7 @@ class SlowEhr(Ehr):
 
 
 def test_linked_reads_stop_at_the_deadline_and_the_request_clock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]
 ) -> None:
     """Linked reads run inside the decision's deadline, which starts before them: a read waits
     at most what remains of it, an answer still arriving when it passes stops (`timeout`), and
@@ -385,8 +385,7 @@ def test_linked_reads_stop_at_the_deadline_and_the_request_clock(
     (`LINK_SECONDS`), added up read by read, stop its reads the same way."""
     decision = Decision(load_agent(linked_agent(tmp_path / "agents")), deadline_s=10)
     clock = Clock(step=4)
-    monkeypatch.setattr(linked, "_now", clock)
-    monkeypatch.setattr(deadline_module, "_now", clock)
+    clock_override(monotonic=clock)  # one clock: the linked reads' and the deadline's alike
     documents = [note(f"n{n}", linking(f"Binary/b{n}")) for n in range(4)]
     ehr = SlowEhr(*(binary(f"b{n}", f"Note {n}.") for n in range(4)))
     ehr.clock = clock

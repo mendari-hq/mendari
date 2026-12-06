@@ -10,6 +10,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +19,7 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+from mendari.core import clock as moved
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
 from mendari.server import sessions
@@ -32,11 +34,10 @@ HOUR = 3600
 
 
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
-    """Move every clock that reads `time.time()` (the store's, the session rules') forward."""
-    start = time.time()
+def clock(clock_override: Callable[..., None]) -> Callable[[int], None]:
+    """Move the engine's wall clock (the store's, the session rules') forward."""
     offset = [0]
-    monkeypatch.setattr(time, "time", lambda: start + offset[0])
+    clock_override(utc=lambda: datetime.now(UTC) + timedelta(seconds=offset[0]))
 
     def advance(seconds: int) -> None:
         offset[0] += seconds
@@ -94,7 +95,7 @@ def test_activity_extends_it_up_to_the_absolute_limit(
     for _ in range(8 * 6 - 1):  # a request every ten minutes, for just under eight hours
         assert server.get("/api/audit", headers=person).status_code == 200
         clock(10 * MINUTE)
-    assert expiry(db_target, sid_of(person)) <= time.time() + 10 * MINUTE  # never past 8 h
+    assert expiry(db_target, sid_of(person)) <= moved.epoch_s() + 10 * MINUTE  # never past 8 h
     clock(10 * MINUTE)
     assert server.get("/api/audit", headers=person).status_code == 401  # busy, and still ended
 

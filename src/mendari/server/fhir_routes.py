@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from mendari import settings
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.db import read_back
@@ -415,7 +416,7 @@ def add_fhir_routes(
             resources=found.resources,
             total=found.total,
             next_key=found.next_key,
-            timestamp=datetime.now(UTC).isoformat(timespec="milliseconds"),
+            timestamp=clock.utc_iso(),
         )
         return JSONResponse(bundle, media_type="application/fhir+json", headers=PRIVATE)
 

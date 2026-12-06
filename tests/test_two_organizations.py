@@ -1632,6 +1632,9 @@ def reads(world: World, x: Org) -> dict[str, str]:
     if world.accounts == "memberships":
         for path in ("/api/auth/members", "/api/auth/invitations", "/api/auth/access-requests"):
             asked.append((admin, ("GET", path), path, {}))
+    else:
+        # The daily service levels, an operator's: in claims mode every administrator is one.
+        asked.append((admin, ("GET", "/api/system/slo"), "/api/system/slo", {"days": 2}))
     answers = {}
     for who, route, url, params in asked:
         key = f"{id(who)}{url}?{json.dumps(params)}"
@@ -1670,6 +1673,7 @@ def steady(text: str) -> str:
     text = re.sub(r'"calls_today":\s*\d+', "", text)  # FIELDS["calls_today"]
     text = re.sub(r'"timestamp":\s*"[^"]*"', "", text)
     text = re.sub(r'"generated_at":\s*"[^"]*"', "", text)
+    text = re.sub(r'"waited_minutes":\s*\d+', "", text)  # the service levels' backlog: its age
     # A committee packet's own hash, its last key: it covers the time it was generated.
     text = re.sub(r',"sha256":"sha256:[0-9a-f]{64}"\}$', "}", text)
     return re.sub(r'"resourceType":"Bundle","id":"[^"]*"', '"resourceType":"Bundle"', text)
@@ -1800,6 +1804,7 @@ def served(world: World, x: Org) -> None:
     theirs = world.other(x).name
     system: list[tuple[Route, dict[str, Any], int]] = [
         (("GET", "/api/system/checks"), {}, 200),
+        (("GET", "/api/system/slo"), {}, 200),
         (("POST", "/api/system/audit/verify"), {}, 200),
         (("POST", "/api/system/alerts/test"), {}, 409),  # no alert webhook is set here
         (("POST", "/api/system/ehr-check"), {"json": {"base": issuer_of(theirs)}}, 404),

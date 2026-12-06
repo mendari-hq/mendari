@@ -20,6 +20,7 @@ run mounts each with a function of its own.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import math
 import os
@@ -48,6 +49,7 @@ from mendari.core.decision import CallBudget, Decision, QuotaReached
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
 from mendari.core.spec import MAX_OUTPUTS
+from mendari.core.telemetry import FASTAPI_ARGUMENTS
 from mendari.core.written import WrittenStore
 from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
 from mendari.providers import http as provider_http
@@ -104,6 +106,8 @@ from mendari.server.shared import (
     DEMO_AGENT,
     REGISTRY_PREFIX,
     AgentFilter,
+    PendingByAgent,
+    TrailRecord,
     acting_as,
     input_reader,
     logged_reads_for,
@@ -502,6 +506,9 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         swagger_ui_oauth2_redirect_url=None,
+        # FastAPI's own telemetry off: its spans carry the raw path and query, its log records
+        # an exception's message. The request's span is Mendari's (`server/security_log.py`).
+        **FASTAPI_ARGUMENTS,
     )
     app.state.provider_settings_not_taken = not_taken  # `mendari serve --provider`
     app.state.recall_watch = recall_watch  # read by tests and the readiness of recalls
@@ -644,6 +651,7 @@ def create_app(
         "/api/review/summary",
         tags=["Review and feedback"],
         summary="Pending review counts by agent",
+        responses={200: {"model": list[PendingByAgent]}},
     )
     def review_summary() -> list[dict[str, Any]]:
         """Pending and urgent review counts across every agent in this organization (aggregate
@@ -654,6 +662,7 @@ def create_app(
         "/api/review",
         tags=["Review and feedback"],
         summary="The review queue",
+        responses={200: {"model": list[TrailRecord]}},
     )
     def review_queue(
         request: Request, agent_id: AgentFilter = None, limit: int = 100
@@ -968,6 +977,7 @@ def create_app(
         alerts=alerts,
         ehrs=ehrs,
         chain_broken=chain_broken,
+        status_org=status_org,
     )
 
     add_console_pages(app, auth, page=page, reference=reference, reference_csp=reference_csp)
@@ -1055,7 +1065,14 @@ def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached
         if left is None:
             post()
             return
-        posting = threading.Thread(target=post, name="mendari-quota-alert", daemon=True)
+        # A thread starts with no context of its own: run the post in this one's copy, so that
+        # the alert carries the trace it was posted for (`traceparent`), as one posted inline.
+        posting = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(post,),
+            name="mendari-quota-alert",
+            daemon=True,
+        )
         posting.start()
         posting.join(max(left - WAIT_ROOM_S, 0.0))
 

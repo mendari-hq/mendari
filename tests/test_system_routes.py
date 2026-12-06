@@ -6,6 +6,8 @@ webhook).
 
 - The checks are read from what health and readiness say, and hold nothing secret: every secret
   a deployment has is seeded with a mark and searched for in every answer.
+- The daily service levels are the operator organization's own, without the chain's last event
+  (what they are: tests/test_slo.py).
 - Every action is refused to a role without the right, and to another organization's
   administrator.
 - Verifying the chain records when it ran, and a chain that does not verify raises the alert.
@@ -31,7 +33,7 @@ from fastapi.testclient import TestClient
 
 from mendari import AuditStore, Decision, load_agent
 from mendari import alerts as alerts_module
-from mendari.core import checkpoint, clock
+from mendari.core import checkpoint, clock, tenancy
 from mendari.server import recalls, smart_check
 from mendari.server.app import create_app
 from mendari.server.smart_check import Finding
@@ -54,6 +56,7 @@ from tests.test_system_checks import KEYS
 
 HTTPS = "https://mendari.test"
 CHECKS = "/api/system/checks"
+SLO = "/api/system/slo"
 ACTIONS = ("/api/system/audit/verify", "/api/system/alerts/test", "/api/system/ehr-check")
 EHR = "https://ehr.stmarys.example/fhir"
 OTHER_EHR = "https://ehr.zqother.example/fhir"
@@ -175,8 +178,9 @@ def test_nothing_secret_is_in_the_checks_or_in_any_action_s_answer(
         client.post("/api/system/alerts/test", headers=operator),  # the webhook answers 500
         client.post("/api/system/ehr-check", headers=operator, json={"base": EHR}),
         client.get(CHECKS, headers=operator),
+        client.get(SLO, headers=operator),
     ]
-    assert [answer.status_code for answer in answers] == [200, 200, 200, 200, 404, 200]
+    assert [answer.status_code for answer in answers] == [200, 200, 200, 200, 404, 200, 200]
     written = "\n".join(answer.text for answer in answers)
     written += json.dumps(security_lines(capsys.readouterr().out))
     assert "zq-" not in written
@@ -208,11 +212,13 @@ def test_every_system_route_is_refused_to_a_role_without_the_right(site: Site) -
     before = len(store.runs())
     for who, headers in callers.items():
         assert client.get(CHECKS, headers=headers).status_code == 403, who
+        assert client.get(SLO, headers=headers).status_code == 403, who
         for path in ACTIONS:
             refused = client.post(path, headers=headers, json={"base": EHR})
             assert refused.status_code == 403, (who, path)
             assert "zq-" not in refused.text
     assert client.get(CHECKS, headers={"cookie": ""}).status_code == 401
+    assert client.get(SLO, headers={"cookie": ""}).status_code == 401
     for path in ACTIONS:
         assert client.post(path, headers={"cookie": ""}).status_code == 401, path
     assert len(store.runs()) == before  # nothing ran for any of them
@@ -278,6 +284,32 @@ def test_what_the_checks_show_of_an_organization_is_the_caller_s_only(
             c for c in client.get(CHECKS, headers=operator).json()["checks"] if c["key"] == "ehr"
         )
         assert ehr["state"] == "ok" and ehr["at"] is not None
+
+
+def test_the_service_levels_are_the_operator_organization_s_own(site: Site) -> None:
+    """The operator reads its organization's decisions, backlog and monitoring, as the store
+    reads them for it, never another organization's; the chain's jobs and last checkpoint, and
+    not its last event, a count of every organization's events."""
+    decide(site.store, 2)
+    with tenancy.acting_for("clinic-b"):
+        decide(site.store, 3)
+    site.store.record_checkpoint()
+    site.store.record_run("audit.verify", "ok", "full")
+    answer = site.client.get(SLO, headers=site.operator, params={"days": 2})
+    assert answer.status_code == 200, answer.text
+    shown = answer.json()
+    with tenancy.acting_for("default"):
+        own = site.store.daily_service_levels(2)
+    assert (shown["scope"], shown["days"], shown["daily"]) == ("organization", 2, own["daily"])
+    assert shown["daily"][-1]["decisions"] == 2
+    assert shown["review"]["pending"] == own["review"]["pending"]
+    assert shown["audit"] == {**own["audit"], "head": None}
+    assert shown["audit"]["verified"]["outcome"] == "ok" and shown["audit"]["checkpoint_at"]
+    every = site.store.daily_service_levels(2)
+    assert every["daily"][-1]["decisions"] == 5 and every["audit"]["head"] is not None
+    for days in (0, 91):
+        refused = site.client.get(SLO, headers=site.operator, params={"days": days})
+        assert refused.status_code == 422, days
 
 
 def test_an_ehr_check_that_finds_a_failure_shows_in_the_checks(
@@ -538,12 +570,12 @@ def test_the_api_description_says_who_may_call_each_system_route(site: Site) -> 
         if path.startswith("/api/system")
         for method, operation in operations.items()
     }
-    assert set(described) == {("GET", CHECKS), *(("POST", path) for path in ACTIONS)}
+    assert set(described) == {("GET", CHECKS), ("GET", SLO), *(("POST", path) for path in ACTIONS)}
     for (method, path), operation in described.items():
         assert operation["tags"] == ["System"], path
         assert operation["security"] == [{"session": []}], path  # people only
         assert "organization that operates this deployment" in operation["description"], path
-        # The actions count against a limit; reading the checks does not.
+        # The actions count against a limit; reading the checks and the service levels does not.
         assert ("429" in operation["responses"]) == (method == "POST"), path
     assert "/api/internal/backup" not in document["paths"]  # the schedule's, as the purge is
     states = document["components"]["schemas"]["SystemCheck"]["properties"]["state"]

@@ -6,13 +6,17 @@ from __future__ import annotations
 
 import statistics
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
-from mendari.core import clock
+from mendari.core import clock, slo
 from mendari.core.audit._base import _Base, _record, _scope
 from mendari.core.audit._decisions import _REFUSED
+from mendari.core.audit._schema import MONITOR_KEPT_DAYS
 from mendari.core.spec import Outcome
+
+# The runs of the audit chain's own jobs the service levels report (`system_runs`).
+_CHAIN_JOBS = {"audit.verify": "verified", "checkpoint": "checkpointed"}
 
 
 class _Statistics(_Base):
@@ -91,7 +95,7 @@ class _Statistics(_Base):
         """Aggregate clinical and operational summary for `agent_id` over the last `days` calendar
         days (zero PHI: reads only counts, outcomes, label codes, latencies, and policy reasons)."""
         scope, scoped = _scope()
-        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="milliseconds")
+        cutoff = (clock.utc_now() - timedelta(days=days)).isoformat(timespec="milliseconds")
         params = (*scoped, agent_id, cutoff)
         with self._db.session(exclusive=False) as db:
             rows = db.all(
@@ -195,6 +199,111 @@ class _Statistics(_Base):
                 else sum(c for c in costs if c is not None) / len(costs)
             ),
             "override_clusters": top_clusters,
+        }
+
+    def daily_service_levels(
+        self, days: int = slo.DEFAULT_DAYS, *, status_org: str | None = None
+    ) -> dict[str, Any]:
+        """How each of the last `days` local days went (1 to `slo.MAX_DAYS`), and the review
+        backlog and the audit chain's continuity as they stand: `core/slo.py` says what each
+        measure is. The decisions, the backlog and the monitoring are the organization's this
+        request acts for (all organizations' on the command line and in open mode); the chain's
+        jobs are the deployment's, and its last event is told only with the deployment's
+        figures, being a count of every organization's events. Read in one snapshot, from
+        existing tables: counts, outcomes, latencies, times and fixed codes, never an input, an
+        id or a hash. The deployment's figures leave out `status_org`, the organization the
+        status checks decide in (`MENDARI_STATUS_ORG`), whose synthetic decisions wait in
+        review for ever, and name it under `excluded`; asked for, it has its own figures."""
+        slo.checked_days(days)
+        scope, scoped = _scope()
+        organization = bool(scoped)
+        excluded: list[str] = []
+        if not organization and status_org is not None:
+            excluded.append(status_org)
+            scope, scoped = "(d.org IS NULL OR d.org <> ?)", (status_org,)
+        zone, now = clock.zone(), clock.utc_now()
+        today = now.astimezone(zone).date()
+        window = slo.local_days(today, days, zone)
+        monitored_from = (today - timedelta(days=MONITOR_KEPT_DAYS)).isoformat()
+        # Each decision joined to the day it was made: an indexed range of `created_at` a day.
+        bounds = [value for day in window for value in (day.date, day.start, day.end)]
+        made = (
+            f"FROM (VALUES {', '.join('(?, ?, ?)' for _ in window)}) AS w "
+            "JOIN decisions d ON d.created_at >= w.column2 AND d.created_at < w.column3 "
+            f"WHERE {scope}"
+        )
+        # Each percentile, the latency at its rank in the day's decisions in ascending order.
+        at_ranks = ", ".join(
+            f"MAX(CASE WHEN r = {slo.rank_sql(pct, 'n')} THEN latency END) AS p{pct}"
+            for pct in slo.PERCENTILES
+        )
+        with self._db.snapshot() as db:
+            counts = db.all(
+                "SELECT w.column1 AS day, d.outcome AS outcome, COUNT(*) AS decisions, "
+                "SUM(CASE WHEN COALESCE(d.provider_errors, 0) = 0 THEN 1 ELSE 0 END) "
+                f"AS available {made} GROUP BY w.column1, d.outcome",
+                (*bounds, *scoped),
+            )
+            percentiles = db.all(
+                f"SELECT day, {at_ranks} FROM (SELECT w.column1 AS day, "
+                "d.latency_ms AS latency, "
+                "ROW_NUMBER() OVER (PARTITION BY w.column1 ORDER BY d.latency_ms) AS r, "
+                f"COUNT(*) OVER (PARTITION BY w.column1) AS n {made}) AS ranked GROUP BY day",
+                (*bounds, *scoped),
+            )
+            backlog = db.one(
+                "SELECT COUNT(*) AS pending, MIN(d.created_at) AS oldest FROM decisions d "
+                f"WHERE {scope} AND d.review_status = 'pending'",
+                scoped,
+            )
+            monitored = db.all(
+                "SELECT d.day AS day, COUNT(*) AS listed, COUNT(d.done_at) AS done "
+                f"FROM monitor_days d WHERE {scope} AND d.day >= ? AND d.day <= ? "
+                "GROUP BY d.day",
+                (*scoped, max(window[0].date, monitored_from), window[-1].date),
+            )
+            runs = db.all(
+                "SELECT job, ran_at, outcome, detail FROM system_runs WHERE job IN (?, ?)",
+                tuple(_CHAIN_JOBS),
+            )
+            checkpoint = db.one(
+                "SELECT created_at FROM audit_checkpoints ORDER BY seq DESC LIMIT 1"
+            )
+            head = (
+                None
+                if organization
+                else db.one("SELECT seq, created_at FROM audit_events ORDER BY seq DESC LIMIT 1")
+            )
+        assert backlog is not None
+        chain: dict[str, Any] = dict.fromkeys(_CHAIN_JOBS.values())
+        for run in runs:
+            chain[_CHAIN_JOBS[str(run["job"])]] = {
+                "ran_at": str(run["ran_at"]),
+                "outcome": str(run["outcome"]),
+                "detail": run["detail"],
+            }
+        oldest = backlog["oldest"]
+        return {
+            "generated_at": now.isoformat(timespec="milliseconds"),
+            "zone": zone.key,
+            "scope": "organization" if organization else "deployment",
+            "excluded": excluded,
+            "days": days,
+            "daily": slo.daily(
+                window, counts, percentiles, monitored, monitored_from=monitored_from
+            ),
+            "review": slo.waiting(
+                int(backlog["pending"] or 0), None if oldest is None else str(oldest), now
+            ),
+            "audit": {
+                "head": (
+                    None
+                    if head is None
+                    else {"seq": int(head["seq"]), "at": str(head["created_at"])}
+                ),
+                **chain,
+                "checkpoint_at": None if checkpoint is None else str(checkpoint["created_at"]),
+            },
         }
 
     def stats(self, agent_id: str | None = None) -> dict[str, Any]:

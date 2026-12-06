@@ -95,7 +95,7 @@ import unicodedata
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
 
@@ -112,10 +112,12 @@ from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
 from mendari.core.db import Backend, Baseline, Session, connect, keeping, read_back, repeatable
+from mendari.core.db import chain_head as read_chain_head
 from mendari.core.https_only import is_local_host
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
+from mendari.core.telemetry import FASTAPI_ARGUMENTS
 from mendari.errors import (
     HubError,
     MendariError,
@@ -289,7 +291,7 @@ CREATE TABLE IF NOT EXISTS hub_acceptances (
 
 
 def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return clock.utc_iso("seconds")
 
 
 def _sha(token: str) -> str:
@@ -495,9 +497,9 @@ def record_event(
         written = db.one(f"SELECT * FROM {table} WHERE {where}", params)
         assert written is not None, (kind, where)
         payload["row"] = {"kind": kind, "key": name(written), "sha256": _row_sha(written)}
-    last = db.one("SELECT hash FROM hub_events ORDER BY seq DESC LIMIT 1")
-    prev = last["hash"] if last else GENESIS
-    body, created = _canonical(payload), _now_ms()
+    head, created_at = read_chain_head(db, "hub_events")
+    prev = head or GENESIS
+    body, created = _canonical(payload), created_at
     digest = _chain_hash(prev, subject, event, body, created)
     db.all(
         "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, writer) "
@@ -507,7 +509,7 @@ def record_event(
 
 
 def _now_ms() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds")
+    return clock.utc_iso()
 
 
 def _version_subject(namespace: str, name: str, version: str) -> str:
@@ -1313,7 +1315,7 @@ class RegistryStore(
             )
         if not chain["events"]:
             raise HubError("no checkpoint was signed: the registry's chain has no event yet", 409)
-        return chain_checkpoint.sign(str(chain["head"]), datetime.now(UTC).date(), own)
+        return chain_checkpoint.sign(str(chain["head"]), clock.utc_now().date(), own)
 
     def countersign(
         self, *, by: str, checkpoint: Mapping[str, Any] | None = None
@@ -1613,7 +1615,7 @@ class RegistryStore(
             raise HubError("the yank is not about this version (its agent, digest or archive)")
         when = yank.at(record)
         assert when is not None  # shape_problem checked it
-        if abs((datetime.now(UTC) - when).total_seconds()) > yank.MAX_SKEW_S:
+        if abs((clock.utc_now() - when).total_seconds()) > yank.MAX_SKEW_S:
             raise HubError("the yank's time is not now: sign it again")
         if record["signer"] == "registry":
             own = yank.registry_key()
@@ -2428,7 +2430,15 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
     pages: dict[str, Any] = (
         {} if owned else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     )
-    app = FastAPI(title="Mendari Hub registry", version=__version__, lifespan=lifespan, **pages)
+    # FastAPI's own telemetry off, as in the engine (`core/telemetry.py`): its spans would
+    # carry each request's raw path and query.
+    app = FastAPI(
+        title="Mendari Hub registry",
+        version=__version__,
+        lifespan=lifespan,
+        **pages,
+        **FASTAPI_ARGUMENTS,
+    )
     limiter = Limiter(store, registry_limit_settings())
     evaluation_page.hub_url()  # a Hub address that is not one stops the registry here, not later
     described = app.openapi

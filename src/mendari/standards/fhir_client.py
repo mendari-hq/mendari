@@ -11,6 +11,8 @@ that guards against server-side request forgery:
   `http://fhir:8080`), and only when listed.
 - **Paths stay under the server's base URL**; `next` links must too.
 - **No redirects**, a timeout, a response size cap, and JSON only.
+- **A request carries the trace it is made in**, where there is one (W3C `traceparent`), and
+  nothing else it was not given.
 - **Errors say what failed, never what the server answered**, and never include the token.
   Each carries its fixed reason (`FhirError.reason`, `errors.ReadReason`), which a decision
   that could not read part of its record abstains with (LP-23d).
@@ -30,6 +32,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from mendari.core import failpoints
+from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import FhirError, MendariError, ReadReason
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -82,7 +86,13 @@ class GuardedHttp:
         transport: httpx.BaseTransport | None = None,
     ):
         self.allowed = allowed_servers() if allowed is None else frozenset(allowed)
-        self._client = httpx.Client(timeout=TIMEOUT, follow_redirects=False, transport=transport)
+        self._client = httpx.Client(
+            timeout=TIMEOUT,
+            follow_redirects=False,
+            transport=transport,
+            # Each request carries the trace it is made in, where there is one (`traceparent`).
+            event_hooks={"request": [_traced]},
+        )
 
     def __enter__(self) -> GuardedHttp:
         return self
@@ -128,6 +138,8 @@ class GuardedHttp:
         in a header (Bulk export). Redirects are refused, as everywhere."""
         self.check(url)
         try:
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.before")
             with self._client.stream(method, url, headers=headers, **kwargs) as response:
                 if response.is_redirect:
                     raise _redirected(response.status_code)
@@ -136,6 +148,8 @@ class GuardedHttp:
                     body += chunk
                     if len(body) > MAX_BYTES:
                         raise _too_large()
+                if failpoints.ENABLED:
+                    failpoints.hit("upstream.fhir.after")
                 return response.status_code, response.headers, bytes(body)
         except httpx.HTTPError as error:
             raise _unreachable(error) from None
@@ -147,6 +161,8 @@ class GuardedHttp:
         self.check(url)
         size = 0
         try:
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.before")
             with self._client.stream("GET", url, headers=headers) as response:
                 if response.is_redirect or not response.is_success:
                     status = response.status_code
@@ -162,6 +178,8 @@ class GuardedHttp:
                                 reason="too_large",
                             )
                         out.write(chunk)
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.after")
         except httpx.HTTPError as error:
             path.unlink(missing_ok=True)
             raise FhirError(
@@ -177,6 +195,8 @@ class GuardedHttp:
         stop: Callable[[], bool] | None = kwargs.pop("stop", None)
         cap = min(MAX_BYTES, kwargs.pop("max_bytes", MAX_BYTES))
         try:
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.before")
             with self._client.stream(method, url, **kwargs) as response:
                 if response.is_redirect:
                     raise _redirected(response.status_code)
@@ -197,6 +217,8 @@ class GuardedHttp:
                 kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
                 if kind not in _JSON_TYPES:
                     raise FhirError("the server did not answer with JSON", reason="not_json")
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.fhir.after")
         except httpx.HTTPError as error:
             raise _unreachable(error) from None
         try:
@@ -304,6 +326,12 @@ class FhirClient:
         ):
             raise FhirError("a FHIR request left the server's base URL", reason="off_server")
         return urlunsplit((parts.scheme.lower(), parts.netloc, path, parts.query, ""))
+
+
+def _traced(request: httpx.Request) -> None:
+    """Pass the trace this request is made in to the server it goes to
+    (`core/telemetry.py`): ids, and nothing where there is no trace."""
+    inject_trace_headers(request.headers)
 
 
 def _entries(bundle: Mapping[str, Any]) -> list[Any]:

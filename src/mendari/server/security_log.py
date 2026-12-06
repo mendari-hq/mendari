@@ -7,7 +7,8 @@ nothing here needs a table: what must last for years (who read an input, who cha
 client or an approval) is in the hash chain already; this is for incident response.
 
 **Fields come from an allow-list** (`FIELDS`), and anything else is dropped by the formatter:
-`ts`, `event`, `outcome`, `reason` (a fixed code), `request_id`, `method`, `route` (the route's
+`ts`, `event`, `outcome`, `reason` (a fixed code), `request_id`, `method` (one a server knows,
+else `_OTHER`: a client may send any word as one), `route` (the route's
 template, `/api/audit/{decision_id}`: never the raw path or its query), `status`, `actor` (a
 `Principal.id`: `user:<hash>`, `key:<id>`, `client:<id>`, `ehr:<hash>` (an EHR launch),
 `cds:<id>` (a CDS client's verified token), `open` or `anonymous`), `org`, `ip`,
@@ -98,6 +99,12 @@ requests still running, cancelled unanswered: as `count`, how many), and `error.
 `encrypt` the exception that reaches the server (and its own traceback print) is replaced by
 one that names only the type, since a message can quote the input; in `off` mode (synthetic
 data) the server prints it as before.
+
+**A span and two measurements** for each request, the health probes excepted, where a
+deployment listens for them (`core/telemetry.py` `server_request`, ADR-0031): the method, the
+route's template and the status, as the access line has them, and the organization of the
+principal the guard let through. A caller's `traceparent` is read here, and nothing else of its
+trace. In every PHI mode the span names an unhandled exception by its type alone.
 """
 
 from __future__ import annotations
@@ -106,17 +113,19 @@ import json
 import logging
 import re
 import sys
-import time
 import traceback
 import uuid
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
-from datetime import UTC, datetime
 from typing import Any, Literal, TextIO
 
 from starlette.requests import Request
 from starlette.routing import BaseRoute, Match, Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from mendari.core import clock
+from mendari.core.telemetry import UNOBSERVED, Observed, http_method, server_request
 
 LOGGER = "mendari.security"
 FIELDS = (
@@ -215,7 +224,7 @@ def event(
     """Write one line; the current request's id, method, route and address are added. The
     parameters are the allow-list: there is no way to pass free text."""
     fields: dict[str, Any] = {
-        "ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "ts": clock.utc_iso().replace("+00:00", "Z"),
         **(_request.get() or {}),
         "event": name,
         "outcome": outcome,
@@ -264,6 +273,13 @@ def new_request_id(scope: Scope, *, on_vercel: bool) -> str:
     vercel = headers.get("x-vercel-id", "") if on_vercel else ""
     candidates = [vercel, headers.get("x-request-id", "")]
     return next((c for c in candidates if REQUEST_ID.fullmatch(c)), str(uuid.uuid4()))
+
+
+def _traceparent(scope: Scope) -> str | None:
+    """The request's `traceparent` header (W3C Trace Context), when it sent exactly one: two
+    are no trace to follow."""
+    sent = [value for key, value in scope["headers"] if key == b"traceparent"]
+    return sent[0].decode("latin-1") if len(sent) == 1 else None
 
 
 def route_template(routes: Iterable[BaseRoute], scope: Scope) -> str | None:
@@ -336,7 +352,7 @@ class RequestLog:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        started = time.perf_counter()
+        started = clock.perf_counter()
         rid = new_request_id(scope, on_vercel=self.on_vercel)
         # The state is shared with the request objects downstream, and with the exception
         # handler that answers a 500 outside this middleware (`_unexpected`).
@@ -345,7 +361,8 @@ class RequestLog:
         logged = path.startswith(self.logged_prefixes) and path not in NOT_LOGGED
         context = {
             "request_id": rid,
-            "method": scope["method"],
+            # A method no server knows is the caller's own word: named `_OTHER`, never logged.
+            "method": http_method(scope["method"]),
             "route": route_template(self.routes(), scope),
             "ip": self.ip_of(Request(scope)),
         }
@@ -359,8 +376,21 @@ class RequestLog:
                 message["headers"] = [*message.get("headers", []), (b"x-request-id", rid.encode())]
             await send(message)
 
+        observed: AbstractContextManager[Observed] = UNOBSERVED  # a probe: nothing is observed
+        if path not in NOT_LOGGED:
+            observed = server_request(
+                scope["method"],
+                context["route"],
+                traceparent=_traceparent(scope),
+                org=lambda: self.actor(scope)[1],
+            )
         try:
-            await self.app(scope, receive, send_with_id)
+            # Inside it, so that it sees the exception as it was raised, before it is replaced.
+            with observed as seen:
+                try:
+                    await self.app(scope, receive, send_with_id)
+                finally:
+                    seen.answered(status)
         except Exception as error:
             status = 500
             event(
@@ -382,7 +412,7 @@ class RequestLog:
                     status=status,
                     actor=actor,
                     org=org,
-                    latency_ms=round((time.perf_counter() - started) * 1000),
+                    latency_ms=round((clock.perf_counter() - started) * 1000),
                 )
             _request.reset(token)
 

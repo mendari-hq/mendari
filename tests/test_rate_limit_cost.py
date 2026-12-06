@@ -739,7 +739,7 @@ def test_a_wait_inside_a_slice_s_first_twenty_seconds_is_not_counted_against_its
 
 
 def test_a_slice_s_cases_are_saved_while_its_claim_holds(
-    world: Store, monkeypatch: pytest.MonkeyPatch
+    world: Store, monkeypatch: pytest.MonkeyPatch, clock_override: Callable[..., None]
 ) -> None:
     """A slice's cases are paid for: their save, where it meets a busy store, is tried again
     while the claim holds and the deadline its decisions ran under allows, never past the claim
@@ -754,15 +754,13 @@ def test_a_slice_s_cases_are_saved_while_its_claim_holds(
     monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
     first_look = [True]
 
-    class Ago:
-        """`time` as the job store reads it: its first look, made 250 s ago."""
-
-        @staticmethod
-        def monotonic() -> float:
-            if first_look[0]:
-                first_look[0] = False
-                return time.monotonic() - 250
-            return time.monotonic()
+    def ago() -> float:
+        """The engine's monotonic clock as the job store reads it: its first look, made 250 s
+        ago."""
+        if first_look[0]:
+            first_look[0] = False
+            return time.monotonic() - 250
+        return time.monotonic()
 
     retried = store_jobs.retried
     saved_until: list[float] = []
@@ -771,7 +769,7 @@ def test_a_slice_s_cases_are_saved_while_its_claim_holds(
         saved_until.append(until())
         return retried(work, until=until, first_s=first_s)
 
-    monkeypatch.setattr(store_jobs, "time", Ago)
+    clock_override(monotonic=ago)
     monkeypatch.setattr(store_jobs, "retried", watched)
     began = time.monotonic()
     with tenancy.acting_for(ORG_A):

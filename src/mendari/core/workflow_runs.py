@@ -151,9 +151,10 @@ def link(
             f"workflow run {run[:8]} holds {MAX_RUN} decisions, the most one holds"
         )
     by_id = {row.id: row for row in rows}
-    for decision_id in after:
+    for position, decision_id in enumerate(after):
         if decision_id not in by_id:
-            raise AgentNotFoundError(f"unknown decision {decision_id}")
+            # By its place in `after`, never by the id the caller sent (ADR-0031, section 3).
+            raise AgentNotFoundError(f"after[{position}] names no decision this agent may follow")
     for decision_id in after:
         if (by_id[decision_id].held_from is not None) != shadow:
             raise WorkflowRunConflict(

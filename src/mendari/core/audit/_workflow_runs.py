@@ -39,10 +39,13 @@ class _WorkflowRuns(_Decisions):
             )
             by_id = {str(row["id"]): row for row in named_rows}
             run_ids: set[str] = set()
-            for decision_id in after:
+            for position, decision_id in enumerate(after):
                 found = by_id.get(decision_id)
                 if found is None or found["agent_id"] != agent_id:
-                    raise AgentNotFoundError(f"unknown decision {decision_id}")
+                    # By its place, never the id sent (ADR-0031, section 3).
+                    raise AgentNotFoundError(
+                        f"after[{position}] names no decision this agent may follow"
+                    )
                 run_ids.add(str(found["workflow_run_id"] or found["id"]))
             if len(run_ids) > 1:
                 raise WorkflowRunConflict(

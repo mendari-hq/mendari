@@ -369,7 +369,7 @@ def test_after_an_unknown_decision_is_404_and_records_nothing_and_spends_no_quot
     # Request 1: unknown `after` -> 404; records nothing; org quota untouched; guard counts 1 of 2.
     refused = client.post(f"{DECIDE}?after={missing}", json=REFILL, headers=headers)
     assert refused.status_code == 404, refused.text
-    assert refused.json()["detail"] == f"unknown decision {missing}"
+    assert refused.json()["detail"] == "after[0] names no decision this agent may follow"
     assert store.query(limit=10) == []
     with store._db.session(exclusive=False) as db:
         assert db.all("SELECT * FROM org_usage") == []

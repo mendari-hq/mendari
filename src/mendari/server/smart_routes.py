@@ -49,7 +49,6 @@ from __future__ import annotations
 import html
 import re
 import secrets
-import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Annotated, Any
@@ -60,7 +59,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from mendari import notices
-from mendari.core import tenancy
+from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision
@@ -197,7 +196,7 @@ def add_smart_routes(
         response = RedirectResponse(url, status_code=302)
         # Only this browser may finish the launch: the row is sealed under its binding cookie.
         _, binding = sessions.bind(response, request, sessions.LAUNCH)
-        expires = int(time.time()) + smart.PENDING_SECONDS
+        expires = int(clock.epoch_s()) + smart.PENDING_SECONDS
         store.smart_put(state, "pending", pending, expires, secret=binding)
         return response
 
@@ -261,7 +260,7 @@ def add_smart_routes(
         # `expires_at` stays the EHR token's expiry (shown in /api/smart/session); the session
         # ends by then, or earlier when idle or at the absolute limit.
         row, expires_at = sessions.begin(
-            session, int(time.time()), lifetime, ends_by=session["expires_at"]
+            session, int(clock.epoch_s()), lifetime, ends_by=session["expires_at"]
         )
         # One browser, one launch: the launch this browser held until now ends here, so a copy
         # of its cookie reaches nothing and signing out leaves no launch behind.
@@ -508,7 +507,8 @@ def decide_for(
     adapter = FhirAdapter.for_agent(decision.agent)
     kind, _, resource_id = focus_ref.partition("/")
     if kind != adapter.mapping.focus or not _ID.fullmatch(resource_id):
-        raise FhirError(f"this agent decides about a {adapter.mapping.focus}, not {focus_ref!r}")
+        takes = adapter.mapping.focus  # what it takes, never what was sent
+        raise FhirError(f"this agent decides about a {takes}: name one as {takes}/<id>")
     focus = fhir.read(f"{kind}/{resource_id}")
     about = focus.get("id") if kind == "Patient" else _subject_id(focus)
     if about != patient_id:

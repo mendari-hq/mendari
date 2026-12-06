@@ -40,6 +40,7 @@ from mendari.core.agent_store import AgentStore
 from mendari.core.connections import ConnectionStore
 from mendari.errors import (
     AccountRefused,
+    ChainHeadUnreadable,
     ConnectionsFull,
     Cut,
     DecisionUnrecorded,
@@ -231,6 +232,7 @@ def test_each_kind_of_unavailable_is_one_and_still_a_mendari_error() -> None:
         WritesRefused,
         NotMigrated,
         WriterFenced,
+        ChainHeadUnreadable,
         Overloaded,
         Cut,
         Stopping,

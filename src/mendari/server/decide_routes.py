@@ -32,6 +32,7 @@ from mendari.server.limits import DailyCap, Limiter
 from mendari.server.shared import (
     NOTICE,
     AfterQuery,
+    DecisionAnswer,
     JsonBody,
     ShadowQuery,
     links,
@@ -75,6 +76,7 @@ def add_decide_routes(
         "/api/agents/{namespace}/{name}/decide",
         tags=["Decisions"],
         summary="Make a decision",
+        responses={200: {"model": DecisionAnswer}},
     )
     def decide(
         request: Request,

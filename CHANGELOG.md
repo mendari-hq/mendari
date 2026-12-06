@@ -6,6 +6,100 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+The engine gains its instruments
+([ADR-0031](docs/decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md)): one clock,
+fuzzing of every parser of untrusted input, the API driven from its own document, a
+deterministic simulator, traces and metrics with nothing a patient wrote in them, and daily
+service levels. No decision changes (the demo agent automates 326 of 600, as before), and no
+table, chained event or payload key: `mendari-engine/3` and `mendari-registry/2` stay as they
+are. What a deployer or a caller may notice:
+
+- **Daily service levels**, for whoever operates the deployment: `GET /api/system/slo?days=7`
+  (1 to 90; the `operate` permission, as `GET /api/system/checks`) and `mendari system slo --db
+  <file or URL> [--days 7] [--org <id>]`. For each local day of `MENDARI_TIMEZONE`, today the
+  last: the decisions recorded, how many had no provider error recorded and their share, the
+  50th, 95th and 99th percentiles of a decision's latency (each by the nearest rank, a latency
+  that was observed), how many ended in each outcome, and how many organizations the scheduled
+  monitor listed and monitored, for the days it keeps. And as they stand when asked: the
+  decisions that await a person and how long the oldest has waited, and the audit chain's last
+  event, its last verification and checkpoint, and how they ended. Signed in, the decisions,
+  the backlog and the monitoring are the caller's organization's, and the chain's last event is
+  left out; the command line gives the deployment's, or one organization's with `--org`. The
+  deployment's leave out the status checks' organization (`MENDARI_STATUS_ORG`), whose
+  synthetic decisions wait in review for ever, and name it under `excluded`. Counts, times and
+  fixed codes only: no input, note, decision's id or hash.
+- **Traces and metrics, to whoever listens** (`docs/deploying-with-phi.md`, *Traces and
+  metrics*): four spans (a request, a decision, a provider's slot, an exclusive session of the
+  store) and eight instruments, through the OpenTelemetry API, each attribute from an
+  allow-list (ids, a route's template, outcomes and codes), never what a patient or a reviewer
+  wrote, under every PHI mode. Nothing is emitted until the deployment sets its own SDK's
+  providers; with none set, a recorded decision pays about 2 µs for them.
+- **A caller's `traceparent` is followed and passed upstream**: to an agent's service, a model
+  provider, a FHIR server, an EHR's and an identity provider's token and key endpoints, and the
+  alert webhook. Those calls carry a new header when the request came with one or an SDK
+  listens. A caller's `tracestate` is never read or passed on. A quota alert posted from a job's
+  slice or a stop's drain, on a thread of its own, carries the same trace as one posted inline.
+- **FastAPI's own OpenTelemetry telemetry is off** in the engine and the registry. A deployment
+  that had set a global SDK got FastAPI's request spans, with the raw path and query string,
+  and its log records of unhandled exceptions with their messages: it now gets Mendari's spans
+  instead.
+- **The security log's `method` is `_OTHER` for a method no server knows**: it was the word the
+  client sent.
+- **An error repeats no value it was sent.** It may name an identifier taken from the path,
+  never a value of the body or of the query string, which end up in logs and browser consoles.
+  Reworded for it:
+  - an agent named in a query that is not served (`no such agent`), an unknown dataset
+    (`unknown dataset`), an unknown decision of an agent (`no such decision of <agent>`), an
+    unknown role (`unknown role (one of ...)`), an administrative event kind that is none (`not
+    an administrative event kind`), and a rating's right answer (`not a question this decision
+    answered (...)`, `not a label of <question> (...)`);
+  - a provider slot or a variant an agent does not have (`unknown provider slot: it has ...`,
+    `slot '<slot>' has no such variant (it has ...)`), a CDS hook's name (`service expects hook
+    '<hook>'`, no longer what was sent), a card no decision answered (by its place,
+    `feedback[0]`), a key's or a client's scope (by its place, `scope 2 of 3 is not granted
+    here: ...`, and no resource type), an edit's file (`files[0]: not a file of this version`),
+    a promotion's report (`reports[0] is not this organization's evaluation of this version`),
+    a job's dataset and variants (`declares no dataset of that name (it has ...)`, `has no such
+    variant in such a slot (it has ...)`), a launch's focus (`this agent decides about a
+    Patient: name one as Patient/<id>`), a decision's `after` (or `X-Mendari-After`) that names
+    no decision (by its place, `after[0] names no decision this agent may follow`), a CDS hook's
+    prefetch key holding another Patient (named only when the service declares it), a publisher
+    token's namespace (`this organization has no such namespace`), and a FHIR search's
+    unsupported modifier (`status: this modifier is not supported (takes no modifier)`, strict or
+    not);
+  - a validation error's `loc` holds the route's own names only: a key the route's model does
+    not take, or a key of a map, is left out; the place (`body`, `query`, `path`) and positions
+    stay.
+
+  One answer still names what was sent, as FHIR's servers do: a FHIR search asked to be strict
+  (`Prefer: handling=strict`) names the search parameter it does not know.
+- **A job's dataset reference takes exactly one key**: `{"name": ...}` for a dataset its agent
+  declares, or `{"id": ...}` for one of the organization's. Any other is refused (`422`), where a
+  job kept, and answered with, any key a caller put there.
+- **Five answers declare in the API's document what they always hold** (`DecisionAnswer`,
+  `TrailRecord`, `PendingByAgent`): a decision (`POST /api/agents/{namespace}/{name}/decide`),
+  the trail's list and one decision (`GET /api/audit`, `GET /api/audit/{decision_id}`), the
+  review queue (`GET /api/review`) and its counts (`GET /api/review/summary`). The answers are
+  what they were; a client made from the document now has their fields.
+- **A chained event's time is the database's**, on the audit chain and the registry's: never
+  earlier than the event before it, so it no longer goes back between instances whose clocks
+  differ. Its format is unchanged. A new refusal: while the newest event holds a time that
+  cannot be compared with the database's (not a time, or one with no offset: only an altered
+  database holds such a row), every chained write is refused, having written nothing, as
+  `ChainHeadUnreadable`, a `503` that says the table, the row's `seq` and what to do.
+- **Fixed, found by fuzzing:**
+  - signing in with an id token whose header is not whole UTF-8 is refused as `the id_token is
+    not a JWT`, where it raised an error the sign-in was not ready for;
+  - a FHIR bulk export whose manifest's `error` is not a list, or whose error body nests past
+    the parser's depth or holds an `issue` that is not a list, is the export's reported failure
+    (its issue codes each cut to 64 characters), where reading it raised;
+  - a SMART launch's token whose `expires_in` is an integer no float holds lasts the default
+    hour, where it raised `OverflowError`;
+  - reading a pattern of an agent from a registry or a store no longer warns on a class that
+    holds `[` (an exception wherever warnings are errors), a slip of 0.3.1's own fix.
+
 ## 0.3.1
 
 Four ways input someone else wrote could stop or break a running Mendari are closed. Each was

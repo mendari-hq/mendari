@@ -19,7 +19,7 @@ grant's, and a principal with no grant keeps its role's. A scoped principal reac
 routes `needed()` names a scope for, and only with that scope; everything else, every other
 `/api` route included, is a `403 insufficient_scope`.
 
-Keys parse strictly (`parse`: a scope Mendari does not grant is a `ScopeError` naming it, a
+Keys parse strictly (`parse`: a scope Mendari does not grant is a `ScopeError` saying which, a
 `422`); tokens leniently (`parse_lenient`, then `Grant.narrow` to what the client registered:
 writes, granular `?param=` scopes and anything not served are dropped, as SMART allows).
 
@@ -55,7 +55,6 @@ _V1 = {"read": "rs", "write": "cud", "*": "cruds"}
 _RESOURCE = re.compile(r"(?P<context>[a-z]+)/(?P<type>\*|[A-Z][A-Za-z]{0,63})\.(?P<letters>[^?]+)")
 _V2_LETTERS = re.compile(r"c?r?u?d?s?")
 _CONTEXTS = ("patient", "user", "system")  # SMART's, for an EHR's scopes (`resource_scope`)
-_SHOWN = 100  # characters of a refused scope a message repeats
 
 
 @dataclass(frozen=True)
@@ -90,28 +89,30 @@ class Grant:
 
 def parse(scope: str, *, permissions: Iterable[str] | None = None) -> Grant:
     """A key's scopes, strictly: every scope must be one Mendari grants, in full, and (given the
-    role's `permissions`) one the role can use; otherwise a `ScopeError` naming the first that is
-    not. The grant keeps the scopes as given (deduplicated and sorted)."""
+    role's `permissions`) one the role can use; otherwise a `ScopeError` that says which is the
+    first that is not, by its place among them, and why (never by its text: an error repeats no
+    value it was sent). The grant keeps the scopes as given (deduplicated and sorted)."""
     names = scope.split()
     if not names:
         raise ScopeError("name at least one scope, or leave the scope out for the role's own")
     allowed = None if permissions is None else frozenset(permissions)
     fhir: set[tuple[str, str]] = set()
     actions: set[str] = set()
-    for name in names:
-        shown = name[:_SHOWN]
+    for at, name in enumerate(names, start=1):
+        # Which one by its place, never by its text: an error does not repeat a value.
+        which = "the scope" if len(names) == 1 else f"scope {at} of {len(names)}"
         if name in ACTIONS:
             permission = ACTIONS[name]
             actions.add(name)
         else:
             pairs, refused = _resource(name)
             if refused:
-                raise ScopeError(f"scope {shown!r} is not granted here: {refused}")
+                raise ScopeError(f"{which} is not granted here: {refused}")
             permission = READ
             fhir |= pairs
         if allowed is not None and permission not in allowed:
             reason = f"it needs the {permission!r} permission, which the role does not have"
-            raise ScopeError(f"scope {shown!r} is not granted here: {reason}")
+            raise ScopeError(f"{which} is not granted here: {reason}")
     return Grant(frozenset(fhir), frozenset(actions), " ".join(sorted(set(names))))
 
 
@@ -183,7 +184,7 @@ def _resource(name: str, *, lenient: bool = False) -> tuple[set[tuple[str, str]]
         return set(), "the letters must be some of c, r, u, d, s, in that order"
     kind = found["type"]
     if kind != "*" and kind not in SERVED:
-        return set(), f"Mendari serves no {kind} resources"
+        return set(), f"Mendari serves no resources of that type (it serves {', '.join(SERVED)})"
     if kind == "*":
         pairs = {(t, c) for t, served in SERVED.items() for c in letters if c in served}
         unserved = "".join(c for c in letters if not any(c in s for s in SERVED.values()))

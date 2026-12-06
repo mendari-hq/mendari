@@ -14,7 +14,6 @@ import base64
 import json
 import re
 import threading
-import time
 from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -28,7 +27,14 @@ from mendari.core import checkpoint, clock, tenancy
 from mendari.core.audit import ADMINISTRATIVE_KINDS, OFF_DECISION_KINDS, AuditStore, usage_totals
 from mendari.core.checkpoint import key_id, public_text
 from mendari.server.auth import Auth, scope_of
-from mendari.server.shared import AgentFilter, LoggedReads, input_reader, log_event, principal_of
+from mendari.server.shared import (
+    AgentFilter,
+    LoggedReads,
+    TrailRecord,
+    input_reader,
+    log_event,
+    principal_of,
+)
 from mendari.standards import audit_fhir
 from mendari.standards.search import encode_cursor
 from mendari.standards.search import stored as stored_instant
@@ -81,7 +87,7 @@ def administrative_kinds(asked: list[str] | None, org: str | None) -> list[str]:
     known = set(ADMINISTRATIVE_KINDS) if org is not None else set(OFF_DECISION_KINDS)
     unknown = sorted(set(asked or ()) - known)
     if unknown:
-        raise HTTPException(400, f"not an administrative event kind: {', '.join(unknown)}")
+        raise HTTPException(400, "not an administrative event kind")
     return list(dict.fromkeys(asked or ()))
 
 
@@ -182,6 +188,7 @@ def add_audit_routes(
         "/api/audit",
         tags=["Audit"],
         summary="List decisions",
+        responses={200: {"model": list[TrailRecord]}},
     )
     def audit_log(
         agent_id: AgentFilter = None,
@@ -220,7 +227,7 @@ def add_audit_routes(
         if checkpoint_signer is None:
             raise HTTPException(404, "no checkpoint is signed here: no key is set")
         public = checkpoint_signer.public_key()
-        now = time.monotonic()
+        now = clock.monotonic()
         with store_lock:
             stale = now - published["at"] > CHECKPOINT_SECONDS
             statement = published["statement"]
@@ -386,6 +393,7 @@ def add_audit_routes(
         "/api/audit/{decision_id}",
         tags=["Audit"],
         summary="Get a decision",
+        responses={200: {"model": TrailRecord}},
     )
     def audit_record(request: Request, decision_id: str) -> dict[str, Any]:
         """One decision with every event recorded on it. An event with a note has `note_status`

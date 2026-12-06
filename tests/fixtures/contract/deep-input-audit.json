@@ -1,0 +1,10 @@
+{
+  "about": "A decision's input nested 400 deep was decided and kept, and from then on every read that rendered the record was a 500 (the review's F3). Such a body is now refused at the door, nothing of it kept, and the trail reads.",
+  "requests": [
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/decide", "json": {"message": {"body": "hello", "more": {"$nested": 400}}}, "status": 422},
+    {"method": "GET", "path": "/api/audit", "status": 200},
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/decide", "json": {"message": {"body": "hello", "more": {"$nested": 60}}}, "status": 200, "keep": "id"},
+    {"method": "GET", "path": "/api/audit/{id}", "status": 200},
+    {"method": "GET", "path": "/api/audit", "status": 200}
+  ]
+}

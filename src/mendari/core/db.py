@@ -95,7 +95,6 @@ from __future__ import annotations
 
 import math
 import os
-import random
 import re
 import socket
 import sqlite3
@@ -103,13 +102,17 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 
+from mendari.core import clock, failpoints, ids
+from mendari.core.telemetry import db_session
 from mendari.errors import (
+    ChainHeadUnreadable,
     MendariError,
     NotMigrated,
     OutOfTime,
@@ -234,9 +237,9 @@ def _left() -> float | None:
     (`CHECK_FLOOR_S`). None otherwise."""
     instant = _UNTIL.get()
     if instant is not None:
-        return max(instant() - time.monotonic(), _LEAST_S)
+        return max(instant() - clock.monotonic(), _LEAST_S)
     stops = stops_at()
-    return None if stops is None else max(stops - time.monotonic(), _LEAST_S)
+    return None if stops is None else max(stops - clock.monotonic(), _LEAST_S)
 
 
 @dataclass(frozen=True)
@@ -497,7 +500,7 @@ def _no_sooner(instant: Callable[[], float] | None, seconds: float) -> Callable[
     """`instant`, but `seconds` from now at the soonest (None stays None: no instant)."""
     if instant is None:
         return None
-    least = time.monotonic() + seconds
+    least = clock.monotonic() + seconds
     return lambda: max(instant(), least)
 
 
@@ -527,10 +530,10 @@ def retried(
                 return work()
         except StoreBusy:
             tries += 1
-            wait = random.uniform(0.0, min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
-            if instant is None or time.monotonic() + wait >= instant():
+            wait = ids.jitter(min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
+            if instant is None or clock.monotonic() + wait >= instant():
                 raise
-            time.sleep(wait)
+            clock.sleep(wait)
 
 
 # How long a read a request makes to answer, once its work was kept, is tried again while the
@@ -557,7 +560,7 @@ def last_step(seconds: float = FIRST_TRY_S) -> Iterator[None]:
     if stops is None:
         yield
         return
-    with within(max(stops, time.monotonic() + seconds)):
+    with within(max(stops, clock.monotonic() + seconds)):
         yield
 
 
@@ -569,7 +572,7 @@ def read_back(read: Callable[[], _T]) -> _T:
     record it answers was: past a stop's drain, a decision recorded in the last seconds is still
     answered (FHIR `$decide` reads its Provenance back). Still busy, it raises, and the
     request's answer says that part of its work was done (`server/errors.py` `answered`)."""
-    until = time.monotonic() + READ_BACK_S
+    until = clock.monotonic() + READ_BACK_S
 
     def instant() -> float:
         stops = stops_at()
@@ -712,7 +715,7 @@ _HANDED_BY: ContextVar[float | None] = ContextVar("mendari_db_handed_by", defaul
 def _handed_within(seconds: float) -> Iterator[None]:
     """The connection taken from a pool in the block is handed out within `seconds`, its
     check included (`_checked`)."""
-    token = _HANDED_BY.set(time.monotonic() + seconds)
+    token = _HANDED_BY.set(clock.monotonic() + seconds)
     try:
         yield
     finally:
@@ -747,7 +750,7 @@ def _checked(connection: Any) -> None:
     seconds = (
         CLIENT_MARGIN_S
         if ends is None
-        else min(CLIENT_MARGIN_S, max(ends - time.monotonic(), CHECK_FLOOR_S))
+        else min(CLIENT_MARGIN_S, max(ends - clock.monotonic(), CHECK_FLOOR_S))
     )
     armed = _WATCHDOG.arm(connection, seconds)
     try:
@@ -1012,6 +1015,58 @@ class Session(ABC):
         raise NotImplementedError
 
 
+def chain_head(db: Session, table: Literal["audit_events", "hub_events"]) -> tuple[str | None, str]:
+    """Read the head and database time together, including for an empty chain: the head's hash,
+    and the time the next event is stamped with (`clock.chain_timestamp`). A head whose own time
+    cannot be compared with the database's raises `ChainHeadUnreadable`, which says which row."""
+    now = (
+        """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
+        if db.kind == "postgres"
+        else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
+    )
+    row = db.one(
+        f"SELECT h.seq, h.hash, h.created_at, {now} AS db_now FROM (SELECT 1) AS seed LEFT JOIN "
+        f"(SELECT seq, hash, created_at FROM {table} ORDER BY seq DESC LIMIT 1) AS h ON TRUE"
+    )
+    assert row is not None
+    try:
+        return row["hash"], clock.chain_timestamp(row["created_at"], row["db_now"])
+    except clock.UncomparableTime as error:
+        # Nothing can be chained after a head whose time is not one: say which row, by name.
+        raise ChainHeadUnreadable(table, row["seq"], str(error)) from None
+
+
+_Opened = ParamSpec("_Opened")
+_Yielded = TypeVar("_Yielded")
+
+
+def _observed(
+    opened: Callable[_Opened, AbstractContextManager[_Yielded]],
+) -> Callable[_Opened, AbstractContextManager[_Yielded]]:
+    """A backend's `session`, `atomic` or `snapshot`, observed where a deployment listens
+    (`core/telemetry.py` `db_session`): counted by how it ended, an exclusive one inside a span
+    that starts before its wait for the chain's lock and ends after its commit. With nobody
+    listening the session is the backend's own, with nothing around it."""
+
+    @wraps(opened)
+    def observed(*args: _Opened.args, **kwargs: _Opened.kwargs) -> AbstractContextManager[_Yielded]:
+        backend: Any = args[0]
+        seen = db_session(backend.kind, bool(kwargs.get("exclusive")))
+        if seen is None:
+            return opened(*args, **kwargs)
+        return _inside(seen, opened(*args, **kwargs))
+
+    return observed
+
+
+@contextmanager
+def _inside(
+    seen: AbstractContextManager[object], opened: AbstractContextManager[_Yielded]
+) -> Iterator[_Yielded]:
+    with seen, opened as db:
+        yield db
+
+
 class Backend(ABC):
     kind: str
     read_only: bool = False
@@ -1138,7 +1193,11 @@ def _immediate(
     _sqlite(connection, "BEGIN IMMEDIATE", timed)
     try:
         yield
+        if failpoints.ENABLED:
+            failpoints.hit("db.commit.before")
         _sqlite(connection, "COMMIT", timed)
+        if failpoints.ENABLED:
+            failpoints.hit("db.commit.after")
     except BaseException:
         if connection.in_transaction:
             connection.execute("ROLLBACK")
@@ -1164,13 +1223,18 @@ class SqliteSession(Session):
         self.timed = timed
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.before", sql=sql)
         try:
-            return [dict(row) for row in self.connection.execute(sql, tuple(params)).fetchall()]
+            rows = [dict(row) for row in self.connection.execute(sql, tuple(params)).fetchall()]
         except sqlite3.DatabaseError as error:
             refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
             if refused is None:
                 raise
             raise _ran_out(refused, self.timed) from None
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.after", sql=sql)
+        return rows
 
     def columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA table_info({table})")}
@@ -1227,6 +1291,8 @@ class SqliteBackend(Backend):
         # not at all, waited for SCHEMA_LOCK_WAIT_S at most (with the lock's bound on). An older
         # store not told to migrate is left as it was: nothing is run.
         lock_s = self.bounds.lock_s
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=True)
         opening = self._connect(max(SCHEMA_LOCK_WAIT_S, lock_s) if lock_s else None)
         with opening as (connection, timed):
             _sqlite(connection, "BEGIN IMMEDIATE", timed)
@@ -1240,7 +1306,11 @@ class SqliteBackend(Backend):
                 found, self.refusal = _open_schema(
                     db, self.kind, baseline, _statements(ddl), run_ddl, migration, migrate=migrate
                 )
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.before")
                 connection.execute("COMMIT")
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.after")
             except BaseException:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
@@ -1291,6 +1361,7 @@ class SqliteBackend(Backend):
         finally:
             connection.close()
 
+    @_observed
     @contextmanager
     def session(self, *, exclusive: bool, long: bool = False) -> Iterator[Session]:
         # `long` changes nothing here: SQLite has no statement or idle bound.
@@ -1298,6 +1369,8 @@ class SqliteBackend(Backend):
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
             raise self.refusal
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=exclusive)
         with self._connect() as (connection, timed):
             if self.refusal is not None and self._memory is not None:
                 connection.execute("PRAGMA query_only=1")  # fenced since it was opened
@@ -1317,12 +1390,15 @@ class SqliteBackend(Backend):
             if connection.total_changes > before:  # committed, and it wrote
                 _wrote()
 
+    @_observed
     @contextmanager
     def atomic(self) -> Iterator[Session]:
         if self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if self.refusal is not None:
             raise self.refusal
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=True)
         with self._connect() as (connection, timed):
             before = connection.total_changes
             with _immediate(connection, timed):
@@ -1340,8 +1416,11 @@ class SqliteBackend(Backend):
     def _read_only_refusal(self, error: BaseException) -> bool:
         return getattr(error, "sqlite_errorname", "").startswith("SQLITE_READONLY")
 
+    @_observed
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=False)
         with self._connect() as (connection, timed):
             # Deferred: the first read starts the read transaction, and every read after it is
             # of that snapshot (WAL), while writers commit beside it. The in-memory database's
@@ -1457,8 +1536,13 @@ class PostgresSession(Session):
         self.last_sql: str = ""
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.before", sql=sql)
         bound = tuple(params)
-        return self._execute(_pg_sql(sql, bool(bound)), bound)
+        rows = self._execute(_pg_sql(sql, bool(bound)), bound)
+        if failpoints.ENABLED:
+            failpoints.hit("db.statement.after", sql=sql)
+        return rows
 
     def _execute(self, sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
         """Run a statement as Postgres takes it (`%s` placeholders: `all` translates its `?`;
@@ -1574,6 +1658,8 @@ class PostgresBackend(Backend):
             # An open made `within` an instant (the break-glass's tries) waits for nothing
             # past it: the schema's lock, the connection, what the open runs.
             left = _left()
+            if failpoints.ENABLED:
+                failpoints.hit("db.session.open", backend=self, lock=True)
             try:
                 direct = migrate_url or url
                 with psycopg.connect(
@@ -1628,8 +1714,12 @@ class PostgresBackend(Backend):
                             migrate=migrate,
                             bound_waits=bound_waits,
                         )
+                        if failpoints.ENABLED:
+                            failpoints.hit("db.commit.before")
                         with _watched(connection, db.client_s):
                             connection.commit()
+                        if failpoints.ENABLED:
+                            failpoints.hit("db.commit.after")
                     except BaseException:
                         _roll_back(connection)
                         raise
@@ -1722,6 +1812,8 @@ class PostgresBackend(Backend):
         the client, which is raised as the driver raised it: whether it committed is unknown."""
         import psycopg
 
+        if failpoints.ENABLED:
+            failpoints.hit("db.session.open", backend=self, lock=lock_key is not None)
         # The waits its work's own time bounds (`_instant_bounds`), as each begins: the wait for
         # a connection, then its transaction's lock and statements. Run out, each is that time's.
         timed: frozenset[str] = frozenset()
@@ -1751,8 +1843,12 @@ class PostgresBackend(Backend):
                 except BaseException:
                     _roll_back(connection)
                     raise
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.before")
                 with _watched(connection, client_s):
                     connection.commit()
+                if failpoints.ENABLED:
+                    failpoints.hit("db.commit.after")
                 if session.changed:  # committed, and it wrote
                     _wrote()
         except psycopg.Error as error:
@@ -1761,6 +1857,7 @@ class PostgresBackend(Backend):
                 raise
             raise _ran_out(busy, timed) from None
 
+    @_observed
     @contextmanager
     def session(self, *, exclusive: bool, long: bool = False) -> Iterator[Session]:
         if exclusive and self.read_only:
@@ -1798,6 +1895,7 @@ class PostgresBackend(Backend):
 
         return isinstance(error, psycopg.errors.ReadOnlySqlTransaction)
 
+    @_observed
     @contextmanager
     def snapshot(self, *, long: bool = False) -> Iterator[Session]:
         # This transaction alone: its first read takes the snapshot every later one reads.

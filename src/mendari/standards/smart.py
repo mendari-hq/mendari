@@ -33,17 +33,17 @@ launch's, never the server's.
 from __future__ import annotations
 
 import base64
-import math
 import os
 import re
 import secrets
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
+from mendari.core import clock
 from mendari.errors import AuthError, FhirError, MendariError, SmartError
+from mendari.providers.base import finite_number
 from mendari.standards import oidc
 from mendari.standards.fhir_client import GuardedHttp, allowed_servers, origin_of
 
@@ -281,12 +281,9 @@ def complete(
                 403,
                 reason="user_type",
             )
-    expires_in = token.get("expires_in")
-    lifetime = (
-        int(expires_in)
-        if isinstance(expires_in, int | float) and math.isfinite(expires_in) and expires_in > 0
-        else 3600
-    )
+    # A number a float holds: an integer of hundreds of digits is JSON too, and no lifetime.
+    expires_in = finite_number(token.get("expires_in"))
+    lifetime = int(expires_in) if expires_in is not None and expires_in > 0 else 3600
     session = {
         "iss": pending["iss"],
         "access_token": access,
@@ -297,7 +294,7 @@ def complete(
         "patient": token["patient"],
         "encounter": token.get("encounter") if isinstance(token.get("encounter"), str) else None,
         "fhir_user": user,
-        "expires_at": int(time.time()) + min(lifetime, 12 * 3600),
+        "expires_at": int(clock.epoch_s()) + min(lifetime, 12 * 3600),
     }
     return session if identity is None else {**session, "identity": identity}
 

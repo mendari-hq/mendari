@@ -19,6 +19,7 @@ from mendari.core.audit._schema import (
     KEYS_CHAIN,
 )
 from mendari.core.db import Session as _Session
+from mendari.core.db import chain_head as read_chain_head
 from mendari.core.phi import key_id
 
 
@@ -79,11 +80,10 @@ class _Chain(_Base):
             for _, payload in entries:
                 if not (isinstance(payload, Mapping) and "org" in payload):
                     raise ValueError(f"a {event} event names its organization: chain it bound")
-        last = db.one("SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1")
-        prev = last["hash"] if last else GENESIS
+        head, created_at = read_chain_head(db, "audit_events")
+        prev = head or GENESIS
         rows = []
         for decision_id, payload in entries:
-            created_at = _now()
             body = _canonical(payload)
             digest = _chain_hash(prev, decision_id, event, body, created_at)
             rows.append((decision_id, event, body, created_at, prev, digest))

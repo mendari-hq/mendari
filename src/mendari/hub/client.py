@@ -64,13 +64,14 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from mendari.core import clock
 from mendari.core.agent import Agent, load_agent
 from mendari.core.https_only import is_https_or_local
 from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
@@ -678,7 +679,7 @@ def origin_record(
         "key_id": meta.get("key_id"),
         "archive_sha256": meta.get("archive_sha256"),
         "digest": meta.get("digest"),
-        "pulled_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "pulled_at": clock.utc_iso("seconds"),
         "yank": meta.get("yank") if isinstance(meta.get("yank"), Mapping) else None,
         "accepted": accepted,
     }

@@ -43,13 +43,13 @@ passed on."""
 from __future__ import annotations
 
 import os
-import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from mendari.core import clock
 from mendari.core.agent import Agent
 from mendari.core.connections import (
     KEEP,
@@ -446,7 +446,7 @@ def _example(agent: Agent) -> tuple[str, dict[str, Any]] | None:
 def _checked(leaf: AgentProvider, inputs: Mapping[str, Any]) -> dict[str, Any]:
     """One `agent` variant asked once, as a decision asks it: whether it answered, how long it
     took, where the answer came from, and the model and version it reports."""
-    started = time.perf_counter()
+    started = clock.perf_counter()
     answered: dict[str, Any] = {"slot": leaf.info.slot, "variant": leaf.info.variant}
     try:
         with decision_deadline(CHECK_DEADLINE_S):
@@ -463,9 +463,9 @@ def _checked(leaf: AgentProvider, inputs: Mapping[str, Any]) -> dict[str, Any]:
             "ok": False,
             "problem": error.code,
             "said": SAID.get(error.code, OTHER),
-            "latency_ms": round((time.perf_counter() - started) * 1000),
+            "latency_ms": round((clock.perf_counter() - started) * 1000),
         }
-    latency = round((time.perf_counter() - started) * 1000)
+    latency = round((clock.perf_counter() - started) * 1000)
     if output.canned is not None:
         return {
             **answered,

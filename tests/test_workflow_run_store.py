@@ -215,7 +215,7 @@ def test_workflow_run_rows_answers_unknown_another_organizations_and_another_age
             for bad in (unknown, in_org_b.id, other_agent.id):
                 with pytest.raises(AgentNotFoundError) as caught:
                     store.workflow_run_rows((bad,), agent_id=triage_agent.id)
-                assert str(caught.value) == f"unknown decision {bad}"
+                assert str(caught.value) == "after[0] names no decision this agent may follow"
 
 
 def test_with_no_organization_set_another_organizations_decision_is_unknown(
@@ -230,7 +230,7 @@ def test_with_no_organization_set_another_organizations_decision_is_unknown(
         assert tenancy.current() is None
         with pytest.raises(AgentNotFoundError) as caught:
             store.workflow_run_rows((in_org_b.id,), agent_id=triage_agent.id)
-        assert str(caught.value) == f"unknown decision {in_org_b.id}"
+        assert str(caught.value) == "after[0] names no decision this agent may follow"
         run_id, rows = store.workflow_run_rows((in_default.id,), agent_id=triage_agent.id)
         assert run_id == in_default.id and len(rows) == 1
 

@@ -3,8 +3,9 @@
 retried and recorded in one place, for the monitor and the quota alert alike.
 
 **What leaves.** Ids, counts and Mendari's own messages: an agent's id, an organization's id, an
-alert's kind, severity and message. Never case text, a remote error body, the webhook's URL or
-the signing secret.
+alert's kind, severity and message; and, where the alert is sent inside a trace, that trace's
+ids (W3C `traceparent`, `core/telemetry.py`). Never case text, a remote error body, the
+webhook's URL or the signing secret.
 
 **Formats** (`MENDARI_ALERT_FORMAT`):
 - `mendari` (the default): JSON with `source`, `delivery` (this alert's id), `event`
@@ -44,12 +45,14 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from mendari.core import clock, failpoints
+from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import MendariError
 
 if TYPE_CHECKING:
@@ -225,7 +228,7 @@ def send(
     if error is not None:
         alerts_logger.warning("an alert to the webhook failed (%s), delivery %s", error, delivery)
     if store is not None:
-        now = datetime.now(UTC)
+        now = clock.utc_now()
         store.record_alert(
             {
                 "id": delivery,
@@ -268,7 +271,7 @@ def send_test(
             sent.id,
             status="failed",
             attempts=sent.attempts,
-            updated_at=datetime.now(UTC).isoformat(),
+            updated_at=clock.utc_now().isoformat(),
             next_attempt_at=None,
             last_status=sent.status,
             last_error=sent.error,
@@ -288,10 +291,10 @@ def retry_due(
     how many were delivered, how many are still to come or failed for good, and how many were
     left for the next run (`deferred`): none is started once `deadline` (a `time.monotonic()`
     value) has passed, and those left stay due."""
-    now = datetime.now(UTC)
+    now = clock.utc_now()
     counts = {"delivered": 0, "pending": 0, "failed": 0, "deferred": 0}
     for row in store.alerts_due(now.isoformat(), limit):
-        if deadline is not None and time.monotonic() >= deadline:
+        if deadline is not None and clock.monotonic() >= deadline:
             counts["deferred"] += 1
             continue
         status, error = _post(settings, row["id"], row["event"], row["body"].encode(), timeout)
@@ -311,17 +314,23 @@ def _post(
 ) -> tuple[int | None, str | None]:
     """One post: its HTTP status (None without an answer) and an error code (None: delivered).
     The code is fixed text, never the answer's body or the URL."""
-    headers = {
-        "content-type": "application/json",
-        "mendari-delivery": delivery,
-        "mendari-event": event,
-    }
+    headers = inject_trace_headers(
+        {
+            "content-type": "application/json",
+            "mendari-delivery": delivery,
+            "mendari-event": event,
+        }
+    )
     if settings.secret is not None:
-        headers["mendari-signature"] = signature(settings.secret, body, int(time.time()))
+        headers["mendari-signature"] = signature(settings.secret, body, int(clock.epoch_s()))
     try:
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.alert.before")
         response = httpx.post(
             settings.webhook, content=body, headers=headers, timeout=timeout, follow_redirects=False
         )
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.alert.after")
     except (httpx.HTTPError, httpx.InvalidURL) as failure:
         return None, type(failure).__name__
     if 200 <= response.status_code < 300:

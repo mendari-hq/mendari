@@ -16,6 +16,9 @@ end. A name is looked up with what remains of it too (`looked_up`: the system's 
 be ended from outside, so the lookup runs on a thread of its own, left to end on its own), and
 each address a name has is tried with what remains.
 
+Every call carries the trace it was made in, where there is one (W3C `traceparent`,
+`core/telemetry.py` `inject_trace_headers`): ids, never anything of the request's own.
+
 Every call of the process goes out through a pool of connections the whole process shares (the
 deployment's client here, and `reach.public_client`). Each holds a connection for every call
 the process may make at once (`size_pools`: a server's slots, `server/capacity.py`
@@ -68,14 +71,15 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC
 from typing import Any
 from urllib.parse import urlparse
 
 import httpcore
 import httpx
 
-from mendari.core import patterns
+from mendari.core import clock, failpoints, patterns
+from mendari.core.telemetry import inject_trace_headers
 from mendari.core.text import well_formed
 from mendari.errors import (
     ConnectionsFull,
@@ -159,7 +163,7 @@ class _Attempt:
     def ends(self) -> float:
         """When its own time is up; it begins at the first time this is asked."""
         if self.began is None:
-            self.began = time.monotonic()
+            self.began = clock.monotonic()
         return self.began + self.timeout_s
 
 
@@ -177,7 +181,7 @@ def _within(timeout: float | None, late: type[Exception]) -> float | None:
     attempt = _ATTEMPT.get()
     if attempt is None:
         return timeout
-    left = deadline.within_stop(attempt.ends()) - time.monotonic()
+    left = deadline.within_stop(attempt.ends()) - clock.monotonic()
     remaining = deadline.remaining()  # the decision's deadline (the drain's, past a stop)
     if remaining is not None:
         left = min(left, remaining)
@@ -779,7 +783,7 @@ def _retry_after(headers: httpx.Headers) -> float | None:
                     continue
                 if parsed_dt.tzinfo is None:
                     parsed_dt = parsed_dt.replace(tzinfo=UTC)
-                value = (parsed_dt - datetime.now(UTC)).total_seconds()
+                value = (parsed_dt - clock.utc_now()).total_seconds()
             else:
                 continue
         if math.isfinite(value):
@@ -806,14 +810,16 @@ def _post_once(
     allowed = deadline.clamp(timeout_s)
     timeout = httpx.Timeout(allowed, pool=0.0)
     own = _Attempt(timeout_s)
-    asked = time.monotonic()
+    asked = clock.monotonic()
     attempt = _ATTEMPT.set(own)
     try:
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.provider.before")
         with session.stream(
             "POST",
             endpoint,
             content=content,
-            headers={**headers, "content-type": "application/json"},
+            headers=inject_trace_headers({**headers, "content-type": "application/json"}),
             timeout=timeout,
         ) as response:
             if own.began is None:
@@ -834,12 +840,14 @@ def _post_once(
             chunks, size = [], 0
             for chunk in response.iter_bytes():
                 deadline.refuse_if_past()  # a slow answer stops at the decision's deadline
-                if time.monotonic() > own.ends():  # and at its own timeout
+                if clock.monotonic() > own.ends():  # and at its own timeout
                     raise ProviderError("timeout", "the answer took longer than its timeout")
                 size += len(chunk)
                 if size > max_bytes:
                     raise ProviderError("invalid_response", "response too large")
                 chunks.append(chunk)
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.provider.after")
     except httpx.HTTPError as error:
         raise _failed(error) from None
     except UnicodeEncodeError:

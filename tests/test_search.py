@@ -157,6 +157,21 @@ def test_an_unsupported_modifier_or_chain_is_always_refused(
     assert refused([(name, "x")], spec, prefer=prefer)[0]["code"] == "not-supported"
 
 
+@pytest.mark.parametrize("prefer", [None, "lenient", "strict"])
+def test_an_unsupported_modifier_is_refused_without_repeating_it(
+    prefer: S.Handling | None,
+) -> None:
+    """Only a strict search names what it was sent, and only a parameter it does not know
+    (ADR-0031, section 3): a modifier is refused by what the parameter takes instead."""
+    for spec, name, takes in (
+        (TASK, "status", "takes no modifier"),
+        (EVENTS, "entity", "takes only :identifier"),
+    ):
+        issue = refused([(f"{name}:{SECRET}", "x")], spec, prefer=prefer)[0]
+        assert issue["code"] == "not-supported"
+        assert issue["diagnostics"] == f"{name}: this modifier is not supported ({takes})"
+
+
 def test_identifier_is_the_one_modifier() -> None:
     for spec, name in ((EVENTS, "entity"), (PROVENANCE, "target")):
         clause = parse([(f"{name}:identifier", "s|abc")], spec).clauses[0]

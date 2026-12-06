@@ -12,10 +12,9 @@ from __future__ import annotations
 import base64
 import json
 import os
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -409,23 +408,6 @@ def test_viewers_never_see_a_note_and_reviewers_do(
 # -- batched chain writes ---------------------------------------------------------------------
 
 
-@pytest.fixture
-def ticking(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
-    """A clock that moves 1 ms per call, and restarts when called, so two chains written alike
-    are byte-identical."""
-    start = datetime(2026, 10, 2, 12, 0, tzinfo=UTC)
-    ticks = [count()]
-
-    def now() -> str:
-        return (start + timedelta(milliseconds=next(ticks[0]))).isoformat(timespec="milliseconds")
-
-    def restart() -> None:
-        ticks[0] = count()
-
-    set_in_store(monkeypatch, "_now", now)
-    return restart
-
-
 def chain(store: AuditStore) -> list[tuple[Any, ...]]:
     with store._db.session(exclusive=False) as db:
         rows = db.all("SELECT * FROM audit_events ORDER BY seq")
@@ -434,17 +416,16 @@ def chain(store: AuditStore) -> list[tuple[Any, ...]]:
 
 
 def test_append_many_writes_the_chain_n_appends_write(
-    db_target: str, tmp_path: Path, ticking: Callable[[], None]
+    db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A deployment's kind: it names no organization, so no row stands behind each subject.
+    set_in_store(monkeypatch, "_now", lambda: "2026-10-02T12:00:00.000+00:00")
     entries = [(f"d-{i}", {"inputs": i}) for i in range(7)]
     one_by_one = AuditStore(tmp_path / "single.db")
     batched = AuditStore(db_target)
-    ticking()
     with one_by_one._db.session(exclusive=True) as db:
         for decision_id, payload in entries:
             one_by_one._append(db, decision_id, "retention.purged", payload)
-    ticking()
     with batched._db.session(exclusive=True) as db:
         written = batched._append_many(db, "retention.purged", entries)
     assert chain(batched) == chain(one_by_one)
@@ -457,6 +438,7 @@ def test_append_many_writes_the_chain_n_appends_write(
 class _Counted(Session):
     def __init__(self, inner: Session, seen: list[str]):
         self.inner, self.seen = inner, seen
+        self.kind = inner.kind
         self.exclusive = inner.exclusive  # the chain is appended to in an exclusive one only
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:

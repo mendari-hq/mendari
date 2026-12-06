@@ -124,6 +124,7 @@ from mendari.core.audit._schema import (
     KEYS_CHAIN,
     KNOWN,
     MACHINE_ROLES,
+    MONITOR_KEPT_DAYS,
     NOTICE_EVENT,
     PERSON_KINDS,
     PROTECTED,

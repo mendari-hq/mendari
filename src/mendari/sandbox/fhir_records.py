@@ -12,9 +12,10 @@ carries the case id as an identifier, which is how a site's labels are joined ba
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
+from mendari.core import clock
 from mendari.sandbox.code_systems import CASE_SYSTEM, CHANNEL_SYSTEM, SANDBOX_TAG
 
 US_CORE = "http://hl7.org/fhir/us/core/StructureDefinition/"
@@ -25,7 +26,7 @@ def message_entries(record: dict[str, Any], now: datetime | None = None) -> list
     """One portal message: a Patient and the in-progress Communication, sent `now` (default:
     the current time). The case's `input.message` gives the body, and a subject and a channel
     when it has them; `input.patient`, when the case has one, an age band and a language."""
-    now = now or datetime.now(UTC)
+    now = now or clock.utc_now()
     message = record["input"]["message"]
     info = record["input"].get("patient", {})
     birth_year = now.year - _AGE_FOR_BAND.get(info.get("age_band", ""), 45)

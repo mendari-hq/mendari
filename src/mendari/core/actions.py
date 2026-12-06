@@ -21,14 +21,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from jsonschema.protocols import Validator
 
-from mendari.core import input_schema
+from mendari.core import ids, input_schema
 from mendari.core.agent import not_json
 from mendari.core.patterns import OutOfTime
 from mendari.core.spec import ActionSpec, AgentManifest, Effect
@@ -183,7 +182,7 @@ class Asked:
 
 
 def new_id() -> str:
-    return str(uuid.uuid4())
+    return str(ids.uuid4())
 
 
 def canonical(value: Any) -> str:

@@ -17,9 +17,8 @@ import hmac
 import logging
 import math
 import secrets
-import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -238,7 +237,7 @@ def add_scheduled_routes(
 
     def monitor_each_organization() -> dict[str, Any]:
         """What the scheduled monitor does (`scheduled_monitor`), and its answer."""
-        started = time.monotonic()
+        started = clock.monotonic()
         webhook = alerts
         if webhook is not None:
             try:
@@ -261,7 +260,7 @@ def add_scheduled_routes(
             orgs = orgs[first:] + orgs[:first]
         store.list_monitoring(day, orgs)
         run = secrets.token_hex(8)  # this run, as its claims name it
-        claims_end = datetime.now(UTC) - timedelta(seconds=MONITOR_CLAIM_SECONDS)
+        claims_end = clock.utc_now() - timedelta(seconds=MONITOR_CLAIM_SECONDS)
         stale_before = claims_end.isoformat(timespec="milliseconds")
         not_reached = 0
         # The day's organizations not monitored yet, in today's order (one listed earlier in
@@ -269,7 +268,7 @@ def add_scheduled_routes(
         pending = set(store.monitoring_left(day))
         order = [org for org in orgs if org in pending] + sorted(pending.difference(orgs))
         for org in order:
-            if time.monotonic() - started > MONITOR_SECONDS:
+            if clock.monotonic() - started > MONITOR_SECONDS:
                 not_reached += 1
                 continue
             if not store.claim_monitoring(day, org, run, stale_before=stale_before):

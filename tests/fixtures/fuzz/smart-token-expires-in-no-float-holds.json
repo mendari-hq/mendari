@@ -1,0 +1,23 @@
+{
+  "target": "standards.smart_token_response",
+  "input": {
+    "tuple": [
+      {
+        "json": {
+          "token_type": "Bearer",
+          "access_token": "synthetic-access-token",
+          "patient": "p1",
+          "expires_in": 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+        }
+      },
+      {
+        "json": false
+      },
+      {
+        "json": false
+      }
+    ]
+  },
+  "found": "OverflowError: an authorization server's token response whose expires_in is an integer no float holds, checked with math.isfinite, where a launch documents SmartError or a session",
+  "fixed": "standards/smart.py complete: expires_in is read through providers/base.py finite_number; one that is no number is the default hour"
+}
