@@ -26,6 +26,7 @@ from mendari.core.audit._schema import (
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Session as _Session
 from mendari.core.db import connect, repeatable
+from mendari.core.nesting import MAX_DEPTH, loads
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.rate_buckets import RateBuckets
 from mendari.errors import MendariError, WriterFenced, WritesRefused
@@ -65,6 +66,16 @@ def _just_after(stamp: str) -> str:
 
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _record(text: str) -> Any:
+    """A decision's record as its row keeps it, for everything that reads one to show it or to
+    decide by it: a record kept before inputs were bounded in depth (`core/nesting.py`) may
+    hold an input no renderer takes, and reads with that input down to the bound (one level
+    more for the record around it: an input within the bound reads whole), whatever its depth
+    (`nesting.loads`). The chain's own check parses the row itself (`_verify.py`): a record's
+    hash is of what was kept."""
+    return loads(text, MAX_DEPTH + 1)
 
 
 class _Base(RateBuckets):

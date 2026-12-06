@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from mendari.core import clock
-from mendari.core.audit._base import _canonical, _now, _sha
+from mendari.core.audit._base import _canonical, _now, _record, _sha
 from mendari.core.audit._chain import _chain_hash
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._schema import (
@@ -219,7 +220,7 @@ class _Verification(_Notes):
             columns = f"{', '.join(_DECISION_CHAINED)}, review_status, record, org{extra}"
             # From a checkpoint, only the decisions the events read name (page by page, below).
             decided = db.all(f"SELECT {columns} FROM decisions") if start is None else []
-            records = {row["id"]: json.loads(row["record"]) for row in decided}
+            records = {row["id"]: _kept(row["record"]) for row in decided}
             rows_of = {row["id"]: row for row in decided}
             owners = {row["id"]: row["org"] for row in decided}
             subjects = _subject_orgs(db)
@@ -484,7 +485,7 @@ def _chain_break(
         return {"broken_at": event["seq"], "reason": "checkpoint"}
     if event["event"] == "decision.created":
         record = records.get(event["decision_id"])
-        if record is None or json.loads(event["payload"])["record_sha256"] != _sha(record):
+        if record is None or json.loads(event["payload"])["record_sha256"] != _kept_sha(record):
             return {"broken_at": event["seq"]}
         row = rows_of[event["decision_id"]]
         if not _row_as_chained(row, record):
@@ -532,7 +533,7 @@ def _load_decisions(
         batch = ids[at : at + _VERIFY_BATCH]
         marks = ", ".join("?" for _ in batch)
         for row in db.all(f"SELECT {columns} FROM decisions WHERE id IN ({marks})", tuple(batch)):
-            records[row["id"]] = json.loads(row["record"])
+            records[row["id"]] = _kept(row["record"])
             rows_of[row["id"]] = row
             owners[row["id"]] = row["org"]
 
@@ -616,6 +617,29 @@ def _workflow_run_as_chained(
         if created is not None and parent_id not in created:
             return False
     return True
+
+
+class _ReadAsText(dict[str, Any]):
+    """A decision's record this interpreter's parser cannot read whole (nested deeper than it
+    reads: kept by another, before inputs were bounded in depth), read down to the bound, with
+    the hash of its text. What `record` writes is the canonical form its hash is taken of, so
+    the text's hash is the record's, and a changed row still fails."""
+
+    kept_sha256 = ""
+
+
+def _kept(text: str) -> Any:
+    """A decision's record for the chain's check: whole, as its hash is of all that was kept."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        cut = _ReadAsText(_record(text))
+        cut.kept_sha256 = hashlib.sha256(text.encode()).hexdigest()
+        return cut
+
+
+def _kept_sha(record: Any) -> str:
+    return record.kept_sha256 if isinstance(record, _ReadAsText) else _sha(record)
 
 
 def _row_as_chained(row: Mapping[str, Any], record: Any) -> bool:

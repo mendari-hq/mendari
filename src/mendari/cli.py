@@ -3615,7 +3615,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
     # Decisions are recorded under the PHI mode set here, as `mendari decide --db` records them.
     with AuditStore(args.db or ":memory:", phi=phi_policy()) as store:
-        serve(McpServer(store), sys.stdin, sys.stdout)
+        # Its bytes, where it has any: each line is read as UTF-8 on its own (`mcp.serve`).
+        serve(McpServer(store), getattr(sys.stdin, "buffer", sys.stdin), sys.stdout)
     return 0
 
 

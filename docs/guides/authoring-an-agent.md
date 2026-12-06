@@ -504,8 +504,10 @@ in a secure environment) and read every misclassified case:
 The template's `rules` variant answers with keyword patterns that work offline and explain every
 answer: each matching pattern adds its weight to a label's score, and `negatable: true` means
 "no chest pain" does not count. Patterns are Python regular expressions matched with case
-ignored, at most 2,000 characters each and 500 in a manifest; keep them simple, since `re` has
-no time limit. Text is read in its plain form first (curly apostrophes, no-break spaces and the
+ignored, at most 2,000 characters each and 500 in a manifest, their classes' ranges naming at
+most 1,000,000 characters in all (`[\u0000-\uffff]` names 65,536: say what a class leaves out,
+`[^...]`, instead of a range of nearly everything); keep them simple, since `re` has no time
+limit. Text is read in its plain form first (curly apostrophes, no-break spaces and the
 like become a keyboard's characters; [the spec, §5.3](../spec/agent-manifest.md#53-the-plain-form),
 lists what changes). An agent from a registry or an agent store runs its patterns on RE2:
 see [Patterns run on RE2](#patterns-run-on-re2).
@@ -583,6 +585,11 @@ matches a Greek `ι`. Two things differ:
   the characters, classes and `.`s it holds, each as often as a count repeats it (`a{1,50}` is
   50, `a{5,}` is 5, `\w+` and `x*` are 1, `(?:ab|cd){1,10}` is 40), so RE2's time on each
   character grows with it;
+- one pattern makes at most **3,000 copies** of its parts, anchors and boundaries counted too
+  (`(?:\bno\b ?){1,10}` is 50), and is at most **1,000,000 characters** once written out for
+  RE2 (a `\w` or `\W` is about 12,000 wherever it stands: write `\w{3}`, which writes it once,
+  for `\w\w\w`): RE2's time to compile a pattern grows with its copies, and compiling holds
+  the server, so a pattern past either is refused by reading it, before anything is compiled;
 - its patterns and its schema's checks, together, take at most **one second** of CPU in a
   decision: past that its rules or its schema check stop and the decision abstains, for a
   person (the error `time_budget`; `mendari test` says so), or, when the schema had already
