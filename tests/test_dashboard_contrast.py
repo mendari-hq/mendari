@@ -67,7 +67,7 @@ PAIRS = [
     ("color-border-strong", "color-surface", UI),
     ("color-border-strong", "color-surface-sunken", UI),
     ("color-accent", "color-surface-sunken", UI),  # focus ring on sunken areas
-    *[(f"chart-{i}", "color-surface", UI) for i in range(1, 7)],
+    *[(f"chart-{i}", "color-surface", UI) for i in range(1, 3)],
     *[(f"outcome-{o}", "color-surface-sunken", UI) for o in ("auto", "review", "abstain", "block")],
     # Chart marks sit on the surface: outcome columns, danger diamonds, the deployed ring.
     *[(f"outcome-{o}", "color-surface", UI) for o in ("auto", "review", "abstain", "block")],

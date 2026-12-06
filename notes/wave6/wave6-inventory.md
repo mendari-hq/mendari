@@ -362,18 +362,20 @@ files test removed features or compatibility and are deleted in place.
 **Browser subtotal (35 files, 377 functions):** 20 files / 284 functions rewritten, 12 / 61
 kept, 3 / 32 deleted.
 
-### 1.15 Scripts (50 files)
+### 1.15 Scripts (50 files at the time; `make-favicon` removed since)
 
 **KEEP:** `audit_fhir_sample`, `build_notice`, `check_{dco, doc_snippets, excluded,
 image_licences, licences, release, sdist, site_notice, snomed}`, `demo_agent_data`,
 `doc_blocks`, `fhir_output_sample` (fixture flags → F1, F3), `fhir_packages{.py,.lock}` (Da
 Vinci, CDex, HRex, CARIN and PAS lines out with G4), `fhir_r4_schema`, `fhir_terminology`,
 `fhir_validate`, `hub_seed`, `image_{licence_texts, notices, sources}`, `inferno_check`,
-`inferno_scripted_inputs` (CRD out), `inferno_session`, `make-favicon`, `mkdocs_hooks`,
+`inferno_scripted_inputs` (CRD out), `inferno_session`, `mkdocs_hooks`,
 `neon_preview_cleanup`, `plant_fake_secret.sh`, `provider_config_schema`,
 `r4_search_parameters`, `run_quickstart`, `sample_agent`, `sandbox_fhir_sample`,
 `secret_scan{,_control}.sh`, `shown_fixture`, `status_checks`, `task_fhir_sample`,
 `us_core_subset`, `vendor_docs_ui`, `zap_check`.
+
+**REMOVED SINCE:** `make-favicon` (kept here at the time; later deleted as dead code).
 
 **RENAME:** `changed_packs.py` → `changed_agents.py`, `pack_gate.py` → `agent_gate.py`.
 
@@ -765,7 +767,7 @@ read.
 `package` and every word that begins with it (`packages`, `packaged`, `packaging`,
 `PackageBundle`, `questionnaire-package`, `packagedMedicinalProduct`); `packet`/`packets`;
 `unpack`/`unpacked`/`unpacks` (with `un` starting the word or after `_`); `backpack`;
-`struct.pack` (`scripts/make-favicon.py`).
+`struct.pack` (`scripts/make-favicon.py`, removed since, as dead code).
 
 Rename `repack` (`tests/test_archive.py`), "re-packed" (`scripts/fhir_r4_schema.py:7,76`) and the
 local `packed` (`test_two_organizations.py:739`, `test_evalset_leaks.py:1233`).

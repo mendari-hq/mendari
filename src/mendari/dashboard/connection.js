@@ -14,7 +14,7 @@ import { $, actionDialog, api, esc, icon, may, time, toast, toastError, whileBus
 
 const agentPath = (agentId) => `/api/connections/${agentId.split("/").map(encodeURIComponent).join("/")}`;
 
-export const readConnection = (agentId) => api(agentPath(agentId));
+const readConnection = (agentId) => api(agentPath(agentId));
 
 // Where an agent's answers come from now, in a few words, for a list and a badge.
 export function connectionWords(c) {
@@ -71,7 +71,7 @@ function rules(c) {
 }
 
 // The panel's HTML for one agent's state (`GET /api/connections/<agent>`).
-export function connectionHtml(c, { heading = "h3" } = {}) {
+function connectionHtml(c, { heading = "h3" } = {}) {
   if (!c.applies) {
     return `<p class="prose">This agent decides on this server, with rules and local models: it has no service to connect.</p>`;
   }
@@ -124,7 +124,7 @@ function resultHtml(found) {
 
 // Wire a panel `connectionHtml` made for `agentId`, inside `root`; `changed()` runs after the
 // connection was saved or cleared, to show it again.
-export function wireConnection(root, agentId, changed) {
+function wireConnection(root, agentId, changed) {
   const panel = root.querySelector("[data-connection]");
   if (!panel) return;
   const form = panel.querySelector("[data-connection-form]");

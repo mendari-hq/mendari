@@ -62,8 +62,6 @@ BILL = {"message": {"body": "Why was I charged twice this month?"}}
 UNPLACED = {"message": {"body": "I am not sure who to ask about my visit last week."}}
 # BLOCK (rule `abusive-message`):
 ABUSIVE = {"message": {"body": "You people are useless."}}
-# BLOCK: the input schema refuses it.
-BLANK = {"message": {"body": ""}}
 
 # A synthetic message as an EHR sends it: the triage fixture's FHIR mapping reads the
 # Communication (its topic, its text and its channel) and not the Patient beside it. Its text is
