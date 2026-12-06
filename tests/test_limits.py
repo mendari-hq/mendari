@@ -19,6 +19,9 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from hypothesis import HealthCheck, given
+from hypothesis import settings as property_settings
+from hypothesis import strategies as st
 from starlette.routing import Route
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -31,11 +34,13 @@ from mendari.core.decision import CallBudget, Decision
 from mendari.errors import MendariError, ProviderError
 from mendari.providers import llm
 from mendari.server import auth as auth_module
+from mendari.server import limits as limits_module
 from mendari.server.app import create_app, error_response, quota_alert
 from mendari.server.auth import permission_for
 from mendari.server.limits import (
     DEFAULT_RATES,
     Limiter,
+    LimitSettings,
     Rate,
     client_ip_source,
     limit_settings,
@@ -225,6 +230,115 @@ def test_a_weighted_take_counts_all_or_nothing(store: AuditStore) -> None:
     assert take("big", 1000, 3000, start, cost=4) == 1000
     assert store.rate_peek("big", 1000, 3000, start) is None
     assert take("big", 1000, 3000, start, cost=3) is None
+
+
+class _Gcra:
+    """The model `rate_take` holds to, on one bucket: admitted when, with it, the bucket runs
+    at most `tolerance` ahead of now; each admitted request moves `tat` one interval on."""
+
+    def __init__(self, interval: int, tolerance: int):
+        self.interval, self.tolerance = interval, tolerance
+        self.tat: int | None = None
+
+    def take(self, now: int, cost: int) -> int | None:
+        step = self.interval * cost
+        tat = now if self.tat is None else max(self.tat, now)
+        wait = tat + step - self.tolerance - now  # more than the burst: always over 0
+        if wait > 0:
+            return wait
+        self.tat = tat + step
+        return None
+
+
+def _within_the_rate(admitted: list[tuple[int, int]], rate: Rate) -> bool:
+    """Whether every run of admitted requests (time, how many) holds `count` a `seconds` past
+    the burst: from the first's time to the last's, at most `count * span / seconds` more."""
+    for first in range(len(admitted)):
+        taken = 0
+        for last in range(first, len(admitted)):
+            taken += admitted[last][1]
+            span = admitted[last][0] - admitted[first][0]
+            if (taken - rate.burst) * rate.seconds * 1000 > span * rate.count:
+                return False
+    return True
+
+
+_bucket_names = iter(range(10**9))
+
+
+@property_settings(
+    max_examples=60,
+    deadline=None,
+    database=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],  # a bucket of its own each
+)
+@given(
+    count=st.integers(min_value=1, max_value=3_000),  # an interval of a third of a ms and up
+    seconds=st.sampled_from([1, 2, 7, 60]),
+    burst=st.integers(min_value=1, max_value=5),
+    data=st.data(),
+)
+def test_a_bucket_is_its_model_and_never_admits_more_than_its_rate(
+    store: AuditStore, count: int, seconds: int, burst: int, data: st.DataObject
+) -> None:
+    """The store's statement against the model (`_Gcra`), take by take, and what both admit
+    against the rate: never more than `count` a `seconds` past the burst, over any span."""
+    rate = Rate(count, seconds, burst)
+    gaps = st.integers(min_value=0, max_value=2 * rate.interval_ms)
+    takes = data.draw(st.lists(st.tuples(gaps, st.integers(1, 3)), min_size=1, max_size=40))
+    model, bucket = _Gcra(rate.interval_ms, rate.tolerance_ms), f"model-{next(_bucket_names)}"
+    now, admitted = 1_800_000_000_000, []
+    for gap, cost in takes:
+        now += gap
+        answer = store.rate_take(bucket, rate.interval_ms, rate.tolerance_ms, now, cost)
+        expected = model.take(now, cost)
+        assert answer == expected, (now, cost)
+        if answer is None:
+            admitted.append((now, cost))
+    assert _within_the_rate(admitted, rate)
+
+
+def test_a_rate_that_does_not_divide_its_period_admits_no_more_than_it_says(
+    store: AuditStore,
+) -> None:
+    """`700/s:1`: an interval of 1.43 ms, rounded to 1, admitted 1,000 a second (10,000 in 10 s
+    where 7,001 is the most). Rounded up, to 2: 500, never more than 700 a second."""
+    rate = Rate(700, 1, 1)
+    assert (rate.interval_ms, Rate(3, 1, 1).interval_ms, Rate(2, 1, 1).interval_ms) == (2, 334, 500)
+    assert all(r.interval_ms * r.count == r.seconds * 1000 for r in DEFAULT_RATES.values())
+    start, admitted = 1_800_000_000_000, []
+    for now in range(start, start + 1000):
+        while store.rate_take("dense", rate.interval_ms, rate.tolerance_ms, now) is None:
+            admitted.append((now, 1))
+    assert len(admitted) == 500 and _within_the_rate(admitted, rate)
+
+
+def test_a_purge_by_an_instance_whose_clock_runs_ahead_gives_no_bucket_its_burst_again(
+    store: AuditStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two instances, one clock 200 ms ahead of the other's (`10/s:2`, 200 ms of burst): the
+    one ahead purges every hundred takes, and a bucket just emptied on its clock is still full
+    on the other's. Purged only once empty for `PURGE_MARGIN_MS`, it keeps its count: the
+    slower instance admits its burst at one instant, never more, however often the other
+    purges (it admitted 10 in five purges)."""
+    settings_ = LimitSettings(mode="on", rates={"decide": Rate(10, 1, 2)})
+    slow, fast = Limiter(store, settings_), Limiter(store, settings_)
+    now = [1_900_000_000_000]
+    monkeypatch.setattr(limits_module, "_now_ms", lambda: now[0])
+    admitted = 0
+    for _ in range(5):
+        now[0] = 1_900_000_000_000
+        admitted += sum(slow.hit("decide", "victim") is None for _ in range(3))
+        now[0] = 1_900_000_000_000 + 200
+        for other in range(limits_module.PURGE_EVERY):
+            fast.hit("decide", f"other{other}")
+    assert admitted == 2
+    # Once empty for the margin, a bucket is purged.
+    now[0] += limits_module.PURGE_MARGIN_MS + 1_000
+    for other in range(limits_module.PURGE_EVERY):
+        fast.hit("decide", f"later{other}")
+    with store._db.session(exclusive=False) as session:
+        assert session.one("SELECT bucket FROM rate_limits WHERE bucket = 'decide|victim'") is None
 
 
 def test_sixteen_threads_never_exceed_the_limit(db_target: str) -> None:

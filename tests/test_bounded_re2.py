@@ -15,13 +15,16 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from jsonschema import Draft202012Validator
 
 from mendari import Decision, load_agent
-from mendari.core import input_schema, patterns
+from mendari.core import caps, input_schema, patterns, re2_syntax
 from mendari.core.agent import authored_patterns
 from mendari.core.re2_syntax import translate
 from mendari.core.registry import SearchPath, discover
@@ -32,10 +35,11 @@ from tests.support.engine import RULES, SCHEMA, SORTER_ID, pulled, sorter
 from tests.support.timing import time_bound
 
 # Patterns that backtrack on `re` (seconds to hours on these texts), with a text that makes
-# them: the classic shapes, the probe's own slow pattern, and the last check's findings.
+# them: the classic shapes (ending `\Z`, and counting `+`, as a rule on RE2 must:
+# `re2_syntax.each_match`), the probe's own slow pattern, and the last check's findings.
 SLOW = [
-    (r"(a+)+$", "a" * 9_999 + "!"),
-    (r"(\w+\s?)*$", "word " * 1_999 + "!"),
+    (r"(a+)+\Z", "a" * 9_999 + "!"),
+    (r"(\w+\s?)+\Z", "word " * 1_999 + "!"),
     (r"(?:01){0,450}(?:01){0,450}(?:01){0,450}x", "01" * 5_000),  # size 2,701: under the cap
     (r"\bno\b.{0,300}\bno\b.{0,300}\bno\b.{0,300}\bfever\b", "no " * 3_333),
     (r"x.{0,1000}x.{0,1000}y", "x" * 10_000),
@@ -71,16 +75,22 @@ def bounded_agent(
     rules: Sequence[str] = (),
     schema: dict[str, Any] | None = None,
     agent_id: str = SORTER_ID,
+    negatable: bool = False,
+    negation_cues: Sequence[str] = (),
 ) -> Path:
-    """The synthetic sorter under `base`, with `rules` as its billing patterns, its message up to
-    10,000 characters, and `schema` merged into the message's schema. Loaded with `pulled`, it
-    runs on the bounded engine; with `load_agent`, it is the deployment's own."""
+    """The synthetic sorter under `base`, with `rules` as its billing patterns (each
+    `negatable` as given, the agent's `negation_cues` these), its message up to 10,000
+    characters, and `schema` merged into the message's schema. Loaded with `pulled`, it runs on
+    the bounded engine; with `load_agent`, it is the deployment's own."""
 
     def billing(config: dict[str, Any]) -> None:
         if rules:
             config["questions"]["topic"]["labels"]["billing"] = [
-                {"name": f"p{i}", "pattern": text, "weight": 8} for i, text in enumerate(rules)
+                {"name": f"p{i}", "pattern": text, "weight": 8, "negatable": negatable}
+                for i, text in enumerate(rules)
             ]
+        if negation_cues:
+            config["negation_cues"] = list(negation_cues)
 
     def message(document: dict[str, Any]) -> None:
         document["properties"]["message"]["maxLength"] = 10_000
@@ -525,3 +535,268 @@ def test_every_maintained_pattern_means_the_same_on_re2() -> None:
     assert compared == len(cases) > 40
     # Each agent's patterns are among them.
     assert {agent_id for agent_id, *_ in cases} == {agent.id for agent in maintained_agents()}
+
+
+# -- parity with `re`: an empty text, a scoped `(?a:...)`, and match after match ------------------
+
+# A `\B` that may be met in an empty text: `re` finds no `\B` there (before Python 3.14), RE2 did,
+# so each matched "" on RE2 only, and a schema's `pattern: "\\B"` let an empty value through.
+EMPTY_TEXT_NON_BOUNDARY = [r"\B", r"a*\B", r"\Ba*", r"x?\B", r"^\B$", r"\B\Z", r"(?:\B)", r"\B|x"]
+# Beside a character the pattern must match there, it is met in no empty text.
+NON_BOUNDARY_BESIDE_A_CHARACTER = [r"\Bitis", r"\w\B\w", r"(?:\B)?x", r"x*\Bx", r"(?:a\B|b)c"]
+
+
+@pytest.mark.parametrize("pattern", EMPTY_TEXT_NON_BOUNDARY)
+def test_a_non_boundary_an_empty_text_may_meet_is_refused_on_re2(
+    tmp_path: Path, pattern: str
+) -> None:
+    assert re.search(pattern, "") is None or sys.version_info >= (3, 14)
+    problem = patterns.problem(pattern, bounded=True)
+    assert problem is not None and problem.startswith("uses \\B where the text may be empty")
+    assert "\\Bitis" in problem
+    with pytest.raises(AgentValidationError, match="where the text may be empty"):
+        pulled(bounded_agent(tmp_path, schema={"pattern": pattern}))
+
+
+@pytest.mark.parametrize("pattern", NON_BOUNDARY_BESIDE_A_CHARACTER)
+def test_a_non_boundary_beside_a_character_runs_on_re2(pattern: str) -> None:
+    assert patterns.problem(pattern, bounded=True) is None
+    for text in ["", "x", "xx", "itis", "arthritis", "ab c", "ac", "bc", "aac"]:
+        assert patterns.search(pattern, text, bounded=True) is (
+            re.search(pattern, text) is not None
+        )
+
+
+# Classes `(?a:...)` makes match more than they do in Unicode: `re`'s search skips to where a
+# match may begin by the class read as Unicode, and its match reads it as ASCII, so
+# `re.search(r"(?a:\S)", "\xa0")` found nothing and RE2 (ASCII throughout) matched.
+SCOPED_ASCII = [
+    (r"(?a:\S)", "\xa0"),
+    (r"(?a:\W)", "é"),
+    (r"(?a:\D)", "٣"),
+    (r"(?a:[\S])", "\u3000"),
+    (r"(?a:[^\s])", "\x85"),
+    (r"(?a:[^x\s])", "\xa0"),
+    (r"(?a:x|\S)", "\xa0"),
+    (r"(?:(?a:\S))", "\x1c"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "text"), SCOPED_ASCII)
+def test_a_class_a_scoped_ascii_widens_is_refused_on_re2(pattern: str, text: str) -> None:
+    assert re.search(pattern, text) is None and re.compile(pattern).match(text) is not None
+    problem = patterns.problem(pattern, bounded=True)
+    assert problem is not None and "inside (?a:...)" in problem and "(?a) at the start" in problem
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        *(r"(?a)\S", r"(?a)[^\s]", r"(?a:\s)", r"(?a:\w)", r"(?a:\d)", r"(?a:[^\S])"),
+        # Classes whose categories, weighed together, are narrower in ASCII or the same.
+        *(r"(?a:[^\W\d])", r"(?a:[\S\s])", r"(?a:[^\W\s])", r"(?a:[\w\W])"),
+    ],
+)
+def test_ascii_for_the_whole_pattern_or_a_class_it_narrows_runs_on_re2(pattern: str) -> None:
+    assert patterns.problem(pattern, bounded=True) is None
+    found = patterns.compile(pattern, bounded=True)
+    for character in ["\xa0", "\x85", "\x1c", "\u3000", "é", "٣", "a", " ", "_", "7"]:
+        assert (found.search(character) is None) is (re.search(pattern, character) is None)
+
+
+def _reader(cues: Sequence[str], window: int) -> RulesProvider:
+    """A rules provider with only what `_matches` reads: its negation cues and window."""
+    provider = object.__new__(RulesProvider)
+    provider.rules = cast(Any, SimpleNamespace(negation_window=window))
+    cue = "|".join(map(re.escape, cues))
+    provider._negation = re.compile(rf"\b(?:{cue})\b", re.I)
+    return provider
+
+
+# (pattern, text, what is said): matches `re` and RE2 started in other places, so that a negation
+# cue could come before every match on one and not on the other (the survey's cases): an empty
+# match (`re` looks again at the same place, RE2 a character on), a count of what may match
+# nothing (RE2 ends it elsewhere), and a `$` (`re` stops before a newline that ends the text).
+EACH_MATCH = [
+    (r"\b(?:|no\.)", "no.", "may match no characters at all"),
+    (r"(?:K|^|\W)*", ".K", "may match no characters at all"),
+    (r"(?:(?:.)??)+\W|\w", "xxx noxbut ", "repeats something that may match no"),
+    (r"(?:(?: )*(?:\W)??){0,2}\s", ".  ", "repeats something that may match no"),
+    (r"a$|\n", "no a\n", "uses $ in a rule"),
+]
+
+
+@pytest.mark.parametrize(("pattern", "text", "says"), EACH_MATCH)
+def test_a_rule_whose_matches_re2_would_start_elsewhere_is_refused(
+    tmp_path: Path, pattern: str, text: str, says: str
+) -> None:
+    flags = patterns.RULES_FLAGS
+    on_re, on_re2 = re.compile(pattern, flags), patterns.compile(pattern, flags, bounded=True)
+    assert {m.start() for m in on_re.finditer(text)} != {m.start() for m in on_re2.finditer(text)}
+    assert patterns.problem(pattern, flags, bounded=True) is None  # it runs, alone
+    problem = re2_syntax.each_match(pattern, flags)
+    assert problem is not None and problem.startswith(says)
+    cues = ["no", "but"]
+    with pytest.raises(AgentValidationError) as raised:
+        pulled(bounded_agent(tmp_path, rules=[pattern], negatable=True, negation_cues=cues))
+    assert raised.value.problems == [f"{RULES}: questions.topic.labels.billing[0] (p0): {problem}"]
+    local = tmp_path / "local"
+    load_agent(bounded_agent(local, rules=[pattern], agent_id="local/sorter", negatable=True))
+    # A schema reads only whether a pattern matches, where the two engines agree.
+    assert patterns.problem(pattern, bounded=True) is None
+
+
+@pytest.mark.parametrize(
+    "pattern", [r"pain$", r"invoice$", *(pattern for pattern, _, _ in EACH_MATCH)]
+)
+@pytest.mark.parametrize(
+    ("negatable", "cues"), [(False, ["no", "but"]), (True, []), (False, [])], ids=str
+)
+def test_a_rule_that_reads_no_negation_cue_keeps_what_re2_reads_alike(
+    tmp_path: Path, pattern: str, negatable: bool, cues: list[str]
+) -> None:
+    """A rule not negatable, or an agent with no negation cues, reads only whether the pattern
+    matches at all (`_matches` returns at the first match), where RE2 and `re` agree: such a
+    rule loads, as it did before the check of where each match starts."""
+    agent = pulled(
+        bounded_agent(tmp_path, rules=[pattern], negatable=negatable, negation_cues=cues)
+    )
+    assert agent.bounded
+    flags = patterns.RULES_FLAGS
+    found = patterns.compile(pattern, flags, bounded=True)
+    reader = _reader(cues or ["no"], 40)
+    if not cues:
+        reader._negation = None
+    for text in ["", "my invoice", "my invoice\n", "invoice\ninvoice", "pain\n", "no.", ".K"]:
+        assert (found.search(text) is None) is (re.search(pattern, text, flags) is None)
+        on_re = re.compile(pattern, flags)
+        assert reader._matches(found, text, negatable) is reader._matches(on_re, text, negatable)
+
+
+def test_a_negatable_rule_in_quotes_is_read_as_the_provider_reads_it(tmp_path: Path) -> None:
+    """`negatable: "true"` is negatable to the provider (pydantic reads it so), and so to the
+    check: the check never reads a rule as reading no cue where the provider reads one."""
+
+    def quoted(config: dict[str, Any]) -> None:
+        config["negation_cues"] = ["no"]
+        config["questions"]["topic"]["labels"]["billing"] = [
+            {"name": "p0", "pattern": "pain$", "weight": 8, "negatable": "true"}
+        ]
+
+    with pytest.raises(AgentValidationError, match=r"uses \$ in a rule"):
+        pulled(sorter(tmp_path, rules=quoted))
+
+
+@pytest.mark.parametrize(("negatable", "checked"), [(True, True), ("yes", True), ("maybe", False)])
+def test_the_check_reads_negatable_as_the_provider_does(negatable: Any, checked: bool) -> None:
+    """A value the provider reads as a truth value is read so; one it refuses (`"maybe"`) is
+    left to the provider, which says what is wrong with it."""
+    rule = {"name": "p", "pattern": "pain$", "weight": 1, "negatable": negatable}
+    rules = {"negation_cues": ["no"], "questions": {"q": {"labels": {"a": [rule]}}}}
+    assert bool(caps.rules_problems(RULES, rules)) is checked
+
+
+def test_a_pattern_re_refuses_is_left_to_the_check_that_says_why() -> None:
+    assert re2_syntax.each_match("(", patterns.RULES_FLAGS) is None
+    assert patterns.problem("(", patterns.RULES_FLAGS, bounded=True) is not None
+    assert re2_syntax.each_match(r"(?:no )?pain(?m:$)", patterns.RULES_FLAGS) is None
+    # One RE2 cannot run at all is told that first, not that it may match nothing.
+    assert re2_syntax.each_match(r"(?=pain)", patterns.RULES_FLAGS) is None
+
+
+# A `\B` beside what RE2 cannot run at all: the author is told of that first, not of the `\B`
+# alone, whose fix would leave a pattern still refused.
+@pytest.mark.parametrize(
+    ("pattern", "says"),
+    [
+        (r"\B(?!x)", "negative lookahead"),
+        (r"(?=x)\B", "lookahead"),
+        (r"a++\B", "possessive quantifier"),
+        (r"(?>a)\B", "atomic group"),
+    ],
+)
+def test_what_re2_cannot_run_is_said_before_a_non_boundary(pattern: str, says: str) -> None:
+    problem = patterns.problem(pattern, bounded=True)
+    assert problem is not None and says in problem and "\\B where" not in problem
+
+
+# What each refusal suggests writing instead is itself accepted, alone and as a rule.
+@pytest.mark.parametrize(
+    "pattern", [r"a*b", r"[\s,]*pain", r"a+", r"\bpain", r"pain\Z", r"pain\n?\Z", r"\Bitis"]
+)
+def test_what_a_refusal_suggests_is_accepted(pattern: str) -> None:
+    flags = patterns.RULES_FLAGS
+    assert patterns.problem(pattern, flags, bounded=True) is None
+    assert re2_syntax.each_match(pattern, flags) is None
+
+
+def test_every_maintained_rule_starts_its_matches_where_re_does() -> None:
+    rules = [
+        (agent_id, where, pattern)
+        for agent_id, where, flags, (pattern, *_) in maintained_cases()
+        if flags == patterns.RULES_FLAGS
+    ]
+    assert len(rules) > 40
+    assert [r for r in rules if re2_syntax.each_match(r[2], patterns.RULES_FLAGS)] == []
+
+
+# Generated patterns: the pieces that tell the engines apart (boundaries, anchors, the empty
+# string, classes, a scoped ASCII), in sequences, alternatives and counts, as the survey drew them.
+_ATOMS = st.sampled_from(
+    [
+        *(r"\b", r"\B", "$", "^", "", ".", "x", r"\W", "no", r"\.", " ", r"\w", r"\s", r"\n"),
+        *(r"\Z", r"(?m:$)", r"(?m:^)", "a", r"[^x]", r"(?a:\S)", r"\d", "A", r"(?-i:a)"),
+    ]
+)
+_QUANTIFIERS = st.sampled_from(["*", "+", "?", "*?", "??", "+?", "{0,2}", "{1,3}", "{2}"])
+PATTERNS = st.recursive(
+    _ATOMS,
+    lambda inner: st.one_of(
+        st.tuples(inner, inner).map("".join),
+        st.tuples(inner, inner).map(lambda pair: f"(?:{pair[0]}|{pair[1]})"),
+        st.tuples(inner, _QUANTIFIERS).map(lambda pair: f"(?:{pair[0]}){pair[1]}"),
+    ),
+    max_leaves=8,
+)
+# ASCII texts, in both cases (the rules fold case), and a newline: next to a letter or digit
+# outside ASCII, a boundary is RE2's ASCII one where the pattern allows nothing there (a
+# difference left, the module docstring's).
+TEXTS = st.lists(
+    st.sampled_from(["no", " ", ".", "x", "xx", "!", "but ", "\n", "a", "7", "A", "X", "NO"]),
+    max_size=7,
+).map("".join)
+_DIFFERENTIAL = settings(max_examples=400, deadline=None, database=None)
+
+
+@_DIFFERENTIAL
+@given(pattern=PATTERNS, texts=st.lists(TEXTS, min_size=1, max_size=8))
+def test_a_pattern_re2_runs_matches_the_texts_re_matches(pattern: str, texts: list[str]) -> None:
+    """A schema's reading: whether a pattern matches, the empty text included."""
+    if patterns.problem(pattern, bounded=True) is not None:
+        return
+    for text in ["", *texts]:
+        assert patterns.search(pattern, text, bounded=True) is (
+            re.search(pattern, text) is not None
+        )
+
+
+@_DIFFERENTIAL
+@given(
+    pattern=PATTERNS,
+    texts=st.lists(TEXTS, min_size=1, max_size=8),
+    window=st.sampled_from([1, 2, 3, 4, 40]),
+)
+def test_a_rule_re2_runs_starts_its_matches_where_re_does(
+    pattern: str, texts: list[str], window: int
+) -> None:
+    """A rule's reading: where each match starts, one after another, and so whether a negation
+    cue comes before every one (`RulesProvider._matches`)."""
+    flags = patterns.RULES_FLAGS
+    if patterns.problem(pattern, flags, bounded=True) or re2_syntax.each_match(pattern, flags):
+        return
+    on_re, on_re2 = re.compile(pattern, flags), patterns.compile(pattern, flags, bounded=True)
+    reader = _reader(["no", "but"], window)
+    for text in texts:
+        starts = [m.start() for m in on_re.finditer(text)]
+        assert [m.start() for m in on_re2.finditer(text)] == starts
+        assert reader._matches(on_re2, text, True) is reader._matches(on_re, text, True)

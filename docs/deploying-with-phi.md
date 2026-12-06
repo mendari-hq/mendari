@@ -746,7 +746,10 @@ written: JSON on `/api`, an OperationOutcome (`throttled`) on FHIR routes, OAuth
 `MENDARI_RATE_LIMITS` is `on` (the default with sign-in), `log` (count and log what would be
 refused, refuse nothing) or `off` (the default in open mode), optionally followed by overrides:
 `MENDARI_RATE_LIMITS=on,decide=1200/min:200,evaluate=20/h` (`count/[n]unit[:burst]`, unit `s`,
-`min` or `h`). A bad value stops the server at startup. Signed in, `/api/health` shows the mode,
+`min` or `h`). A bad value stops the server at startup. Past its burst a bucket admits one
+request every `period / count`, rounded up to a whole millisecond, so choose a count that
+divides the period in milliseconds: `700/s` refills every 2 ms and admits 500 a second, and no
+rate admits more than 1,000 a second (`/api/health` still shows the rate as set). Signed in, `/api/health` shows the mode,
 every limit, `client_ip_source` and the address it saw for you. The client address must be
 right (§1, *Behind a proxy*).
 

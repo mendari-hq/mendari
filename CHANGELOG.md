@@ -156,6 +156,29 @@ are. What a deployer or a caller may notice:
   --check` recomputes its input hash; a decision on one with two keys that write alike (`1`
   and `"1"`) raises `ValueError` before anything is recorded, where a mix of key types raised
   `TypeError`. Nothing that was written changes: no table, chained event or payload key.
+- **A pattern of an agent from a registry or a store is refused where RE2 would read it
+  otherwise than `re`.** A registry refuses to publish it, `mendari archive verify` refuses an
+  archive holding it, and an agent already pulled or cached with it no longer loads, each saying
+  what to write instead (`docs/guides/authoring-an-agent.md`, *Patterns run on RE2*): a `\B`
+  where the text may be empty (`\B`, `a*\B`, a schema's `pattern: "\\B"`, which let an empty
+  value through); `\S`, `\W` or `\D`, or a class leaving out `\s`, `\w` or `\d`, inside
+  `(?a:...)`, where the class as a whole matches more in ASCII (`(?a:\S)`; `(?a:[^\W\d])` is
+  accepted); and a negatable rule's pattern (`negatable: true`, in an agent with
+  `negation_cues`) that may match no characters, repeats what may match none, or uses `$`
+  (`pain$`: write `pain\Z`). A rule that is not negatable, and a schema's pattern, keep these:
+  they read only whether a pattern matches, where the engines agree. Agents of this release,
+  and an operator's own, run on `re` and are not affected.
+- **A rate that does not divide its period admits no more than it says.** A bucket refills one
+  request every whole millisecond or more, rounded up: `decide=700/s` admits 500 a second past
+  its burst (it admitted 1,000), and a rate above 1,000 a second is held to 1,000. The defaults
+  divide exactly and do not change; health shows the rate as set. Write a rate whose count
+  divides its period in milliseconds (`decide=500/s` or `1000/s`, not `700/s`).
+- **The daily cap's `Retry-After` is exact where a zone's clock moves across midnight**
+  (`MENDARI_TIMEZONE`, `MENDARI_PRINCIPAL_DAILY_LIMIT`): where a clock is put back over
+  midnight it named the midnight already past (1 s, not 3,600), and where one is put forward
+  over it, the instant the clock moves.
+- **A store refused as busy a thousand times or more raises `StoreBusy`**, as every refusal
+  before it, where it raised `OverflowError`.
 
 ## 0.3.1
 
