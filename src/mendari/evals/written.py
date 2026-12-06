@@ -391,13 +391,27 @@ def _header_ok(header: Mapping[str, Any]) -> bool:
     return True
 
 
+def _count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _usage_ok(usage: Any) -> bool:
+    """A case's `u`: the judge call's cost in USD (null: not priced), a finite number 0 or more,
+    then its input and output tokens, each a whole number 0 or more. What a report sums."""
+    if not (isinstance(usage, list) and len(usage) == 3):
+        return False
+    cost, given, taken = usage
+    cost_ok = cost is None or (_number(cost) and cost >= 0)
+    return cost_ok and _count(given) and _count(taken)
+
+
 def _case_ok(case: Mapping[str, Any], header: Mapping[str, Any]) -> bool:
     criteria = header["rubric"]["criteria"]
     models = len(header["models"])
     item, reason, judged, errors = case.get("i"), case.get("n"), case.get("j"), case.get("e")
     if not isinstance(case.get("c"), str) or not isinstance(judged, dict):
         return False
-    if not isinstance(errors, dict) or not isinstance(case.get("u"), list) or len(case["u"]) != 3:
+    if not isinstance(errors, dict) or not _usage_ok(case.get("u")):
         return False
     if (item is None) == (reason is None):
         return False  # an output or a reason there is none, never both and never neither

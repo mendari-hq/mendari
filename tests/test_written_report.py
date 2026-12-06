@@ -690,6 +690,16 @@ def test_the_judge_on_the_agents_own_model_is_flagged_not_refused() -> None:
         lambda h, c: c[1].update(i=c[0]["i"]),
         lambda h, c: h["cases"].update(n=3),
         lambda h, c: h["floors"].update({next(iter(h["floors"])): 10**400}),  # no float holds it
+        # The judge call's usage: a cost (null or a number 0 or more), then two token counts.
+        lambda h, c: c[0].update(u=["x", "y", "z"]),
+        lambda h, c: c[0].update(u=[0.0, 0]),
+        lambda h, c: c[0].update(u=[-0.5, 0, 0]),
+        lambda h, c: c[0].update(u=[10**400, 0, 0]),
+        lambda h, c: c[0].update(u=[True, 0, 0]),
+        lambda h, c: c[0].update(u=[0.0, 1.5, 0]),
+        lambda h, c: c[0].update(u=[0.0, 0, -1]),
+        lambda h, c: c[0].update(u=[None, False, 0]),
+        lambda h, c: c[0].update(u=[0.0, 0, "7"]),
     ],
 )
 def test_a_ledger_that_is_not_one_is_refused_in_one_line(change: Any) -> None:
@@ -702,6 +712,28 @@ def test_a_ledger_that_is_not_one_is_refused_in_one_line(change: Any) -> None:
     assert str(refused.value).startswith("a.jsonl: ") and "\n" not in str(refused.value)
     with pytest.raises(MendariError, match="not a ledger"):
         WrittenLedger.loads(b"\xff\xfe not json")
+
+
+def test_a_ledgers_usage_reads_as_the_report_sums_it() -> None:
+    """A cost the judge's call was not priced at (null) and whole token counts read; the
+    report sums them, and an unpriced call leaves the cost unknown, never zero."""
+    ledger, grades = constructed(paired(3, 2))
+    cases = json.loads(json.dumps(ledger.cases))
+    for case in cases:
+        case["u"] = [0.25, 7, 0]
+    read = WrittenLedger.loads(WrittenLedger(ledger.header, cases).dumps())
+    assert written.report(read, grades)["cost"] == {
+        "judge_usd": 1.25,
+        "input_tokens": 35,
+        "output_tokens": 0,
+    }
+    cases[0]["u"] = [None, 12, 3]
+    read = WrittenLedger.loads(WrittenLedger(ledger.header, cases).dumps())
+    assert written.report(read, grades)["cost"] == {
+        "judge_usd": None,
+        "input_tokens": 40,
+        "output_tokens": 3,
+    }
 
 
 # -- a run on the fixture agent -----------------------------------------------------------------
