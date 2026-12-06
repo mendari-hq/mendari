@@ -48,7 +48,9 @@ The rule, exactly: an error may name an identifier taken from the path, which is
 caller sent and tells them which resource was not found; it may not repeat a value of the body
 or of the query string (case text, a name, a label, a key the caller made up), which end up in
 logs and in a browser's console. One kind of body is not a caller's value in this sense, an
-agent's own files (`SOURCE`).
+agent's own files (`SOURCE`). And one answer names a query's key: a FHIR search asked to be
+strict says which search parameter it does not know (`NAMED`), as FHIR's servers do. Both are
+held here by name, so that neither grows unseen.
 
 **The corpus** (`tests/fixtures/contract/`, `test_a_request_that_once_broke_the_contract`): each
 request that once got an answer the contract forbids, kept with its fix.
@@ -89,6 +91,13 @@ OPERATIONS = {"open": 88, "claims": 88, "memberships": 103, "registry": 176}
 # (`tests/test_manifest_problems.py` holds those wordings, and the store looks for PHI in a
 # version's files before it keeps any). The marker goes in every other place of these bodies.
 SOURCE = {"POST /api/store/versions/{digest}/edits": ("files", "content")}
+# The one thing of a query an answer of 400 or more may repeat. A FHIR search asked to be strict
+# (`Prefer: handling=strict`) names the search parameter it does not know, at most 64 characters
+# of it (`standards/search.py`): that name is how such a client learns which of its parameters
+# was refused, and FHIR's servers answer so. Without the header the parameter is passed over.
+STRICT = {"prefer": "handling=strict"}
+SEARCHES = re.compile(r"^(GET /fhir/[A-Z][A-Za-z]+|POST /fhir/[A-Z][A-Za-z]+/_search)$")
+NAMED = re.compile(rf'"diagnostics":"{MARKER} is not a search parameter of [A-Za-z]+"')
 assert tuple(OPERATIONS) == MODES
 CORPUS = sorted((Path(__file__).parent / "fixtures" / "contract").glob("*.json"))
 
@@ -203,6 +212,7 @@ def test_every_documented_operation(
     validator = Draft202012Validator(doc)
     own: dict[str, int] = {}  # what each operation's own request answered
     echoed: list[str] = []
+    named: set[str] = set()  # the searches that named a parameter they were strictly asked for
 
     def held(operation: str, declared: dict[str, Any], url: str, answer: Any) -> None:
         """One answer against what every answer is held to."""
@@ -211,8 +221,13 @@ def test_every_documented_operation(
         assert answer.headers.get("x-request-id"), label
         media = answer.headers.get("content-type", "").split(";")[0]
         if answer.status_code >= 400:
-            if MARKER in answer.text:
+            said, allowed = (
+                NAMED.subn("", answer.text) if SEARCHES.match(operation) else (answer.text, 0)
+            )
+            if MARKER in said:
                 echoed.append(f"{label}: {answer.text[:200]}")
+            if allowed:
+                named.add(operation)
             if url.startswith("/api/") and not fhir_route(url):
                 assert {"detail", "request_id"} <= answer.json().keys(), label
         if answer.status_code == 204:
@@ -245,6 +260,8 @@ def test_every_documented_operation(
                         held(operation, declared, url, world.client.request(method, url, **call))
     reached = {operation for operation, status in own.items() if status < 400}
     assert not echoed, "\n".join(echoed)
+    if mode == "open":  # the one allowance is used by every search, and by nothing else
+        assert named == {operation for operation in own if SEARCHES.match(operation)}
     assert len(own) == OPERATIONS[mode]
     missed = sorted(set(own) - reached - set(UNREACHED))
     assert not missed, "\n".join(f"{operation}: {own[operation]}" for operation in missed)
@@ -316,6 +333,9 @@ def marked_calls(
         if parameter["in"] == "query":
             yield {**call, "params": {**call["params"], parameter["name"]: MARKER}}
     yield {**call, "params": {**call["params"], MARKER: MARKER}}
+    if SEARCHES.match(operation):  # asked to be strict about a parameter it does not know
+        strict = {**call["headers"], **STRICT}
+        yield {**call, "headers": strict, "params": {**call["params"], MARKER: MARKER}}
     for key in ("json", "data"):
         if key in call:
             for changed in marked(call[key], sent["schema"], world.doc):
