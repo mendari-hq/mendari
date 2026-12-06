@@ -173,13 +173,13 @@ INPUT_HASH_KEY = secrets.token_bytes(32)
 HASH_KEY_B64 = base64.b64encode(INPUT_HASH_KEY).decode()
 PHI_KEY = secrets.token_bytes(32)  # test keys for PHI mode `encrypt` (`encrypt_mode`)
 PHI_KEY_B64 = base64.b64encode(PHI_KEY).decode()
-# The edit loop, `uv run pytest -m core` (about 20 s; the full suite takes about 15 min): agent
-# loading, decisions, policy, the audit and the statistics. Only files in tests/ itself, and
-# never a slow test in one: `-m core` replaces the default marker filter, so a browser or slow
-# test marked core would run. This list is the only place a test is made core (no file marks
-# itself: `-m core` alone collects only these files, `pytest_ignore_collect`); CI runs only
-# these on the Python versions beside 3.12, so a test of what changes between versions (how
-# argparse writes help, `test_cli_help.py`) is here too.
+# The edit loop, `uv run pytest -m core -n 2` (1,115 tests, about 30 s; the full suite takes
+# about 15 min): agent loading, decisions, policy, the audit and the statistics. Only files in
+# tests/ itself, and never a slow test in one: `-m core` replaces the default marker filter, so
+# a browser or slow test marked core would run. This list is the only place a test is made core
+# (no file marks itself: `-m core` alone collects only these files, `pytest_ignore_collect`);
+# CI runs only these on the Python versions beside 3.12, so a test of what changes between
+# versions (how argparse writes help, `test_cli_help.py`) is here too.
 CORE = {
     "test_spec.py", "test_spec_02.py", "test_agent_status.py", "test_input_schema.py",
     "test_patterns.py", "test_templates.py", "test_bounded_caps.py", "test_new_agent.py",

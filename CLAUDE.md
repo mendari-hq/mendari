@@ -6,8 +6,8 @@ Python 3.11+ · uv · pydantic v2 · FastAPI · SQLite (local) or Postgres (Verc
 
 ```bash
 uv sync                                   # install (dev group included)
-uv run pytest -n 6                        # full suite, about 8,500 tests; warnings are errors
-uv run pytest -m core                     # the edit loop, about a minute: manifest loading, decisions, policy and its caps, actions, audit
+uv run pytest -n 6                        # full suite, about 11,500 tests; warnings are errors
+uv run pytest -m core -n 2                # the edit loop, 1,115 tests in half a minute (only its files are collected): manifest loading, decisions, policy and its caps, actions, audit
 uv run pytest tests/test_<area>.py        # and the file for what you changed (not with -m core, which filters it)
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
