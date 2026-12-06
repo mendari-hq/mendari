@@ -547,6 +547,10 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     a hash: counts, times and fixed codes only. `core/slo.py` only computes (the days and their
     bounds, a percentile's rank, each day's entry); it sits outside `core/audit/` and imports
     nothing of the server's.
+  - **A limit: its cost grows with the window's decisions.** The percentiles rank each day's
+    latencies, so a read of 90 days reads and sorts every decision made in them. Reading it is
+    not limited, as reading the checks is not, and it is not yet measured at the sizes of
+    statement 14 of the standard (1 and 10 million events, wave E7).
   - **Whose figures.** Signed in, the route (`operate`, by `server/auth.py`'s `/api/system(/|$)`
     rule, as `GET /api/system/checks`) answers for the caller's organization only, through
     `_scope()`: its decisions, its backlog, its monitored days; the chain's last event, a count of

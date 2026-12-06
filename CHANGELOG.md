@@ -24,10 +24,10 @@ are. What a deployer or a caller may notice:
   that was observed), how many ended in each outcome, and how many organizations the scheduled
   monitor listed and monitored, for the days it keeps. And as they stand when asked: the
   decisions that await a person and how long the oldest has waited, and the audit chain's last
-  event, its last verification and checkpoint, and how they ended. Signed in, the figures are
-  the caller's organization's and the chain's last event is left out; the command line gives
-  the deployment's, or one organization's with `--org`. Counts, times and fixed codes only: no
-  input, note, id or hash.
+  event, its last verification and checkpoint, and how they ended. Signed in, the decisions,
+  the backlog and the monitoring are the caller's organization's, and the chain's last event is
+  left out; the command line gives the deployment's, or one organization's with `--org`. Counts,
+  times and fixed codes only: no input, note, id or hash.
 - **Traces and metrics, to whoever listens** (`docs/deploying-with-phi.md`, *Traces and
   metrics*): four spans (a request, a decision, a provider's slot, an exclusive session of the
   store) and eight instruments, through the OpenTelemetry API, each attribute from an
@@ -68,8 +68,8 @@ are. What a deployer or a caller may notice:
   One answer still names what was sent, as FHIR's servers do: a FHIR search asked to be strict
   (`Prefer: handling=strict`) names the search parameter it does not know.
 - **A job's dataset reference takes exactly one key**: `{"name": ...}` for a dataset its agent
-  declares, or `{"id": ...}` for one of the organization's. Any other is refused (`422`); a job
-  kept, and answered with, any key a caller put there.
+  declares, or `{"id": ...}` for one of the organization's. Any other is refused (`422`), where a
+  job kept, and answered with, any key a caller put there.
 - **Five answers declare in the API's document what they always hold** (`DecisionAnswer`,
   `TrailRecord`, `PendingByAgent`): a decision (`POST /api/agents/{namespace}/{name}/decide`),
   the trail's list and one decision (`GET /api/audit`, `GET /api/audit/{decision_id}`), the
