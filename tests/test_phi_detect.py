@@ -221,6 +221,17 @@ def test_a_wide_file_is_read_whatever_else_it_holds() -> None:
         assert detect_files({"n.txt": text.encode(encoding)}).counts == _WIDE_KINDS, encoding
 
 
+@pytest.mark.parametrize(
+    "mark", [b"\xff\xfe", b"\xfe\xff", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe\x00"]
+)
+def test_a_mark_before_text_in_another_encoding_hides_nothing(mark: bytes) -> None:
+    """A UTF-16 mark before ASCII text made the whole file read as UTF-16, where the text is
+    noise; a UTF-32 mark that does not decode fell to the next reading. Every file that is not
+    UTF-8 is read as Latin-1 too."""
+    report = detect_files({"n.txt": mark + _WIDE_LINE.encode()})
+    assert report.counts == _WIDE_KINDS and report.unread == ("n.txt",)
+
+
 def test_bytes_with_nuls_but_no_text_hold_no_finding() -> None:
     """Every byte value, in runs: a binary file read in the four wide encodings finds nothing."""
     data = bytes(range(256)) * 64 + bytes(1024) + bytes(reversed(range(256))) * 64

@@ -7,8 +7,8 @@ It finds shapes and listed names, not people: a filter, never a guarantee, so th
 still forbid real data.
 
 A finding is a kind, a file and a line (0: the file's path). Every file is read: its text (as
-UTF-8, else UTF-32 or UTF-16 with its mark, else Latin-1; a file holding a NUL byte is also read
-as UTF-16 and UTF-32 in both byte orders, which need no mark), the string values a JSON, JSON
+UTF-8, else UTF-32 or UTF-16 with its mark, and as Latin-1 too; a file holding a NUL byte is
+also read as UTF-16 and UTF-32 in both byte orders, which need no mark), the string values a JSON, JSON
 Lines or YAML file decodes to (so an escape hides nothing: a file Python cannot build, or that
 does not parse, has its string literals or YAML scalars read one by one) and its path. A report
 (`mendari.phi-check/1`) holds the findings and the counts per kind, **never the matched text**,
@@ -335,15 +335,19 @@ def _text(data: bytes) -> tuple[str, bool]:
 
 
 def _texts(data: bytes) -> tuple[list[str], bool]:
-    """Every reading of a file to scan, and whether it is plain UTF-8 text: `_text`'s and, when
-    the bytes hold a NUL, each of `_WIDE` too (what does not decode replaced), since nothing
-    tells a file written in one of them without a mark from a UTF-8 one. A reading in the wrong
-    encoding adds no pattern's text: an ASCII character comes out of it only where its byte
-    stands beside NULs as that encoding writes it."""
+    """Every reading of a file to scan, and whether it is plain UTF-8 text: `_text`'s; when it
+    is not UTF-8, its Latin-1 reading too (a byte-order mark before ASCII text otherwise made
+    the whole file read as UTF-16, and hid it); and when the bytes hold a NUL, each of `_WIDE`
+    (what does not decode replaced), since nothing tells a file written in one of them without
+    a mark from a UTF-8 one. A reading in the wrong encoding adds no pattern's text: an ASCII
+    character comes out of it only where its byte stands as that encoding writes it."""
     text, utf8 = _text(data)
-    if b"\x00" not in data:
-        return [text], utf8
-    return [text, *(data.decode(codec, "replace") for codec in _WIDE)], False
+    readings = [text]
+    if not utf8:
+        readings.append(data.decode("latin-1"))
+    if b"\x00" in data:
+        readings += [data.decode(codec, "replace") for codec in _WIDE]
+    return list(dict.fromkeys(readings)), utf8 and len(readings) == 1
 
 
 class _TooMany(Exception):
