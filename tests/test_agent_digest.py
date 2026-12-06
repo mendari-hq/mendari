@@ -24,7 +24,7 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from mendari.core.agent import agent_digest, digest_covers
@@ -279,11 +279,29 @@ def test_every_agent_in_the_tree_is_named_by_framing_1(root: str) -> None:
         max_size=5,
     ).filter(lambda files: _files(list(files)))
 )
+@example(files={"evals": b""})  # drawn: a top-level file named `evals`, which is left out
 def test_the_engine_names_a_set_with_no_nul_byte_by_framing_1(files: dict[str, bytes]) -> None:
     """On disk (lower-case paths, which no filesystem folds together): what the engine hashes is
-    framing 1's stream."""
+    framing 1's stream of the files the digest covers."""
+    covered = {path: data for path, data in files.items() if digest_covers(path)}
     with tempfile.TemporaryDirectory() as scratch:
-        assert agent_digest(write(Path(scratch) / "agent", files)) == framed(files)
+        assert agent_digest(write(Path(scratch) / "agent", files)) == framed(covered)
+
+
+@pytest.mark.parametrize(
+    ("files", "covered"),
+    [
+        ({"a": b"x", "evals": b"y"}, {"a": b"x"}),
+        ({"a": b"x", "evals/report.json": b"{}"}, {"a": b"x"}),
+        ({"a": b"x", "b/evals": b"y"}, {"a": b"x", "b/evals": b"y"}),
+    ],
+)
+def test_the_digest_leaves_out_the_top_level_evals_a_file_as_a_folder(
+    files: dict[str, bytes], covered: dict[str, bytes], tmp_path: Path
+) -> None:
+    """Every release leaves out a path whose first part is `evals` (`_attestation`): the
+    top-level folder, or a top-level file of that name; an `evals` deeper in is covered."""
+    assert agent_digest(write(tmp_path / "agent", files)) == framed(covered)
 
 
 def test_the_construction_on_the_mini_agent() -> None:

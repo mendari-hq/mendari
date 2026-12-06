@@ -553,6 +553,12 @@ incorporated, and those that only a rename could cause no longer arise, each hel
   the command prints each as the rest of the command line prints a registry's words
   (`_printable`): a row changed to hold a terminal's escape sequence breaks the chain (exit 1)
   and is listed with the sequence escaped, never sent to the terminal.
+- **The property that the engine hashes framing 1's stream compares with the covered files.**
+  It drew a set of one top-level file named `evals` (`{"evals": b""}`), which every release
+  leaves out as it leaves out the folder (`_attestation` reads a path's first part, 0.1.2's as
+  this tree's): the engine was right and the property was not. The set is held as an example,
+  and `tests/test_agent_digest.py` names the `evals` left out, a file or a folder, and one that
+  is covered (`b/evals`).
 - **Where the text above was changed in place**, with the words the owner accepted:
   - The paragraph after Status said "Nothing here is built."; the paragraph that follows it
     says how it was built.
