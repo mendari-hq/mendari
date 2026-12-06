@@ -119,6 +119,34 @@ def _count_call(db: _Session, day: str, provider: str, limit: int | None) -> boo
     return limit is None or (row is not None and row["calls"] <= limit)
 
 
+def _principal_used(db: _Session, principal: str) -> int:
+    """The decisions `principal` asked for today, read in the caller's session."""
+    row = db.one(
+        "SELECT count FROM principal_usage WHERE day = ? AND principal = ?",
+        (clock.today().isoformat(), principal),
+    )
+    return int(row["count"]) if row else 0
+
+
+def _org_used(db: _Session, org: str) -> dict[str, int]:
+    """What `org` has used today, by metric, read in the caller's session."""
+    rows = db.all(
+        "SELECT metric, count FROM org_usage WHERE day = ? AND org = ?",
+        (clock.today().isoformat(), org),
+    )
+    return {row["metric"]: int(row["count"]) for row in rows}
+
+
+def _calls_today(db: _Session, provider: str) -> int:
+    """The calls counted today against `provider`'s daily budget, read in the caller's
+    session."""
+    row = db.one(
+        "SELECT calls FROM provider_usage WHERE day = ? AND provider = ?",
+        (clock.today().isoformat(), provider),
+    )
+    return int(row["calls"]) if row else 0
+
+
 class _Usage(_Base):
     def add_usage(self, purpose: str, usage: Mapping[str, Metered]) -> None:
         """Add remote calls to today's usage ledger, for the organization this request acts for,
@@ -258,27 +286,15 @@ class _Usage(_Base):
     def principal_usage(self, principal: str) -> int:
         """The decisions `principal` asked for today."""
         with self._db.session(exclusive=False) as db:
-            row = db.one(
-                "SELECT count FROM principal_usage WHERE day = ? AND principal = ?",
-                (clock.today().isoformat(), principal),
-            )
-        return int(row["count"]) if row else 0
+            return _principal_used(db, principal)
 
     def org_usage(self, org: str) -> dict[str, int]:
         """What `org` has used today, by metric."""
         with self._db.session(exclusive=False) as db:
-            rows = db.all(
-                "SELECT metric, count FROM org_usage WHERE day = ? AND org = ?",
-                (clock.today().isoformat(), org),
-            )
-        return {row["metric"]: int(row["count"]) for row in rows}
+            return _org_used(db, org)
 
     # -- rate limits: `RateBuckets` (`core/rate_buckets.py`) ---------------------------------
 
     def usage(self, provider: str) -> int:
-        day = clock.today().isoformat()
         with self._db.session(exclusive=False) as db:
-            row = db.one(
-                "SELECT calls FROM provider_usage WHERE day = ? AND provider = ?", (day, provider)
-            )
-        return int(row["calls"]) if row else 0
+            return _calls_today(db, provider)

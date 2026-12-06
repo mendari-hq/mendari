@@ -168,6 +168,7 @@ OWN: tuple[str, ...] = (
     "core/audit/_decisions.py",
     "core/audit/_feedback.py",
     "core/audit/_governance.py",
+    "core/audit/_health.py",
     "core/audit/_machines.py",
     "core/audit/_notes.py",
     "core/audit/_operations.py",
