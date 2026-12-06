@@ -737,6 +737,12 @@ class PatternsRefused(AgentValidationError):
         self.patterns = patterns
 
 
+class YamlExpansion(AgentValidationError):
+    """A YAML file whose aliases refer to their own anchor or expand past `MAX_YAML_NODES` or
+    `MAX_YAML_CHARS` (`_expansion_problem`): told apart from the file's other problems by its
+    type, never by its words, which hold the file's name."""
+
+
 class _Refused(ValueError):
     """A YAML value `_ManifestLoader` will not build: why, and where (the text after the file's
     name in the problem). Never the value: it is whatever the agent wrote."""
@@ -838,7 +844,8 @@ def parse_yaml(data: bytes, name: str, label: str) -> Any:
     explicitly tagged scalar such as `!!bool maybe` or `!!float ''`) or a number over the
     bounds (`MAX_YAML_NUMBER_CHARS`, `MAX_YAML_NUMBER_PARTS`), refers to itself or, using
     anchors, expands past `MAX_YAML_NODES` or `MAX_YAML_CHARS` is the agent's problem (an
-    `AgentValidationError` naming `name`), never a raw error or a stall. A value that is refused
+    `AgentValidationError` naming `name`, a `YamlExpansion` for the last two), never a raw error
+    or a stall. A value that is refused
     or cannot be built is named by why (or its error's type) and its line and column only: the
     value can be anything the agent wrote. A file that does not parse keeps the parser's message
     (what it expected, where, and the line around it)."""
@@ -851,7 +858,7 @@ def parse_yaml(data: bytes, name: str, label: str) -> Any:
             if b"&" in data:  # with no anchor there is no alias, and the graph is the file's tree
                 problem = _expansion_problem(node)
                 if problem is not None:
-                    raise AgentValidationError(label, [f"{name}: {problem}"])
+                    raise YamlExpansion(label, [f"{name}: {problem}"])
             try:
                 return loader.construct_document(node)
             except _Refused as error:

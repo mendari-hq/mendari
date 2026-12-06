@@ -91,7 +91,6 @@ import os
 import re
 import secrets
 import tempfile
-import unicodedata
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -118,6 +117,7 @@ from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
 from mendari.core.telemetry import FASTAPI_ARGUMENTS
+from mendari.core.text import unshown
 from mendari.errors import (
     HubError,
     MendariError,
@@ -378,7 +378,7 @@ def _check_token_caps(
 def _label(value: str, what: str, most: int) -> str:
     """One printable line of at most `most` characters (a token's name, owner or organization,
     and why an operator acted), or a `HubError` naming `what`."""
-    if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs") for c in value):
+    if unshown(value):
         raise HubError(f"{what} is one printable line")
     value = " ".join(value.split())
     if not value or len(value) > most:
@@ -2189,7 +2189,7 @@ class ReviewRequest(BaseModel):
     def _one_printable_line(cls, note: str) -> str:
         """No control, format or separator character (C0, C1, bidirectional overrides, line and
         paragraph separators): the note reads as the characters it holds."""
-        if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs") for c in note):
+        if unshown(note):
             raise ValueError("a review note is one line of printable text")
         if note and not note.strip():
             raise ValueError("a review note is not only spaces")

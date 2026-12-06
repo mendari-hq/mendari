@@ -105,28 +105,35 @@ def _read_json(path: str | None, flag: str, *, shape: type | None = None) -> Any
 
 
 def _print_json(value: Any) -> None:
-    print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
+    """`value` as JSON, every character in `core/text.py`'s `UNSHOWN` inside a string written as
+    its JSON escape (`\\u202e`): the same JSON, and nothing in it a terminal would act on or
+    show as something else, whoever wrote its words (`mendari search --json`: a registry's).
+    `json` escapes C0 controls itself, so a newline left is the layout's."""
+    import unicodedata
 
+    from mendari.core.text import UNSHOWN
 
-# What a terminal would act on or show as something else: control characters (C0 and C1: an
-# escape sequence sets the window's title, clears the screen or colours a fake line), format
-# characters (bidirectional overrides), line and paragraph separators, private-use and surrogate
-# code points. As `hub/yank.py` `printable_line` refuses them in a reason.
-_UNSHOWN = frozenset(("Cc", "Cf", "Zl", "Zp", "Co", "Cs"))
+    written = json.dumps(value, indent=2, ensure_ascii=False, default=str)
+    if not written.isascii() or "\x7f" in written:
+        written = "".join(
+            json.dumps(ch)[1:-1] if ch != "\n" and unicodedata.category(ch) in UNSHOWN else ch
+            for ch in written
+        )
+    print(written)
 
 
 def _printable(text: object) -> str:
-    """`text` as a terminal may print it: each character in `_UNSHOWN` written as its escape
-    (`\\x1b`, `\\u202e`), so a registry's or a manifest's words show what they hold and do
-    nothing else."""
+    """`text` as a terminal may print it: each character in `core/text.py`'s `UNSHOWN` written as
+    its escape (`\\x1b`, `\\u202e`), so a registry's or a manifest's words show what they hold
+    and do nothing else."""
     import unicodedata
+
+    from mendari.core.text import UNSHOWN
 
     written = str(text)
     if written.isprintable():
         return written
-    return "".join(
-        ascii(ch)[1:-1] if unicodedata.category(ch) in _UNSHOWN else ch for ch in written
-    )
+    return "".join(ascii(ch)[1:-1] if unicodedata.category(ch) in UNSHOWN else ch for ch in written)
 
 
 # -- commands --------------------------------------------------------------------------------
