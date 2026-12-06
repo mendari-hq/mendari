@@ -454,6 +454,10 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     - *A slot's span covers the whole asking of it*, the budget's count and the provider's own
       check included, so each slot of a decision is one span and one count, by `ok` or the code
       its failure is recorded under.
+    - *A decision is one the trail records.* `Decision.decide` also decides an evaluation's
+      cases, a test's and a probe's, with no store. Counted, a 600-case evaluation would be 600
+      decisions on every dashboard and none in the audit trail: a decision made with no store
+      has no span and is not counted, and the slots it asks are, as any are.
     - *Spans are for every request but the probes*, static files and pages included; the
       access line stays as it was.
     - A path identifier in a lookup's refusal (`unknown decision <id>`), which section 3 tracks

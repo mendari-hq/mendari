@@ -585,6 +585,26 @@ def test_a_decision_that_raises_is_counted_as_an_error(
     assert not found(heard.text())
 
 
+def test_an_evaluations_cases_are_not_the_deployments_decisions(
+    client: TestClient, heard: Capture
+) -> None:
+    """A decision made without a store (an evaluation's case, a test's, a probe's) is recorded
+    nowhere and decides nothing for anyone: it has no span of its own and is not counted among
+    the deployment's decisions, which are the ones its audit trail holds. The slots it asks
+    are counted, as any are, by what each came to."""
+    evaluated = client.post(f"/api/agents/{TRIAGE}/evals", json={"dataset": "test", "limit": 5})
+    assert evaluated.status_code == 200, evaluated.text
+    assert heard.named("mendari.decision") == [] and heard.measured("mendari.decisions") == []
+    assert heard.measured("mendari.decision.duration_ms") == []
+    (request,) = heard.of(SpanKind.SERVER)
+    asked = heard.named("mendari.provider")
+    assert len(asked) == 5 * 2 and {span.trace_id for span in asked} == {request.trace_id}
+    assert heard.total("mendari.provider.calls", **{"mendari.provider.outcome": "ok"}) == 10
+    # A decision the deployment records is one, as before.
+    assert client.post(DECIDE, json=message("a refill, please")).status_code == 200
+    assert len(heard.named("mendari.decision")) == heard.total("mendari.decisions") == 1
+
+
 def test_the_organization_is_on_the_spans_and_on_no_metric(
     tmp_path: Path, heard: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

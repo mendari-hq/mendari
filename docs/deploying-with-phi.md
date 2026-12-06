@@ -1271,12 +1271,14 @@ the process's before the server starts, as your SDK's documentation says
 ([ADR-0031](decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md), section 6).
 
 - **Spans:** one for each request but the health probes (named by its method and the route's
-  template), one for each decision (`mendari.decision`), one for each slot a decision asks
-  (`mendari.provider`), and one for each exclusive session on the database, which holds the
-  audit chain's lock (`mendari.db.session`).
+  template), one for each decision the audit trail records (`mendari.decision`), one for each
+  slot a decision asks (`mendari.provider`), and one for each exclusive session on the
+  database, which holds the audit chain's lock (`mendari.db.session`).
 - **Metrics:** `mendari.http.requests` and `mendari.http.duration_ms`; `mendari.decisions` (by
-  agent, outcome, priority, shadow, workflow-linked) and `mendari.decision.duration_ms`;
-  `mendari.provider.calls` (by agent, slot, variant, and `ok` or the failure's code);
+  agent, outcome, priority, shadow, workflow-linked) and `mendari.decision.duration_ms`, which
+  count the decisions the trail holds and never an evaluation's cases;
+  `mendari.provider.calls` (by agent, slot, variant, and `ok` or the failure's code, an
+  evaluation's calls included);
   `mendari.db.sessions` and `mendari.store.busy` (the waits on the database that ran out, by
   the wait); and `mendari.decide.shed` (work that calls a model refused for want of a slot).
 - **What they carry** is two allow-lists of attribute names, and values from Mendari's own

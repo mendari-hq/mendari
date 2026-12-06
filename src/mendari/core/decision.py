@@ -405,12 +405,19 @@ def _observed(
     """`Decision.decide`, observed where a deployment listens (`core/telemetry.py`
     `deciding`): a span around the whole of it, its providers and its record included, and its
     measurements. What is said is the loaded agent's id and version, whether the decision is a
-    shadow one or follows others, and what it came to: nothing of its input."""
+    shadow one or follows others, and what it came to: nothing of its input.
+
+    Only a decision a store records is one of the deployment's. One made with no store (an
+    evaluation's case, a test's, a probe's) is kept nowhere and decides nothing for anyone: it
+    has no span and is not counted, so that a deployment's decisions, as it measures them, are
+    the ones its audit trail holds. The slots it asks are observed as any are."""
 
     @wraps(decide)
     def observed(
         self: Decision, inputs: Mapping[str, Any], *args: _Asked.args, **kwargs: _Asked.kwargs
     ) -> DecisionResult:
+        if self.store is None:
+            return decide(self, inputs, *args, **kwargs)
         shadow, linked = bool(kwargs.get("shadow")), bool(kwargs.get("after"))
         with deciding(self.agent.id, self.agent.version, shadow=shadow, linked=linked) as seen:
             result = decide(self, inputs, *args, **kwargs)

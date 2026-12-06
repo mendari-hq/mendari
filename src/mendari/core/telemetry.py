@@ -21,11 +21,15 @@ route has no `http.route`. No span has an event or a link.
   server knows), a server span for each request but the health probes (`server_request`, from
   `server/security_log.py`): the method, the route's template, the status, and the organization
   of the principal the guard let through.
-- `mendari.decision`, for each decision (`deciding`, from `core/decision.py`): the agent's id and
-  version, the organization it acts for, whether it is a shadow decision and whether it follows
-  others in a workflow run, and, once decided, its outcome and priority.
-- `mendari.provider`, for each slot a decision asks (`provider_call`): the agent's id, the slot,
-  the variant, and what the slot came to: `ok`, or the code its failure is recorded under.
+- `mendari.decision`, for each decision a store records (`deciding`, from `core/decision.py`):
+  the agent's id and version, the organization it acts for, whether it is a shadow decision and
+  whether it follows others in a workflow run, and, once decided, its outcome and priority. A
+  decision made with no store (an evaluation's case, a test's, a probe's) is no decision of
+  the deployment's: it has no span and is not counted.
+- `mendari.provider`, for each slot a decision asks, an evaluation's case included
+  (`provider_call`): the agent's id, the slot, the variant, and what the slot came to: `ok`,
+  or the code its failure is recorded under. A slot is one span and one count whether or not a
+  call left the process: the budget's count and the provider's own check are inside it.
 - `mendari.db.session`, for each exclusive session, which holds the chain's lock
   (`db_session`, from `core/db.py`): the database's kind and how it ended (`DB_OUTCOMES`).
 
@@ -237,7 +241,7 @@ METRICS: Final = (
         DECISIONS,
         "counter",
         "{decision}",
-        "Decisions made, by outcome; `error` for one that raised.",
+        "Decisions a store records, by outcome; `error` for one that raised.",
         frozenset(
             {AGENT_ID, DECISION_OUTCOME, DECISION_PRIORITY, DECISION_SHADOW, DECISION_LINKED}
         ),
@@ -740,10 +744,10 @@ def _acting_for() -> str | None:
 def deciding(
     agent_id: str, agent_version: str, *, shadow: bool, linked: bool
 ) -> AbstractContextManager[Observed]:
-    """What observes one decision (`core/decision.py`): its span and its two measurements.
-    `agent_id` and `agent_version` are the loaded agent's, never a caller's words for one. Tell
-    it what was decided (`decided`) before leaving it; a decision that raises is counted as
-    `error`."""
+    """What observes one decision a store records (`core/decision.py`): its span and its two
+    measurements. `agent_id` and `agent_version` are the loaded agent's, never a caller's words
+    for one. Tell it what was decided (`decided`) before leaving it; a decision that raises is
+    counted as `error`."""
     tracer, meters = _heard()
     if tracer is None and meters is None:
         return UNOBSERVED
