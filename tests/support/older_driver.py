@@ -25,29 +25,51 @@ have (`mendari.AuditStore`, `mendari.Decision`):
 - `verify`: the chain verified by this release, with its count of events and its head;
 - `exit`: close the store and end.
 
+These take an organization's agent store and a registry as 0.3.1 has them (`AgentStore`,
+`JobStore`, `hub.client`, `hub.site_signing`), each on the store `open` opened
+(`tests/test_older_digest.py`, ADR-0034):
+
+- `admit` (`org`, `files`: path to base64, `by`): a version of `org`'s store from an agent's
+  files, checked as an upload is (`AgentStore.admit`);
+- `admit_pulled` (`org`, `ref`, `registry`, `by`): a version fetched from the registry at
+  `registry` and verified, added as a pull into a store adds it (`AgentStore.admit_pulled`);
+- `evaluate` (`org`, `digest`, `by`, `dataset`): a job on a version and a dataset it declares,
+  run to its end as the store's job routes run one (`JobStore`): the job as it ended;
+- `promote` (`org`, `digest`, `approver`, `reports`): the version signed off to be served;
+- `served` (`org`): what the release serves `org` from its store, each promoted version loaded
+  on its own as its server loads it (`promoted_versions`): its digest, or what refused it;
+- `approve` (`org`, `agent_id`, `digest`, `risk_level`, `approver`): a governance approval;
+- `ticket` (`registry`, `site`, `fields`): a site's ticket request, signed with the keys in the
+  folder `site` and sent to the registry at `registry`: the ticket and its secret.
+
 Standard output carries nothing but these lines: whatever the release prints goes to standard
 error."""
 
 from __future__ import annotations
 
+import base64
 import inspect
 import json
 import os
 import signal
 import sys
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 DEMO_AGENT = "mendari/portal-message-agent"
 DEFAULT_TIMEOUT = 60.0
+REFERENCE = "CAB-2026-12 (synthetic)"
 
 
 class Driver:
     def __init__(self) -> None:
         self.store: Any = None
         self.decision: Any = None
+        self.agents: Any = None
 
     def open(self, target: str) -> dict[str, Any]:
         from mendari import AuditStore, Decision
@@ -96,10 +118,79 @@ class Driver:
         checked: dict[str, Any] = self._store().verify()
         return checked
 
+    # -- an organization's agent store and a registry (0.3.1) ----------------------------------
+
+    def admit(self, org: str, files: dict[str, str], by: str) -> dict[str, Any]:
+        content = {path: base64.b64decode(data) for path, data in files.items()}
+        return _stored(self._agents().admit(org, content, by=by, source="upload"))
+
+    def admit_pulled(self, org: str, ref: str, registry: str, by: str) -> dict[str, Any]:
+        from mendari.hub.client import RegistryClient, fetch
+
+        with RegistryClient(registry) as client:
+            fetched = fetch(ref, client)
+        return _stored(self._agents().admit_pulled(org, fetched, by=by))
+
+    def evaluate(self, org: str, digest: str, by: str, dataset: str) -> dict[str, Any]:
+        from mendari import Decision
+        from mendari.evals.store_jobs import JobStore
+
+        def decision_for(agent: Any, variants: Mapping[str, str]) -> Any:
+            # As the server's: the agent's own policy, measured (no cap for its origin).
+            return Decision(agent, providers=dict(variants) or None, origin_cap=False)
+
+        jobs = JobStore(self._agents(), served=dict, decision_for=decision_for)
+        job: dict[str, Any] = jobs.create(org, by=by, digest=digest, dataset={"name": dataset})
+        while job["state"] not in ("done", "failed"):  # bounded by the step's time limit
+            job = jobs.advance(org, job["id"])
+        return job
+
+    def promote(self, org: str, digest: str, approver: str, reports: list[str]) -> dict[str, Any]:
+        promoted: dict[str, Any] = self._agents().promote(
+            org, digest, approver=approver, reports=reports, reference=REFERENCE
+        )
+        return promoted
+
+    def served(self, org: str) -> dict[str, Any]:
+        agents = self._agents()
+        found: dict[str, Any] = {}
+        for agent_id, (digest, _, _) in agents.promoted(org).items():
+            try:
+                found[agent_id] = {"digest": agents.load(org, digest).digest}
+            except Exception as error:
+                found[agent_id] = {"refused": f"{type(error).__name__}: {error}"}
+        return found
+
+    def approve(
+        self, org: str, agent_id: str, digest: str, risk_level: int, approver: str
+    ) -> dict[str, Any]:
+        from mendari.core import tenancy
+
+        expires = (datetime.now(UTC) + timedelta(days=30)).isoformat(timespec="seconds")
+        with tenancy.acting_for(org):
+            approval: dict[str, Any] = self._store().approve_automation(
+                agent_id=agent_id,
+                agent_digest=digest,
+                risk_level=risk_level,
+                approver=approver,
+                reference=REFERENCE,
+                expires_at=expires,
+            )
+        return approval
+
+    def ticket(self, registry: str, site: str, fields: dict[str, Any]) -> dict[str, Any]:
+        from mendari.hub import site_signing
+        from mendari.hub.client import RegistryClient
+
+        record = site_signing.Site(Path(site)).sign(site_signing.TICKET_REQUEST, fields)
+        with RegistryClient(registry) as client:
+            issued: dict[str, Any] = client.request_ticket(record)
+        return issued
+
     def close(self) -> None:
         if self.store is not None:
             self.store.close()
-            self.store = self.decision = None
+            self.store = self.decision = self.agents = None
 
     def _store(self) -> Any:
         if self.store is None:
@@ -109,6 +200,24 @@ class Driver:
     def _decision(self) -> Any:
         self._store()
         return self.decision
+
+    def _agents(self) -> Any:
+        from mendari.core.agent_store import AgentStore
+
+        if self.agents is None:
+            self.agents = AgentStore(self._store(), scratch=Path.cwd() / "store-scratch")
+        return self.agents
+
+
+def _stored(stored: Any) -> dict[str, Any]:
+    """A version a store kept, as the steps answer it."""
+    return {
+        "digest": stored.digest,
+        "agent_id": stored.agent_id,
+        "version": stored.version,
+        "state": stored.state,
+        "valid": stored.valid,
+    }
 
 
 @contextmanager
@@ -139,6 +248,13 @@ def main() -> int:
         "resolve": driver.resolve,
         "action": driver.action,
         "verify": driver.verify,
+        "admit": driver.admit,
+        "admit_pulled": driver.admit_pulled,
+        "evaluate": driver.evaluate,
+        "promote": driver.promote,
+        "served": driver.served,
+        "approve": driver.approve,
+        "ticket": driver.ticket,
     }
     for line in sys.stdin:
         if not line.strip():

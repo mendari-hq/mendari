@@ -533,6 +533,14 @@ CASES: list[Case] = [
         "attention",
         "1 agent did not load: clinic/triage",
     ),
+    # A promoted store version that no longer loads (ADR-0034: a covered file holds a NUL byte).
+    (
+        "agents",
+        {"not_served": ["clinic-a/inbox", "clinic-a/triage"]},
+        "attention",
+        "2 promoted store versions did not load and are not served: clinic-a/inbox and "
+        "clinic-a/triage",
+    ),
     (
         "agents",
         {"recalls": [{"agent": "acme/triage", "version": "1.2.0", "reason": "recalled (high)"}]},

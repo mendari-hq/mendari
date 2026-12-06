@@ -425,16 +425,17 @@ def older_engine(installed: Installed, home: Path) -> Iterator[OlderEngine]:
 
 
 def older_command(
-    installed: Installed, home: Path, *arguments: str
+    installed: Installed, home: Path, *arguments: str, env: Mapping[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """One command of the older release's own `mendari`, as an operator runs it."""
+    """One command of the older release's own `mendari`, as an operator runs it (with `env`
+    set besides, as `child_environment` takes it)."""
     home.mkdir(parents=True, exist_ok=True)
     return subprocess.run(
         [str(installed.mendari), *arguments],
         capture_output=True,
         text=True,
         cwd=home,
-        env=child_environment(home),
+        env=child_environment(home, **(env or {})),
         timeout=STEP_SECONDS + GRACE_SECONDS,
         check=False,
     )
@@ -470,9 +471,12 @@ class Answer:
 
 class OlderServer:
     """The older release's `mendari serve` on `target`, on a free port of this machine, as its
-    quickstart starts it (`mendari serve --db ...`): open mode, PHI mode `off`, nothing set."""
+    quickstart starts it (`mendari serve --db ...`): open mode, PHI mode `off`, nothing set but
+    `env` (`MENDARI_AGENTS_PATH`, for one, to serve an agent from disk)."""
 
-    def __init__(self, installed: Installed, target: str, home: Path):
+    def __init__(
+        self, installed: Installed, target: str, home: Path, env: Mapping[str, str] | None = None
+    ):
         self.version = installed.version
         home.mkdir(parents=True, exist_ok=True)
         self.port = free_port()
@@ -485,7 +489,7 @@ class OlderServer:
             stdout=self._log,
             stderr=subprocess.STDOUT,
             cwd=home,
-            env=child_environment(home),
+            env=child_environment(home, **(env or {})),
         )
         # A connection for each request: a server whose route raised answers 500 and closes
         # its connection, which a kept-alive client would reuse, and read as reset.
@@ -530,13 +534,76 @@ class OlderServer:
 
 
 @contextlib.contextmanager
-def older_server(installed: Installed, target: str, home: Path) -> Iterator[OlderServer]:
-    server = OlderServer(installed, target, home)
+def older_server(
+    installed: Installed, target: str, home: Path, env: Mapping[str, str] | None = None
+) -> Iterator[OlderServer]:
+    server = OlderServer(installed, target, home, env)
     try:
         server.wait_ready()
         yield server
     finally:
         server.stop()
+
+
+# -- this tree's registry, served to an older client --------------------------------------------
+
+
+@dataclass(frozen=True)
+class ServedRegistry:
+    """This tree's registry (`create_registry_app`) served over HTTP on a port of this machine,
+    where an older release's client reaches it (`url`: http, which a client takes only on this
+    machine), with its operator's store (as `mendari registry ...` opens it) and the `mendari`
+    namespace's owned publisher token and key (its private key as PEM too, for an older
+    `mendari push --key`)."""
+
+    url: str
+    operator: Any  # RegistryStore
+    token: str
+    key: Any  # Ed25519PrivateKey
+    key_pem: bytes
+
+
+@contextlib.contextmanager
+def served_registry(target: str) -> Iterator[ServedRegistry]:
+    """This tree's registry on the database at `target`, served by uvicorn in a thread of this
+    process until the block ends, with the `mendari` namespace, its owned token and a key."""
+    import uvicorn
+
+    from mendari.hub import archive
+    from mendari.hub.registry import RegistryStore, create_registry_app
+
+    server = uvicorn.Server(
+        uvicorn.Config(create_registry_app(target), host="127.0.0.1", port=0, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    operator = RegistryStore(target)
+    try:
+        deadline = time.monotonic() + SERVER_START_SECONDS
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise AssertionError("this tree's registry did not start")
+            time.sleep(0.05)
+        url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        operator.create_namespace("mendari", "community", "Mendari")
+        token = str(
+            operator.mint_token(
+                "mendari", org="mendari", owner="operator", name="tests", days=90, by="operator"
+            )["token"]
+        )
+        private, public = archive.generate_key()
+        with httpx.Client(base_url=url, timeout=STEP_SECONDS) as http:
+            added = http.post(
+                "/v1/namespaces/mendari/keys",
+                json={"public_pem": public.decode()},
+                headers={"authorization": f"Bearer {token}"},
+            )
+        assert added.status_code == 201, added.text
+        yield ServedRegistry(url, operator, token, archive.load_private_key(private), private)
+    finally:
+        server.should_exit = True
+        thread.join(GRACE_SECONDS)
+        operator.close()
 
 
 # -- the database, read by no engine -------------------------------------------------------------

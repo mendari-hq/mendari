@@ -54,15 +54,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
 from mendari.core import accounts, clock
-from mendari.core.agent import (
-    MANIFEST,
-    Agent,
-    agent_digest,
-    digest_covers,
-    load_agent,
-    nul_byte_files,
-    nul_byte_problem,
-)
+from mendari.core.agent import MANIFEST, Agent, digest_covers, framing_1, load_agent
 from mendari.core.audit import _canonical, _now, store_version_sha256
 from mendari.core.db import read_back, repeatable
 from mendari.core.origin import Origin
@@ -226,9 +218,8 @@ class Prepared:
 
 def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
     """Refused (a `StoreError`, before anything is loaded) for a path that is not one inside an
-    agent, no file the digest covers, too many or too large files, or a file the digest covers
-    that holds a NUL byte (ADR-0034: its end would no longer be marked in what is hashed, so
-    another set of files could share its digest); then loaded, validated and listed."""
+    agent, no file the digest covers, or too many or too large files; then loaded (which refuses
+    a covered file that holds a NUL byte, naming it: ADR-0034), validated and listed."""
     for path in files:
         _check_path(path)
     kept = {path: bytes(data) for path, data in files.items() if digest_covers(path)}
@@ -239,9 +230,6 @@ def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
     large = sorted(path for path, data in kept.items() if len(data) > MAX_FILE_BYTES)
     if large:
         raise StoreError(f"{large[0]}: larger than {MAX_FILE_BYTES} bytes", 413)
-    held = nul_byte_files(kept)
-    if held:
-        raise StoreError(nul_byte_problem(held[0]))
     with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
         root = Path(scratch) / "agent"
         _write(kept, root)
@@ -1418,8 +1406,9 @@ class AgentStore:
         agent, version, digest and the first such file, in the digest's order), and each
         approval in force under one of their digests, in any organization (`approvals`: a
         governance approval neither revoked nor expired, a registry approval not revoked; an
-        approval names no bytes, so the operator looks at each). Such a version still hashes to
-        its digest, so it is never a problem here: `ok` is about integrity alone."""
+        approval names no bytes, so the operator looks at each). Such a version no longer loads,
+        and still hashes to its digest in framing 1 (`framing_1`, read past the refusal), so it
+        is never a problem here: `ok` is about integrity alone."""
         problems: list[str] = []
         kept: dict[str, bytes] = {}
         sizes: dict[str, int] = {}
@@ -1460,17 +1449,19 @@ class AgentStore:
             with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
                 root = Path(scratch) / "agent"
                 _write(files, root)
-                if agent_digest(root) != row["digest"]:
-                    problems.append(f"version {row['id']}: its files do not hash to its digest")
-            nul = nul_byte_files(files)
-            if nul:
+                # Framing 1 past the refusal: a version that holds a NUL byte still hashes to
+                # its digest, and is listed rather than called corrupt.
+                framed = framing_1(root)
+            if framed.digest != row["digest"]:
+                problems.append(f"version {row['id']}: its files do not hash to its digest")
+            if framed.held is not None:
                 held.append(
                     {
                         "org": str(row["org"]),
                         "agent_id": str(row["agent_id"]),
                         "version": str(row["version"]),
                         "digest": str(row["digest"]),
-                        "path": nul[0],
+                        "path": framed.held,
                     }
                 )
             checked += 1

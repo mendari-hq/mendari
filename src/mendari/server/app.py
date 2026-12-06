@@ -853,6 +853,9 @@ def create_app(
             if review_org is not None:  # memberships mode, and the organization has a record
                 add_registry_review_routes(app, auth, registry_store, review_org)
 
+    # The promoted store versions each organization was last left without, by agent id
+    # (`promoted_versions`): the System view's Agents check names them (ADR-0034).
+    not_served: dict[str, list[str]] = {}
     if store_on:
         # An organization's agent store (LP-20f): its authors' routes. A namespace an
         # organization holds by an approved registry claim is its too.
@@ -885,8 +888,11 @@ def create_app(
 
         def promoted_versions(org: str) -> dict[str, tuple[Agent, str, bool]]:
             """`org`'s promoted versions, each loaded on its own: one that no longer loads (an
-            engine upgrade, a file gone) is left out and logged, never the request's failure."""
+            engine upgrade, a file gone, a covered file that holds a NUL byte: ADR-0034) is left
+            out, logged and named by the System view (`not_served`), never the request's
+            failure."""
             found: dict[str, tuple[Agent, str, bool]] = {}
+            left_out: list[str] = []
             for agent_id, (digest, promotion, automate) in agent_store.promoted(org).items():
                 try:
                     found[agent_id] = (agent_store.load(org, digest), promotion, automate)
@@ -899,6 +905,8 @@ def create_app(
                         org,
                         type(error).__name__,
                     )
+                    left_out.append(agent_id)
+            not_served[org] = sorted(left_out)
             return found
 
         promoted_source.append(promoted_versions)
@@ -962,6 +970,7 @@ def create_app(
         readiness=serving.readiness,
         newest_signed=newest_signed,
         served_here=served_here,
+        not_served=lambda org: not_served.get(org, []),
         recall_watch=recall_watch,
         kept_store=kept_store,
         sign_in=sign_in,

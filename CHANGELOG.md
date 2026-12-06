@@ -6,6 +6,32 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+ADR-0034's second step, now that 0.3.2 lists on every database the versions it would refuse
+([ADR-0034](docs/decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md)):
+
+- **An agent one of whose covered files holds a NUL byte, or whose path is not UTF-8, does not
+  load, wherever its digest is computed**: from disk, a store's version, a registry's publish,
+  an archive extracted, a pull fetched or a copy cached before. It is refused naming the file
+  (`notes/build.txt: holds a NUL byte`; a path that is not UTF-8 with its bytes escaped, where a
+  bare `UnicodeEncodeError` was raised), and nothing is written or cached. The refusal where a
+  version comes in is this one now. Every agent that loaded before loads, under its name.
+- **A store version held already that holds one is not served.** A promoted one is left out of
+  what its organization is served, logged, and named by the System view's Agents check ("1
+  promoted store version did not load and is not served: …"); a job on it fails, and a new job
+  and its promotion are refused. Its row stays, listed by `mendari store verify` as before,
+  intact.
+- **A registry counter-signs no version that holds one after the fact**: `mendari registry
+  countersign` skips it, saying why, and so does approving a namespace's claim.
+- **Spec §11 states the digest exactly**: the covered files, their order, what is hashed for
+  each, and vectors; §3.2 carries the rule. `spec_version` stays `"0.4"`.
+- **0.3.1 is checked beside this release** (CI's `older-releases` job, on SQLite and Postgres):
+  a store version 0.3.1 admitted keeps its name, its authors and its reports here; one that
+  holds a NUL byte is listed and not served here, and served again by 0.3.1; 0.3.1's client
+  pulls from this release's registry and is refused a publish that holds one; and a hold set by
+  either release holds the other's decisions.
+
 ## 0.3.2
 
 The engine gains its instruments

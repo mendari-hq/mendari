@@ -179,6 +179,14 @@ All MUST hold:
   string holding a lone surrogate, no number that is not finite and no integer too large to be a
   finite number (and so none of more than 4,300 digits). A text file the card reads
   (`CHANGELOG.md`) is UTF-8.
+- A file the digest covers (§11) MUST NOT hold a NUL byte (`0x00`), and its path MUST be UTF-8:
+  the agent is invalid, named by the file (`<path>: holds a NUL byte`; `<path>: its path is not
+  UTF-8`, each byte of the path that is not UTF-8 escaped, as `\xff`). The digest marks where a
+  file ends with a NUL byte, so a file that held one could carry the files of another set, and
+  the two sets would share one digest. A file the digest does not cover (in the top-level
+  `evals/`, a `DECISION_CARD.md`, a hidden entry) may hold one. So no covered file is one in
+  which a NUL byte occurs: an image, a model's weights, UTF-16 or UTF-32 text; no file this
+  section names is one.
 - `evaluation.benchmark` is the one manifest path that MUST be an attestation: in `evals/` (it
   may not exist yet; a `DECISION_CARD.md` elsewhere is refused). A leaderboard
   (`evals/leaderboard.json`) and the card (`DECISION_CARD.md`) are read by those fixed names. A
@@ -1076,15 +1084,41 @@ with an `input` that matches the input schema as a decision checks it, and each 
 
 ## 11. Identity and versioning
 
-The agent digest is the SHA-256 over every file in the agent (path and content, in sorted order)
-except `evals/` and `DECISION_CARD.md`, which are attestations *about* the agent, and hidden
-entries and `__pycache__`, which are not part of it (§3.2). Every file the agent decides or
-tests with is one the digest hashes, compared as a file on disk, and is used only with the
-content the digest hashed (§3.2), so the digest covers everything the agent decides with;
-`evaluation.benchmark`, an attestation, is in `evals/`. Every decision and evaluation report
-records the digest, so an audit record identifies the exact behaviour that produced it. A
-change to any file the digest covers changes the digest: a governance approval of the old
-digest no longer applies.
+The agent digest covers every file in the agent except the top-level `evals/` and any
+`DECISION_CARD.md`, which are attestations *about* the agent, and hidden entries and
+`__pycache__`, which are not part of it (§3.2). It is computed so, as every release has computed
+it:
+
+1. The covered files are taken in the order of their paths compared part by part (the parts
+   between `/`), each part by code point: `a/b` comes before `a-b`, since `a` comes before `a-b`.
+2. For each in turn: its path relative to the agent, in UTF-8 with `/` between its parts; a NUL
+   byte (`0x00`); its content; a NUL byte.
+3. The digest is the SHA-256 of all of it, written `sha256:` and 64 lowercase hex digits.
+
+A covered file holds no NUL byte and its path is UTF-8 (§3.2). Without that rule the digest
+would not name one set of files: `a = "x\0b\0y"` is hashed as `a = "x", b = "y"` is. With it,
+what is hashed splits at its NUL bytes into the one set of files it was made from, so two sets
+of files with one digest would be a collision of SHA-256. The vectors:
+
+```
+agent.yaml = "id: example/one\n"
+  sha256:cfbd27d73e8e769fb7b65edd4c3d23b6143d75093f11d19651362fbd5192239b
+a = "x", b = "y"
+  sha256:938fbc10036622392fd65d18a55d15b7e80ee4a3583ca4fadda2d0c1f04efbe4
+a = "x\0b\0y"   (refused: a covered file holds a NUL byte)
+  sha256:938fbc10036622392fd65d18a55d15b7e80ee4a3583ca4fadda2d0c1f04efbe4
+a-b = "1", a/b = "2"   (a/b first: the order compares part by part)
+  sha256:fd53579792634227e992feb1f0f9a1e41c273de8b2ebadac1c8ec2f8267288e6
+mendari/portal-message-agent 0.3.0, the demo agent 0.3.0 and 0.3.1 bundle
+  sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629
+```
+
+Every file the agent decides or tests with is one the digest hashes, compared as a file on disk,
+and is used only with the content the digest hashed (§3.2), so the digest covers everything the
+agent decides with; `evaluation.benchmark`, an attestation, is in `evals/`. Every decision and
+evaluation report records the digest, so an audit record identifies the exact behaviour that
+produced it. A change to any file the digest covers changes the digest: a governance approval of
+the old digest no longer applies.
 
 ## 12. Audit records
 

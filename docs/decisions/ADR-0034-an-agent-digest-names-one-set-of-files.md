@@ -377,7 +377,7 @@ it could not; what it stops is a second set of files automating under the approv
    no name changes.
 2. **The refusal at every entry**, naming the file: an agent from disk; a store's upload, copy and
    edit and a pull into a store; a publish; an archive extracted; a pull fetched and a pull cached
-   (a cached copy edited to hold one). A store row written past the API, as 0.3.1 admits one,
+   (a copy a release up to 0.3.1 cached). A store row written past the API, as 0.3.1 admits one,
    loads nowhere: it is left out of what is served, named by the System view, refused as a job's
    target and a promotion, and listed by `store verify` with `ok` true. `_not_genuine` refuses
    one. A file in `evals/` that holds one is accepted. A path that is not UTF-8 is refused, naming
@@ -393,8 +393,9 @@ it could not; what it stops is a second set of files automating under the approv
 4. **Older releases** (`-m older`, with 0.3.1 at this tree's mark).
    - (a) A version 0.3.1 admitted with no NUL byte is served here under its name; its author
      approves it on neither route (first review, F1); a job here and a report 0.3.1 made both
-     count toward its promotion (F2); `store verify` reports it `ok` (F3); its card's benchmark
-     and monitoring's window stay its own (second review, F8).
+     count toward its promotion (F2); `store verify` reports it `ok` (F3). An author's benchmark
+     and monitoring's window stay the agent's own, on an agent 0.3.1 served from disk (second
+     review, F8).
    - (b) A version 0.3.1 admitted with one is refused here and listed by `store verify` with its
      approvals; 0.3.1 serves it again once it is the release deployed.
    - (c) A registry of this tree, served over HTTP to 0.3.1: 0.3.1 pulls a version with the digest
@@ -565,6 +566,55 @@ incorporated, and those that only a rename could cause no longer arise, each hel
   - Point 4's second item said "The registry's site evidence groups (`hub/sites.py:845`), a
     site's live result [...]": the groups at `hub/sites.py:845` are the tickets', and the
     evidence's are `group_of`'s (the first item of this list). Both key on the version.
+
+0.3.3's part:
+
+- **One function computes framing 1, `framing_1`** (`core/agent.py`): the digest, with the first
+  covered file that holds a NUL byte, in the digest's order (`Framed.held`). `_digest` refuses on
+  it; the count of point 2 (`AgentStore.verify`) reads past it, so a version listed is never
+  called corrupt. The structural test (`tests/test_nul_bytes.py`) holds every reference to
+  `framing_1` (a call, an alias, an import, its name as text) to those two, and every NUL-framed
+  `update(b"\0")` to `framing_1` itself. A path that is not UTF-8 has no stream to hash, so
+  `framing_1` refuses it, naming it with its bytes escaped; a stored version's paths are UTF-8
+  (`_check_path`, and JSON), so the count never meets one.
+- **0.3.2's refusals where a version comes in are the load's now.** `_prepare` and
+  `RegistryStore.publish` checked the files before loading them; with point 1 the load refuses,
+  so those checks are gone (point 5 moves the refusal) and the words are those of any agent that
+  does not load there: `the agent does not load: Agent '<its scratch directory>' is invalid: -
+  notes/build.txt: holds a NUL byte, ...`. As with every load failure of an upload or a publish,
+  they carry the scratch directory's path; that is as it was, and not changed here. The PHI check
+  still answers an upload first. `nul_byte_files` stays for `_not_genuine` and the registry's
+  count, which read an archive without extracting it.
+- **The System view names a promoted version left out by its agent id**, from what
+  `promoted_versions` records for each organization as it loads that organization's versions
+  (`not_served`): "1 promoted store version did not load and is not served:
+  clinic-a/clinical-review." The view is the operator's organization's and names what that
+  organization is served; another organization's are logged, as before, and `store verify`
+  lists every one.
+- **The cached pull of Test plan 2 is a copy a release up to 0.3.1 cached** of a version a
+  registry up to 0.3.1 accepted (the pull run with the refusal taken out), not a cached copy
+  edited. It is the copy a site holds, and it has the registry's name for its version, so the
+  refusal alone stops it: as it loads, with nothing fetched again. An edited copy has another
+  name, so with the refusal taken out it would be fetched again (`hub/client.py:519-524`), not
+  served, and would show less.
+- **Test plan 4 runs 0.3.1 beside this tree** (`tests/test_older_digest.py`). 0.3.1 joins the
+  pinned releases at `mendari-engine/3`, so `AT_THIS_MARK` holds 0.3.0 and 0.3.1 and the
+  scenarios of `tests/test_older_releases.py` run it too. The driver gained the steps an
+  organization's store and a registry need, on 0.3.1's own API (`admit`, `admit_pulled`,
+  `evaluate`, `promote`, `served`, `approve`, `ticket`); `served_registry` serves this tree's
+  registry over HTTP from a thread of the test, for 0.3.1's client; and an older command or
+  server takes settings of its own (`MENDARI_AGENTS_PATH`).
+- **F8 is held on an agent from disk.** A store version's card shows no benchmark uploaded with
+  it (`card_of`: the store keeps none, LP-20e), and a store version records no deployment
+  (`server/serving.py:492-515`), so neither attestation exists for one. 0.3.1 measures a copy
+  of the triage fixture, and its server serves the copy from disk and decides; this tree's
+  monitoring compares that benchmark with the providers 0.3.1's server recorded and starts its
+  window where that server started, as 0.3.1's monitoring does, and this tree's card shows the
+  benchmark as the agent's.
+- **Measured.** With the refusal taken out of `_digest`, 4(b) and 4(c) fail as 0.3.1 behaves:
+  the version is served, the System view says nothing of it, it loads, and the registry
+  publishes a version that holds one. Each scenario of Test plan 4 runs in 2 to 4 s; the
+  older-release suite, 53 runs on SQLite and Postgres, in about a minute (load 5, 2 workers).
 
 ## Not decided here
 

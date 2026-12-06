@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import yaml
 from jsonschema import Draft202012Validator
@@ -568,40 +568,92 @@ def _bounded_caps(manifest: AgentManifest, input_schema: Any, parsed: dict[str, 
 
 
 def agent_digest(root: Path) -> str:
-    """sha256 over every file that defines the agent's behaviour, in a stable order."""
+    """The agent digest of the agent at `root` (spec section 11), refused as `_digest` refuses
+    one: a covered file that holds a NUL byte, or a path that is not UTF-8."""
     return _digest(root)[0]
 
 
 def _digest(root: Path, label: str = "") -> tuple[str, Digested, dict[str, str]]:
-    """The agent digest; the identity on disk of every file it hashed (of the file read, so a link
-    inside the agent counts as the file it leads to) with the SHA-256 of what it read; and each
-    licensed code system (`LICENSED_CODE_SYSTEMS`) a hashed file names, with the first file
-    naming it. A file that cannot be read is an `AgentValidationError` naming it (labelled
-    `label`)."""
+    """The agent digest (`framing_1`); the identity on disk of every file it hashed (of the file
+    read, so a link inside the agent counts as the file it leads to) with the SHA-256 of what it
+    read; and each licensed code system (`LICENSED_CODE_SYSTEMS`) a hashed file names, with the
+    first file naming it. Every digest the engine computes of an agent comes from here.
+
+    A file that cannot be read is an `AgentValidationError` naming it (labelled `label`), and so
+    are a path that is not UTF-8 and a covered file that holds a NUL byte (ADR-0034): the digest
+    marks where a file ends with one, so such a file could carry the files of another set, and
+    two sets would share one name. Refused, the agent never loads, so no two agents that load
+    share a digest."""
+    framed = framing_1(root, label)
+    if framed.held is not None:
+        raise AgentValidationError(label or str(root), [nul_byte_problem(framed.held)])
+    return framed.digest, framed.digested, framed.named
+
+
+class Framed(NamedTuple):
+    """What framing 1 gives the files under an agent's root (`framing_1`)."""
+
+    digest: str  # `sha256:` and 64 lowercase hex digits
+    digested: Digested
+    named: dict[str, str]
+    # The first covered file, in the digest's order, that holds a NUL byte: `_digest` refuses
+    # the agent; None, no such file.
+    held: str | None
+
+
+def framing_1(root: Path, label: str = "") -> Framed:
+    """The agent digest as every release computes it (spec section 11, framing 1): for each file
+    the digest covers (`digest_covers`), in the order of its path's parts, each part by code
+    point, the path in UTF-8, a NUL byte, the content and a NUL byte, into one SHA-256; with the
+    first covered file that holds a NUL byte (`held`), which `_digest` refuses.
+
+    Past that refusal it is read by `_digest` and by the count of the versions a store holds
+    already (`AgentStore.verify`, so that one listed is never called corrupt), and by nothing
+    else (`tests/test_nul_bytes.py` holds the two). A path that is not UTF-8 has no stream at
+    all: an `AgentValidationError` naming it, as a file that cannot be read is."""
     digest = hashlib.sha256()
     digested = {}
     named: dict[str, str] = {}
+    held: str | None = None
     for file in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = file.relative_to(root)
         if _attestation(relative.parts) or any(_excluded(part) for part in relative.parts):
             continue
+        path = relative.as_posix()
+        try:
+            encoded = path.encode()
+        except UnicodeEncodeError:  # a name a Linux filesystem holds; read back escaped
+            raise AgentValidationError(label or str(root), [_not_utf8_problem(path)]) from None
         try:
             with file.open("rb") as handle:
                 content = handle.read()
                 status = os.fstat(handle.fileno())
         except OSError as error:  # unreadable (its mode), or gone since it was listed
-            problem = f"{relative.as_posix()}: cannot be read ({type(error).__name__})"
+            problem = f"{path}: cannot be read ({type(error).__name__})"
             raise AgentValidationError(label or str(root), [problem]) from None
         digested[(status.st_dev, status.st_ino)] = hashlib.sha256(content).hexdigest()
         lower_content = content.lower()
         if any(hint in lower_content for hint in LICENSED_HINTS):
             for url in licensed_systems(content.decode("utf-8", "replace")):
-                named.setdefault(url, relative.as_posix())
-        digest.update(relative.as_posix().encode())
+                named.setdefault(url, path)
+        if held is None and b"\0" in content:
+            held = path
+        digest.update(encoded)
         digest.update(b"\0")
         digest.update(content)
         digest.update(b"\0")
-    return "sha256:" + digest.hexdigest(), digested, named
+    return Framed("sha256:" + digest.hexdigest(), digested, named, held)
+
+
+def _not_utf8_problem(path: str) -> str:
+    """Why an agent with a file whose path is not UTF-8 is refused, naming the path: each byte
+    that is not UTF-8 escaped (`\\xff`)."""
+    try:
+        raw = path.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:  # a lone surrogate no file name's bytes decode to
+        raw = path.encode("utf-8", "backslashreplace")
+    shown = raw.decode("utf-8", "backslashreplace")
+    return f"{shown if shown.isprintable() else ascii(shown)}: its path is not UTF-8"
 
 
 def digest_covers(path: str) -> bool:

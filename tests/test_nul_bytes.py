@@ -1,56 +1,176 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A NUL byte in a file the agent digest covers (ADR-0034): refused where a version comes in, and
-counted, read only, where one is held already.
+"""A NUL byte in a file the agent digest covers (ADR-0034): refused wherever a digest is
+computed, and counted, read only, where one is held already.
 
-- **Where a version comes in.** A store's upload, copy and edit, and a pull into a store
-  (`core/agent_store.py` `_prepare`), and a registry's publish, before it extracts: refused,
-  naming the file, with nothing written. The PHI check of an upload still answers first. A file
-  the digest leaves out (the top-level `evals/`, a `DECISION_CARD.md`, a hidden entry) names
-  nothing and may hold one.
-- **What is held already.** `mendari store verify` lists each version a covered file of which
-  holds one (organization, agent, version, digest, the file) and each approval in force under
-  its digest, and reports it intact: `ok` and the exit status stay about integrity alone.
-  `mendari registry verify` lists each version whose archive holds one.
+- **Wherever a digest is computed** (`core/agent.py` `_digest`): an agent from disk, a store's
+  upload, copy and edit and a pull into a store, a registry's publish, an archive extracted, a
+  pull fetched and a pull cached. Each is refused naming the file, with nothing written or
+  cached; the record's reproductions are among them. The PHI check of an upload still answers
+  first. A file the digest leaves out (the top-level `evals/`, a `DECISION_CARD.md`, a hidden
+  entry) names nothing and may hold one. A path that is not UTF-8 is refused naming it (on
+  Linux: macOS makes no such file).
+- **What is held already.** A store version a release up to 0.3.1 admitted with one loads
+  nowhere here: it is left out of what its organization is served and named by the System view,
+  a job on it fails and a new one is refused, and so is its promotion. `mendari store verify`
+  lists it with each approval in force under its digest, and reports it intact: `ok` and the
+  exit status stay about integrity alone. `mendari registry verify` lists each version whose
+  archive holds one, and the registry counter-signs none after the fact (`_not_genuine`).
+- **Framing 1 past the refusal** is taken by `_digest`, which refuses, and by the count of
+  `AgentStore.verify`, and by nothing else (a structural test).
 
-Rows that hold one are made here as releases up to 0.3.1 admitted them
+Rows and archives that hold one are made here as releases up to 0.3.1 admitted them
 (`tests/support/collisions.py`). Everything is synthetic."""
 
 from __future__ import annotations
 
+import ast
 import base64
 import json
+import os
+import re
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from mendari.cli import main
 from mendari.core import tenancy
-from mendari.core.agent import load_agent
+from mendari.core.agent import agent_digest, framing_1, load_agent, nul_byte_problem
 from mendari.core.agent_store import AgentStore, PhiRejected, StoreError
 from mendari.core.audit import AuditStore
+from mendari.errors import AgentValidationError
 from mendari.hub import archive, yank
+from mendari.hub.client import RegistryClient, agents_cache, fetch, pull
 from mendari.hub.registry import RegistryStore
-from tests.conftest import Registry
+from mendari.server.app import create_app
+from tests.conftest import DASHBOARD, ROOT, Registry
 from tests.support.collisions import (
     FIRST,
+    LAST,
     MINI_ID,
     as_released_before_the_refusal,
+    covered,
     mini,
+    survey_pair,
     two_manifests,
     write,
 )
+from tests.support.registry import HTTPS
 from tests.test_phi_detect import _WIDE_LINE
+from tests.test_store_jobs import _dataset, _job
+from tests.test_store_promotion import _promote, _report
+from tests.test_store_uploads import Store, agent_dir, store_world
 
 ORG_A, ORG_B = "clinic-a", "clinic-b"
 HELD = {"notes/build.txt": b"made\0here"}  # a covered file that holds a NUL byte
 REFUSED = r"notes/build\.txt: holds a NUL byte"
 
 
+def refused(path: str) -> str:
+    """The refusal's words for `path`, as a pattern."""
+    return f"{re.escape(path)}: holds a NUL byte"
+
+
 @pytest.fixture
 def agents(store: AuditStore, tmp_path: Path) -> Iterator[AgentStore]:
     yield AgentStore(store, scratch=tmp_path / "scratch")
+
+
+@pytest.fixture
+def world(db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+    yield from store_world(db_target, tmp_path, monkeypatch)
+
+
+def _client(registry: Registry, seen: list[str] | None = None) -> RegistryClient:
+    """The real client, its requests answered by the registry under test; `seen` collects the
+    paths it asked."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode()
+        if seen is not None:
+            seen.append(path)
+        answer = registry.client.request(request.method, path, content=request.content)
+        return httpx.Response(answer.status_code, content=answer.content)
+
+    return RegistryClient("https://registry.example", transport=httpx.MockTransport(handle))
+
+
+def _published_as_released_before(
+    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """V1 of `two_manifests` published as a registry up to 0.3.1 accepted it: its digest."""
+    v1, _ = two_manifests()
+    with as_released_before_the_refusal(monkeypatch):
+        held = load_agent(write(tmp_path / "v1", v1))
+        published = registry.publish(held)
+    assert published.status_code == 201, published.text
+    return held.digest
+
+
+# -- wherever a digest is computed --------------------------------------------------------------
+
+
+def test_an_agent_from_disk_whose_covered_file_holds_a_nul_byte_does_not_load(
+    tmp_path: Path,
+) -> None:
+    """Refused naming the file wherever its digest is asked for: loaded, or only named
+    (`agent_digest`, which a bundled agent's check asks)."""
+    root = write(tmp_path / "held", {**mini(), **HELD})
+    with pytest.raises(AgentValidationError, match=REFUSED):
+        load_agent(root)
+    with pytest.raises(AgentValidationError, match=REFUSED):
+        agent_digest(root)
+
+
+def test_the_reproductions_are_refused_and_a_partner_without_one_keeps_its_name(
+    tmp_path: Path,
+) -> None:
+    """`two_manifests.py`'s V1 and V2 (one name; one never automates, the other automates at
+    0.6) are each refused naming its file, so no approval of one reaches the other. Of the
+    survey's pair, the set with the NUL byte is refused, and the other loads under the name both
+    had."""
+    v1, v2 = two_manifests()
+    for name, files, path in (("v1", v1, FIRST), ("v2", v2, LAST)):
+        with pytest.raises(AgentValidationError, match=refused(path)):
+            load_agent(write(tmp_path / name, files))
+    assert framing_1(tmp_path / "v1").digest == framing_1(tmp_path / "v2").digest
+    first, second = survey_pair()
+    with pytest.raises(AgentValidationError, match=refused("BUILD.txt")):
+        load_agent(write(tmp_path / "first", first))
+    kept = load_agent(write(tmp_path / "second", second))
+    assert kept.digest == framing_1(tmp_path / "first").digest
+
+
+def test_a_file_the_digest_leaves_out_may_hold_a_nul_byte(
+    agents: AgentStore, tmp_path: Path
+) -> None:
+    """An attestation about the agent (its evaluation reports, its card) and a hidden entry are
+    not part of what the digest names: the agent loads under its name, and the store keeps none
+    of them."""
+    clean = mini(f"{ORG_A}/inbox")
+    left_out = {"evals/report.bin": b"\0", "DECISION_CARD.md": b"a\0b", ".cache/x": b"\0"}
+    named = load_agent(write(tmp_path / "clean", clean)).digest
+    assert load_agent(write(tmp_path / "left-out", {**clean, **left_out})).digest == named
+    stored = agents.put(ORG_A, {**clean, **left_out}, by="ada", source="upload")
+    assert stored.digest == named
+    assert sorted(item["path"] for item in agents.version(ORG_A, stored.digest)["files"]) == sorted(
+        clean
+    )
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="APFS makes no file whose name is not UTF-8")
+def test_a_path_that_is_not_utf8_is_refused_naming_it(tmp_path: Path) -> None:
+    """A Linux filesystem holds a name that is not UTF-8, which the digest cannot name: refused
+    with the name's bytes escaped, never a bare `UnicodeEncodeError`."""
+    root = write(tmp_path / "agent", mini())
+    with open(os.path.join(os.fsencode(root), b"notes-\xff.txt"), "wb") as handle:
+        handle.write(b"x")
+    with pytest.raises(AgentValidationError, match=r"notes-\\xff\.txt: its path is not UTF-8"):
+        load_agent(root)
 
 
 def test_a_store_refuses_a_version_whose_covered_file_holds_a_nul_byte(
@@ -71,18 +191,6 @@ def test_a_store_refuses_a_version_whose_covered_file_holds_a_nul_byte(
     assert [version["digest"] for version in agents.versions(ORG_A)] == [first.digest]
 
 
-def test_a_file_the_digest_leaves_out_may_hold_a_nul_byte(agents: AgentStore) -> None:
-    """An attestation about the agent (its evaluation reports, its card) and a hidden entry are
-    not part of what the digest names, and the store keeps none of them."""
-    clean = mini(f"{ORG_A}/inbox")
-    left_out = {"evals/report.bin": b"\0", "DECISION_CARD.md": b"a\0b", ".cache/x": b"\0"}
-    stored = agents.put(ORG_A, {**clean, **left_out}, by="ada", source="upload")
-    assert stored.digest == agents.put(ORG_B, clean, by="bo", source="upload").digest
-    assert sorted(item["path"] for item in agents.version(ORG_A, stored.digest)["files"]) == sorted(
-        clean
-    )
-
-
 def test_the_phi_check_answers_first_for_an_upload_that_holds_both(agents: AgentStore) -> None:
     """A UTF-16 file without a mark holds NUL bytes: refused for what reads as a person's details,
     as before (`tests/test_phi_detect.py`), never for the byte."""
@@ -91,6 +199,149 @@ def test_the_phi_check_answers_first_for_an_upload_that_holds_both(agents: Agent
     files = {**mini(f"{ORG_A}/inbox"), "notes.txt": wide}
     with pytest.raises(PhiRejected):
         agents.admit(ORG_A, files, by="ada", source="upload")
+
+
+def test_a_pull_into_a_store_refuses_one(
+    registry: Registry,
+    agents: AgentStore,
+    store: AuditStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version a registry up to 0.3.1 accepted with one, verified by `fetch` and offered to an
+    organization's store: refused naming the file, and nothing written."""
+    _published_as_released_before(registry, tmp_path, monkeypatch)
+    fetched = fetch(f"{MINI_ID}@0.1.0", _client(registry))
+    events = store.verify()["events"]
+    with pytest.raises(StoreError, match=refused(FIRST)):
+        agents.admit_pulled(ORG_A, fetched, by="ada")
+    assert store.verify()["events"] == events and agents.versions(ORG_A) == []
+
+
+def test_registry_publish_refuses_a_covered_nul_byte_and_verify_lists_one_held_already(
+    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A publish of V1 or V2 is refused naming its file, as the extracted agent does not load; a
+    version a registry up to 0.3.1 accepted with one is listed by `verify`, which still calls
+    the chain intact. A NUL byte in a file the digest leaves out is published, and not listed."""
+    v1, v2 = two_manifests()
+    with as_released_before_the_refusal(monkeypatch):
+        agents = [load_agent(write(tmp_path / name, f)) for name, f in (("v1", v1), ("v2", v2))]
+    assert agents[0].digest == agents[1].digest
+    for agent, named in zip(agents, (FIRST, LAST), strict=True):
+        answer = registry.publish(agent)
+        assert answer.status_code == 422, answer.text
+        assert f"{named}: holds a NUL byte" in answer.json()["detail"]
+    reported = mini(version="0.3.0")
+    attested = load_agent(write(tmp_path / "attested", {**reported, "evals/run.bin": b"\0"}))
+    assert registry.publish(attested).status_code == 201
+    with as_released_before_the_refusal(monkeypatch):
+        assert registry.publish(agents[0]).status_code == 201
+    found = registry.operator.verify(nul_bytes=True)
+    assert found["ok"], found
+    assert found["nul_bytes"] == [
+        {"agent": MINI_ID, "version": "0.1.0", "digest": agents[0].digest, "path": FIRST}
+    ]
+
+
+def test_an_archive_extracted_refuses_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Signed by a key that is trusted, and still refused once extracted (`mendari archive
+    verify`, a registry's publish and every pull extract one and load what it holds)."""
+    private, _ = archive.generate_key()
+    key = archive.load_private_key(private)
+    v1, _ = two_manifests()
+    with as_released_before_the_refusal(monkeypatch):
+        data = archive.build(load_agent(write(tmp_path / "v1", v1)), key)
+    verified = archive.verify(data, {archive.key_id(key.public_key()): key.public_key()})
+    with pytest.raises(AgentValidationError, match=refused(FIRST)):
+        archive.extract(verified, tmp_path / "extracted", origin="hub")
+
+
+def test_a_pull_refuses_one_fetched_with_nothing_cached_and_one_cached_before(
+    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version a registry up to 0.3.1 serves with one: refused once extracted, with nothing
+    cached. A copy a release up to 0.3.1 cached: refused as it is loaded, with nothing fetched
+    again (the registry's key and the version's record are read first, as for every pull)."""
+    digest = _published_as_released_before(registry, tmp_path, monkeypatch)
+    seen: list[str] = []
+    client = _client(registry, seen)
+    target = agents_cache() / "mendari-test" / "actions-mini" / "0.1.0"
+    with pytest.raises(AgentValidationError, match=refused(FIRST)):
+        pull(MINI_ID, client)
+    assert not target.exists()
+    with as_released_before_the_refusal(monkeypatch):
+        assert pull(MINI_ID, client).digest == digest
+    assert target.is_dir()
+    seen.clear()
+    with pytest.raises(AgentValidationError, match=refused(FIRST)):
+        pull(MINI_ID, client)
+    assert seen and not any(path.endswith("/archive") for path in seen)
+
+
+# -- what is held already -----------------------------------------------------------------------
+
+
+def test_a_store_version_held_already_loads_nowhere_here(
+    world: Store,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Two versions of `clinic-a/inbox-router` a release up to 0.3.1 admitted with a NUL byte:
+    one promoted on a report of its own, a job made on the other. Then this tree, deployed on
+    the database: the promoted one is left out of what `clinic-a` is served, and the System
+    view's Agents check names it; the job fails, a new one is refused, and so is the other's
+    promotion; both stay listed in the store; `store verify` lists both, intact."""
+    files = {**covered(agent_dir(world.tmp)), **HELD}
+    author = world.as_(ORG_A, "agent_author")
+    with as_released_before_the_refusal(monkeypatch):
+        kept: AgentStore = world.client.app.state.agent_store  # type: ignore[attr-defined]
+        promoted = kept.put(ORG_A, files, by="author-a", source="upload")
+        more = {**files, "notes/more.txt": b"more"}
+        other = kept.put(ORG_A, more, by="author-a", source="upload")
+        report = _report(world, promoted.digest)
+        made = _promote(world, promoted.digest, [report])
+        assert made.status_code == 201, made.text
+        dataset = _dataset(world, other.digest).json()
+        job = _job(world, version=other.digest, dataset={"id": dataset["id"]})
+    monkeypatch.setenv("MENDARI_OPERATOR_ORG", ORG_A)  # its administrators reach the System view
+    with TestClient(create_app(db_path=db_target), base_url=HTTPS, headers=DASHBOARD) as client:
+        served = client.get("/api/agents", headers=world.as_(ORG_A, "viewer"))
+        assert served.status_code == 200, served.text
+        assert promoted.agent_id not in {agent["id"] for agent in served.json()}
+        checks = client.get("/api/system/checks", headers=world.as_(ORG_A, "admin"))
+        assert checks.status_code == 200, checks.text
+        (named,) = [check for check in checks.json()["checks"] if check["key"] == "agents"]
+        assert named["state"] == "attention", named
+        assert f"did not load and is not served: {promoted.agent_id}" in named["detail"], named
+        advanced = client.post(f"/api/store/jobs/{job['id']}/advance", headers=author)
+        assert advanced.status_code == 200 and advanced.json()["state"] == "failed", advanced.text
+        again = client.post(
+            "/api/store/jobs",
+            json={"version": other.digest, "dataset": {"id": dataset["id"]}},
+            headers=author,
+        )
+        assert again.status_code == 422 and re.search(REFUSED, again.json()["detail"]), again.text
+        promotion = client.post(
+            "/api/store/promotions",
+            json={"version": other.digest, "reports": [report], "reference": "CAB-2026-12"},
+            headers=world.as_(ORG_A, "governance"),
+        )
+        assert promotion.status_code == 422, promotion.text
+        assert re.search(REFUSED, promotion.json()["detail"]), promotion.text
+        listed = client.get("/api/store/agents", headers=author).json()
+        assert {v["digest"] for lineage in listed for v in lineage["versions"]} == {
+            promoted.digest,
+            other.digest,
+        }
+    capsys.readouterr()  # the servers' request log
+    assert main(["store", "verify", "--db", db_target]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["ok"] and found["problems"] == []
+    assert sorted(v["digest"] for v in found["nul_bytes"]["versions"]) == sorted(
+        [promoted.digest, other.digest]
+    )
 
 
 def test_store_verify_lists_a_version_held_already_with_its_approvals_and_calls_it_intact(
@@ -194,32 +445,6 @@ def test_store_verify_on_the_command_line_exits_on_integrity_alone(
     assert "1 version holds a NUL byte" in captured.err and "ADR-0034" in captured.err
 
 
-def test_registry_publish_refuses_a_covered_nul_byte_and_verify_lists_one_held_already(
-    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A publish of V1 or V2 is refused naming its file, before the archive is extracted; a
-    version a registry up to 0.3.1 accepted with one is listed by `verify`, which still calls
-    the chain intact. A NUL byte in a file the digest leaves out is published, and not listed."""
-    v1, v2 = two_manifests()
-    with as_released_before_the_refusal(monkeypatch):
-        agents = [load_agent(write(tmp_path / name, f)) for name, f in (("v1", v1), ("v2", v2))]
-    assert agents[0].digest == agents[1].digest
-    for agent, named in zip(agents, (FIRST, "zz.bin"), strict=True):
-        refused = registry.publish(agent)
-        assert refused.status_code == 422, refused.text
-        assert f"{named}: holds a NUL byte" in refused.json()["detail"]
-    reported = mini(version="0.3.0")
-    attested = load_agent(write(tmp_path / "attested", {**reported, "evals/run.bin": b"\0"}))
-    assert registry.publish(attested).status_code == 201
-    with as_released_before_the_refusal(monkeypatch):
-        assert registry.publish(agents[0]).status_code == 201
-    found = registry.operator.verify(nul_bytes=True)
-    assert found["ok"], found
-    assert found["nul_bytes"] == [
-        {"agent": MINI_ID, "version": "0.1.0", "digest": agents[0].digest, "path": FIRST}
-    ]
-
-
 def test_registry_verify_on_the_command_line_lists_them(
     registry: Registry,
     db_target: str,
@@ -227,14 +452,11 @@ def test_registry_verify_on_the_command_line_lists_them(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    v1, _ = two_manifests()
-    with as_released_before_the_refusal(monkeypatch):
-        held = load_agent(write(tmp_path / "v1", v1))
-        assert registry.publish(held).status_code == 201
+    digest = _published_as_released_before(registry, tmp_path, monkeypatch)
     assert main(["registry", "verify", "--db", db_target]) == 0
     out = capsys.readouterr().out
     assert "registry chain verified" in out
-    assert f"{MINI_ID}@0.1.0 {held.digest}: {FIRST} holds a NUL byte" in out
+    assert f"{MINI_ID}@0.1.0 {digest}: {FIRST} holds a NUL byte" in out
 
 
 def test_registry_verify_on_the_command_line_shows_no_word_of_the_database_raw(
@@ -248,9 +470,7 @@ def test_registry_verify_on_the_command_line_shows_no_word_of_the_database_raw(
     and digest given escape sequences a terminal acts on. The chain no longer verifies (exit 1),
     and the listing still names the version, every word of it escaped as the rest of the
     command line prints a registry's words, none sent to the terminal as it is."""
-    v1, _ = two_manifests()
-    with as_released_before_the_refusal(monkeypatch):
-        assert registry.publish(load_agent(write(tmp_path / "v1", v1))).status_code == 201
+    _published_as_released_before(registry, tmp_path, monkeypatch)
     namespace, name = MINI_ID.split("/")
     with RegistryStore(db_target) as operator, operator._db.session(exclusive=True) as db:
         (row,) = db.all("SELECT metadata FROM hub_versions WHERE namespace = ?", (namespace,))
@@ -277,9 +497,7 @@ def test_only_the_count_reads_the_files_of_every_archive(
     the files of every archive the registry holds. A checkpoint and a counter-signature verify
     the chain first and ask for none: they read no archive's files for a listing nobody
     reads."""
-    v1, _ = two_manifests()
-    with as_released_before_the_refusal(monkeypatch):
-        assert registry.publish(load_agent(write(tmp_path / "v1", v1))).status_code == 201
+    _published_as_released_before(registry, tmp_path, monkeypatch)
     read: list[int] = []
     files_in = archive.files_in
 
@@ -296,3 +514,77 @@ def test_only_the_count_reads_the_files_of_every_archive(
     assert read == []
     assert main(["registry", "verify", "--db", db_target]) == 0
     assert len(read) == 1 and f"{FIRST} holds a NUL byte" in capsys.readouterr().out
+
+
+def test_the_registry_counter_signs_no_version_that_holds_one_after_the_fact(
+    registry: Registry, db_target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Published with one while the registry had no signing key, as a registry up to 0.3.1
+    accepted it: given a key since, the registry counter-signs the version beside it and skips
+    this one, saying why (`_not_genuine`, which approving a namespace's claim asks too)."""
+    _published_as_released_before(registry, tmp_path, monkeypatch)
+    clean = load_agent(write(tmp_path / "clean", mini(version="0.3.0")))
+    assert registry.publish(clean).status_code == 201
+    monkeypatch.setenv(yank.KEY_ENV, base64.b64encode(bytes(range(32))).decode())
+    with RegistryStore(db_target) as operator:
+        done = operator.countersign(by="operator")
+    assert done["signed"] == [f"{MINI_ID}@0.3.0"]
+    assert done["skipped"] == [f"{MINI_ID}@0.1.0: {nul_byte_problem(FIRST)}"]
+
+
+# -- framing 1 past the refusal -----------------------------------------------------------------
+
+
+def _scopes(tree: ast.AST) -> Iterator[tuple[str, ast.AST]]:
+    """Every node of a module with the function (or class and method) it is in: `""` at module
+    level."""
+
+    def walk(node: ast.AST, scope: str) -> Iterator[tuple[str, ast.AST]]:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                inner = f"{scope}.{child.name}" if scope else child.name
+                yield inner, child
+                yield from walk(child, inner)
+            else:
+                yield scope, child
+                yield from walk(child, scope)
+
+    yield from walk(tree, "")
+
+
+def test_framing_1_past_the_refusal_is_taken_by_the_digest_and_the_count_alone() -> None:
+    """Every digest the engine computes passes through `_digest`, which refuses: the one other
+    reader of framing 1 is the count of the versions a store holds already, so that one listed
+    is never called corrupt. A new path that computed a digest past the refusal (a call, an
+    alias, a name given as text, or a second NUL-framed hash) fails here."""
+    taken: set[tuple[str, str]] = set()
+    framed: set[tuple[str, str]] = set()
+    for module in sorted((ROOT / "src" / "mendari").rglob("*.py")):
+        where = module.relative_to(ROOT / "src" / "mendari").as_posix()
+        for scope, node in _scopes(ast.parse(module.read_text(encoding="utf-8"), str(module))):
+            if (
+                (isinstance(node, ast.Name) and node.id == "framing_1")
+                or (isinstance(node, ast.Attribute) and node.attr == "framing_1")
+                or (isinstance(node, ast.Constant) and node.value == "framing_1")
+            ):
+                taken.add((where, scope))
+            if isinstance(node, ast.ImportFrom) and any(
+                alias.name == "framing_1" for alias in node.names
+            ):
+                assert all(alias.asname is None for alias in node.names), where
+                taken.add((where, f"import in {scope or 'the module'}"))
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "update"
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == b"\0"
+            ):
+                framed.add((where, scope))
+    assert taken == {
+        ("core/agent.py", "_digest"),
+        ("core/agent_store.py", "AgentStore.verify"),
+        ("core/agent_store.py", "import in the module"),
+    }
+    assert framed == {("core/agent.py", "framing_1")}

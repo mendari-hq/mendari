@@ -20,6 +20,7 @@ import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import pytest
 
@@ -132,11 +133,15 @@ def survey_pair(agent_id: str = MINI_ID) -> tuple[dict[str, bytes], dict[str, by
 def as_released_before_the_refusal(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Within it, a file that holds a NUL byte is admitted and loads, as every release up to
     0.3.1 admitted and loaded one, with the digest those releases gave it (framing 1, which no
-    release changed); after it, this tree's refusal holds again."""
-    from mendari.core import agent_store
-    from mendari.hub import registry
+    release changed): `_digest` without its refusal. After it, this tree's refusal holds again.
+    A store or a registry opened within it and used after it may still hold what it built: a
+    test that asks what this tree does opens its own."""
+    from mendari.core import agent
+
+    def unrefused(root: Path, label: str = "") -> tuple[str, Any, dict[str, str]]:
+        found = agent.framing_1(root, label)
+        return found.digest, found.digested, found.named
 
     with monkeypatch.context() as patched:
-        patched.setattr(agent_store, "nul_byte_files", lambda files: [])
-        patched.setattr(registry, "nul_byte_files", lambda files: [])
+        patched.setattr(agent, "_digest", unrefused)
         yield

@@ -27,7 +27,8 @@ mendari registry verify --db var/registry.db                # read-only; exit 1 
 `registry verify` also lists each version whose archive holds a NUL byte in a file the agent
 digest covers ([ADR-0034](../decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md)): a
 registry up to 0.3.1 accepted one, and another set of files can share its digest. The listing
-says nothing of the chain. From 0.3.2 a publish of such a version is refused, naming the file.
+says nothing of the chain. A publish of such a version is refused, naming the file, and so is
+its pull (a copy cached before included); the registry counter-signs none after the fact.
 
 | Setting | Default | What it does |
 |---|---|---|

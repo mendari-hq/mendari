@@ -175,6 +175,10 @@ class Deployment:
     # deployment's own only).
     served: int | None = None
     served_from_registry: int | None = None
+    # The promoted versions of the organization's agent store that did not load (an engine
+    # upgrade, a file gone, a covered file that holds a NUL byte: ADR-0034), by agent id: left
+    # out of what it is served.
+    not_served: Sequence[str] = ()
     any_decision: bool = False
     demo_only: bool = False
     recalls: Sequence[Mapping[str, str]] = ()
@@ -1138,6 +1142,18 @@ def _agents(d: Deployment) -> SystemCheck:
             f"{len(invalid)} agent{'s' if len(invalid) != 1 else ''} did not load: "
             f"{_listed(invalid)}.",
             "The server's log says why. Fix or remove the agent, then restart.",
+        )
+    if d.not_served:
+        count = len(d.not_served)
+        return _check(
+            "agents",
+            CONNECTIONS,
+            label,
+            "attention",
+            f"{count} promoted store version{'s' if count != 1 else ''} did not load and "
+            f"{'are' if count != 1 else 'is'} not served: {_listed(d.not_served)}.",
+            "The server's log says why. Have its authors add a version that loads, and promote "
+            "that one.",
         )
     if d.recalls:
         count = len(d.recalls)
