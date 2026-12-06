@@ -343,6 +343,76 @@ def test_the_break_glass_holds_only_an_organization_of_the_database(
         assert store.verify()["ok"]
 
 
+def test_the_break_glass_holds_an_organization_whatever_alone_names_it(
+    db_target: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    triage_agent: Agent,
+) -> None:
+    """Each thing that makes an organization known without a record, alone: a live key, client,
+    governance or registry approval, evaluation report or decision, or an EHR registration of
+    this environment (before its first decision), each of which `mendari access check` lists. A
+    revoked key alone does not, as `access check` does not count it. The hold never counts the
+    database's rows (`organizations_in_use` runs a `GROUP BY` of every table, decisions too):
+    under load each try would spend its statement bound on a scan and the hold fail busy."""
+    from mendari import Decision
+    from mendari.core import tenancy
+    from tests.test_chain_orgs import jwks
+
+    monkeypatch.setenv("MENDARI_FHIR_ALLOWED_SERVERS", "https://ehr.example.org")
+    monkeypatch.setenv("MENDARI_SMART_EHRS", "https://ehr.example.org/fhir=by-ehr:decide")
+    with AuditStore(db_target) as store:
+        store.create_api_key(name="k", role="viewer", org="by-key", created_by="Ada")
+        revoked = store.create_api_key(name="k", role="viewer", org="by-revoked", created_by="A")
+        store.revoke_api_key(revoked["id"], revoked_by="Ada")
+        store.register_client(
+            name="c", role="viewer", org="by-client", created_by="Ada",
+            scopes="system/Task.rs", jwks=jwks(),
+        )  # fmt: skip
+        with tenancy.acting_for("by-governance"):
+            store.approve_automation(
+                agent_id=INBOX, agent_digest="d" * 64, risk_level=2, approver="cmo",
+                reference="minutes", expires_at="2999-01-01T00:00:00+00:00",
+            )  # fmt: skip
+        with tenancy.acting_for("by-registry"):
+            store.approve_registry_agent(
+                agent_id=INBOX, agent_digest="d" * 64, registry="https://registry.example.org",
+                approver="cmo", reference="minutes",
+            )  # fmt: skip
+        with tenancy.acting_for("by-report"):
+            store.save_report(
+                {
+                    "run": {"id": "r1", "created_at": "2026-10-07T00:00:00+00:00"},
+                    "agent": {"id": INBOX},
+                    "dataset": {"name": "d"},
+                }
+            )
+        with tenancy.acting_for("by-decision"):
+            inputs = message(REFILL)
+            store.record(Decision(triage_agent)(inputs), inputs)
+        listed = {entry["org"] for entry in store.organizations_in_use()}
+    alone = ["by-key", "by-client", "by-governance", "by-registry", "by-report", "by-decision"]
+    assert listed == set(alone)  # one table each; a revoked key names nobody
+
+    def counted(_: AuditStore) -> list[dict[str, Any]]:
+        raise AssertionError("the break-glass counted the database's rows")
+
+    monkeypatch.setattr(AuditStore, "organizations_in_use", counted)
+
+    def hold(org: str) -> tuple[int, str]:
+        code = main(["automation", "hold", "--org", org, "--reason", "r", "--db", db_target])
+        return code, capsys.readouterr().err
+
+    code, err = hold("by-revoked")
+    assert code == 1 and "has no organization by-revoked" in err
+    for known in (*alone, "by-ehr"):
+        code, err = hold(known)
+        assert code == 0 and err.startswith("held in "), (known, err)
+    with AuditStore(db_target) as store:
+        assert sorted(h["org"] for h in store.holds(everyone=True)) == sorted([*alone, "by-ehr"])
+        assert store.verify()["ok"]
+
+
 def test_a_database_used_only_by_the_command_line_can_be_held(tmp_path: Path) -> None:
     """`mendari decide --db` records decisions without a deployment row: still the server's."""
     db = str(tmp_path / "cli.db")

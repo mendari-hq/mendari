@@ -45,7 +45,9 @@ server's database from `--db` or `$DATABASE_URL`, says which one it wrote to, an
 that does not exist or has never served a decision (a typo would otherwise hold nothing), an agent
 that database never served, a malformed digest, and an `--org` that is not one of its
 organizations: `default`, one with a record (`mendari access org list`), or one its keys,
-clients, approvals, decisions or evaluation reports name (`mendari access check`).
+clients, approvals, decisions or evaluation reports name, or one an EHR registration of the
+environment it runs in names (`MENDARI_SMART_EHRS`), even before its first decision: those
+`mendari access check` lists.
 `mendari decide --db` honours its holds.
 
 Setting a hold is the one write that is never shed under load

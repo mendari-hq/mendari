@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -153,6 +154,39 @@ def test_a_threshold_s_reason_never_says_the_opposite_of_its_comparison(
     result = apply_policy(triage_agent.manifest, routine("nurse", confidence), {}, None, SCREENED)
     assert result.outcome is outcome
     assert result.reasons[0].startswith(reason) and threshold_reason(result.reasons[0])
+
+
+@pytest.mark.parametrize(
+    ("confidence", "outcome", "reason"),
+    [
+        # Below 1e-6, where even a Decimal's own str() would write an exponent (5E-8).
+        (5e-08, Outcome.AUTO, "confidence 0.00000005 >= auto threshold 0.00000003"),
+        (
+            2e-08,
+            Outcome.HUMAN_REVIEW,
+            "confidence 0.00000002 is below the auto threshold 0.00000003 for",
+        ),
+        (5e-09, Outcome.ABSTAIN, "confidence 0.000000005 < review threshold 0.00000001"),
+    ],
+)
+def test_a_threshold_s_exact_figures_are_written_without_an_exponent(
+    triage_agent: Agent, confidence: float, outcome: Outcome, reason: str
+) -> None:
+    """A threshold need only lie in [0, 1]: figures two places would both write as 0.00 are
+    written exactly, and as digits and a point ("0.00000005", never Python's "5e-08"), so the
+    console's pattern of an engine line (`dashboard/manifest.js`, `ENGINE_ONLY`) still reads
+    the AUTO reason as one and hides it."""
+    policy = triage_agent.manifest.policy
+    thresholds = policy.thresholds.model_copy(update={"auto": 3e-08, "review": 1e-08})
+    manifest = triage_agent.manifest.model_copy(
+        update={"policy": policy.model_copy(update={"thresholds": thresholds, "labels": {}})}
+    )
+    result = apply_policy(manifest, routine("nurse", confidence), {}, None, SCREENED)
+    assert result.outcome is outcome
+    first = result.reasons[0]
+    assert first.startswith(reason) and threshold_reason(first) and "e-" not in first.lower()
+    if outcome is Outcome.AUTO:  # the console's pattern, as written in manifest.js
+        assert re.fullmatch(r"confidence [\d.]+ >= auto threshold [\d.]+", first)
 
 
 @settings(max_examples=300, deadline=None)

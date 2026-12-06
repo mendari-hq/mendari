@@ -288,7 +288,13 @@ def test_no_case_text_and_no_reviewers_name_reaches_the_packet(open_client: Test
     assert site["review"]["patterns"] == [
         {"recommended": held["recommendation"], "chosen": "other", "count": 1, "of": 1}
     ]
-    assert site["ratings"] == {"automated": 1, "rated": 1, "rated_wrong": 1, "with_outcome": 0}
+    assert site["ratings"] == {
+        "automated": 1,
+        "rated": 1,
+        "rated_wrong": 1,
+        "with_outcome": 0,
+        "contradicted": 0,
+    }
     gates = {gate["key"]: gate["status"] for gate in site["gates"]}
     assert gates["safety"] == "fail"
 

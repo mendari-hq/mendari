@@ -82,8 +82,9 @@ TOOLS: list[dict[str, Any]] = [
         "HUMAN_REVIEW, ABSTAIN or BLOCK), the recommendation, priority, confidence and the "
         "reasons, and records the decision in the audit trail. Pass optional after (ids of "
         "earlier decisions in the same workflow run, at most 16) to link into that run and cap "
-        "automation whenever anything earlier waits for a person, was blocked, or used another "
-        "version of the agent.",
+        "automation whenever a decision it follows through after (those it names, those they "
+        "name, and so on) waits for a person, was blocked, or used another version of the "
+        "agent; a decision of the run it does not follow caps nothing.",
         "inputSchema": {
             "type": "object",
             "properties": {

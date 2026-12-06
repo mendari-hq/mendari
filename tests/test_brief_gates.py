@@ -17,10 +17,11 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore, Decision, load_agent
-from mendari.core import validation_brief
+from mendari.core import packet, validation_brief
 from mendari.core.agent import Agent
 from mendari.evals.monitoring import MIN_FOR_OPERATIONS, monitor
 from tests.conftest import DEMO_AGENT_DIR, releasing
+from tests.test_packet import local_deployment
 
 # Part of the edit loop (`-m core`), beside the brief's other tests: fast, and on the decision
 # path's own counts.
@@ -148,12 +149,16 @@ def test_a_recorded_outcome_that_contradicts_an_automated_decision_fails_safety(
     assert found["volume"]["down_on_auto"] == 0  # nobody rated it: the outcome alone says so
     safety = gate(found, "safety")
     assert safety["status"] == "fail"
-    assert safety["detail"] == (
-        f"1 recorded outcome contradicting {MIN_FOR_OPERATIONS} automated decisions."
-    )
+    assert safety["detail"] == "1 of 10 recorded outcomes contradicts its automated decision."
     assert found["ready_for_live"] is False
     text = validation_brief.render_markdown(found)
     assert "| Recorded outcomes contradicting automated decisions | 1 of 10 |" in text
+    # The committee packet says it beside the ratings of wrong, as the gate counts it.
+    committee = packet.build(store, agent, deployment=local_deployment(), days=30)
+    (site,) = [s["content"] for s in committee["sections"] if s["key"] == "site_evidence"]
+    assert site["ratings"]["contradicted"] == 1 and site["ratings"]["rated_wrong"] == 0
+    page = packet.render_html(committee)
+    assert "0 rated wrong, and 1 contradicted by its recorded outcome" in page
     # A later outcome that agrees replaces it (the chain keeps both), and the gate passes again.
     store.record_outcome(made[0].id, final_label="refill", source="ehr", recorded_by="rn-1")
     assert gate(brief(store, agent), "safety")["status"] == "pass"

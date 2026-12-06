@@ -1594,32 +1594,23 @@ def _command_line_actor() -> str:
     return f"command line ({user})"
 
 
-# What makes an organization known to a database without a record of its own (before
-# memberships mode): a live row of one of these names it. Its holds do not: a hold on a mistyped
-# id would otherwise make the id known.
-_ORG_IN_USE = (
-    "api_keys",
-    "oauth_clients",
-    "governance_approvals",
-    "registry_approvals",
-    "decisions",
-    "eval_reports",
-)
-
-
 def _check_hold_org(store: AuditStore, org: str, shown: str) -> None:
     """A `MendariError` unless `org` is an organization of the database: the owner's (`default`,
-    which open mode uses without a record), one with a record, or one its keys, clients,
-    approvals, decisions or evaluation reports name (even by an id no record can take: a hold
-    must reach whatever they decide). A hold on anything else would cover nobody and still say
-    it held."""
+    which open mode uses without a record), one with a record, one its keys, clients, approvals,
+    evaluation reports or decisions name (even by an id no record can take: a hold must reach
+    whatever they decide), or one an EHR registration of this environment names
+    (`MENDARI_SMART_EHRS`, before its first decision): those `mendari access check` lists. A
+    hold on anything else would cover nobody and still say it held. Each check stops at the
+    first that knows it, the cheap ones first: the break-glass must not wait on a scan."""
     from mendari.core import accounts
+    from mendari.standards import smart
 
     if org == accounts.RESERVED_ORG or store.organization(org) is not None:
         return
-    for entry in store.organizations_in_use():
-        if entry["org"] == org and any(entry.get(table) for table in _ORG_IN_USE):
-            return
+    if store.organization_named(org):
+        return
+    if any(registration.org == org for registration in smart.smart_ehrs().values()):
+        return
     try:
         accounts.check_org_id(org)
     except ValueError as error:

@@ -499,17 +499,17 @@ Evaluation order (MUST):
    `ABSTAIN`. A missing primary answer gives `ABSTAIN`.
 5. Before the caps come two changes that are not caps. A rule's `BLOCK` goes to a person
    (`HUMAN_REVIEW`) for an agent from a registry its organization has not approved or that its
-   registry recalls (§7), a value read through a site's translation of its own code (§9.6), a
-   list read without a source the site declared its EHR does not offer (§9.7), and, on a server
-   with sign-in, answers read from an `agent` variant's `mock_file`. And an `AUTO` that carries
-   no recommendation (a rule's that names none, when the primary question has no answer)
-   becomes `ABSTAIN` ("automation requires a recommendation"). Then caps apply only to `AUTO`
-   and only ever lower it to `HUMAN_REVIEW`: a label with `allow_auto: false`; any provider
-   failure in the decision; a slot named in `automation_requires` running another variant; the risk level (§7); and what the deployment
-   adds (§7): an automation hold, an agent from a registry its organization has not approved or
-   that its registry recalls, a value read through a site's translation of its own code (§9.6),
-   a list read without a source the site declared its EHR does not offer (§9.7), and, on a
-   server with sign-in, answers read from an `agent` variant's `mock_file`. Then the caps the
+   registry recalls (§7), a value read through a site's translation of its own code (§9.6), a list
+   read without a source the site declared its EHR does not offer (§9.7), and, on a server with
+   sign-in, answers read from an `agent` variant's `mock_file`. And an `AUTO` that carries no
+   recommendation (a rule's that names none, when the primary question has no answer) becomes
+   `ABSTAIN` ("automation requires a recommendation"). Then caps apply only to `AUTO` and only ever
+   lower it to `HUMAN_REVIEW`: a label with `allow_auto: false`; any provider failure in the
+   decision; a slot named in `automation_requires` running another variant; the risk level (§7); and
+   what the deployment adds (§7): an automation hold, an agent from a registry its organization has
+   not approved or that its registry recalls, a value read through a site's translation of its own
+   code (§9.6), a list read without a source the site declared its EHR does not offer (§9.7), and,
+   on a server with sign-in, answers read from an `agent` variant's `mock_file`. Then the caps the
    providers found (§14), the actions' cap (§13.7), and last the workflow run cap
    ([ADR-0030](../decisions/ADR-0030-a-workflow-run-links-decisions.md)), in the order §14.5 gives.
 6. `ABSTAIN` carries no recommendation. `ABSTAIN` and `BLOCK` carry the policy `fallback`.

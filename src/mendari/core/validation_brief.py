@@ -122,10 +122,12 @@ def _safety_gate(
                 f"{_plural(wrong, 'rating')} of wrong on {_plural(automated, 'automated decision')}"
             )
         if contradicted:
-            problems.append(
-                f"{_plural(contradicted, 'recorded outcome')} contradicting "
-                f"{_plural(automated, 'automated decision')}"
+            said = (
+                "contradicts its automated decision"
+                if contradicted == 1
+                else "contradict their automated decisions"
             )
+            problems.append(f"{contradicted} of {_plural(outcomes, 'recorded outcome')} {said}")
         if high_alerts:
             problems.append(f"{_plural(len(high_alerts), 'high-severity alert')} active")
         return _gate("safety", label, FAIL, "; ".join(problems) + ".")

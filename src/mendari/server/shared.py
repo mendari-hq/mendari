@@ -45,8 +45,9 @@ AfterQuery = Annotated[
     Query(
         description="Id of an earlier decision in the same workflow run (repeatable, or send "
         "`X-Mendari-After`, comma-separated; at most 16). Links this decision into that run and "
-        "caps automation when anything earlier waits for a person, was blocked, or used another "
-        "version of the agent."
+        "caps automation when a decision it follows through `after` (those it names, those they "
+        "name, and so on) waits for a person, was blocked, or used another version of the "
+        "agent; a decision of the run it does not follow caps nothing."
     ),
 ]
 ShadowQuery = Annotated[

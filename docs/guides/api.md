@@ -64,13 +64,13 @@ each later decision joins that run:
 ```
 
 Whenever a decision the new one follows through `after` (the transitive closure: those it names,
-those they name, and so on) waits for a person, was blocked, or was made by another version of
-the agent, the workflow run cap lowers `AUTO` to `HUMAN_REVIEW` (nothing lifts it). A decision of
-the same workflow run that it does not follow caps nothing. A decision joining an unknown, other-organization or other-agent id is `404`; mixing two
-workflow runs or mixing live and shadow decisions is `409`; an empty, malformed or over-limit
-`after`, a workflow run already at 200 decisions, an invalid shadow value, or sending `after` or
-shadow mode to `/cds-services/{id}` or `/api/smart/decide` is `422` — all before any provider
-runs.
+those they name, and so on) waits for a person, was blocked, or was made by another version of the
+agent, the workflow run cap lowers `AUTO` to `HUMAN_REVIEW` (nothing lifts it). A decision of the
+same workflow run that it does not follow caps nothing. A decision joining an unknown,
+other-organization or other-agent id is `404`; mixing two workflow runs or mixing live and shadow
+decisions is `409`; an empty, malformed or over-limit `after`, a workflow run already at 200
+decisions, an invalid shadow value, or sending `after` or shadow mode to `/cds-services/{id}` or
+`/api/smart/decide` is `422` — all before any provider runs.
 
 - **How a caller waits.** Read the earlier decision (`GET /api/audit/{id}`) or its FHIR `Task`
   (`GET /fhir/Task/{id}`) until it settles (`outcome: "AUTO"`, or `review_status: "resolved"`; on

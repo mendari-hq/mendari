@@ -943,6 +943,9 @@ def _site_evidence(
             "rated": int(volume["auto_rated"]),
             "rated_wrong": int(volume["down_on_auto"]),
             "with_outcome": int(volume["auto_labelled"]),
+            # Of those with an outcome recorded, the ones it contradicts: what the safety gate
+            # counts beside the ratings of wrong.
+            "contradicted": int(volume["auto_contradicted"]),
         },
         "gates": [
             {
@@ -2483,7 +2486,8 @@ def _html_site_evidence(c: Mapping[str, Any]) -> str:
                 "Automated decisions anyone checked",
                 f"{_e(ratings['rated'])} rated and {_e(ratings['with_outcome'])} with a recorded "
                 f"outcome, of {_e(ratings['automated'])} automated; {_e(ratings['rated_wrong'])} "
-                "rated wrong",
+                f"rated wrong, and {_e(ratings['contradicted'])} contradicted by its recorded "
+                "outcome",
             ),
         ]
     )
