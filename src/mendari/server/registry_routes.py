@@ -171,12 +171,13 @@ def add_registry_routes(app: FastAPI, auth: Auth, registry: RegistryStore) -> No
 
     def held(org: str, namespace: str) -> dict[str, Any]:
         """`org`'s claim on `namespace`, one that was not refused. A namespace that does not
-        exist, has no claim or is another organization's: one answer."""
+        exist, has no claim or is another organization's: one answer. Neither names the
+        namespace, which a token's request sends in its body (ADR-0031, section 3)."""
         found = registry.claims(org=org, namespace=namespace)
         if not found:
-            raise HTTPException(404, f"no namespace {namespace!r}")
+            raise HTTPException(404, "this organization has no such namespace")
         if found[0]["status"] == "refused":
-            raise HTTPException(409, f"the claim on {namespace!r} was refused")
+            raise HTTPException(409, "this organization's claim on the namespace was refused")
         return found[0]
 
     def shown(claim: dict[str, Any]) -> dict[str, Any]:

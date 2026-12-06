@@ -1,0 +1,6 @@
+{
+  "about": "A prefetch key the client made up, holding a Patient other than the hook's, came back in the 422 (standards/cds_hooks.py).",
+  "requests": [
+    {"method": "POST", "path": "/cds-services/mendari-test.triage", "json": {"hook": "mendari-message-received", "hookInstance": "6b6a1c0e-6b0c-4a6e-9f3e-0d7c1c1e7a11", "context": {"userId": "Practitioner/1", "patientId": "synthetic-patient-1", "communicationId": "synthetic-message-1"}, "prefetch": {"zq-made-up-prefetch-key": {"resourceType": "Patient", "id": "synthetic-patient-2"}}}, "status": 422, "never": ["zq-made-up-prefetch-key"]}
+  ]
+}

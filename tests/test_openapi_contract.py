@@ -22,7 +22,10 @@ test: the list holds only what is true. It is empty.
 **Asked three ways.** Its own request. The same request for what is not there: the path's
 identifiers ones nothing has (`nowhere`). And the same request again with a marker in each
 place a caller's value can go (`marked`): every property of the body in turn, an item of every
-array, a key of every map, each branch of an `anyOf`, and every query parameter. A marked
+array, a key of every map, each branch of an `anyOf`, and every query parameter. A text is
+marked twice, plainly and as a well-formed id (`MARKER_ID`), so that a field that checks its
+shape (a decision id, a namespace) lets it through to the lookup that could repeat it; and a map
+of FHIR resources (a hook's prefetch) is given the marker as a key holding a Patient. A marked
 request is made as its recipe makes the operation's own, so that what a request used up (a
 review resolved, a key revoked) is there again for the next. An operation is marked once: in
 the open deployment if it has it, else in the fullest. A signed record (a ticket, a report, a
@@ -78,6 +81,24 @@ from tests.support.contract_world import MODES, RECIPES, TRIAGE, UNREACHED, Worl
 from tests.test_held_texts import writing
 
 MARKER = "synthetic_contract_value_81374"
+# The marker again, as a value a field that checks its shape takes, so that the request gets past
+# the check to what looks the value up: a well-formed decision id (a version 4 UUID), which is
+# also a namespace's, an agent's or an organization's name (lowercase letters, digits and
+# dashes). Planted beside the first wherever a text goes; where the document declares a pattern,
+# only the markers it takes.
+MARKER_ID = "8137c0de-5eed-4abc-8def-0c0de0c0de00"
+MARKER_HEX = "8137c0de" * 8
+MARKERS = (
+    MARKER,
+    MARKER_ID,
+    "sha256:" + MARKER_HEX,
+    MARKER_HEX,
+    MARKER_HEX[:16],
+    "ohi_" + MARKER.ljust(43, "x"),
+)
+# A map of FHIR resources (a hook's prefetch) is also given the marker as a key holding a
+# Patient: a Patient that is not the hook's own is refused, and the refusal must not name the key.
+PATIENT = {"resourceType": "Patient", "id": "synthetic-contract-patient"}
 NOTHING = "nothing-has-this-id"  # an identifier in a path that names nothing
 # How many places of a body the document leaves open take the marker, for one operation.
 OPEN_PLACES = 6
@@ -168,17 +189,32 @@ def marked(value: Any, schema: dict[str, Any], doc: dict[str, Any]) -> Iterator[
     yield from left[::step][:OPEN_PLACES]
 
 
+def markers_for(schema: dict[str, Any], doc: dict[str, Any]) -> list[str]:
+    """The markers a text of this schema takes: those its pattern matches, or, with none, the
+    plain one and the one shaped as an id."""
+    branches = [resolved(b, doc) for b in schema.get("anyOf", schema.get("oneOf", []))]
+    patterns = {s["pattern"] for s in (schema, *branches) if isinstance(s.get("pattern"), str)}
+    if not patterns:
+        return [MARKER, MARKER_ID]
+    taken = [m for m in MARKERS if all(re.fullmatch(p, m) for p in patterns)]
+    assert taken, f"no marker takes the pattern {sorted(patterns)}"
+    return taken
+
+
 def _marked(
     value: Any, schema: dict[str, Any], doc: dict[str, Any], *, declared: bool
 ) -> Iterator[Any]:
     branches = [resolved(b, doc) for b in schema.get("anyOf", schema.get("oneOf", []))]
     kinds = {schema.get("type"), *(branch.get("type") for branch in branches)}
     if isinstance(value, str) or (value is None and "string" in kinds):
-        yield MARKER, declared
+        for marker in markers_for(schema, doc):
+            yield marker, declared
     if "object" in kinds and not isinstance(value, dict):
         yield {MARKER: MARKER}, declared
     if isinstance(value, dict):
         yield {**value, MARKER: MARKER}, declared
+        if any(isinstance(kept, dict) and "resourceType" in kept for kept in value.values()):
+            yield {**value, MARKER: PATIENT}, True  # a map of resources: always planted
         properties = dict(schema.get("properties", {}))
         for branch in branches:
             properties = {**branch.get("properties", {}), **properties}
@@ -224,7 +260,7 @@ def test_every_documented_operation(
             said, allowed = (
                 NAMED.subn("", answer.text) if SEARCHES.match(operation) else (answer.text, 0)
             )
-            if MARKER in said:
+            if any(marker in said for marker in MARKERS):
                 echoed.append(f"{label}: {answer.text[:200]}")
             if allowed:
                 named.add(operation)
@@ -331,7 +367,8 @@ def marked_calls(
     listed, inside = SOURCE.get(operation, ("", ""))
     for parameter in declared.get("parameters", []):
         if parameter["in"] == "query":
-            yield {**call, "params": {**call["params"], parameter["name"]: MARKER}}
+            for marker in markers_for(parameter.get("schema", {}), world.doc):
+                yield {**call, "params": {**call["params"], parameter["name"]: marker}}
     yield {**call, "params": {**call["params"], MARKER: MARKER}}
     if SEARCHES.match(operation):  # asked to be strict about a parameter it does not know
         strict = {**call["headers"], **STRICT}
@@ -341,7 +378,7 @@ def marked_calls(
             for changed in marked(call[key], sent["schema"], world.doc):
                 source = changed.get(listed) if isinstance(changed, dict) else None
                 if not any(
-                    part.get(inside) == MARKER for part in source or () if isinstance(part, dict)
+                    part.get(inside) in MARKERS for part in source or () if isinstance(part, dict)
                 ):
                     yield {**call, key: changed}
 

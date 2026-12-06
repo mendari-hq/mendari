@@ -1,0 +1,6 @@
+{
+  "about": "A well-formed decision id that names nothing, sent as after, came back in the 404 (core/audit/_workflow_runs.py, core/workflow_runs.py).",
+  "requests": [
+    {"method": "POST", "path": "/api/agents/mendari-test/triage/decide", "query": {"after": "8137c0de-5eed-4abc-8def-0c0de0c0de01"}, "json": {"input": {"message": {"subject": "Synthetic", "body": "A synthetic question about a bill.", "channel": "email"}}}, "status": 404, "never": ["8137c0de-5eed-4abc-8def-0c0de0c0de01"]}
+  ]
+}
