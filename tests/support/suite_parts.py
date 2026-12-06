@@ -9,9 +9,10 @@ The job `coverage` puts the parts' data together.
 
 A test file belongs to one part, chosen from its path in the repository (its CRC-32, modulo the
 number of parts): every process of a run (each pytest-xdist worker collects for itself) chooses
-the same tests, a file's tests stay together (its module's fixtures are set up once), and a file
-added or removed moves no other. The parts of a number partition the suite: each file is in
-exactly one of them.
+the same tests, a file's tests stay in one part, and a file added or removed moves no other.
+Within a part, pytest-xdist schedules by `worksteal` (`pyproject.toml`): a file's tests may run on
+several of the part's workers, and each of them builds the module's fixtures for itself. The
+parts of a number partition the suite: each file is in exactly one of them.
 
 An option, not an environment variable: the suite starts pytest in subprocesses of its own
 (`tests/test_lock_ratchet.py`), which inherit the environment and would split their own runs.

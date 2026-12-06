@@ -177,8 +177,9 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   are in every strategy that can hold them, by name: duplicate keys, deep nesting (to the depth
   the interpreter's own reader takes: nothing deeper can arrive as JSON), huge integers, lone
   surrogates, `!!binary`, NaN and Infinity.
-- **73 targets over 49 modules**, in three files so `--dist loadscope` and `coverage-run` spread
-  them over workers: `tests/test_fuzz_core_parsers.py` (21: an agent's files and their loader, a
+- **73 targets over 49 modules**, in three files so `coverage-run`, which gives each file to one
+  part, can spread them over its parts (pytest-xdist schedules by `worksteal`, `pyproject.toml`,
+  and spreads a file's tests over its workers whatever the files): `tests/test_fuzz_core_parsers.py` (21: an agent's files and their loader, a
   decision's input and how deep JSON from outside nests, patterns and templates, a workflow
   run's ids, sealed values, a signed checkpoint, a proposed action),
   `tests/test_fuzz_standards_parsers.py` (23: what a FHIR, CDS
@@ -330,7 +331,8 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   and the rules of a review or a gate are the model's, held on SQLite). CI runs the same
   sequences every time; `MENDARI_FUZZ_EXAMPLES=<n>` runs `n` from fresh seeds.
 - Split into `tests/test_state_machine_sqlite.py` and `tests/test_state_machine_postgres.py` so
-  `--dist loadscope` and `coverage-run` run them in parallel.
+  `coverage-run`, which gives each file to one part, can run them in parallel (pytest-xdist
+  schedules by `worksteal`, `pyproject.toml`, and spreads a file's tests over its workers).
 - The state machine's fixture agent is bounded to **<= 2** held texts and **<= 2** proposed actions
   per decision so Postgres runs stay strictly within `tests/baselines/lock_ratchet.json`
   (`_Decisions.record`: 22 statements; `_Review.resolve_review`: 11 statements).

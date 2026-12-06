@@ -23,10 +23,6 @@ from mendari.evals.monitoring import MIN_FOR_OPERATIONS, monitor
 from tests.conftest import DEMO_AGENT_DIR, releasing
 from tests.test_packet import local_deployment
 
-# Part of the edit loop (`-m core`), beside the brief's other tests: fast, and on the decision
-# path's own counts.
-pytestmark = pytest.mark.core
-
 REFILL = {"message": {"body": "Please send a refill of my metformin to the pharmacy."}}
 URGENT = {"message": {"body": "I have chest pain and trouble breathing since last night."}}
 RUNNING = {"reader": "agent"}

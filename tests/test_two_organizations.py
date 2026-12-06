@@ -16,7 +16,10 @@ and after the other works again; every event chained during an organization's ca
 no signed-in call reads the store as every organization, nor through a method that takes the
 organization as an argument without one. Each call names the route it exercises: a mounted route
 that no call exercises and the allow-list (`DEPLOYMENT_WIDE`) does not name fails the test, so a
-new route is classified here before it ships. Both account modes, SQLite and Postgres."""
+new route is classified here before it ships. Both account modes, SQLite and Postgres: claims
+mode here, memberships mode in `tests/test_two_organizations_memberships.py`, which runs this
+module's machinery (`world_of`, `every_route_shows_neither`) in a module of its own, so the two
+modes, each a minute or more, run side by side."""
 
 from __future__ import annotations
 
@@ -30,7 +33,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -313,6 +316,7 @@ class World:
     # From phase 2 on, every call to /api/ names the other organization in its query and body
     # (`org`): no route may honour it (critique item 10).
     pinned: bool = False
+    clients: ExitStack = field(default_factory=ExitStack)  # every client, closed with the world
 
     def head(self) -> int:
         """The chain's last `seq` (0: empty)."""
@@ -374,9 +378,11 @@ def leaves(value: Any) -> Iterator[str]:
         yield str(value)
 
 
-def client_of(app: Any, headers: Mapping[str, str] | None = None) -> TestClient:
-    """A browser or a machine of its own (its own cookies), with `headers` on every request."""
-    client = TestClient(app, base_url=APP)
+def client_of(world: World, headers: Mapping[str, str] | None = None) -> TestClient:
+    """A browser or a machine of its own (its own cookies), with `headers` on every request.
+    Entered once (`with`), for the world's life: a TestClient used without starts an event loop
+    in a thread of its own for every request, about a quarter of what a call here cost."""
+    client = world.clients.enter_context(TestClient(world.app, base_url=APP))
     client.headers.update(headers or {})
     return client
 
@@ -565,8 +571,8 @@ class Hub:
         return token, archive.load_private_key(private)
 
 
-@pytest.fixture
-def hub(tmp_path: Path) -> Iterator[Hub]:
+@contextmanager
+def hub_of(tmp_path: Path) -> Iterator[Hub]:
     port = free_port()
     db = tmp_path / "registry.db"
     app = create_registry_app(db)
@@ -600,15 +606,23 @@ def as_published(base: Path, agent_id: str) -> Agent:
     return load_agent(target)
 
 
-@pytest.fixture(params=["claims", "memberships"])
-def world(
-    request: pytest.FixtureRequest,
-    db_target: str,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Any,
-    hub: Hub,
+def world_of(
+    accounts: str, db_target: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Iterator[World]:
-    accounts = request.param
+    """The deployment and the two organizations' seed, in `accounts` mode ("claims" or
+    "memberships")."""
+    with hub_of(tmp_path) as hub:
+        yield from _world_of(accounts, db_target, monkeypatch, tmp_path, hub)
+
+
+@pytest.fixture
+def world(db_target: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[World]:
+    yield from world_of("claims", db_target, monkeypatch, tmp_path)
+
+
+def _world_of(
+    accounts: str, db_target: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hub: Hub
+) -> Iterator[World]:
     # The agent whose connection each organization sets (ADR-0021), served beside the others;
     # what a connection leads to is never called here. And the agent each decides with, and
     # the one whose reply each holds for its reviewer.
@@ -675,7 +689,7 @@ def world(
     with AuditStore(db_target) as store:
         store.purge(30, source="command")  # a last purge, with its counts, for health
         world = World(app, store, accounts, orgs)
-        with probing(world, monkeypatch):
+        with world.clients, probing(world, monkeypatch):
             for org in orgs.values():
                 seed(world, org)
                 if world.accounts == "memberships":
@@ -698,7 +712,7 @@ def person(world: World, org: Org, role: str) -> TestClient:
         org.made("person", person_id(IDP, sub))
     else:
         headers = signed_in(world.store, role=role, org=org.name)
-    client = client_of(world.app, headers)
+    client = client_of(world, headers)
     if role in ASKED:  # who may decide or review acknowledges the notice first (notices.py)
         world.call(
             org,
@@ -735,7 +749,7 @@ def seed(world: World, org: Org) -> None:
         ).json()
         org.made("key", made["id"])
         if name in ("viewer", "service"):
-            org.keys[name] = client_of(world.app, bearer(made["key"]))
+            org.keys[name] = client_of(world, bearer(made["key"]))
     # Backend Services clients, signed with this organization's own key, and a spare.
     for name, role in (("viewer", "viewer"), ("service", "service"), ("spare", "viewer")):
         body = {"name": f"{name} client {m}", "role": role, "jwks": {"keys": [org.signer.jwk]}}
@@ -746,15 +760,15 @@ def seed(world: World, org: Org) -> None:
         if name != "spare":
             answer = world.call(
                 org,
-                client_of(world.app),
+                client_of(world),
                 ("POST", "/auth/token"),
                 "/auth/token",
                 data=token_form(org.signer, client_id, made["scope"]),
                 expect=200,
             )
-            org.tokens[name] = client_of(world.app, bearer(answer.json()["access_token"]))
+            org.tokens[name] = client_of(world, bearer(answer.json()["access_token"]))
     # An EHR launch, from this organization's own EHR tenant: the dashboard window it opens.
-    org.launch = client_of(world.app, DASHBOARD)
+    org.launch = client_of(world, DASHBOARD)
     started = world.call(
         org,
         org.launch,
@@ -935,7 +949,7 @@ def seed_people(world: World, org: Org) -> None:
         org.made(f"token-{name}", token_of(made))
     for name in ("changed", "removed"):
         joiner = client_of(
-            world.app,
+            world,
             member(world.store, org=None, sub=f"{name}-{m}", email=f"{name}@{m}.example.org"),
         )
         joined = world.call(
@@ -955,7 +969,7 @@ def seed_people(world: World, org: Org) -> None:
         if found.get("email", "").startswith(("changed@", "removed@")):
             org.made(found["email"].split("@")[0], found["id"])
     asker = client_of(
-        world.app, member(world.store, org=None, sub=f"asker-{m}", email=f"asker@{m}.example.org")
+        world, member(world.store, org=None, sub=f"asker-{m}", email=f"asker@{m}.example.org")
     )
     org.made("person", person_id(IDP, f"asker-{m}"))
     world.call(
@@ -981,7 +995,7 @@ def labellers(world: World, org: Org) -> None:
         org.made("labeller", person_id(IDP, sub))
         org.made("person", person_id(IDP, sub))
     org.labeller = client_of(
-        world.app, member(world.store, org=org.name, sub=f"labeller-1-{org.marker}")
+        world, member(world.store, org=org.name, sub=f"labeller-1-{org.marker}")
     )
 
 
@@ -1391,7 +1405,7 @@ def refusals(world: World, x: Org, o: Org) -> None:
         ):
             world.call(
                 x,
-                client_of(world.app),
+                client_of(world),
                 ("POST", "/auth/token"),
                 "/auth/token",
                 data=form,
@@ -2394,7 +2408,7 @@ def served_store_improvement(world: World, x: Org, digest: str) -> None:
     o = world.other(x)
     sub = f"author-reader-{x.marker}"
     reader = client_of(
-        world.app,
+        world,
         member(world.store, org=x.name, roles=["admin", "agent_author"], sub=sub),
     )
     x.made("person", person_id(IDP, sub))
@@ -2463,7 +2477,7 @@ def served_people(world: World, x: Org) -> None:
         expect=204,
     )
     joiner = client_of(
-        world.app, member(world.store, org=None, sub=f"joiner-{m}", email=f"joiner@{m}.example.org")
+        world, member(world.store, org=None, sub=f"joiner-{m}", email=f"joiner@{m}.example.org")
     )
     x.made("person", person_id(IDP, f"joiner-{m}"))
     world.call(
@@ -2539,7 +2553,7 @@ def deployment_wide(world: World, x: Org) -> None:
         (viewer, ("GET", "/api/hub"), "/api/hub", {}),
     ]
     if world.accounts == "memberships":
-        calls.append((client_of(world.app), ("GET", "/invite"), "/invite", {}))
+        calls.append((client_of(world), ("GET", "/invite"), "/invite", {}))
     for who, route, url, params in calls:
         moved = url == "/redoc"  # to the reference's one renderer
         world.call(x, who, route, url, params=params, expect=308 if moved else 200)
@@ -2559,6 +2573,11 @@ def deployment_wide(world: World, x: Org) -> None:
 def test_every_route_called_as_two_organizations_shows_neither_the_others_data(
     world: World,
 ) -> None:
+    every_route_shows_neither(world)
+
+
+def every_route_shows_neither(world: World) -> None:
+    """The test, in `world`'s accounts mode."""
     alpha, bravo = (world.orgs[org] for org in ORGS)
     for x in (alpha, bravo):
         refusals(world, x, world.other(x))
@@ -2686,7 +2705,7 @@ def again(world: World, x: Org) -> None:
         ).json()
         x.made("invitation", invited["id"])
         asker = client_of(
-            world.app,
+            world,
             member(
                 world.store,
                 org=None,
@@ -2823,7 +2842,7 @@ def both(world: World, a: Org, b: Org) -> None:
     list, in /api/auth/me, is theirs: it is read here, not scanned."""
     member(world.store, org=b.name, roles=["admin"], sub="both", email="both@shared.example.org")
     who = client_of(
-        world.app,
+        world,
         member(
             world.store, org=a.name, roles=["viewer"], sub="both", email="both@shared.example.org"
         ),
