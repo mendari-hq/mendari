@@ -439,7 +439,9 @@ def test_a_long_ref_chain_is_refused_at_load(tmp_path: Path) -> None:
 
 def test_a_recursive_list_schema_still_loads_and_decides(triage_copy: Path) -> None:
     """A tree whose nodes list their children (a simple loop through `items`) meets each of its
-    schemas once on any value: it loads, checks a deep input, and decides as before."""
+    schemas once on any value: it loads, checks a deep input, and decides as before. Deep, and
+    within what every agent's input is held to (30 levels of a node and its list of children
+    are 62 objects and lists inside each other, of 64: `core/nesting.py`)."""
 
     def tree(schema: dict[str, Any]) -> None:
         node = {
@@ -454,7 +456,7 @@ def test_a_recursive_list_schema_still_loads_and_decides(triage_copy: Path) -> N
 
     edited = Decision(load_agent(edit_schema(triage_copy, tree)))
     deep: dict[str, Any] = {"name": "leaf"}
-    for level in range(50):
+    for level in range(30):
         deep = {"name": f"level {level}", "children": [deep, {"name": "sibling"}]}
     given = message("Can I get a refill of my blood pressure medicine?")
     shipped = Decision(load_agent(TRIAGE_DIR)).decide(given)

@@ -366,9 +366,14 @@ An agent's patterns (every `rules` pattern, of every variant and `check` member,
 `pattern` and `patternProperties` key in its input schema) are Python `re` regular expressions,
 run as `re` runs them (rules patterns with case ignored). Each MUST compile and be at most 2,000
 characters, and an agent MUST hold at most 500 of them; the runtime compiles every one at load,
-so an agent with an invalid one is invalid, named by file and rule. `re` has no time limit: a
-pattern that backtracks (`(a+)+$`) can take seconds or longer on a crafted input: an agent's
-patterns are code its author wrote, and installing an agent means trusting its author.
+so an agent with an invalid one is invalid, named by file and rule. The ranges of a pattern's
+classes MUST name at most 1,000,000 characters in all, counted to U+FFFF (`[\u0000-\uffff]`
+names 65,536; a class's single characters and its `\w`, `\d` and `\s` name none, and a class
+that says what it leaves out, `[^...]`, names only that): `re` walks every character a range
+names to compile a class, so what checking a pattern costs is bounded by reading it, before it
+is compiled. `re` has no time limit on a text: a pattern that backtracks (`(a+)+$`) can take
+seconds or longer on a crafted input: an agent's patterns are code its author wrote, and
+installing an agent means trusting its author.
 
 An agent the deployment does not own is one pulled from a registry, or a version kept in an
 organization's agent store, whose digest is not that of an agent bundled with the installed
@@ -381,6 +386,15 @@ agent is invalid when:
 - it holds a pattern RE2 cannot run: a lookahead or lookbehind, a back reference, a conditional
   or atomic group, a possessive quantifier, a `$` (not multi-line) with more of the pattern after
   it, or one too large once compiled;
+- it holds a pattern too large to check: one whose counts make more than 3,000 copies of its
+  parts (its characters, classes, `.`s, anchors and boundaries, each as often as the counts
+  around it repeat it: `a{1,50}` is 50, `(?:\bno\b ?){1,10}` is 50, `x*` is 1), or one that,
+  written out for RE2, is longer than 1,000,000 characters (a `\w` or `\W` is about 12,000
+  wherever it stands, a count over 1,000 is written once for each thousand, and a `\b` beside a
+  count writes what the count holds again). RE2's time to compile a pattern grows with its
+  copies, for a count of one character with their square, and compiling holds the interpreter:
+  both are told by reading the pattern, and such a pattern is refused before anything is
+  compiled, as an agent past the caps below is before any of its patterns is;
 - its input schema uses a keyword outside those whose work Mendari bounds: `unevaluatedProperties`
   or `unevaluatedItems`, which jsonschema works out on its own and with `re`, `contains`,
   `uniqueItems` and the like are refused; `$ref` names one of the root's `$defs`, whose names are
@@ -404,6 +418,13 @@ pattern runs, and its patterns and schema checks share a time budget of one seco
 decision: past it the decision abstains with the error `time_budget`, for a person (an input the
 schema had already found wrong is refused). Which engine an agent runs on is never read from its
 manifest; the agent format is the same for every agent.
+
+For every agent, an input nested more than 64 deep, objects and lists inside each other, is not
+decided at all: it is refused before anything parses it (a `422` over HTTP, in words), no
+decision is made of it and nothing of it is kept. The bound is on what the runtime takes from
+outside, not on the agent (the request's body, a dataset's cases and a behaviour test's input
+are held to it too), and it is far past what an input needs: a decision's input is a few fields,
+and a patient's record as FHIR nests some twenty deep at its deepest.
 
 An agent from a registry whose id is that of an agent bundled with the installed release, and
 whose version is equal to that agent's as versions are ordered (by their numbers: `0.4.1-x` and

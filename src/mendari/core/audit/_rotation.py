@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
-from mendari.core.audit._base import _mark, _now
+from mendari.core.audit._base import _mark, _now, _record
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._notes import _commitment
 from mendari.core.audit._schema import (
@@ -403,7 +403,7 @@ class _Rotation(_Chain):
                 except MendariError:
                     failures.append({"kind": "input", "id": decision_id, "key": named})
                     continue
-                hashed = str(json.loads(row["record"] or "{}").get("input_hash") or "")
+                hashed = str(_record(row["record"] or "{}").get("input_hash") or "")
                 under_current = bool(hash_now) and hashed.startswith(f"hmac-sha256:{hash_now}:")
                 if under_current and hashed != self.phi.input_hash(value):
                     failures.append({"kind": "input", "id": decision_id, "key": "input_hash"})
@@ -529,7 +529,7 @@ class _Rotation(_Chain):
                 return epochs
             after = rows[-1]["id"]
             for row in rows:
-                hashed = str(json.loads(row["record"]).get("input_hash") or "")
+                hashed = str(_record(row["record"]).get("input_hash") or "")
                 named = hashed.split(":")[1] if hashed.startswith("hmac-sha256:") else "sha256"
                 epoch = epochs.setdefault(named, {"decisions": 0, "first": None, "last": None})
                 epoch["decisions"] += 1

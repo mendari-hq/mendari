@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -126,10 +126,14 @@ def test_the_review_queue_never_shows_the_input(server: McpServer) -> None:
     [
         ("decide", {"agent": "x/none", "input": {}}, "x/none"),
         ("decide", {"agent": AGENT}, "input:"),
-        ("decide", {"agent": AGENT, "input": [], "extra": 1}, "unknown arguments: extra"),
+        (
+            "decide",
+            {"agent": AGENT, "input": [], "extra": 1},
+            "an argument this tool does not take: it takes after, agent and input",
+        ),
         ("review_queue", {"limit": 0}, "limit:"),
         ("review_queue", {"limit": True}, "limit:"),
-        ("verify_audit", {"x": 1}, "unknown arguments: x"),
+        ("verify_audit", {"x": 1}, "an argument this tool does not take: it takes none"),
     ],
 )
 def test_a_bad_call_is_a_tool_error_the_caller_can_read(
@@ -244,6 +248,170 @@ def test_an_unexpected_failure_logs_its_type_never_its_message(
     assert "RuntimeError" in err and "chest pain" not in err
 
 
+# -- no message ends the session ------------------------------------------------------------------
+
+LONE = "\ud800"  # half a character: a JSON string can hold it, and no UTF-8 output can
+PING = {"jsonrpc": "2.0", "id": 99, "method": "ping"}
+
+
+def utf8_session(server: McpServer, lines: Sequence[str | bytes]) -> list[dict[str, Any]]:
+    """What `serve` answers these lines with, written to an output that takes UTF-8 alone, as
+    the standard output of `mendari mcp` does."""
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
+    serve(server, lines, out)
+    out.flush()
+    return [json.loads(line) for line in raw.getvalue().decode("ascii").splitlines()]
+
+
+def rpc(method: str, params: Any = None, ident: Any = 1) -> str:
+    message = {"jsonrpc": "2.0", "id": ident, "method": method}
+    return json.dumps(message if params is None else {**message, "params": params})
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        rpc("tools/call", {"name": "list_agents", "arguments": {LONE: None}}),
+        rpc("tools/call", {"name": "decide", "arguments": {"agent": AGENT, LONE: 1}}),
+        rpc("tools/call", {"name": LONE, "arguments": {}}),
+        rpc("tools/call", {"name": "decide", "arguments": {"agent": LONE, "input": {}}}),
+        rpc(LONE),
+        rpc("ping", ident=LONE),
+        rpc("tools/call", {"name": "review_queue", "arguments": {"agent": LONE}}),
+    ],
+    ids=["a-key", "a-key-and-others", "the-tool", "the-agent", "the-method", "the-id", "a-value"],
+)  # fmt: skip
+def test_half_a_character_anywhere_in_a_message_is_answered_and_the_next_one_too(
+    server: McpServer, line: str
+) -> None:
+    """A `tools/call` whose argument key held a lone surrogate was answered with a tool error
+    that repeated the key, written as it was: standard output refused it, and `mendari mcp`
+    ended there, the next message never answered."""
+    answers = utf8_session(server, [line, json.dumps(PING)])
+    assert len(answers) == 2 and answers[1] == {"jsonrpc": "2.0", "id": 99, "result": {}}
+    assert answers[0]["id"] == json.loads(line)["id"]  # its own id, half a character and all
+
+
+def test_an_error_never_repeats_what_the_caller_wrote_where_a_name_belongs(
+    server: McpServer,
+) -> None:
+    """An argument's name, a tool's and a method's are the caller's text: an error says what is
+    taken, never what was sent."""
+    said = "patient Jane Example says chest pain"
+    answers = utf8_session(
+        server,
+        [
+            rpc("tools/call", {"name": "list_agents", "arguments": {said: 1}}),
+            rpc("tools/call", {"name": said, "arguments": {}}),
+            rpc(said),
+        ],
+    )
+    assert "chest pain" not in json.dumps(answers)
+    assert answers[0]["result"]["structuredContent"] == {
+        "error": "an argument this tool does not take: it takes none"
+    }
+    assert answers[1]["error"] == {"code": -32602, "message": "unknown tool: tools/list names them"}
+    assert answers[2]["error"] == {"code": -32601, "message": "unknown method"}
+
+
+def test_an_id_no_answer_may_repeat_is_never_repeated(server: McpServer) -> None:
+    """Without a method, the id was repeated whatever it was: one nested as deep as the parser
+    reads could not be written back, and the session ended. An id that is not a text or a
+    finite number is answered with none."""
+    deep = "[" * 900 + "]" * 900
+    lines = [
+        f'{{"jsonrpc": "2.0", "id": {deep}}}',
+        '{"jsonrpc": "2.0", "id": {"a": 1}}',
+        '{"jsonrpc": "2.0", "id": 1e999, "method": "ping"}',
+        '{"jsonrpc": "2.0", "id": 1e999}',
+        json.dumps(PING),
+    ]
+    answers = utf8_session(server, lines)
+    assert [a["id"] for a in answers] == [None, None, None, None, 99]
+    assert [a["error"]["message"] for a in answers[:4]] == [
+        "no method",
+        "no method",
+        "id must be a string or a number",
+        "no method",
+    ]
+
+
+def test_an_answer_that_cannot_be_written_is_an_internal_error_and_the_session_goes_on(
+    server: McpServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whatever a tool answers, `serve` writes a line for it: a value JSON has no word for (a
+    set, a number that is not finite) is an internal error under the message's id, its type on
+    standard error, and the next message is answered."""
+    unwritable: list[Any] = [{"chest pain"}, float("nan"), float("inf")]
+    handle = server.handle
+
+    def answered(message: Any) -> dict[str, Any] | None:
+        if message["id"] == 99:
+            return handle(message)
+        return {"jsonrpc": "2.0", "id": message["id"], "result": {"x": unwritable[message["id"]]}}
+
+    monkeypatch.setattr(server, "handle", answered)
+    answers = utf8_session(server, [rpc("ping", ident=i) for i in range(3)] + [json.dumps(PING)])
+    internal = {"code": -32603, "message": "internal error"}
+    assert answers == [{"jsonrpc": "2.0", "id": i, "error": internal} for i in range(3)] + [
+        {"jsonrpc": "2.0", "id": 99, "result": {}}
+    ]
+    err = capsys.readouterr().err
+    assert err.count("mendari mcp: internal error") == 3 and "chest pain" not in err
+    assert "TypeError" in err and "ValueError" in err
+
+
+def test_a_line_that_is_not_utf_8_is_a_parse_error_and_the_session_goes_on(
+    server: McpServer,
+) -> None:
+    lines: list[str | bytes] = [
+        b'{"jsonrpc": "2.0", "id": 1, "method": "ping", "x": "\xff\xfe"}\n',
+        b"\xff\n",
+        json.dumps(PING).encode() + b"\r\n",
+        "caf\u00e9".encode("latin-1") + b"\n",
+        json.dumps({**PING, "id": "caf\u00e9"}, ensure_ascii=False).encode() + b"\n",
+    ]
+    answers = utf8_session(server, lines)
+    not_json = {"code": -32700, "message": "not JSON"}
+    assert answers == [
+        {"jsonrpc": "2.0", "id": None, "error": not_json},
+        {"jsonrpc": "2.0", "id": None, "error": not_json},
+        {"jsonrpc": "2.0", "id": 99, "result": {}},
+        {"jsonrpc": "2.0", "id": None, "error": not_json},
+        {"jsonrpc": "2.0", "id": "caf\u00e9", "result": {}},
+    ]
+
+
+def test_mendari_mcp_answers_every_message_whatever_one_holds(tmp_path: Path) -> None:
+    """The command itself, its standard input and output the process's own: the message of
+    the finding (a key that is half a character), a line that is not UTF-8, then a decision."""
+    sent = (
+        rpc("tools/call", {"name": "list_agents", "arguments": {LONE: None}}).encode()
+        + b"\n"
+        + b'{"jsonrpc": "2.0", "id": 2, "method": "ping", "x": "\xff"}\n'
+        + rpc(
+            "tools/call", {"name": "decide", "arguments": {"agent": AGENT, "input": URGENT}}, 3
+        ).encode()
+        + b"\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-m", "mendari.cli", "mcp", "--db", str(tmp_path / "mcp.db")],
+        input=sent,
+        capture_output=True,
+        check=False,
+        env=measured(
+            {"PATH": "", "MENDARI_AGENTS_PATH": str(ROOT / "agents"), "HOME": str(tmp_path)}
+        ),
+    )
+    assert (done.returncode, done.stderr) == (0, b"")
+    answers = [json.loads(line) for line in done.stdout.decode("ascii").splitlines()]
+    assert [a["id"] for a in answers] == [1, None, 3]
+    assert answers[0]["result"]["isError"] is True
+    assert answers[1]["error"]["code"] == -32700
+    assert answers[2]["result"]["structuredContent"]["outcome"] == "HUMAN_REVIEW"
+
+
 # -- actions (spec §13): what the agent proposed, and authorize_action ----------------------------
 
 QUESTION = {"message": {"body": "Did my lab results come back yet?"}}  # HUMAN_REVIEW, two held
@@ -356,7 +524,10 @@ def test_decide_then_authorize_is_the_same_gate_and_asking_again_records_nothing
         ({"agent": AGENT, "decision": "d"}, "action:"),
         ({"agent": AGENT, "decision": "d", "action": "Assign Queue"}, "name must match"),
         ({"agent": AGENT, "decision": "d", "action": "assign_queue", "arguments": []}, "object"),
-        ({"agent": AGENT, "decision": "d", "action": "assign_queue", "extra": 1}, "unknown arg"),
+        (
+            {"agent": AGENT, "decision": "d", "action": "assign_queue", "extra": 1},
+            "it takes action,",
+        ),
         ({"agent": AGENT, "decision": "no-such", "action": "assign_queue"}, "no such decision"),
         ({"agent": "x/none", "decision": "d", "action": "assign_queue"}, "x/none"),
     ],

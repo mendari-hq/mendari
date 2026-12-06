@@ -24,9 +24,10 @@ SERVER_HUB = "test_fuzz_server_hub_parsers.py"
 
 # A parser of untrusted input, fuzzed directly: a target of the file named calls it.
 FUZZED: dict[str, str] = {
-    # An agent's files, a decision's input, patterns and templates, a workflow run's ids, sealed
-    # values, a signed checkpoint, a proposed action.
+    # An agent's files, a decision's input and how deep JSON from outside nests, patterns and
+    # templates, a workflow run's ids, sealed values, a signed checkpoint, a proposed action.
     "core/agent.py": CORE,
+    "core/nesting.py": CORE,
     "core/origin.py": CORE,
     "core/patterns.py": CORE,
     "core/templates.py": CORE,

@@ -9,5 +9,5 @@
     ]
   },
   "found": "ValueError: a line that holds an integer of more digits than Python reads (4,300), which is not the JSONDecodeError the reader catches. The same function and the same fault as F15, which lists two exceptions: this is a third",
-  "pending": "F15 of the review of wave E2's first phase, a third exception found by this sweep (main, branch fix/hostile-input-on-main)"
+  "fixed": "on main, apart from this wave (#430): every way a line can fail to parse is the same BulkError that names the file and the line; this one, which the review did not list, is among those that fix names"
 }

@@ -301,15 +301,43 @@ def _diagnostics(body: bytes) -> str:
 # -- export -> dataset --------------------------------------------------------------------------
 
 
+def _numbered(path: Path) -> Iterator[tuple[int, str]]:
+    """The lines of a file someone else wrote that hold something, each with its number, read as
+    text mode reads UTF-8 (every line ending is one line's end). A file that is not UTF-8 is a
+    `BulkError` naming it and the first line that is not."""
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        before = data[: error.start].decode("utf-8", "replace")
+        number = _newlines(before).count("\n") + 1
+        raise BulkError(f"{path.name}:{number}: not UTF-8 text") from None
+    for number, line in enumerate(_newlines(text).split("\n"), start=1):
+        if line.strip():
+            yield number, line
+
+
+def _newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _parsed(path: Path, number: int, line: str) -> Any:
+    """One line of such a file as JSON, or a `BulkError` naming the file and the line: never
+    the parser's own error, which the command line could only call unexpected."""
+    try:
+        return json.loads(line)
+    except RecursionError:
+        raise BulkError(f"{path.name}:{number}: nested too deep to read") from None
+    except ValueError:  # not JSON, or an integer past Python's digit limit
+        raise BulkError(f"{path.name}:{number}: not JSON") from None
+
+
 def read_ndjson(directory: Path) -> Iterator[dict[str, Any]]:
+    """Every resource of an export's NDJSON files, in the files' order. A file that cannot be
+    read as lines of JSON is a `BulkError` naming it and the line."""
     for path in sorted(directory.glob("*.ndjson")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
-            if not line.strip():
-                continue
-            try:
-                resource = json.loads(line)
-            except json.JSONDecodeError:
-                raise BulkError(f"{path.name}:{number}: not JSON") from None
+        for number, line in _numbered(path):
+            resource = _parsed(path, number, line)
             if isinstance(resource, dict) and resource.get("resourceType"):
                 yield resource
 
@@ -324,7 +352,7 @@ def dataset(
     """Cases for the agent: each focus resource with its patient's record, labelled by the
     identifier (in `key_system`) of the focus or, failing that, of its patient. Returns the
     labelled cases and counts of what was left out."""
-    patients = {r["id"]: r for r in resources if r["resourceType"] == "Patient" and r.get("id")}
+    patients = {i: r for r in resources if r["resourceType"] == "Patient" and (i := _id(r))}
     by_patient: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for resource in resources:
         owner = _patient_of(resource)
@@ -332,7 +360,7 @@ def dataset(
             by_patient[owner].append(resource)
     records, skipped = [], {"unlabelled": 0, "no_key": 0}
     for focus in (r for r in resources if adapter.is_focus(r)):
-        owner = focus.get("id") if focus["resourceType"] == "Patient" else _patient_of(focus)
+        owner = _id(focus) if focus["resourceType"] == "Patient" else _patient_of(focus)
         patient = patients.get(owner or "")
         key = _identifier(focus, key_system) or (patient and _identifier(patient, key_system))
         if not key:
@@ -351,30 +379,35 @@ def dataset(
 
 def load_labels(path: Path) -> dict[str, dict[str, str]]:
     """Labels by case id from a JSONL file of `{"id": ..., "labels": {...}}` (an evaluation dataset
-    works as it is; its inputs are ignored)."""
+    works as it is; its inputs are ignored). A file that cannot be read as lines of JSON is a
+    `BulkError` naming it and the line."""
     labels = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
-        if not line.strip():
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            raise BulkError(f"{path.name}:{number}: not JSON") from None
+    for number, line in _numbered(path):
+        record = _parsed(path, number, line)
         if isinstance(record, dict) and isinstance(record.get("labels"), dict) and record.get("id"):
             labels[str(record["id"])] = {str(k): str(v) for k, v in record["labels"].items()}
     return labels
 
 
+def _id(resource: Mapping[str, Any]) -> str | None:
+    """A resource's id, when it has one: a text. A file someone else wrote can hold anything
+    there, and what is not a text names no resource."""
+    found = resource.get("id")
+    return found if isinstance(found, str) and found else None
+
+
 def _patient_of(resource: Mapping[str, Any]) -> str | None:
     for field in ("subject", "patient", "beneficiary"):
-        reference = str((resource.get(field) or {}).get("reference") or "")
-        if "Patient/" in reference:
+        holder = resource.get(field)
+        reference = holder.get("reference") if isinstance(holder, dict) else None
+        if isinstance(reference, str) and "Patient/" in reference:
             return reference.rsplit("Patient/", 1)[-1]
     return None
 
 
 def _identifier(resource: Mapping[str, Any], system: str) -> str | None:
-    for identifier in resource.get("identifier") or []:
+    identifiers = resource.get("identifier")
+    for identifier in identifiers if isinstance(identifiers, list) else []:
         if isinstance(identifier, dict) and identifier.get("system") == system:
             value = identifier.get("value")
             return str(value) if value else None

@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from mendari.core import ids, tenancy
-from mendari.core.audit._base import _now, _scope
+from mendari.core.audit._base import _now, _record, _scope
 from mendari.core.audit._decisions import _Decisions
 from mendari.core.audit._schema import Rating
 from mendari.errors import ReviewError, UnknownCard
@@ -107,9 +107,7 @@ class _Feedback(_Decisions):
             )
             if row is None:
                 raise ReviewError(f"unknown decision {decision_id}")
-            answer = (
-                None if expected is None else _right_answer(json.loads(row["record"]), expected)
-            )
+            answer = None if expected is None else _right_answer(_record(row["record"]), expected)
             previous = db.one(
                 "SELECT id FROM feedback WHERE decision_id = ? AND COALESCE(reporter, '') = ? "
                 "AND superseded_by IS NULL",
@@ -204,7 +202,7 @@ def _right_answer(record: Mapping[str, Any], expected: Mapping[str, str]) -> dic
 
 def _feedback_item(row: Mapping[str, Any]) -> dict[str, Any]:
     item = {k: v for k, v in row.items() if k not in ("expected_question", "expected_label")}
-    item["record"] = json.loads(row["record"])
+    item["record"] = _record(row["record"])
     item["expected"] = (
         {"question": row["expected_question"], "label": row["expected_label"]}
         if row["expected_label"] is not None

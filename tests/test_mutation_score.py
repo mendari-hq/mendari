@@ -1587,6 +1587,7 @@ AT_RUN_TIME = (
     "reached through it (`NAMESPACES_READ` allows one by its place, with why)"
 )
 RE2_SYNTAX = "src/mendari/core/re2_syntax.py"
+PATTERNS = "src/mendari/core/patterns.py"
 # Each namespace the package reads at run time on purpose, by its file and the text of its line,
 # with why no gate function can be reached through it. Nothing else of the kind is allowed.
 NAMESPACES_READ = {
@@ -1602,6 +1603,11 @@ NAMESPACES_READ = {
     (RE2_SYNTAX, '_parser: Any = __import__("re._parser", fromlist=["parse"])'): (
         "`re`'s own parser, imported by its name since `re` does not export it: a module of "
         "the standard library, which holds no gate function"
+    ),
+    (PATTERNS, '_parser: Any = __import__("re._parser", fromlist=["parse"])'): (
+        "the same parser, for the check of a pattern on either engine (`class_chars`): the "
+        "rewriting for RE2, which imports it too, is loaded only for an agent on the bounded "
+        "engine"
     ),
     (RE2_SYNTAX, '_c: Any = __import__("re._constants", fromlist=["MAXREPEAT"])'): (
         "`re`'s own constants, imported by their module's name since `re` does not export "

@@ -11,6 +11,6 @@
     ]
   },
   "found": "a stall: checking the pattern takes seconds of CPU inside the RE2 compile, and four times as long for twice the count (13 s at 99,999), before the size cap is applied",
-  "within_s": 0.5,
-  "pending": "F4 of the review of wave E2's first phase (main, branch fix/hostile-input-on-main)"
+  "fixed": "on main, apart from this wave (#430): a pattern is weighed before it is compiled (core/patterns.py, core/re2_syntax.py), so one whose counted repeats would cost seconds is refused in words",
+  "within_s": 0.5
 }

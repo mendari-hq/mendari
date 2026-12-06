@@ -24,7 +24,7 @@ from mendari import Decision, load_agent
 from mendari.core import decision, patterns
 from mendari.core.origin import Origin
 from mendari.core.spec import Outcome
-from mendari.errors import AgentValidationError
+from mendari.errors import AgentValidationError, InputRefused
 from mendari.evals.behaviour_tests import _outcome
 from tests.support.engine import SORTER_SCHEMA, pulled, sorter
 from tests.support.timing import time_bound
@@ -336,22 +336,30 @@ def test_a_bounded_agents_input_holds_a_bounded_number_of_values(tmp_path: Path)
 
 
 def test_a_bounded_agents_input_is_nested_at_most_32_deep(tmp_path: Path) -> None:
-    """Before, 200 levels crashed the check (RecursionError, a 500)."""
+    """Before, 200 levels crashed the check (RecursionError, a 500). Its own bound is a refusal
+    its decision records; past every agent's (64 objects and lists inside each other,
+    `core/nesting.py`) an input is not decided at all (`tests/test_deep_input.py`)."""
 
     def nested(schema: dict[str, Any]) -> None:
         schema["properties"]["tree"] = {"$ref": "#/$defs/node"}
         node = {"type": "object", "properties": {"n": {"$ref": "#/$defs/node"}}}
         schema["$defs"] = {"node": node}
 
-    deep: dict[str, Any] = {}
-    for _ in range(200):
-        deep = {"n": deep}
-    result = Decision(pulled(sorter(tmp_path, schema=nested))).decide(
-        {"message": "my bill", "tree": deep}
-    )
-    assert result.reasons == (
-        "input rejected: (root): nested more than 32 deep, the most an agent from a registry reads",
-    )
+    def tree(levels: int) -> dict[str, Any]:
+        deep: dict[str, Any] = {}
+        for _ in range(levels):
+            deep = {"n": deep}
+        return {"message": "my bill", "tree": deep}
+
+    deciding = Decision(pulled(sorter(tmp_path, schema=nested)))
+    assert not deciding.decide(tree(30)).rejected  # the input and 31 inside it: read, decided
+    for levels in (31, 62):
+        assert deciding.decide(tree(levels)).reasons == (
+            "input rejected: (root): nested more than 32 deep, the most an agent from a "
+            "registry reads",
+        )
+    with pytest.raises(InputRefused, match="nests more than 64 deep"):
+        deciding.decide(tree(200))
 
 
 def test_the_bounded_validator_keeps_its_class_on_the_root(tmp_path: Path) -> None:

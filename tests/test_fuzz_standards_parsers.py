@@ -9,7 +9,6 @@ Each target is one parser, the input its boundary can receive, and the errors it
 from __future__ import annotations
 
 import base64
-import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -439,25 +438,11 @@ def test_bulk_retry_after(value: str | None) -> None:
 FILES = Path(tempfile.mkdtemp(prefix="mendari-fuzz-bulk-"))
 
 
-# Three kinds of file are left out until main's fix is merged (the review of this wave's first
-# phase, F15: `read_ndjson` raises `UnicodeDecodeError` for a file that is not UTF-8 and
-# `RecursionError` for a line nested deep; and, found here, `ValueError` for a line that holds
-# an integer of more digits than Python reads): each is in the corpus as pending.
-def reads_as_before_f15(data: bytes) -> bool:
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return max(data.count(b"["), data.count(b"{")) < 500 and not re.search(rb"[0-9]{4000}", data)
-
-
-@fuzz(
-    json_bytes.filter(reads_as_before_f15),
-    MendariError,
-    examples=filter(reads_as_before_f15, JSON_BYTES_FORMS),
-)
+@fuzz(json_bytes, MendariError, examples=JSON_BYTES_FORMS)
 def test_read_ndjson(data: bytes) -> None:
-    """A downloaded export file: resources, or a refusal that names the file and the line."""
+    """A downloaded export file, whatever its bytes (not UTF-8, a line nested deep, an integer
+    of more digits than Python reads): resources, or a refusal that names the file and the
+    line."""
     shutil.rmtree(FILES, ignore_errors=True)
     FILES.mkdir()
     (FILES / "Patient.ndjson").write_bytes(data)

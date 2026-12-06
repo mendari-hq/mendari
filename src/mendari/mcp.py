@@ -22,14 +22,18 @@ The tools:
 - `verify_audit`: whether the audit trail's hash chain is intact.
 
 The transport is MCP's stdio: one JSON-RPC 2.0 message per line on stdin and stdout. Nothing else
-is written to stdout; diagnostics go to stderr.
+is written to stdout; diagnostics go to stderr. No message ends the session (`serve`): each line
+is read as UTF-8 on its own, each answer is written as JSON in ASCII alone, which every standard
+output takes, and an error never repeats a name the caller wrote (an argument's, a tool's, a
+method's): it says what is taken.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import IO, Any
 
 from mendari import __version__
@@ -50,6 +54,7 @@ QUEUE_FIELDS = ("id", "agent_id", "agent_version", "outcome", "recommendation", 
                 "confidence", "created_at")  # fmt: skip
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
+INTERNAL_ERROR = -32603
 
 INSTRUCTIONS = (
     "Mendari governs healthcare AI agents. Call list_agents to see what can decide here, then "
@@ -182,11 +187,11 @@ class McpServer:
             return (
                 None
                 if "result" in message or "error" in message
-                else _error(ident, INVALID_REQUEST, "no method")
+                else _error(_repeated(ident), INVALID_REQUEST, "no method")
             )
         if "id" not in message:  # a notification (notifications/initialized, cancelled, ...)
             return None
-        if isinstance(ident, bool) or not isinstance(ident, str | int | float | None):
+        if not _is_id(ident):
             # JSON-RPC 2.0: an id is a string, a number or null, never repeated back otherwise.
             return _error(None, INVALID_REQUEST, "id must be a string or a number")
         params = message.get("params")
@@ -201,7 +206,7 @@ class McpServer:
             return _result(ident, {"tools": TOOLS})
         if method == "tools/call":
             return self._call(ident, params)
-        return _error(ident, METHOD_NOT_FOUND, f"unknown method {method!r}")
+        return _error(ident, METHOD_NOT_FOUND, "unknown method")
 
     def _initialize(self, params: Mapping[str, Any]) -> dict[str, Any]:
         asked = params.get("protocolVersion")
@@ -218,7 +223,7 @@ class McpServer:
         arguments = {} if arguments is None else arguments
         tool = self._tools.get(name) if isinstance(name, str) else None
         if tool is None:
-            return _error(ident, INVALID_PARAMS, f"unknown tool {name!r}")
+            return _error(ident, INVALID_PARAMS, "unknown tool: tools/list names them")
         if not isinstance(arguments, dict):
             return _error(ident, INVALID_PARAMS, "arguments must be an object")
         try:
@@ -235,7 +240,7 @@ class McpServer:
         return {"agents": agents}
 
     def _decide(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        _only(arguments, {"agent", "input", "after"})
+        _only(arguments, ("after", "agent", "input"))
         agent, payload, after = (
             arguments.get("agent"),
             arguments.get("input"),
@@ -258,7 +263,7 @@ class McpServer:
         """Whether one declared action may be run for a recorded decision, by the gate the REST
         route asks (`Decision.authorize_action`): asking again for the same action answers how
         it stands and records nothing new."""
-        _only(arguments, {"agent", "decision", "action", "arguments"})
+        _only(arguments, ("action", "agent", "arguments", "decision"))
         agent, decision = arguments.get("agent"), arguments.get("decision")
         name, given = arguments.get("action"), arguments.get("arguments", {})
         if not isinstance(agent, str) or not agent:
@@ -271,7 +276,7 @@ class McpServer:
         return self._decision(agent).authorize_action(decision, str(name), given)
 
     def _review_queue(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        _only(arguments, {"agent", "limit"})
+        _only(arguments, ("agent", "limit"))
         agent, limit = arguments.get("agent"), arguments.get("limit", 20)
         if agent is not None and not isinstance(agent, str):
             raise ToolError("agent: an agent's id")
@@ -353,14 +358,20 @@ def _shown(result: DecisionResult) -> dict[str, Any]:
     }
 
 
-def _only(arguments: Mapping[str, Any], allowed: set[str]) -> None:
-    extra = sorted(set(arguments) - allowed)
-    if extra:
-        raise ToolError(f"unknown arguments: {', '.join(extra)}")
+def _only(arguments: Mapping[str, Any], allowed: tuple[str, ...]) -> None:
+    """Refuse an argument the tool does not take, saying which it takes: never the name sent,
+    which is the caller's text (it may be anything a JSON string holds)."""
+    if not set(arguments) <= set(allowed):
+        takes = _listed(allowed) if allowed else "none"
+        raise ToolError(f"an argument this tool does not take: it takes {takes}")
+
+
+def _listed(names: tuple[str, ...]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _no_arguments(arguments: Mapping[str, Any]) -> None:
-    _only(arguments, set())
+    _only(arguments, ())
 
 
 def _content(data: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
@@ -385,26 +396,64 @@ def _not_json(constant: str) -> Any:
     raise ValueError(f"{constant} is not JSON")
 
 
-def serve(server: McpServer, reader: IO[str], writer: IO[str]) -> None:
-    """MCP's stdio transport: one JSON message per line in, one per line out, until EOF."""
+def _is_id(ident: Any) -> bool:
+    """Whether `ident` is what JSON-RPC 2.0 takes for an id: a string, a number or null. A
+    number that is not finite (`1e999` is read as one) is none: JSON has no word for it."""
+    if isinstance(ident, bool):
+        return False
+    if isinstance(ident, float):
+        return math.isfinite(ident)
+    return isinstance(ident, str | int | None)
+
+
+def _repeated(ident: Any) -> Any:
+    """The id an answer repeats: the message's when it is one (`_is_id`), else none. Anything
+    else is never written back: it may be nested as deep as the parser reads."""
+    return ident if _is_id(ident) else None
+
+
+def _written(answer: Mapping[str, Any]) -> str:
+    """One answer as the line `serve` writes: JSON in ASCII alone, so that whatever standard
+    output is, it takes it. Half a character (a lone surrogate, which a JSON string can hold
+    and no UTF-8 text can) is written as its escape, as the message that held it was. An
+    answer JSON has no word for (a number that is not finite, a value that is not JSON's) is
+    an internal error under the message's id, its type on standard error."""
+    try:
+        return json.dumps(answer, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError) as error:
+        print(f"mendari mcp: internal error ({type(error).__name__})", file=sys.stderr)
+        failed = _error(_repeated(answer.get("id")), INTERNAL_ERROR, "internal error")
+        return json.dumps(failed, ensure_ascii=True, separators=(",", ":"))
+
+
+def _answer(server: McpServer, line: str | bytes) -> dict[str, Any] | None:
+    """The answer to one line, whatever it holds: nothing in a line ends the session."""
+    try:
+        text = line.decode("utf-8") if isinstance(line, bytes) else line
+        message = json.loads(text, parse_constant=_not_json)
+    except (ValueError, RecursionError):
+        # Not JSON (JSON between systems is UTF-8: a line that is not, is not JSON), and also
+        # JSON no answer could repeat: nested past the interpreter's recursion limit, an
+        # integer past its digit limit, `NaN` or `Infinity`. Each is this one message's parse
+        # error, never the end of the session.
+        return _error(None, PARSE_ERROR, "not JSON")
+    try:
+        return server.handle(message)
+    except Exception as error:  # never let one message end the session
+        # The type only: an exception's message may quote the input (case text).
+        print(f"mendari mcp: internal error ({type(error).__name__})", file=sys.stderr)
+        ident = message.get("id") if isinstance(message, dict) else None
+        return _error(_repeated(ident), INTERNAL_ERROR, "internal error")
+
+
+def serve(server: McpServer, reader: Iterable[str | bytes], writer: IO[str]) -> None:
+    """MCP's stdio transport: one JSON message per line in, one per line out, until EOF. A
+    line is text, or bytes read as UTF-8 (`mendari mcp` hands over its standard input's bytes,
+    so that a line that is not UTF-8 is that message's parse error, not the end of reading)."""
     for line in reader:
         if not line.strip():
             continue
-        try:
-            message = json.loads(line, parse_constant=_not_json)
-        except (ValueError, RecursionError):
-            # Not JSON, and also JSON no answer could repeat: nested past the interpreter's
-            # recursion limit, an integer past its digit limit, `NaN` or `Infinity`. Each is
-            # this one message's parse error, never the end of the session.
-            answer: dict[str, Any] | None = _error(None, PARSE_ERROR, "not JSON")
-        else:
-            try:
-                answer = server.handle(message)
-            except Exception as error:  # never let one message end the session
-                # The type only: an exception's message may quote the input (case text).
-                print(f"mendari mcp: internal error ({type(error).__name__})", file=sys.stderr)
-                ident = message.get("id") if isinstance(message, dict) else None
-                answer = _error(ident, -32603, "internal error")
+        answer = _answer(server, line)
         if answer is not None:
-            writer.write(json.dumps(answer, ensure_ascii=False, separators=(",", ":")) + "\n")
+            writer.write(_written(answer) + "\n")
             writer.flush()

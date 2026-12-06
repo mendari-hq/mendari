@@ -338,17 +338,12 @@ def asked_again(
 
 
 @pytest.mark.parametrize("case", CORPUS, ids=lambda path: path.stem)
-def test_a_request_that_once_broke_the_contract(
-    case: Path, tmp_path: Path, request: pytest.FixtureRequest
-) -> None:
+def test_a_request_that_once_broke_the_contract(case: Path, tmp_path: Path) -> None:
     """The corpus (`tests/fixtures/contract/`): each file is the smallest request, or the few in
     a row, that once got an answer the contract forbids, kept with the fix. `never` are the
     values of the request no answer may repeat; `keep` names a field of the answer a later
-    path uses; `{"$nested": n}` stands for a list nested `n` deep. A case whose fix is not in
-    this tree yet says so under `pending`, and is expected to fail until it is."""
+    path uses; `{"$nested": n}` stands for a list nested `n` deep."""
     told = json.loads(case.read_text(encoding="utf-8"))
-    if "pending" in told:
-        request.applymarker(pytest.mark.xfail(reason=told["pending"], strict=False))
     app = create_app(db_path=tmp_path / "audit.db", agents_paths=[TRIAGE_DIR, writing(tmp_path)])
     kept: dict[str, str] = {}
     with TestClient(app) as client:

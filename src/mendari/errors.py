@@ -86,6 +86,12 @@ class WorkflowRunRefused(MendariError):
     or sent to a route that takes neither (a `422`)."""
 
 
+class InputRefused(MendariError):
+    """An input Mendari does not decide as sent, and keeps nothing of: it nests deeper than
+    anything that reads it is held to (`core/nesting.py`). A `422`: the caller sends it again
+    within the bound."""
+
+
 class NoteError(MendariError):
     """A note cannot be kept here (PHI mode `hash` keeps no free text), or a note or a decision's
     kept input cannot be erased (unknown, already erased, or inside a record kept under PHI mode

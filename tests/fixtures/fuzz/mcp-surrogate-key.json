@@ -6,5 +6,5 @@
     ]
   },
   "found": "UnicodeEncodeError: a tool call whose argument key holds half a character is answered with the key, which standard output cannot encode, and the session ends",
-  "pending": "F14 of the review of wave E2's first phase (main, branch fix/hostile-input-on-main)"
+  "fixed": "on main, apart from this wave (#430): the MCP server answers what a tool takes, never a caller's key, and writes its answers so that half a character cannot end the session (mcp.py)"
 }
