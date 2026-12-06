@@ -241,10 +241,11 @@ def test_each_figure_is_held_to_its_own_runs_spread() -> None:
 
 
 def test_one_caller_at_1_ms_is_reported_only_however_steady_its_runs() -> None:
-    """Re-check F18: one caller at 1 ms waits on its own work as long as on the delay, so it
-    follows the machine's load (main's measurements of it spread 22% and 24%, stage 1's first
-    12% to 24%): one measurement whose runs agreed does not hold a later check to their spread.
-    It is reported only, and says why; one caller at 5 ms, where the delay dominates, is held."""
+    """ADR-0033's re-check, RC-18: one caller at 1 ms waits on its own work as long as on the
+    delay, so it follows the machine's load (main's measurements of it spread 22% and 24%,
+    stage 1's 3% to 22%): one measurement whose runs agreed does not hold a later check to their
+    spread. It is reported only, and says why; one caller at 5 ms, where the delay dominates, is
+    held."""
     runs = [one_run(per_s) for per_s in (60.0, 61.0, 59.0, 62.0, 58.0)]
     for run, alone in zip(runs, (20.0, 20.4, 19.8, 20.2, 20.6), strict=True):  # 4% apart
         for kept in (run["rows"][1], run["rows"][3]):  # 1 ms and 5 ms
@@ -401,11 +402,11 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
 
 
 def test_the_one_machine_install_s_shape_is_what_the_install_admits_at_once() -> None:
-    """ADR-0033, point 6, and re-check F19: one process and as many callers as the install's
-    decide calls run at once with its defaults, the work at once less the slots CDS Hooks keep
-    (28: the 29th is refused at once), at 0 ms only, beside the 1 and 8 callers every setting
-    of one process measures. The servers are given nothing of the work at once: they run the
-    install's own settings, not more slots or threads, nor one organization's share of all."""
+    """ADR-0033, point 6, and its re-check, RC-19: one process and as many callers as the
+    install's decide calls run at once with its defaults, the work at once less the slots CDS
+    Hooks keep (28: the 29th is refused at once), at 0 ms only, beside the 1 and 8 callers every
+    setting of one process measures. The servers are given nothing of the work at once: they run
+    the install's own settings, not more slots or threads, nor one organization's share of all."""
     total = settings.DEFAULT_MAX_DECISIONS
     assert bench.INSTALL_CALLERS == total - capacity.cds_slots(total) == 28
     work = capacity.ModelWork(total, per_org=total // 2)  # the defaults, as the server makes it
@@ -422,7 +423,7 @@ def test_the_one_machine_install_s_shape_is_what_the_install_admits_at_once() ->
 
 
 def test_both_baselines_hold_the_same_round_trips() -> None:
-    """Re-check F17: a decision's round trips are the same on any machine
+    """ADR-0033's re-check, RC-17: a decision's round trips are the same on any machine
     (tests/baselines/README.md), so the runner's baseline holds this machine's counts, row by
     row, and CI's check fails a round trip that comes back whatever its runner's decisions a
     second: neither baseline holds another code's counts."""
@@ -437,9 +438,9 @@ def test_both_baselines_hold_the_same_round_trips() -> None:
 def test_a_measurement_says_whether_its_tree_was_its_commit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Re-check F22: a measurement names the commit checked out, and whether the tree's tracked
-    files differed from it (`dirty`), so a baseline never names code it did not measure; this
-    machine's baseline was measured from its commit as it stands."""
+    """ADR-0033's re-check, RC-22: a measurement names the commit checked out, and whether the
+    tree's tracked files differed from it (`dirty`), so a baseline never names code it did not
+    measure; this machine's baseline was measured from its commit as it stands."""
     answers = {"rev-parse": "abc1234", "status": " M src/mendari/core/db.py"}
 
     def git(arguments: list[str], **kwargs: Any) -> Any:

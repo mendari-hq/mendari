@@ -659,7 +659,7 @@ def test_the_guide_gives_a_decision_s_record_its_two_bounds_as_the_code_sets_the
     defaults (ADR-0033, point 3): the opening one past the lock's wait and a statement's, the
     write past two statements', each with the client's margin; and how long a cut write is
     looked up. Its figures are the code's, so that an operator sizing the bounds from it reads
-    what the code does (re-check F20)."""
+    what the code does (ADR-0033's re-check, RC-20)."""
     bounds = Bounds()
     opening = db_module._opening_s(bounds, long=False, left=None)
     write = db_module._client_s(2 * bounds.statement_s)

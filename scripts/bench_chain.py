@@ -134,8 +134,8 @@ MIN_TOLERANCE = 0.05
 STEADY_SPREAD = 0.15
 # Figures reported only however steady one measurement's runs were, as (delay in ms, callers):
 # one caller at 1 ms waits on its own work as long as on the delay, so it follows the machine's
-# load. Main's measurements of it spread 22% and 24%; stage 1's first 12% to 24%, at loads of 6
-# to 17, and its second 7%, at 4.7 to 6.2 (ADR-0033, re-check F18).
+# load. Main's measurements of it spread 22% and 24%; stage 1's 18% to 22% at loads of 6 to 17,
+# 7% at 4.7 to 6.2, and 3% to 17% at 5.1 to 9.4 (ADR-0033's re-check, RC-18).
 REPORTED_ONLY = frozenset({(1.0, 1)})
 # A measurement of fewer runs is no baseline; held to as one all the same, it allows this much.
 TOLERANCE = 0.15

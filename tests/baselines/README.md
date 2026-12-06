@@ -52,12 +52,18 @@ figures are. A check measures the median of three runs, so that one run's dip on
 machine is not read as the code's.
 
 - **This machine** (`bench_chain.json`: ADR-0033's stage 1, one measurement of five runs,
-  `--runs 5`, over 17 minutes at a load of 4.7 to 6.2 on 2026-12-06, with the one-machine
-  install's shape at 0 ms; a first measurement, at loads of 6 to 17, spread up to 24% at 1 ms
-  and was set aside). At 1 and 5 ms every eight-caller figure passes a fall of 5%, straight and
-  through PgBouncer, on one process or two (their runs 0.7% to 1.3% apart); one caller 7% at
-  1 ms, and at 5 ms 6% straight and 5% through PgBouncer. Main's before it: five runs taken
-  apart over 26 minutes at a load of 2 to 7 (fix 10, merged again by fix 11).
+  `--runs 5`, from its own commit with the tree clean (`machine.dirty`), over 17 minutes at a
+  load of 5.1 to 8.3 on 2026-12-06, with the one-machine install's shape at 0 ms: 28 callers on
+  the install's own capacity). Every eight-caller figure at 1 and 5 ms is held, as a baseline
+  must hold it, so a measurement that leaves one reported only is set aside: the first from the
+  commit, at loads of 6.1 to 9.4, whose eight callers at 1 ms straight spread 29% (one run, at
+  a load spike, fell 22%). Two measurements of the tree before it was committed are replaced
+  too, one of them set aside at loads of 6 to 17, where it spread up to 24% at 1 ms. At 5 ms
+  eight callers pass a fall of 5% to 7% (their runs 0.9% to 6.6% apart) and one caller 12%
+  straight and 10% through PgBouncer; at 1 ms eight callers pass 9% to 15% (8.6% to 14.6%
+  apart), and one caller is reported only (`REPORTED_ONLY`: it follows the machine's load).
+  Main's before it: five runs taken apart over 26 minutes at a load of 2 to 7 (fix 10, merged
+  again by fix 11).
 - **CI** (`bench_chain_ci.json`: nine runs of the `round-trips` job on this branch's code, merged
   with `--floor 0.13`). At 5 ms every figure passes a fall of 13%: its nine runs agree within 4%
   to 8%, but a day's twenty measurements of the job, every branch's, spread up to 12.1% at 5 ms,

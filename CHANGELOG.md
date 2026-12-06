@@ -200,10 +200,11 @@ are. What a deployer or a caller may notice:
   trips (19 on the signed-in route, where it made 24 to 34), and a write that appends to a chain
   more than once reads its head once (a review: 10 round trips, where it made 12). Measured on
   one machine with the bench (`scripts/bench_chain.py`): with the database 1 or 5 ms away, 8
-  callers made 2.7 to 3.0 times as many decisions a second in one process and 3.8 to 4.9 times
-  over two; at the one-machine install's shape (one process, 32 callers, the database beside
-  it), 1.2 times (1.4 through PgBouncer), its p95 lower (171 ms against 198); and the lock, held
-  97 to 99% of each second wherever callers overlapped, is held 29 to 70%. No table, chained
+  callers made 2.6 to 2.9 times as many decisions a second in one process and 3.8 to 4.8 times
+  over two; at the one-machine install's shape (one process, the database beside it, and 28
+  callers, as many decide calls as the install admits at once), 1.2 times (1.3 through
+  PgBouncer), its p95 lower (148 ms against 177); and the lock, held 97 to 99% of each second
+  wherever callers overlapped, is held 31 to 73%. No table, chained
   event or payload key changes, so a deployment can go back to the release before it with no
   restore; one decision's chained events now share one `created_at`, and a note's time is taken
   before the lock, which `verify` and every reader allow. SQLite writes the same rows, an insert

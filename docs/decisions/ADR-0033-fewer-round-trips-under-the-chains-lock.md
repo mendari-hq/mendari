@@ -20,15 +20,19 @@ run again for this revision, or their figures measured again by its own, and agr
 was titled "Decisions commit in groups, once one round trip is not enough"; the reviews moved
 what it decides now, and the title follows.
 
-Stage 1 was built on 2026-12-06 on `adr/0033-stage1`, test first: points 2, 3 and 6. Where
-building it departed from the text below, the text says what was built, and "What building it
-found" says what and why. Two of its asks are pending: the trial through the hosted pooler
-(Neon), which cannot be run where it was built, and the CI runner's own bench baseline
-(`bench_chain_ci.json`), which only a run on that runner writes. Group commit and point 4's
-function are not built. Built, the bench measured 2.7 to 4.9 times main's decisions a second with
-the database 1 or 5 ms away and its 8 callers (the prototype's 5.3 to 10.6 times were with 64),
-and 1.19 times at the one-machine install's shape (1.42 through PgBouncer), the lock held 58% of
-each second there and the p95 lower ("What building it found", Measured).
+Stage 1 was built on 2026-12-06 on `adr/0033-stage1`, test first: points 2, 3 and 6. An
+engineer who wrote none of it then re-checked the build, and each of the 22 findings was fixed,
+two of them in part ("The re-check of the build"). Where building it departed from the text
+below, the text says what was built, and "What building it found" says what and why. Two of its
+asks wait on others: the trial through the hosted pooler (Neon), a script
+(`scripts/trial_pooler.py`) the owner runs against the pull request's Neon preview branch before
+stage 1 is merged, since stage 1 was built where neither can be reached; and the CI runner's own
+rates in its bench baseline (`bench_chain_ci.json`), which only runs on that runner write.
+Group commit and point 4's function are not built. Built, the bench measured 2.6 to 4.8 times
+main's decisions a second with the database 1 or 5 ms away and its 8 callers (the prototype's
+5.3 to 10.6 times were with 64), and 1.20 times at the one-machine install's shape, 28 callers
+(1.35 through PgBouncer), the lock held 59% of each second there and the p95 lower ("What
+building it found", Measured).
 
 It decides:
 
@@ -769,62 +773,71 @@ it departed from the text above, the text says what was built, and this says wha
   kind at a call of its own, `_Chain._chained(kind, payload)`, which gives them back as they
   are, and the tests read that call as they read `_append`'s.
 - **Measured.** The bench (`scripts/bench_chain.py`, this branch's for both trees: the engine's
-  own servers, 8 s a setting) on `mendari-pg-test`, straight and through PgBouncer: main
-  (`4c39222c`, in a worktree of its own), 3 runs at loads 3.8 to 7.5, and stage 1, 5 runs at
-  loads 4.7 to 6.2. A first measurement of stage 1, 5 runs at loads 6.0 to 17.0, was set aside:
-  its runs at loads over 12 fell, so that its figures at 1 ms spread 12 to 24% between runs and
-  one at 5 ms 46%, too wide to hold a baseline to; its medians came within 4% of these straight,
-  and from 14% under to 14% over through PgBouncer. Medians of the runs; the lock's hold at the
-  median, timed for both from the lock's answer to `COMMIT`'s (`tests/support/round_trips.py`);
-  and its share of each second:
+  own servers, 8 s a setting) on `mendari-pg-test`, straight and through PgBouncer, once the
+  re-check's fixes were committed. Stage 1 from its commit (`4cff2187`, the tree clean), 5 runs
+  at loads 5.1 to 8.3. Main at 1 and 5 ms as the build measured it (`4c39222c`, in a worktree of
+  its own), 3 runs at loads 3.8 to 7.5. At 0 ms, where main's lock binds and its figures follow
+  the machine's load, main (`bd25a986`, the same code as `4c39222c`) and stage 1 ran in turn, a
+  run of each at a time, 3 runs each at loads 6.0 to 9.4; a measurement of main alone there, at
+  loads 5.9 to 13.9, spread 17 to 85% between runs and was set aside. A first measurement of
+  stage 1 from its commit, at loads 6.1 to 9.4, was set aside too: its eight callers at 1 ms
+  straight spread 29% (its first run, at a load spike, fell 22% under the median), so the
+  baseline would have held that figure to nothing, where it must hold every eight-caller figure
+  at 1 and 5 ms (`tests/test_bench_chain.py`). Two measurements of stage 1 taken before the
+  re-check, of its tree before it was committed, are replaced: one of 5 runs at loads 4.7 to
+  6.2, whose install's shape was 32 callers on 36 slots (RC-19), its figures at 1 and 5 ms 0.3
+  to 3.9% higher than these for eight callers and 7 to 11% for one; and a first, set aside at
+  loads 6.0 to 17.0, its figures at 1 ms spreading 12 to 24%. Medians of the runs; the lock's
+  hold at the median, timed for both from the lock's answer to `COMMIT`'s
+  (`tests/support/round_trips.py`); and its share of each second:
 
   | Setting (straight) | Decisions a second, main / stage 1 | Lock held, ms | Lock's share |
   |---|---|---|---|
-  | 0 ms, 1 caller | 79.1 / 100.5 (1.27 times) | 3.93 / 1.14 | 0.32 / 0.12 |
-  | 0 ms, 8 callers | 175.7 / 218.2 (1.24) | 5.36 / 2.46 | 0.97 / 0.56 |
-  | 0 ms, 32 callers: the install's shape | 177.3 / 211.1 (1.19); p95 197.6 / 170.9 ms | 5.32 / 2.61 | 0.97 / 0.58 |
-  | 0 ms, 8 callers over 2 processes | 183.0 / 330.8 (1.81) | 5.04 / 2.02 | 0.98 / 0.70 |
-  | 1 ms, 1 caller | 17.5 / 24.1 (1.38) | 20.37 / 3.28 | 0.35 / 0.08 |
-  | 1 ms, 8 callers | 57.6 / 155.2 (2.69); p95 146.6 / 58.3 ms | 16.84 / 2.46 | 0.99 / 0.40 |
-  | 1 ms, 8 callers over 2 processes | 57.9 / 221.4 (3.82) | 16.95 / 2.53 | 0.99 / 0.58 |
-  | 5 ms, 1 caller | 5.3 / 8.0 (1.52) | 69.43 / 8.11 | 0.37 / 0.07 |
-  | 5 ms, 8 callers | 14.3 / 42.4 (2.96); p95 561.3 / 210.7 ms | 67.55 / 6.67 | 0.97 / 0.29 |
-  | 5 ms, 8 callers over 2 processes | 14.6 / 70.3 (4.82) | 67.59 / 6.56 | 0.99 / 0.47 |
+  | 0 ms, 1 caller | 76.6 / 93.4 (1.22 times) | 3.96 / 1.24 | 0.31 / 0.12 |
+  | 0 ms, 8 callers | 178.5 / 215.3 (1.21) | 5.32 / 2.53 | 0.97 / 0.57 |
+  | 0 ms, 28 callers: the install's shape | 176.3 / 211.5 (1.20); p95 176.5 / 148.3 ms | 5.35 / 2.64 | 0.97 / 0.59 |
+  | 0 ms, 8 callers over 2 processes | 194.2 / 328.7 (1.69) | 4.98 / 2.11 | 0.98 / 0.73 |
+  | 1 ms, 1 caller | 17.5 / 22.4 (1.28) | 20.37 / 3.73 | 0.35 / 0.09 |
+  | 1 ms, 8 callers | 57.6 / 150.2 (2.61); p95 146.6 / 63.5 ms | 16.84 / 2.66 | 0.99 / 0.43 |
+  | 1 ms, 8 callers over 2 processes | 57.9 / 218.5 (3.78) | 16.95 / 2.67 | 0.99 / 0.61 |
+  | 5 ms, 1 caller | 5.3 / 7.2 (1.36) | 69.43 / 9.43 | 0.37 / 0.07 |
+  | 5 ms, 8 callers | 14.3 / 41.7 (2.91); p95 561.3 / 227.3 ms | 67.55 / 7.23 | 0.97 / 0.31 |
+  | 5 ms, 8 callers over 2 processes | 14.6 / 70.0 (4.81) | 67.59 / 6.89 | 0.99 / 0.49 |
 
-  Through PgBouncer stage 1's figures follow straight's: within 2% at 5 ms, 1 to 4% under at
-  1 ms, and 0.5 to 12.5% under at 0 ms, where main's are 10 to 17% under. The install's shape
-  there: 148.1 / 210.1 (1.42 times; p95 258.8 / 171.4 ms), main's three runs of it spreading
-  26%; two processes, 55.5 / 212.5 at 1 ms (3.83) and 14.4 / 70.2 at 5 ms (4.87). What they say:
+  Through PgBouncer stage 1's figures follow straight's: within 1.3% at 5 ms, 2 to 4% under at
+  1 ms, and from 9% under to 0.5% over at 0 ms, where main's are 10 to 19% under. The install's
+  shape there: 157.9 / 212.6 (1.35 times; p95 195.7 / 145.4 ms); two processes, 55.5 / 210.0 at
+  1 ms (3.79) and 14.4 / 69.4 at 5 ms (4.81). What they say:
 
   - **The lock no longer binds.** Main held it 97 to 99% of each second wherever callers
-    overlapped, stage 1 29 to 70%. It holds it for one round trip and the work between the
-    read's answer and the write's sending: 1.14 ms alone at 0 ms and 2.0 to 2.6 ms with others
+    overlapped, stage 1 31 to 73%. It holds it for one round trip and the work between the
+    read's answer and the write's sending: 1.24 ms alone at 0 ms and 2.1 to 2.8 ms with others
     at 0 and 1 ms (the thread that holds it shares the process's interpreter, Context's
-    pattern), 6.5 to 6.7 ms at 5 ms (main's 67.6 to 68.6).
+    pattern), 6.9 to 7.2 ms at 5 ms (main's 67.6 to 68.6).
   - **At a distance the readers and the callers bind, not the lock.** A decision makes 19 round
     trips, 18 of them outside the lock. At 5 ms one process's 4 readers allow about 45 decisions
-    a second (Context), and one process recorded 42.4; over two, each of the 8 callers waits
-    about 112 ms a decision (its median), so they can make about 71 a second, and recorded 70.3,
-    the lock held 47% of each second. Point 1's larger multiples (5.3 to 10.6 times) were
+    a second (Context), and one process recorded 41.7; over two, each of the 8 callers waits
+    about 112 ms a decision (its median), so they can make about 71 a second, and recorded 70.0,
+    the lock held 49% of each second. Point 1's larger multiples (5.3 to 10.6 times) were
     measured with 4 processes of 16 callers, which this bench does not run; with its 8 callers it
-    measured 2.7 to 4.9 times main.
-  - **At the install's shape the process binds.** 1.19 times main straight and 1.42 through
-    PgBouncer, each p95 lower (197.6 to 170.9 ms; 258.8 to 171.4), where point 1's prototype
+    measured 2.6 to 4.8 times main.
+  - **At the install's shape the process binds.** 1.20 times main straight and 1.35 through
+    PgBouncer, each p95 lower (176.5 to 148.3 ms; 195.7 to 145.4), where point 1's prototype
     recorded its p95 rising. The prototype's 1.39 to 1.42 times were of a lower "today" (138.8 a
-    second; the engine's main recorded 177.3 here) and of a hold read at the server, 1.40 to
-    1.46 ms, 27 to 28% of each second. The engine's, timed on the client, is 2.61 ms, 58%, and
-    1.14 ms alone, where the prototype's was 0.5 to 0.8: more than the clocks' difference (the
+    second; the engine's main recorded 176.3 here) and of a hold read at the server, 1.40 to
+    1.46 ms, 27 to 28% of each second. The engine's, timed on the client, is 2.64 ms, 59%, and
+    1.24 ms alone, where the prototype's was 0.5 to 0.8: more than the clocks' difference (the
     answer's way back, under the 0.3 ms round trip) explains, so the engine does more between
-    the read's answer and the write's sending (its events checked and hashed, its rows laid out
-    and their values adapted, in Python), while its 32 threads share one interpreter. Two
-    processes went to 330.8 a second, holding it 70% of each second.
-  - **A lone decision gains.** 1.27 times at 0 ms, 1.38 at 1 ms and 1.52 at 5 ms (p95 204.3 to
-    133.9 ms): 10 fewer round trips on the bench's route (signed in, `encrypt`, AUTO: 29 to 19).
+    the read's answer and the write's sending (its events hashed, its rows laid out and their
+    values adapted, in Python), while its callers' threads share one interpreter. Two processes
+    went to 328.7 a second, holding it 73% of each second.
+  - **A lone decision gains.** 1.22 times at 0 ms, 1.28 at 1 ms and 1.36 at 5 ms (p95 204.3 to
+    150.3 ms): 10 fewer round trips on the bench's route (signed in, `encrypt`, AUTO: 29 to 19).
 
-  `tests/baselines/bench_chain.json` is this measurement of stage 1, the five runs of one
-  `--runs 5` (its `machine.commit`, `4c39222c`, names the commit the uncommitted stage-1 tree
-  stood on). Its figures at 1 and 5 ms spread 0.7 to 6.9% between runs, so each is held to a
-  fall of 5 to 7% (`tests/baselines/README.md`).
+  `tests/baselines/bench_chain.json` is stage 1's five runs, from its commit (`machine.commit`
+  `4cff2187`, `dirty` false: RC-22). Each figure at 1 and 5 ms is held to its runs' spread: at
+  5 ms eight callers to a fall of 5 to 7% and one caller to 10 to 12%, at 1 ms eight callers to
+  9 to 15%; one caller at 1 ms is reported only (RC-18; `tests/baselines/README.md`).
 
 ### The re-check of the build
 
@@ -854,7 +867,7 @@ its own, and RC-21 a rebase. "In part" says what was not done, and why.
 | RC-14 | Low | Payloads were made canonical under the lock, unlike point 2, unrecorded | Made before the lock, as point 2 says (`_prepared`, and the epoch's event in `_marking`), each checked there as chainable; under the lock, only hashed (`_hashed`) |
 | RC-15 | Low | Property 1's reference ran the new write's own helpers for notes, usage and chained rows | The reference holds main's own helpers (`4c39222c`), and a slip planted in each helper of the new write is caught |
 | RC-17 | Low | `bench_chain_ci.json` held main's figures | In part. Its round trips are stage 1's, the same on any machine, and a test holds both baselines' alike; its rates wait for the `round-trips` job's own runs of this branch, which only CI makes |
-| RC-18 | Low | One caller at 1 ms was held to a fall of 7%, from one measurement at a light load | Reported only: its runs spread 12 to 24% at higher loads, too wide to hold |
+| RC-18 | Low | One caller at 1 ms was held to a fall of 7%, from one measurement at a light load | Reported only, whatever one measurement's runs spread: it follows the machine's load (stage 1's runs of it spread 18 to 22% at loads 6 to 17, 7% at 4.7 to 6.2, 3 to 17% at 5.1 to 9.4) |
 | RC-19 | Low | The install's shape was 32 callers on 36 slots, which the install does not run | 28 callers on the install's own capacity ("The bench's install shape", above), measured again |
 | RC-20 | Low | The guide's §4 and §7 and the watchdog's docstring predated the look-up | §4 gives a decision's record its two bounds and the look-up, §7 every field of an access line, the docstring the look-up; tests hold §4's figures to the code's and §7's fields to a line's |
 | RC-21 | Low | The branch stood on `4c39222c`, and main had since added this record as proposed, and ADR-0034 | Rebased on `bd25a986`: this record as accepted, and `mkdocs.yml` with both |
@@ -938,10 +951,10 @@ answer for a cut commit:
   decisions a second with stage 1 (196.0 against 138.8), its lock held 27% of each second where
   today it is held 95 to 96%, so a burst there no longer queues at the lock; each decision takes
   127.8 ms at the median against 228.4, though in the prototype the p95 rose, 396.2 ms against
-  259.2 (point 1), which the bench as built measures (point 6). Built, it measured 1.19 times
-  main's (211.1 against 177.3; 1.42 times through PgBouncer), the lock held 58% of each second
-  where main's is held 97%, and the p95 lower, 170.9 ms against 197.6 ("What building it
-  found").
+  259.2 (point 1), which the bench as built measures (point 6). Built, with the 28 callers the
+  install admits at once, it measured 1.20 times main's (211.5 against 176.3; 1.35 times
+  through PgBouncer), the lock held 59% of each second where main's is held 97%, and the p95
+  lower, 148.3 ms against 176.5 ("What building it found").
 
 **Cost.**
 
@@ -954,7 +967,7 @@ answer for a cut commit:
   main's path and PF-8 tests; the look-up's, which the cases of point 6 and PF-7 test; pipeline
   mode through the poolers, E3's trial; a role refused `pg_terminate_backend`, where a cut
   commit is answered as today; and the tail at the one-machine install's shape, whose p95 rose in
-  the prototype (point 1) and fell in the bench as built (170.9 ms against 197.6). The baselines
+  the prototype (point 1) and fell in the bench as built (148.3 ms against 176.5). The baselines
   it lowers are written again and the simulator's seeds found again.
 - **The rest of E3:** E3's, with point 4's asks.
 - **Group commit:** its own record's, once its trigger is met.
@@ -966,8 +979,8 @@ answer for a cut commit:
   times and the draft's form measured 2.8 to 4.0; at the one-machine install's shape it records
   1.41 times today, and the lock is no longer what binds there. Those are the prototype's, with
   4 processes of 16 callers. Built, the bench, whose 8 callers run on one or two processes,
-  measured 2.7 to 4.9 times main at 1 and 5 ms, and 1.19 times at the install's shape, where the
-  lock is held 58% of each second.
+  measured 2.6 to 4.8 times main at 1 and 5 ms, and 1.20 times at the install's shape (28
+  callers), where the lock is held 59% of each second.
 - Review item 3 holds: the chained write is rewritten once, by E3, whose first trial is stage 1,
   and E4 adds its conditions to that write. Nothing here departs from it.
 - Stage 1 holds the lock across one round trip. Statement 4's counter passes; its words are met
