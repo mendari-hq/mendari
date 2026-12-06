@@ -99,6 +99,19 @@ are. What a deployer or a caller may notice:
     hour, where it raised `OverflowError`;
   - reading a pattern of an agent from a registry or a store no longer warns on a class that
     holds `[` (an exception wherever warnings are errors), a slip of 0.3.1's own fix.
+- **Fixed, the written-output gate (ADR-0025):**
+  - closing a grading round refuses a stored ledger that is not the one the round's making
+    chained (`written.round_created`), and one whose floors are laxer than the engine's. A
+    ledger edited in the database (floors lowered, the judge's grades changed) was closed into a
+    report the round served and `verify` passed. A refused close changes nothing: the round
+    stays open, and closes once its ledger is restored. Making a round refuses a run whose
+    floors are laxer than the agent's rubric sets;
+  - a ledger's case line whose judge usage is not a cost (null, or a number 0 or more) and two
+    token counts (whole numbers, 0 or more) is refused when the ledger is read, where it failed
+    the report after the round was set `closing`, on every try;
+  - a must-not-fail floor next to 1 (`must_pass_recall: 0.999999999999` validates) is decided
+    at once: the failures it needs are found by bisection, where a walk one at a time kept
+    `mendari written eval` running for ever.
 
 ## 0.3.1
 

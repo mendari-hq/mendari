@@ -32,9 +32,10 @@ Closing (`close`) ends the open assignments, computes the report from the ledger
 (grader: the person's user id), stores it, and erases every text the round still keeps. Grades
 and ids remain.
 
-What a round stores is held to what the chain committed to. The round's seed is fixed when it
-is made and chained (`written.round_created`), so nobody chooses the bootstrap's draws once
-grades exist. A closed round's report is served only while its hash is the one its
+What a round stores is held to what the chain committed to. The round's seed and its ledger's
+id are fixed when it is made and chained (`written.round_created`), so nobody chooses the
+bootstrap's draws once grades exist, and a ledger changed since (its floors, the judge's
+grades) closes nothing. A closed round's report is served only while its hash is the one its
 `written.round_closed` chained (`rounds`), and `AuditStore.verify` checks every closed round's
 report and every stored grade's commitment and grader (`check_stored`)."""
 
@@ -273,6 +274,12 @@ def _is_uuid(value: Any) -> bool:
         return False
 
 
+def _seed_of(created: Mapping[str, Any]) -> int:
+    """The seed a round's `written.round_created` chained (0 for one chained without one)."""
+    seed = created.get("seed")
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else 0
+
+
 class WrittenStore:
     """Grading rounds over an `AuditStore`: its database, its chain and its PHI policy."""
 
@@ -297,8 +304,9 @@ class WrittenStore:
         run's ledger whole. `seed` is the round's from then on, chained with its making: its
         assignments' draws and its report's bootstrap use it, so neither is chosen later. The
         run's remote calls go to the organization's usage ledger. Refused: PHI mode `hash`; a
-        run of another agent or another wording of the rubric; a sample of no item, or of more
-        than the run has (or than `MAX_ITEMS`). Returns ids and counts."""
+        run of another agent or another wording of the rubric, or on floors laxer than the
+        agent's rubric sets (`written.floors_of`); a sample of no item, or of more than the run
+        has (or than `MAX_ITEMS`). Returns ids and counts."""
         try:
             org = accounts.check_org_id(org)
         except ValueError as error:
@@ -321,6 +329,13 @@ class WrittenStore:
             raise MendariError("the run is of another agent or rubric than the round's")
         if said["rubric"].get("sha256") != header["rubric_sha256"]:
             raise MendariError("the run was made under another wording of the rubric")
+        laxer = written.laxer_floors(
+            said.get("floors"), written.floors_of(agent.manifest, rubric_name)
+        )
+        if laxer:
+            raise MendariError(
+                f"the run's floors are laxer than the agent's rubric sets ({', '.join(laxer)})"
+            )
         if isinstance(sample, bool) or not isinstance(sample, int) or sample < 1:
             raise MendariError("a round samples 1 output or more")
         if sample > len(run.items):
@@ -396,15 +411,19 @@ class WrittenStore:
             "seed": seed,
         }
 
-    def _seed(self, db: Session, round_id: str) -> int:
-        """The round's seed, as its making chained it (0 for a round chained without one)."""
+    def _created(self, db: Session, round_id: str) -> dict[str, Any]:
+        """What the round's making chained (`written.round_created`); empty when nothing did."""
         row = db.one(
             "SELECT payload FROM audit_events WHERE decision_id = ? AND event = ? "
             "ORDER BY seq LIMIT 1",
             (f"written:{round_id}", "written.round_created"),
         )
-        seed = json.loads(row["payload"]).get("seed") if row is not None else None
-        return seed if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else 0
+        payload = json.loads(row["payload"]) if row is not None else None
+        return payload if isinstance(payload, dict) else {}
+
+    def _seed(self, db: Session, round_id: str) -> int:
+        """The round's seed, as its making chained it (0 for a round chained without one)."""
+        return _seed_of(self._created(db, round_id))
 
     def _unchained(self, db: Session, round_id: str) -> bool:
         """Whether the round's stored grades are not the ones its `written.graded` events
@@ -589,8 +608,12 @@ class WrittenStore:
 
         Every argument is checked before the first step, which cannot be undone: fewer than
         `stats.RESAMPLES` resamples is refused (a state is never decided on a handful of
-        draws), and so is a `by` that names no one. The bootstrap's seed is the round's own,
-        chained when it was made: closing takes none."""
+        draws), and so is a `by` that names no one. So is what the round stores, against what
+        its making and its grades chained: a stored ledger that does not read as one, is not
+        the one `written.round_created` chained, or holds floors laxer than the engine's, and
+        grades that are not the ones chained. A refused close changes nothing: the round stays
+        as it was, to be closed once what it stores is restored. The bootstrap's seed is the
+        round's own, chained when it was made: closing takes none."""
         problem = written.resamples_problem(resamples)
         if problem is not None:
             raise MendariError(problem)
@@ -601,11 +624,28 @@ class WrittenStore:
             if found["state"] == CLOSED:
                 raise MendariError(f"round {round_id} is already closed")
             owner = str(found["org"])
-            seed = self._seed(db, round_id)
+            created = self._created(db, round_id)
+            seed = _seed_of(created)
             # Read as a ledger before anything changes: one that is not one closes nothing.
             ledger = written.WrittenLedger.loads(
                 str(found["ledger"]).encode("utf-8"), where=f"round {round_id}"
             )
+            # The report is decided on the ledger's floors and the judge's grades in it, and
+            # then chained: a ledger edited in the database (floors lowered, grades changed)
+            # would be served as the round's own. It is the one the round's making chained, or
+            # nothing closes; and its floors are never laxer than the engine's, which no
+            # manifest lowers (`create_round` held them to the agent's own).
+            if created.get("ledger") != ledger.id:
+                raise MendariError(
+                    f"round {round_id} is not closed: its stored ledger is not the one its "
+                    "making recorded in the audit trail"
+                )
+            laxer = written.laxer_floors(ledger.header["floors"], written.ENGINE_FLOORS)
+            if laxer:
+                raise MendariError(
+                    f"round {round_id} is not closed: its ledger's floors are laxer than the "
+                    f"engine's ({', '.join(laxer)})"
+                )
             # The report is built from the rows' grades and its hash then chained, so a report
             # of grades edited in the database would be served as the round's own: the round's
             # grades are checked against their events first, as `verify` checks them.

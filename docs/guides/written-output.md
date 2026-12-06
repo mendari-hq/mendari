@@ -311,7 +311,9 @@ recomputed from. Share a report; keep a ledger as the working record it is.
 **A stored report is checked against the audit trail.** Closing a round records the report's
 hash in the audit chain. The console shows a round's report only while the stored report still
 has that hash, and `mendari audit verify` checks every closed round's report and every stored
-grade. A round whose closing was interrupted reads `closing`: run
+grade. Closing a round checks its stored ledger first: one that is not the ledger the round's
+making recorded in the audit chain, or whose floors are laxer than the engine's, closes nothing,
+and the round stays open. A round whose closing was interrupted reads `closing`: run
 `mendari written round close` on it again to finish.
 
 ## Limits

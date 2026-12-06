@@ -104,6 +104,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AGREEMENT_FLOOR",
+    "ENGINE_FLOORS",
     "FORMAT",
     "GRADES_FORMAT",
     "LEDGER_FORMAT",
@@ -118,6 +119,7 @@ __all__ = [
     "WrittenRun",
     "grades_problems",
     "item_id",
+    "laxer_floors",
     "load_grades",
     "min_failures",
     "report",
@@ -462,6 +464,32 @@ def floors_of(manifest: AgentManifest, rubric_name: str) -> dict[str, float | in
         "min_paired": MIN_PAIRED,
         "min_each_side": MIN_EACH_SIDE,
     }
+
+
+# The floors of a rubric that raises none: the laxest `floors_of` gives for any manifest, since
+# a manifest may only tighten them (`core/spec.py`).
+ENGINE_FLOORS: dict[str, float | int] = {
+    "agreement": AGREEMENT_FLOOR,
+    "must_pass_recall": MUST_PASS_RECALL_FLOOR,
+    "max_judge_errors": MAX_JUDGE_ERRORS,
+    "min_paired": MIN_PAIRED,
+    "min_each_side": MIN_EACH_SIDE,
+}
+_CEILINGS = ("max_judge_errors",)  # a floor that is laxer the higher it is
+
+
+def laxer_floors(floors: Any, than: Mapping[str, float | int]) -> list[str]:
+    """The names of the floors in `floors` laxer than `than`'s (`floors_of`, or
+    `ENGINE_FLOORS`): a minimum below, or the judge-error ceiling above; one missing or not a
+    number is laxer too. Empty when none is: a report decided on `floors` is decided on floors
+    at least as strict as `than`."""
+    found = floors if isinstance(floors, Mapping) else {}
+    laxer = []
+    for name, bound in than.items():
+        value = finite_number(found.get(name))
+        if value is None or (value > bound if name in _CEILINGS else value < bound):
+            laxer.append(name)
+    return laxer
 
 
 def run(

@@ -406,6 +406,35 @@ def test_a_floor_the_manifest_raised_is_the_one_decided_on() -> None:
     assert "36 are needed before a floor of 0.9" in stricter["validation"]["reasons"][0]
 
 
+def test_floors_laxer_than_the_ones_given_are_named() -> None:
+    """`laxer_floors`: what a round's closing and making hold a ledger's floors to (EV-2). A
+    minimum below, the judge-error ceiling above, or a floor missing or not a number."""
+    assert written.ENGINE_FLOORS == FLOORS
+    assert written.laxer_floors(FLOORS, written.ENGINE_FLOORS) == []
+    stricter = {**FLOORS, "agreement": 0.9, "must_pass_recall": 0.95, "max_judge_errors": 0.0}
+    assert written.laxer_floors(stricter, written.ENGINE_FLOORS) == []
+    assert written.laxer_floors(FLOORS, stricter) == [
+        "agreement",
+        "must_pass_recall",
+        "max_judge_errors",
+    ]
+    for name, lax in (
+        ("agreement", 0.001),
+        ("must_pass_recall", 0.5),
+        ("max_judge_errors", 1.0),
+        ("min_paired", 1),
+        ("min_each_side", 0),
+        ("agreement", None),
+        ("min_paired", "50"),
+        ("min_each_side", True),
+        ("agreement", 10**400),
+    ):
+        assert written.laxer_floors({**FLOORS, name: lax}, written.ENGINE_FLOORS) == [name]
+    without = {key: value for key, value in FLOORS.items() if key != "min_paired"}
+    assert written.laxer_floors(without, written.ENGINE_FLOORS) == ["min_paired"]
+    assert written.laxer_floors(None, written.ENGINE_FLOORS) == list(FLOORS)
+
+
 @pytest.mark.parametrize("floor", [0.999999999999, math.nextafter(1.0, 0.0)])
 def test_a_must_not_fail_floor_next_to_one_is_decided_in_bounded_time(floor: float) -> None:
     """The survey's case (EV-3): a manifest may raise `must_pass_recall` to any value under 1,

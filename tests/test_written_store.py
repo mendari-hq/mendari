@@ -1137,6 +1137,128 @@ def test_a_round_whose_grades_the_chain_does_not_hold_is_not_closed(
     assert listed["state"] == OPEN and listed["report"] is None
 
 
+def graded_round(world: World) -> str:
+    """A round of four items, each graded by two graders who disagree."""
+    round_id = world.round(4)
+    a, b = graders(world.store, 2)
+    world.rounds.assign(round_id, [a, b], double=1.0)
+    grade_all(world, [a], PASS)
+    grade_all(world, [b], FAIL)
+    return round_id
+
+
+def store_ledger(world: World, round_id: str, header: Any, cases: Any) -> None:
+    """Write a ledger into the round's row behind the store's back."""
+    edited = WrittenLedger(header, cases).dumps().decode("utf-8")
+    tamper(world.store, "UPDATE written_rounds SET ledger = ? WHERE id = ?", (edited, round_id))
+
+
+def lower_the_floors(header: dict[str, Any], cases: list[dict[str, Any]]) -> None:
+    header["floors"].update(
+        agreement=0.001, must_pass_recall=0.001, max_judge_errors=1.0, min_paired=1, min_each_side=0
+    )
+
+
+def pass_every_judge_grade(header: dict[str, Any], cases: list[dict[str, Any]]) -> None:
+    criteria = header["rubric"]["criteria"]
+    for case in cases:
+        case["j"] = {key: [criteria[key]["pass_from"], 1.0] for key in case["j"]}
+
+
+def usage_of_no_numbers(header: dict[str, Any], cases: list[dict[str, Any]]) -> None:
+    next(case for case in cases if case["i"] is not None)["u"] = ["x", "y", "z"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [lower_the_floors, pass_every_judge_grade, usage_of_no_numbers],
+    ids=["floors-lowered", "judge-grades-changed", "usage-not-numbers"],
+)
+def test_a_round_whose_ledger_the_chain_does_not_hold_is_not_closed(
+    world: World, change: Any
+) -> None:
+    """The survey's case (EV-2): the report is decided on the round's stored ledger, its floors
+    and the judge's grades, and its hash then chained, so a ledger edited in the database
+    (agreement 0.001, every judge grade a pass) was closed into a report served and verified as
+    the round's own. And a ledger whose usage held no numbers read as one, then failed the
+    report after the round was set `closing`, on every try. The ledger is checked against the
+    one the round's making chained, and read whole, before anything changes: the round is not
+    closed and stays open, and once its ledger is restored it closes, on its rubric's floors."""
+    round_id = graded_round(world)
+    (row,) = rows(world.store, "written_rounds")
+    original = WrittenLedger.loads(row["ledger"].encode("utf-8"))
+    header = json.loads(json.dumps(original.header))
+    cases = json.loads(json.dumps(original.cases))
+    change(header, cases)
+    store_ledger(world, round_id, header, cases)
+    before = dump(world.store)
+    for _ in range(2):  # refused alike each time: nothing is left half done
+        with pytest.raises(MendariError, match=f"round {round_id}"):
+            world.rounds.close(round_id, by="ops")
+    assert dump(world.store) == before
+    (listed,) = world.rounds.rounds(CLINIC)
+    assert listed["state"] == OPEN and listed["report"] is None
+    assert events(world.store, "written.round_closed") == []
+    tamper(
+        world.store,
+        "UPDATE written_rounds SET ledger = ? WHERE id = ?",
+        (original.dumps().decode("utf-8"), round_id),
+    )
+    report = world.rounds.close(round_id, by="ops")["report"]
+    (made,) = events(world.store, "written.round_created")
+    assert report["ledger"]["id"] == made["payload"]["ledger"] == original.id
+    assert report["floors"] == written.floors_of(world.agent.manifest, RUBRIC)
+    assert world.store.verify()["ok"]
+
+
+def test_a_ledger_on_floors_laxer_than_the_engines_is_not_closed(world: World) -> None:
+    """Behind the chained id, the floors themselves: a ledger and the id its making chained both
+    edited (which `verify` finds broken) still close nothing on floors under the engine's, which
+    no manifest lowers. The refusal names the floors, never a value."""
+    round_id = graded_round(world)
+    (row,) = rows(world.store, "written_rounds")
+    original = WrittenLedger.loads(row["ledger"].encode("utf-8"))
+    header = json.loads(json.dumps(original.header))
+    cases = json.loads(json.dumps(original.cases))
+    lower_the_floors(header, cases)
+    store_ledger(world, round_id, header, cases)
+    (made,) = events(world.store, "written.round_created")
+    payload = {**made["payload"], "ledger": WrittenLedger(header, cases).id}
+    tamper(
+        world.store,
+        "UPDATE audit_events SET payload = ? WHERE seq = ?",
+        (json.dumps(payload), made["seq"]),
+    )
+    with pytest.raises(MendariError) as refused:
+        world.rounds.close(round_id, by="ops")
+    assert str(refused.value) == (
+        f"round {round_id} is not closed: its ledger's floors are laxer than the engine's "
+        "(agreement, must_pass_recall, max_judge_errors, min_paired, min_each_side)"
+    )
+    (listed,) = world.rounds.rounds(CLINIC)
+    assert listed["state"] == OPEN and listed["report"] is None
+
+
+def test_a_run_on_floors_laxer_than_the_agents_rubric_makes_no_round(world: World) -> None:
+    """A round's report is decided on its run's floors: a run whose ledger holds floors laxer
+    than the agent's rubric sets (`floors_of`) is refused when the round is made, and nothing
+    is stored. Floors stricter than the rubric's are the run's to keep."""
+    for name, lax in (("agreement", 0.5), ("min_paired", 10), ("max_judge_errors", 0.5)):
+        header = json.loads(json.dumps(world.run.ledger.header))
+        header["floors"][name] = lax
+        laxer = WrittenRun(WrittenLedger(header, world.run.ledger.cases), world.run.items)
+        with pytest.raises(MendariError, match=rf"laxer than the agent's rubric sets \({name}\)"):
+            world.rounds.create_round(CLINIC, world.agent, RUBRIC, laxer, sample=1, created_by="x")
+    assert rows(world.store, "written_rounds") == []
+    header = json.loads(json.dumps(world.run.ledger.header))
+    header["floors"]["agreement"] = 0.9
+    stricter = WrittenRun(WrittenLedger(header, world.run.ledger.cases), world.run.items)
+    made = world.rounds.create_round(
+        CLINIC, world.agent, RUBRIC, stricter, sample=1, created_by="x"
+    )
+    assert made["ledger"] == stricter.ledger.id
+
+
 def test_verify_finds_a_grade_no_event_accounts_for(world: World) -> None:
     round_id = world.round(2)
     a, b = graders(world.store, 2)
