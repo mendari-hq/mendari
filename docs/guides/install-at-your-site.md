@@ -70,7 +70,7 @@ is left running. Correct what the line says and run it again.
 
 | Question | Why only you can answer it |
 |---|---|
-| The address people will open in their browser | Your DNS name, as `https://mendari.example.org`. Sign-in sends people back to it, and the certificate must be for it. |
+| The address people will open in their browser | Your DNS name, as `https://mendari.example.org`, or an IPv4 address. Sign-in sends people back to it, and the certificate must be for it. A name in another script is given in its `xn--` form (punycode), as your DNS provider shows it. |
 | Your identity provider's issuer address | Where Mendari finds your provider's sign-in pages and keys. |
 | The client id your identity provider gave Mendari | Which registered application Mendari is. |
 | Its client secret | Typed hidden, written to `.env` and nowhere else. |
@@ -88,9 +88,10 @@ Everything else is generated or set to a safe default. Run the command again at 
 change an answer: each question then offers what is there as its default.
 
 **It is safe to run twice.** A secret it generated is never made again, your own additions to
-`.env` are kept, and no data is touched. If `.env` cannot be read, or has lost one of its
-generated secrets, the script stops rather than make a new one: a new database password would
-not open the database, and a new sealing key would not open what the old one sealed.
+`.env` are kept (`NAME=value` lines, with `export` before them or not), and no data is touched.
+If `.env` cannot be read, or has lost one of its generated secrets, the script stops rather than
+make a new one: a new database password would not open the database, and a new sealing key
+would not open what the old one sealed.
 
 ### Without questions
 

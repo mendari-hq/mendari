@@ -105,7 +105,35 @@ def _read_json(path: str | None, flag: str, *, shape: type | None = None) -> Any
 
 
 def _print_json(value: Any) -> None:
-    print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
+    """`value` as JSON, every character in `core/text.py`'s `UNSHOWN` inside a string written as
+    its JSON escape (`\\u202e`): the same JSON, and nothing in it a terminal would act on or
+    show as something else, whoever wrote its words (`mendari search --json`: a registry's).
+    `json` escapes C0 controls itself, so a newline left is the layout's."""
+    import unicodedata
+
+    from mendari.core.text import UNSHOWN
+
+    written = json.dumps(value, indent=2, ensure_ascii=False, default=str)
+    if not written.isascii() or "\x7f" in written:
+        written = "".join(
+            json.dumps(ch)[1:-1] if ch != "\n" and unicodedata.category(ch) in UNSHOWN else ch
+            for ch in written
+        )
+    print(written)
+
+
+def _printable(text: object) -> str:
+    """`text` as a terminal may print it: each character in `core/text.py`'s `UNSHOWN` written as
+    its escape (`\\x1b`, `\\u202e`), so a registry's or a manifest's words show what they hold
+    and do nothing else."""
+    import unicodedata
+
+    from mendari.core.text import UNSHOWN
+
+    written = str(text)
+    if written.isprintable():
+        return written
+    return "".join(ascii(ch)[1:-1] if unicodedata.category(ch) in UNSHOWN else ch for ch in written)
 
 
 # -- commands --------------------------------------------------------------------------------
@@ -115,7 +143,8 @@ def cmd_list(args: argparse.Namespace) -> int:
     found = discover()
     for agent in sorted(found.agents, key=lambda p: p.id):
         m = agent.manifest
-        print(f"{m.id:<40} {m.version:<8} risk {int(m.risk.level)}  {m.name}")
+        # The id and version are checked at load; the name is the author's words.
+        print(f"{m.id:<40} {m.version:<8} risk {int(m.risk.level)}  {_printable(m.name)}")
     for root, problem in found.problems.items():
         print(f"invalid agent at {root}:\n{problem}", file=sys.stderr)
     # An owned agent whose provider configs `mendari validate` refuses still loads: said here.
@@ -663,12 +692,22 @@ def _calibration_set_note(agent: Agent, name: str) -> None:
         )
 
 
+def _refuse_record_problems(agent: Agent, dataset: Any) -> None:
+    """A calibration's dataset refused, before any call, when the agent cannot read a record
+    (`record_problems`: a label it does not have, a repeated id): named by case id only."""
+    from mendari.evals.harness import record_problems
+
+    problems = record_problems(agent.manifest, dataset)
+    if problems:
+        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        raise MendariError(f"{problems[0]}{more}")
+
+
 def _calibrate_agent(args: argparse.Namespace, agent: Agent, provider: Any) -> int:
     """`mendari calibrate` for an `agent` variant (ADR-0024): the live agent is asked about each
     labelled case once, and one temperature per question is fitted on its own confidence, for
     the version its service reported (`providers/agent_calibration.py`)."""
     from mendari.evals import resolve_dataset
-    from mendari.evals.harness import record_problems
     from mendari.providers import agent_calibration
 
     where = f"{args.slot}/{args.variant}"
@@ -676,10 +715,7 @@ def _calibrate_agent(args: argparse.Namespace, agent: Agent, provider: Any) -> i
     dataset = resolve_dataset(agent, args.dataset)
     if args.limit:
         dataset = dataset.head(args.limit)
-    problems = record_problems(agent.manifest, dataset)
-    if problems:
-        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
-        raise MendariError(f"{problems[0]}{more}")
+    _refuse_record_problems(agent, dataset)
     _calibration_set_note(agent, dataset.name)
     records = dataset.records
     print(f"asking {provider.info.model or where} about {len(records)} {dataset.name} cases...")
@@ -739,8 +775,13 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         raise MendariError(f"{args.slot}/{args.variant} is not an llm or an agent variant")
     provider.preflight()  # e.g. no model (there is no default): one line, before anything else
     dataset = resolve_dataset(agent, args.dataset)
+    if args.limit:
+        dataset = dataset.head(args.limit)
+    # Before any paid call, as for an agent variant: a label the agent does not have was found
+    # only after every call, as a raw KeyError, and nothing was written.
+    _refuse_record_problems(agent, dataset)
     _calibration_set_note(agent, dataset.name)
-    records = dataset.records[: args.limit] if args.limit else dataset.records
+    records = dataset.records
     print(f"asking {provider.model} about {len(records)} {dataset.name} records...")
     fitted = fit_calibration(provider, records, workers=args.workers)
     fitted["fitted_on"] = {
@@ -3167,7 +3208,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
             else f"the record does not verify: {recall['problem']}"
         )
         print(
-            f"  RECALLED ({recall['severity']}) by {by} at {recall['at']}: {recall['reason']}\n"
+            f"  RECALLED ({_printable(recall['severity'])}) by {by} at {_printable(recall['at'])}: "
+            f"{_printable(recall['reason'])}\n"
             f"  {signed}; do not automate with this version",
             file=sys.stderr,
         )
@@ -3216,9 +3258,11 @@ def cmd_search(args: argparse.Namespace) -> int:
     for item in found:
         # No figure: what a registry sends beside an entry may be the publisher's own benchmark,
         # and an uploaded number is never shown (ADR-0012). The risk level is the publisher's word.
-        risk = f"risk {item['risk']['level']} (declared)"
-        print(f"{item['id']}@{item['version']}  {risk}  {item['publisher_type']}")
-        print(f"    {item['summary'][:110]}")
+        # Every word is the registry's: printed with no character a terminal would act on.
+        risk = f"risk {_printable(item['risk']['level'])} (declared)"
+        entry = f"{_printable(item['id'])}@{_printable(item['version'])}"
+        print(f"{entry}  {risk}  {_printable(item['publisher_type'])}")
+        print(f"    {_printable(str(item['summary'])[:110])}")
     if not found:
         print("no agents match")
     return 0

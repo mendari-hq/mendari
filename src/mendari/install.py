@@ -312,7 +312,8 @@ def read_settings(path: Path) -> tuple[dict[str, str], list[str]]:
     own = []
     for line in lines[:under]:  # a line added among the installer's own is theirs too
         name, separator, _ = line.strip().partition("=")
-        if separator and _NAME.fullmatch(name.strip()) and name.strip() not in MANAGED:
+        name = name.removeprefix("export ").strip()  # as `parse` reads it
+        if separator and _NAME.fullmatch(name) and name not in MANAGED:
             own.append(line)
     own += lines[under:]
     while own and not own[-1]:
@@ -386,8 +387,54 @@ def public_address(text: str) -> Address:
         )
     if ":" in host:
         raise Refused("the public address is a DNS name or an IPv4 address")
+    _check_host(host)
     shown = f"https://{host}" + (f":{port}" if port and port != 443 else "")
     return Address(shown, host, port or 443)
+
+
+# A label of a host name (RFC 1123): letters, digits and hyphens, neither first nor last a hyphen.
+_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+MAX_HOST_CHARS = 253
+
+
+def _check_host(host: str) -> None:
+    """Refused unless `host` (lowercase) is an IPv4 address or a host name, an internationalised
+    one in its ASCII form (each `xn--` label punycode that decodes). It becomes SITE_HOST, which
+    the front's configuration and its certificate are written with: a `;`, a space or a `${`
+    there stops the front from starting, and a name in another script makes no certificate."""
+    try:
+        ipaddress.IPv4Address(host)
+        return
+    except ValueError:
+        pass
+    if not host.isascii():
+        raise Refused(
+            "the public address's name is written as DNS holds it: an internationalised name in "
+            "its xn-- form (punycode), as your DNS provider shows it"
+        )
+    labels = host.split(".")
+    if (
+        len(host) > MAX_HOST_CHARS
+        or not all(_LABEL.fullmatch(label) and _punycode(label) for label in labels)
+        or labels[-1].isdigit()
+    ):
+        raise Refused(
+            f"the public address's name {host!r} is not a DNS name or an IPv4 address: labels "
+            "of letters, digits and hyphens (not first or last), separated by single dots, "
+            f"at most {MAX_HOST_CHARS} characters"
+        )
+
+
+def _punycode(label: str) -> bool:
+    """Whether an `xn--` label decodes to a name in another script than ASCII, as an
+    internationalised label does (any other label: True)."""
+    if not label.startswith("xn--"):
+        return True
+    try:
+        decoded = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return not decoded.isascii() and decoded.isprintable()
 
 
 def _yes(text: str, what: str) -> bool:

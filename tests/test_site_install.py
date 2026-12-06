@@ -180,6 +180,18 @@ def test_a_persons_own_lines_and_tuned_settings_are_kept(tmp_path: Path) -> None
     assert kept.count(f"# {install.OWN}") == 1
     run(tmp_path)
     assert settings_file(tmp_path) == kept  # and a third run writes the same again
+    # A line written `export NAME=...` among the installer's own was read, then dropped on the
+    # next rewrite: it is a person's own line too, kept as written.
+    exported = kept.replace(
+        "MENDARI_ACCOUNTS=memberships", "MENDARI_ACCOUNTS=memberships\nexport HTTPS_PROXY=x:3128"
+    )
+    path.write_text(exported, encoding="utf-8")
+    run(tmp_path)
+    assert "export HTTPS_PROXY=x:3128" in settings_file(tmp_path)
+    install.set_image(tmp_path, IMAGE.replace("v0.1.0", "v0.1.1"))
+    assert "export HTTPS_PROXY=x:3128" in settings_file(tmp_path)
+    assert install.parse(settings_file(tmp_path))["HTTPS_PROXY"] == "x:3128"
+    path.write_text(kept, encoding="utf-8")
     # A person's own line the server refuses stops the install, and the file stays.
     path.write_text(kept + "MENDARI_ORG_DAILY_LIMITS=decisions=many\n", encoding="utf-8")
     refused = path.read_text(encoding="utf-8")
@@ -198,6 +210,19 @@ def test_a_persons_own_lines_and_tuned_settings_are_kept(tmp_path: Path) -> None
         ({"PUBLIC_URL": "https://mendari.stmarys.example/mendari"}, "nothing after it"),
         ({"PUBLIC_URL": "https://ada:pw@mendari.stmarys.example"}, "nothing after it"),
         ({"PUBLIC_URL": "https://[::1]"}, "DNS name or an IPv4 address"),
+        # SITE_HOST is written into the front's configuration: nginx refused to start on these.
+        ({"PUBLIC_URL": "https://a;b.stmarys.example"}, "not a DNS name or an IPv4 address"),
+        ({"PUBLIC_URL": "https://a b.stmarys.example"}, "not a DNS name or an IPv4 address"),
+        ({"PUBLIC_URL": "https://${HOME}.stmarys.example"}, "not a DNS name or an IPv4"),
+        ({"PUBLIC_URL": "https://-a.stmarys.example"}, "not a DNS name or an IPv4 address"),
+        ({"PUBLIC_URL": "https://a_b.stmarys.example"}, "not a DNS name or an IPv4 address"),
+        ({"PUBLIC_URL": "https://a..stmarys.example"}, "not a DNS name or an IPv4 address"),
+        ({"PUBLIC_URL": "https://10.0.0.256"}, "not a DNS name or an IPv4 address"),
+        ({"PUBLIC_URL": "https://xn--zz.stmarys.example"}, "not a DNS name or an IPv4 address"),
+        ({"PUBLIC_URL": "https://xn--abc-.stmarys.example"}, "not a DNS name or an IPv4"),
+        ({"PUBLIC_URL": f"https://{'a' * 64}.stmarys.example"}, "not a DNS name or an IPv4"),
+        # A name in another script: a generic ValueError from the certificate before.
+        ({"PUBLIC_URL": "https://m\u00e9decine.stmarys.example"}, r"its xn-- form \(punycode\)"),
         ({"PUBLIC_URL": "mendari.stmarys.example"}, "starts with https://"),
         ({"ADMIN_EMAIL": "ada"}, "administrator's sign-in address"),
         ({"ADMIN_EMAIL": ""}, "is needed"),
@@ -224,6 +249,17 @@ def test_a_wrong_answer_is_refused_and_nothing_is_written(
     assert CLIENT_SECRET not in str(refused.value)
     assert nothing_written(tmp_path)
     assert list(tmp_path.iterdir()) == []  # not the settings, and no certificate either
+
+
+def test_an_internationalised_name_in_its_xn_form_and_an_ip_address_are_kept(
+    tmp_path: Path,
+) -> None:
+    for host in ("xn--mdecine-bya.stmarys.example", "mendari", "10.20.30.40", "a-1.b2.example"):
+        made = run(tmp_path / host, {**ANSWERS, "PUBLIC_URL": f"https://{host.upper()}/"})
+        assert (made.values["SITE_HOST"], made.values["MENDARI_PUBLIC_URL"]) == (
+            host,
+            f"https://{host}",
+        )
 
 
 def test_a_missing_answer_stops_an_unattended_run(tmp_path: Path) -> None:

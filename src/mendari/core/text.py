@@ -124,3 +124,17 @@ def well_formed(value: Any) -> Any:
     except (TypeError, ValueError, RecursionError):
         return value
     return value
+
+
+# The characters that do not read as what they are, by Unicode category: control characters (C0
+# and C1: an escape sequence sets a terminal's title, clears its screen or colours a fake line),
+# format characters (bidirectional overrides), line and paragraph separators, private-use and
+# surrogate code points. Words someone else wrote are refused when they hold one (`unshown`: a
+# recall's reason, a token's label, a review note) or printed with each one escaped (the command
+# line's `_printable` and `_print_json`). One set, so what is refused and what is escaped agree.
+UNSHOWN = frozenset(("Cc", "Cf", "Zl", "Zp", "Co", "Cs"))
+
+
+def unshown(text: str) -> bool:
+    """Whether `text` holds a character in `UNSHOWN`."""
+    return any(unicodedata.category(ch) in UNSHOWN for ch in text)

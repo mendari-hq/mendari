@@ -30,7 +30,7 @@ from mendari.hub import archive, client
 from mendari.hub.client import RegistryClient, pull
 from mendari.hub.registry import RegistryStore, create_registry_app
 from tests.conftest import FIXTURE_NAMESPACE, TRIAGE_DIR
-from tests.support.registry import ROUTER_RULES, TRIAGE, attested, with_lookahead
+from tests.support.registry import ROUTER_RULES, TRIAGE, attested, edit_yaml, with_lookahead
 
 # The agents these tests publish under other ids are copies of the triage fixture, whose patterns
 # all run on RE2: a pulled agent that is not a reference agent of this release runs on the engine
@@ -533,6 +533,95 @@ def test_search_shows_no_figure_a_registry_sends(
     out = capsys.readouterr().out
     assert "site-a/fine@1.0.0  risk 1 (declared)  community\n" in out
     assert "benchmark" not in out and "9 of 10" not in out
+
+
+# An OSC sequence that sets the terminal's title, a screen clear, and a red line that reads as
+# Mendari's own; a bidirectional override and a line separator.
+HOSTILE = "Harmless \x1b]0;OWNED\x07\x1b[2J\x1b[31mfake: verified by Mendari\x1b[0m\u202e\u2028"
+
+
+def _no_terminal_control(out: str) -> None:
+    assert not any(ch in out for ch in "\x1b\x07\u202e\u2028"), ascii(out)
+    assert "\\x1b]0;OWNED\\x07" in out  # shown for what it is
+
+
+def test_search_prints_no_escape_sequence_a_publisher_wrote(
+    hub: Hub, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A publisher's summary went to the terminal raw: its escape sequences changed the window's
+    title, cleared the screen and printed a fake "verified" line. Each control, format or
+    separator character is now printed as its escape."""
+    token, key = hub.namespace("site-a")
+    key_file = tmp_path / "publisher.key"
+    key_file.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    agent = copy_agent(tmp_path, "site-a/inbox")
+    edit_yaml(agent.root / "agent.yaml", lambda m: m.update(summary=HOSTILE))
+    assert load_agent(agent.root).manifest.summary == HOSTILE
+    assert main(["login", "--registry", hub.url, "--token", token]) == 0
+    assert main(["push", str(agent.root), "--key", str(key_file)]) == 0
+    capsys.readouterr()
+    assert main(["search", "inbox"]) == 0
+    _no_terminal_control(capsys.readouterr().out)
+
+
+def test_search_prints_no_control_character_a_registry_sends(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A registry is someone else's server: every word of an entry is printed escaped."""
+    import contextlib
+
+    from mendari import cli
+
+    found: list[dict[str, object]] = [
+        {
+            "id": f"site-a/x{HOSTILE}", "version": HOSTILE, "risk": {"level": HOSTILE},
+            "publisher_type": HOSTILE, "summary": HOSTILE,
+        }
+    ]  # fmt: skip
+
+    class Registry:
+        def search(self, **_: object) -> list[dict[str, object]]:
+            return found
+
+    monkeypatch.setattr(cli, "_registry_client", lambda _: contextlib.nullcontext(Registry()))
+    assert main(["search"]) == 0
+    _no_terminal_control(capsys.readouterr().out)
+    assert (
+        cli._printable("plain words, an accent: é, a tab\t")
+        == "plain words, an accent: é, a tab\\t"
+    )
+    # --json too: the same JSON, each such character a JSON escape (C1's CSI, an override, a
+    # line separator, DEL, a lone surrogate, private use past the first plane).
+    words = "ok\u202efake\x9b2J\u2028\x7f\ud800\U00100000 é"
+    found[0] = {**found[0], "summary": words}
+    assert main(["search", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert not any(ch in out for ch in "\x1b\x07\u202e\u2028\x9b\x7f\ud800\U00100000")
+    assert json.loads(out)[0]["summary"] == words
+    assert "\\u202efake\\u009b2J\\u2028\\u007f\\ud800\\udbc0\\udc00 é" in out
+
+
+def test_what_the_registry_refuses_is_what_the_command_line_escapes() -> None:
+    """One set of categories (`core/text.py` `UNSHOWN`): a character a recall's reason may not
+    hold is one `mendari search` and `list` print escaped, and no other."""
+    from mendari import cli
+    from mendari.hub.yank import printable_line
+
+    for ch in "\x00\x1b\x7f\x9b\u00ad\u200b\u202e\u2028\u2029\ue000\ud800a é\u3000\u0301":
+        assert (printable_line(ch, 5) is None) == (cli._printable(ch) == ch), ascii(ch)
+
+
+def test_list_prints_no_control_character_an_agents_name_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent = copy_agent(tmp_path, "site-a/inbox")
+    edit_yaml(agent.root / "agent.yaml", lambda m: m.update(name=HOSTILE))
+    assert load_agent(agent.root).manifest.name == HOSTILE
+    monkeypatch.setenv("MENDARI_AGENTS_PATH", str(tmp_path / "agents"))
+    assert main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "site-a/inbox" in out
+    _no_terminal_control(out)
 
 
 def test_without_a_registry_the_client_says_how_to_set_one(
