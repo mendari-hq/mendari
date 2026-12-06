@@ -559,6 +559,12 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     The jobs' runs and the last checkpoint's time are the deployment's in every case, as the
     checks' are. In open mode and on the command line the figures are the deployment's (`scope`:
     `deployment`); `mendari system slo --org <id>` gives one organization's, as the route does.
+    The deployment's leave out the status checks' organization (`MENDARI_STATUS_ORG`), as the
+    scheduled monitor does: its synthetic decisions, 288 a day, each wait in review for ever,
+    and counted they made the backlog's oldest the first status check ever made and the day's
+    outcomes and latencies the probe's. The answer names it under `excluded` (an organization's
+    id the deployer set, nothing a caller sent; empty with an organization's figures), and
+    `--org` with that id gives its own figures (`tests/test_slo.py`).
   - **Done otherwise than drafted**, and why:
     - *One percentile, the same on both databases.* The draft named Postgres's `percentile_cont`
       and a bounded calculation on SQLite: two definitions, the first interpolating between

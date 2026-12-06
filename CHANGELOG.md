@@ -26,8 +26,10 @@ are. What a deployer or a caller may notice:
   decisions that await a person and how long the oldest has waited, and the audit chain's last
   event, its last verification and checkpoint, and how they ended. Signed in, the decisions,
   the backlog and the monitoring are the caller's organization's, and the chain's last event is
-  left out; the command line gives the deployment's, or one organization's with `--org`. Counts,
-  times and fixed codes only: no input, note, id or hash.
+  left out; the command line gives the deployment's, or one organization's with `--org`. The
+  deployment's leave out the status checks' organization (`MENDARI_STATUS_ORG`), whose
+  synthetic decisions wait in review for ever, and name it under `excluded`. Counts, times and
+  fixed codes only: no input, note, decision's id or hash.
 - **Traces and metrics, to whoever listens** (`docs/deploying-with-phi.md`, *Traces and
   metrics*): four spans (a request, a decision, a provider's slot, an exclusive session of the
   store) and eight instruments, through the OpenTelemetry API, each attribute from an

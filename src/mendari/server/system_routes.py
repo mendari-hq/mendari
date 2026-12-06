@@ -25,8 +25,9 @@ routes (`POST /api/holds`, `POST /api/audit/{id}/erase`), under their own permis
 **Scope.** The checks are the deployment's, but what they show of an organization (its EHRs,
 its CDS clients, its holds) is the caller's organization's only, as `/api/health` shows it. The
 service levels' decisions, backlog and monitoring are the caller's organization's only (open
-mode: every organization's), and the chain's last event, a count of every organization's events,
-is left out; `mendari system slo` gives the deployment's. The EHR check refuses a base that is
+mode: every organization's but the status checks', `MENDARI_STATUS_ORG`, named under
+`excluded`), and the chain's last event, a count of every organization's events, is left out;
+`mendari system slo` gives the deployment's. The EHR check refuses a base that is
 not registered to the caller's organization as it refuses an unknown one.
 
 **Limits.** The three actions count against `label` (`server/limits.py`): per person, at a
@@ -185,6 +186,11 @@ class ServiceLevels(BaseModel):
     scope: Literal["deployment", "organization"] = Field(
         description="Whose decisions: every organization's, or your organization's."
     )
+    excluded: list[str] = Field(
+        description="The organizations the deployment's figures leave out, by id: the status "
+        "checks' (`MENDARI_STATUS_ORG`), whose synthetic decisions wait in review for ever. "
+        "Empty with an organization's figures."
+    )
     days: int
     daily: list[ServiceDay] = Field(description="Oldest first; the last is today.")
     review: ReviewBacklog
@@ -200,12 +206,15 @@ def add_system_routes(
     alerts: AlertSettings | None,
     ehrs: Mapping[str, Registration],
     chain_broken: Callable[[bool, str], None],
+    status_org: str | None = None,
 ) -> None:
     """Mount the System routes. `deployment` gathers what the checks read for a request and
     its principal (`system_deployment_for`, below); `alerts` is the alert webhook's settings
     (None: no webhook); `ehrs` the EHRs registered to launch, by FHIR base; `chain_broken` what
     the scheduled checkpoint does when the chain does not verify (the security log's line and
-    the alert), called with whether the chain itself held and the fixed reason."""
+    the alert), called with whether the chain itself held and the fixed reason; `status_org`
+    the organization the status checks decide in, which the deployment's service levels leave
+    out."""
 
     def operator(request: Request) -> Principal:
         return auth.acting(request)
@@ -271,9 +280,11 @@ def add_system_routes(
         Signed in, the decisions, the backlog and the monitoring are your organization's
         only, and the chain's last event, a count of every organization's events, is left out
         (`audit.head` is null); `mendari system slo` gives the deployment's, as open mode does.
+        The deployment's leave out the status checks' organization (`MENDARI_STATUS_ORG`),
+        whose synthetic decisions wait in review for ever, and name it under `excluded`.
         Counts, times and fixed codes: never an input, an id or a hash. Read in one snapshot of
         existing tables."""
-        return ServiceLevels.model_validate(store.daily_service_levels(days))
+        return ServiceLevels.model_validate(store.daily_service_levels(days, status_org=status_org))
 
     @app.post(
         "/api/system/audit/verify",

@@ -976,6 +976,7 @@ def create_app(
         alerts=alerts,
         ehrs=ehrs,
         chain_broken=chain_broken,
+        status_org=status_org,
     )
 
     add_console_pages(app, auth, page=page, reference=reference, reference_csp=reference_csp)

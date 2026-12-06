@@ -1153,8 +1153,11 @@ memberships mode, `mendari usage`) and in the decisions' errors.
   the backlog and the monitoring are the caller's organization's (`scope`: `organization`), and
   the chain's last event, a count of every organization's, is left out; the command line and
   open mode give the deployment's (`scope`: `deployment`), or one organization's with `--org`.
-  It holds counts, times and fixed codes only, never an input, a note, an id or a hash, and it
-  reads in one read-only transaction and writes nothing.
+  The deployment's leave out the status checks' organization (`MENDARI_STATUS_ORG`), whose
+  synthetic decisions wait in review for ever, and name it under `excluded` (empty otherwise);
+  `--org` with its id gives its own. It holds counts, times and fixed codes only, never an
+  input, a note, a decision's id or a hash (the one id, under `excluded`, is the one you set),
+  and it reads in one read-only transaction and writes nothing.
 - **Governance:** agents at risk level 2 or 3 automate only after someone with the `governance`
   role approves that exact version on its Decision Card (a reference such as committee minutes,
   and an expiry). Level 4 never automates.
