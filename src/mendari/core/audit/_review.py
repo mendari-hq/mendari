@@ -5,12 +5,11 @@ held actions; an action asked about after the decision; and a downstream outcome
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from mendari.core import actions, tenancy
-from mendari.core.audit._base import _now, _scope
+from mendari.core.audit._base import _now, _record, _scope
 from mendari.core.audit._decisions import (
     _decision,
     _Decisions,
@@ -76,7 +75,7 @@ class _Review(_Decisions):
                 raise ReviewError(f"unknown decision {decision_id}")
             if row["review_status"] != "pending":
                 raise ReviewError(f"decision {decision_id} is not awaiting review")
-            _check_label(row["agent_id"], json.loads(row["record"]), final_label, labels)
+            _check_label(row["agent_id"], _record(row["record"]), final_label, labels)
             # Overriding means disagreeing with a recommendation; an abstention made none.
             recommendation = row["recommendation"]
             override = None if recommendation is None else recommendation != final_label
@@ -261,7 +260,7 @@ class _Review(_Decisions):
                 raise ReviewError(f"unknown decision {decision_id}")
             if row["review_status"] == "pending":
                 raise ReviewError("resolve the pending review instead of recording an outcome")
-            _check_label(row["agent_id"], json.loads(row["record"]), final_label, labels)
+            _check_label(row["agent_id"], _record(row["record"]), final_label, labels)
             db.all(
                 "UPDATE decisions SET observed_label = ? WHERE id = ?", (final_label, decision_id)
             )

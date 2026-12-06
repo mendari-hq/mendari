@@ -22,6 +22,7 @@ from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
 from mendari.core.audit import Counted
 from mendari.core.db import FIRST_TRY_S, retried, within
+from mendari.core.nesting import TOO_DEEP, too_deep
 from mendari.core.origin import (
     MAX_BOUNDED_TEXT_CHARS,
     UNAPPROVED,
@@ -54,6 +55,7 @@ from mendari.errors import (
     DecisionUnrecorded,
     FhirStructureError,
     HubError,
+    InputRefused,
     MendariError,
     ProviderError,
     StoreBusy,
@@ -753,6 +755,8 @@ class Decision:
         decision's, or one of its own when called alone. It checks the budget after each error
         and stops at `MAX_SCHEMA_ERRORS`. Inside a decision, a budget spent before any error is
         found raises `OutOfTime` (the decision abstains); alone, it is a reason."""
+        if too_deep(inputs):  # every agent's bound (`core/nesting.py`): `decide` refuses it
+            return [f"(root): {TOO_DEEP}"]
         bounded = self.agent.bounded
         reader = bounded_reader(self.agent.origin)
         if bounded and (shape := shape_problem(inputs, reader)) is not None:
@@ -839,6 +843,7 @@ class Decision:
         ABSTAIN over unread data says it too, and a refused input's BLOCK, without "a person
         decides"). `after` links this decision into the workflow run of those earlier decisions
         (ADR-0030), checked before the organization's quota or any provider runs."""
+        refuse_too_deep(inputs)  # before anything reads it: nothing of it is decided or kept
         ids = workflow_runs.named(after)
         if ids and self.store is None:
             raise MendariError(
@@ -1195,6 +1200,8 @@ class Decision:
         from mendari.standards import data_coverage, fhir_structure, us_core
         from mendari.standards.fhir import TOO_LARGE, FhirAdapter, overlong, text_limits
 
+        refuse_too_deep(resources)  # as `decide` does its input: before anything reads it
+        refuse_too_deep(focus)
         resources = well_formed(resources)  # as `decide` reads its input
         focus = well_formed(focus)
         adapter = FhirAdapter.for_agent(self.agent)
@@ -1465,6 +1472,14 @@ def _relabel(reason: str, labels: Mapping[str, str]) -> str:
     for label, kept in labels.items():
         reason = reason.replace(f": {label} ", f": {kept} ")
     return reason
+
+
+def refuse_too_deep(inputs: Any) -> None:
+    """Refuse (`InputRefused`) an input nested deeper than anything that reads it is held to
+    (`core/nesting.py`): for every agent, before it is decided, hashed or kept. An input within
+    the bound is decided as it always was."""
+    if too_deep(inputs):
+        raise InputRefused(f"the input {TOO_DEEP}: it is not decided, and nothing of it is kept")
 
 
 def kept_as_json(inputs: Mapping[str, Any]) -> Mapping[str, Any]:

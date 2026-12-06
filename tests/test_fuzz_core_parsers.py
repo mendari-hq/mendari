@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Hostile input into the core's parsers of untrusted input (ADR-0031, section 2): an agent's
-files, a decision's input, patterns and templates, the ids of a workflow run, sealed values, a
-signed checkpoint, a proposed action.
+files, a decision's input and how deep it nests, patterns and templates, the ids of a workflow
+run, sealed values, a signed checkpoint, a proposed action.
 
 Each target is one parser, the input its boundary can receive, and the errors it documents
 (`tests/support/parser_cases.py` `fuzz`): it returns or raises one of those, within a bound of
@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import base64
 import datetime
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -26,6 +27,7 @@ from mendari.core import (
     actions,
     agent,
     checkpoint,
+    nesting,
     origin,
     patterns,
     phi,
@@ -40,6 +42,7 @@ from mendari.core.spec import Outcome
 from mendari.errors import (
     AgentNotFoundError,
     AgentValidationError,
+    InputRefused,
     MendariError,
     WorkflowRunConflict,
     WorkflowRunRefused,
@@ -148,27 +151,62 @@ inputs = (
 
 @fuzz(
     inputs,
+    InputRefused,
     examples=(
         {},
         {"message": None},
         {"message": {"body": LONE}},
         {"message": {"body": "x" * 200_000}},
         {"message": {"body": "hello", "more": Nested(DEEPEST, "list")}},
+        {"message": {"body": "hello", "more": Nested(nesting.MAX_DEPTH - 2, "list")}},
         {LONE: {LONE: float("nan")}},
     ),
 )
 def test_decide(body: dict[str, Any]) -> None:
-    """Any JSON object as a decision's input: decided, or refused as a decision (`BLOCK`), never
-    raised. The input is the patient's, and nothing checked it before this."""
+    """Any JSON object as a decision's input: decided, or refused as a decision (`BLOCK`), or,
+    nested past the bound, refused before it is one and nothing of it kept (`InputRefused`).
+    The input is the patient's, and nothing checked it before this."""
     result = Decision.decide(TRIAGE, body)
     assert isinstance(result.outcome, Outcome)
 
 
+# -- how deep JSON from outside nests -------------------------------------------------------------
+
+
+@fuzz(anything, examples=JSON_FORMS)
+def test_too_deep(value: Any) -> None:
+    """Any value: whether it nests past the bound, and what is shown of it, which never does."""
+    assert isinstance(nesting.too_deep(value), bool)
+    assert not nesting.too_deep(nesting.shown(value))
+
+
+@fuzz(
+    st.tuples(json_bytes, st.integers(1, 40)),
+    examples=tuple((form, 3) for form in JSON_BYTES_FORMS),
+)
+def test_text_depth(case: tuple[bytes, int]) -> None:
+    """A request body's bytes, whole and as they come in parts of any size: whether the text
+    nests past the bound is told, and the same both ways."""
+    data, size = case
+    reader, told = nesting.TextDepth(), False
+    for at in range(0, len(data), size):
+        told = reader.fed(data[at : at + size], last=at + size >= len(data))
+    assert told is nesting.text_too_deep(data)
+
+
+@fuzz(anything, examples=JSON_FORMS)
+def test_kept_text(value: Any) -> None:
+    """A JSON text a store kept, whatever its depth (one from before the bound): read as a
+    value no renderer refuses, and cut as a text to one every parser reads."""
+    kept = json.dumps(value)
+    assert not nesting.too_deep(nesting.loads(kept))
+    assert not nesting.text_too_deep(nesting.shallow_text(kept))
+
+
 # -- patterns and templates -----------------------------------------------------------------------
 
-# A pattern's own pieces. No counted repeat over nine: `a{1,99999}` takes thirteen seconds to
-# check (the review of this wave's first phase, F4), fixed on main apart from this wave; its
-# input is in the corpus as pending, and the pieces come back here with that fix.
+# A pattern's own pieces, counted repeats of any size among them: `a{1,99999}` once took
+# thirteen seconds to check (`tests/fixtures/fuzz/pattern-counted-repeat.json`).
 PIECES: tuple[str, ...] = (
     *"()[]{}|*+?.^$\\-,:<>=!#Pabd019",
     "(?",
@@ -176,6 +214,9 @@ PIECES: tuple[str, ...] = (
     "{9}",
     "{1,9}",
     "{0,}",
+    "{1,99999}",
+    "{999}",
+    "{65535,}",
     "\\p{",
     "\\x",
 )
@@ -201,6 +242,10 @@ PATTERN_FORMS += (
     LONE,
     "\x00",
     "a{9}{9}",
+    "a{1,99999}",
+    "[[]",
+    "(a{1,999}){1,999}",
+    "(?:a{1,99999}){1,99999}b",
 )
 
 

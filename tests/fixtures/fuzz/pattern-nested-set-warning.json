@@ -1,0 +1,15 @@
+{
+  "target": "core.pattern_problem",
+  "input": {
+    "tuple": [
+      {
+        "text": "[[]"
+      },
+      {
+        "json": true
+      }
+    ]
+  },
+  "found": "FutureWarning: Possible nested set at position 1. Reading a pattern for the bounded engine parsed it with `re` outside the guard that leaves that warning to `re.compile` (the path `read_problem` took since #430), so a class that holds `[` was a warning on standard error, and an exception wherever warnings are errors",
+  "fixed": "core/re2_syntax.py `translate` parses through `_parsed`, as `size` and `copies` do"
+}

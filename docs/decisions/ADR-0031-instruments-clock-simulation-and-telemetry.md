@@ -172,15 +172,16 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   are in every strategy that can hold them, by name: duplicate keys, deep nesting (to the depth
   the interpreter's own reader takes: nothing deeper can arrive as JSON), huge integers, lone
   surrogates, `!!binary`, NaN and Infinity.
-- **69 targets over 47 modules**, in three files so `--dist loadscope` and `coverage-run` spread
-  them over workers: `tests/test_fuzz_core_parsers.py` (17: an agent's files and their loader, a
-  decision's input, patterns and templates, a workflow run's ids, sealed values, a signed
-  checkpoint, a proposed action), `tests/test_fuzz_standards_parsers.py` (23: what a FHIR, CDS
+- **72 targets over 48 modules**, in three files so `--dist loadscope` and `coverage-run` spread
+  them over workers: `tests/test_fuzz_core_parsers.py` (20: an agent's files and their loader, a
+  decision's input and how deep JSON from outside nests, patterns and templates, a workflow
+  run's ids, sealed values, a signed checkpoint, a proposed action),
+  `tests/test_fuzz_standards_parsers.py` (23: what a FHIR, CDS
   Hooks, SMART, Bulk Data or OpenID Connect party sends) and
   `tests/test_fuzz_server_hub_parsers.py` (29: what a caller, a provider and a registry send, the
   MCP server's lines, and what the agent kit reads).
 - **The inventory is held to `src/`** (`tests/support/fuzz_inventory.py`). Every module of the
-  package is on one reviewed list, under where what it reads comes from: fuzzed directly (47,
+  package is on one reviewed list, under where what it reads comes from: fuzzed directly (48,
   each with the file whose target calls it); reached only through a fuzzed parser's entry
   point, or only once a fuzzed parser checked the input (18, each with that parser); read over
   HTTP after the framework read the request into the route's model (28: the contract test's);
@@ -190,8 +191,7 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   a new parser cannot arrive unseen.
 - **The corpus** (`tests/fixtures/fuzz/`, `tests/test_fuzz_corpus.py`). Each input a sweep found
   is minimized and kept with what the parser did with it and what holds it now, and is run
-  through its target every time. An input whose fix is elsewhere and not in this tree yet says
-  so (`pending`): it is expected to fail until that fix is merged.
+  through its target every time.
 - **How much.** CI runs each target on 25 inputs, the same ones every time
   (`derandomize=True, database=None, deadline=None`), beside the forms a target names and the
   corpus. `MENDARI_FUZZ_EXAMPLES=<n>` runs `n` inputs from fresh seeds instead, for a sweep, and
@@ -233,7 +233,10 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   the body in turn, an item of every array, a key of every map, each branch of an `anyOf`, every
   query parameter. Each marked request is made as its recipe makes the operation's own, so that
   what a request used up (a review resolved, a key revoked, a version deleted) is there again
-  and the next reaches as far.
+  and the next reaches as far. One kind of body it reaches no further than the door of: a
+  signed record (a site's ticket and report, a yank, a publisher's evaluation) with a field
+  changed is a bad signature, refused before the field is read. The fuzz files hold those
+  parsers (section 2).
 - **What every answer is held to**, whatever its status:
   - never a 5xx, and `X-Request-Id` on every answer;
   - a `204` has no body, an NDJSON answer parses line by line;
@@ -265,8 +268,7 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   load names what is wrong in them, as a compiler does (the store looks for PHI in a version's
   files before it keeps any), and the marker goes in every other place of that body.
 - **The corpus** (`tests/fixtures/contract/`). Each request, or the few in a row, that once got
-  an answer the contract forbids is kept with its fix and asked every time; one whose fix is
-  not in this tree yet says so (`pending`) and is expected to fail until it is.
+  an answer the contract forbids is kept with its fix and asked every time.
 
 ### 4. Review & action stateful machine and Python reference model (`tests/sim/reference_model.py`, `tests/test_state_machine_*.py`)
 

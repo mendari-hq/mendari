@@ -685,3 +685,108 @@ def test_the_sandbox_bulk_check_runs_on_the_demo_agent_by_default(
     assert "the export holds no labelled mendari/portal-message-agent cases" in (
         capsys.readouterr().err
     )
+
+
+# -- files someone else wrote: every refusal is a BulkError naming the file and the line ----------
+
+DEEP = "[" * 100_000 + "]" * 100_000  # nested past any parser's depth
+UNREADABLE = [
+    (b'{"resourceType": "Patient"}\n\xff\xfe\n', "2: not UTF-8 text"),
+    (b'{"resourceType": "Patient"}\r\n{"id": "caf\xe9"}\n', "2: not UTF-8 text"),
+    (DEEP.encode() + b"\n", "1: nested too deep to read"),
+    (b'{"resourceType": "Patient"}\n\n' + b"1" * 5_000 + b"\n", "3: not JSON"),
+    (b"{not json}\n", "1: not JSON"),
+]
+UNREADABLE_IDS = ["not-utf-8", "latin-1-after-crlf", "nested-deep", "long-integer", "not-json"]
+
+
+@pytest.mark.parametrize(("content", "said"), UNREADABLE, ids=UNREADABLE_IDS)
+def test_an_export_file_that_cannot_be_read_is_a_bulk_error_naming_its_line(
+    tmp_path: Path, content: bytes, said: str
+) -> None:
+    """Not UTF-8 was a `UnicodeDecodeError`, a line nested past the parser's depth a
+    `RecursionError` and an integer past Python's digit limit a `ValueError`: none the
+    function's own refusal, so the command line called each one unexpected."""
+    (tmp_path / "Patient.001.ndjson").write_bytes(content)
+    with pytest.raises(BulkError) as refused:
+        list(bulk.read_ndjson(tmp_path))
+    assert str(refused.value) == f"Patient.001.ndjson:{said}"
+
+
+@pytest.mark.parametrize(("content", "said"), UNREADABLE, ids=UNREADABLE_IDS)
+def test_a_labels_file_that_cannot_be_read_is_a_bulk_error_naming_its_line(
+    tmp_path: Path, content: bytes, said: str
+) -> None:
+    (tmp_path / "labels.jsonl").write_bytes(content)
+    with pytest.raises(BulkError) as refused:
+        bulk.load_labels(tmp_path / "labels.jsonl")
+    assert str(refused.value) == f"labels.jsonl:{said}"
+
+
+def test_a_file_is_read_as_before_whatever_ends_its_lines(tmp_path: Path) -> None:
+    """Every line ending is one line's end, as text mode reads a file: a line is numbered the
+    same, and an empty one is skipped."""
+    rows = b'{"resourceType": "Patient", "id": "a"}\r\n\r\n{"resourceType": "Patient", "id": "b"}\r'
+    (tmp_path / "Patient.001.ndjson").write_bytes(rows + b'{"resourceType": "Patient", "id": "c"}')
+    assert [r["id"] for r in bulk.read_ndjson(tmp_path)] == ["a", "b", "c"]
+    (tmp_path / "Patient.001.ndjson").write_bytes(rows + b"{broken\n")
+    with pytest.raises(BulkError, match=r"^Patient\.001\.ndjson:4: not JSON$"):
+        list(bulk.read_ndjson(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("which", "content", "said"),
+    [
+        ("ndjson", b"\xff\xfe\n", "error: Patient.001.ndjson:1: not UTF-8 text\n"),
+        ("ndjson", DEEP.encode(), "error: Patient.001.ndjson:1: nested too deep to read\n"),
+        ("labels", b"\xff\xfe\n", "error: labels.jsonl:1: not UTF-8 text\n"),
+        ("labels", DEEP.encode(), "error: labels.jsonl:1: nested too deep to read\n"),
+    ],
+    ids=["export-not-utf-8", "export-nested-deep", "labels-not-utf-8", "labels-nested-deep"],
+)
+def test_the_command_line_says_which_file_and_line_it_could_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], which: str, content: bytes, said: str
+) -> None:
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "Patient.001.ndjson").write_bytes(
+        content if which == "ndjson" else b'{"resourceType": "Patient", "id": "a"}\n'
+    )
+    labels = tmp_path / "labels.jsonl"
+    labels.write_bytes(content if which == "labels" else b'{"id": "a", "labels": {}}\n')
+    arguments = ["--agent", CHART, "--ndjson", str(export), "--labels", str(labels)]
+    assert main(["bulk", "dataset", *arguments, "--out", str(tmp_path / "out.jsonl")]) == 1
+    assert capsys.readouterr().err == said
+    assert not (tmp_path / "out.jsonl").exists()
+
+
+@pytest.mark.usefixtures("on_the_day")
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"resourceType": "Patient", "id": ["p1"]},
+        {"resourceType": "Patient", "id": {"value": "p1"}},
+        {"resourceType": "Communication", "id": "c9", "subject": "Patient/p1"},
+        {"resourceType": "Communication", "id": "c9", "subject": {"reference": ["Patient/p1"]}},
+        {"resourceType": "Communication", "id": "c9", "patient": 7},
+        {"resourceType": "Patient", "id": "p9", "identifier": 7},
+        {"resourceType": "Patient", "id": "p9", "identifier": {"system": "s", "value": "v"}},
+    ],
+    ids=["id-a-list", "id-an-object", "subject-a-text", "reference-a-list", "patient-a-number",
+         "identifier-a-number", "identifier-an-object"],
+)  # fmt: skip
+def test_a_resource_of_another_shape_than_fhirs_names_no_patient_and_no_case(
+    tmp_path: Path, odd: dict[str, Any]
+) -> None:
+    """A file someone else wrote can hold anything where FHIR has an id, a reference or a list of
+    identifiers: such a resource names no patient and no case, and the cases beside it are made
+    as without it. Each was a `TypeError` or an `AttributeError`, which the command line could
+    only call unexpected."""
+    cases = records.cases("test")[:3]
+    resources = list(bulk.read_ndjson(chart_export(tmp_path, cases)))
+    adapter = FhirAdapter.for_agent(resolve_agent(CHART))
+    labels = {case.id: case.labels for case in cases}
+    alone, _ = bulk.dataset(adapter, resources, labels, key_system=CASE_SYSTEM)
+    assert [made["id"] for made in alone] == [case.id for case in cases]
+    beside, _ = bulk.dataset(adapter, [*resources, odd], labels, key_system=CASE_SYSTEM)
+    assert beside == alone

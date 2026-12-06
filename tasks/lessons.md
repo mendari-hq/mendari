@@ -1,5 +1,98 @@
 # Lessons
 
+## 2026-12-05 - architecture
+
+### What happened
+A review that sent hostile input into the parsers and routes found, on main, that one decide
+request whose input nested 400 deep was answered 200 and then made every read of the audit trail
+answer 500 (F3). Each part had a depth of its own and none was the rule: the parser that reads a
+request took some 10,000 levels, the schema refused the input in a `BLOCK`, the store wrote what
+the parser had read, and the serializer of the API's answers stopped at 255. An agent on the
+bounded engine had a bound (32); every other agent had none.
+
+### Root cause
+What is taken from outside was bounded where one reader needed it (the bounded engine's schema
+check), not where it comes in. So what one part could read, another could not write, and the
+part that could not was the one every caller's trail depends on.
+
+### Rule
+Whatever is taken from outside and kept is held, where it comes in, to a bound below every
+reader's and writer's own, for every caller and every agent, and is refused there in words with
+nothing kept. The bound is chosen from what real inputs need, measured, and stated with the
+measurement. Every way in is under it: the routes by one test of the routes the API describes
+(so that one added later is under it too), and each way that is no route (the library, the
+command line, MCP, a file) by a test of its own. And what a database already holds past the
+bound must still read: fixing the door does not fix the rows.
+
+### Verification
+`tests/test_deep_input.py`: every operation that takes a JSON body, in each of the server's four
+modes, answers a body nested past the bound with the bound's refusal or is named with why it
+answered first; `Decision.decide`, the store, a dataset, the command line and MCP each refuse
+it; and a record written past the bound by the code as it was reads on every route.
+
+## 2026-12-05 - testing
+
+### What happened
+The same review found that `a{1,99999}`, ten characters, took RE2 13 s to compile, holding the
+interpreter, and was then accepted (F4). There were bounds: a pattern's `size` (at most
+1,000,000) and an agent's (3,000). The first was a thousand times past where compiling gets
+slow, and the second was applied after every pattern had been compiled. Measuring to choose a
+bound found three more of the family that the bounds, as measures, could not see: a count around
+nothing but boundaries has size 0 and was written out once for each thousand (60 MB from 20
+characters); a boundary on each side of counts inside each other wrote megabytes from a few
+hundred; and `re` walks every character a range names to compile a class. A random search of
+patterns within the first new bounds then found one more (500 classes that say what they leave
+out, 0.6 s).
+
+### Root cause
+A bound was set on what a pattern costs to run and taken to bound what it costs to check, and
+its measure counted nothing for the parts that cost nothing to run. Nothing had timed a check
+at the bound, so the number was never known to be wrong.
+
+### Rule
+A bound on work is checked before the work, on a measure that counts everything the work grows
+with. For each bound: time the work at the bound, and state the number; find what the measure
+counts as nothing and try exactly that; then search for the slowest input within the bound
+(by hand for each thing the code does, and at random from the same parts), and keep the slowest
+found as tests held to a stated time. A bound whose work at the bound was never measured is a
+guess.
+
+### Verification
+`tests/test_pattern_cost.py` holds every check, on both engines and with nothing compiled
+before, to two seconds of CPU: the slowest pattern found within each bound, each refusal, and the
+patterns of the finding in an agent loaded as a registry and as a store hand it over, with no
+call to RE2's compiler for a pattern or an agent its bounds refuse.
+
+## 2026-12-05 - architecture
+
+### What happened
+To refuse a deep body at the door, `BodyCap` was first rewritten to read each body whole and
+check it before handing any of it to its route. It passed every test written for it. Reading it
+against the cap it replaced, which counted bytes as they passed, found two things that one had
+held and the rewrite had lost. A route that reads its body with a smaller limit of its own (the
+token endpoint's form, 16 KiB, read from a caller with no credential yet) no longer decided how
+much was read: the whole body was, up to the general limit of 4 MiB, and held. And a read given
+up part-way (Starlette asks whether the client left by asking for the next message and giving
+up at once) left every later read unchecked, in size and in depth.
+
+### Root cause
+The check was written for a whole text, so the place it runs in was changed to have the whole.
+What the old mechanism guaranteed by its shape (it reads nothing itself, keeps nothing, and
+counts only what was handed over) was in its docstring and in no test of the new one.
+
+### Rule
+A check added where bytes pass through is written to work on what passes, carrying the state
+it needs from one part to the next; the place is not changed to suit the check. Before a
+mechanism is replaced, what it guarantees is listed from its docstring and its tests, and the
+replacement is held to each by a test: how much it reads, what it keeps, and what a read that
+is cut short leaves behind.
+
+### Verification
+`tests/test_deep_input.py`: a body in parts is refused at the part that takes it past the
+bound, an app is handed each part as it came and made to read no more than it asks for, and an
+app that asks whether the client left before it reads its body reads it under both bounds;
+`tests/test_nesting.py`: a text cut into parts anywhere is told as the whole is.
+
 ## 2026-12-04 - process
 
 ### What happened
