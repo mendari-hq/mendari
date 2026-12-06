@@ -20,6 +20,7 @@ from scipy import stats as scipy_stats
 from statsmodels.stats.inter_rater import cohens_kappa
 from statsmodels.stats.proportion import proportion_confint
 
+from mendari.errors import MendariError
 from mendari.evals import stats, written
 from mendari.evals.rater_agreement import kappa, measured, weighted_kappa
 from tests.support.timing import time_bound
@@ -231,12 +232,24 @@ def test_min_failures_stops_where_no_sample_would_meet_the_floor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The search is bounded whatever the bound does: were no n-of-n bound ever to reach the
-    floor, it stops after a fixed number of doublings and says so, instead of running on."""
-    monkeypatch.setattr(stats, "clopper_pearson", lambda k, n, level=0.95: (0.0, 1.0))
+    floor, it stops after a fixed number of doublings and says so, instead of running on. It
+    names the largest n it tried (16, the first guess for 0.8, doubled 127 times), never one
+    past it, and refuses as Mendari does (a `MendariError`)."""
+    tried: list[int] = []
+
+    def never(k: int, n: int, level: float = 0.95) -> tuple[float, float]:
+        tried.append(n)
+        return 0.0, 1.0
+
+    monkeypatch.setattr(stats, "clopper_pearson", never)
     started = time.perf_counter()
-    with pytest.raises(ValueError, match=r"no sample of fewer than .* failures meets the floor"):
+    with pytest.raises(MendariError) as refused:
         written.min_failures(0.8)
     assert time.perf_counter() - started < time_bound(1.0)
+    assert tried[0] == 16 and max(tried) == 16 * 2**127 and len(tried) == 128
+    assert str(refused.value) == (
+        f"no sample of {16 * 2**127:,} failures or fewer meets the floor 0.8"
+    )
 
 
 def test_failures_found_interval_matches_statsmodels() -> None:

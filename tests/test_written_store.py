@@ -37,6 +37,7 @@ from mendari.core.agent import Agent
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.written import (
     CLOSED,
+    CLOSING,
     CLOSING_NOTE,
     NO_ASSIGNMENT,
     NO_ROUND,
@@ -1077,6 +1078,14 @@ def test_a_stored_report_edited_in_the_database_is_not_served_and_breaks_verific
         # A closed round reopened, or its report removed.
         ("UPDATE written_rounds SET state = 'open'", ()),
         ("UPDATE written_rounds SET report = NULL", ()),
+        # What the round's making chained: its ledger, its rubric, and a header of both.
+        ("UPDATE written_rounds SET ledger = ledger || ?", ("\n",)),
+        ("UPDATE written_rounds SET rubric_sha256 = ?", ("b" * 64,)),
+        ("UPDATE written_rounds SET header = ?", ("not a header",)),
+        (
+            "UPDATE written_rounds SET header = replace(header, ?, ?)",
+            ('"rubric_sha256":"', '"rubric_sha256":"b'),
+        ),
     ],
     ids=[
         "grade-changed",
@@ -1085,6 +1094,10 @@ def test_a_stored_report_edited_in_the_database_is_not_served_and_breaks_verific
         "grade-given-to-another",
         "round-reopened",
         "report-removed",
+        "ledger-changed",
+        "rubric-changed",
+        "header-not-json",
+        "header-of-another-rubric",
     ],
 )
 def test_verify_checks_every_stored_grade_and_closed_round_against_the_chain(
@@ -1191,6 +1204,9 @@ def test_a_round_whose_ledger_the_chain_does_not_hold_is_not_closed(
     cases = json.loads(json.dumps(original.cases))
     change(header, cases)
     store_ledger(world, round_id, header, cases)
+    # Found by `verify` while the round is open, not first when it is closed.
+    broken = world.store.verify()
+    assert broken["ok"] is False and broken["reason"] == "written", broken
     before = dump(world.store)
     for _ in range(2):  # refused alike each time: nothing is left half done
         with pytest.raises(MendariError, match=f"round {round_id}"):
@@ -1257,6 +1273,117 @@ def test_a_run_on_floors_laxer_than_the_agents_rubric_makes_no_round(world: Worl
         CLINIC, world.agent, RUBRIC, stricter, sample=1, created_by="x"
     )
     assert made["ledger"] == stricter.ledger.id
+
+
+def test_a_round_whose_rubric_the_chain_does_not_hold_is_not_closed(world: World) -> None:
+    """Review of EV-2's fix: the grades are bound to the round's `rubric_sha256` column, which
+    the report compares with its ledger's. Edited in the database, it was refused by the report
+    after the round was set `closing`, which left it there, refused alike on every try. It is
+    held to the one the round's making chained before anything changes: the close is refused,
+    nothing changes and the round stays open; `verify` finds it; restored, the round closes."""
+    round_id = graded_round(world)
+    (row,) = rows(world.store, "written_rounds")
+    tamper(
+        world.store,
+        "UPDATE written_rounds SET rubric_sha256 = ? WHERE id = ?",
+        ("b" * 64, round_id),
+    )
+    broken = world.store.verify()
+    assert broken["ok"] is False and broken["reason"] == "written", broken
+    before = dump(world.store)
+    for _ in range(2):
+        with pytest.raises(MendariError) as refused:
+            world.rounds.close(round_id, by="ops")
+        assert str(refused.value) == (
+            f"round {round_id} is not closed: its rubric is not the one its making recorded in "
+            "the audit trail"
+        )
+    assert dump(world.store) == before
+    (listed,) = world.rounds.rounds(CLINIC)
+    assert listed["state"] == OPEN and listed["report"] is None
+    tamper(
+        world.store,
+        "UPDATE written_rounds SET rubric_sha256 = ? WHERE id = ?",
+        (row["rubric_sha256"], round_id),
+    )
+    assert world.rounds.close(round_id, by="ops")["state"] == CLOSED
+    assert world.store.verify()["ok"]
+
+
+def test_a_grade_not_of_the_ledgers_levels_is_not_closed(world: World) -> None:
+    """Review of EV-2's fix: a grade is recorded against the round's `header`, which nothing
+    chains, and the report reads the ledger's levels. A level added to the header in the
+    database let a grader record it, its commitment chained, and the report then refused it
+    after the round was set `closing`, on every try. Closing holds the grades to the ledger's
+    criteria and levels before anything changes, and `verify` finds the header that is not the
+    ledger's. The refusal names the criterion, never the level given."""
+    round_id = world.round(4)
+    a, b = graders(world.store, 2)
+    world.rounds.assign(round_id, [a, b], double=0)
+    (row,) = rows(world.store, "written_rounds")
+    header = json.loads(row["header"])
+    header["criteria"]["addresses_request"]["levels"].append(["maybe", "Perhaps it does."])
+    tamper(
+        world.store,
+        "UPDATE written_rounds SET header = ? WHERE id = ?",
+        (json.dumps(header), round_id),
+    )
+    grade_all(world, [a, b], {**PASS, "addresses_request": "maybe"})
+    broken = world.store.verify()
+    assert broken["ok"] is False and broken["reason"] == "written", broken
+    before = dump(world.store)
+    for _ in range(2):
+        with pytest.raises(MendariError) as refused:
+            world.rounds.close(round_id, by="ops")
+        assert str(refused.value) == (
+            f"round {round_id} is not closed: a grade is not of rubric {RUBRIC}: its grade of "
+            "addresses_request is not one of its levels"
+        )
+    assert dump(world.store) == before
+    (listed,) = world.rounds.rounds(CLINIC)
+    assert listed["state"] == OPEN and listed["report"] is None
+
+
+def test_a_refused_close_leaves_a_closing_round_closing(world: World) -> None:
+    """A refused close changes nothing, whatever the round's state: one whose earlier close was
+    interrupted (`closing`) stays `closing`, not open, and once its ledger is restored the close
+    finishes."""
+    round_id = graded_round(world)
+    (row,) = rows(world.store, "written_rounds")
+    tamper(world.store, "UPDATE written_rounds SET state = ? WHERE id = ?", (CLOSING, round_id))
+    original = WrittenLedger.loads(row["ledger"].encode("utf-8"))
+    header = json.loads(json.dumps(original.header))
+    cases = json.loads(json.dumps(original.cases))
+    pass_every_judge_grade(header, cases)
+    store_ledger(world, round_id, header, cases)
+    before = dump(world.store)
+    with pytest.raises(MendariError, match=f"round {round_id} is not closed"):
+        world.rounds.close(round_id, by="ops")
+    assert dump(world.store) == before
+    (listed,) = world.rounds.rounds(CLINIC)
+    assert listed["state"] == CLOSING
+    tamper(
+        world.store, "UPDATE written_rounds SET ledger = ? WHERE id = ?", (row["ledger"], round_id)
+    )
+    assert world.rounds.close(round_id, by="ops")["state"] == CLOSED
+    assert world.store.verify()["ok"]
+
+
+def test_verify_finds_a_round_no_event_made(world: World) -> None:
+    """Every round's row is one its `written.round_created` made: a round copied into the
+    database behind the store's back breaks verification, with no event to point at."""
+    world.round(2)
+    assert world.store.verify()["ok"]
+    tamper(
+        world.store,
+        "INSERT INTO written_rounds (id, org, agent_id, agent_digest, rubric, rubric_sha256, "
+        "header, ledger, state, created_by, created_at) SELECT ?, org, agent_id, agent_digest, "
+        "rubric, rubric_sha256, header, ledger, state, created_by, created_at "
+        "FROM written_rounds",
+        ("00000000-0000-4000-8000-000000000000",),
+    )
+    broken = world.store.verify()
+    assert broken["ok"] is False and broken["reason"] == "written" and "broken_at" not in broken
 
 
 def test_verify_finds_a_grade_no_event_accounts_for(world: World) -> None:

@@ -411,6 +411,10 @@ def test_floors_laxer_than_the_ones_given_are_named() -> None:
     minimum below, the judge-error ceiling above, or a floor missing or not a number."""
     assert written.ENGINE_FLOORS == FLOORS
     assert written.laxer_floors(FLOORS, written.ENGINE_FLOORS) == []
+    # Every close compares with it, so nothing that imports the module may loosen it.
+    with pytest.raises(TypeError):
+        written.ENGINE_FLOORS["agreement"] = 0.0  # type: ignore[index]
+    assert written.ENGINE_FLOORS["agreement"] == 0.6
     stricter = {**FLOORS, "agreement": 0.9, "must_pass_recall": 0.95, "max_judge_errors": 0.0}
     assert written.laxer_floors(stricter, written.ENGINE_FLOORS) == []
     assert written.laxer_floors(FLOORS, stricter) == [

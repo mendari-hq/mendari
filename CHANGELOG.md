@@ -103,9 +103,12 @@ are. What a deployer or a caller may notice:
   - closing a grading round refuses a stored ledger that is not the one the round's making
     chained (`written.round_created`), and one whose floors are laxer than the engine's. A
     ledger edited in the database (floors lowered, the judge's grades changed) was closed into a
-    report the round served and `verify` passed. A refused close changes nothing: the round
-    stays open, and closes once its ledger is restored. Making a round refuses a run whose
-    floors are laxer than the agent's rubric sets;
+    report the round served and `verify` passed; `mendari audit verify` now finds it while the
+    round is open. Every refusal of the report is decided before the close changes anything (a
+    rubric hash or a grader's level edited in the database left the round `closing`, refused on
+    every try): a refused close changes nothing, the round stays as it was (open, or `closing`)
+    and closes once what it stores is restored. Making a round refuses a run whose floors are
+    laxer than the agent's rubric sets;
   - a ledger's case line whose judge usage is not a cost (null, or a number 0 or more) and two
     token counts (whole numbers, 0 or more) is refused when the ledger is read, where it failed
     the report after the round was set `closing`, on every try;

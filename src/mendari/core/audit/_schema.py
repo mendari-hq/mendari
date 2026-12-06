@@ -206,9 +206,9 @@ ADMINISTRATIVE_KINDS: dict[str, str] = {  # kind -> its subject's prefix (`SUBJE
     "written.round_closed": "written",
     "written.erased": "written",
 }
-# The kinds whose payload commits to something a grading round stores: a grade, and a closed
-# round's report (`core/written.py` `check_stored`, which `verify` runs).
-_WRITTEN_COMMITTED = frozenset({"written.graded", "written.round_closed"})
+# The kinds whose payload commits to something a grading round stores: its ledger and rubric,
+# a grade, and a closed round's report (`core/written.py` `check_stored`, which `verify` runs).
+_WRITTEN_COMMITTED = frozenset({"written.round_created", "written.graded", "written.round_closed"})
 # An agent store version's state after each of its kinds: `verify` checks a version's row against
 # its newest (LP-20e).
 STORE_STATES: dict[str, str] = {

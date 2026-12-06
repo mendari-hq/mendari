@@ -71,6 +71,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import permutations
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from mendari import __version__
@@ -120,6 +121,7 @@ __all__ = [
     "grades_problems",
     "item_id",
     "laxer_floors",
+    "ledger_grades_problem",
     "load_grades",
     "min_failures",
     "report",
@@ -169,7 +171,9 @@ def min_failures(floor: float) -> int:
     Found by bisection on n, each step decided by `stats.clopper_pearson` itself, so the answer
     is the bound `stats` computes and the search takes a few dozen steps for any floor in (0, 1):
     near 1 the answer is past 10**16 (the bound rounds to 1.0 by about 10**17), where a walk
-    one n at a time would never end."""
+    one n at a time would never end. Were no n's bound to reach `floor` (`stats` never lets
+    that happen), the search stops after `_SEARCH_STEPS` doublings with a `MendariError`
+    naming the largest n it tried."""
     if isinstance(floor, bool) or not isinstance(floor, int | float):
         raise TypeError("floor must be a number")
     if not 0.0 < floor < 1.0:
@@ -187,7 +191,8 @@ def min_failures(floor: float) -> int:
             break
         low, high = high, 2 * high
     else:
-        raise ValueError(f"no sample of fewer than {high:,} failures meets the floor {floor!r}")
+        # `low` is the last n tried: nothing is said of the ns past it, which were not.
+        raise MendariError(f"no sample of {low:,} failures or fewer meets the floor {floor!r}")
     while high - low > 1:
         middle = (low + high) // 2
         if meets(middle):
@@ -453,28 +458,34 @@ class WrittenRun:
     usage: dict[str, Metered] = field(default_factory=dict)
 
 
-def floors_of(manifest: AgentManifest, rubric_name: str) -> dict[str, float | int]:
-    """The floors a run of `rubric_name` is decided on: the engine's, or the rubric's own where
-    it raises one."""
-    rubric = manifest.rubrics[rubric_name]
+def _floors(
+    agreement: float, must_pass_recall: float, max_judge_errors: float
+) -> dict[str, float | int]:
+    """A run's floors, named: the three a rubric may tighten, and the engine's own counts."""
     return {
-        "agreement": rubric.agreement_floor(),
-        "must_pass_recall": rubric.must_pass_recall_floor(),
-        "max_judge_errors": rubric.max_judge_errors(),
+        "agreement": agreement,
+        "must_pass_recall": must_pass_recall,
+        "max_judge_errors": max_judge_errors,
         "min_paired": MIN_PAIRED,
         "min_each_side": MIN_EACH_SIDE,
     }
 
 
+def floors_of(manifest: AgentManifest, rubric_name: str) -> dict[str, float | int]:
+    """The floors a run of `rubric_name` is decided on: the engine's, or the rubric's own where
+    it raises one."""
+    rubric = manifest.rubrics[rubric_name]
+    return _floors(
+        rubric.agreement_floor(), rubric.must_pass_recall_floor(), rubric.max_judge_errors()
+    )
+
+
 # The floors of a rubric that raises none: the laxest `floors_of` gives for any manifest, since
-# a manifest may only tighten them (`core/spec.py`).
-ENGINE_FLOORS: dict[str, float | int] = {
-    "agreement": AGREEMENT_FLOOR,
-    "must_pass_recall": MUST_PASS_RECALL_FLOOR,
-    "max_judge_errors": MAX_JUDGE_ERRORS,
-    "min_paired": MIN_PAIRED,
-    "min_each_side": MIN_EACH_SIDE,
-}
+# a manifest may only tighten them (`core/spec.py`). Read-only: a round's closing holds every
+# ledger to it, so nothing that imports this module may loosen it.
+ENGINE_FLOORS: Mapping[str, float | int] = MappingProxyType(
+    _floors(AGREEMENT_FLOOR, MUST_PASS_RECALL_FLOOR, MAX_JUDGE_ERRORS)
+)
 _CEILINGS = ("max_judge_errors",)  # a floor that is laxer the higher it is
 
 
@@ -848,6 +859,32 @@ def _model_name(model: str) -> str:
     return model.rsplit("/", 1)[-1].casefold()
 
 
+def ledger_grades_problem(ledger: WrittenLedger, grades: Grades) -> str | None:
+    """Why `report` refuses `grades` with `ledger`, or None: grades given under another wording
+    of the rubric than the ledger's, a grade that is not of the ledger's criteria and levels,
+    or one grader's grades of one item given twice. A round's closing asks this before it
+    changes anything, so a report it then computes is not refused. It names criteria and the
+    rubric, never a value given."""
+    rubric = ledger.header["rubric"]
+    if grades.rubric != rubric["sha256"]:
+        return (
+            f"the grades were given under another wording of rubric {rubric['name']} than this "
+            "run's: grades bind to the rubric's text, and are never carried to another"
+        )
+    scales = {key: scale["levels"] for key, scale in rubric["criteria"].items()}
+    known = {case["i"] for case in ledger.cases if case["i"] is not None}
+    seen: set[tuple[str, str]] = set()
+    for grade in grades.grades:
+        problem = _grade_problem(grade.values, scales)
+        if problem is not None:
+            return f"a grade is not of rubric {rubric['name']}: {problem}"
+        if grade.item in known:
+            if (grade.item, grade.grader) in seen:
+                return "one grader's grades of one item are given twice"
+            seen.add((grade.item, grade.grader))
+    return None
+
+
 def report(
     ledger: WrittenLedger,
     grades: Grades | None = None,
@@ -865,37 +902,27 @@ def report(
     takes one once grades exist. `mendari written eval` leaves it at 0, and a round's closing
     passes the seed chained when the round was made. A caller in Python that passes another is
     computing a different report, and the report states the seed it was decided on."""
-    problem = seed_problem(seed) or resamples_problem(resamples)
+    problem = (
+        seed_problem(seed)
+        or resamples_problem(resamples)
+        or (ledger_grades_problem(ledger, grades) if grades is not None else None)
+    )
     if problem is not None:
         raise MendariError(problem)
     header = ledger.header
     rubric = header["rubric"]
     floors = {name: header["floors"][name] for name in _FLOORS}
-    scales: dict[str, list[str]] = {
-        key: scale["levels"] for key, scale in rubric["criteria"].items()
-    }
     given = grades.grades if grades is not None else ()
-    if grades is not None and grades.rubric != rubric["sha256"]:
-        raise MendariError(
-            f"the grades were given under another wording of rubric {rubric['name']} than this "
-            "run's: grades bind to the rubric's text, and are never carried to another"
-        )
     with_output = [case for case in ledger.cases if case["i"] is not None]
     known = {case["i"] for case in with_output}
     by_item: dict[str, dict[str, dict[str, str]]] = {}  # item -> grader -> its grades
     stale = 0
     graders: Counter[str] = Counter()
-    for grade in given:
-        problem = _grade_problem(grade.values, scales)
-        if problem is not None:
-            raise MendariError(f"a grade is not of rubric {rubric['name']}: {problem}")
+    for grade in given:  # each of the rubric's, and none twice (`ledger_grades_problem`)
         if grade.item not in known:
             stale += 1
             continue
-        own = by_item.setdefault(grade.item, {})
-        if grade.grader in own:
-            raise MendariError("one grader's grades of one item are given twice")
-        own[grade.grader] = dict(grade.values)
+        by_item.setdefault(grade.item, {})[grade.grader] = dict(grade.values)
         graders[grade.grader] += 1
     judge_errors: Counter[str] = Counter()
     for case in with_output:

@@ -227,8 +227,9 @@ class _Verification(_Notes):
             kept = db.all("SELECT id, decision_id, event, sealed FROM notes") if notes else []
             # An agent store's versions (LP-20e): each against its chained hash and newest state.
             stored = {str(row["id"]): row for row in db.all("SELECT * FROM store_versions")}
-            # Grading rounds of written output (ADR-0025): each stored grade and each closed
-            # round's stored report, against what the chain committed to (`_check_written`).
+            # Grading rounds of written output (ADR-0025): each round's ledger and rubric, each
+            # stored grade and each closed round's stored report, against what the chain
+            # committed to (`core/written.py` `check_stored`).
             graded_rounds = self._written_rows(db) if start is None else None
             of_written: list[dict[str, Any]] = []
             states: dict[str, str] = {}
@@ -334,10 +335,13 @@ class _Verification(_Notes):
         self, db: _Session
     ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, str]]:
         """The grading rounds' rows a full verification checks (`core/written.py`
-        `check_stored`): each round's state and stored report, each assignment's grader and
-        grades, and each item row's item id."""
+        `check_stored`): each round's state, ledger, rubric, header and stored report, each
+        assignment's grader and grades, and each item row's item id."""
         rounds = {
-            str(row["id"]): row for row in db.all("SELECT id, state, report FROM written_rounds")
+            str(row["id"]): row
+            for row in db.all(
+                "SELECT id, state, rubric_sha256, header, ledger, report FROM written_rounds"
+            )
         }
         assignments = {
             str(row["id"]): row
