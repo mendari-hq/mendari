@@ -8,7 +8,9 @@ the command prints the same report. Every grade and text is synthetic."""
 from __future__ import annotations
 
 import json
+import math
 import shutil
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ from mendari.evals.written import (
 )
 from mendari.providers.judge import Judge
 from tests.conftest import ROOT
+from tests.support.timing import time_bound
 
 MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini"
 RUBRIC_SHA = "a" * 64
@@ -401,6 +404,19 @@ def test_a_floor_the_manifest_raised_is_the_one_decided_on() -> None:
     stricter = measured(rows, must_pass=True, floors={"must_pass_recall": 0.9})
     assert stricter["validation"]["state"] == INSUFFICIENT
     assert "36 are needed before a floor of 0.9" in stricter["validation"]["reasons"][0]
+
+
+@pytest.mark.parametrize("floor", [0.999999999999, math.nextafter(1.0, 0.0)])
+def test_a_must_not_fail_floor_next_to_one_is_decided_in_bounded_time(floor: float) -> None:
+    """The survey's case (EV-3): a manifest may raise `must_pass_recall` to any value under 1,
+    and `min_failures` walked to its answer one n at a time, past 10**12 steps for this floor,
+    so `mendari written eval` never finished. The report is decided at once: such a floor
+    needs trillions of clinicians' failures and more, so the evidence is insufficient."""
+    started = time.perf_counter()
+    found = measured(paired(83, 17) + UNGRADED, must_pass=True, floors={"must_pass_recall": floor})
+    assert time.perf_counter() - started < time_bound(30.0)
+    assert found["validation"]["state"] == INSUFFICIENT
+    assert f"{written.min_failures(floor)} are needed" in found["validation"]["reasons"][0]
 
 
 def test_a_bound_that_rounds_up_to_the_floor_is_still_under_it() -> None:

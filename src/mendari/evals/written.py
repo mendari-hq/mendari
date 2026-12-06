@@ -153,25 +153,46 @@ NO_OUTPUT = (NONE, REFUSED, ERROR)
 GRADER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,99}\Z")
 _ITEM = re.compile(r"^[0-9a-f]{32}\Z")
 _ITEM_PREFIX = b"mendari-written-item-v1\x00"
+# How often `min_failures` may double its guess: from a guess of 1, 2**128 failures, past where
+# the n-of-n bound rounds to 1.0 (about 2**57), so the search ends whatever the floor.
+_SEARCH_STEPS = 128
 
 
 def min_failures(floor: float) -> int:
     """The clinician-found failures a must-not-fail criterion needs before its floor can be met:
     the smallest n whose n-of-n lower bound (`stats.clopper_pearson`, at `stats.LEVEL`) is at or
     above `floor`; 17 for 0.80. On fewer, a judge that found every one is insufficient
-    evidence. Written as `method.min_positives` is."""
+    evidence.
+
+    Found by bisection on n, each step decided by `stats.clopper_pearson` itself, so the answer
+    is the bound `stats` computes and the search takes a few dozen steps for any floor in (0, 1):
+    near 1 the answer is past 10**16 (the bound rounds to 1.0 by about 10**17), where a walk
+    one n at a time would never end."""
     if isinstance(floor, bool) or not isinstance(floor, int | float):
         raise TypeError("floor must be a number")
     if not 0.0 < floor < 1.0:
         raise ValueError("floor must be in (0, 1)")
-    # The n-of-n lower bound is ((1 - level) / 2) ** (1 / n), so n is about log(tail) / log(floor).
-    # Start from there and step, so the answer is the bound `stats` computes, not this estimate.
-    n = max(1, math.floor(math.log((1.0 - stats.LEVEL) / 2.0) / math.log(floor)))
-    while stats.clopper_pearson(n, n, stats.LEVEL)[0] < floor:
-        n += 1
-    while n > 1 and stats.clopper_pearson(n - 1, n - 1, stats.LEVEL)[0] >= floor:
-        n -= 1
-    return n
+
+    def meets(n: int) -> bool:
+        return stats.clopper_pearson(n, n, stats.LEVEL)[0] >= floor
+
+    # The n-of-n lower bound is ((1 - level) / 2) ** (1 / n), so n is about log(tail) / log(floor):
+    # the first guess. `low` is an n known to fall short (0: none tried), `high` one that meets it.
+    high = max(1, math.floor(math.log((1.0 - stats.LEVEL) / 2.0) / math.log(floor)))
+    low = 0
+    for _ in range(_SEARCH_STEPS):
+        if meets(high):
+            break
+        low, high = high, 2 * high
+    else:
+        raise ValueError(f"no sample of fewer than {high:,} failures meets the floor {floor!r}")
+    while high - low > 1:
+        middle = (low + high) // 2
+        if meets(middle):
+            high = middle
+        else:
+            low = middle
+    return high
 
 
 # -- what is graded ------------------------------------------------------------------------------
