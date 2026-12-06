@@ -3726,7 +3726,7 @@ def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> N
     run, test = jobs["coverage-run"], jobs["test"]
     parts = int(run["env"]["PARTS"])
     assert parts >= 2 and run["strategy"]["matrix"]["part"] == list(range(1, parts + 1))
-    plain = "uv run pytest -n auto --dist loadscope"
+    plain = "uv run pytest -n auto"
     assert plain in [step.get("run") for step in test["steps"]]
     measured = f'uv run coverage run -m {plain.removeprefix("uv run ")} --suite-part "$PART/$PARTS"'
     assert measured in [step.get("run") for step in run["steps"]]

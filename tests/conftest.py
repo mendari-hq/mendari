@@ -176,7 +176,10 @@ PHI_KEY_B64 = base64.b64encode(PHI_KEY).decode()
 # The edit loop, `uv run pytest -m core` (about 20 s; the full suite takes about 15 min): agent
 # loading, decisions, policy, the audit and the statistics. Only files in tests/ itself, and
 # never a slow test in one: `-m core` replaces the default marker filter, so a browser or slow
-# test marked core would run.
+# test marked core would run. This list is the only place a test is made core (no file marks
+# itself: `-m core` alone collects only these files, `pytest_ignore_collect`); CI runs only
+# these on the Python versions beside 3.12, so a test of what changes between versions (how
+# argparse writes help, `test_cli_help.py`) is here too.
 CORE = {
     "test_spec.py", "test_spec_02.py", "test_agent_status.py", "test_input_schema.py",
     "test_patterns.py", "test_templates.py", "test_bounded_caps.py", "test_new_agent.py",
@@ -185,8 +188,26 @@ CORE = {
     "test_registry_engine.py", "test_rater_agreement.py", "test_stats.py", "test_spec_04.py",
     "test_actions.py", "test_caps_together.py", "test_triage_fixture.py",
     "test_fixture_agents.py", "test_workflow_runs.py", "test_workflow_run_store.py",
-    "test_workflow_run_verify.py", "test_workflow_run_decisions.py",
+    "test_workflow_run_verify.py", "test_workflow_run_decisions.py", "test_audit_hardening.py",
+    "test_brief_gates.py", "test_cli_help.py", "test_validation_brief.py",
 }  # fmt: skip
+CORE_ONLY = "core"  # the marker expression that collects only CORE's files
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """`-m core` alone collects only CORE's files: importing and collecting the other 400 or
+    so, to deselect every test in them, took about 10 s of a 27 s loop (the engineering survey,
+    2026-12-05). Any other marker expression, and a file named on the command line (which
+    pytest never asks about here), collect as always."""
+    if config.getoption("markexpr", "").strip() != CORE_ONLY:
+        return None
+    if collection_path.parent != ROOT / "tests":
+        return None  # tests/ itself, or what is under a folder already left out
+    if collection_path.is_dir():
+        return True  # tests/browser, tests/support, the fixtures: no core test is there
+    if collection_path.name.startswith("test_") and collection_path.suffix == ".py":
+        return collection_path.name not in CORE or None
+    return None
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

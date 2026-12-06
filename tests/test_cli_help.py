@@ -19,10 +19,6 @@ from mendari import cli, load_agent
 from mendari.cli import GROUPS, build_parser, main
 from mendari.sandbox import DEMO_AGENT
 
-# What the help shows rests on how argparse writes it, which changes between Python versions;
-# CI runs only the core tests on every version it supports.
-pytestmark = pytest.mark.core
-
 AGENT = "my-clinic/an-agent"  # any agent: no option takes only some
 # Every command with an option that names an agent, and the least it takes beside it.
 AGENT_OPTIONS = {

@@ -17,8 +17,6 @@ INBOX_ID = "mendari-test/triage"
 REFERRAL_URL = "/api/agents/mendari-test/clinical-review"
 REFERRAL_ID = "mendari-test/clinical-review"
 
-pytestmark = pytest.mark.core
-
 
 @pytest.fixture
 def client(db_target: str) -> TestClient:

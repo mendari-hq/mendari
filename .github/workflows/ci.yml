@@ -86,10 +86,10 @@ jobs:
         run: uv run lint-imports
       # Plain: the job `coverage-run` measures this suite, in parts beside this job.
       - if: matrix.python == '3.12'
-        run: uv run pytest -n auto --dist loadscope
+        run: uv run pytest -n auto
       - name: Core compatibility suite (Python 3.11 / 3.13)
         if: matrix.python != '3.12'
-        run: uv run pytest -n auto --dist loadscope -m core
+        run: uv run pytest -n auto -m core
       - name: The API examples work, in open mode and with a service key (README, snippets)
         if: matrix.python == '3.12'
         run: uv run python scripts/check_doc_snippets.py
@@ -282,7 +282,7 @@ jobs:
       - name: Part ${{ matrix.part }} of the suite, under coverage.py
         env:
           PART: ${{ matrix.part }}
-        run: uv run coverage run -m pytest -n auto --dist loadscope --suite-part "$PART/$PARTS"
+        run: uv run coverage run -m pytest -n auto --suite-part "$PART/$PARTS"
       - name: Keep what the part ran, for the job `coverage`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
