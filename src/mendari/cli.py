@@ -1594,14 +1594,50 @@ def _command_line_actor() -> str:
     return f"command line ({user})"
 
 
+# What makes an organization known to a database without a record of its own (before
+# memberships mode): a live row of one of these names it. Its holds do not: a hold on a mistyped
+# id would otherwise make the id known.
+_ORG_IN_USE = (
+    "api_keys",
+    "oauth_clients",
+    "governance_approvals",
+    "registry_approvals",
+    "decisions",
+    "eval_reports",
+)
+
+
+def _check_hold_org(store: AuditStore, org: str, shown: str) -> None:
+    """A `MendariError` unless `org` is an organization of the database: the owner's (`default`,
+    which open mode uses without a record), one with a record, or one its keys, clients,
+    approvals, decisions or evaluation reports name (even by an id no record can take: a hold
+    must reach whatever they decide). A hold on anything else would cover nobody and still say
+    it held."""
+    from mendari.core import accounts
+
+    if org == accounts.RESERVED_ORG or store.organization(org) is not None:
+        return
+    for entry in store.organizations_in_use():
+        if entry["org"] == org and any(entry.get(table) for table in _ORG_IN_USE):
+            return
+    try:
+        accounts.check_org_id(org)
+    except ValueError as error:
+        raise MendariError(f"--org {org!r}: {error}") from None
+    raise MendariError(
+        f"{shown} has no organization {org}: `mendari access org list` names those with a "
+        "record, `mendari access check` those in use without one"
+    )
+
+
 def cmd_automation_hold(args: argparse.Namespace) -> int:
     """The break-glass: written straight to the database, so it works with the server down.
     Running servers see it within a few seconds."""
     if args.digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest):
         raise MendariError("--digest is an agent's digest (sha256:<64 hex>)")
+    org = None if args.all_orgs else args.org
     target = _given_target(args.db)
     shown = _shown(target)
-    org = None if args.all_orgs else args.org
     refused: list[StoreBusy] = []
 
     def held() -> dict[str, Any]:
@@ -1613,6 +1649,8 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
         try:
             _servers_database(target, used=False)
             with AuditStore(target) as store:
+                if org is not None:
+                    _check_hold_org(store, org, shown)
                 if args.agent is not None:
                     served = {d["agent_digest"] for d in store.deployments(args.agent, limit=1000)}
                     if not served:

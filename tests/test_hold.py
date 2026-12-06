@@ -306,6 +306,43 @@ def test_a_store_no_decision_has_used_yet_can_be_held(
         assert store.verify()["ok"]
 
 
+def test_the_break_glass_holds_only_an_organization_of_the_database(
+    db_target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--org` used to take any string: a hold on `Default` or a mistyped id chained, said it
+    held and exited 0, and covered nobody. It holds the owner's organization (`default`, which
+    open mode uses without a record), one with a record and one that keys or decisions name,
+    even by an id no record can take; anything else is refused and nothing is chained."""
+    with AuditStore(db_target) as store:
+        store.create_organization(org="clinic-a", name="Clinic A", created_by="cli")
+        store.create_api_key(name="k", role="viewer", org="clinic-b", created_by="Ada")
+        store.create_api_key(name="k", role="viewer", org="Clinic_C", created_by="Ada")
+        store.hold_automation(  # a hold alone does not make its organization known
+            org="clinic-d", agent_id=None, agent_digest=None, reason="test", set_by="Ada"
+        )
+        events = store.verify()["events"]
+
+    def hold(org: str) -> tuple[int, str]:
+        code = main(["automation", "hold", "--org", org, "--reason", "r", "--db", db_target])
+        return code, capsys.readouterr().err
+
+    for malformed in ("Default", "default ", "Bad Org!!"):
+        code, err = hold(malformed)
+        assert code == 1 and f"--org {malformed!r}: an organization id is 2 to 63" in err
+    for unknown in ("no-such-org", "clinic-d"):
+        code, err = hold(unknown)
+        assert code == 1 and f"has no organization {unknown}: `mendari access org list`" in err
+    with AuditStore(db_target) as store:
+        assert store.verify()["events"] == events  # nothing chained
+    for known in ("default", "clinic-a", "clinic-b", "Clinic_C"):
+        code, err = hold(known)
+        assert code == 0 and err.startswith("held in "), (known, err)
+    with AuditStore(db_target) as store:
+        held = sorted(h["org"] for h in store.holds(everyone=True))
+        assert held == ["Clinic_C", "clinic-a", "clinic-b", "clinic-d", "default"]
+        assert store.verify()["ok"]
+
+
 def test_a_database_used_only_by_the_command_line_can_be_held(tmp_path: Path) -> None:
     """`mendari decide --db` records decisions without a deployment row: still the server's."""
     db = str(tmp_path / "cli.db")
