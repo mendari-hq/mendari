@@ -229,6 +229,8 @@ def test_a_path_with_an_encoded_query_or_fragment_mark_is_refused_before_any_che
     ("method", "path"),
     [
         ("GET", "/api/health%0A"),
+        ("GET", "/api/health/live%0A"),  # liveness is answered after this check, not before
+        ("GET", "/api/health/live%09"),
         ("POST", "/auth/token%0A"),
         ("POST", "/api/agents/mendari-test/triage/decide%0A"),
         ("GET", "/api/agents%00"),

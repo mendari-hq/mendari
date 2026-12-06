@@ -205,7 +205,11 @@ def add_guard(
         up in logs and histories. No body is read here: the routes that read a form refuse a
         credential in it, after this check. A path with an encoded `?` or `#` in it is refused
         before any of them, as a route that does not exist is (`path_is_whole`): every check
-        decides on the path the router routes."""
+        decides on the path the router routes. That comes first of all, liveness included:
+        `request.url` drops a line break or a tab from the path, so `/api/health/live%0A` would
+        read as the liveness path."""
+        if not path_is_whole(request):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
         if request.url.path == LIVE_PATH and request.method in ("GET", "HEAD"):
             # Liveness: no thread, no credential, no database. Any other method meets every
             # check below, as on every route.
@@ -214,8 +218,6 @@ def add_guard(
         pool = anyio.to_thread.current_default_thread_limiter()
         if pool.total_tokens != threads:  # each event loop has a pool of its own
             pool.total_tokens = threads
-        if not path_is_whole(request):
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
         # A slot for work that calls a model, taken in `admit`, is given back however the
         # request ends: answered (a route's work is done by then: none of them streams), refused
         # after it, failed, or cancelled while the admission's thread ran.

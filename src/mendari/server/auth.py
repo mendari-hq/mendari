@@ -227,7 +227,7 @@ LAUNCH_PATH = "/api/smart/"  # where the launch cookie is a credential (and on t
 # JWT is read at all, and where its principal may go.
 CDS = "cds"
 CDS_PERMISSIONS = frozenset({"discover", "decide"})
-CDS_PATH = re.compile(r"^/cds-services(/|$)")
+CDS_PATH = re.compile(r"^/cds-services(/|\Z)")
 # Open mode's answer on `/cds-services` to a request that is not from this machine (LP-23c), and
 # a CDS client's token used by a page on an origin that is neither the client's nor this site's.
 OPEN_MODE_REMOTE = (
@@ -252,15 +252,15 @@ auth_logger = logging.getLogger("mendari.auth")
 # grading rounds of written output (ADR-0025, mounted under PHI mode `encrypt`). Not mounted in
 # claims mode, where they read as any route no rule lists, `admin` (`Auth.permission`).
 _MEMBERSHIPS_ONLY = re.compile(
-    r"^/api/(auth/(organization|access-requests|invitations|members)|written)(/|$)"
+    r"^/api/(auth/(organization|access-requests|invitations|members)|written)(/|\Z)"
 )
 # The registry's paths (LP-19d): where it is mounted, and its people's routes. Without
 # `MENDARI_REGISTRY=on` nothing is mounted at either and their rules are skipped, so both read
 # as they did before there was a registry (`Auth.permission`).
 REGISTRY_MOUNT = r"^/registry/"
-REGISTRY_PEOPLE = r"^/api/registry/(namespaces|tokens|sites)(/|$)"  # sites: LP-22i
+REGISTRY_PEOPLE = r"^/api/registry/(namespaces|tokens|sites)(/|\Z)"  # sites: LP-22i
 # Its reviewers' routes (LP-19e): the queue, and the acts on any namespace a reviewer makes.
-REGISTRY_REVIEW = r"^/api/registry/review(/|$)"
+REGISTRY_REVIEW = r"^/api/registry/review(/|\Z)"
 _REGISTRY_ONLY = frozenset({REGISTRY_MOUNT, REGISTRY_PEOPLE, REGISTRY_REVIEW})
 # A character no route's path holds, which `path_is_whole` refuses: C0 controls and DEL.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -353,26 +353,26 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ("*", REGISTRY_REVIEW, "registry_review"),
         # Memberships mode: an organization's people, managed by its administrators (people
         # only). Before the reads below: these lists hold e-mail addresses.
-        ("*", r"^/api/auth/(members|invitations)(/|$)", "keys"),
+        ("*", r"^/api/auth/(members|invitations)(/|\Z)", "keys"),
         ("GET", r"^/api/auth/access-requests\Z", "keys"),
         ("POST", r"^/api/auth/access-requests/[^/]+\Z", "keys"),
         # Written output (ADR-0025; memberships mode under PHI mode `encrypt`, not mounted
         # otherwise): a grader's own counts, next item and grades, people only. Every method and
         # path under it, before the reads below: the next item is a text an agent wrote about a
         # case. A round's report is any reader's (below).
-        ("*", r"^/api/written/labelling(/|$)", "label"),
+        ("*", r"^/api/written/labelling(/|\Z)", "label"),
         # An organization's agent store (LP-20f; `MENDARI_AGENT_STORE=on` in memberships mode, not
         # mounted otherwise): its authors' keys, managed by its administrators, and every other
         # route of the store its authors' (`agent_author`), people only. Before the reads below:
         # a draft is not served to anyone but its organization's authors.
-        ("*", r"^/api/store/keys(/|$)", "keys"),
+        ("*", r"^/api/store/keys(/|\Z)", "keys"),
         # Promotion (LP-20h): `governance` and `admin`, people only; before the authors' rule.
-        ("*", r"^/api/store/promotions(/|$)", "promote"),
-        ("*", r"^/api/store(/|$)", "author"),
+        ("*", r"^/api/store/promotions(/|\Z)", "promote"),
+        ("*", r"^/api/store(/|\Z)", "author"),
         # The deployment's readiness checks and its operator's actions (`server/system_routes.py`):
         # the administrators of the organization that operates it, people only. Every method and
         # path under it, before the reads below: its checks say how the deployment is set up.
-        ("*", r"^/api/system(/|$)", "operate"),
+        ("*", r"^/api/system(/|\Z)", "operate"),
         # The whole chain, read or exported, and an organization's administrative events (its
         # keys, clients, people, approvals and holds): administrators only.
         ("GET", r"^/api/audit/(verify|export/fhir|administrative(/export/fhir)?)\Z", "admin"),

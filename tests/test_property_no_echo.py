@@ -175,12 +175,23 @@ def test_a_planted_text_reaches_no_log_no_error_no_report_and_no_row_it_may_not(
                     json={"rating": "down", "reporter": "synthetic-rater", "note": marker},
                 )
             )
+            # A label that is not one of the question's is refused (409) without echoing it;
+            # then a review with a label of the agent's keeps its note (where notes are kept),
+            # so the note goes on into the queue, the summary, the FHIR Tasks and the exports.
             answers.append(
                 client.post(
                     f"/api/review/{decision}",
                     json={"final_label": marker, "reviewer": "synthetic-nurse", "note": marker},
                 )
             )
+            reviewed = client.post(
+                f"/api/review/{decision}",
+                json={"final_label": "nurse", "reviewer": "synthetic-nurse", "note": marker},
+            )
+            answers.append(reviewed)
+            if phi != "hash":  # under `hash` a note is refused, unread and unkept
+                assert reviewed.status_code == 200, reviewed.text[:200]
+                assert reviewed.json()["final_label"] == "nurse"
             answers.append(client.get("/api/audit", params={"agent": marker}))
             for answer in answers:
                 if answer.status_code >= 400:
@@ -203,5 +214,5 @@ def test_a_planted_text_reaches_no_log_no_error_no_report_and_no_row_it_may_not(
                 assert not rows, rows
 
         holds()
-    if phi == "off":  # the search finds what it looks for
-        assert "decisions.record" in found_where_it_may
+    if phi == "off":  # the search finds what it looks for: an input, and a note kept apart
+        assert {"decisions.record", "notes.sealed"} <= set(found_where_it_may)

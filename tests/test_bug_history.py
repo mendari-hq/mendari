@@ -10,8 +10,18 @@ Not here, and why:
 - 2e954a12 (opentelemetry-api below 1.46): the bound was lifted since; nothing to hold.
 - c1182b00 (code and display agreeing in the trial site's synthetic data) and 3a87397e (the
   agents-only change's audit items): the data and features they fixed are gone.
-- 8e0efb1c, 23f56565, b405e05a: in the Hub (`hub/`, Next.js), whose tests need a build of their
-  own (CI's hub-site job), not run on this shared machine.
+- The Hub's (`hub/`, Next.js) are held by its own tests, which CI's hub-site job runs on a
+  build of the site against a seeded registry (`npm test`, `hub/tests/`):
+  - 8e0efb1c (a `loading.tsx` streamed every page, so an unknown agent answered 200 and the
+    policy's nonce was lost; the search results' headings): `smoke.spec.ts`, "an unknown agent
+    is a 404 page" and `.results h3`; `headers.spec.ts`, the strict CSP on every page, the 404
+    pages among them.
+  - b405e05a (each share of cases as k of n): `figures.spec.ts` (`lib/figures.ts` against the
+    3,003 figures Python prints, `tests/fixtures/shown.json`) and `smoke.spec.ts` (k of n with
+    its interval, no bare percentage). Its leaderboard is gone from the Hub.
+  - 23f56565 (unique row keys, critical labels named as on the card): the Hub's leaderboard it
+    fixed is gone; what the registry serves for it, `critical_named`, is held by
+    `tests/test_figures.py`.
 """
 
 from __future__ import annotations
@@ -349,6 +359,26 @@ def test_a_pulled_agents_folder_is_told_by_the_file_it_is_however_its_path_is_sp
     assert origin_of(cache / "someone" / "sorter") == "hub"
     assert origin_of(other) == "hub"
     assert is_within(other, cache) and origin_of(tmp_path) == "local"
+
+
+def test_a_folder_spelt_another_way_resolve_keeps_is_told_by_the_file_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """f9935581, on any volume: the test above needs one that ignores case (CI's do not). Here
+    the second spelling is a link that `resolve` is made to leave as it is, as it leaves a
+    spelling in another case or under a second name for the same volume: only the file it is
+    (`samefile`) tells the folder."""
+    cache = tmp_path / "cache"
+    (cache / "someone" / "sorter").mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(cache, target_is_directory=True)
+    other = alias / "someone" / "sorter"
+    monkeypatch.setattr(hub_client, "agents_cache", lambda: cache)
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self.absolute())
+    assert not other.is_relative_to(cache)  # the spelling alone says nothing
+    assert origin_of(other) == "hub"
+    assert is_within(other, cache) and is_within(alias, cache)
+    assert origin_of(tmp_path) == "local" and not is_within(tmp_path / "elsewhere", cache)
 
 
 # -- a1811d29: no markdown Mendari publishes looks like an HTML tag --

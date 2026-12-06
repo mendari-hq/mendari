@@ -99,6 +99,19 @@ are. What a deployer or a caller may notice:
     hour, where it raised `OverflowError`;
   - reading a pattern of an agent from a registry or a store no longer warns on a class that
     holds `[` (an exception wherever warnings are errors), a slip of 0.3.1's own fix.
+- **A request path holding a control character is a `404`, before any check**: a C0 control
+  or DEL, sent encoded (`%0A`, `%09`, `%00`, `%7F`), in the engine and in the registry, mounted
+  or served alone, liveness included. Python's `$` takes a final line break, so a path with one
+  after a route's was answered by that route (`POST /api/agents/{namespace}/{name}/decide%0A`
+  decided) while the checks that compare a path exactly read it as no route of theirs:
+  `/auth/token%0A` was not counted against the token rate. No route's path holds such a
+  character.
+- **A value with a line break after it is refused where the value is checked whole**, as one
+  with any other character after it was: a rate in `MENDARI_RATE_LIMITS` (`decide=600/min`),
+  a card's evidence link, a local model's name in a monitoring report, a dataset's name, a
+  baseline's question and label, an EHR's OAuth error code, a FHIR reference to read from a
+  server. A FHIR date with one after it (`2024-01-01` and a line break) no longer gives a
+  medication's stop date.
 
 ## 0.3.1
 

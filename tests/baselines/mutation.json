@@ -106,20 +106,20 @@
     },
     {
       "function": "mendari.core.spec.is_spdx_expression",
-      "before": "elif token not in _SPDX_OPERATORS and token != \")\" and _SPDX_ID.match(token):",
-      "after": "elif token not in _SPDX_OPERATORS and token != \"XX)XX\" and _SPDX_ID.match(token):",
-      "reason": "a closing parenthesis never matches _SPDX_ID (an identifier begins with a letter or a digit), so the term is refused either way",
+      "before": "elif token not in _SPDX_OPERATORS and token != \")\" and _SPDX_ID.fullmatch(token):",
+      "after": "elif token not in _SPDX_OPERATORS and token != \"XX)XX\" and _SPDX_ID.fullmatch(token):",
+      "reason": "a closing parenthesis never matches _SPDX_ID whole (an identifier begins with a letter or a digit), so the term is refused either way",
       "rests_on": [
         "mendari.core.spec._SPDX_ID"
       ],
-      "hash": "ee770d5e9fad"
+      "hash": "194ab75154a7"
     },
     {
       "function": "mendari.core.spec.is_spdx_expression",
       "before": "expect_term = False",
       "after": "expect_term = None",
       "reason": "expect_term is only read as a truth value (`if expect_term`, `not expect_term`), where None reads as False",
-      "hash": "ce5fbdf8d14c"
+      "hash": "5890b188ca30"
     },
     {
       "function": "mendari.core.spec.is_spdx_expression",
@@ -129,7 +129,7 @@
       "rests_on": [
         "mendari.core.spec._SPDX_ID"
       ],
-      "hash": "ee770d5e9fad"
+      "hash": "194ab75154a7"
     },
     {
       "function": "mendari.core.spec.version_key",

@@ -154,9 +154,8 @@ def test_every_counter_moves_by_exactly_the_requests_that_went_out(
                 if call_quota is not None:
                     assert after[1] - before[1] == went_out, ("call quota", answer)
                 assert after[3] - before[3] == went_out, ("ledger", answer, result.errors)
-                assert result.usage.get("llm", None) is None or (
-                    result.usage["llm"].calls == went_out
-                ), ("meter", answer)
+                meter = result.usage.get("llm")  # none only when nothing went out
+                assert (meter.calls if meter is not None else 0) == went_out, ("meter", answer)
                 if decision_quota is not None:
                     assert admitted in (0, 1)
                     if not admitted:  # a decision its quota refused calls nothing
