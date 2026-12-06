@@ -7,10 +7,12 @@ It finds shapes and listed names, not people: a filter, never a guarantee, so th
 still forbid real data.
 
 A finding is a kind, a file and a line (0: the file's path). Every file is read: its text (as
-UTF-8, else UTF-16 with its mark, else Latin-1), the string values a JSON, JSON Lines or YAML
-file decodes to (so an escape hides nothing) and its path. A report (`mendari.phi-check/1`)
-holds the findings and the counts per kind, **never the matched text**, which may be someone's:
-no report, log line or error here holds it.
+UTF-8, else UTF-32 or UTF-16 with its mark, else Latin-1; a file holding a NUL byte is also read
+as UTF-16 and UTF-32 in both byte orders, which need no mark), the string values a JSON, JSON
+Lines or YAML file decodes to (so an escape hides nothing: a file Python cannot build, or that
+does not parse, has its string literals or YAML scalars read one by one) and its path. A report
+(`mendari.phi-check/1`) holds the findings and the counts per kind, **never the matched text**,
+which may be someone's: no report, log line or error here holds it.
 
 Kinds (`KINDS`):
 - `ssn`: a Social Security number (`123-45-6789`, `123 45 6789`), not one the SSA never issues
@@ -43,6 +45,7 @@ after it a word boundary, with no hyphen after it (checked in Python)."""
 
 from __future__ import annotations
 
+import codecs
 import functools
 import re
 from collections import Counter
@@ -106,6 +109,8 @@ SOURCES = {
     r"terrace|ter|circle|cir|parkway|pkwy|highway|hwy)\b",
     "capitalised": r"\b[A-Z][a-z]{1,30}\b",
     "person_word": r"(?i)\b(?:mr|mrs|ms|mx|miss|named|name)\b",
+    # A JSON string literal, escapes and all: what `_json_literals` decodes one by one.
+    "json_string": r'(?s)"(?:[^"\\]|\\.)*"',
 }
 
 
@@ -281,7 +286,7 @@ class Report:
 
     findings: tuple[Finding, ...]
     files: int
-    unread: tuple[str, ...] = ()  # not UTF-8: read anyway, in another encoding
+    unread: tuple[str, ...] = ()  # not UTF-8 text, or holds a NUL: read in other encodings
     unscannable: tuple[str, ...] = ()
 
     @property
@@ -301,19 +306,44 @@ class Report:
         }
 
 
+# A byte-order mark and the codec it names: UTF-32's first, as UTF-32 LE's starts with UTF-16 LE's.
+_MARKS = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+# The encodings whose text interleaves NUL bytes and that need no mark: UTF-16 or UTF-32
+# written without one is valid UTF-8 with NULs between its characters, which no pattern matches.
+_WIDE = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
+
+
 def _text(data: bytes) -> tuple[str, bool]:
-    """A file's text, and whether it was UTF-8: else UTF-16 with its byte-order mark, else
-    Latin-1 (every byte a character), so no file goes unread."""
+    """A file's text, and whether it was UTF-8: else UTF-32 or UTF-16 with its byte-order mark,
+    else Latin-1 (every byte a character), so no file goes unread."""
     try:
         return data.decode("utf-8"), True
     except UnicodeDecodeError:
         pass
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        try:
-            return data.decode("utf-16"), False
-        except UnicodeDecodeError:
-            pass
+    for mark, codec in _MARKS:
+        if data.startswith(mark):
+            try:
+                return data.decode(codec), False
+            except UnicodeDecodeError:
+                pass
     return data.decode("latin-1"), False
+
+
+def _texts(data: bytes) -> tuple[list[str], bool]:
+    """Every reading of a file to scan, and whether it is plain UTF-8 text: `_text`'s and, when
+    the bytes hold a NUL, each of `_WIDE` too (what does not decode replaced), since nothing
+    tells a file written in one of them without a mark from a UTF-8 one. A reading in the wrong
+    encoding adds no pattern's text: an ASCII character comes out of it only where its byte
+    stands beside NULs as that encoding writes it."""
+    text, utf8 = _text(data)
+    if b"\x00" not in data:
+        return [text], utf8
+    return [text, *(data.decode(codec, "replace") for codec in _WIDE)], False
 
 
 class _TooMany(Exception):
@@ -327,9 +357,7 @@ def _strings(value: Any, budget: list[int]) -> list[str]:
     stack = [value]
     while stack:
         item = stack.pop()
-        budget[0] -= 1
-        if budget[0] < 0:
-            raise _TooMany
+        _spend(budget)
         if isinstance(item, str):
             found.append(item)
         elif isinstance(item, dict):
@@ -340,73 +368,120 @@ def _strings(value: Any, budget: list[int]) -> list[str]:
     return found
 
 
-def _decoded(path: str, text: str) -> list[tuple[int, str]]:
-    """The decoded string values of a JSON, JSON Lines or YAML file, by line (the record's, in
-    JSON Lines; 1 otherwise). A file that does not parse is read as text only."""
+def _spend(budget: list[int]) -> None:
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise _TooMany
+
+
+def _json_values(text: str, budget: list[int]) -> list[str]:
+    """Every string a JSON document holds, keys included. One Python cannot build (an integer
+    past its 4,300 digits, nesting past its recursion limit) or that does not parse is never
+    skipped: its string literals are decoded one by one (`_json_literals`)."""
     import json
 
+    try:
+        return _strings(json.loads(text), budget)
+    except (ValueError, RecursionError):
+        return _json_literals(text, budget)
+
+
+def _json_literals(text: str, budget: list[int]) -> list[str]:
+    """Each string literal of a JSON text, decoded alone: one whose escapes do not decode is
+    left to the raw text, which is read anyway."""
+    import json
+
+    found = []
+    for match in re2_patterns()["json_string"].finditer(text):
+        _spend(budget)
+        try:
+            found.append(json.loads(match.group(0), strict=False))
+        except ValueError:
+            continue
+    return found
+
+
+def _yaml_scalars(text: str, budget: list[int]) -> list[str]:
+    """Each scalar of a YAML text as its scanner decodes it (escapes and folding applied),
+    never building a value or following an alias: what a YAML file Python cannot build
+    (`!!set`, a date such as 2024-02-30) holds. A file that stops parsing is read up to there."""
     import yaml
 
+    found = []
+    try:
+        for token in yaml.scan(text, Loader=yaml.SafeLoader):
+            if isinstance(token, yaml.ScalarToken):
+                _spend(budget)
+                found.append(token.value)
+    except (yaml.YAMLError, RecursionError, ValueError):
+        pass
+    return found
+
+
+# What `parse_yaml` says of a file whose anchors expand past its bounds (an alias bomb), which
+# cannot be read through: refused as unscannable.
+_EXPANSION_WORDS = ("alias", "anchor", "expand", "refers to itself", "nested", "deep")
+
+
+def _yaml_values(path: str, text: str, budget: list[int]) -> list[str]:
+    """Every string a YAML document holds, keys included. One that does not build or parse is
+    read by its scanner (`_yaml_scalars`); an alias bomb is `_TooMany`."""
+    from mendari.core.agent import parse_yaml
+    from mendari.errors import AgentValidationError
+
+    try:
+        value = parse_yaml(text.encode("utf-8", "replace"), path, path)
+    except AgentValidationError as exc:
+        message = str(exc).lower()
+        if any(word in message for word in _EXPANSION_WORDS):
+            raise _TooMany from exc
+        return _yaml_scalars(text, budget)
+    return _strings(value, budget)
+
+
+def _decoded(path: str, text: str) -> list[tuple[int, str]]:
+    """The decoded string values of a JSON, JSON Lines or YAML file, by line (the record's, in
+    JSON Lines; 1 otherwise). One that does not build or parse has its literals or scalars read
+    one by one: none is skipped."""
     budget = [MAX_VALUES]
     lower = path.lower()
-    found: list[tuple[int, str]] = []
     if lower.endswith((".jsonl", ".ndjson")):
-        for number, line in enumerate(text.split("\n"), start=1):
-            try:
-                value = json.loads(line) if line.strip() else None
-            except (ValueError, RecursionError):
-                continue
-            found += [(number, s) for s in _strings(value, budget)]
-    elif lower.endswith(".json"):
-        try:
-            value = json.loads(text)
-        except (ValueError, RecursionError):
-            return []
-        found += [(1, s) for s in _strings(value, budget)]
-    elif lower.endswith((".yaml", ".yml")):
-        from mendari.core.agent import parse_yaml
-        from mendari.errors import AgentValidationError
-
-        try:
-            value = parse_yaml(text.encode("utf-8", "replace"), path, path)
-        except AgentValidationError as exc:
-            # Alias bombs, excessive depth or expansion limits are refused as unscannable;
-            # ordinary malformed YAML falls back to raw-text scanning.
-            msg = str(exc).lower()
-            if any(
-                word in msg
-                for word in ("alias", "anchor", "expand", "refers to itself", "nested", "deep")
-            ):
-                raise _TooMany from exc
-            return []
-        except (yaml.YAMLError, RecursionError, ValueError):
-            return []
-        found += [(1, s) for s in _strings(value, budget)]
-    return found
+        return [
+            (number, value)
+            for number, line in enumerate(text.split("\n"), start=1)
+            if line.strip()
+            for value in _json_values(line, budget)
+        ]
+    if lower.endswith(".json"):
+        return [(1, value) for value in _json_values(text, budget)]
+    if lower.endswith((".yaml", ".yml")):
+        return [(1, value) for value in _yaml_values(path, text, budget)]
+    return []
 
 
 def detect_files(files: Mapping[str, bytes]) -> Report:
     """Every finding in each file (by its path), in path order, of its text, of the string
     values a JSON or YAML file decodes to (an escape cannot hide a value), and of its path. A
-    file that is not UTF-8 is read in another encoding and listed as `unread`; one whose decoded
-    values cannot all be read is `unscannable` and refused."""
+    file that is not UTF-8, or holds a NUL, is read in other encodings too and listed as
+    `unread`; one whose decoded values cannot all be read is `unscannable` and refused."""
     findings: list[Finding] = []
     unread, unscannable = [], []
     for path in sorted(files):
-        text, utf8 = _text(files[path])
+        texts, utf8 = _texts(files[path])
         if not utf8:
             unread.append(path)
-        found = {(f.kind, f.line) for f in detect(text, path)}
+        found = {(f.kind, f.line) for text in texts for f in detect(text, path)}
         in_text = {kind for kind, _ in found}
         try:
-            for number, value in _decoded(path, text):
-                # A JSON or YAML file's values all read as its line 1: a kind its text shows
-                # already is not counted again.
-                found |= {
-                    (f.kind, number)
-                    for f in detect(value)
-                    if not (number == 1 and f.kind in in_text and not _lined(path))
-                }
+            for text in texts:
+                for number, value in _decoded(path, text):
+                    # A JSON or YAML file's values all read as its line 1: a kind its text
+                    # shows already is not counted again.
+                    found |= {
+                        (f.kind, number)
+                        for f in detect(value)
+                        if not (number == 1 and f.kind in in_text and not _lined(path))
+                    }
         except _TooMany:
             unscannable.append(path)
         # The path itself (line 0), its separators read as spaces: `Jane_617-555-0123.txt`.
