@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -128,6 +129,80 @@ def test_the_confidence_thresholds_reason_is_known_as_theirs(triage_agent: Agent
     missing = apply_policy(triage_agent.manifest, {}, {"destination": "timeout"})
     for result in (apply_policy(triage_agent.manifest, emergency(), {}), missing):
         assert result.reasons and not any(map(threshold_reason, result.reasons)), result.reasons
+
+
+@pytest.mark.parametrize(
+    ("confidence", "outcome", "reason"),
+    [
+        (0.95, Outcome.AUTO, "confidence 0.95 >= auto threshold 0.90"),
+        (0.90, Outcome.AUTO, "confidence 0.90 >= auto threshold 0.90"),
+        # Two places would say "0.90 is below ... 0.90" and "0.50 < ... 0.50": each says its own.
+        (0.8996, Outcome.HUMAN_REVIEW, "confidence 0.8996 is below the auto threshold 0.9 for"),
+        (0.899, Outcome.HUMAN_REVIEW, "confidence 0.899 is below the auto threshold 0.9 for"),
+        (0.9004, Outcome.AUTO, "confidence 0.9004 >= auto threshold 0.9"),
+        (0.60, Outcome.HUMAN_REVIEW, "confidence 0.60 is below the auto threshold 0.90 for"),
+        (0.4996, Outcome.ABSTAIN, "confidence 0.4996 < review threshold 0.5"),
+        (0.30, Outcome.ABSTAIN, "confidence 0.30 < review threshold 0.50"),
+    ],
+)
+def test_a_threshold_s_reason_never_says_the_opposite_of_its_comparison(
+    triage_agent: Agent, confidence: float, outcome: Outcome, reason: str
+) -> None:
+    """The reason wrote both figures to two places, so it could contradict the comparison that
+    decided: "confidence 0.90 is below the auto threshold 0.90". Two places stay, unless they
+    would read as equal figures that are not; then each is written exactly."""
+    result = apply_policy(triage_agent.manifest, routine("nurse", confidence), {}, None, SCREENED)
+    assert result.outcome is outcome
+    assert result.reasons[0].startswith(reason) and threshold_reason(result.reasons[0])
+
+
+@pytest.mark.parametrize(
+    ("confidence", "outcome", "reason"),
+    [
+        # Below 1e-6, where even a Decimal's own str() would write an exponent (5E-8).
+        (5e-08, Outcome.AUTO, "confidence 0.00000005 >= auto threshold 0.00000003"),
+        (
+            2e-08,
+            Outcome.HUMAN_REVIEW,
+            "confidence 0.00000002 is below the auto threshold 0.00000003 for",
+        ),
+        (5e-09, Outcome.ABSTAIN, "confidence 0.000000005 < review threshold 0.00000001"),
+    ],
+)
+def test_a_threshold_s_exact_figures_are_written_without_an_exponent(
+    triage_agent: Agent, confidence: float, outcome: Outcome, reason: str
+) -> None:
+    """A threshold need only lie in [0, 1]: figures two places would both write as 0.00 are
+    written exactly, and as digits and a point ("0.00000005", never Python's "5e-08"), so the
+    console's pattern of an engine line (`dashboard/manifest.js`, `ENGINE_ONLY`) still reads
+    the AUTO reason as one and hides it."""
+    policy = triage_agent.manifest.policy
+    thresholds = policy.thresholds.model_copy(update={"auto": 3e-08, "review": 1e-08})
+    manifest = triage_agent.manifest.model_copy(
+        update={"policy": policy.model_copy(update={"thresholds": thresholds, "labels": {}})}
+    )
+    result = apply_policy(manifest, routine("nurse", confidence), {}, None, SCREENED)
+    assert result.outcome is outcome
+    first = result.reasons[0]
+    assert first.startswith(reason) and threshold_reason(first) and "e-" not in first.lower()
+    if outcome is Outcome.AUTO:  # the console's pattern, as written in manifest.js
+        assert re.fullmatch(r"confidence [\d.]+ >= auto threshold [\d.]+", first)
+
+
+@settings(max_examples=300, deadline=None)
+@given(confidence=st.floats(min_value=0.0, max_value=1.0))
+def test_a_threshold_s_figures_read_back_as_the_comparison_that_decided(
+    triage_agent: Agent, confidence: float
+) -> None:
+    """Whatever the confidence, its figure and the threshold's, read back as numbers, compare as
+    the policy compared them (the nurse's thresholds: 0.90 and 0.50)."""
+    result = apply_policy(triage_agent.manifest, routine("nurse", confidence), {}, None, SCREENED)
+    words = result.reasons[0].split()
+    shown, bound = float(words[1]), float(words[7] if words[2] == "is" else words[5])
+    if result.outcome is Outcome.AUTO:
+        assert shown >= bound and words[2] == ">="
+    else:
+        assert shown < bound and words[2] in ("<", "is")
 
 
 def test_a_site_code_is_named_in_the_reasons_whatever_the_outcome(triage_agent: Agent) -> None:

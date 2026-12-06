@@ -262,8 +262,10 @@ def add_fhir_routes(
         request = decide_op.parse(payload)
         agent = agent_or_404(request.agent)
         if request.version is not None and request.version != agent.version:
+            # The caller's version is not repeated (ADR-0031 §3: no error repeats a value of
+            # the body), only the one served.
             raise AgentNotFoundError(
-                f"{agent.id} is served here at version {agent.version}, not {request.version}"
+                f"{agent.id} is served here at version {agent.version}, not the version asked for"
             )
         decision = decision_for(agent.id)
         focus = decide_op.focus_in(request.data, request.focus)

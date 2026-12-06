@@ -100,10 +100,12 @@ def add_feedback_routes(
     def record_outcome(decision_id: str, request: OutcomeRequest, http: Request) -> dict[str, str]:
         """Record what really happened, from a downstream system (e.g. where the message was
         really handled), for monitoring: one of the labels of the decision's question, kept as
-        its `observed_label` beside a reviewer's `final_label`, which it never changes (a
-        decision still awaiting review is resolved first, `422`). `source` names that system as
-        an identifier; who recorded it is the caller (the signed-in person or API key),
-        whatever the body says."""
+        its `observed_label` beside a reviewer's `final_label`, which it never changes. `409`
+        refuses a decision still awaiting review (resolve its review first), an unknown decision
+        or another organization's, and a label that is not one of its question's (or a decision
+        whose labels this deployment does not know). `source` names that system as an
+        identifier (anything else, like a label over 200 characters, is the body's `422`); who
+        recorded it is the caller (the signed-in person or API key), whatever the body says."""
         recorded_by = principal_of(http).actor
         store.record_outcome(
             decision_id,

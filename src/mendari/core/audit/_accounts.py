@@ -17,6 +17,20 @@ from mendari.core.audit._schema import FIRST_ADMIN, FIRST_ADMIN_BY
 from mendari.core.db import Session as _Session
 from mendari.errors import InvitationRefused
 
+# The tables whose live rows make an organization known without a record of its own (before
+# memberships mode), each with what makes a row live: the smallest first, `decisions` last (no
+# index leads with its `org`). Holds name an organization too, but never make it known: a hold
+# on a mistyped id would otherwise make the id known.
+_NAMING_ORGS = (
+    ("api_keys", "revoked_at IS NULL"),
+    ("oauth_clients", "revoked_at IS NULL"),
+    ("governance_approvals", "revoked_at IS NULL"),
+    ("registry_approvals", "revoked_at IS NULL"),
+    ("eval_reports", "1 = 1"),
+    ("decisions", "1 = 1"),
+)
+_HOLDS = ("automation_holds", "lifted_at IS NULL")
+
 
 class _Accounts(_Chain):
     # -- people, organizations and memberships (LP-12, ADR-0008) --------------------------------
@@ -890,19 +904,10 @@ class _Accounts(_Chain):
         that keys, clients, approvals, holds, decisions or evaluation reports name, with how
         many of each, whether it has a record, and whether its id can have one (`recordable`).
         Counts and ids only."""
-        tables = (  # (table, the live rows)
-            ("api_keys", "revoked_at IS NULL"),
-            ("oauth_clients", "revoked_at IS NULL"),
-            ("governance_approvals", "revoked_at IS NULL"),
-            ("registry_approvals", "revoked_at IS NULL"),
-            ("automation_holds", "lifted_at IS NULL"),
-            ("decisions", "1 = 1"),
-            ("eval_reports", "1 = 1"),
-        )
         found: dict[str, dict[str, Any]] = {}
         with self._db.session(exclusive=False) as db:
             recorded = {r["id"] for r in db.all("SELECT id FROM organizations")}
-            for table, live in tables:
+            for table, live in (*_NAMING_ORGS, _HOLDS):
                 rows = db.all(f"SELECT org, COUNT(*) AS n FROM {table} WHERE {live} GROUP BY org")
                 for row in rows:
                     if row["org"] is None:  # a deployment-wide hold
@@ -913,6 +918,18 @@ class _Accounts(_Chain):
             {**found[org], "recorded": org in recorded, "recordable": accounts.is_org_id(org)}
             for org in sorted(found)
         ]
+
+    def organization_named(self, org: str) -> bool:
+        """Whether a live row of `_NAMING_ORGS` names `org` (a hold does not): the break-glass's
+        check, cheap under load. One `LIMIT 1` probe a table in `_NAMING_ORGS`'s order, stopping
+        at the first that finds one, never a count: only an organization nothing else names
+        reaches `decisions`, and that probe stops at its first row."""
+        with self._db.session(exclusive=False) as db:
+            return any(
+                db.one(f"SELECT 1 AS found FROM {table} WHERE org = ? AND {live} LIMIT 1", (org,))
+                is not None
+                for table, live in _NAMING_ORGS
+            )
 
 
 def _membership(row: Any) -> dict[str, Any]:

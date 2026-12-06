@@ -170,9 +170,10 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   docstring; `tests/test_caps_together.py`).
 - **A workflow run only lowers automation** (ADR-0030): linking a decision with `after` joins the
   workflow run of those earlier decisions (`core/workflow_runs.py`, measured by mutation with
-  `core/policy.py` and `core/spec.py`). Its cap is `apply_policy`'s step 9 (last): any earlier
-  decision in the run that waits for a person, was blocked, or was made by another version of the
-  agent lowers `AUTO` to `HUMAN_REVIEW`, and nothing lifts it. Shadow runs record `held_from` and
+  `core/policy.py` and `core/spec.py`). Its cap is `apply_policy`'s step 9 (last): any decision
+  it follows through `after` (the transitive closure, not every earlier decision of the run) that
+  waits for a person, was blocked, or was made by another version of the agent lowers `AUTO` to
+  `HUMAN_REVIEW`, and nothing lifts it. Shadow runs record `held_from` and
   never mix with live runs (`409`); `GET /api/workflow-runs/{decision_id}` and
   `#workflow-run/<id>` show ids and states only; served FHIR `Task`s carry `groupIdentifier` and
   search by `group-identifier` (which scoped credentials use).

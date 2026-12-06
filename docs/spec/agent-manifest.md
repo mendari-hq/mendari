@@ -497,13 +497,19 @@ Evaluation order (MUST):
 4. Otherwise, on the primary question: confidence ≥ the label's `auto_threshold` (default
    `thresholds.auto`) gives `AUTO`; ≥ `thresholds.review` gives `HUMAN_REVIEW`; else
    `ABSTAIN`. A missing primary answer gives `ABSTAIN`.
-5. Caps apply only to `AUTO` and only ever lower it to `HUMAN_REVIEW`: a label with
-   `allow_auto: false`; any provider failure in the decision; a slot named in
-   `automation_requires` running another variant; the risk level (§7); and what the deployment
-   adds (§7): an automation hold, an agent from a registry its organization has not approved or
-   that its registry recalls, a value read through a site's translation of its own code (§9.6),
-   a list read without a source the site declared its EHR does not offer (§9.7), and, on a
-   server with sign-in, answers read from an `agent` variant's `mock_file`. Then the caps the
+5. Before the caps come two changes that are not caps. A rule's `BLOCK` goes to a person
+   (`HUMAN_REVIEW`) for an agent from a registry its organization has not approved or that its
+   registry recalls (§7), a value read through a site's translation of its own code (§9.6), a list
+   read without a source the site declared its EHR does not offer (§9.7), and, on a server with
+   sign-in, answers read from an `agent` variant's `mock_file`. And an `AUTO` that carries no
+   recommendation (a rule's that names none, when the primary question has no answer) becomes
+   `ABSTAIN` ("automation requires a recommendation"). Then caps apply only to `AUTO` and only ever
+   lower it to `HUMAN_REVIEW`: a label with `allow_auto: false`; any provider failure in the
+   decision; a slot named in `automation_requires` running another variant; the risk level (§7); and
+   what the deployment adds (§7): an automation hold, an agent from a registry its organization has
+   not approved or that its registry recalls, a value read through a site's translation of its own
+   code (§9.6), a list read without a source the site declared its EHR does not offer (§9.7), and,
+   on a server with sign-in, answers read from an `agent` variant's `mock_file`. Then the caps the
    providers found (§14), the actions' cap (§13.7), and last the workflow run cap
    ([ADR-0030](../decisions/ADR-0030-a-workflow-run-links-decisions.md)), in the order §14.5 gives.
 6. `ABSTAIN` carries no recommendation. `ABSTAIN` and `BLOCK` carry the policy `fallback`.
@@ -1741,8 +1747,10 @@ Three steps come after all of those, in this order, and a runtime MUST apply the
    held when it was asked again.
 2. **The actions' cap** (§13.7): what the agent asks to do, once what it answered is settled.
 3. **The workflow run cap** ([ADR-0030](../decisions/ADR-0030-a-workflow-run-links-decisions.md)):
-   for a decision linked into a workflow run (`after`), whether any earlier decision in that run
-   waits for a person, was blocked, or was made by another version of the agent.
+   for a decision linked into a workflow run (`after`), whether any decision it follows through
+   `after` (the transitive closure: those it names, those they name, and so on) waits for a
+   person, was blocked, or was made by another version of the agent. A decision of the run it
+   does not follow caps nothing.
 
 Each step turns `AUTO` into `HUMAN_REVIEW` and changes no other outcome, no recommendation, no
 priority and no rule. Each adds its reasons after the ones already there, each once, and each

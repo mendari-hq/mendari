@@ -95,12 +95,13 @@ def add_decide_routes(
 
         Pass `?after=<id>` (repeatable) or header `X-Mendari-After: <id>, ...` (at most 16) to
         link this decision into the workflow run of those earlier decisions (ADR-0030): any
-        earlier step in the run that waits for a person, was blocked, or was made by another
-        version of the agent lowers automation to a person. An empty, malformed or over-limit
-        `after` or a full workflow run (200 decisions) is `422`; an unknown, other-organization
-        or other-agent id is `404`; ids from two runs or mixing shadow and live is `409` — all
-        before the organization's quota or any provider runs. Read the whole workflow run at
-        `GET /api/workflow-runs/{decision_id}`.
+        decision it follows through `after` (those it names, those they name, and so on) that
+        waits for a person, was blocked, or was made by another version of the agent lowers
+        automation to a person; a decision of the run it does not follow caps nothing. An empty,
+        malformed or over-limit `after` or a full workflow run (200 decisions) is `422`; an
+        unknown, other-organization or other-agent id is `404`; ids from two runs or mixing
+        shadow and live is `409` — all before the organization's quota or any provider runs.
+        Read the whole workflow run at `GET /api/workflow-runs/{decision_id}`.
 
         Pass `?shadow=true` or header `X-Mendari-Shadow: 1` to evaluate in shadow mode: automation
         is held for clinician comparison while recording what the agent would have automated.

@@ -245,8 +245,9 @@ class Model:
         return seen
 
     def caps(self, after: Sequence[str], digest: str, *, shadow: bool) -> bool:
-        """Whether anything earlier in the run stops a later step from being automated: it
-        waits for a person, it was blocked, or another version of the agent made it."""
+        """Whether anything the step follows through `after` (the transitive closure, not every
+        earlier decision of the run) stops it from being automated: it waits for a person, it was
+        blocked, or another version of the agent made it."""
         for earlier in map(self.decisions.__getitem__, self.upstream(after)):
             settled = (
                 (earlier.outcome == "AUTO" and earlier.status == "not_required")

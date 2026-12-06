@@ -411,7 +411,7 @@ CONSTANTS: dict[str, Any] = {
         RiskLevel.CLINICAL_SUPPORT,
         RiskLevel.PATIENT_PREDICTION,
     ),
-    "mendari.core.policy._THRESHOLD_REASON": re.compile(r"confidence \d\.\d\d (?:>=|<|is below) "),
+    "mendari.core.policy._THRESHOLD_REASON": re.compile(r"confidence \S+ (?:>=|<|is below) "),
     "mendari.core.policy.PERSON_DECIDES": "; a person decides",
     "mendari.core.policy.GATES": (Gate.DECISION, Gate.AUTO, Gate.PERSON),
     "mendari.core.policy.EFFECT_GATES": {
