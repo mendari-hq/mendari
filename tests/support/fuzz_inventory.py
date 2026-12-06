@@ -255,6 +255,7 @@ NO_INPUT: tuple[str, ...] = (
     "core/https_only.py",
     "core/ids.py",
     "core/policy.py",
+    "core/slo.py",  # puts a day's service levels together from counts the store read
     "core/status.py",
     "core/tenancy.py",
     "hub/__init__.py",

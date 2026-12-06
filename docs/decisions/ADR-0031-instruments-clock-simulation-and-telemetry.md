@@ -177,8 +177,8 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   are in every strategy that can hold them, by name: duplicate keys, deep nesting (to the depth
   the interpreter's own reader takes: nothing deeper can arrive as JSON), huge integers, lone
   surrogates, `!!binary`, NaN and Infinity.
-- **72 targets over 48 modules**, in three files so `--dist loadscope` and `coverage-run` spread
-  them over workers: `tests/test_fuzz_core_parsers.py` (20: an agent's files and their loader, a
+- **73 targets over 49 modules**, in three files so `--dist loadscope` and `coverage-run` spread
+  them over workers: `tests/test_fuzz_core_parsers.py` (21: an agent's files and their loader, a
   decision's input and how deep JSON from outside nests, patterns and templates, a workflow
   run's ids, sealed values, a signed checkpoint, a proposed action),
   `tests/test_fuzz_standards_parsers.py` (23: what a FHIR, CDS
@@ -186,12 +186,12 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   `tests/test_fuzz_server_hub_parsers.py` (29: what a caller, a provider and a registry send, the
   MCP server's lines, and what the agent kit reads).
 - **The inventory is held to `src/`** (`tests/support/fuzz_inventory.py`). Every module of the
-  package is on one reviewed list, under where what it reads comes from: fuzzed directly (48,
+  package is on one reviewed list, under where what it reads comes from: fuzzed directly (49,
   each with the file whose target calls it); reached only through a fuzzed parser's entry
   point, or only once a fuzzed parser checked the input (18, each with that parser); read over
   HTTP after the framework read the request into the route's model (28: the contract test's);
   the operator's own files and the store's own rows (84); and what takes nothing from outside
-  the process (33). A module on no list fails `tests/test_fuzz_core_parsers.py`, and so does a
+  the process (36). A module on no list fails `tests/test_fuzz_core_parsers.py`, and so does a
   listed one that no longer exists, or one listed as fuzzed that no target of its file imports:
   a new parser cannot arrive unseen.
 - **The corpus** (`tests/fixtures/fuzz/`, `tests/test_fuzz_corpus.py`). Each input a sweep found
