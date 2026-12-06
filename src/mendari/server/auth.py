@@ -227,7 +227,7 @@ LAUNCH_PATH = "/api/smart/"  # where the launch cookie is a credential (and on t
 # JWT is read at all, and where its principal may go.
 CDS = "cds"
 CDS_PERMISSIONS = frozenset({"discover", "decide"})
-CDS_PATH = re.compile(r"^/cds-services(/|$)")
+CDS_PATH = re.compile(r"^/cds-services(/|\Z)")
 # Open mode's answer on `/cds-services` to a request that is not from this machine (LP-23c), and
 # a CDS client's token used by a page on an origin that is neither the client's nor this site's.
 OPEN_MODE_REMOTE = (
@@ -252,90 +252,92 @@ auth_logger = logging.getLogger("mendari.auth")
 # grading rounds of written output (ADR-0025, mounted under PHI mode `encrypt`). Not mounted in
 # claims mode, where they read as any route no rule lists, `admin` (`Auth.permission`).
 _MEMBERSHIPS_ONLY = re.compile(
-    r"^/api/(auth/(organization|access-requests|invitations|members)|written)(/|$)"
+    r"^/api/(auth/(organization|access-requests|invitations|members)|written)(/|\Z)"
 )
 # The registry's paths (LP-19d): where it is mounted, and its people's routes. Without
 # `MENDARI_REGISTRY=on` nothing is mounted at either and their rules are skipped, so both read
 # as they did before there was a registry (`Auth.permission`).
 REGISTRY_MOUNT = r"^/registry/"
-REGISTRY_PEOPLE = r"^/api/registry/(namespaces|tokens|sites)(/|$)"  # sites: LP-22i
+REGISTRY_PEOPLE = r"^/api/registry/(namespaces|tokens|sites)(/|\Z)"  # sites: LP-22i
 # Its reviewers' routes (LP-19e): the queue, and the acts on any namespace a reviewer makes.
-REGISTRY_REVIEW = r"^/api/registry/review(/|$)"
+REGISTRY_REVIEW = r"^/api/registry/review(/|\Z)"
 _REGISTRY_ONLY = frozenset({REGISTRY_MOUNT, REGISTRY_PEOPLE, REGISTRY_REVIEW})
+# A character no route's path holds, which `path_is_whole` refuses: C0 controls and DEL.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # (method, path pattern) -> permission, first match wins; unlisted routes need "admin".
 _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (method, re.compile(pattern), permission)
     for method, pattern, permission in [
-        ("GET", r"^/api/health$", "public"),
+        ("GET", r"^/api/health\Z", "public"),
         # Liveness (ADR-0029): answered on the event loop, no thread, credential or database.
-        ("GET", r"^/api/health/live$", "public"),
+        ("GET", r"^/api/health/live\Z", "public"),
         # Readiness (status pages, uptime checks, probes): one cached, bounded read per instance.
         # Its HEAD needs what GET needs, as every route's does (`permission_for`).
-        ("GET", r"^/api/health/ready$", "public"),
-        ("GET", r"^/api/auth/me$", "public"),
-        ("POST", r"^/api/auth/(organization|access-requests|invitations/accept)$", PERSON),
+        ("GET", r"^/api/health/ready\Z", "public"),
+        ("GET", r"^/api/auth/me\Z", "public"),
+        ("POST", r"^/api/auth/(organization|access-requests|invitations/accept)\Z", PERSON),
         ("*", r"^/auth/", "public"),
         # The EHR launch and its callback; the launch's context (`{"active": false}` without
         # one) and ending it. The launch's own routes need an EHR launch (`ehr` principals).
         ("*", r"^/smart/", "public"),
-        ("GET", r"^/api/smart/session$", "public"),
-        ("POST", r"^/api/smart/logout$", "public"),
-        ("GET", r"^/api/smart/(patient|focus)$", "launch"),
-        ("POST", r"^/api/smart/decide$", "launch_decide"),
-        ("GET", r"^/(static/.*|favicon\.ico)$", "public"),
-        ("GET", r"^/$", "page"),
+        ("GET", r"^/api/smart/session\Z", "public"),
+        ("POST", r"^/api/smart/logout\Z", "public"),
+        ("GET", r"^/api/smart/(patient|focus)\Z", "launch"),
+        ("POST", r"^/api/smart/decide\Z", "launch_decide"),
+        ("GET", r"^/(static/.*|favicon\.ico)\Z", "public"),
+        ("GET", r"^/\Z", "page"),
         # The developer landing (static, the same for every deployment of a release) and a
         # redirect from ReDoc's old address to the reference.
-        ("GET", r"^/(docs|redoc)$", "public"),
+        ("GET", r"^/(docs|redoc)\Z", "public"),
         # The invitation page (memberships mode; not mounted otherwise): public and static,
         # never a redirect, so a signed-out browser never carries the token in the link's
         # fragment on to the identity provider (a redirect keeps it, RFC 9110 §10.2.2).
-        ("GET", r"^/invite$", "public"),
+        ("GET", r"^/invite\Z", "public"),
         # The status page (static; it reads readiness in the browser).
-        ("GET", r"^/status$", "public"),
-        ("GET", r"^/docs/reference$", "page"),  # a signed-out browser is sent to sign in
-        ("GET", r"^/openapi\.json$", "read"),
+        ("GET", r"^/status\Z", "public"),
+        ("GET", r"^/docs/reference\Z", "page"),  # a signed-out browser is sent to sign in
+        ("GET", r"^/openapi\.json\Z", "read"),
         # The scheduled purge (Vercel Cron): its own bearer secret, CRON_SECRET, checked there.
-        ("GET", r"^/api/internal/retention$", "public"),
+        ("GET", r"^/api/internal/retention\Z", "public"),
         # The scheduled checkpoint likewise (LP-21j, 21k), and the signed one it publishes.
-        ("GET", r"^/api/internal/checkpoint$", "public"),
-        ("GET", r"^/api/audit/checkpoint$", "public"),
+        ("GET", r"^/api/internal/checkpoint\Z", "public"),
+        ("GET", r"^/api/audit/checkpoint\Z", "public"),
         # The scheduled monitor (LP-21f): the same secret, checked there.
-        ("GET", r"^/api/internal/monitor$", "public"),
+        ("GET", r"^/api/internal/monitor\Z", "public"),
         # A backup reported by the schedule that made it (the one-install template's nightly
         # dump): the same secret, checked there.
-        ("POST", r"^/api/internal/backup$", "public"),
-        ("GET", r"^/api/notice$", "read"),
-        ("GET", r"^/api/holds$", "read"),
-        ("POST", r"^/api/holds$", "approve"),
-        ("DELETE", r"^/api/holds/[^/]+$", "approve"),
-        ("POST", r"^/api/notice/acknowledge$", "decide"),  # what deciding asks first
-        ("POST", r"^/api/agents/[^/]+/[^/]+/(decide|fhir/decide|actions)$", "decide"),
-        ("POST", r"^/cds-services/[^/]+$", "decide"),
+        ("POST", r"^/api/internal/backup\Z", "public"),
+        ("GET", r"^/api/notice\Z", "read"),
+        ("GET", r"^/api/holds\Z", "read"),
+        ("POST", r"^/api/holds\Z", "approve"),
+        ("DELETE", r"^/api/holds/[^/]+\Z", "approve"),
+        ("POST", r"^/api/notice/acknowledge\Z", "decide"),  # what deciding asks first
+        ("POST", r"^/api/agents/[^/]+/[^/]+/(decide|fhir/decide|actions)\Z", "decide"),
+        ("POST", r"^/cds-services/[^/]+\Z", "decide"),
         # CDS Hooks card feedback (LP-23f): what a clinician did with a card the caller asked for.
-        ("POST", r"^/cds-services/[^/]+/feedback$", "decide"),
-        ("POST", r"^/fhir/\$decide$", "decide"),
+        ("POST", r"^/cds-services/[^/]+/feedback\Z", "decide"),
+        ("POST", r"^/fhir/\$decide\Z", "decide"),
         # How to talk to this FHIR base: public, so clients can discover it. The SMART
         # configuration is mounted only when Backend Services is on (server/backend_services.py).
-        ("GET", r"^/fhir/(metadata|OperationDefinition/[^/]+)$", "public"),
-        ("GET", r"^/fhir/\.well-known/smart-configuration$", "public"),
+        ("GET", r"^/fhir/(metadata|OperationDefinition/[^/]+)\Z", "public"),
+        ("GET", r"^/fhir/\.well-known/smart-configuration\Z", "public"),
         # The terminology carries the agents' labels and criteria: read, like an agent's detail.
-        ("GET", r"^/fhir/(CodeSystem|NamingSystem)/[^/]+$", "read"),
+        ("GET", r"^/fhir/(CodeSystem|NamingSystem)/[^/]+\Z", "read"),
         # Decisions and their audit trail: read, like /api/audit, and never public: without a
         # signed-in organization the store's scope is every organization's rows.
-        ("GET", r"^/fhir/Task/[^/]+(/_history/[^/]+)?$", "read"),
-        ("GET", r"^/fhir/(AuditEvent|Provenance)/[^/]+$", "read"),
+        ("GET", r"^/fhir/Task/[^/]+(/_history/[^/]+)?\Z", "read"),
+        ("GET", r"^/fhir/(AuditEvent|Provenance)/[^/]+\Z", "read"),
         # Search, also as POST (a form body keeps the criteria out of URLs): a read.
-        ("GET", r"^/fhir/(Task|AuditEvent|Provenance|CodeSystem)$", "read"),
-        ("POST", r"^/fhir/(Task|AuditEvent|Provenance|CodeSystem)/_search$", "read"),
+        ("GET", r"^/fhir/(Task|AuditEvent|Provenance|CodeSystem)\Z", "read"),
+        ("POST", r"^/fhir/(Task|AuditEvent|Provenance|CodeSystem)/_search\Z", "read"),
         # The lists of agents to decide with: every role, and a decide-scoped key or token.
-        ("GET", r"^/(api/agents|cds-services)$", "discover"),
-        ("POST", r"^/api/agents/[^/]+/[^/]+/evals$", "evaluate"),
-        ("POST", r"^/api/review/[^/]+$", "review"),
-        ("POST", r"^/api/audit/[^/]+/feedback$", "review"),
-        ("POST", r"^/api/audit/[^/]+/outcome$", "outcome"),
-        ("POST", r"^/api/audit/[^/]+/erase$", "admin"),  # a kept input, on request
-        ("GET", r"^/api/agents/[^/]+/[^/]+/feedback/export$", "admin"),  # case inputs, in bulk
+        ("GET", r"^/(api/agents|cds-services)\Z", "discover"),
+        ("POST", r"^/api/agents/[^/]+/[^/]+/evals\Z", "evaluate"),
+        ("POST", r"^/api/review/[^/]+\Z", "review"),
+        ("POST", r"^/api/audit/[^/]+/feedback\Z", "review"),
+        ("POST", r"^/api/audit/[^/]+/outcome\Z", "outcome"),
+        ("POST", r"^/api/audit/[^/]+/erase\Z", "admin"),  # a kept input, on request
+        ("GET", r"^/api/agents/[^/]+/[^/]+/feedback/export\Z", "admin"),  # case inputs, in bulk
         ("*", r"^/api/auth/(keys|clients)", "keys"),
         # The agent registry under the engine (LP-19d; `MENDARI_REGISTRY=on`, not mounted
         # otherwise: `_REGISTRY_ONLY`). The mounted registry is public to the guard, which reads
@@ -351,42 +353,42 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         ("*", REGISTRY_REVIEW, "registry_review"),
         # Memberships mode: an organization's people, managed by its administrators (people
         # only). Before the reads below: these lists hold e-mail addresses.
-        ("*", r"^/api/auth/(members|invitations)(/|$)", "keys"),
-        ("GET", r"^/api/auth/access-requests$", "keys"),
-        ("POST", r"^/api/auth/access-requests/[^/]+$", "keys"),
+        ("*", r"^/api/auth/(members|invitations)(/|\Z)", "keys"),
+        ("GET", r"^/api/auth/access-requests\Z", "keys"),
+        ("POST", r"^/api/auth/access-requests/[^/]+\Z", "keys"),
         # Written output (ADR-0025; memberships mode under PHI mode `encrypt`, not mounted
         # otherwise): a grader's own counts, next item and grades, people only. Every method and
         # path under it, before the reads below: the next item is a text an agent wrote about a
         # case. A round's report is any reader's (below).
-        ("*", r"^/api/written/labelling(/|$)", "label"),
+        ("*", r"^/api/written/labelling(/|\Z)", "label"),
         # An organization's agent store (LP-20f; `MENDARI_AGENT_STORE=on` in memberships mode, not
         # mounted otherwise): its authors' keys, managed by its administrators, and every other
         # route of the store its authors' (`agent_author`), people only. Before the reads below:
         # a draft is not served to anyone but its organization's authors.
-        ("*", r"^/api/store/keys(/|$)", "keys"),
+        ("*", r"^/api/store/keys(/|\Z)", "keys"),
         # Promotion (LP-20h): `governance` and `admin`, people only; before the authors' rule.
-        ("*", r"^/api/store/promotions(/|$)", "promote"),
-        ("*", r"^/api/store(/|$)", "author"),
+        ("*", r"^/api/store/promotions(/|\Z)", "promote"),
+        ("*", r"^/api/store(/|\Z)", "author"),
         # The deployment's readiness checks and its operator's actions (`server/system_routes.py`):
         # the administrators of the organization that operates it, people only. Every method and
         # path under it, before the reads below: its checks say how the deployment is set up.
-        ("*", r"^/api/system(/|$)", "operate"),
+        ("*", r"^/api/system(/|\Z)", "operate"),
         # The whole chain, read or exported, and an organization's administrative events (its
         # keys, clients, people, approvals and holds): administrators only.
-        ("GET", r"^/api/audit/(verify|export/fhir|administrative(/export/fhir)?)$", "admin"),
+        ("GET", r"^/api/audit/(verify|export/fhir|administrative(/export/fhir)?)\Z", "admin"),
         # The organization's remote calls and their cost (the usage ledger): administrators.
-        ("GET", r"^/api/usage$", "admin"),
-        ("POST", r"^/api/governance$", "approve"),
-        ("DELETE", r"^/api/governance/[^/]+$", "approve"),
-        ("POST", r"^/api/registry-approvals$", "approve"),
-        ("DELETE", r"^/api/registry-approvals/[^/]+$", "approve"),
+        ("GET", r"^/api/usage\Z", "admin"),
+        ("POST", r"^/api/governance\Z", "approve"),
+        ("DELETE", r"^/api/governance/[^/]+\Z", "approve"),
+        ("POST", r"^/api/registry-approvals\Z", "approve"),
+        ("DELETE", r"^/api/registry-approvals/[^/]+\Z", "approve"),
         # An agent's connection (ADR-0021): where its service answers for the organization, and
         # the token to send it. Setting, clearing and checking one is its administrators',
         # people only: no key, client or EHR launch points an agent's cases elsewhere or plants
         # a token. Reading where an agent's answers come from is any reader's (below).
-        ("PUT", r"^/api/connections/[^/]+/[^/]+$", "keys"),
-        ("DELETE", r"^/api/connections/[^/]+/[^/]+$", "keys"),
-        ("POST", r"^/api/connections/[^/]+/[^/]+/check$", "keys"),
+        ("PUT", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
+        ("DELETE", r"^/api/connections/[^/]+/[^/]+\Z", "keys"),
+        ("POST", r"^/api/connections/[^/]+/[^/]+/check\Z", "keys"),
         ("GET", r"^/api/", "read"),
     ]
 ]
@@ -729,10 +731,13 @@ def path_is_whole(request: Request) -> bool:
     """Whether the path the checks read (`request.url.path`) is the path the router routes
     (`scope["path"]`). A `?` or `#` sent encoded in the path (`%3F`, `%23`) cuts
     `request.url.path` there: Starlette rebuilds the URL from the decoded path, so the guard, the
-    origin check and the limits would decide on a shorter path than the route that answers. No
-    route's path holds either character, so such a request is refused before any check."""
+    origin check and the limits would decide on a shorter path than the route that answers.
+    And a control character (`%0A`, `%00`): Starlette compiles each route as `^...$` and its
+    `$` takes a final line break, so `/auth/token%0A` was routed to `/auth/token` while the
+    limits, which compare `path == "/auth/token"`, counted it as nothing. No route's path holds
+    any of these, so such a request is refused before any check."""
     path = str(request.scope.get("path", ""))
-    return "?" not in path and "#" not in path
+    return "?" not in path and "#" not in path and _CONTROL.search(path) is None
 
 
 def names_a_credential(names: Iterable[str]) -> bool:

@@ -80,7 +80,7 @@ from mendari.standards.smart import SmartSettings
 COOKIE = sessions.SMART  # `__Host-mendari_smart` except on local hosts (server/sessions.py)
 PIN_HEADER = "x-mendari-launch"  # the launch a dashboard window is pinned to (its `launch_id`)
 _ID = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")
-_OAUTH_ERROR = re.compile(r"^[a-z_]{1,40}$")
+_OAUTH_ERROR = re.compile(r"^[a-z_]{1,40}\Z")
 MAX_FOCUS = 50
 
 

@@ -40,11 +40,13 @@ from mendari.server.auth import (
 )
 from mendari.server.backend_services import check_jwks, default_scope
 from mendari.server.cds_clients import CdsClient, CdsOpenMode, CdsRegistry
+from mendari.server.limits import DailyCap
 from mendari.server.scopes import DECIDE, OUTCOME, needed, parse, parse_lenient
 from mendari.standards.fhir_client import GuardedHttp
 from mendari.standards.smart import Registration
 from tests.conftest import (
     DASHBOARD,
+    TRIAGE_DIR,
     calm_agent,
     encrypt_mode,
     launched,
@@ -221,6 +223,54 @@ def test_a_path_with_an_encoded_query_or_fragment_mark_is_refused_before_any_che
         assert answer.status_code == 404 and answer.json() == {"detail": "Not Found"}, path
     assert app.get(f"/api/agents/{INBOX}/feedback/export").status_code == 403  # admin's
     assert app.get("/api/audit").status_code == 200  # a whole path is checked as before
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/health%0A"),
+        ("GET", "/api/health/live%0A"),  # liveness is answered after this check, not before
+        ("GET", "/api/health/live%09"),
+        ("POST", "/auth/token%0A"),
+        ("POST", "/api/agents/mendari-test/triage/decide%0A"),
+        ("GET", "/api/agents%00"),
+        ("GET", "/api/agents/mendari-test/triage%7F"),
+        ("POST", "/registry/v1/tickets%0A"),
+    ],
+)
+def test_a_path_with_a_control_character_is_refused_before_any_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str, path: str
+) -> None:
+    """Starlette's router reads `$` as Python does, so a path with a line break after a route's
+    was answered by that route (`/api/agents/.../decide%0A` decided) while the checks that
+    compare a path exactly read it as no route of theirs: `/auth/token%0A` was never counted
+    against the `token` rate. A path holding any control character is now a 404 before any
+    check, in the engine and in the registry it mounts (`path_is_whole`)."""
+    monkeypatch.setenv("MENDARI_REGISTRY", "on")
+    app = create_app(db_path=tmp_path / "audit.db", agents_paths=[TRIAGE_DIR])
+    with TestClient(app) as client:
+        answer = client.request(method, path, json={"input": {"message": "synthetic"}})
+        assert answer.status_code == 404, answer.text[:200]
+        assert answer.json() == {"detail": "Not Found"}
+        assert answer.headers.get("x-request-id")
+        if path.startswith("/api/health"):
+            assert client.get("/api/health").status_code == 200  # the whole path, as before
+    # What the limits read: the whole path only.
+    assert DailyCap.counts("POST", "/api/agents/a/b/decide")
+    assert not DailyCap.counts("POST", "/api/agents/a/b/decide\n")
+
+
+def test_the_registry_served_alone_refuses_a_path_with_a_control_character(
+    tmp_path: Path,
+) -> None:
+    """The registry served on its own sorts its limits by path as the engine does: the same
+    refusal, before its rate is counted."""
+    from mendari.hub.registry import create_registry_app
+
+    with TestClient(create_registry_app(tmp_path / "registry.db")) as registry:
+        assert registry.get("/v1/health%0A").status_code == 404
+        assert registry.post("/v1/tickets%0A", json={}).status_code == 404
+        assert registry.get("/v1/health").status_code == 200
 
 
 def test_each_role_can_do_exactly_its_part(app: TestClient, idp: FakeIdp) -> None:

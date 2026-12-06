@@ -71,13 +71,13 @@ function makeAxis(kind, values, { format, from } = {}) {
   }
   if (kind === "log") {
     const positive = known.filter((v) => v > 0);
-    if (!positive.length) return { min: 1, max: 10, ticks: [1, 10], format, kind, free: true }; // one decade, nothing to place
+    if (!positive.length) return { min: 1, max: 10, ticks: [1, 10], format: format ?? String, kind, free: true }; // one decade, nothing to place
     const lo = 10 ** Math.floor(Math.log10(Math.min(...positive)));
     let hi = 10 ** Math.ceil(Math.log10(Math.max(...positive)));
     if (hi <= lo) hi = lo * 10;
     const ticks = [];
     for (let v = lo; v <= hi * 1.0001; v *= 10) ticks.push(v);
-    return { min: lo, max: hi, ticks, format, kind, free: known.some((v) => v === 0) };
+    return { min: lo, max: hi, ticks, format: format ?? String, kind, free: known.some((v) => v === 0) };
   }
   const axis = niceAxis(Math.min(...known), Math.max(...known), { target: 5 });
   return { ...axis, format: format ?? String, kind };

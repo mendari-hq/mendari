@@ -307,7 +307,7 @@ def _render(agent: Agent, report: Attested, board: Attested, rendered_by: Render
 # renders an agent of one's own as its author wrote it.
 _PLAIN: ContextVar[bool] = ContextVar("card_plain_text", default=False)
 _PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")  # every ASCII punctuation character
-_LINK = re.compile(r"^https?://[^\s()<>\[\]`\\|*_]+$")
+_LINK = re.compile(r"^https?://[^\s()<>\[\]`\\|*_]+\Z")
 
 
 def _written(agent: Agent) -> list[str]:

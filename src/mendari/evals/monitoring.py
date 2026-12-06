@@ -87,7 +87,7 @@ MIN_DAYS = 14
 MAX_DAYS = 180
 # A local provider's model is its type and a hash of the agent's files (`rules@661449489daf`):
 # the agent's digest fixes it. Any other model (an LLM's, a composite's) is a setting.
-_LOCAL_MODEL = re.compile(r"^[a-z_]+@[0-9a-f]+$")
+_LOCAL_MODEL = re.compile(r"^[a-z_]+@[0-9a-f]+\Z")
 # The deployment records read to find the current configuration and what runs.
 _RECORDS = 500
 

@@ -37,7 +37,7 @@ VENDOR_DIR = DASHBOARD_DIR / "vendor"  # third-party front-end code (scripts/ven
 _IMPORT_MAP = '<script type="importmap"></script>'
 _NOTICE_MARKER = "<!-- mendari:notice -->"  # where a page shows the notice (mendari.notices)
 _ASSET = re.compile(r'\b(src|href)="(/static/[^"?#]+\.(?:js|css))"')
-_VERSIONED_FILE = re.compile(r"^[^/]+/\d+\.\d+\.\d+/[^/]+$")  # <package>/<version>/<file>
+_VERSIONED_FILE = re.compile(r"^[^/]+/\d+\.\d+\.\d+/[^/]+\Z")  # <package>/<version>/<file>
 _ENTRY_MODULE = re.compile(r'<script type="module" src="/static/([^"/?#]+\.js)"')
 _IMPORT = re.compile(r'^import (?:[^"\n]* from )?"\./([^"/]+\.js)";$', re.M)
 
