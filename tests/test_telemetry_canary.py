@@ -87,9 +87,10 @@ from tests.test_openapi_contract import MARKER, sample
 
 ROOT = Path(__file__).resolve().parents[1]
 CANARY = "zqcanary7f3k9d2mxw"  # letters and digits only: no encoding of it hides it
-# A second one, for where an id goes in a path. A lookup that finds nothing names the id it was
-# asked for in its 404 (ADR-0031, section 3: tracked apart, and never a body's or a query's
-# value), so an id's canary may be in such an answer, and nowhere else an input's may not be.
+# A second one, for the two things of a request an error may name (ADR-0031, section 3: tracked
+# apart, and never a body's or a query's value). A lookup that finds nothing names the id it was
+# asked for in its 404, and a FHIR search asked to be strict names the search parameter it does
+# not know. So this canary may be in such an answer, and nowhere else an input's may not be.
 PATH_ID = "zqpathid5h8n3v7c1r"
 
 
@@ -1192,6 +1193,8 @@ PLANTED_HEADERS = {
     "baggage": f"patient={CANARY}",
     "accept-language": CANARY,
 }
+# The same, asking a FHIR search to be strict: it then names the parameter it does not know.
+STRICT = {**PLANTED_HEADERS, "prefer": "handling=strict"}
 
 
 def phi_mode(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
@@ -1405,6 +1408,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
         ("GET", "/api/audit", {"params": {"agent_id": CANARY, "outcome": CANARY}}),
         ("GET", "/fhir/Task", {"params": {"identifier": CANARY, "patient": CANARY}}),
         ("GET", f"/fhir/Task/{PATH_ID}", {}),
+        ("GET", "/fhir/Task", {"params": {PATH_ID: CANARY}, "headers": STRICT}),
         ("POST", "/fhir/Task/_search", {"data": {"status": CANARY}}),
         ("GET", f"/api/workflow-runs/{PATH_ID}", {}),
         ("POST", f"/api/agents/{PATH_ID}/{PATH_ID}/decide", {"json": said}),
@@ -1420,6 +1424,8 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     ):
         ask(method, url, **sent)
     assert sum(answer.status_code >= 400 for answer in answers) >= 12  # refusals were made
+    strict = [answer for answer in answers if answer.request.headers.get("prefer")]
+    assert [answer.status_code for answer in strict] == [400] and found(strict[0].text, PATH_ID)
     # An input nested past the bound, the canary its every key and its innermost value: refused
     # whole at the door, before any route has it (`core/nesting.py`).
     deep: Any = CANARY
