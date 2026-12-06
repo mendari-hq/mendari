@@ -685,12 +685,22 @@ def _calibration_set_note(agent: Agent, name: str) -> None:
         )
 
 
+def _refuse_record_problems(agent: Agent, dataset: Any) -> None:
+    """A calibration's dataset refused, before any call, when the agent cannot read a record
+    (`record_problems`: a label it does not have, a repeated id): named by case id only."""
+    from mendari.evals.harness import record_problems
+
+    problems = record_problems(agent.manifest, dataset)
+    if problems:
+        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        raise MendariError(f"{problems[0]}{more}")
+
+
 def _calibrate_agent(args: argparse.Namespace, agent: Agent, provider: Any) -> int:
     """`mendari calibrate` for an `agent` variant (ADR-0024): the live agent is asked about each
     labelled case once, and one temperature per question is fitted on its own confidence, for
     the version its service reported (`providers/agent_calibration.py`)."""
     from mendari.evals import resolve_dataset
-    from mendari.evals.harness import record_problems
     from mendari.providers import agent_calibration
 
     where = f"{args.slot}/{args.variant}"
@@ -698,10 +708,7 @@ def _calibrate_agent(args: argparse.Namespace, agent: Agent, provider: Any) -> i
     dataset = resolve_dataset(agent, args.dataset)
     if args.limit:
         dataset = dataset.head(args.limit)
-    problems = record_problems(agent.manifest, dataset)
-    if problems:
-        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
-        raise MendariError(f"{problems[0]}{more}")
+    _refuse_record_problems(agent, dataset)
     _calibration_set_note(agent, dataset.name)
     records = dataset.records
     print(f"asking {provider.info.model or where} about {len(records)} {dataset.name} cases...")
@@ -761,8 +768,13 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         raise MendariError(f"{args.slot}/{args.variant} is not an llm or an agent variant")
     provider.preflight()  # e.g. no model (there is no default): one line, before anything else
     dataset = resolve_dataset(agent, args.dataset)
+    if args.limit:
+        dataset = dataset.head(args.limit)
+    # Before any paid call, as for an agent variant: a label the agent does not have was found
+    # only after every call, as a raw KeyError, and nothing was written.
+    _refuse_record_problems(agent, dataset)
     _calibration_set_note(agent, dataset.name)
-    records = dataset.records[: args.limit] if args.limit else dataset.records
+    records = dataset.records
     print(f"asking {provider.model} about {len(records)} {dataset.name} records...")
     fitted = fit_calibration(provider, records, workers=args.workers)
     fitted["fitted_on"] = {

@@ -417,6 +417,35 @@ def test_calibrate_and_agreement_refuse_with_no_model(
     assert gateway == []
 
 
+def test_calibrate_refuses_a_label_the_agent_does_not_have_before_any_call(
+    tmp_path: Path, gateway: list[httpx.Request], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`mendari calibrate` on an `llm` variant skipped `record_problems`, as the `agent` path
+    runs it: a label the question does not have (a typo) raised a raw KeyError after every paid
+    call, and nothing was written. It is refused first, named by its case id only."""
+    agent = agent_with_llm(tmp_path)
+    records = [
+        {"id": f"c{n}", "input": message(REFILL), "labels": {"destination": "pharmacy"}}
+        for n in range(19)
+    ]
+    records.append({"id": "c19", "input": message(REFILL), "labels": {"destination": "Pharmacy"}})
+    dataset = tmp_path / "calibration.jsonl"
+    dataset.write_text("".join(json.dumps(record) + "\n" for record in records))
+    command = ["calibrate", str(agent.root), "--slot", "router", "--variant", "llm"]
+    assert main([*command, "--dataset", str(dataset)]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "calibration case c19: " in err
+    assert "Pharmacy" not in err and REFILL not in err
+    assert gateway == []  # no call was paid for
+    assert not (agent.root / "models/router-llm-calibration.json").exists()
+    # The same dataset with the typo fixed is fitted.
+    records[-1]["labels"]["destination"] = "pharmacy"
+    dataset.write_text("".join(json.dumps(record) + "\n" for record in records))
+    assert main([*command, "--dataset", str(dataset)]) == 0
+    assert len(gateway) == 20
+    assert (agent.root / "models/router-llm-calibration.json").exists()
+
+
 @pytest.mark.parametrize(
     ("status", "code"),
     [
