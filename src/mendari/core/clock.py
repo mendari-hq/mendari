@@ -153,9 +153,43 @@ def local_date(timestamp: str, tz: ZoneInfo | None = None) -> str:
 
 
 def seconds_until_tomorrow() -> int:
-    """Whole seconds until the next local midnight, when daily budgets and quotas start over
-    (at least 1: a `Retry-After`)."""
-    now = utc_now().astimezone(zone())
-    midnight = datetime.combine(now.date() + timedelta(days=1), time(), tzinfo=zone())
-    # In UTC: the same zone on both sides would subtract wall-clock times, wrong on DST days.
-    return max(1, math.ceil((midnight.astimezone(UTC) - now.astimezone(UTC)).total_seconds()))
+    """Whole seconds until the local day changes, when daily budgets and quotas start over (at
+    least 1: a `Retry-After`): until the next local midnight, or where a zone's clock is moved
+    across one, until the day really changes (`next_day`)."""
+    now = utc_now()
+    return max(1, math.ceil((next_day(now, zone()) - now).total_seconds()))
+
+
+def next_day(now: datetime, tz: ZoneInfo) -> datetime:
+    """The first instant after `now` (aware) at which the local date in `tz` is a later one than
+    it is at `now`, in UTC. Most days that is the next local midnight. A midnight that comes
+    twice, the clock put back across it (Antarctica/Casey, 2010-03-04: 02:00 put back to 23:00
+    of the day before), is the one still to come; one that never comes, the clock put forward
+    over it (America/Sao_Paulo, 2018-11-04: 00:00 to 01:00; Pacific/Apia skipped 2011-12-30),
+    is the instant the clock moves."""
+    today = now.astimezone(tz).date()
+    midnight = datetime.combine(today + timedelta(days=1), time())
+    # The instants that read `midnight` with the offset before and after a change (one, on a
+    # day with none): `fold` picks which (PEP 495).
+    readings = sorted({midnight.replace(tzinfo=tz, fold=fold).astimezone(UTC) for fold in (0, 1)})
+    if all(_wall(reading, tz) != midnight for reading in readings):
+        return _offset_change(readings[0], readings[-1], tz)  # never read: the clock skips it
+    return next((reading for reading in readings if reading > now), readings[-1])
+
+
+def _wall(instant: datetime, tz: ZoneInfo) -> datetime:
+    """What a clock in `tz` reads at `instant`, without its zone."""
+    return instant.astimezone(tz).replace(tzinfo=None)
+
+
+def _offset_change(before: datetime, after: datetime, tz: ZoneInfo) -> datetime:
+    """The instant between `before` and `after` (UTC, a whole number of seconds apart) at which
+    `tz`'s offset from UTC changes: found to the second, as every change falls on one."""
+    offset = before.astimezone(tz).utcoffset()
+    while after - before > timedelta(seconds=1):
+        middle = before + timedelta(seconds=(after - before) // timedelta(seconds=2))
+        if middle.astimezone(tz).utcoffset() == offset:
+            before = middle
+        else:
+            after = middle
+    return after
