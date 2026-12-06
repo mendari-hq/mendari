@@ -75,9 +75,14 @@ from mendari.server import security_log
 Mode = Literal["on", "log", "off"]
 _UNITS = {"s": 1, "min": 60, "h": 3600}
 _RATE = re.compile(r"^(\d+)/(\d*)(s|min|h)(?::(\d+))?$")
-# Every this many takes, an instance purges up to PURGE_BATCH empty buckets.
+# Every this many takes, an instance purges up to PURGE_BATCH buckets that have been empty for
+# PURGE_MARGIN_MS. A bucket empty again is the same as none, but only to a clock that has reached
+# that instant: purged by an instance whose clock runs ahead of another's, it would give the other
+# its burst again. The margin is the most two instances' clocks may differ before a purge adds to
+# what a bucket admits.
 PURGE_EVERY = 100
 PURGE_BATCH = 100
+PURGE_MARGIN_MS = 60_000
 
 
 @dataclass(frozen=True)
@@ -90,8 +95,10 @@ class Rate:
 
     @property
     def interval_ms(self) -> int:
-        """The time one request uses up: a bucket refills one request per interval."""
-        return max(1, round(self.seconds * 1000 / self.count))
+        """The time one request uses up: a bucket refills one request per interval. Rounded up
+        to the millisecond, so that a bucket never admits more than `count` a `seconds` past its
+        burst (`700/s` rounded to 1 ms admitted 1,000 a second); the defaults divide exactly."""
+        return -(-self.seconds * 1000 // self.count)
 
     @property
     def tolerance_ms(self) -> int:
@@ -443,7 +450,7 @@ class Limiter:
             self._takes += 1
             due = self._takes % PURGE_EVERY == 0
         if due:
-            self.store.rate_purge(now, PURGE_BATCH)
+            self.store.rate_purge(now - PURGE_MARGIN_MS, PURGE_BATCH)
 
 
 def _now_ms() -> int:
