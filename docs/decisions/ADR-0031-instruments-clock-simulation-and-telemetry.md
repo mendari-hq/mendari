@@ -266,7 +266,12 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   and positions only (`server/errors.py` `own_words`). One kind of body is not a caller's value
   in this sense: an agent's own files. The answer that says why an edited version does not
   load names what is wrong in them, as a compiler does (the store looks for PHI in a version's
-  files before it keeps any), and the marker goes in every other place of that body.
+  files before it keeps any), and the marker goes in every other place of that body. And one
+  answer names a query's key: a FHIR search asked to be strict (`Prefer: handling=strict`) says
+  which search parameter it does not know, at most 64 characters of it, as FHIR's servers do
+  (that name is how such a client learns which parameter was refused; without the header the
+  parameter is passed over). The test asks every search so, and holds the allowance by name:
+  every search uses it, and nothing else may.
 - **The corpus** (`tests/fixtures/contract/`). Each request, or the few in a row, that once got
   an answer the contract forbids is kept with its fix and asked every time.
 
