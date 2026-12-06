@@ -20,6 +20,7 @@ run mounts each with a function of its own.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import math
 import os
@@ -976,6 +977,7 @@ def create_app(
         alerts=alerts,
         ehrs=ehrs,
         chain_broken=chain_broken,
+        status_org=status_org,
     )
 
     add_console_pages(app, auth, page=page, reference=reference, reference_csp=reference_csp)
@@ -1063,7 +1065,14 @@ def quota_alert(alerts: AlertSettings | None, store: AuditStore) -> QuotaReached
         if left is None:
             post()
             return
-        posting = threading.Thread(target=post, name="mendari-quota-alert", daemon=True)
+        # A thread starts with no context of its own: run the post in this one's copy, so that
+        # the alert carries the trace it was posted for (`traceparent`), as one posted inline.
+        posting = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(post,),
+            name="mendari-quota-alert",
+            daemon=True,
+        )
         posting.start()
         posting.join(max(left - WAIT_ROOM_S, 0.0))
 

@@ -472,6 +472,49 @@ def test_the_command_tells_the_deployment_or_one_organization(
         assert "--days is 1 to 90" in capsys.readouterr().err
 
 
+def test_the_deployment_s_figures_leave_out_the_status_organization(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status checks' synthetic decisions (MENDARI_STATUS_ORG) wait in review forever: the
+    deployment's figures leave that organization out and say so; asked for, it has its own."""
+    monkeypatch.setenv("MENDARI_STATUS_ORG", "south")
+    db = tmp_path / "mendari.db"
+    with AuditStore(db) as store, at(NOW):
+        put(
+            store,
+            [
+                made(EDGES_MS[-1] + HOUR_MS, "AUTO", 10.0, 0, False, "north"),
+                made(EDGES_MS[0] + HOUR_MS, "HUMAN_REVIEW", 2.0, 0, True, "south"),
+                made(EDGES_MS[-1] + 2 * HOUR_MS, "HUMAN_REVIEW", 2.0, 0, True, "south"),
+            ],
+        )
+
+    def slo_of(*argv: str) -> dict[str, Any]:
+        with at(NOW):
+            assert main(["system", "slo", "--db", str(db), *argv]) == 0
+        told: dict[str, Any] = json.loads(capsys.readouterr().out)
+        return told
+
+    every = slo_of()
+    assert (every["scope"], every["excluded"]) == ("deployment", ["south"])
+    assert [day["decisions"] for day in every["daily"]][-5:] == [0, 0, 0, 0, 1]
+    assert every["daily"][-1]["outcomes"]["HUMAN_REVIEW"] == 0
+    assert every["daily"][-1]["latency_ms"]["p50"] == 10.0
+    assert every["review"] == {"pending": 0, "oldest_at": None, "waited_minutes": None}
+    south = slo_of("--org", "south")
+    assert (south["scope"], south["excluded"]) == ("organization", [])
+    assert [day["decisions"] for day in south["daily"]][-5:] == [1, 0, 0, 0, 1]
+    assert south["review"]["pending"] == 2
+    with TestClient(create_app(db_path=str(db))) as client, at(NOW):
+        answer = client.get("/api/system/slo")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["excluded"] == ["south"] and answer.json()["review"]["pending"] == 0
+    capsys.readouterr()  # what the server said as it started
+    monkeypatch.delenv("MENDARI_STATUS_ORG")
+    everyone = slo_of()
+    assert everyone["excluded"] == [] and everyone["review"]["pending"] == 2
+
+
 def test_open_mode_answers_with_the_deployment_s_figures(db_target: str) -> None:
     with TestClient(create_app(db_path=db_target)) as client:
         answer = client.get("/api/system/slo", params={"days": 3})

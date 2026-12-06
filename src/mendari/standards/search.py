@@ -366,7 +366,10 @@ def _criterion(
     if "." in name:  # search.html 3.1.1.4.4: an unsupported modifier (or chain) SHALL be refused
         return [_issue("not-supported", f"{param.name}: chained parameters are not supported")]
     if modifier and modifier not in param.modifiers:
-        return [_issue("not-supported", f"{param.name}: :{_shown(modifier)} is not supported")]
+        # By what the parameter takes, never the modifier sent (ADR-0031, section 3).
+        takes = ", ".join(f":{one}" for one in sorted(param.modifiers))
+        said = f"takes only {takes}" if takes else "takes no modifier"
+        return [_issue("not-supported", f"{param.name}: this modifier is not supported ({said})")]
     try:
         values = tuple(_values(param, modifier or None, raw_value))
     except ValueError as error:

@@ -1932,15 +1932,18 @@ def cmd_system_slo(args: argparse.Namespace) -> int:
     decisions, availability, latency percentiles, outcomes and monitoring, the review backlog,
     and the audit chain's continuity, as `GET /api/system/slo` answers them. Every
     organization's, the chain's last event with them; with `--org`, that organization's, and
-    the chain's last event left out, as the route leaves it out for an organization."""
+    the chain's last event left out, as the route leaves it out for an organization. Every
+    organization's but the status checks' (`MENDARI_STATUS_ORG`, named under `excluded`),
+    whose synthetic decisions wait in review for ever; `--org` names it for its own."""
     from mendari.core import slo
+    from mendari.settings import status_org
 
     if not 1 <= args.days <= slo.MAX_DAYS:
         raise MendariError(f"--days is 1 to {slo.MAX_DAYS}")
     with _read_store(args.db) as store, contextlib.ExitStack() as acting:
         if args.org is not None:
             acting.enter_context(tenancy.acting_for(args.org))
-        _print_json(store.daily_service_levels(args.days))
+        _print_json(store.daily_service_levels(args.days, status_org=status_org()))
     return 0
 
 

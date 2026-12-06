@@ -167,7 +167,7 @@ def test_link_refuses_unknown_ids_before_shadow_conflicts() -> None:
     missing = str(uuid.uuid4())
     with pytest.raises(AgentNotFoundError) as caught:
         workflow_runs.link((A, missing), A, [shadow_row], digest=DIGEST, shadow=False)
-    assert str(caught.value) == f"unknown decision {missing}"
+    assert str(caught.value) == "after[1] names no decision this agent may follow"
 
 
 def test_link_takes_every_decision_it_follows_and_no_other_branch() -> None:

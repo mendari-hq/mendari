@@ -26,8 +26,10 @@ are. What a deployer or a caller may notice:
   decisions that await a person and how long the oldest has waited, and the audit chain's last
   event, its last verification and checkpoint, and how they ended. Signed in, the decisions,
   the backlog and the monitoring are the caller's organization's, and the chain's last event is
-  left out; the command line gives the deployment's, or one organization's with `--org`. Counts,
-  times and fixed codes only: no input, note, id or hash.
+  left out; the command line gives the deployment's, or one organization's with `--org`. The
+  deployment's leave out the status checks' organization (`MENDARI_STATUS_ORG`), whose
+  synthetic decisions wait in review for ever, and name it under `excluded`. Counts, times and
+  fixed codes only: no input, note, decision's id or hash.
 - **Traces and metrics, to whoever listens** (`docs/deploying-with-phi.md`, *Traces and
   metrics*): four spans (a request, a decision, a provider's slot, an exclusive session of the
   store) and eight instruments, through the OpenTelemetry API, each attribute from an
@@ -37,7 +39,8 @@ are. What a deployer or a caller may notice:
 - **A caller's `traceparent` is followed and passed upstream**: to an agent's service, a model
   provider, a FHIR server, an EHR's and an identity provider's token and key endpoints, and the
   alert webhook. Those calls carry a new header when the request came with one or an SDK
-  listens. A caller's `tracestate` is never read or passed on.
+  listens. A caller's `tracestate` is never read or passed on. A quota alert posted from a job's
+  slice or a stop's drain, on a thread of its own, carries the same trace as one posted inline.
 - **FastAPI's own OpenTelemetry telemetry is off** in the engine and the registry. A deployment
   that had set a global SDK got FastAPI's request spans, with the raw path and query string,
   and its log records of unhandled exceptions with their messages: it now gets Mendari's spans
@@ -59,8 +62,13 @@ are. What a deployer or a caller may notice:
     here: ...`, and no resource type), an edit's file (`files[0]: not a file of this version`),
     a promotion's report (`reports[0] is not this organization's evaluation of this version`),
     a job's dataset and variants (`declares no dataset of that name (it has ...)`, `has no such
-    variant in such a slot (it has ...)`), and a launch's focus (`this agent decides about a
-    Patient: name one as Patient/<id>`);
+    variant in such a slot (it has ...)`), a launch's focus (`this agent decides about a
+    Patient: name one as Patient/<id>`), a decision's `after` (or `X-Mendari-After`) that names
+    no decision (by its place, `after[0] names no decision this agent may follow`), a CDS hook's
+    prefetch key holding another Patient (named only when the service declares it), a publisher
+    token's namespace (`this organization has no such namespace`), and a FHIR search's
+    unsupported modifier (`status: this modifier is not supported (takes no modifier)`, strict or
+    not);
   - a validation error's `loc` holds the route's own names only: a key the route's model does
     not take, or a key of a map, is left out; the place (`body`, `query`, `path`) and positions
     stay.

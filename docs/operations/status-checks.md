@@ -59,7 +59,9 @@ retention removes it with the input. So give the key:
   monitoring view. Something like `status`, and nothing else in it. Two things still count it
   with everyone: `mendari monitor` without `--org` (all organizations together; the scheduled
   monitor and `--each-org` leave it out once `MENDARI_STATUS_ORG` names it), and the
-  deployment's daily call budgets;
+  deployment's daily call budgets. The deployment's service levels (`mendari system slo`
+  without `--org`, and `GET /api/system/slo` in open mode) leave it out once
+  `MENDARI_STATUS_ORG` names it, and say so under `excluded`;
 - **the decide scope only**: `role` `service` with `scope`
   `https://mendari.co/fhir/scope/decide`. It can then decide and list the agents, and nothing
   else.

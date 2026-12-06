@@ -201,7 +201,9 @@ class _Statistics(_Base):
             "override_clusters": top_clusters,
         }
 
-    def daily_service_levels(self, days: int = slo.DEFAULT_DAYS) -> dict[str, Any]:
+    def daily_service_levels(
+        self, days: int = slo.DEFAULT_DAYS, *, status_org: str | None = None
+    ) -> dict[str, Any]:
         """How each of the last `days` local days went (1 to `slo.MAX_DAYS`), and the review
         backlog and the audit chain's continuity as they stand: `core/slo.py` says what each
         measure is. The decisions, the backlog and the monitoring are the organization's this
@@ -209,9 +211,16 @@ class _Statistics(_Base):
         jobs are the deployment's, and its last event is told only with the deployment's
         figures, being a count of every organization's events. Read in one snapshot, from
         existing tables: counts, outcomes, latencies, times and fixed codes, never an input, an
-        id or a hash."""
+        id or a hash. The deployment's figures leave out `status_org`, the organization the
+        status checks decide in (`MENDARI_STATUS_ORG`), whose synthetic decisions wait in
+        review for ever, and name it under `excluded`; asked for, it has its own figures."""
         slo.checked_days(days)
         scope, scoped = _scope()
+        organization = bool(scoped)
+        excluded: list[str] = []
+        if not organization and status_org is not None:
+            excluded.append(status_org)
+            scope, scoped = "(d.org IS NULL OR d.org <> ?)", (status_org,)
         zone, now = clock.zone(), clock.utc_now()
         today = now.astimezone(zone).date()
         window = slo.local_days(today, days, zone)
@@ -262,7 +271,7 @@ class _Statistics(_Base):
             )
             head = (
                 None
-                if scoped
+                if organization
                 else db.one("SELECT seq, created_at FROM audit_events ORDER BY seq DESC LIMIT 1")
             )
         assert backlog is not None
@@ -277,7 +286,8 @@ class _Statistics(_Base):
         return {
             "generated_at": now.isoformat(timespec="milliseconds"),
             "zone": zone.key,
-            "scope": "organization" if scoped else "deployment",
+            "scope": "organization" if organization else "deployment",
+            "excluded": excluded,
             "days": days,
             "daily": slo.daily(
                 window, counts, percentiles, monitored, monitored_from=monitored_from
