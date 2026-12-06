@@ -6,8 +6,8 @@ Python 3.11+ · uv · pydantic v2 · FastAPI · SQLite (local) or Postgres (Verc
 
 ```bash
 uv sync                                   # install (dev group included)
-uv run pytest -n 6                        # full suite, about 8,500 tests; warnings are errors
-uv run pytest -m core                     # the edit loop, about a minute: manifest loading, decisions, policy and its caps, actions, audit
+uv run pytest -n 6                        # full suite, about 11,500 tests; warnings are errors
+uv run pytest -m core -n 2                # the edit loop, 1,115 tests in half a minute (only its files are collected): manifest loading, decisions, policy and its caps, actions, audit
 uv run pytest tests/test_<area>.py        # and the file for what you changed (not with -m core, which filters it)
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
@@ -170,9 +170,10 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   docstring; `tests/test_caps_together.py`).
 - **A workflow run only lowers automation** (ADR-0030): linking a decision with `after` joins the
   workflow run of those earlier decisions (`core/workflow_runs.py`, measured by mutation with
-  `core/policy.py` and `core/spec.py`). Its cap is `apply_policy`'s step 9 (last): any earlier
-  decision in the run that waits for a person, was blocked, or was made by another version of the
-  agent lowers `AUTO` to `HUMAN_REVIEW`, and nothing lifts it. Shadow runs record `held_from` and
+  `core/policy.py` and `core/spec.py`). Its cap is `apply_policy`'s step 9 (last): any decision
+  it follows through `after` (the transitive closure, not every earlier decision of the run) that
+  waits for a person, was blocked, or was made by another version of the agent lowers `AUTO` to
+  `HUMAN_REVIEW`, and nothing lifts it. Shadow runs record `held_from` and
   never mix with live runs (`409`); `GET /api/workflow-runs/{decision_id}` and
   `#workflow-run/<id>` show ids and states only; served FHIR `Task`s carry `groupIdentifier` and
   search by `group-identifier` (which scoped credentials use).

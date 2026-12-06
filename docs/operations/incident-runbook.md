@@ -157,7 +157,7 @@ the holds, the keys and the memberships are all in it.
 
 | Database | Back up | Restore |
 |---|---|---|
-| SQLite | `sqlite3 var/mendari.db ".backup 'mendari-backup.db'"` (consistent while the server runs) | stop the server, then move `var/mendari.db`, `var/mendari.db-wal` and `var/mendari.db-shm` aside together and keep them (they are the incident's database: a crashed server leaves the last two, which SQLite would otherwise replay onto the backup), then copy the backup to `var/mendari.db` |
+| SQLite | `sqlite3 var/mendari.db ".backup 'mendari-backup.db'"` (consistent while the server runs) | stop the server, then move `var/mendari.db`, `var/mendari.db-wal` and `var/mendari.db-shm` aside together and keep them (they are the incident's database: a running server keeps the last two beside it, the -wal holding commits not yet in the file, and a crashed one leaves them, which SQLite would otherwise replay onto the backup), then copy the backup to `var/mendari.db` |
 | Postgres | `pg_dump --format=custom --file mendari.dump "$DATABASE_URL"` | into an empty database: `pg_restore --no-owner --dbname "$RESTORE_URL" mendari.dump` |
 | Neon (the hosted deployment) | Neon keeps the database's history | create a **new branch** from a point in time and use its direct (unpooled) address as `$RESTORE_URL` for the steps below; only then point the deployment's `DATABASE_URL` at it and redeploy. Never restore the branch `DATABASE_URL` serves in place while the deployment runs: it would serve the restored rows (keys revoked since, holds set since: gone) before anything below is done. If you must, pause the deployment first |
 

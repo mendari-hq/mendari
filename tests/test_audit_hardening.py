@@ -20,8 +20,6 @@ from tests.support.timing import time_bound
 ROOT = Path(__file__).parents[1]
 DASHBOARD = ROOT / "src" / "mendari" / "dashboard"
 
-pytestmark = pytest.mark.core
-
 
 def test_every_dashboard_icon_reference_exists_in_sprite() -> None:
     """Every icon("...") / emptyState({ icon: "..." }) / #i-... reference resolves to a symbol."""

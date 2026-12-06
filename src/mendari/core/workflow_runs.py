@@ -3,8 +3,10 @@
 
 Pure functions, measured with `core/policy.py` and `core/spec.py` by branch coverage and
 mutation testing. A decision with `after` joins the workflow run of the decisions it names; its
-automation is capped whenever anything earlier in that run waits for a person, was blocked, or
-was made by another version of the agent.
+automation is capped whenever a decision it follows through `after` (the transitive closure: the
+decisions it names, the ones they name, and so on) waits for a person, was blocked, or was made
+by another version of the agent. A decision of the run it does not follow, however earlier,
+caps nothing.
 """
 
 from __future__ import annotations

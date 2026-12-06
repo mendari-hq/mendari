@@ -40,7 +40,13 @@ where RE2 would read the same characters differently:
 
 What RE2 cannot run is refused with what to write instead (`Unsupported`): lookahead and
 lookbehind, back references, conditional groups, atomic groups and possessive quantifiers, and a
-`$` (not multi-line) with more of the pattern after it (`pain$\W` finds "pain\n" in `re`).
+`$` (not multi-line) with more of the pattern after it (`pain$\W` finds "pain\n" in `re`). So
+is what it would run otherwise than `re` reads it: a `\B` where the text may be empty (`re`
+finds none in an empty text before Python 3.14, RE2 does), and a class that `(?a:...)` makes
+match more than in Unicode (`(?a:\S)`, which `re`'s own search reads as Unicode where a pattern
+begins with it, and its match as ASCII). A negatable rule's pattern (of an agent with negation
+cues), whose matches are read one after another, is held to more (`each_match`): every match
+`re` finds, RE2 starts at the same place.
 
 `size` is how much of RE2's work a pattern can make on each character of a text
 (`core/caps.py` caps a bounded agent's total). `copies` is how many parts a pattern is written
@@ -88,7 +94,34 @@ def translate(pattern: str, flags: int = 0) -> str:
     would be written out as more than `MAX_WRITTEN` characters."""
     tree = _parsed(pattern, flags)
     _ends(list(tree), tree.state.flags)
-    return _Writer().sequence(list(tree), tree.state.flags)
+    written = _Writer().sequence(list(tree), tree.state.flags)
+    # After the writer, which refuses what RE2 cannot run at all (lookaround, an atomic group, a
+    # possessive count): what follows reads such an item as matching nothing.
+    _non_boundaries(list(tree))
+    _scoped_ascii(list(tree), tree.state.flags, bool(tree.state.flags & _c.SRE_FLAG_ASCII))
+    return written
+
+
+def each_match(pattern: str, flags: int = 0) -> str | None:
+    """Why the matches of `pattern`, read one after another (`finditer`: the rules provider
+    reads where each starts, `providers/rules.py` `_matches`), may start in other places on
+    RE2 than on `re`, or None; also None for a pattern `re` refuses or RE2 cannot run
+    (`translate` says why).
+    After an empty match `re` looks again at the same place for a longer one, RE2 a character
+    on; a count of what may match nothing ends its match elsewhere on RE2; and `re`'s `$` stops
+    before a newline that ends the text, where RE2's takes it. A pattern with none of these
+    starts its matches where `re` starts them."""
+    try:
+        translate(pattern, flags)
+        tree = _parsed(pattern, flags)
+        items = list(tree)
+        if _least(items) == 0:
+            return _MAY_MATCH_NOTHING
+        if _counts_nothing(items):
+            return _COUNTS_NOTHING
+        return _END_IN_A_RULE if _ends_at_newline(items, tree.state.flags) else None
+    except (re.error, OverflowError, RecursionError, ValueError):
+        return None
 
 
 def size(pattern: str, flags: int = 0) -> int:
@@ -680,6 +713,165 @@ def _ends(items: Sequence[Item], flags: int, followed: bool = False) -> None:
                 _ends(list(alternative), flags, after)
         elif name in _REPEATS:
             _ends(list(av[2]), flags, after or av[1] > 1)  # a copy may follow another
+
+
+_EMPTY_TEXT = (
+    "uses \\B where the text may be empty, which RE2 (the engine agents from a registry or a "
+    "store run on) reads differently: re finds no \\B in an empty text (before Python 3.14), "
+    "RE2 does; write it beside a character the pattern must match there (\\Bitis, not "
+    f"\\B(?:itis)?) ({_GUIDE})"
+)
+
+
+def _least(items: Sequence[Item]) -> int:
+    """The fewest characters `items` match, one after another: anchors and boundaries none."""
+    total = 0
+    for op, av in items:
+        name = str(op)
+        if name in _SINGLE:
+            total += 1
+        elif name == "SUBPATTERN":
+            total += _least(list(av[3]))
+        elif name == "BRANCH":
+            total += min(_least(list(a)) for a in av[1])
+        elif name in _REPEATS:
+            total += av[0] * _least(list(av[2]))
+    return total
+
+
+def _non_boundaries(items: Sequence[Item]) -> None:
+    """Refuse a `\\B` that may be met in an empty text: everything around it in `items` may
+    match nothing, and `items` are the whole pattern or, where that holds of them too, a
+    group's, an alternative's or a count's copy (the other copies may match nothing). `re`
+    finds no `\\B` there before Python 3.14 (3.14's does), and RE2 does, so `\\B`, `a*\\B`
+    and `\\B|x` match an empty text on RE2 only."""
+    least = [_least([item]) for item in items]
+    for index, (op, av) in enumerate(items):
+        if any(least[:index]) or any(least[index + 1 :]):
+            continue
+        name = str(op)
+        if name == "AT" and str(av) == "AT_NON_BOUNDARY":
+            raise Unsupported(_EMPTY_TEXT)
+        if name == "SUBPATTERN":
+            _non_boundaries(list(av[3]))
+        elif name == "BRANCH":
+            for alternative in av[1]:
+                _non_boundaries(list(alternative))
+        elif name in _REPEATS:
+            _non_boundaries(list(av[2]))  # the other copies may match nothing
+
+
+_SCOPED_ASCII = (
+    "uses \\S, \\W or \\D (or a class that leaves out \\s, \\w or \\d) inside (?a:...), "
+    "which re does not read one way: where the pattern begins with such a class, re's search "
+    "reads it as Unicode (\\S never matching a no-break space), and RE2 as ASCII; put (?a) at "
+    f"the start of the whole pattern instead, or list the characters ({_GUIDE})"
+)
+
+
+def _scoped_ascii(items: Sequence[Item], flags: int, whole: bool) -> None:
+    """Refuse a class that `(?a:...)` makes match more than it does in Unicode (`\\S`, `\\W`,
+    `\\D`, `[^\\s]`) where the whole pattern is not ASCII (`whole`): `re` itself reads it two
+    ways, ASCII where it matches and Unicode where its search skips to where a match may begin
+    (`re.search(r"(?a:\\S)", "\\xa0")` finds nothing, `re.match` matches)."""
+    for op, av in items:
+        name = str(op)
+        if name == "IN" and flags & _c.SRE_FLAG_ASCII and not whole and _wider_in_ascii(av):
+            raise Unsupported(_SCOPED_ASCII)
+        if name == "SUBPATTERN":
+            _, added, removed, inner = av
+            _scoped_ascii(list(inner), (flags | added) & ~removed, whole)
+        elif name == "BRANCH":
+            for alternative in av[1]:
+                _scoped_ascii(list(alternative), flags, whole)
+        elif name in _REPEATS:
+            _scoped_ascii(list(av[2]), flags, whole)
+
+
+# The characters whose class depends on ASCII: each is in no category of `re`'s ASCII classes,
+# and in these of its Unicode ones (a digit outside ASCII, as "٣"; another letter, as "é"; a
+# space outside ASCII's six, as "\\xa0" or "\\x1c"). Every other character is in the same
+# categories either way.
+_UNICODE_ONLY = ({"DIGIT", "WORD"}, {"WORD"}, {"SPACE"})
+
+
+def _wider_in_ascii(members: Any) -> bool:
+    """Whether a class (an IN's members) matches a character in ASCII that it does not in
+    Unicode: the class whole, its categories weighed together (`\\S`, `[^\\s]` are wider in
+    ASCII; `[^\\W\\d]`, `[\\S\\s]` are not). Its characters and ranges are the same
+    either way, and taken to hold none of those characters: a class that lists them all is
+    refused too."""
+    negated = any(str(kind) == "NEGATE" for kind, _ in members)
+    categories = [
+        str(value).removeprefix("CATEGORY_") for kind, value in members if str(kind) == "CATEGORY"
+    ]
+    for unicode_only in _UNICODE_ONLY:
+        in_unicode = any(_in_category(name, unicode_only) for name in categories)
+        in_ascii = any(_in_category(name, set()) for name in categories)
+        if (in_unicode and not in_ascii) if negated else (in_ascii and not in_unicode):
+            return True
+    return False
+
+
+def _in_category(name: str, holding: set[str]) -> bool:
+    """Whether a character in the categories `holding` is in category `name` (`DIGIT`,
+    `NOT_SPACE`)."""
+    return (name.removeprefix("NOT_") in holding) != name.startswith("NOT_")
+
+
+_MAY_MATCH_NOTHING = (
+    "may match no characters at all (as a*, \\b or (?:x)? alone do), which RE2 (the engine "
+    "agents from a registry or a store run on) reads differently: after an empty match re looks "
+    "again at the same place, RE2 a character on, so the rule's matches, and which of them a "
+    "negation cue comes before, differ; make it match at least one character (a+, not a*) "
+    f"({_GUIDE})"
+)
+_COUNTS_NOTHING = (
+    "repeats something that may match no characters (as (?:a?)+b or (?:\\s*,?)+pain do), "
+    "which RE2 (the engine agents from a registry or a store run on) reads differently: it ends "
+    "such a match in another place than re does, so the rule's next match, and which of them a "
+    "negation cue comes before, differ; repeat what must match (a*b, [\\s,]*pain) "
+    f"({_GUIDE})"
+)
+_END_IN_A_RULE = (
+    "uses $ in a rule, which RE2 (the engine agents from a registry or a store run on) reads "
+    "differently: re's $ stops before a newline that ends the text, RE2's takes it, so the "
+    "rule's next match, and which of them a negation cue comes before, differ; write \\Z for "
+    f"the end of the text, or \\n?\\Z for the end or a newline that ends it ({_GUIDE})"
+)
+
+
+def _counts_nothing(items: Sequence[Item]) -> bool:
+    """Whether a count of more than one copy (`*`, `+`, `{2,5}`) holds what may match nothing."""
+    for op, av in items:
+        name = str(op)
+        if name in _REPEATS:
+            body = list(av[2])
+            if (av[1] > 1 and _least(body) == 0) or _counts_nothing(body):
+                return True
+        elif (name == "SUBPATTERN" and _counts_nothing(list(av[3]))) or (
+            name == "BRANCH" and any(_counts_nothing(list(a)) for a in av[1])
+        ):
+            return True
+    return False
+
+
+def _ends_at_newline(items: Sequence[Item], flags: int) -> bool:
+    """Whether a `$` (not multi-line) is among `items`."""
+    for op, av in items:
+        name = str(op)
+        if name == "AT" and str(av) == "AT_END" and not flags & _c.SRE_FLAG_MULTILINE:
+            return True
+        if name == "SUBPATTERN":
+            _, added, removed, inner = av
+            if _ends_at_newline(list(inner), (flags | added) & ~removed):
+                return True
+        elif name == "BRANCH":
+            if any(_ends_at_newline(list(a), flags) for a in av[1]):
+                return True
+        elif name in _REPEATS and _ends_at_newline(list(av[2]), flags):
+            return True
+    return False
 
 
 def _at(av: Any, flags: int) -> str:

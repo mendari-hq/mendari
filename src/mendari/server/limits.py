@@ -48,8 +48,11 @@ mode, comma-separated: `MENDARI_RATE_LIMITS=on,decide=1200/min:200,evaluate=20/h
 (`count/[n]unit[:burst]`, unit `s`, `min` or `h`). A bad value fails at startup.
 
 **The algorithm** is GCRA, one statement on one row per bucket (`AuditStore.rate_take`): a
-bucket admits `burst` requests at once and then one every `period / count`, with no burst at
-window edges, constant storage and an exact `Retry-After`. A weighted take (`cost` requests at
+bucket admits `burst` requests at once and then one every `period / count` rounded up to a
+whole millisecond (`Rate.interval_ms`), with no burst at window edges, constant storage and an
+exact `Retry-After`. So a rate whose count does not divide its period in milliseconds is held
+lower than written (`700/s` refills every 2 ms: 500 a second), and none admits more than 1,000
+a second; health shows the rate as set. A weighted take (`cost` requests at
 once) is admitted whole or not at all, and never more than the burst. Buckets are named by
 class and key, never by a secret: `decide|key:<id>`, `decide|ehr:<hash>`, `signin|ip:<address>`.
 """
@@ -74,10 +77,15 @@ from mendari.server import security_log
 
 Mode = Literal["on", "log", "off"]
 _UNITS = {"s": 1, "min": 60, "h": 3600}
-_RATE = re.compile(r"^(\d+)/(\d*)(s|min|h)(?::(\d+))?$")
-# Every this many takes, an instance purges up to PURGE_BATCH empty buckets.
+_RATE = re.compile(r"^(\d+)/(\d*)(s|min|h)(?::(\d+))?\Z")
+# Every this many takes, an instance purges up to PURGE_BATCH buckets that have been empty for
+# PURGE_MARGIN_MS. A bucket empty again is the same as none, but only to a clock that has reached
+# that instant: purged by an instance whose clock runs ahead of another's, it would give the other
+# its burst again. The margin is the most two instances' clocks may differ before a purge adds to
+# what a bucket admits.
 PURGE_EVERY = 100
 PURGE_BATCH = 100
+PURGE_MARGIN_MS = 60_000
 
 
 @dataclass(frozen=True)
@@ -90,8 +98,10 @@ class Rate:
 
     @property
     def interval_ms(self) -> int:
-        """The time one request uses up: a bucket refills one request per interval."""
-        return max(1, round(self.seconds * 1000 / self.count))
+        """The time one request uses up: a bucket refills one request per interval. Rounded up
+        to the millisecond, so that a bucket never admits more than `count` a `seconds` past its
+        burst (`700/s` rounded to 1 ms admitted 1,000 a second); the defaults divide exactly."""
+        return -(-self.seconds * 1000 // self.count)
 
     @property
     def tolerance_ms(self) -> int:
@@ -124,11 +134,11 @@ DEFAULT_RATES: dict[str, Rate] = {
 # aggregate read about an agent, made for a meeting and not for polling).
 _EXPORTS = re.compile(
     r"^/api/(audit/(administrative/)?export/fhir"
-    r"|agents/[^/]+/[^/]+/(feedback/export|committee-packet))$"
+    r"|agents/[^/]+/[^/]+/(feedback/export|committee-packet))\Z"
 )
-_OUTBOUND = re.compile(r"^/api/(hub/(search|agents/[^/]+/[^/]+)|connections/[^/]+/[^/]+/check)$")
+_OUTBOUND = re.compile(r"^/api/(hub/(search|agents/[^/]+/[^/]+)|connections/[^/]+/[^/]+/check)\Z")
 # Where an agent's connection is set: setting its address looks its name up.
-_CONNECTION = re.compile(r"^/api/connections/[^/]+/[^/]+$")
+_CONNECTION = re.compile(r"^/api/connections/[^/]+/[^/]+\Z")
 
 
 @dataclass(frozen=True)
@@ -254,7 +264,7 @@ class DailyCapReached(RateLimited):
 # draft order (counted in its route, `DailyCap.charge`). Not what only needs the permission
 # (acknowledging the notice, or asking about an action of a decision made).
 _DECIDES = re.compile(
-    r"^/(api/agents/[^/]+/[^/]+/(decide|fhir/decide)|fhir/\$decide|api/smart/decide)$"
+    r"^/(api/agents/[^/]+/[^/]+/(decide|fhir/decide)|fhir/\$decide|api/smart/decide)\Z"
 )
 
 
@@ -443,7 +453,7 @@ class Limiter:
             self._takes += 1
             due = self._takes % PURGE_EVERY == 0
         if due:
-            self.store.rate_purge(now, PURGE_BATCH)
+            self.store.rate_purge(now - PURGE_MARGIN_MS, PURGE_BATCH)
 
 
 def _now_ms() -> int:

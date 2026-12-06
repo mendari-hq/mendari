@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mendari import settings
 from mendari.core import clock
@@ -31,6 +32,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.db import read_back
 from mendari.core.decision import Decision
 from mendari.errors import AgentNotFoundError
+from mendari.server.asgi import Handled
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, read_body
 from mendari.server.backend_services import DISCOVERY_PATH, BackendSettings
 from mendari.server.errors import fhir_route, operation_outcome
@@ -262,8 +264,10 @@ def add_fhir_routes(
         request = decide_op.parse(payload)
         agent = agent_or_404(request.agent)
         if request.version is not None and request.version != agent.version:
+            # The caller's version is not repeated (ADR-0031 §3: no error repeats a value of
+            # the body), only the one served.
             raise AgentNotFoundError(
-                f"{agent.id} is served here at version {agent.version}, not {request.version}"
+                f"{agent.id} is served here at version {agent.version}, not the version asked for"
             )
         decision = decision_for(agent.id)
         focus = decide_op.focus_in(request.data, request.focus)
@@ -473,13 +477,15 @@ def add_fhir_routes(
 def add_fhir_media_types(app: FastAPI) -> None:
     """Mount the check of a FHIR request's media types."""
 
-    @app.middleware("http")
-    async def _fhir_media_types(request: Request, call_next: Any) -> Response:
+    async def _fhir_media_types(app_: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
         """FHIR routes speak FHIR R4 JSON only. Inside the guard, so sign-in answers first. The
         SMART configuration is plain JSON whatever the client accepts (SMART App Launch 2.2)."""
+        request = Request(scope, receive)
         if fhir_route(request.url.path) and request.url.path != DISCOVERY_PATH:
             refused = fhir_media_refusal(request)
             if refused is not None:
-                return refused
-        response: Response = await call_next(request)
-        return response
+                await refused(scope, receive, send)
+                return
+        await app_(scope, receive, send)
+
+    app.add_middleware(Handled, handle=_fhir_media_types)  # plain ASGI: `server/asgi.py`

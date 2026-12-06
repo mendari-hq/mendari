@@ -24,7 +24,6 @@ import binascii
 import json
 import os
 import re
-import unicodedata
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal, get_args
@@ -35,6 +34,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from mendari.core import clock
 from mendari.core.checkpoint import key_id as raw_key_id
 from mendari.core.checkpoint import public_text
+from mendari.core.text import unshown
 from mendari.errors import MendariError
 
 FORMAT = "mendari.yank/1"
@@ -68,7 +68,7 @@ def printable_line(text: str, limit: int) -> str | None:
     paragraph separators) would make it read as something else."""
     if len(text) > limit:
         return f"at most {limit} characters"
-    if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs") for c in text):
+    if unshown(text):
         return "one line of printable text"
     return None
 

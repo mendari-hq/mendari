@@ -8,7 +8,9 @@ the command prints the same report. Every grade and text is synthetic."""
 from __future__ import annotations
 
 import json
+import math
 import shutil
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ from mendari.evals.written import (
 )
 from mendari.providers.judge import Judge
 from tests.conftest import ROOT
+from tests.support.timing import time_bound
 
 MINI = ROOT / "tests" / "fixtures" / "mini-agents" / "written-mini"
 RUBRIC_SHA = "a" * 64
@@ -403,6 +406,52 @@ def test_a_floor_the_manifest_raised_is_the_one_decided_on() -> None:
     assert "36 are needed before a floor of 0.9" in stricter["validation"]["reasons"][0]
 
 
+def test_floors_laxer_than_the_ones_given_are_named() -> None:
+    """`laxer_floors`: what a round's closing and making hold a ledger's floors to (EV-2). A
+    minimum below, the judge-error ceiling above, or a floor missing or not a number."""
+    assert written.ENGINE_FLOORS == FLOORS
+    assert written.laxer_floors(FLOORS, written.ENGINE_FLOORS) == []
+    # Every close compares with it, so nothing that imports the module may loosen it.
+    with pytest.raises(TypeError):
+        written.ENGINE_FLOORS["agreement"] = 0.0  # type: ignore[index]
+    assert written.ENGINE_FLOORS["agreement"] == 0.6
+    stricter = {**FLOORS, "agreement": 0.9, "must_pass_recall": 0.95, "max_judge_errors": 0.0}
+    assert written.laxer_floors(stricter, written.ENGINE_FLOORS) == []
+    assert written.laxer_floors(FLOORS, stricter) == [
+        "agreement",
+        "must_pass_recall",
+        "max_judge_errors",
+    ]
+    for name, lax in (
+        ("agreement", 0.001),
+        ("must_pass_recall", 0.5),
+        ("max_judge_errors", 1.0),
+        ("min_paired", 1),
+        ("min_each_side", 0),
+        ("agreement", None),
+        ("min_paired", "50"),
+        ("min_each_side", True),
+        ("agreement", 10**400),
+    ):
+        assert written.laxer_floors({**FLOORS, name: lax}, written.ENGINE_FLOORS) == [name]
+    without = {key: value for key, value in FLOORS.items() if key != "min_paired"}
+    assert written.laxer_floors(without, written.ENGINE_FLOORS) == ["min_paired"]
+    assert written.laxer_floors(None, written.ENGINE_FLOORS) == list(FLOORS)
+
+
+@pytest.mark.parametrize("floor", [0.999999999999, math.nextafter(1.0, 0.0)])
+def test_a_must_not_fail_floor_next_to_one_is_decided_in_bounded_time(floor: float) -> None:
+    """The survey's case (EV-3): a manifest may raise `must_pass_recall` to any value under 1,
+    and `min_failures` walked to its answer one n at a time, past 10**12 steps for this floor,
+    so `mendari written eval` never finished. The report is decided at once: such a floor
+    needs trillions of clinicians' failures and more, so the evidence is insufficient."""
+    started = time.perf_counter()
+    found = measured(paired(83, 17) + UNGRADED, must_pass=True, floors={"must_pass_recall": floor})
+    assert time.perf_counter() - started < time_bound(30.0)
+    assert found["validation"]["state"] == INSUFFICIENT
+    assert f"{written.min_failures(floor)} are needed" in found["validation"]["reasons"][0]
+
+
 def test_a_bound_that_rounds_up_to_the_floor_is_still_under_it() -> None:
     """The floor is held against the bootstrap's bound as computed, never the stored six
     places: a bound a hair under the floor that rounds to it is not validated."""
@@ -674,6 +723,16 @@ def test_the_judge_on_the_agents_own_model_is_flagged_not_refused() -> None:
         lambda h, c: c[1].update(i=c[0]["i"]),
         lambda h, c: h["cases"].update(n=3),
         lambda h, c: h["floors"].update({next(iter(h["floors"])): 10**400}),  # no float holds it
+        # The judge call's usage: a cost (null or a number 0 or more), then two token counts.
+        lambda h, c: c[0].update(u=["x", "y", "z"]),
+        lambda h, c: c[0].update(u=[0.0, 0]),
+        lambda h, c: c[0].update(u=[-0.5, 0, 0]),
+        lambda h, c: c[0].update(u=[10**400, 0, 0]),
+        lambda h, c: c[0].update(u=[True, 0, 0]),
+        lambda h, c: c[0].update(u=[0.0, 1.5, 0]),
+        lambda h, c: c[0].update(u=[0.0, 0, -1]),
+        lambda h, c: c[0].update(u=[None, False, 0]),
+        lambda h, c: c[0].update(u=[0.0, 0, "7"]),
     ],
 )
 def test_a_ledger_that_is_not_one_is_refused_in_one_line(change: Any) -> None:
@@ -686,6 +745,28 @@ def test_a_ledger_that_is_not_one_is_refused_in_one_line(change: Any) -> None:
     assert str(refused.value).startswith("a.jsonl: ") and "\n" not in str(refused.value)
     with pytest.raises(MendariError, match="not a ledger"):
         WrittenLedger.loads(b"\xff\xfe not json")
+
+
+def test_a_ledgers_usage_reads_as_the_report_sums_it() -> None:
+    """A cost the judge's call was not priced at (null) and whole token counts read; the
+    report sums them, and an unpriced call leaves the cost unknown, never zero."""
+    ledger, grades = constructed(paired(3, 2))
+    cases = json.loads(json.dumps(ledger.cases))
+    for case in cases:
+        case["u"] = [0.25, 7, 0]
+    read = WrittenLedger.loads(WrittenLedger(ledger.header, cases).dumps())
+    assert written.report(read, grades)["cost"] == {
+        "judge_usd": 1.25,
+        "input_tokens": 35,
+        "output_tokens": 0,
+    }
+    cases[0]["u"] = [None, 12, 3]
+    read = WrittenLedger.loads(WrittenLedger(ledger.header, cases).dumps())
+    assert written.report(read, grades)["cost"] == {
+        "judge_usd": None,
+        "input_tokens": 40,
+        "output_tokens": 3,
+    }
 
 
 # -- a run on the fixture agent -----------------------------------------------------------------

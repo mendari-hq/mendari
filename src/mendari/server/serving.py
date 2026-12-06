@@ -56,7 +56,7 @@ from mendari.standards.ehr_declarations import EhrDeclarations, ehr_declarations
 from mendari.standards.smart import Registration
 from mendari.standards.terminology import Terminology
 
-_DATASET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_DATASET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 # How long a decision's look-up of automation holds is reused on one instance.
 HOLD_SECONDS = 5.0
 # The promoted store versions' Decisions one process keeps built (LP-20h), oldest dropped first.

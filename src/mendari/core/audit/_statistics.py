@@ -121,6 +121,7 @@ class _Statistics(_Base):
         labelled = 0
         agreed = 0
         auto_labelled = 0
+        auto_contradicted = 0
         clusters: dict[tuple[str, str], int] = {}
         latencies: list[float] = []
         costs: list[float | None] = []
@@ -160,6 +161,8 @@ class _Statistics(_Base):
                     agreed += 1
             if truth and out == Outcome.AUTO.value:
                 auto_labelled += 1  # an automated decision whose outcome someone recorded
+                if truth != row["recommendation"]:
+                    auto_contradicted += 1  # and that outcome says it was wrong
         latencies.sort()
         down_on_auto = sum(
             r["rating"] == "down" and r["outcome"] == Outcome.AUTO.value for r in ratings
@@ -192,6 +195,7 @@ class _Statistics(_Base):
             "down_on_auto": down_on_auto,
             "auto_rated": auto_rated,
             "auto_labelled": auto_labelled,
+            "auto_contradicted": auto_contradicted,
             "p95_latency_ms": _percentile(latencies, 95),
             "cost_per_decision_usd": (
                 None

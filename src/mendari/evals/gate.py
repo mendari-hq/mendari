@@ -306,7 +306,7 @@ def baseline_problem(baseline: Any, agent_id: str, primary: str) -> str | None:
         if not isinstance(item, Mapping):
             return malformed
         names = (item.get("question"), item.get("label"))
-        if not all(isinstance(name, str) and _NAME.match(name) for name in names):
+        if not all(isinstance(name, str) and _NAME.fullmatch(name) for name in names):
             return malformed
         if not _share(item.get("detection_rate")) or not _count(item.get("n")):
             return malformed

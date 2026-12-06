@@ -12,6 +12,7 @@ import contextlib
 import functools
 import importlib.metadata
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -1588,6 +1589,7 @@ AT_RUN_TIME = (
 )
 RE2_SYNTAX = "src/mendari/core/re2_syntax.py"
 PATTERNS = "src/mendari/core/patterns.py"
+PACKAGE = "src/mendari/__init__.py"
 # Each namespace the package reads at run time on purpose, by its file and the text of its line,
 # with why no gate function can be reached through it. Nothing else of the kind is allowed.
 NAMESPACES_READ = {
@@ -1612,6 +1614,19 @@ NAMESPACES_READ = {
     (RE2_SYNTAX, '_c: Any = __import__("re._constants", fromlist=["MAXREPEAT"])'): (
         "`re`'s own constants, imported by their module's name since `re` does not export "
         "them: a module of the standard library, which holds no gate function"
+    ),
+    (PACKAGE, "def __getattr__(name: str) -> Any:"): (
+        "the package's names loaded on first use (PEP 562): it hands on only a name of "
+        "`_PUBLIC`, each a class or a function of no gate module "
+        "(`test_the_package_hands_on_no_gate_function`)"
+    ),
+    (PACKAGE, "globals()[name] = value"): (
+        "the package keeps the name `__getattr__` just loaded, one of `_PUBLIC`, so it is loaded "
+        "once: no gate function is among them (`test_the_package_hands_on_no_gate_function`)"
+    ),
+    (PACKAGE, "return sorted({*globals(), *__all__})"): (
+        "`dir(mendari)`, the package's names as strings, sorted: names are handed on, never the "
+        "values they hold"
     ),
     (RE2_SYNTAX, 'extra: Any = __import__("re._casefix", fromlist=["_EXTRA_CASES"])'): (
         "`re`'s own table of case folds, imported by its module's name since `re` does not "
@@ -1746,6 +1761,19 @@ def namespace_reads(tree: ast.Module) -> list[tuple[int, str]]:
         ):
             found.append((node.lineno, f"`{name}`"))
     return found
+
+
+def test_the_package_hands_on_no_gate_function() -> None:
+    """What `mendari.__getattr__` loads on first use (`NAMESPACES_READ`) is a class, or a function
+    of a module outside the gate code: a gate function added to `_PUBLIC` would be handed on
+    through a namespace `handed_on` does not follow, and fails here."""
+    import mendari
+
+    gate = {path.removeprefix("src/").removesuffix(".py").replace("/", ".") for path in GATE}
+    for name, module in mendari._PUBLIC.items():
+        value = getattr(importlib.import_module(module), name)
+        assert inspect.isclass(value) or module not in gate, (name, module)
+        assert inspect.isclass(value) or value.__module__ not in gate, (name, module)
 
 
 def test_nothing_reads_the_annotations_of_a_function_of_the_gate_code() -> None:

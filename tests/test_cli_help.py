@@ -17,11 +17,8 @@ import pytest
 
 from mendari import cli, load_agent
 from mendari.cli import GROUPS, build_parser, main
+from mendari.core import registry
 from mendari.sandbox import DEMO_AGENT
-
-# What the help shows rests on how argparse writes it, which changes between Python versions;
-# CI runs only the core tests on every version it supports.
-pytestmark = pytest.mark.core
 
 AGENT = "my-clinic/an-agent"  # any agent: no option takes only some
 # Every command with an option that names an agent, and the least it takes beside it.
@@ -99,7 +96,7 @@ def test_an_error_names_what_is_typed(capsys: pytest.CaptureFixture[str]) -> Non
 def test_list_names_the_setting_that_finds_agents(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "discover", lambda: SimpleNamespace(agents=[], problems={}))
+    monkeypatch.setattr(registry, "discover", lambda: SimpleNamespace(agents=[], problems={}))
     assert main(["list"]) == 0
     assert capsys.readouterr().err == (
         "No agents found. Set MENDARI_AGENTS_PATH or run from a checkout.\n"

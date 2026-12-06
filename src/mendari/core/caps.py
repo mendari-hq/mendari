@@ -53,7 +53,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from mendari.core import re2_syntax
-from mendari.core.patterns import MAX_AGENT_PATTERNS, RULES_FLAGS
+from mendari.core.patterns import MAX_AGENT_PATTERNS, RULES_FLAGS, rules_items
 from mendari.core.schema_graph import Weight, _components, _graph, _once
 from mendari.core.spec import AgentManifest
 
@@ -62,6 +62,7 @@ MAX_NEGATION_CUES = 50  # the shipped agents have 7 to 23
 MAX_SCHEMA_RUNS = 50  # patterns run on one value or key of an input
 MAX_AGENT_PATTERN_SIZE = 3_000  # the shipped agents' come to about 1,200 to 2,600
 _INT = TypeAdapter(int)  # as the providers read a number (`"200"` is 200)
+_BOOL = TypeAdapter(bool)  # and a truth value
 
 
 def rules_size(pattern: str) -> int:
@@ -79,10 +80,20 @@ def schema_size(pattern: str) -> int:
 
 def rules_problems(relative: str, rules: Any) -> list[str]:
     """Why a bounded agent's `rules` config (`relative`, as read) multiplies its work: a text
-    field named twice, a longer negation window or more negation cues than the caps."""
+    field named twice, a longer negation window or more negation cues than the caps. And a
+    negatable rule's pattern, where the agent has negation cues, whose matches, one after
+    another, RE2 would start in other places than `re` (`re2_syntax.each_match`): such a rule
+    reads where each starts, for the cues before it (`RulesProvider._matches`). Any other rule
+    reads only whether its pattern matches at all, which RE2 and `re` agree on."""
     if not isinstance(rules, Mapping):
         return []  # the provider says what is wrong with it
-    problems = _repeated(relative, "text_fields", rules.get("text_fields"))
+    problems = [
+        f"{relative}: {where}: {problem}"
+        for where, rule in rules_items(rules)
+        if rules.get("negation_cues") and _negatable(rule.get("negatable"))
+        if (problem := re2_syntax.each_match(rule["pattern"], RULES_FLAGS)) is not None
+    ]
+    problems += _repeated(relative, "text_fields", rules.get("text_fields"))
     questions = rules.get("questions")
     if isinstance(questions, Mapping):
         for question, spec in questions.items():
@@ -114,6 +125,16 @@ def _repeated(relative: str, where: str, fields: Any) -> list[str]:
         for name, count in counts.items()
         if count > 1
     ]
+
+
+def _negatable(value: Any) -> bool:
+    """Whether a rule is negatable, as the provider reads `negatable` (`"true"` is true); a
+    value it does not read as a truth value is the provider's to refuse."""
+    try:
+        negatable: bool = _BOOL.validate_python(value)
+    except ValidationError:
+        return False
+    return negatable
 
 
 def _number(value: Any) -> int | None:

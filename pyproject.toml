@@ -111,11 +111,15 @@ packages = ["src/mendari"]
 testpaths = ["tests"]
 # Browser tests (tests/browser) need Chromium and a live server: run them with `-m browser`.
 # The older releases' tests install 0.1.2, 0.2.0, 0.2.1, 0.2.2 and 0.3.0 from PyPI: run them with `-m older`.
-addopts = "-q -m 'not browser and not slow and not older'"
+# With `-n`, pytest-xdist hands each worker an even share and lets an idle worker take tests
+# still waiting on a busy one (`worksteal`): no module's tests wait behind another's on one
+# worker, as with `loadscope`, whose last module ran minutes after the others. A module's
+# fixtures may then be made once on each worker that runs its tests; each makes its own.
+addopts = "-q -m 'not browser and not slow and not older' --dist worksteal"
 markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
-    "core: the edit loop, about a minute: manifest loading, decisions, policy (uv run pytest -m core)",
+    "core: the edit loop, about half a minute: manifest loading, decisions, policy (uv run pytest -m core -n 2; the list is CORE in tests/conftest.py)",
     "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2 and 0.3.0, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
@@ -228,6 +232,7 @@ type = "layers"
 containers = ["mendari.core.audit"]
 exhaustive = true
 layers = [
+    "_health",
     """_review | _feedback | _reports | _retention | _rotation | _verify | _sessions | \
     _governance | _operations | _machines | _accounts | _administrative_events | _statistics | \
     _workflow_runs""",

@@ -225,7 +225,7 @@ are at least 4.5:1; UI boundaries and chart marks are at least 3:1.
 | `--color-danger` / `-soft` | `#b3261e` / `#fbe5e3` | `#ff8a82` / `#3a1817` | BLOCK, stat, degraded (5.42 / 6.96:1) |
 | `--color-danger-solid` | `#b3261e` | `#c93b3f` | solid stat/BLOCK banner with white text (6.54 / 5.02:1) |
 | `--color-focus` | = accent | = accent | 2 px ring, 2 px offset |
-| `--chart-1…6` | `#1f4fc9 #0f7a6c #8a4f00 #7a3fb0 #b3261e #4a576c` | `#7ea2ff #4fd1bd #f0b152 #c49bff #ff8a82 #a7b3c6` | categorical series (≥ 5.2:1 on surface in both themes) |
+| `--chart-1…2` | `#1d4ed8 #0f7a6c` | `#82a6ff #4fd1bd` | categorical series (≥ 5.2:1 on surface in both themes; `--chart-3…6` were never used and are gone) |
 
 The outcome and priority aliases map onto the status palette, so meaning stays consistent:
 - `--outcome-auto` → success;
@@ -257,7 +257,9 @@ explicit copyable blocks.
 
 ### Spacing, radii, elevation, motion
 
-- **Spacing** (4 px base): `--space-1…10` = 4, 8, 12, 16, 20, 24, 32, 40, 48, 64. Panel padding
+- **Spacing** (4 px base): `--space-1…8` and `--space-10` = 4, 8, 12, 16, 20, 24, 32, 40 and 64,
+  with two half steps, `--space-0-5` = 2 and `--space-1-5` = 6 (`--space-9`, 48, was never
+  used and is gone; the gap is kept). Panel padding
   is 16/20; the gap between panels is 16; table cell padding is 8/12. The 31 inline styles are
   replaced by utility classes (`.stack-sm`, `.mt-0`, `.cluster`).
 - **Radii:** `--radius-sm` 6 (inputs, buttons, chips), `--radius-md` 10 (cards), `--radius-pill`.

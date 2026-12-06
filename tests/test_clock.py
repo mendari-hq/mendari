@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import dataclasses
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo, available_timezones
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from mendari import Agent, AuditStore, Decision
 from mendari.core import clock
@@ -135,3 +138,97 @@ def test_override_drives_local_midnight_on_the_spring_dst_change(
     with clock.override(utc=lambda: datetime(2026, 3, 8, 5, tzinfo=UTC), monotonic=lambda: 0):
         assert clock.today() == date(2026, 3, 8)
         assert clock.seconds_until_tomorrow() == 23 * 3600
+
+
+# -- the day's change across a zone's own changes ------------------------------------------------
+
+# Changes of a zone's clock across its midnight (tzdata), each with the UTC instant it moved at:
+# put back across midnight, so that it comes twice (Casey, 3 h; St. John's, 00:01 back to 23:01;
+# Havana, 01:00 back to 00:00), put forward over it (Sao Paulo, 00:00 to 01:00; Cairo the same),
+# and whole days skipped (Apia, 2011-12-30; Kwajalein, 1993-08-21).
+_CHANGES = (
+    ("Antarctica/Casey", datetime(2010, 3, 4, 15, tzinfo=UTC)),
+    ("America/St_Johns", datetime(2010, 11, 7, 2, 31, tzinfo=UTC)),
+    ("America/Havana", datetime(2023, 11, 5, 5, tzinfo=UTC)),
+    ("America/Sao_Paulo", datetime(2018, 11, 4, 3, tzinfo=UTC)),
+    ("Africa/Cairo", datetime(2023, 4, 27, 22, tzinfo=UTC)),
+    ("Pacific/Apia", datetime(2011, 12, 30, 10, tzinfo=UTC)),
+    ("Pacific/Kwajalein", datetime(1993, 8, 21, 12, tzinfo=UTC)),
+    ("America/New_York", datetime(2026, 3, 8, 7, tzinfo=UTC)),
+)
+
+
+def _seconds_to_next_day(now: datetime, tz: ZoneInfo) -> int:
+    """The answer worked out the long way: the first whole second after `now` whose local
+    date is later than `now`'s, found a minute and then a second at a time."""
+    today = now.astimezone(tz).date()
+
+    def later(seconds: int) -> bool:
+        return (now + timedelta(seconds=seconds)).astimezone(tz).date() > today
+
+    minutes = 1
+    while not later(minutes * 60):
+        minutes += 1
+    seconds = (minutes - 1) * 60
+    while not later(seconds):
+        seconds += 1
+    return seconds
+
+
+@pytest.mark.parametrize(
+    ("utc", "local", "seconds"),
+    [
+        # Casey went from +11 to +8 at 02:00 on the 5th, back to 23:00 on the 4th: its midnight
+        # came twice, and an hour before the second it is an hour, never the 1 s it said.
+        ("2010-03-04T14:30:00+00:00", "2010-03-05T01:30:00+11:00", 91_800),
+        ("2010-03-04T15:00:00+00:00", "2010-03-04T23:00:00+08:00", 3_600),
+        ("2010-03-04T15:59:00+00:00", "2010-03-04T23:59:00+08:00", 60),
+        ("2010-03-04T16:00:00+00:00", "2010-03-05T00:00:00+08:00", 86_400),
+    ],
+)
+def test_the_day_changes_at_the_midnight_still_to_come_where_one_comes_twice(
+    monkeypatch: pytest.MonkeyPatch, utc: str, local: str, seconds: int
+) -> None:
+    monkeypatch.setenv("MENDARI_TIMEZONE", "Antarctica/Casey")
+    now = datetime.fromisoformat(utc)
+    with clock.override(utc=lambda: now, monotonic=lambda: 0.0):
+        assert now.astimezone(clock.zone()).isoformat() == local
+        assert clock.seconds_until_tomorrow() == seconds
+
+
+def test_a_skipped_midnight_ends_the_day_when_the_clock_moves() -> None:
+    """Apia skipped 2011-12-30 whole: the 29th ended at 10:00 UTC on the 30th, when its clock
+    went from -10 to +14. Sao Paulo's 2018-11-04 began at 01:00, as its clock moved."""
+    apia, sao_paulo = ZoneInfo("Pacific/Apia"), ZoneInfo("America/Sao_Paulo")
+    late_on_the_29th = datetime(2011, 12, 30, 9, tzinfo=UTC)
+    assert clock.next_day(late_on_the_29th, apia) == datetime(2011, 12, 30, 10, tzinfo=UTC)
+    evening = datetime(2018, 11, 4, 1, tzinfo=UTC)  # 22:00 on the 3rd, at -3
+    assert clock.next_day(evening, sao_paulo) == datetime(2018, 11, 4, 3, tzinfo=UTC)
+
+
+@settings(max_examples=300, deadline=None, database=None)
+@given(
+    change=st.sampled_from(_CHANGES),
+    offset=st.integers(min_value=-36 * 3600, max_value=36 * 3600),
+)
+def test_the_day_changes_when_the_local_date_first_moves_on_around_a_zones_changes(
+    change: tuple[str, datetime], offset: int
+) -> None:
+    name, moved = change
+    tz = ZoneInfo(name)
+    now = moved + timedelta(seconds=offset)
+    expected = _seconds_to_next_day(now, tz)
+    assert (clock.next_day(now, tz) - now).total_seconds() == expected, (name, now)
+
+
+@settings(max_examples=150, deadline=None, database=None)
+@given(
+    name=st.sampled_from(sorted(available_timezones())),
+    instant=st.integers(min_value=0, max_value=2_100_000_000),
+)
+def test_the_day_changes_when_the_local_date_first_moves_on_in_any_zone(
+    name: str, instant: int
+) -> None:
+    tz = ZoneInfo(name)
+    now = datetime.fromtimestamp(instant, UTC)
+    assert (clock.next_day(now, tz) - now).total_seconds() == _seconds_to_next_day(now, tz)

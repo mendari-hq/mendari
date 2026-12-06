@@ -29,6 +29,7 @@ from jsonschema.protocols import Validator
 
 from mendari.core import ids, input_schema
 from mendari.core.agent import not_json
+from mendari.core.canonical import canonical as _canonical
 from mendari.core.patterns import OutOfTime
 from mendari.core.spec import ActionSpec, AgentManifest, Effect
 
@@ -186,8 +187,9 @@ def new_id() -> str:
 
 
 def canonical(value: Any) -> str:
-    """JSON as hashes and notes take it: sorted keys, no spaces."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    """JSON as hashes and notes take it: sorted keys, no spaces (`core/canonical.py`, so the
+    keyed hash `PhiPolicy.arguments_hash` and this plain one take the same text)."""
+    return _canonical(value)
 
 
 def plain_hash(arguments: Any) -> str:

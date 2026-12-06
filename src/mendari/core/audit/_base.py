@@ -5,6 +5,7 @@ a protected database carries (and what they refuse), and the small helpers the p
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from mendari.core.audit._schema import (
     RETIRED,
     _migrate,
 )
+from mendari.core.canonical import canonical
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Session as _Session
 from mendari.core.db import connect, repeatable
@@ -65,7 +67,40 @@ def _just_after(stamp: str) -> str:
 
 
 def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    """`value` as canonical JSON (`core/canonical.py`): keys sorted as the strings JSON writes,
+    so what is hashed is what is kept and reads back, and a genuine record always verifies
+    (AC-09)."""
+    return canonical(value)
+
+
+# A commitment's salt, in bytes: a note's (`_keep_note`) and a grade's (`core/written.py`).
+# `verify` refuses one of any other length: moving the boundary between salt and what follows
+# it keeps the commitment and changes what is shown (AC-10).
+SALT_BYTES = 32
+
+
+def _commitment_salt(value: Any) -> bytes | None:
+    """A kept commitment's salt, None unless it is base64 of exactly `SALT_BYTES`."""
+    if not isinstance(value, str):
+        return None
+    try:
+        salt = base64.b64decode(value, validate=True)
+    except ValueError:  # binascii.Error is one
+        return None
+    return salt if len(salt) == SALT_BYTES else None
+
+
+def _parsed(text: Any) -> Any:
+    """A JSON text the store kept, read for a check of it (`verify`): None, as JSON's `null`,
+    for a value that is not text, is not JSON, or is nested deeper than the parser reads. A
+    check that reads an object or an array finds none there, and fails: what it cannot read,
+    it never accounts for."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
 
 
 def _record(text: str) -> Any:
@@ -252,4 +287,10 @@ def _key(secret: str) -> str:
 
 
 def _sha(value: Any) -> str:
-    return hashlib.sha256(_canonical(value).encode()).hexdigest()
+    return _sha_of_canonical(_canonical(value))
+
+
+def _sha_of_canonical(text: str) -> str:
+    """`_sha` of a value whose canonical text (`_canonical`) the caller already has: a record
+    serialised once, for its row and its hash alike."""
+    return hashlib.sha256(text.encode()).hexdigest()

@@ -32,7 +32,7 @@ import { render, views } from "./router.js";
 import { $, actionDialog, api, esc, focusHeading, icon, may, signedIn, stat, state, time, toast, toastError, whileBusy } from "./ui.js";
 
 // A check's state (server/system.py `STATES`) in words, with a mark: never colour alone.
-export const CHECK_STATES = {
+const CHECK_STATES = {
   ok: { label: "In order", badge: "s-ok", mark: "check" },
   attention: { label: "Needs attention", badge: "s-warning", mark: "alert" },
   not_set: { label: "Not set up", badge: "o-ABSTAIN", mark: "settings" },

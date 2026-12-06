@@ -781,8 +781,9 @@ def create_app(
     reference = versioned_page("docs/reference.html")
     reference_csp = content_security_policy(reference, inline_styles=False)
 
-    # Innermost, so the route reads through it directly: Starlette's middleware would wrap the
-    # 413 it raises mid-body in an exception group, which FastAPI answers with a 400.
+    # Innermost, so the route reads through it directly: Starlette's `@app.middleware("http")`
+    # would wrap the 413 it raises mid-body in an exception group, which FastAPI answers with a
+    # 400. The engine's own middleware is plain ASGI (`server/asgi.py`); the registry's is not.
     app.add_middleware(
         BodyCap, limit=body_limit, counted_within=(REGISTRY_PREFIX,) if registry_on else ()
     )

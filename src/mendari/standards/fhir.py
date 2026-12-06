@@ -126,7 +126,7 @@ DURATION_DAYS: Mapping[str, Fraction] = {
     "mo": Fraction(487, 16),
     "a": Fraction(1461, 4),
 }
-_FULL_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:T|$)")  # a date or dateTime with its day
+_FULL_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:T|\Z)")  # a date or dateTime with its day
 
 # Why an attachment's text was not read (`read_attachment`): reasons of the data-coverage
 # record's closed set (`READ_REASONS`, LP-23d).

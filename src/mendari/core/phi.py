@@ -49,6 +49,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from mendari.core import ids
+from mendari.core.canonical import canonical
 from mendari.errors import MendariError, Unavailable
 
 PhiMode = Literal["off", "hash", "encrypt"]
@@ -262,7 +263,9 @@ def parse_token(token: str, what: str) -> tuple[str | None, bytes]:
 
 
 def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    """`value` as canonical JSON (`core/canonical.py`): an input's hash is recomputed from the
+    input read back, whose keys are all strings, so it is taken over the same text."""
+    return canonical(value)
 
 
 def _note_aad(note_id: str, decision_id: str) -> bytes:

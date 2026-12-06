@@ -21,6 +21,7 @@ from mendari.core import ids as engine_ids
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
 from mendari.core.audit import Counted
+from mendari.core.canonical import canonical
 from mendari.core.db import FIRST_TRY_S, retried, within
 from mendari.core.nesting import TOO_DEEP, too_deep
 from mendari.core.origin import (
@@ -1503,5 +1504,4 @@ def kept_as_json(inputs: Mapping[str, Any]) -> Mapping[str, Any]:
 def input_hash(inputs: Any) -> str:
     """The unkeyed `sha256:` of an input, for a decision made without a store (a store keys it
     under its deployment's input hash key, `PhiPolicy.input_hash`)."""
-    canonical = json.dumps(inputs, sort_keys=True, separators=(",", ":"), default=str)
-    return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+    return "sha256:" + hashlib.sha256(canonical(inputs).encode()).hexdigest()

@@ -32,11 +32,13 @@ Closing (`close`) ends the open assignments, computes the report from the ledger
 (grader: the person's user id), stores it, and erases every text the round still keeps. Grades
 and ids remain.
 
-What a round stores is held to what the chain committed to. The round's seed is fixed when it
-is made and chained (`written.round_created`), so nobody chooses the bootstrap's draws once
-grades exist. A closed round's report is served only while its hash is the one its
-`written.round_closed` chained (`rounds`), and `AuditStore.verify` checks every closed round's
-report and every stored grade's commitment and grader (`check_stored`)."""
+What a round stores is held to what the chain committed to. The round's seed and its ledger's
+id are fixed when it is made and chained (`written.round_created`), so nobody chooses the
+bootstrap's draws once grades exist, and a ledger changed since (its floors, the judge's
+grades) closes nothing. A closed round's report is served only while its hash is the one its
+`written.round_closed` chained (`rounds`), and `AuditStore.verify` checks every round's ledger
+and rubric, every closed round's report and every stored grade's commitment and grader
+(`check_stored`)."""
 
 from __future__ import annotations
 
@@ -50,7 +52,15 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from mendari.core import accounts, ids
-from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
+from mendari.core.audit import (
+    SALT_BYTES,
+    AuditStore,
+    _add_usage,
+    _canonical,
+    _commitment_salt,
+    _now,
+    _parsed,
+)
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
 
@@ -134,6 +144,12 @@ def labeller_in(db: Session, org: str, user: str) -> str:
     return str(row["id"])
 
 
+def ledger_id(stored: str) -> str:
+    """The id of a ledger as a round stores it (its text): the SHA-256 of its bytes, as
+    `WrittenLedger.id` is, and as `written.round_created` chains it."""
+    return "sha256:" + hashlib.sha256(stored.encode("utf-8")).hexdigest()
+
+
 def report_hash(report: Any) -> str | None:
     """The hash of a stored report's result, recomputed from the report itself (everything but
     its `run` and its own `result_sha256`); None for what is no report."""
@@ -153,32 +169,44 @@ def check_stored(
     items: Mapping[str, str],
 ) -> tuple[int | None, dict[str, int]]:
     """What the rounds' rows hold, against what the chain committed to (`AuditStore.verify`):
-    each stored grade against the commitment its `written.graded` chained, and its round, item
-    and grader against that event's, each closed round's stored report against the hash its
-    `written.round_closed` chained, and no stored grade or closed round without its event.
-    `events`: the chain's `written.graded` and `written.round_closed`, in order; `rounds` and
-    `assignments` by id; `items`: an item row's id to its item id. The `seq` of the first event
-    its row does not match (0: a row no event accounts for), or None; and what was checked,
-    counted."""
+    each round's stored ledger, rubric and header against what its `written.round_created`
+    chained (`_as_made`), each stored grade against the commitment its `written.graded`
+    chained, and its round, item and grader against that event's, each closed round's stored
+    report against the hash its `written.round_closed` chained, and no round, stored grade or
+    closed round without its event. `events`: the chain's `written.round_created`,
+    `written.graded` and `written.round_closed`, in order; `rounds` and `assignments` by id;
+    `items`: an item row's id to its item id. The `seq` of the first event its row does not
+    match (0: a row no event accounts for), or None; and what was checked, counted (closed
+    rounds and grades). Total: an event's payload, or a row's ledger, header, grades or report,
+    that is not the JSON it must be fails there, never raises (`verify`, AC-11)."""
     counts = {"rounds": 0, "grades": 0}
+    made: set[str] = set()
     graded: set[str] = set()
     closed: set[str] = set()
     for event in events:
-        payload = json.loads(event["payload"])
+        payload = _parsed(event["payload"])
         seq = int(event["seq"])
-        if event["event"] == "written.graded":
+        if not isinstance(payload, dict):
+            return seq, counts
+        if event["event"] == "written.round_created":
+            round_id = str(payload.get("round"))
+            row = rounds.get(round_id)
+            if row is None or not _as_made(row, payload):
+                return seq, counts
+            made.add(round_id)
+        elif event["event"] == "written.graded":
             assignment = str(payload.get("assignment"))
             row = assignments.get(assignment)
-            ref = payload.get("grade_ref") or {}
-            try:
-                body = json.loads(row["grades"]) if row and row["grades"] else None
-                salt = base64.b64decode(str(body["salt"]), validate=True) if body else None
-            except (ValueError, TypeError, KeyError):
+            ref = payload.get("grade_ref")
+            body = _parsed(row["grades"]) if row else None
+            if row is None or not isinstance(body, dict) or not isinstance(ref, Mapping):
                 return seq, counts
-            if body is None or salt is None or row is None:
+            salt = _commitment_salt(body.get("salt"))
+            values = body.get("values") or {}
+            if salt is None or not isinstance(values, Mapping):
                 return seq, counts
             item = items.get(str(row["item_id"]), "")
-            said = grade_ref(salt, str(row["round_id"]), item, assignment, body.get("values") or {})
+            said = grade_ref(salt, str(row["round_id"]), item, assignment, values)
             # The commitment holds no grader: whose grade it is, is the event's own word.
             chained = (payload.get("round"), payload.get("item"), payload.get("grader"))
             if said != ref.get("sha256") or chained != (row["round_id"], item, row["user_id"]):
@@ -188,13 +216,12 @@ def check_stored(
         else:
             round_id = str(payload.get("round"))
             row = rounds.get(round_id)
-            try:
-                stored = json.loads(row["report"]) if row and row["report"] else None
-            except ValueError:
-                return seq, counts
+            stored = _parsed(row["report"]) if row and row["report"] else None
             if row is None or row["state"] != CLOSED:
                 return seq, counts
-            if report_hash(stored) != payload.get("report_sha256"):
+            digest = payload.get("report_sha256")
+            # A report nothing reads hashes as None: only a hash the event holds can match.
+            if not isinstance(digest, str) or report_hash(stored) != digest:
                 return seq, counts
             closed.add(round_id)
             counts["rounds"] += 1
@@ -202,10 +229,32 @@ def check_stored(
         row["grades"] is not None and key not in graded for key, row in assignments.items()
     )
     unclosed = any(
-        (row["state"] == CLOSED or row["report"] is not None) and key not in closed
+        key not in made
+        or ((row["state"] == CLOSED or row["report"] is not None) and key not in closed)
         for key, row in rounds.items()
     )
     return (0 if unchained or unclosed else None), counts
+
+
+def _as_made(row: Mapping[str, Any], made: Mapping[str, Any]) -> bool:
+    """Whether a round's row holds what its making chained (`made`): the ledger, by its id, and
+    the rubric, by its hash, with a header (what a grade is recorded against, which nothing
+    chains) of that rubric and of the ledger's criteria and levels. The ledger's floors and the
+    judge's grades decide the round's report, so a ledger edited while the round is open is
+    found here, not first when it is closed."""
+    stored = row["ledger"]
+    if not isinstance(stored, str) or ledger_id(stored) != made.get("ledger"):
+        return False
+    if row["rubric_sha256"] != made.get("rubric_sha256"):
+        return False
+    header = _parsed(row["header"])
+    try:
+        rubric = _parsed(stored.split("\n", 1)[0])["rubric"]
+        shown = {key: [level for level, _ in c["levels"]] for key, c in header["criteria"].items()}
+        scales = {key: scale["levels"] for key, scale in rubric["criteria"].items()}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+    return header.get("rubric_sha256") == row["rubric_sha256"] and shown == scales
 
 
 def grade_ref(
@@ -273,6 +322,12 @@ def _is_uuid(value: Any) -> bool:
         return False
 
 
+def _seed_of(created: Mapping[str, Any]) -> int:
+    """The seed a round's `written.round_created` chained (0 for one chained without one)."""
+    seed = created.get("seed")
+    return seed if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else 0
+
+
 class WrittenStore:
     """Grading rounds over an `AuditStore`: its database, its chain and its PHI policy."""
 
@@ -297,8 +352,9 @@ class WrittenStore:
         run's ledger whole. `seed` is the round's from then on, chained with its making: its
         assignments' draws and its report's bootstrap use it, so neither is chosen later. The
         run's remote calls go to the organization's usage ledger. Refused: PHI mode `hash`; a
-        run of another agent or another wording of the rubric; a sample of no item, or of more
-        than the run has (or than `MAX_ITEMS`). Returns ids and counts."""
+        run of another agent or another wording of the rubric, or on floors laxer than the
+        agent's rubric sets (`written.floors_of`); a sample of no item, or of more than the run
+        has (or than `MAX_ITEMS`). Returns ids and counts."""
         try:
             org = accounts.check_org_id(org)
         except ValueError as error:
@@ -321,6 +377,13 @@ class WrittenStore:
             raise MendariError("the run is of another agent or rubric than the round's")
         if said["rubric"].get("sha256") != header["rubric_sha256"]:
             raise MendariError("the run was made under another wording of the rubric")
+        laxer = written.laxer_floors(
+            said.get("floors"), written.floors_of(agent.manifest, rubric_name)
+        )
+        if laxer:
+            raise MendariError(
+                f"the run's floors are laxer than the agent's rubric sets ({', '.join(laxer)})"
+            )
         if isinstance(sample, bool) or not isinstance(sample, int) or sample < 1:
             raise MendariError("a round samples 1 output or more")
         if sample > len(run.items):
@@ -396,15 +459,19 @@ class WrittenStore:
             "seed": seed,
         }
 
-    def _seed(self, db: Session, round_id: str) -> int:
-        """The round's seed, as its making chained it (0 for a round chained without one)."""
+    def _created(self, db: Session, round_id: str) -> dict[str, Any]:
+        """What the round's making chained (`written.round_created`); empty when nothing did."""
         row = db.one(
             "SELECT payload FROM audit_events WHERE decision_id = ? AND event = ? "
             "ORDER BY seq LIMIT 1",
             (f"written:{round_id}", "written.round_created"),
         )
-        seed = json.loads(row["payload"]).get("seed") if row is not None else None
-        return seed if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else 0
+        payload = json.loads(row["payload"]) if row is not None else None
+        return payload if isinstance(payload, dict) else {}
+
+    def _seed(self, db: Session, round_id: str) -> int:
+        """The round's seed, as its making chained it (0 for a round chained without one)."""
+        return _seed_of(self._created(db, round_id))
 
     def _unchained(self, db: Session, round_id: str) -> bool:
         """Whether the round's stored grades are not the ones its `written.graded` events
@@ -587,10 +654,20 @@ class WrittenStore:
         last, which takes no assignment and no grade; a `closing` round is closed by running
         this again. Returns the stored report.
 
-        Every argument is checked before the first step, which cannot be undone: fewer than
-        `stats.RESAMPLES` resamples is refused (a state is never decided on a handful of
-        draws), and so is a `by` that names no one. The bootstrap's seed is the round's own,
-        chained when it was made: closing takes none."""
+        Everything the report is decided on is checked before the first step, which cannot be
+        undone, so the report is never refused after it: fewer than `stats.RESAMPLES`
+        resamples is refused (a state is never decided on a handful of draws), and so is a `by`
+        that names no one. So is what the round stores, against what its making and its grades
+        chained: a stored ledger that is not the one `written.round_created` chained, does not
+        read as one, or holds floors laxer than the engine's; a rubric that is not the one
+        chained and the ledger's; grades that are not the ones chained, or not of the ledger's
+        criteria and levels (`written.ledger_grades_problem`). A refused close changes nothing:
+        the round stays as it was (open, or `closing` when an earlier close was interrupted),
+        to be closed once what it stores is restored. The floors are held to the engine's, not
+        to the agent's rubric (`create_round` did that, and closing has no manifest): a ledger
+        and the id its making chained both rewritten pass on floors between the two, and break
+        `audit verify`. The bootstrap's seed is the round's own, chained when it was made:
+        closing takes none."""
         problem = written.resamples_problem(resamples)
         if problem is not None:
             raise MendariError(problem)
@@ -601,19 +678,68 @@ class WrittenStore:
             if found["state"] == CLOSED:
                 raise MendariError(f"round {round_id} is already closed")
             owner = str(found["org"])
-            seed = self._seed(db, round_id)
-            # Read as a ledger before anything changes: one that is not one closes nothing.
+            created = self._created(db, round_id)
+            seed = _seed_of(created)
+            # Everything the report is decided on is checked here, before the first change,
+            # which cannot be undone: a close refused past it would leave the round `closing`,
+            # refused alike on every try. So `report` below refuses nothing.
+            #
+            # The ledger: its floors and the judge's grades decide the report, whose hash is then
+            # chained, so a ledger edited in the database (floors lowered, grades changed) would
+            # be served as the round's own. It is the one the round's making chained (`verify`
+            # holds it to that too), it reads as a ledger, and its floors are never laxer than
+            # the engine's, which no manifest lowers (`create_round` held them to the agent's).
+            if created.get("ledger") != ledger_id(str(found["ledger"])):
+                raise MendariError(
+                    f"round {round_id} is not closed: its stored ledger is not the one its "
+                    "making recorded in the audit trail"
+                )
             ledger = written.WrittenLedger.loads(
                 str(found["ledger"]).encode("utf-8"), where=f"round {round_id}"
             )
-            # The report is built from the rows' grades and its hash then chained, so a report
-            # of grades edited in the database would be served as the round's own: the round's
-            # grades are checked against their events first, as `verify` checks them.
+            laxer = written.laxer_floors(ledger.header["floors"], written.ENGINE_FLOORS)
+            if laxer:
+                raise MendariError(
+                    f"round {round_id} is not closed: its ledger's floors are laxer than the "
+                    f"engine's ({', '.join(laxer)})"
+                )
+            # The rubric the grades are bound to: the round's, as its making chained it and as
+            # its ledger names it.
+            rubric_sha256 = str(found["rubric_sha256"])
+            said = (created.get("rubric_sha256"), ledger.header["rubric"]["sha256"])
+            if said != (rubric_sha256, rubric_sha256):
+                raise MendariError(
+                    f"round {round_id} is not closed: its rubric is not the one its making "
+                    "recorded in the audit trail"
+                )
+            # The grades: the report is built from the rows' grades and its hash then chained, so
+            # a report of grades edited in the database would be served as the round's own. They
+            # are the ones their events chained, as `verify` checks them, and each is of the
+            # ledger's criteria and levels (a grade is recorded against the round's `header`,
+            # which nothing chains).
             if self._unchained(db, round_id):
                 raise MendariError(
                     f"round {round_id} is not closed: its stored grades are not the ones the audit "
                     "trail holds (run `mendari audit verify`)"
                 )
+            graded = db.all(
+                "SELECT a.user_id, a.grades, i.item FROM written_assignments a "
+                "JOIN written_items i ON i.id = a.item_id WHERE a.round_id = ? "
+                "AND a.grades IS NOT NULL ORDER BY a.created_at, a.id",
+                (round_id,),
+            )
+            grades = written.Grades(
+                rubric_sha256,
+                tuple(
+                    written.Grade(
+                        str(row["item"]), str(row["user_id"]), json.loads(row["grades"])["values"]
+                    )
+                    for row in graded
+                ),
+            )
+            problem = written.ledger_grades_problem(ledger, grades)
+            if problem is not None:
+                raise MendariError(f"round {round_id} is not closed: {problem}")
             now = _now()
             db.all(
                 "UPDATE written_assignments SET ended_at = ? WHERE round_id = ? "
@@ -621,21 +747,6 @@ class WrittenStore:
                 (now, round_id),
             )
             db.all("UPDATE written_rounds SET state = ? WHERE id = ?", (CLOSING, round_id))
-            graded = db.all(
-                "SELECT a.user_id, a.grades, i.item FROM written_assignments a "
-                "JOIN written_items i ON i.id = a.item_id WHERE a.round_id = ? "
-                "AND a.grades IS NOT NULL ORDER BY a.created_at, a.id",
-                (round_id,),
-            )
-        grades = written.Grades(
-            str(found["rubric_sha256"]),
-            tuple(
-                written.Grade(
-                    str(row["item"]), str(row["user_id"]), json.loads(row["grades"])["values"]
-                )
-                for row in graded
-            ),
-        )
         report = written.run_report(
             written.report(ledger, grades, seed=seed, resamples=resamples), ledger
         )
@@ -882,7 +993,7 @@ class WrittenStore:
                 raise LabelError(problem)
             given = {key: values[key] for key in questions}
             round_id, item = str(row["round_id"]), str(row["item"])
-            salt = ids.token_bytes(32)
+            salt = ids.token_bytes(SALT_BYTES)
             now = _now()
             db.all(
                 "UPDATE written_assignments SET grades = ?, graded_at = ?, ended_at = ? "

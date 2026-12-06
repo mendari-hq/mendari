@@ -190,3 +190,154 @@ def test_data_check_phi_reports_kinds_and_places(
     assert report["phi"]["findings"] == [{"kind": "phone", "file": "planted.jsonl", "line": 1}]
     assert value not in printed
     assert main(["data", "check", str(TRIAGE_DIR), "--phi"]) == 0
+
+
+# -- hostile encodings and values (survey W5) ----------------------------------------------------
+
+# Every value is made up; the line holds four structural kinds and a name.
+_WIDE_LINE = "Patient John Smith, SSN 219-09-9999, DOB 03/14/1961, call 617-867-5309\n"
+_WIDE_KINDS = {"ssn": 1, "phone": 1, "birth_date": 1, "name": 1}
+
+
+@pytest.mark.parametrize(
+    "encoding", ["utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be", "utf-16"]
+)
+def test_a_file_in_utf16_or_utf32_with_or_without_a_mark_is_read(encoding: str) -> None:
+    """UTF-16 or UTF-32 without a byte-order mark is valid UTF-8 with NULs between the
+    characters, and UTF-32 LE's mark starts with UTF-16 LE's: either way no pattern matched, and
+    the file went in with the details in it. A file holding a NUL is now read in each of them."""
+    data = ("a first line\n" + _WIDE_LINE).encode(encoding)
+    report = detect_files({"notes.txt": data})
+    assert report.counts == _WIDE_KINDS and rejects(report)
+    assert {finding.line for finding in report.findings} == {2}
+    assert report.unread == ("notes.txt",)
+
+
+def test_a_wide_file_is_read_whatever_else_it_holds() -> None:
+    """No share of NUL bytes is relied on: text with no ASCII in it, and a NUL character, around
+    the details still leave them found."""
+    text = "日本語の文書" * 500 + "\x00" + _WIDE_LINE + "é" * 500
+    for encoding in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
+        assert detect_files({"n.txt": text.encode(encoding)}).counts == _WIDE_KINDS, encoding
+
+
+@pytest.mark.parametrize(
+    "mark", [b"\xff\xfe", b"\xfe\xff", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe\x00"]
+)
+def test_a_mark_before_text_in_another_encoding_hides_nothing(mark: bytes) -> None:
+    """A UTF-16 mark before ASCII text made the whole file read as UTF-16, where the text is
+    noise; a UTF-32 mark that does not decode fell to the next reading. Every file that is not
+    UTF-8 is read as Latin-1 too."""
+    report = detect_files({"n.txt": mark + _WIDE_LINE.encode()})
+    assert report.counts == _WIDE_KINDS and report.unread == ("n.txt",)
+
+
+@pytest.mark.parametrize("prefix", [b"x", b"xy", b"xyz", b"\xff\xfe\x00"])
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+def test_wide_text_at_any_offset_is_read(prefix: bytes, encoding: str) -> None:
+    """UTF-32 after one to three bytes of anything decoded to noise in every wide encoding, and
+    went in (review of W5): with its NUL bytes left out, wide ASCII text reads as it is written
+    wherever it starts."""
+    report = detect_files({"n.txt": prefix + _WIDE_LINE.encode(encoding)})
+    assert report.counts == _WIDE_KINDS and rejects(report), (prefix, encoding)
+
+
+def test_a_nul_byte_adds_one_reading() -> None:
+    """One NUL anywhere made the file read five times over (review of W5): now once more, as
+    UTF-8 with its NUL bytes left out; a file that is not UTF-8 is read three times at most."""
+    assert len(phi_detect._texts(b'{"a": "b"}\x00')[0]) == 2
+    assert len(phi_detect._texts("SSN".encode("utf-16"))[0]) == 3  # its mark, Latin-1, no NULs
+    assert phi_detect._texts(b"plain text") == (["plain text"], True)
+
+
+def test_bytes_with_nuls_but_no_text_hold_no_finding() -> None:
+    """Every byte value, in runs: a binary file read with its NUL bytes left out finds nothing."""
+    data = bytes(range(256)) * 64 + bytes(1024) + bytes(reversed(range(256))) * 64
+    report = detect_files({"icon.bin": data})
+    assert report.findings == () and not rejects(report)
+
+
+_SSN_JSON = '"123\\u002d45\\u002d6789"'
+_SSN_YAML = '"123\\x2d45\\x2d6789"'
+_BIG = "1" * 5000  # an integer past Python's 4,300 digits
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        ("notes.json", '{"ssn": ' + _SSN_JSON + ', "n": ' + _BIG + "}"),  # past 4,300 digits
+        ("notes.json", '{"ssn": ' + _SSN_JSON + "}" + "," * 3),  # does not parse
+        ("notes.json", "[" * 100_000 + _SSN_JSON + "]" * 100_000),  # past the recursion limit
+        ("notes.jsonl", '{"a": 1}\n{"ssn": ' + _SSN_JSON + ', "n": ' + _BIG + "}\n"),
+        ("notes.yaml", "ssn: " + _SSN_YAML + "\ns: !!set {a}\n"),
+        ("notes.yaml", "ssn: " + _SSN_YAML + "\nseen: 2024-02-30\n"),
+        ("notes.yaml", "ssn: " + _SSN_YAML + "\nflag: !!bool maybe\n"),
+        ("notes.yaml", "ssn: " + _SSN_YAML + "\nbroken: [unclosed\n"),  # stops parsing after it
+        ("notes.yaml", "[" * 5_000 + _SSN_YAML + "]" * 5_000),  # past the parser's depth
+        # Stops parsing before it (review of W5): the scanner read nothing past the error.
+        ("notes.yaml", "c: @bad\nssn: " + _SSN_YAML + "\n"),
+        ("notes.yaml", "a:\n\t- b\nssn: " + _SSN_YAML + "\n"),  # a tab for indentation
+        ("notes.yaml", "x: 1\x00\nssn: " + _SSN_YAML + "\n"),  # its reader refuses a NUL
+        ("notes.yaml", 'c: @bad\nssn: "123\\x2d45\\x2d\\\n    6789"\n'),  # an escaped break
+        # A quote missing before it: literals paired from the start read the gaps between them.
+        ("notes.json", '{"a: 1, "ssn": ' + _SSN_JSON + ', "n": 1}'),
+        ("notes.json", '{"a: 1, "ssn": ' + _SSN_JSON + ', "n": ' + _BIG + "}"),
+        ("notes.jsonl", '{"a": 1}\n{"a: 1, "ssn": ' + _SSN_JSON + "}\n"),
+    ],
+)
+def test_a_value_python_cannot_build_hides_no_escaped_value(name: str, body: str) -> None:
+    """A JSON or YAML value Python cannot build (an integer of 5,000 digits, `!!set`, the date
+    2024-02-30), or a file that does not parse, made the detector skip decoding the file, and an
+    SSN written with escapes went through. Such a file is now read with every escape decoded
+    where it stands, whatever precedes it (an error, a NUL, an unpaired quote), and a YAML one
+    by its scanner's scalars as far as it parses too."""
+    assert "123-45" not in body
+    report = detect_files({name: body.encode()})
+    assert report.counts == {"ssn": 1} and rejects(report), report
+    lines = {finding.line for finding in report.findings}
+    assert lines == ({2} if name.endswith(".jsonl") else {1})
+
+
+def test_a_json_string_with_a_bad_escape_is_left_to_the_text() -> None:
+    """An escape that does not decode is left as it is written, and the rest still read."""
+    body = '{"a": "\\x", "ssn": ' + _SSN_JSON + ', "n": ' + _BIG + "}"
+    assert detect_files({"x.json": body.encode()}).counts == {"ssn": 1}
+    assert detect_files({"x.json": b'{"a": "\\x", "n": 1e}'}).findings == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        ("deep/n.yaml", 'ssn: "x"\ns: !!set {a}\n'),  # a word of the bomb's in the path
+        ("n.yaml", "note: nested: x\n"),  # and in the parser's snippet of the line
+        ("anchors/alias.yaml", "a: [unclosed\n"),
+    ],
+)
+def test_only_an_alias_bomb_is_unscannable(name: str, body: str) -> None:
+    """A YAML file was refused as an alias bomb when its path or the parser's message about it
+    held "deep", "nested", "alias", "anchor" or "expand" (review of W5): the bomb is now told by
+    the parser's own exception, `YamlExpansion`, so such a file is read like any other."""
+    report = detect_files({name: body.encode()})
+    assert report.unscannable == () and not rejects(report), report
+    assert detect_files({name: b"a: &a [*a]\n"}).unscannable == (name,)
+
+
+def test_a_hostile_upload_is_refused_by_the_store(tmp_path: Path) -> None:
+    """End to end, as the survey found it: `AgentStore.admit` stored an agent holding a UTF-16
+    file without a mark, and one holding a YAML file with `!!set` beside an escaped SSN."""
+    from mendari.core.agent_store import AgentStore, PhiRejected
+    from mendari.core.audit import AuditStore
+    from tests.test_agent_store import files_of, renamed
+
+    files = files_of(renamed(tmp_path))
+    hostile = {
+        "notes.txt": _WIDE_LINE.encode("utf-16-le"),
+        "notes.yaml": ("ssn: " + _SSN_YAML + "\ns: !!set {a}\n").encode(),
+        "notes.json": ('{"ssn": ' + _SSN_JSON + ', "n": ' + _BIG + "}").encode(),
+    }
+    with AuditStore(str(tmp_path / "audit.db")) as store:
+        agents = AgentStore(store, scratch=tmp_path / "scratch")
+        for name, data in hostile.items():
+            with pytest.raises(PhiRejected):
+                agents.admit("clinic-a", {**files, name: data}, by="user-1", source="upload")
+        assert agents.admit("clinic-a", files, by="user-1", source="upload").digest

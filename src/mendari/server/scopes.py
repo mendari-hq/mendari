@@ -206,17 +206,17 @@ _ROUTE_SCOPES: list[tuple[str, re.Pattern[str], str]] = [
     (method, re.compile(pattern), scope)
     for method, pattern, scope in [
         # Read and vread: an id never starts with `_` or `$` (`_search`, `$decide`).
-        ("GET", r"^/fhir/(?P<type>[A-Za-z]+)/[^/_$][^/]*(/_history/[^/]+)?$", "r"),
-        ("GET", r"^/fhir/(?P<type>[A-Za-z]+)$", "s"),
-        ("POST", r"^/fhir/(?P<type>[A-Za-z]+)/_search$", "s"),
-        ("POST", r"^/api/agents/[^/]+/[^/]+/(decide|fhir/decide|actions)$", DECIDE),
-        ("POST", r"^/cds-services/[^/]+$", DECIDE),
-        ("POST", r"^/cds-services/[^/]+/feedback$", DECIDE),  # a card's feedback (LP-23f)
-        ("POST", r"^/fhir/\$decide$", DECIDE),
-        ("POST", r"^/api/audit/[^/]+/outcome$", OUTCOME),
+        ("GET", r"^/fhir/(?P<type>[A-Za-z]+)/[^/_$][^/]*(/_history/[^/]+)?\Z", "r"),
+        ("GET", r"^/fhir/(?P<type>[A-Za-z]+)\Z", "s"),
+        ("POST", r"^/fhir/(?P<type>[A-Za-z]+)/_search\Z", "s"),
+        ("POST", r"^/api/agents/[^/]+/[^/]+/(decide|fhir/decide|actions)\Z", DECIDE),
+        ("POST", r"^/cds-services/[^/]+\Z", DECIDE),
+        ("POST", r"^/cds-services/[^/]+/feedback\Z", DECIDE),  # a card's feedback (LP-23f)
+        ("POST", r"^/fhir/\$decide\Z", DECIDE),
+        ("POST", r"^/api/audit/[^/]+/outcome\Z", OUTCOME),
         # The lists of agents a credential may decide with, which deciding needs (`DISCOVER`).
-        ("GET", r"^/api/agents$", DECIDE),
-        ("GET", r"^/cds-services$", DECIDE),
+        ("GET", r"^/api/agents\Z", DECIDE),
+        ("GET", r"^/cds-services\Z", DECIDE),
     ]
 ]
 

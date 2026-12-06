@@ -89,6 +89,27 @@ are. What a deployer or a caller may notice:
   cannot be compared with the database's (not a time, or one with no offset: only an altered
   database holds such a row), every chained write is refused, having written nothing, as
   `ChainHeadUnreadable`, a `503` that says the table, the row's `seq` and what to do.
+- **`audit verify`, `audit export`, `feedback export` and `monitor` read a running server's
+  SQLite database whole.** With no -wal or -shm beside it, a read-only command read the file
+  as it was (`immutable`), and an idle server left none: a read while the server wrote met its
+  checkpoints and reported an intact chain broken (`broken_at`), or the database malformed, in
+  most runs. A server now keeps its -wal and -shm (below), and a read beside them is made
+  through them; a database no process has open is read as a file while the command holds its
+  locks, so a server or command that opens it meanwhile waits for the read to end, within its
+  lock bound (`MENDARI_DB_LOCK_WAIT_S`). A new refusal, exit 1: `the database was opened by
+  another process while it was read as a file: nothing read is given; read it again`, when
+  another process opened the database during a read that could not lock it (a reader that may
+  not write the file), or a connection of the reader's own process did.
+- **A SQLite store keeps its connections between its sessions** (Python 3.12 or later, as the
+  image; on 3.11 each session opens its own, as before): a decision no longer opens the
+  database, sets its journal mode and closes it, which was most of its time. While a server
+  runs, its database's -wal and -shm stay beside it, where they were deleted after each
+  request, and the -wal holds commits not yet folded into the file: delete neither, and
+  replace the file only with the server stopped (the incident runbook's restore). A database
+  replaced or deleted under a running server anyway is read as it is now, and nothing the
+  server kept is written into it. The -wal is cut back to 8 MiB once the log starts over after
+  a large transaction (a migration, a bulk import); the server's stop folds it into the file
+  and deletes both, as each request did.
 - **Fixed, found by fuzzing:**
   - signing in with an id token whose header is not whole UTF-8 is refused as `the id_token is
     not a JWT`, where it raised an error the sign-in was not ready for;
@@ -99,6 +120,78 @@ are. What a deployer or a caller may notice:
     hour, where it raised `OverflowError`;
   - reading a pattern of an agent from a registry or a store no longer warns on a class that
     holds `[` (an exception wherever warnings are errors), a slip of 0.3.1's own fix.
+- **Fixed, the written-output gate (ADR-0025):**
+  - closing a grading round refuses a stored ledger that is not the one the round's making
+    chained (`written.round_created`), and one whose floors are laxer than the engine's. A
+    ledger edited in the database (floors lowered, the judge's grades changed) was closed into a
+    report the round served and `verify` passed; `mendari audit verify` now finds it while the
+    round is open. Every refusal of the report is decided before the close changes anything (a
+    rubric hash or a grader's level edited in the database left the round `closing`, refused on
+    every try): a refused close changes nothing, the round stays as it was (open, or `closing`)
+    and closes once what it stores is restored. Making a round refuses a run whose floors are
+    laxer than the agent's rubric sets;
+  - a ledger's case line whose judge usage is not a cost (null, or a number 0 or more) and two
+    token counts (whole numbers, 0 or more) is refused when the ledger is read, where it failed
+    the report after the round was set `closing`, on every try;
+  - a must-not-fail floor next to 1 (`must_pass_recall: 0.999999999999` validates) is decided
+    at once: the failures it needs are found by bisection, where a walk one at a time kept
+    `mendari written eval` running for ever.
+- **`mendari audit verify` checks every column a reader takes from a decision row**, and answers
+  whatever the database holds. A reviewed decision's `final_label`, `human_override` and
+  `reviewer` must be its `review.resolved`'s, its `resolved_at` a time, its review state and
+  `observed_label` what its events say, and its `confidence` and `latency_ms` (as the record
+  rounds them), `cost_usd`, `refused` and `provider_errors` its chained record's: a row changed
+  past the store fails with `reason: "decision"`, where statistics, the monitor and training
+  labels read it unchecked; so does a decision record that is not the one its event chained (no
+  reason was given). A payload a check reads that is not the JSON object it must be, or an
+  event column that is not text, fails with the new `reason: "payload"`, and a checkpoint row
+  that names no place in the chain with `reason: "checkpoint"` (`POST
+  /api/system/audit/verify` answered `500`, and no alert was sent); a measure no float holds
+  (`10**400`), a note whose text has no UTF-8, and SQLite text that is not UTF-8 (read as its
+  bytes, which match nothing) no longer raise either. `--notes` refuses a note whose salt is not
+  32 bytes (moving the boundary between salt and text kept its commitment and changed the note
+  shown), and reads the keys it needs in the verification's own snapshot. A grade's salt must
+  be 32 bytes too. And an input from Python whose keys are not strings (`{10: ...}`) is hashed,
+  sealed and kept as the JSON it reads back as, so its record verifies and `mendari phi rotate
+  --check` recomputes its input hash; a decision on one with two keys that write alike (`1`
+  and `"1"`) raises `ValueError` before anything is recorded, where a mix of key types raised
+  `TypeError`. Nothing that was written changes: no table, chained event or payload key.
+- **A pattern of an agent from a registry or a store is refused where RE2 would read it
+  otherwise than `re`.** A registry refuses to publish it, `mendari archive verify` refuses an
+  archive holding it, and an agent already pulled or cached with it no longer loads, each saying
+  what to write instead (`docs/guides/authoring-an-agent.md`, *Patterns run on RE2*): a `\B`
+  where the text may be empty (`\B`, `a*\B`, a schema's `pattern: "\\B"`, which let an empty
+  value through); `\S`, `\W` or `\D`, or a class leaving out `\s`, `\w` or `\d`, inside
+  `(?a:...)`, where the class as a whole matches more in ASCII (`(?a:\S)`; `(?a:[^\W\d])` is
+  accepted); and a negatable rule's pattern (`negatable: true`, in an agent with
+  `negation_cues`) that may match no characters, repeats what may match none, or uses `$`
+  (`pain$`: write `pain\Z`). A rule that is not negatable, and a schema's pattern, keep these:
+  they read only whether a pattern matches, where the engines agree. Agents of this release,
+  and an operator's own, run on `re` and are not affected.
+- **A rate that does not divide its period admits no more than it says.** A bucket refills one
+  request every whole millisecond or more, rounded up: `decide=700/s` admits 500 a second past
+  its burst (it admitted 1,000), and a rate above 1,000 a second is held to 1,000. The defaults
+  divide exactly and do not change; health shows the rate as set. Write a rate whose count
+  divides its period in milliseconds (`decide=500/s` or `1000/s`, not `700/s`).
+- **The daily cap's `Retry-After` is exact where a zone's clock moves across midnight**
+  (`MENDARI_TIMEZONE`, `MENDARI_PRINCIPAL_DAILY_LIMIT`): where a clock is put back over
+  midnight it named the midnight already past (1 s, not 3,600), and where one is put forward
+  over it, the instant the clock moves.
+- **A store refused as busy a thousand times or more raises `StoreBusy`**, as every refusal
+  before it, where it raised `OverflowError`.
+- **A request path holding a control character is a `404`, before any check**: a C0 control
+  or DEL, sent encoded (`%0A`, `%09`, `%00`, `%7F`), in the engine and in the registry, mounted
+  or served alone, liveness included. Python's `$` takes a final line break, so a path with one
+  after a route's was answered by that route (`POST /api/agents/{namespace}/{name}/decide%0A`
+  decided) while the checks that compare a path exactly read it as no route of theirs:
+  `/auth/token%0A` was not counted against the token rate. No route's path holds such a
+  character.
+- **A value with a line break after it is refused where the value is checked whole**, as one
+  with any other character after it was: a rate in `MENDARI_RATE_LIMITS` (`decide=600/min`),
+  a card's evidence link, a local model's name in a monitoring report, a dataset's name, a
+  baseline's question and label, an EHR's OAuth error code, a FHIR reference to read from a
+  server. A FHIR date with one after it (`2024-01-01` and a line break) no longer gives a
+  medication's stop date.
 
 ## 0.3.1
 

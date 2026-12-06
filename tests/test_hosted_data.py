@@ -425,87 +425,92 @@ def test_no_route_shows_a_stored_case_but_to_a_reader_and_every_read_is_chained(
     encrypt_mode(monkeypatch)
     sign_in_env(monkeypatch)
     app = create_app(db_path=db_target)
-    client = TestClient(app, base_url="https://mendari.test")
-    who: dict[str, dict[str, str]] = {
-        f"person:{role}": signed_in(store, role=role)
-        for role in ("viewer", "governance", "reviewer", "admin")
-    }
-    keys: dict[str, dict[str, Any]] = {}
-    for role in ("viewer", "service"):
-        key = store.create_api_key(name=f"k-{role}", role=role, org="default", created_by="t")
-        keys[role] = key
-        who[f"key:{role}"] = {"authorization": f"Bearer {key['key']}"}
-    who["anonymous"] = {}
-    admin = who["person:admin"]
-    found = {
-        kind: [
-            e["resource"]["id"] for e in client.get(f"/fhir/{kind}", headers=admin).json()["entry"]
-        ]
-        for kind in ("AuditEvent", "Provenance")
-    }
-
-    skip = ("/auth/", "/smart/", "/api/smart/", "/static", "/docs", "/redoc", "/favicon")
-    urls: list[tuple[str, str]] = []
-    for method, path in sorted(set(mounted_routes(app))):
-        if not (method == "GET" or path.endswith("/_search")) or path in ("/", "/openapi.json"):
-            continue
-        if path.startswith(skip) or path in NOT_SWEPT:
-            continue
-        filled = [path.replace("{resource_id}", FIXED_IDS.get(path, "{resource_id}"))]
-        if path == "/api/monitoring":
-            filled = [f"{path}?agent_id={agent.id}" for agent in (triage_agent, chart)]
-        if "{key_id}" in path:  # a key's history: one of the keys above
-            filled = [path.replace("{key_id}", keys["service"]["id"])]
-        if "{decision_id}" in path or "/Task/{resource_id}" in path:
-            filled = [
-                path.replace("{decision_id}", d).replace("{resource_id}", d) for d in decisions
+    # One client, entered once: without `with`, each of the sweep's requests starts an event
+    # loop in a thread of its own.
+    with TestClient(app, base_url="https://mendari.test") as client:
+        who: dict[str, dict[str, str]] = {
+            f"person:{role}": signed_in(store, role=role)
+            for role in ("viewer", "governance", "reviewer", "admin")
+        }
+        keys: dict[str, dict[str, Any]] = {}
+        for role in ("viewer", "service"):
+            key = store.create_api_key(name=f"k-{role}", role=role, org="default", created_by="t")
+            keys[role] = key
+            who[f"key:{role}"] = {"authorization": f"Bearer {key['key']}"}
+        who["anonymous"] = {}
+        admin = who["person:admin"]
+        found = {
+            kind: [
+                e["resource"]["id"]
+                for e in client.get(f"/fhir/{kind}", headers=admin).json()["entry"]
             ]
-        for kind, ids in found.items():
-            if f"/{kind}/{{resource_id}}" in path:
-                filled = [path.replace("{resource_id}", i) for i in ids[:6]]
-        for agent in (triage_agent, chart):
-            namespace, name = agent.id.split("/")
-            if "{namespace}" in path:
-                filled += [
-                    p.replace("{namespace}", namespace).replace("{name}", name) for p in filled
+            for kind in ("AuditEvent", "Provenance")
+        }
+
+        skip = ("/auth/", "/smart/", "/api/smart/", "/static", "/docs", "/redoc", "/favicon")
+        urls: list[tuple[str, str]] = []
+        for method, path in sorted(set(mounted_routes(app))):
+            if not (method == "GET" or path.endswith("/_search")) or path in ("/", "/openapi.json"):
+                continue
+            if path.startswith(skip) or path in NOT_SWEPT:
+                continue
+            filled = [path.replace("{resource_id}", FIXED_IDS.get(path, "{resource_id}"))]
+            if path == "/api/monitoring":
+                filled = [f"{path}?agent_id={agent.id}" for agent in (triage_agent, chart)]
+            if "{key_id}" in path:  # a key's history: one of the keys above
+                filled = [path.replace("{key_id}", keys["service"]["id"])]
+            if "{decision_id}" in path or "/Task/{resource_id}" in path:
+                filled = [
+                    path.replace("{decision_id}", d).replace("{resource_id}", d) for d in decisions
                 ]
-        filled = [re.sub(r"\{[^}]+\}", "1", p) for p in filled if "{namespace}" not in p]
-        urls += [(method, url) for url in dict.fromkeys(filled)]
-    assert len(urls) > 40  # every read route, not a few
+            for kind, ids in found.items():
+                if f"/{kind}/{{resource_id}}" in path:
+                    filled = [path.replace("{resource_id}", i) for i in ids[:6]]
+            for agent in (triage_agent, chart):
+                namespace, name = agent.id.split("/")
+                if "{namespace}" in path:
+                    filled += [
+                        p.replace("{namespace}", namespace).replace("{name}", name) for p in filled
+                    ]
+            filled = [re.sub(r"\{[^}]+\}", "1", p) for p in filled if "{namespace}" not in p]
+            urls += [(method, url) for url in dict.fromkeys(filled)]
+        assert len(urls) > 40  # every read route, not a few
 
-    problems: list[str] = []
-    answered: set[str] = set()
-    capsys.readouterr()
-    for method, url in urls:
-        for name, headers in who.items():
-            count = input_reads(store)
-            if method == "GET":
-                answer = client.get(url, headers=headers)
-            else:
-                form = {**headers, "content-type": "application/x-www-form-urlencoded"}
-                answer = client.post(url, headers=form, content="")
-            if answer.status_code == 200:
-                answered.add(url)
-            logged = [
-                line
-                for line in security_lines(capsys.readouterr().out)
-                if line["event"] == "phi.inputs.read"
-            ]
-            shown = marks(answer.text)
-            if shown and name not in READERS:
-                problems.append(f"{method} {url} showed {shown} to {name}")
-            elif shown and input_reads(store) == count:
-                problems.append(f"{method} {url} showed {shown} to {name} without a chained read")
-            elif shown and not logged:
-                problems.append(f"{method} {url} showed {shown} to {name} without a log line")
-    assert problems == []
-    assert {url for _, url in urls} - answered == set()  # each answers someone: none is idle
-    # The readers did see each case: the routes above are not all refusals.
-    for decision_id in decisions:
-        read = client.get(f"/api/audit/{decision_id}", headers=who["person:reviewer"]).text
-        assert marks(read), decision_id
-    assert store.verify(notes=True)["ok"] is True
-    store.close()
+        problems: list[str] = []
+        answered: set[str] = set()
+        capsys.readouterr()
+        for method, url in urls:
+            for name, headers in who.items():
+                count = input_reads(store)
+                if method == "GET":
+                    answer = client.get(url, headers=headers)
+                else:
+                    form = {**headers, "content-type": "application/x-www-form-urlencoded"}
+                    answer = client.post(url, headers=form, content="")
+                if answer.status_code == 200:
+                    answered.add(url)
+                logged = [
+                    line
+                    for line in security_lines(capsys.readouterr().out)
+                    if line["event"] == "phi.inputs.read"
+                ]
+                shown = marks(answer.text)
+                if shown and name not in READERS:
+                    problems.append(f"{method} {url} showed {shown} to {name}")
+                elif shown and input_reads(store) == count:
+                    problems.append(
+                        f"{method} {url} showed {shown} to {name} without a chained read"
+                    )
+                elif shown and not logged:
+                    problems.append(f"{method} {url} showed {shown} to {name} without a log line")
+        assert problems == []
+        assert {url for _, url in urls} - answered == set()  # each answers someone: none is idle
+        # The readers did see each case: the routes above are not all refusals.
+        for decision_id in decisions:
+            read = client.get(f"/api/audit/{decision_id}", headers=who["person:reviewer"]).text
+            assert marks(read), decision_id
+        assert store.verify(notes=True)["ok"] is True
+        store.close()
 
 
 def test_a_decision_rated_twice_is_logged_as_read_once(

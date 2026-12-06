@@ -153,7 +153,7 @@ export function inputView(input, { restricted = false } = {}) {
 
 // A question in words: the first sentence of its instructions, which its author writes for people
 // ("Is the patient aged 18 to 75 on the screening date?"); the code follows as secondary text.
-export function questionText(question) {
+function questionText(question) {
   const instructions = state.detail.manifest.questions[question]?.instructions ?? "";
   return instructions.match(/^.*?[?.](?=\s|$)/)?.[0] ?? slotText(question);
 }
@@ -202,7 +202,7 @@ function modelText(id) {
 
 // What choosing this label leads to under the agent's own policy: a block rule is danger; a review
 // rule, or a primary label the policy never automates, is warning. Other labels get no tone.
-export function labelTone(question, label) {
+function labelTone(question, label) {
   const policy = state.detail.manifest.policy;
   const rules = policy.rules.filter((rule) => rule.when.question === question && rule.when.labels?.includes(label));
   if (rules.some((rule) => rule.outcome === "BLOCK")) return "block";

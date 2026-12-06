@@ -34,10 +34,6 @@
   --color-on-outcome: #ffffff;  /* text inside an outcome-coloured segment */
   --chart-1: #1d4ed8;
   --chart-2: #0f7a6c;
-  --chart-3: #8a4f00;
-  --chart-4: #7a3fb0;
-  --chart-5: #b3261e;
-  --chart-6: #475569;
   --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 18px -6px rgba(15, 23, 42, 0.08);
   --shadow-2: 0 12px 32px -4px rgba(15, 23, 42, 0.18);
   color-scheme: light;
@@ -92,7 +88,6 @@
   --space-6: 24px;
   --space-7: 32px;
   --space-8: 40px;
-  --space-9: 48px;
   --space-10: 64px;
   --control-pad-block: 7px;
   --radius-sm: 8px;
@@ -140,10 +135,6 @@
   --color-on-outcome: #081022;  /* the dark theme's outcome colours are light */
   --chart-1: #82a6ff;
   --chart-2: #4fd1bd;
-  --chart-3: #f0b152;
-  --chart-4: #c49bff;
-  --chart-5: #ff8a82;
-  --chart-6: #a7b3c6;
   --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 8px 24px rgba(0, 0, 0, 0.35);
   --shadow-2: 0 16px 40px rgba(0, 0, 0, 0.6);
   color-scheme: dark;

@@ -345,6 +345,20 @@ def test_malformed_data_is_a_400_and_never_echoed(client: TestClient) -> None:
     assert "Synthetic secret" not in response.text
 
 
+def test_a_version_not_served_is_a_404_that_never_repeats_it(client: TestClient) -> None:
+    """ADR-0031 §3: no error repeats a value of the body. The 404 repeated the caller's
+    `version`; it names the version served only."""
+    asked = "Synthetic-Doe-MRN-12345"
+    response = client.post(
+        "/fhir/$decide", json=parameters(TRIAGE, load("triage.json"), version=asked)
+    )
+    (issue,) = outcome_of(response, 404)
+    assert issue["diagnostics"] == (
+        f"{TRIAGE} is served here at version 1.0.0, not the version asked for"
+    )
+    assert asked not in response.text
+
+
 def test_the_operation_definition_is_served(client: TestClient) -> None:
     response = client.get("/fhir/OperationDefinition/decide")
     assert response.status_code == 200

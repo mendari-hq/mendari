@@ -470,7 +470,7 @@ notes/, tasks/    project notes, plans and lessons
 ```bash
 uv sync
 uv run pytest                             # the full suite; warnings are errors
-uv run pytest -m core                     # the edit loop, about a minute: loading, decisions, policy, audit
+uv run pytest -m core -n 2                # the edit loop, about half a minute: loading, decisions, policy, audit
 uv run pytest tests/test_agent_provider.py   # and the file for what you changed
 uv run ruff check src tests scripts && uv run ruff format --check src tests scripts
 uv run mypy src tests

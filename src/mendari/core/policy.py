@@ -37,11 +37,12 @@ Order of evaluation:
    an action never released without a person) turns AUTO into HUMAN_REVIEW, with the reason; a
    decision already going to a person keeps its outcome and gets the same reason, and a BLOCK
    stands and says nothing more (it blocks every action). Nothing lifts it.
-9. The `workflow_run` cap (ADR-0030), last: a decision is never more automated than the workflow
-   run before it (`core/workflow_runs.py`). AUTO becomes HUMAN_REVIEW, with the reason; a
-   decision already going to a person keeps its outcome and gets the same reason; a BLOCK
-   stands, with the cap as a note (`lowered`). Nothing lifts it, governance included, and no
-   manifest switches it off.
+9. The `workflow_run` cap (ADR-0030), last: a decision is never more automated than the
+   decisions it follows through `after` (`core/workflow_runs.py`: the transitive closure, those
+   it names, those they name, and so on; not every earlier decision of the workflow run). AUTO
+   becomes HUMAN_REVIEW, with the reason; a decision already going to a person keeps its
+   outcome and gets the same reason; a BLOCK stands, with the cap as a note (`lowered`).
+   Nothing lifts it, governance included, and no manifest switches it off.
 
 Steps 3 to 9 only lower automation: none turns any outcome into AUTO, and none turns a
 decision that goes to a person into a BLOCK. `apply_policy` is all nine, and it is the only
@@ -67,6 +68,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
+from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
 
@@ -77,8 +79,9 @@ from mendari.providers.base import Answer
 # Highest risk level at which AUTO is permitted without a governance override.
 MAX_AUTONOMOUS_RISK = RiskLevel.CLINICAL_INFORMATION
 OVERRIDABLE_RISK = (RiskLevel.CLINICAL_SUPPORT, RiskLevel.PATIENT_PREDICTION)
-# How the confidence thresholds' reason begins (step 2), in each of its three forms below.
-_THRESHOLD_REASON = re.compile(r"confidence \d\.\d\d (?:>=|<|is below) ")
+# How the confidence thresholds' reason begins (step 2), in each of its three forms below: its
+# figures as `_figures` writes them.
+_THRESHOLD_REASON = re.compile(r"confidence \S+ (?:>=|<|is below) ")
 
 
 def threshold_reason(reason: str) -> bool:
@@ -86,6 +89,18 @@ def threshold_reason(reason: str) -> bool:
     confidence and a threshold as bare figures, with no interval, so a CDS Hooks card leaves it
     out (`standards/cds_hooks.py`). The audit trail keeps it as it is."""
     return _THRESHOLD_REASON.match(reason) is not None
+
+
+def _figures(value: float, bound: float) -> tuple[str, str]:
+    """`value` and `bound` as a threshold's reason writes them: to two places, unless that would
+    say they are equal when they are not (0.8996 "below" 0.9 is not "0.90 is below ... 0.90");
+    then each as its shortest exact form, which two different numbers never share, written
+    without an exponent (0.00005, never 5e-05: the console reads a reason's figures as digits
+    and a point)."""
+    shown = f"{value:.2f}", f"{bound:.2f}"
+    if (shown[0] == shown[1]) == (value == bound):
+        return shown
+    return format(Decimal(repr(value)), "f"), format(Decimal(repr(bound)), "f")
 
 
 @dataclass(frozen=True)
@@ -142,8 +157,8 @@ def apply_policy(
     HUMAN_REVIEW, and the reason is given whatever the outcome. `caps` are the reasons a provider
     found that the decision may not be automated (`Signals.reasons`: the version cap, then the
     second signal's), `actions` says, for each proposed action that could not be released with an
-    AUTO decision, why (`action_stops`), and `workflow_run` names why an earlier decision in the
-    workflow run caps automation (`workflow_runs.caps`): for each, AUTO becomes HUMAN_REVIEW,
+    AUTO decision, why (`action_stops`), and `workflow_run` names why a decision it follows
+    through `after` caps automation (`workflow_runs.caps`): for each, AUTO becomes HUMAN_REVIEW,
     and nothing else changes (`lowered`, `_action_capped`)."""
     translated = tuple(sorted(set(site_code)))
     limits = tuple(dict.fromkeys(not_offered))
@@ -176,20 +191,17 @@ def apply_policy(
             recommendation = primary.label
             if primary.confidence < policy.thresholds.review:
                 outcome, recommendation = Outcome.ABSTAIN, None
-                reasons.append(
-                    f"confidence {primary.confidence:.2f} < review threshold "
-                    f"{policy.thresholds.review:.2f}"
-                )
+                shown, bound = _figures(primary.confidence, policy.thresholds.review)
+                reasons.append(f"confidence {shown} < review threshold {bound}")
             elif primary.confidence >= auto_at:
                 outcome = Outcome.AUTO
-                reasons.append(
-                    f"confidence {primary.confidence:.2f} >= auto threshold {auto_at:.2f}"
-                )
+                shown, bound = _figures(primary.confidence, auto_at)
+                reasons.append(f"confidence {shown} >= auto threshold {bound}")
             else:
                 outcome = Outcome.HUMAN_REVIEW
+                shown, bound = _figures(primary.confidence, auto_at)
                 reasons.append(
-                    f"confidence {primary.confidence:.2f} is below the auto threshold "
-                    f"{auto_at:.2f} for {primary.label!r}"
+                    f"confidence {shown} is below the auto threshold {bound} for {primary.label!r}"
                 )
 
     was_block = rule_name is not None and outcome is Outcome.BLOCK
@@ -270,7 +282,7 @@ class PolicyInputs:
     caps: Sequence[str] = ()
     # Why each proposed action could not be released with an AUTO decision (`action_stops`).
     actions: Sequence[str] = ()
-    # Why an earlier decision in the workflow run caps automation (`workflow_runs.caps`).
+    # Why a decision it follows through `after` caps automation (`workflow_runs.caps`).
     workflow_run: Sequence[str] = ()
 
     def apply(self, manifest: AgentManifest) -> PolicyResult:

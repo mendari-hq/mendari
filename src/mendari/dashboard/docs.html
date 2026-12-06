@@ -139,7 +139,7 @@
 
       <section class="docs-section" id="workflow-runs" aria-labelledby="workflow-runs-title">
         <h2 id="workflow-runs-title">Workflow runs</h2>
-        <p>Link related decisions of the same agent into one workflow run with <code>?after=&lt;id&gt;</code> (repeatable) or <code>X-Mendari-After</code>, and read the run whole at <code>GET /api/workflow-runs/{decision_id}</code> (or via FHIR <code>GET /fhir/Task?group-identifier=&lt;workflow_run_id&gt;</code> for scoped credentials). Whenever an earlier decision in the run waits for a person, was blocked, or was made by another version of the agent, automation is lowered to a person.</p>
+        <p>Link related decisions of the same agent into one workflow run with <code>?after=&lt;id&gt;</code> (repeatable) or <code>X-Mendari-After</code>, and read the run whole at <code>GET /api/workflow-runs/{decision_id}</code> (or via FHIR <code>GET /fhir/Task?group-identifier=&lt;workflow_run_id&gt;</code> for scoped credentials). Whenever a decision it follows through <code>after</code> (those it names, those they name, and so on) waits for a person, was blocked, or was made by another version of the agent, automation is lowered to a person; a decision of the run it does not follow lowers nothing.</p>
         <ol class="docs-steps"><!-- landing:workflow-runs --></ol>
       </section>
 

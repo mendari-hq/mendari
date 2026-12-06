@@ -91,7 +91,6 @@ import os
 import re
 import secrets
 import tempfile
-import unicodedata
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -118,6 +117,7 @@ from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
 from mendari.core.telemetry import FASTAPI_ARGUMENTS
+from mendari.core.text import unshown
 from mendari.errors import (
     HubError,
     MendariError,
@@ -143,6 +143,7 @@ from mendari.hub import evaluations as publisher_evaluations
 from mendari.hub import site_reports as site_report_store
 from mendari.hub import sites as site_store
 from mendari.server.app import HSTS, SECURITY_HEADERS
+from mendari.server.auth import path_is_whole
 from mendari.server.errors import answered, log_busy, retry_headers
 from mendari.server.limits import Limiter, LimitSettings, Rate, client_ip, parse_rate
 
@@ -378,7 +379,7 @@ def _check_token_caps(
 def _label(value: str, what: str, most: int) -> str:
     """One printable line of at most `most` characters (a token's name, owner or organization,
     and why an operator acted), or a `HubError` naming `what`."""
-    if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs") for c in value):
+    if unshown(value):
         raise HubError(f"{what} is one printable line")
     value = " ".join(value.split())
     if not value or len(value) > most:
@@ -2189,7 +2190,7 @@ class ReviewRequest(BaseModel):
     def _one_printable_line(cls, note: str) -> str:
         """No control, format or separator character (C0, C1, bidirectional overrides, line and
         paragraph separators): the note reads as the characters it holds."""
-        if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs") for c in note):
+        if unshown(note):
             raise ValueError("a review note is one line of printable text")
         if note and not note.strip():
             raise ValueError("a review note is not only spaces")
@@ -2315,8 +2316,8 @@ REGISTRY_RATES: dict[str, Rate] = {
     "registry_ticket_key": Rate(20, 3600, 5),
 }
 # The paths `_rate_class` sorts by: a site's reports, and its ticket requests and withdrawals.
-_REPORTS = re.compile(r"^/v1/agents/[^/]+/[^/]+/[^/]+/reports$")
-_TICKETS = re.compile(r"^/v1/tickets(?:/[^/]+/withdraw)?$")
+_REPORTS = re.compile(r"^/v1/agents/[^/]+/[^/]+/[^/]+/reports\Z")
+_TICKETS = re.compile(r"^/v1/tickets(?:/[^/]+/withdraw)?\Z")
 
 
 def _answer_headers(request: Request) -> dict[str, str]:
@@ -2500,7 +2501,9 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
         refused = None
         response: Response
         writes_refused = store.writes_refused
-        if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+        if not path_is_whole(request):  # a path no route holds, read as another (`path_is_whole`)
+            response = JSONResponse({"detail": "Not Found"}, 404)
+        elif writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
             response = _refused_writes(writes_refused)
         else:
             try:

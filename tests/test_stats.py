@@ -5,6 +5,7 @@ launch plan's statistics rest on (LP-10)."""
 
 from __future__ import annotations
 
+import gc
 import math
 import random
 from fractions import Fraction
@@ -138,6 +139,15 @@ def _holm_families(count: int) -> list[list[float]]:
     return families
 
 
+@pytest.fixture
+def statsmodels_without_gc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """statsmodels' Holm (`multipletests`, 0.15.0) runs a full `gc.collect()` on every call,
+    which over a test run's heap took 16 s for the 85 families here, the longest test of
+    `-m core` (2026-12-06; 0.2 s without). The collection frees memory and decides nothing the
+    call returns, so the comparison runs without it."""
+    monkeypatch.setattr(gc, "collect", lambda generation=2: 0)
+
+
 def _holm_agrees(p: list[float]) -> None:
     reject, adjusted = stats.holm(p, alpha=0.05)
     model_reject, model_adjusted, _, _ = multipletests(p, alpha=0.05, method="holm")
@@ -145,13 +155,15 @@ def _holm_agrees(p: list[float]) -> None:
     assert adjusted == list(model_adjusted)
 
 
-def test_holm_matches_statsmodels() -> None:  # statsmodels takes about 20 ms a family
+@pytest.mark.usefixtures("statsmodels_without_gc")
+def test_holm_matches_statsmodels() -> None:
     for p in [*HOLM_EDGES, *_holm_families(80)]:
         _holm_agrees(p)
     assert stats.holm([]) == ([], [])
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("statsmodels_without_gc")
 def test_holm_matches_statsmodels_over_many_families() -> None:
     for p in _holm_families(2000):
         _holm_agrees(p)

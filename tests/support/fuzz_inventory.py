@@ -91,8 +91,9 @@ THROUGH: dict[str, str] = {
     "core/re2_syntax.py": "core/patterns.py",
     "providers/__init__.py": "core/agent.py",
     "providers/composite.py": "core/agent.py",
-    # A decision's input, read by `Decision.decide`: the agent's input schema, and its rules'
-    # keywords on the input's texts.
+    # A decision's input, read by `Decision.decide`: the agent's input schema, its rules'
+    # keywords on the input's texts, and the canonical JSON it is hashed and sealed as.
+    "core/canonical.py": "core/decision.py",
     "core/input_schema.py": "core/decision.py",
     "providers/base.py": "core/decision.py",
     "providers/rules.py": "core/decision.py",
@@ -168,6 +169,7 @@ OWN: tuple[str, ...] = (
     "core/audit/_decisions.py",
     "core/audit/_feedback.py",
     "core/audit/_governance.py",
+    "core/audit/_health.py",
     "core/audit/_machines.py",
     "core/audit/_notes.py",
     "core/audit/_operations.py",
@@ -270,6 +272,7 @@ NO_INPUT: tuple[str, ...] = (
     "providers/signals.py",
     "server/__init__.py",
     "server/api_docs.py",
+    "server/asgi.py",
     "server/capacity.py",
     "server/headers.py",
     "server/landing.py",

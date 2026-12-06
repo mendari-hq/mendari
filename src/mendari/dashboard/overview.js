@@ -447,7 +447,7 @@ function wireCommandCenter(main, brief, detail) {
     section.querySelector("#brief-copy")?.addEventListener("click", () => {
       const mins = Number(storageGet("oh.roi.mins", "3.5")) || 3.5;
       const hours = ((brief.roi.weekly_auto_cases_projected * mins) / 60).toFixed(1);
-      const summary = `${brief.agent.name} (${brief.agent.id} v${brief.agent.version}) — ${brief.volume.total} local cases (last ${brief.window_days}d), agreement ${shown(brief.figures.agreement)}, automation-ready ${shown(brief.figures.automation_readiness)}, ${brief.volume.down_on_auto} rated wrong of ${brief.volume.automated} automated, ~${hours} clinician hrs/wk reclaimable.`;
+      const summary = `${brief.agent.name} (${brief.agent.id} v${brief.agent.version}) — ${brief.volume.total} local cases (last ${brief.window_days}d), agreement ${shown(brief.figures.agreement)}, automation-ready ${shown(brief.figures.automation_readiness)}, ${brief.volume.down_on_auto} rated wrong and ${brief.volume.auto_contradicted} contradicted by a recorded outcome of ${brief.volume.automated} automated, ~${hours} clinician hrs/wk reclaimable.`;
       copyText(summary, "Executive summary copied");
     });
     section.querySelector("#export-overrides")?.addEventListener("click", (event) =>

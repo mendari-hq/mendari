@@ -240,7 +240,7 @@ class _Review(_Decisions):
         after the review. A later outcome replaces an earlier one; the chain keeps every one.
         Observed accuracy (`stats`, monitoring) measures the recommendation against the outcome
         when there is one, else against the reviewer's label. A decision still awaiting review
-        is resolved first.
+        is refused (`ReviewError`): its review is resolved first.
 
         `final_label` is one of the labels of the decision's primary question (`_check_label`),
         `source` the reporting system as an identifier (`SYSTEM_ID`), and `recorded_by` who

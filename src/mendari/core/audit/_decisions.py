@@ -10,7 +10,7 @@ from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core import actions, tenancy
-from mendari.core.audit._base import _canonical, _record, _scope, _sha
+from mendari.core.audit._base import _canonical, _record, _scope, _sha_of_canonical
 from mendari.core.audit._notes import _Notes
 from mendari.core.audit._schema import (
     _PRIORITY_ORDER,
@@ -94,6 +94,9 @@ class _Decisions(_Notes):
         evidence = {} if in_record else _take_evidence(record)
         status = "pending" if result.outcome.value in _REVIEWABLE else "not_required"
         org = tenancy.current() or tenancy.DEFAULT_ORG  # the row's, and its events' when bound
+        # Serialised once, before the chain's lock: the row keeps these bytes and the chained
+        # digest is of them (`verify` hashes the row's text the same way).
+        kept_record = _canonical(record)
         with self._db.session(exclusive=True) as db:
             if in_record:
                 self._refuse_plaintext(db)
@@ -122,7 +125,7 @@ class _Decisions(_Notes):
                     result.confidence,
                     result.latency_ms,
                     result.cost_usd,
-                    _canonical(record),
+                    kept_record,
                     status,
                     org,
                     int(result.rejected),
@@ -133,7 +136,7 @@ class _Decisions(_Notes):
                     held_from,
                 ),
             )
-            created: dict[str, Any] = {"record_sha256": _sha(record)}
+            created: dict[str, Any] = {"record_sha256": _sha_of_canonical(kept_record)}
             requester = tenancy.requester()
             # Who asked: with sign-in on, and in open mode for a CDS client's verified token
             # (`cds <id>`, LP-23b); never anyone else in open mode.

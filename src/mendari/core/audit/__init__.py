@@ -40,13 +40,16 @@ from mendari.core.audit._administrative_events import (
     _AdministrativeEvents,
 )
 from mendari.core.audit._base import (
+    SALT_BYTES,
     _Base,
     _canonical,
+    _commitment_salt,
     _just_after,
     _key,
     _later,
     _mark,
     _now,
+    _parsed,
     _scope,
     _sha,
     break_glass_reason,
@@ -83,6 +86,7 @@ from mendari.core.audit._decisions import (
 )
 from mendari.core.audit._feedback import _Feedback, _feedback_item, _right_answer
 from mendari.core.audit._governance import HOLD_TRIES_S, _Governance
+from mendari.core.audit._health import HealthFigures, _Health
 from mendari.core.audit._machines import _jwks, _key_status, _key_summary, _Machines, _thumbprint
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._operations import _Operations
@@ -214,9 +218,11 @@ from mendari.errors import (
 #   and the parts, none reading another: _review, _feedback, _reports, _retention, _rotation,
 #   _verify, _sessions, _governance, _operations, _machines, _accounts,
 #   _administrative_events, _statistics, _workflow_runs
+#   _health          what health reads of several parts, in one snapshot
 
 
 class AuditStore(
+    _Health,
     _Review,
     _Feedback,
     _Reports,

@@ -106,20 +106,28 @@ def _volume_gate(total: int, days: int) -> dict[str, Any]:
 def _safety_gate(
     summary: Mapping[str, Any], high_alerts: Sequence[Mapping[str, Any]], days: int
 ) -> dict[str, Any]:
-    """Automated decisions that someone rated wrong, and high-severity alerts. With nothing
-    automated (every shadow pilot), or no automated decision that anyone rated or recorded an
-    outcome for, there is nothing to pass on."""
+    """Automated decisions that someone rated wrong or whose recorded outcome contradicts them,
+    and high-severity alerts. With nothing automated (every shadow pilot), or no automated
+    decision that anyone rated or recorded an outcome for, there is nothing to pass on."""
     label = "Safety & zero automated errors"
     automated = int(summary["outcomes"].get("AUTO", 0))
     wrong = int(summary["down_on_auto"])
+    contradicted = int(summary["auto_contradicted"])
     rated, outcomes = int(summary["auto_rated"]), int(summary["auto_labelled"])
     held = int(summary["would_automate"]) - automated
-    if wrong or high_alerts:
+    if wrong or contradicted or high_alerts:
         problems = []
         if wrong:
             problems.append(
                 f"{_plural(wrong, 'rating')} of wrong on {_plural(automated, 'automated decision')}"
             )
+        if contradicted:
+            said = (
+                "contradicts its automated decision"
+                if contradicted == 1
+                else "contradict their automated decisions"
+            )
+            problems.append(f"{contradicted} of {_plural(outcomes, 'recorded outcome')} {said}")
         if high_alerts:
             problems.append(f"{_plural(len(high_alerts), 'high-severity alert')} active")
         return _gate("safety", label, FAIL, "; ".join(problems) + ".")
@@ -141,7 +149,7 @@ def _safety_gate(
         )
         return _gate("safety", label, NO_DATA, detail)
     detail = (
-        f"0 rated wrong of {_plural(automated, 'automated decision')} "
+        f"0 rated wrong or contradicted of {_plural(automated, 'automated decision')} "
         f"({_plural(rated, 'rating')}, {_plural(outcomes, 'recorded outcome')}), and no "
         "high-severity monitoring alerts."
     )
@@ -330,6 +338,9 @@ def build(
             # outcome recorded. With neither, the safety gate has nothing to pass on.
             "auto_rated": int(summary["auto_rated"]),
             "auto_labelled": int(summary["auto_labelled"]),
+            # Of those with an outcome recorded, the ones it says were wrong: an automated error
+            # as much as a rating of wrong.
+            "auto_contradicted": int(summary["auto_contradicted"]),
         },
         "figures": {
             "agreement": agreement_fig,
@@ -410,6 +421,8 @@ def render_markdown(brief: Mapping[str, Any]) -> str:
         f"| Automated decisions | {vol['automated']} of {vol['total']} |",
         f"| Ratings of wrong on automated decisions | {vol['down_on_auto']} "
         f"({vol['auto_rated']} rated, {vol['auto_labelled']} with an outcome recorded) |",
+        f"| Recorded outcomes contradicting automated decisions | {vol['auto_contradicted']} "
+        f"of {vol['auto_labelled']} |",
         hours_line,
         "",
         "## Readiness Gates",

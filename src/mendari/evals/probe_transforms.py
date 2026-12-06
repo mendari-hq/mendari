@@ -114,7 +114,7 @@ NEIGHBOURS: Mapping[str, str] = {
     "z": "asx", "x": "zcsd", "c": "xvdf", "v": "cbfg", "b": "vngh", "n": "bmhj", "m": "njk",
 }  # fmt: skip
 _TOKEN = re.compile(r"\S+")
-_WORD_IN_TOKEN = re.compile(r"^\W*(.*?)\W*$", re.DOTALL)  # a token without the marks around it
+_WORD_IN_TOKEN = re.compile(r"^\W*(.*?)\W*\Z", re.DOTALL)  # a token without the marks around it
 
 
 def _word_span(token: str) -> tuple[int, int] | None:
