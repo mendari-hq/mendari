@@ -305,15 +305,11 @@ class JobStore:
 
     def _dataset(self, org: str, agent: Agent, ref: Mapping[str, str]) -> Dataset:
         """A job's dataset: one the agent declares (`{"name": ...}`) or one of the organization's
-        uploaded datasets (`{"id": ...}`), loaded with its case key. A reference holds that one
-        key: the job keeps it as it is given, and answers with it."""
+        uploaded datasets (`{"id": ...}`), loaded with its case key. A stored job's reference is
+        read as 0.3.1 read it, by `name` first: one that release kept may hold a key more. A new
+        job's holds the one key (`create`)."""
         from mendari.evals.harness import declared_dataset, load_dataset
 
-        if set(ref) not in ({"name"}, {"id"}):
-            raise StoreError(
-                'a job names its dataset by one key: {"name": ...} for one the agent declares, '
-                'or {"id": ...} for one of the organization\'s'
-            )
         if "name" in ref:
             declared = sorted(agent.manifest.evaluation.datasets)
             if ref["name"] not in declared:
@@ -338,7 +334,13 @@ class JobStore:
         """A queued job of `org` evaluating a version (or an agent served here) on a dataset, with
         `variants` (default: the version's own). A remote variant needs the organization's
         evaluation quota for its provider type (`eval_llm`) to be set, and runs on
-        `REMOTE_LIMIT` cases at most. Chained `store_job.created`."""
+        `REMOTE_LIMIT` cases at most. Chained `store_job.created`. The job names its dataset by
+        one key, and keeps the reference as it is given and answers with it."""
+        if set(dataset) not in ({"name"}, {"id"}):
+            raise StoreError(
+                'a job names its dataset by one key: {"name": ...} for one the agent declares, '
+                'or {"id": ...} for one of the organization\'s'
+            )
         target, named = self._target(org, digest, agent)
         data = self._dataset(org, target, dataset)
         problems = record_problems(target.manifest, data)

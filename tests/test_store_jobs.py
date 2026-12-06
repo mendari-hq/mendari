@@ -324,6 +324,20 @@ def test_a_job_names_its_dataset_by_one_key_and_keeps_no_other(world: Store) -> 
         assert _job(world, version=digest, dataset=ref)["dataset"] == ref
 
 
+def test_a_stored_job_whose_dataset_holds_a_key_more_is_still_read(world: Store) -> None:
+    """The one key is asked of a job when it is made. A job 0.3.1 stored kept the reference as
+    it was sent, a key more included, and is read as 0.3.1 read it: by its `name` or `id`."""
+    digest = _copy(world)
+    uploaded = _dataset(world, digest).json()["id"]
+    job = _job(world, version=digest, dataset={"id": uploaded})
+    with world.db._db.session(exclusive=True) as db:
+        db.all(
+            "UPDATE store_jobs SET dataset = ? WHERE id = ?",
+            (json.dumps({"id": uploaded, "label": "nightly"}, sort_keys=True), job["id"]),
+        )
+    assert _run(world, job["id"])["state"] == "done"
+
+
 def test_a_dataset_with_phi_like_content_is_refused(world: Store) -> None:
     digest = _copy(world)
     phi = json.dumps({"id": "p1", "input": {"message": {"body": f"call {SECRET_PHONE}"}},
