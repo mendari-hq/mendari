@@ -22,9 +22,14 @@ from tests import conftest
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
-# `pytest.mark.core` in any spelling a file could use: a module's `pytestmark`, a decorator, a
-# parameter's `marks`, `mark . core`.
-MARKED_CORE = re.compile(r"\bmark\s*\.\s*core\b")
+# A test made core in any spelling a file could use: `pytest.mark.core` (a module's `pytestmark`,
+# a decorator, a parameter's `marks`, `mark . core`), `getattr(pytest.mark, "core")`, or a hook's
+# `item.add_marker("core")`.
+MARKED_CORE = re.compile(
+    r"\bmark\s*\.\s*core\b"
+    r"|\bgetattr\(\s*(?:pytest\s*\.\s*)?mark\s*,\s*['\"]core['\"]"
+    r"|\badd_marker\(\s*['\"]core['\"]"
+)
 
 
 def config(markexpr: str) -> Any:
@@ -37,19 +42,28 @@ def test_every_file_the_core_list_names_is_a_test_file_in_tests() -> None:
 
 
 def test_no_test_file_marks_a_test_core_itself() -> None:
-    """A test file that marked its own tests core would be collected by a whole run's `-m core`
-    and never by the loop's, which reads the list: the list is the one place."""
+    """A test file, or a conftest.py under tests/ (tests/browser's), that marked its own tests
+    core would be collected by a whole run's `-m core` and never by the loop's, which reads the
+    list: the list, applied by tests/conftest.py alone, is the one place."""
     marking = sorted(
         path.relative_to(ROOT).as_posix()
         for path in TESTS.rglob("*.py")
-        if path.name != "conftest.py"
-        and path != Path(__file__).resolve()
+        if path not in (TESTS / "conftest.py", Path(__file__).resolve())
         and MARKED_CORE.search(path.read_text(encoding="utf-8"))
     )
     assert marking == []
-    assert MARKED_CORE.search("pytestmark = pytest.mark.core")
-    assert MARKED_CORE.search("pytest.param(1, marks=pytest.mark . core)")
-    assert not MARKED_CORE.search("pytest.mark.core_dump")
+    assert (TESTS / "browser" / "conftest.py").is_file()  # a conftest the walk reads
+    for marked in (
+        "pytestmark = pytest.mark.core",
+        "pytest.param(1, marks=pytest.mark . core)",
+        'item.add_marker("core")',
+        "item.add_marker( 'core' )",
+        'getattr(pytest.mark, "core")',
+        "getattr(mark, 'core')",
+    ):
+        assert MARKED_CORE.search(marked), marked
+    for unmarked in ("pytest.mark.core_dump", 'item.add_marker("core_dump")', "add_marker(core)"):
+        assert not MARKED_CORE.search(unmarked), unmarked
 
 
 def test_core_alone_collects_only_the_core_files() -> None:
@@ -71,6 +85,26 @@ def test_any_other_marker_expression_collects_every_file() -> None:
     for markexpr in ("", "not browser and not slow and not older", "core and not slow", "(core)"):
         for path in (other, TESTS / "browser", TESTS / "support", TESTS / "test_spec.py"):
             assert conftest.pytest_ignore_collect(path, config(markexpr)) is None, (markexpr, path)
+
+
+def test_ci_runs_beside_3_12_collect_every_file() -> None:
+    """CI runs only the core tests on the Python versions beside 3.12, but with a marker
+    expression that is not `core` alone, so every test module (and so nearly every module of
+    mendari) is imported there: the collection is the check that the code imports on each
+    version pyproject says it supports (a module of the standard library removed in 3.13, a
+    dependency that does not import there, syntax of a later version)."""
+    other = next(path for path in sorted(TESTS.glob("test_*.py")) if path.name not in conftest.CORE)
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    beside = [
+        shlex.split(str(step["run"]))
+        for step in workflow["jobs"]["test"]["steps"]
+        if "pytest" in str(step.get("run", "")) and "!= '3.12'" in str(step.get("if", ""))
+    ]
+    assert beside != []
+    for run in beside:
+        markexpr = run[run.index("-m") + 1]
+        assert "core" in markexpr and markexpr.strip() != conftest.CORE_ONLY, run
+        assert conftest.pytest_ignore_collect(other, config(markexpr)) is None, run
 
 
 def test_workers_steal_work_and_no_ci_run_of_the_suite_chooses_otherwise() -> None:

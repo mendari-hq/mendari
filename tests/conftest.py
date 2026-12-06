@@ -178,8 +178,9 @@ PHI_KEY_B64 = base64.b64encode(PHI_KEY).decode()
 # tests/ itself, and never a slow test in one: `-m core` replaces the default marker filter, so
 # a browser or slow test marked core would run. This list is the only place a test is made core
 # (no file marks itself: `-m core` alone collects only these files, `pytest_ignore_collect`);
-# CI runs only these on the Python versions beside 3.12, so a test of what changes between
-# versions (how argparse writes help, `test_cli_help.py`) is here too.
+# CI runs only these on the Python versions beside 3.12 (with `-m "(core)"`, which collects every
+# file, so that every module is imported there too), so a test of what changes between versions
+# (how argparse writes help, `test_cli_help.py`) is here too.
 CORE = {
     "test_spec.py", "test_spec_02.py", "test_agent_status.py", "test_input_schema.py",
     "test_patterns.py", "test_templates.py", "test_bounded_caps.py", "test_new_agent.py",
@@ -195,10 +196,11 @@ CORE_ONLY = "core"  # the marker expression that collects only CORE's files
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
-    """`-m core` alone collects only CORE's files: importing and collecting the other 400 or
-    so, to deselect every test in them, took about 10 s of a 27 s loop (the engineering survey,
-    2026-12-05). Any other marker expression, and a file named on the command line (which
-    pytest never asks about here), collect as always."""
+    """`-m core` alone collects only CORE's files: importing and collecting the other 291 test
+    files in tests/ (324 less CORE's 33) and the 35 under its folders, to deselect every test in
+    them, took about 10 s of a 27 s loop (the engineering survey, 2026-12-05). Any other marker
+    expression (`-m "(core)"` selects the same tests from a whole collection), and a file named
+    on the command line (which pytest never asks about here), collect as always."""
     if config.getoption("markexpr", "").strip() != CORE_ONLY:
         return None
     if collection_path.parent != ROOT / "tests":

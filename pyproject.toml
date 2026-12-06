@@ -119,7 +119,7 @@ addopts = "-q -m 'not browser and not slow and not older' --dist worksteal"
 markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
-    "core: the edit loop, about a minute: manifest loading, decisions, policy (uv run pytest -m core)",
+    "core: the edit loop, about half a minute: manifest loading, decisions, policy (uv run pytest -m core -n 2; the list is CORE in tests/conftest.py)",
     "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2 and 0.3.0, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [

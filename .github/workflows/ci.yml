@@ -87,9 +87,13 @@ jobs:
       # Plain: the job `coverage-run` measures this suite, in parts beside this job.
       - if: matrix.python == '3.12'
         run: uv run pytest -n auto
-      - name: Core compatibility suite (Python 3.11 / 3.13)
+      # The core tests, but `-m "(core)"`, not `-m core`: `core` alone collects only the core
+      # files (tests/conftest.py, pytest_ignore_collect), and here the whole collection is the
+      # check that every test module, and so the code, imports on 3.11 and 3.13
+      # (tests/test_how_the_suite_runs.py).
+      - name: Core compatibility suite, every module imported (Python 3.11 / 3.13)
         if: matrix.python != '3.12'
-        run: uv run pytest -n auto -m core
+        run: uv run pytest -n auto -m "(core)"
       - name: The API examples work, in open mode and with a service key (README, snippets)
         if: matrix.python == '3.12'
         run: uv run python scripts/check_doc_snippets.py
