@@ -172,6 +172,14 @@ events stay.
 Every command takes `--db` (a SQLite path or a `postgresql://` URL) or reads `DATABASE_URL`; the
 reads open the database read-only.
 
+`mendari store verify` also lists, under `nul_bytes`, each version one of whose files the agent
+digest covers holds a NUL byte (its organization, agent, version, digest and the file), with
+each approval in force under one of their digests ([ADR-0034](../decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md)):
+a release up to 0.3.1 admitted such a version, and another set of files can share its digest.
+Such a version still hashes to its digest, so it is never reported corrupt and the exit status
+stays about integrity alone. Revoke each approval listed, and have the author remove the byte
+and add a new version; from 0.3.2 a store refuses one where it comes in.
+
 ## Prerequisites
 
 `mendari.core.agent_store.prerequisites` runs what the store rests on and names what is missing:

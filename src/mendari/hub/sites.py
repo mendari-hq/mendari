@@ -265,21 +265,24 @@ def _recall_free(db: Session, namespace: str, name: str, version: str) -> bool:
 def live_result(
     db: Session,
     site: str,
+    version: tuple[str, str, str],
     digest: str,
     configuration: str,
     commitment: str,
     *,
     excluding: str | None = None,
 ) -> bool:
-    """Whether a site holds a live result for a digest, configuration and dataset: an open
-    ticket not yet expired, a reported one (whose report LP-22f may supersede), or a withdrawn
-    one: withdrawing a ticket never frees its dataset for a second run (the adversarial review
-    of LP-22e). An expired ticket stays counted as unreported, for good."""
+    """Whether a site holds a live result for a version (namespace, name, version) with its
+    digest, a configuration and a dataset: an open ticket not yet expired, a reported one
+    (whose report LP-22f may supersede), or a withdrawn one: withdrawing a ticket never frees
+    its dataset for a second run (the adversarial review of LP-22e). An expired ticket stays
+    counted as unreported, for good. Keyed on the version beside the digest, so two versions
+    that share a digest are two results (ADR-0034)."""
     now = _iso(clock.utc_now())
     rows = db.all(
-        "SELECT id, status, expires_at FROM hub_tickets WHERE site = ? AND digest = ? AND "
-        "configuration = ? AND commitment = ?",
-        (site, digest, configuration, commitment),
+        "SELECT id, status, expires_at FROM hub_tickets WHERE site = ? AND namespace = ? AND "
+        "name = ? AND version = ? AND digest = ? AND configuration = ? AND commitment = ?",
+        (site, *version, digest, configuration, commitment),
     )
     # A reported ticket whose report a correction superseded is no longer live, so a
     # correction can itself be corrected (the adversarial review of LP-22f).
@@ -640,8 +643,8 @@ class SiteStore:
         recalled or deleted, and its digest is the one sent; the configuration is the version's
         (each of its slots, a variant it declares); a configuration that is not wholly local
         carries the site's consent; n is enough; no live ticket or report holds the same site,
-        digest, configuration and commitment. Returns the ticket and its one-time submission
-        secret, shown once (stored as its SHA-256). Chained `site.ticket_issued`."""
+        version and digest, configuration and commitment. Returns the ticket and its one-time
+        submission secret, shown once (stored as its SHA-256). Chained `site.ticket_issued`."""
         from mendari.hub.registry import record_event
 
         try:
@@ -689,20 +692,27 @@ class SiteStore:
             if not _recall_free(db, namespace, name, request.agent.version):
                 raise HubError("that version is recalled: it takes no evaluation", 409)
             corrected = None
+            version = (namespace, name, request.agent.version)
             if request.supersedes is not None:
                 corrected = self.correction_target(  # type: ignore[attr-defined]
-                    db, request.site, request.supersedes, request.agent.digest, configuration
+                    db,
+                    request.site,
+                    request.supersedes,
+                    version,
+                    request.agent.digest,
+                    configuration,
                 )
             if live_result(
                 db,
                 request.site,
+                version,
                 request.agent.digest,
                 configuration,
                 request.commitment,
                 excluding=None if corrected is None else str(corrected["ticket"]),
             ):
                 raise HubError(
-                    "this site has a live ticket or report for this digest, configuration and "
+                    "this site has a live ticket or report for this version, configuration and "
                     "dataset already: one live result each (a correction names the report it "
                     "supersedes)",
                     409,
@@ -825,7 +835,8 @@ class SiteStore:
     def agent_tickets(self, namespace: str, name: str) -> list[dict[str, Any]]:
         """What an agent's tickets say, for anyone (LP-22e): per site that was issued any (a
         closed one too, with its status: closing a site never hides what it did not report),
-        digest, configuration and consent, how many tickets were reported, are unreported
+        version and digest (ADR-0034: two versions that share a digest are two groups),
+        configuration and consent, how many tickets were reported, are unreported
         (open, or expired with no report) and were withdrawn, with the first and last dates.
         No commitment, no secret. An agent the public cannot read is a 404."""
         if not self.versions(namespace, name):  # type: ignore[attr-defined]
@@ -840,9 +851,15 @@ class SiteStore:
                 (namespace, name),
             )
         now = _iso(clock.utc_now())
-        groups: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+        groups: dict[tuple[str, str, str, str, int], dict[str, Any]] = {}
         for row in rows:
-            key = (row["site"], row["digest"], row["configuration"], int(row["remote_consent"]))
+            key = (
+                row["site"],
+                row["version"],
+                row["digest"],
+                row["configuration"],
+                int(row["remote_consent"]),
+            )
             group = groups.setdefault(
                 key,
                 {

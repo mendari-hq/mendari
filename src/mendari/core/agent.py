@@ -604,6 +604,34 @@ def _digest(root: Path, label: str = "") -> tuple[str, Digested, dict[str, str]]
     return "sha256:" + digest.hexdigest(), digested, named
 
 
+def digest_covers(path: str) -> bool:
+    """Whether the agent digest covers an agent's file, by its path relative to the agent's root
+    (`/`-separated): every file but an attestation about the agent (in the top-level `evals/`, a
+    `DECISION_CARD.md`), a hidden entry and a cache (spec section 11)."""
+    parts = tuple(path.split("/"))
+    return not (_attestation(parts) or any(_excluded(part) for part in parts))
+
+
+def nul_byte_files(files: Mapping[str, bytes]) -> list[str]:
+    """The files of an agent (path relative to its root -> content) that the digest covers and
+    that hold a NUL byte, in the digest's order (ADR-0034). The digest marks a file's end with
+    one, so such a file can carry the files of another set, and two sets share one digest."""
+    return [
+        path
+        for path in sorted(files, key=lambda path: tuple(path.split("/")))
+        if digest_covers(path) and b"\0" in files[path]
+    ]
+
+
+def nul_byte_problem(path: str) -> str:
+    """Why an agent one of whose covered files holds a NUL byte is refused, naming the file."""
+    shown = path if path.isprintable() else ascii(path)
+    return (
+        f"{shown}: holds a NUL byte, which no file the agent digest covers may hold: remove "
+        "it, or keep the file out of the agent"
+    )
+
+
 # Manifest fields naming a file the agent decides or tests with, in a provider variant or a
 # composite member's config. Every one is checked at load, naming the field; a file read under
 # any other key goes through `Agent.path`, which accepts only a digested file as well.

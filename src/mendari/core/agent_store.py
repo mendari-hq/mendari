@@ -54,7 +54,15 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
 from mendari.core import accounts, clock
-from mendari.core.agent import MANIFEST, Agent, agent_digest, load_agent
+from mendari.core.agent import (
+    MANIFEST,
+    Agent,
+    agent_digest,
+    digest_covers,
+    load_agent,
+    nul_byte_files,
+    nul_byte_problem,
+)
 from mendari.core.audit import _canonical, _now, store_version_sha256
 from mendari.core.db import read_back, repeatable
 from mendari.core.origin import Origin
@@ -110,15 +118,6 @@ class Stored:
     state: str
     valid: bool
     row: dict[str, Any] = field(default_factory=dict, compare=False)
-
-
-def _kept(path: str) -> bool:
-    """Whether an agent's file is part of what its digest covers: not an attestation about the
-    agent (`evals/`, a `DECISION_CARD.md`), a hidden entry or a cache (`core/agent.py`)."""
-    parts = path.split("/")
-    if parts[0] == "evals" or parts[-1] == "DECISION_CARD.md":
-        return False
-    return not any(part.startswith(".") or part == "__pycache__" for part in parts)
 
 
 def _check_path(path: str) -> None:
@@ -226,9 +225,13 @@ class Prepared:
 
 
 def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
+    """Refused (a `StoreError`, before anything is loaded) for a path that is not one inside an
+    agent, no file the digest covers, too many or too large files, or a file the digest covers
+    that holds a NUL byte (ADR-0034: its end would no longer be marked in what is hashed, so
+    another set of files could share its digest); then loaded, validated and listed."""
     for path in files:
         _check_path(path)
-    kept = {path: bytes(data) for path, data in files.items() if _kept(path)}
+    kept = {path: bytes(data) for path, data in files.items() if digest_covers(path)}
     if not kept:
         raise StoreError(f"no file of an agent: an {MANIFEST} and the files it names")
     if len(kept) > MAX_FILES:
@@ -236,6 +239,9 @@ def _prepare(files: Mapping[str, bytes], origin: Origin = "store") -> Prepared:
     large = sorted(path for path, data in kept.items() if len(data) > MAX_FILE_BYTES)
     if large:
         raise StoreError(f"{large[0]}: larger than {MAX_FILE_BYTES} bytes", 413)
+    held = nul_byte_files(kept)
+    if held:
+        raise StoreError(nul_byte_problem(held[0]))
     with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
         root = Path(scratch) / "agent"
         _write(kept, root)
@@ -412,7 +418,7 @@ class AgentStore:
         self._refuse_over_quota(org, "store_uploads")
         for path in files:
             _check_path(path)
-        found = phi_detect.detect_files({p: d for p, d in files.items() if _kept(p)})
+        found = phi_detect.detect_files({p: d for p, d in files.items() if digest_covers(p)})
         if phi_detect.rejects(found):
             raise PhiRejected(found.to_json())
         ready = _prepare(files, HUB if source == HUB else "store")
@@ -766,15 +772,16 @@ class AgentStore:
         """One of `org`'s versions as an `Agent` of origin `store`: written from the database to
         this process's scratch directory on its first use, its digest checked, and kept in a
         cache bounded in count and bytes. A request that asks while it is built waits for that
-        build and never starts a second. A version pulled from a registry is an `Agent` of origin
-        `hub` that carries where it came from (`Agent.origin_record`, the database's): built and
-        kept for its organization alone, since that record is its own."""
+        build and never starts a second. Each organization's version is built and kept for that
+        organization alone (ADR-0034), so two organizations' versions that share a digest each
+        load their own; a version pulled from a registry is an `Agent` of origin `hub` that
+        carries where it came from (`Agent.origin_record`, the database's)."""
         row = self.version(org, digest)  # `org` holds it, whoever else does
         # From here on the digest is the one the store holds (`agent_digest` computed it), never
         # the caller's text: the scratch folder below is named by it.
         digest = str(row["digest"])
         pulled = row["pulled"] if row["source"] == HUB else None
-        key = digest if pulled is None else f"{digest}@{org}"
+        key = f"{digest}@{org}"
         with self._lock:
             cached = self._cache.get(key)
             if cached is not None and cached[0].root.is_dir():
@@ -833,10 +840,9 @@ class AgentStore:
             shutil.rmtree(agent.root, ignore_errors=True)
 
     def _forget(self, digest: str) -> None:
-        """Drop a version's built copies: the one every organization that holds it shares, and
-        each organization's own of one pulled from a registry (`load`)."""
+        """Drop a version's built copies: each organization's own (`load`)."""
         with self._lock:
-            keys = [key for key in self._cache if key == digest or key.startswith(f"{digest}@")]
+            keys = [key for key in self._cache if key.startswith(f"{digest}@")]
             dropped = [self._cache.pop(key) for key in keys]
         for agent, _ in dropped:
             shutil.rmtree(agent.root, ignore_errors=True)
@@ -1405,7 +1411,15 @@ class AgentStore:
 
     def verify(self) -> dict[str, Any]:
         """Every kept file hashes to its key and has its size, and every version whose files are
-        kept hashes to its digest (`mendari store verify`). Read only."""
+        kept hashes to its digest (`mendari store verify`). Read only.
+
+        Beside that integrity, `nul_bytes` lists (ADR-0034) each version whose files are kept
+        and one of whose files the digest covers holds a NUL byte (`versions`: organization,
+        agent, version, digest and the first such file, in the digest's order), and each
+        approval in force under one of their digests, in any organization (`approvals`: a
+        governance approval neither revoked nor expired, a registry approval not revoked; an
+        approval names no bytes, so the operator looks at each). Such a version still hashes to
+        its digest, so it is never a problem here: `ok` is about integrity alone."""
         problems: list[str] = []
         kept: dict[str, bytes] = {}
         sizes: dict[str, int] = {}
@@ -1415,28 +1429,75 @@ class AgentStore:
             for row in db.all("SELECT sha256, size, data FROM store_files"):
                 kept[str(row["sha256"])] = bytes(row["data"])
                 sizes[str(row["sha256"])] = int(row["size"])
-            versions = db.all("SELECT id, org, digest, files FROM store_versions")
+            versions = db.all(
+                "SELECT id, org, agent_id, version, digest, files FROM store_versions"
+            )
+            in_force = [
+                {"kind": "governance", **row}
+                for row in db.all(
+                    "SELECT id, org, agent_id, agent_digest FROM governance_approvals "
+                    "WHERE revoked_at IS NULL AND expires_at > ?",
+                    (_now(),),
+                )
+            ] + [
+                {"kind": "registry", **row}
+                for row in db.all(
+                    "SELECT id, org, agent_id, agent_digest FROM registry_approvals "
+                    "WHERE revoked_at IS NULL"
+                )
+            ]
         for sha, data in kept.items():
             if hashlib.sha256(data).hexdigest() != sha or len(data) != sizes[sha]:
                 problems.append(f"file {sha}: its content does not hash to its key")
         checked = unkept = 0
+        held: list[dict[str, str]] = []
         for row in versions:
             listed = json.loads(row["files"])
             if not all(item["sha256"] in kept for item in listed):
                 unkept += 1
                 continue
+            files = {item["path"]: kept[item["sha256"]] for item in listed}
             with tempfile.TemporaryDirectory(prefix="mendari-store-") as scratch:
                 root = Path(scratch) / "agent"
-                _write({item["path"]: kept[item["sha256"]] for item in listed}, root)
+                _write(files, root)
                 if agent_digest(root) != row["digest"]:
                     problems.append(f"version {row['id']}: its files do not hash to its digest")
+            nul = nul_byte_files(files)
+            if nul:
+                held.append(
+                    {
+                        "org": str(row["org"]),
+                        "agent_id": str(row["agent_id"]),
+                        "version": str(row["version"]),
+                        "digest": str(row["digest"]),
+                        "path": nul[0],
+                    }
+                )
             checked += 1
+        digests = {version["digest"] for version in held}
+        approvals = [
+            {
+                "kind": approval["kind"],
+                "id": str(approval["id"]),
+                "org": str(approval["org"]),
+                "agent_id": str(approval["agent_id"]),
+                "digest": str(approval["agent_digest"]),
+            }
+            for approval in in_force
+            if approval["agent_digest"] in digests
+        ]
         return {
             "ok": not problems,
             "files": len(kept),
             "versions": checked,
             "freed": unkept,
             "problems": problems,
+            "nul_bytes": {
+                "versions": sorted(
+                    held, key=lambda v: (v["org"], v["agent_id"], v["version"], v["digest"])
+                ),
+                "approvals": sorted(approvals, key=lambda a: (a["kind"], a["id"])),
+            },
         }
 
 

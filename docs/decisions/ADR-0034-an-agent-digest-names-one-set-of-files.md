@@ -4,8 +4,13 @@
 Accepted (by the owner on 2026-12-06, after two independent design reviews)
 
 Drafted on 2026-12-06 from the survey of PR #433 (its W6, the digest's framing), for the
-engineering program (`notes/engineering.md`). Nothing here is built. ADR-0032 stays reserved for
-the provider layer.
+engineering program (`notes/engineering.md`). ADR-0032 stays reserved for the provider layer.
+
+Built on 2026-12-06 on `adr/0034-refuse-nul`, test first, in two commits, one for each release:
+0.3.2's part (point 4, point 5's refusal where a version comes in, point 2's count) and then
+0.3.3's (points 1 to 3 and 6). Where building it departed from the text below, the text says
+what was built, and "What building it found" says what and why. Line numbers stay those of the
+commits the record measured.
 
 The first draft gave every agent a new name: a framing of its own (`sha256-v2:`), the former
 digest read only where it could stop an agent, both stores' marks moved, archives at
@@ -207,11 +212,12 @@ it could not; what it stops is a second set of files automating under the approv
    - The store's load cache keys every version by digest and organization (`agent_store.py:777`,
      where an uploaded version is keyed by its digest alone and a pulled one by both); `_forget`
      (`:835-841`) already drops every organization's copy of a digest.
-   - The registry's site evidence groups (`hub/sites.py:845`), a site's live result
-     (`live_result`, `:265-282`, asked at `:696-703`) and a correction's target
-     (`hub/site_reports.py:355-378`, asked at `hub/sites.py:693-695`, compared at `:363`) key on
-     the version (namespace, name, version) beside the digest. Tickets and reports hold the
-     version already (`hub/sites.py:133-150`, `hub/site_reports.py:51-65`): no table changes.
+   - The registry's ticket groups (`agent_tickets`, `hub/sites.py:845`) and site evidence
+     groups (`hub/site_evidence.py`, `group_of`), a site's live result (`live_result`,
+     `:265-282`, asked at `:696-703`) and a correction's target (`hub/site_reports.py:355-378`,
+     asked at `hub/sites.py:693-695`, compared at `:363`) key on the version (namespace, name,
+     version) beside the digest. Tickets and reports hold the version already
+     (`hub/sites.py:133-150`, `hub/site_reports.py:51-65`): no table changes.
    - For a version whose digest is its own (every one without a collision) no answer changes.
 
 5. **Two releases; no mark, no format.**
@@ -502,6 +508,37 @@ incorporated, and those that only a rename could cause no longer arise, each hel
   checked against the registry's name of the version, not its signed list
   (`hub/client.py:519-524`); with the refusal, that name binds one set of files. And the first
   draft's column is gone with its migration.
+
+## What building it found
+
+- **The evidence that pools reports is `group_of`** (`hub/site_evidence.py`), keyed by digest,
+  configuration and consent. The record named the tickets' groups (`hub/sites.py:845`), which
+  only count tickets; the reports of two versions with one digest pooled in `group_of`. Both key
+  on the version now (point 4), and the regression publishes the triage fixture at 1.1.0 and
+  1.2.0 with one digest, reports one, opens a ticket for the other on the same dataset, and is
+  refused a correction of the second that supersedes the first's report
+  (`tests/test_digest_collisions.py`). With point 4 taken out, both of that file's tests fail as
+  the reproductions did: the second ticket is refused as the first's live result, and, with the
+  cache keying an uploaded version by its digest alone, `clinic-a` is served `clinic-b`'s agent.
+- **One definition of the covered files.** The store kept its own copy of the digest's rule
+  (`_kept`, `core/agent_store.py:115-121`). `digest_covers` (`core/agent.py`) is now the one the
+  store, the registry's refusal and both counts read, beside `nul_byte_files` (the covered files
+  that hold a NUL byte, in the digest's order) and `nul_byte_problem` (the refusal's words:
+  `<path>: holds a NUL byte`, then what to do).
+- **Which approvals the count lists.** "Each approval in force under one of those digests": a
+  governance approval neither revoked nor expired and a registry approval not revoked, in any
+  organization, whatever agent id it names. An approval names no bytes, so the count cannot tell
+  which set of files it was given to; the operator tells each organization (Migration, step 3).
+  A version listed names the first covered file that holds a NUL byte, in the digest's order:
+  the file the refusal names.
+- **The registry's count reads each archive's files without its signature**
+  (`archive.files_in`, over `_read`, the reader `archive.verify` uses, with its limits), so a
+  version whose key was revoked since is counted too; an archive that does not read is left to
+  `verify`'s own checks. No parser is added (Test plan 6). The listing is printed after the
+  chain's lines, whether the chain verifies or not, and changes no exit status.
+- **The registry's refusal reads only the covered files.** An archive also carries the files the
+  digest leaves out (`archive.build` carries `evals/` and a `DECISION_CARD.md`), and one of those
+  may hold a NUL byte: it is published, and never counted.
 
 ## Not decided here
 

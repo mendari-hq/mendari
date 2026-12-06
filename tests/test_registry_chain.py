@@ -100,6 +100,7 @@ def test_every_write_is_chained_and_the_chain_verifies(
         "problem": None,
         "events": 15,
         "head": events[-1]["hash"],
+        "nul_bytes": [],  # no archive holds one (ADR-0034)
     }
 
 

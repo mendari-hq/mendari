@@ -2,11 +2,11 @@
 """Site evidence (`mendari.site-evidence/1`, LP-22g, ADR-0017): what sites' signed reports say
 about one agent, side by side, worked out on read from the reports the registry verified.
 
-Per agent digest and configuration (and the site's consent to a remote arm), never across them:
-two digests are two agents as far as evidence goes, and a remote configuration is never pooled
-with a local one. For each pooled figure (owner decision 8 of the plan: the primary question's
-accuracy, each critical label's detection, each critical label's cases automated, and false
-automation):
+Per agent version and digest, and configuration (and the site's consent to a remote arm), never
+across them: two digests are two agents as far as evidence goes, two versions that share a digest
+are two too (ADR-0034), and a remote configuration is never pooled with a local one. For each
+pooled figure (owner decision 8 of the plan: the primary question's accuracy, each critical
+label's detection, each critical label's cases automated, and false automation):
 
 - each site's k of n with its exact interval, first;
 - then `evals.pooling`: the pooled fixed-effect figure from summed counts (so named), the
@@ -117,10 +117,10 @@ def evidence(store: RegistryStore, namespace: str, name: str) -> dict[str, Any]:
         for report in reports
     }
     tickets = store.agent_ticket_rows(namespace, name)
-    groups: dict[tuple[str, str, bool], dict[str, Any]] = {}
+    groups: dict[tuple[str, str, str, bool], dict[str, Any]] = {}
 
     def group_of(digest: str, configuration: Any, consent: bool, version: str) -> dict[str, Any]:
-        key = (digest, json.dumps(configuration, sort_keys=True), consent)
+        key = (version, digest, json.dumps(configuration, sort_keys=True), consent)
         return groups.setdefault(
             key,
             {

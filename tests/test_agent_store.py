@@ -37,6 +37,8 @@ from tests.support.registry import (
 )
 
 ORG_A, ORG_B = "clinic-a", "clinic-b"
+# What `verify` lists apart when no version holds a NUL byte in a covered file (ADR-0034).
+NONE_HELD: dict[str, list[Any]] = {"versions": [], "approvals": []}
 
 
 def files_of(root: Path) -> dict[str, bytes]:
@@ -244,6 +246,7 @@ def test_the_same_file_is_kept_once_and_removed_with_its_last_version(
         "versions": 0,
         "freed": 3,
         "problems": [],
+        "nul_bytes": NONE_HELD,
     }
 
 
@@ -284,9 +287,17 @@ def test_a_purge_while_the_store_is_verified_is_no_crash(
         "versions": 1,
         "freed": 0,
         "problems": [],
+        "nul_bytes": NONE_HELD,
     }
     monkeypatch.undo()
-    assert agents.verify() == {"ok": True, "files": 0, "versions": 0, "freed": 1, "problems": []}
+    assert agents.verify() == {
+        "ok": True,
+        "files": 0,
+        "versions": 0,
+        "freed": 1,
+        "problems": [],
+        "nul_bytes": NONE_HELD,
+    }
 
 
 def test_an_organization_over_its_bytes_or_its_daily_uploads_is_refused(

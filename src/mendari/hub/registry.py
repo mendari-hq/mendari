@@ -108,7 +108,7 @@ from starlette.concurrency import run_in_threadpool
 
 from mendari import __version__
 from mendari.core import clock
-from mendari.core.agent import Agent
+from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
 from mendari.core.db import Backend, Baseline, Session, connect, keeping, read_back, repeatable
 from mendari.core.db import chain_head as read_chain_head
@@ -1191,6 +1191,11 @@ class RegistryStore(
         # A site's cases are never published. `archive.build` looks before it signs; a client
         # that did not is refused here, on the files it sent, and nothing of them is kept.
         archive.refuse_site_cases(verified.files)
+        # Nor is a file the agent digest covers that holds a NUL byte (ADR-0034): refused on
+        # the files sent, before anything is extracted.
+        held = nul_byte_files(verified.files)
+        if held:
+            raise HubError(nul_byte_problem(held[0]))
         with tempfile.TemporaryDirectory() as scratch:
             try:
                 # Checked on the engine its pullers run, against this release's bundled agents.
@@ -1743,15 +1748,32 @@ class RegistryStore(
         With `head` (a signed checkpoint's, `stated_head`), the chain must also hold an event
         with that hash: a chain rewritten or cut short from before the checkpoint does not.
         `after_checkpoint` then counts the events appended since, which the checkpoint says
-        nothing about."""
+        nothing about.
+
+        Beside it, `nul_bytes` lists each version whose archive holds a NUL byte in a file the
+        agent digest covers (ADR-0034), with the first such file: a version a registry up to
+        0.3.1 accepted, which every client from 0.3.3 refuses. It says nothing of the chain."""
         # A named long read (ADR-0029): the whole chain, every row and every archive.
         with self._db.session(exclusive=False, long=True) as db:
             events = db.all("SELECT * FROM hub_events ORDER BY seq")
             rows = {kind: db.all(f"SELECT * FROM {table}") for kind, (table, _) in ROWS.items()}
-            archives = {
-                str(r["archive_sha256"]): hashlib.sha256(bytes(r["data"])).hexdigest()
+            held = {
+                str(r["archive_sha256"]): bytes(r["data"])
                 for r in db.all("SELECT archive_sha256, data FROM hub_archives")
             }
+        archives = {sha: hashlib.sha256(data).hexdigest() for sha, data in held.items()}
+        checked = self._verified(events, rows, archives, head)
+        return {**checked, "nul_bytes": _nul_byte_versions(rows["versions"], held)}
+
+    @staticmethod
+    def _verified(
+        events: list[dict[str, Any]],
+        rows: dict[str, list[dict[str, Any]]],
+        archives: dict[str, str],
+        head: str | None,
+    ) -> dict[str, Any]:
+        """`verify`'s check of the chain and its rows, on what it read (`archives`: each held
+        archive's name and the SHA-256 of its bytes)."""
         prev = GENESIS
         chained: dict[tuple[str, str], str] = {}
         for event in events:
@@ -1883,6 +1905,34 @@ def _broken(
     seq: int | None, problem: str, events: list[dict[str, Any]], prev: str | None
 ) -> dict[str, Any]:
     return {"ok": False, "seq": seq, "problem": problem, **_head(events, prev)}
+
+
+def _nul_byte_versions(
+    versions: list[dict[str, Any]], archives: Mapping[str, bytes]
+) -> list[dict[str, Any]]:
+    """Each version whose archive is held and holds a NUL byte in a file the agent digest
+    covers (ADR-0034), in the order of the versions' keys: its agent, version, recorded digest
+    and the first such file. An archive that does not read is left to `verify`'s own checks."""
+    found = []
+    for version in sorted(versions, key=_key):
+        data = archives.get(str(version["archive_sha256"]))
+        if data is None:  # deleted: its bytes are gone
+            continue
+        try:
+            held = nul_byte_files(archive.files_in(data))
+        except HubError:
+            continue
+        if held:
+            namespace, name, number = _key(version)
+            found.append(
+                {
+                    "agent": f"{namespace}/{name}",
+                    "version": number,
+                    "digest": json.loads(version["metadata"]).get("digest"),
+                    "path": held[0],
+                }
+            )
+    return found
 
 
 def _head(events: list[dict[str, Any]], head: str | None) -> dict[str, Any]:
@@ -2720,16 +2770,17 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
 
     @app.get("/v1/agents/{namespace}/{name}/tickets", name="agent_tickets")
     def agent_tickets(request: Request, namespace: str, name: str) -> dict[str, Any]:
-        """An agent's tickets by verified site, digest and configuration: how many were
-        reported, are unreported (open or expired) and were withdrawn (LP-22e). No commitment
-        and no secret is served."""
+        """An agent's tickets by verified site, version and digest, and configuration: how many
+        were reported, are unreported (open or expired) and were withdrawn (LP-22e). No
+        commitment and no secret is served."""
         return {"id": f"{namespace}/{name}", "tickets": store.agent_tickets(namespace, name)}
 
     @app.get("/v1/agents/{namespace}/{name}/site-evidence", name="agent_site_evidence")
     def agent_site_evidence(request: Request, namespace: str, name: str) -> dict[str, Any]:
         """What sites' signed reports say of an agent (`mendari.site-evidence/1`, LP-22g): per
-        digest and configuration, each site's k of n, then the pooled figures and the
-        homogeneity test, worked out on read from the verified counts. Never part of a rank."""
+        version and digest, and configuration, each site's k of n, then the pooled figures and
+        the homogeneity test, worked out on read from the verified counts. Never part of a
+        rank."""
         if not store.versions(namespace, name, viewer_of(request)):
             raise HubError("no such agent", 404)
         return site_evidence.evidence(store, namespace, name)

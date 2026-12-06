@@ -24,6 +24,11 @@ mendari registry serve --db var/registry.db --port 8100     # a SQLite path or a
 mendari registry verify --db var/registry.db                # read-only; exit 1 when broken
 ```
 
+`registry verify` also lists each version whose archive holds a NUL byte in a file the agent
+digest covers ([ADR-0034](../decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md)): a
+registry up to 0.3.1 accepted one, and another set of files can share its digest. The listing
+says nothing of the chain. From 0.3.2 a publish of such a version is refused, naming the file.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `MENDARI_REGISTRY_SIGNING_KEY` | unset: the registry recalls nothing itself and counter-signs nothing | 32 random bytes in base64, the Ed25519 key that signs the registry's own recalls (a reviewer's or the operator's) and counter-signs each version the registry lists ([below](#the-counter-signature)), published at `GET /v1/registry-key`. It is read when it is used, not at startup: after setting it, check that `GET /v1/registry-key` answers `200` with its id. |
@@ -463,16 +468,17 @@ verified site; the signature; the clock (10 minutes either way); the nonce is ne
 the version is published, listed, not recalled or deleted, and its digest is the one sent; the
 configuration names a variant the version declares for each of its slots; a configuration that
 is not wholly local carries the site's consent; at least 100 cases; and no live ticket or report
-holds the same site, digest, configuration and commitment. The answer holds the ticket and a
+holds the same site, version and digest, configuration and commitment (two versions that share a
+digest are two results, ADR-0034). The answer holds the ticket and a
 one-time submission secret (stored as its SHA-256), shown once. A ticket lasts 30 days; that
 it expired is worked out on read, never written. A site gives up an open ticket with a signed
 withdrawal (`POST /v1/tickets/{id}/withdraw`); it stays listed, and the same dataset gets no
-second ticket for that digest and configuration. An expired ticket is not withdrawn: it stays
+second ticket for that version and configuration. An expired ticket is not withdrawn: it stays
 unreported. Chained `site.ticket_issued`
 and `site.ticket_withdrawn`.
 
-`GET /v1/agents/{namespace}/{name}/tickets` lists, per verified site, digest and configuration,
-how many tickets were reported, are unreported (open, or expired with no report) and were
+`GET /v1/agents/{namespace}/{name}/tickets` lists, per verified site, version and digest, and
+configuration, how many tickets were reported, are unreported (open, or expired with no report) and were
 withdrawn, with the first and last dates: a ticket with no result stays counted for good, a
 closed site's too. No
 commitment and no secret is served.
@@ -502,16 +508,17 @@ no report (401, naming `mendari site init`).
 with its site, key, ticket, whether a correction superseded it and whether its key was revoked
 as compromised, and its figures worked out from its counts) and how many are superseded;
 `GET …/reports/{id}` serves the signed record, to check against the site's key. A correction
-asks for a ticket naming the report it supersedes (`supersedes`); both stay listed.
+asks for a ticket naming the report it supersedes (`supersedes`), one of the same version,
+digest and configuration; both stay listed.
 
 A submission carried by hand is taken by the operator through the same checks (but the
 secret): `mendari registry accept-report --db … submission.json`.
 
 `GET /v1/agents/{namespace}/{name}/site-evidence` (`mendari.site-evidence/1`, LP-22g) puts the
-signed reports side by side per digest and configuration: each site's k of n first, then the
-pooled figures, the homogeneity test and its warning, with the publisher's own site, reports
-under a compromised key and superseded reports left out and listed, and the unreported and
-withdrawn tickets counted beside them
+signed reports side by side per version and digest, and configuration: each site's k of n
+first, then the pooled figures, the homogeneity test and its warning, with the publisher's own
+site, reports under a compromised key and superseded reports left out and listed, and the
+unreported and withdrawn tickets counted beside them
 ([the format](../spec/evaluation-reports.md#site-evidence-mendarisite-evidence1)).
 
 ### Sites under the engine
