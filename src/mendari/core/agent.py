@@ -960,8 +960,9 @@ def parse_yaml(data: bytes, name: str, label: str) -> Any:
     `AgentValidationError` naming `name`, a `YamlExpansion` for the last two), never a raw error
     or a stall. A value that is refused
     or cannot be built is named by why (or its error's type) and its line and column only: the
-    value can be anything the agent wrote. A file that does not parse keeps the parser's message
-    (what it expected, where, and the line around it)."""
+    value can be anything the agent wrote. A file that does not parse is named by the parser's
+    own words (what it was reading and what it found) and the line and column, never the lines
+    around the fault that its message quotes (`_unparsed`)."""
     try:
         loader = _ManifestLoader(_decoded(data))
         try:
@@ -985,8 +986,8 @@ def parse_yaml(data: bytes, name: str, label: str) -> Any:
             loader.dispose()
     except AgentValidationError:
         raise
-    except yaml.YAMLError as error:  # the file does not parse: the parser's message
-        raise AgentValidationError(label, [f"{name}: invalid YAML: {error}"]) from None
+    except yaml.YAMLError as error:  # the file does not parse: what the parser found, and where
+        raise AgentValidationError(label, [f"{name}: invalid YAML: {_unparsed(error)}"]) from None
     except Exception as error:  # not UTF-8, nested too deep for the parser, …
         raise AgentValidationError(
             label, [f"{name}: invalid YAML ({type(error).__name__})"]
@@ -1075,6 +1076,19 @@ def _text(data: bytes, name: str, label: str) -> str:
 
 def _at(mark: yaml.Mark) -> str:
     return f"line {mark.line + 1}, column {mark.column + 1}"
+
+
+def _unparsed(error: yaml.YAMLError) -> str:
+    """Why a YAML file does not parse: the parser's own words (what it was reading and what it
+    found) and the line and column, never the file's lines, which its message quotes around the
+    fault (`str(error)` shows them): a load's words reach logs and job errors, where no input
+    is quoted (threat model I10)."""
+    if not isinstance(error, yaml.MarkedYAMLError):
+        return type(error).__name__
+    words = "; ".join(str(part) for part in (error.context, error.problem) if part)
+    words = words or type(error).__name__
+    mark = error.problem_mark or error.context_mark
+    return f"{words} ({_at(mark)})" if mark is not None else words
 
 
 def _expansion_problem(root: yaml.Node) -> str | None:
