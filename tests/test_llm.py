@@ -424,7 +424,7 @@ def test_calibrate_refuses_a_label_the_agent_does_not_have_before_any_call(
     runs it: a label the question does not have (a typo) raised a raw KeyError after every paid
     call, and nothing was written. It is refused first, named by its case id only."""
     agent = agent_with_llm(tmp_path)
-    records = [
+    records: list[dict[str, Any]] = [
         {"id": f"c{n}", "input": message(REFILL), "labels": {"destination": "pharmacy"}}
         for n in range(19)
     ]

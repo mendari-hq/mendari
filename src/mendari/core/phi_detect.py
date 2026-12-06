@@ -8,11 +8,11 @@ still forbid real data.
 
 A finding is a kind, a file and a line (0: the file's path). Every file is read: its text (as
 UTF-8, else UTF-32 or UTF-16 with its mark, and as Latin-1 too; a file holding a NUL byte is
-also read as UTF-16 and UTF-32 in both byte orders, which need no mark), the string values a JSON, JSON
-Lines or YAML file decodes to (so an escape hides nothing: a file Python cannot build, or that
-does not parse, has its string literals or YAML scalars read one by one) and its path. A report
-(`mendari.phi-check/1`) holds the findings and the counts per kind, **never the matched text**,
-which may be someone's: no report, log line or error here holds it.
+also read as UTF-16 and UTF-32 in both byte orders, which need no mark), the string values a
+JSON, JSON Lines or YAML file decodes to (so an escape hides nothing: a file Python cannot build,
+or that does not parse, has its string literals or YAML scalars read one by one) and its path.
+A report (`mendari.phi-check/1`) holds the findings and the counts per kind, **never the matched
+text**, which may be someone's: no report, log line or error here holds it.
 
 Kinds (`KINDS`):
 - `ssn`: a Social Security number (`123-45-6789`, `123 45 6789`), not one the SSA never issues

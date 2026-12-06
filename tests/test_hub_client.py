@@ -572,7 +572,7 @@ def test_search_prints_no_control_character_a_registry_sends(
 
     from mendari import cli
 
-    found = [
+    found: list[dict[str, object]] = [
         {
             "id": f"site-a/x{HOSTILE}", "version": HOSTILE, "risk": {"level": HOSTILE},
             "publisher_type": HOSTILE, "summary": HOSTILE,
