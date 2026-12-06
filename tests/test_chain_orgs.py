@@ -427,8 +427,13 @@ def test_verify_finds_a_row_moved_to_another_organization_or_removed(
             tamper(store, f"UPDATE {table} SET org = 'clinic-z' WHERE {column} = ?", (row_id,))
         result = store.verify()
     if table == "decisions" and change == "removed":
-        # Its record is gone, which `decision.created` finds first: a hash-chain failure.
-        assert result == {"ok": False, "events": result["events"], "broken_at": first}
+        # Its row is gone, which its `decision.created` finds first: the decision's failure.
+        assert result == {
+            "ok": False,
+            "events": result["events"],
+            "broken_at": first,
+            "reason": "decision",
+        }
         return
     # A store version's row is hashed into its event whole (LP-20e): moved or gone, the hash
     # check finds it first.

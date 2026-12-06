@@ -1031,6 +1031,14 @@ class Session(ABC):
         """The names of the indexes a table has now."""
         raise NotImplementedError
 
+    @contextmanager
+    def text_as_found(self) -> Iterator[None]:
+        """Within it, a text value that is not UTF-8 reads as its bytes instead of raising: a
+        check of whatever the database holds (`verify`) reads every row, one altered past the
+        store included, and fails on it rather than raise. Postgres keeps only UTF-8 text, so
+        there it changes nothing."""
+        yield
+
     def relations(self, names: Sequence[str]) -> set[str]:
         """Which of `names` (tables and indexes) the database holds now, from its catalog in one
         statement: no table is locked."""
@@ -1228,6 +1236,15 @@ def _immediate(
         raise
 
 
+def _text_or_bytes(raw: bytes) -> str | bytes:
+    """A text value SQLite holds, as text where it is UTF-8 (as the driver reads it), else as
+    its bytes (`Session.text_as_found`)."""
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        return raw
+
+
 class SqliteSession(Session):
     kind = "sqlite"
 
@@ -1262,6 +1279,17 @@ class SqliteSession(Session):
 
     def columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA table_info({table})")}
+
+    @contextmanager
+    def text_as_found(self) -> Iterator[None]:
+        # SQLite keeps whatever bytes a text column is given, and its driver raises on reading
+        # bytes that are not UTF-8 (`OperationalError`): here they read as the bytes they are.
+        before = self.connection.text_factory
+        self.connection.text_factory = _text_or_bytes
+        try:
+            yield
+        finally:
+            self.connection.text_factory = before
 
     def indexes(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA index_list({table})")}

@@ -52,7 +52,15 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from mendari.core import accounts, ids
-from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
+from mendari.core.audit import (
+    SALT_BYTES,
+    AuditStore,
+    _add_usage,
+    _canonical,
+    _commitment_salt,
+    _now,
+    _parsed,
+)
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
 
@@ -169,14 +177,17 @@ def check_stored(
     `written.graded` and `written.round_closed`, in order; `rounds` and `assignments` by id;
     `items`: an item row's id to its item id. The `seq` of the first event its row does not
     match (0: a row no event accounts for), or None; and what was checked, counted (closed
-    rounds and grades)."""
+    rounds and grades). Total: an event's payload, or a row's ledger, header, grades or report,
+    that is not the JSON it must be fails there, never raises (`verify`, AC-11)."""
     counts = {"rounds": 0, "grades": 0}
     made: set[str] = set()
     graded: set[str] = set()
     closed: set[str] = set()
     for event in events:
-        payload = json.loads(event["payload"])
+        payload = _parsed(event["payload"])
         seq = int(event["seq"])
+        if not isinstance(payload, dict):
+            return seq, counts
         if event["event"] == "written.round_created":
             round_id = str(payload.get("round"))
             row = rounds.get(round_id)
@@ -186,16 +197,16 @@ def check_stored(
         elif event["event"] == "written.graded":
             assignment = str(payload.get("assignment"))
             row = assignments.get(assignment)
-            ref = payload.get("grade_ref") or {}
-            try:
-                body = json.loads(row["grades"]) if row and row["grades"] else None
-                salt = base64.b64decode(str(body["salt"]), validate=True) if body else None
-            except (ValueError, TypeError, KeyError):
+            ref = payload.get("grade_ref")
+            body = _parsed(row["grades"]) if row else None
+            if row is None or not isinstance(body, dict) or not isinstance(ref, Mapping):
                 return seq, counts
-            if body is None or salt is None or row is None:
+            salt = _commitment_salt(body.get("salt"))
+            values = body.get("values") or {}
+            if salt is None or not isinstance(values, Mapping):
                 return seq, counts
             item = items.get(str(row["item_id"]), "")
-            said = grade_ref(salt, str(row["round_id"]), item, assignment, body.get("values") or {})
+            said = grade_ref(salt, str(row["round_id"]), item, assignment, values)
             # The commitment holds no grader: whose grade it is, is the event's own word.
             chained = (payload.get("round"), payload.get("item"), payload.get("grader"))
             if said != ref.get("sha256") or chained != (row["round_id"], item, row["user_id"]):
@@ -205,13 +216,12 @@ def check_stored(
         else:
             round_id = str(payload.get("round"))
             row = rounds.get(round_id)
-            try:
-                stored = json.loads(row["report"]) if row and row["report"] else None
-            except ValueError:
-                return seq, counts
+            stored = _parsed(row["report"]) if row and row["report"] else None
             if row is None or row["state"] != CLOSED:
                 return seq, counts
-            if report_hash(stored) != payload.get("report_sha256"):
+            digest = payload.get("report_sha256")
+            # A report nothing reads hashes as None: only a hash the event holds can match.
+            if not isinstance(digest, str) or report_hash(stored) != digest:
                 return seq, counts
             closed.add(round_id)
             counts["rounds"] += 1
@@ -232,14 +242,14 @@ def _as_made(row: Mapping[str, Any], made: Mapping[str, Any]) -> bool:
     chains) of that rubric and of the ledger's criteria and levels. The ledger's floors and the
     judge's grades decide the round's report, so a ledger edited while the round is open is
     found here, not first when it is closed."""
-    stored = str(row["ledger"])
-    if ledger_id(stored) != made.get("ledger"):
+    stored = row["ledger"]
+    if not isinstance(stored, str) or ledger_id(stored) != made.get("ledger"):
         return False
     if row["rubric_sha256"] != made.get("rubric_sha256"):
         return False
+    header = _parsed(row["header"])
     try:
-        header = json.loads(row["header"])
-        rubric = json.loads(stored.split("\n", 1)[0])["rubric"]
+        rubric = _parsed(stored.split("\n", 1)[0])["rubric"]
         shown = {key: [level for level, _ in c["levels"]] for key, c in header["criteria"].items()}
         scales = {key: scale["levels"] for key, scale in rubric["criteria"].items()}
     except (ValueError, TypeError, KeyError, AttributeError):
@@ -983,7 +993,7 @@ class WrittenStore:
                 raise LabelError(problem)
             given = {key: values[key] for key in questions}
             round_id, item = str(row["round_id"]), str(row["item"])
-            salt = ids.token_bytes(32)
+            salt = ids.token_bytes(SALT_BYTES)
             now = _now()
             db.all(
                 "UPDATE written_assignments SET grades = ?, graded_at = ?, ended_at = ? "

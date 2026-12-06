@@ -136,6 +136,26 @@ are. What a deployer or a caller may notice:
   - a must-not-fail floor next to 1 (`must_pass_recall: 0.999999999999` validates) is decided
     at once: the failures it needs are found by bisection, where a walk one at a time kept
     `mendari written eval` running for ever.
+- **`mendari audit verify` checks every column a reader takes from a decision row**, and answers
+  whatever the database holds. A reviewed decision's `final_label`, `human_override` and
+  `reviewer` must be its `review.resolved`'s, its `resolved_at` a time, its review state and
+  `observed_label` what its events say, and its `confidence` and `latency_ms` (as the record
+  rounds them), `cost_usd`, `refused` and `provider_errors` its chained record's: a row changed
+  past the store fails with `reason: "decision"`, where statistics, the monitor and training
+  labels read it unchecked; so does a decision record that is not the one its event chained (no
+  reason was given). A payload a check reads that is not the JSON object it must be, or an
+  event column that is not text, fails with the new `reason: "payload"`, and a checkpoint row
+  that names no place in the chain with `reason: "checkpoint"` (`POST
+  /api/system/audit/verify` answered `500`, and no alert was sent); a measure no float holds
+  (`10**400`), a note whose text has no UTF-8, and SQLite text that is not UTF-8 (read as its
+  bytes, which match nothing) no longer raise either. `--notes` refuses a note whose salt is not
+  32 bytes (moving the boundary between salt and text kept its commitment and changed the note
+  shown), and reads the keys it needs in the verification's own snapshot. A grade's salt must
+  be 32 bytes too. And an input from Python whose keys are not strings (`{10: ...}`) is hashed,
+  sealed and kept as the JSON it reads back as, so its record verifies and `mendari phi rotate
+  --check` recomputes its input hash; a decision on one with two keys that write alike (`1`
+  and `"1"`) raises `ValueError` before anything is recorded, where a mix of key types raised
+  `TypeError`. Nothing that was written changes: no table, chained event or payload key.
 
 ## 0.3.1
 

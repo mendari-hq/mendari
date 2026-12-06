@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from mendari.core import ids, tenancy
-from mendari.core.audit._base import _canonical, _now
+from mendari.core.audit._base import SALT_BYTES, _canonical, _now
 from mendari.core.audit._chain import _Chain
 from mendari.core.db import Session as _Session
 from mendari.core.phi import NOTE_AAD
@@ -53,7 +53,7 @@ class _Notes(_Chain):
         if self.phi.mode == "encrypt":
             self._refuse_retired(db)
         note_id = note_id or str(ids.uuid4())
-        salt = ids.token_bytes(32)
+        salt = ids.token_bytes(SALT_BYTES)
         body = {"salt": base64.b64encode(salt).decode(), "text": text}
         sealed = (
             self.phi.seal_note(note_id, decision_id, body)

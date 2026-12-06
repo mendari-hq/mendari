@@ -40,13 +40,16 @@ from mendari.core.audit._administrative_events import (
     _AdministrativeEvents,
 )
 from mendari.core.audit._base import (
+    SALT_BYTES,
     _Base,
     _canonical,
+    _commitment_salt,
     _just_after,
     _key,
     _later,
     _mark,
     _now,
+    _parsed,
     _scope,
     _sha,
     break_glass_reason,
