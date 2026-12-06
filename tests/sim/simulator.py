@@ -373,7 +373,13 @@ class Instance:
         self.open()
 
     def open(self) -> None:
+        """Open the instance, or open it again: what it held is gone (its pools closed: an
+        operation still under way on them dies where it next goes on, and gives back a
+        connection that is then closed)."""
         simulation = self.simulation
+        if self.generation or self.dead:
+            with suppress(Exception):
+                self.store.close()
         self.store = AuditStore(simulation.target)
         simulation.stores.append(self.store)
         if not simulation.plan.served:
@@ -553,7 +559,7 @@ class Simulation:
         # (tick, whether one does from then on).
         self.holding: dict[str, list[tuple[int, bool]]] = {}
         self.digests: list[str] = []
-        self.reader: Reader
+        self.reader: Reader  # the run's own connection, once its stores are open
         self.scheduler = Scheduler(seed, stay=plan.stay, held=self.held, seen=self.seen)
 
     # -- the run ---------------------------------------------------------------------------
@@ -1268,13 +1274,21 @@ class Simulation:
 
     # -- the end of the run ------------------------------------------------------------------
 
-    def judged(self) -> Run:
-        """The run, once over: the chain verifies, no hold was passed, every decision is in the
-        store as the model has it, and the store holds what was committed and no more."""
-        self.reader.close()
+    def close(self) -> None:
+        """Close what the run opened: its own connection and every store. More than once is
+        the same as once."""
+        reader: Reader | None = getattr(self, "reader", None)
+        if reader is not None:
+            with suppress(Exception):
+                reader.close()
         for store in self.stores:
             with suppress(Exception):
                 store.close()
+
+    def judged(self) -> Run:
+        """The run, once over: the chain verifies, no hold was passed, every decision is in the
+        store as the model has it, and the store holds what was committed and no more."""
+        self.close()
         with AuditStore(self.target) as store:
             verified = store.verify()
             if verified["ok"] is not True:
@@ -1346,12 +1360,16 @@ class Simulation:
 @contextmanager
 def _bounds(plan: Plan) -> Iterator[None]:
     """The deployment's database bounds for a run's stores: a pool that holds a connection for
-    every worker at once, on each instance (a worker that waits holds one), and a short wait
-    for a lock, which no session of a run should ever wait for: one that did fails soon."""
+    every worker at once, on each instance (a worker that waits holds one); a short wait for a
+    lock, which no session of a run should ever wait for (one that did fails soon); and no
+    bound on a transaction's idle time, which here is the scheduler's doing."""
     wanted = {
         "MENDARI_DB_POOL": str(max(8, plan.workers + 2)),
         "MENDARI_DB_WRITERS": str(max(4, plan.workers)),
         "MENDARI_DB_LOCK_WAIT_S": "1",
+        # A worker that waits its turn inside a transaction is idle for as long as the others
+        # run, on the operating system's clock: no idle bound, or a slow machine ends it.
+        "MENDARI_DB_IDLE_S": "0",
     }
     before = {name: os.environ.get(name) for name in wanted}
     os.environ.update(wanted)
@@ -1381,5 +1399,8 @@ def simulate(target: str, folders: Sequence[Path], seed: int, plan: Plan | str =
     if target == ":memory:":
         raise ValueError("a simulation runs on a database file: SQLite in memory is one connection")
     simulation = Simulation(target, folders, seed, PLANS[plan] if isinstance(plan, str) else plan)
-    simulation.run()
-    return simulation.judged()
+    try:
+        simulation.run()
+        return simulation.judged()
+    finally:
+        simulation.close()  # however it ended: no connection is left to the collector

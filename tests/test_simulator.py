@@ -402,6 +402,13 @@ def test_a_commit_that_ran_out_of_time_is_tried_again_on_the_runs_clock(
     # Each waited between its tries, on the run's clock: a step of the schedule, not a sleep.
     assert sum(1 for _, _, at in run.trace if at == "sleep") == 6
     assert all(op.error is None and op.answer.id in run.rows for op in run.ops)
+    # How long each waited is drawn from the seed: the run is the same again, to the tick.
+    again = run_on(kind, tmp_path, folders, 1, plan)
+    assert run.same_as(again) and run.trace[-1][0] == again.trace[-1][0]
+    other = run_on(kind, tmp_path, folders, 2, plan)
+    assert [tick for tick, _, at in run.trace if at == "sleep"] != [
+        tick for tick, _, at in other.trace if at == "sleep"
+    ]
 
 
 @pytest.mark.parametrize("kind", BACKENDS)
