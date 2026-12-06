@@ -123,6 +123,8 @@ nav:
       - "ADR-0029: Every wait is bounded": decisions/ADR-0029-every-wait-is-bounded.md
       - "ADR-0030: A workflow run links decisions": decisions/ADR-0030-a-workflow-run-links-decisions.md
       - "ADR-0031: Instruments — one clock, simulation and telemetry": decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md
+      - "ADR-0033: Fewer round trips under the chain's lock": decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md
+      - "ADR-0034: An agent digest names one set of files": decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md
   - Project:
       - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md
