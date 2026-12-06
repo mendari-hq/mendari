@@ -1,15 +1,19 @@
 # ADR-0034: An agent digest names one set of files
 
 ## Status
-Accepted (by the owner on 2026-12-06, after two independent design reviews)
+Accepted (by the owner on 2026-12-06, after two independent design reviews); amended where
+building it departed, each amendment listed with the words accepted ("What building it
+found")
 
 Drafted on 2026-12-06 from the survey of PR #433 (its W6, the digest's framing), for the
 engineering program (`notes/engineering.md`). ADR-0032 stays reserved for the provider layer.
 
-Built on 2026-12-06 on `adr/0034-refuse-nul`, test first, in two commits, one for each release:
-0.3.2's part (point 4, point 5's refusal where a version comes in, point 2's count) and then
-0.3.3's (points 1 to 3 and 6). Where building it departed from the text below, the text says
-what was built, and "What building it found" says what and why. Line numbers stay those of the
+Built on 2026-12-06, test first, in two parts, one for each release, each its own branch and
+pull request: 0.3.2's (`adr/0034-count`: point 4, point 5's refusal where a version comes in,
+point 2's count), merged and released alone; then 0.3.3's (`adr/0034-refuse-nul`, on top of it:
+points 1 to 3 and 6), merged once 0.3.2 is released and every database counted (Migration).
+Where building it departed from the text below, the text says what was built, and "What
+building it found" says what and why, with the words accepted. Line numbers stay those of the
 commits the record measured.
 
 The first draft gave every agent a new name: a framing of its own (`sha256-v2:`), the former
@@ -539,6 +543,22 @@ incorporated, and those that only a rename could cause no longer arise, each hel
 - **The registry's refusal reads only the covered files.** An archive also carries the files the
   digest leaves out (`archive.build` carries `evals/` and a `DECISION_CARD.md`), and one of those
   may hold a NUL byte: it is published, and never counted.
+- **The registry's count is asked for.** Reading the files of every archive costs what
+  extracting every archive in memory costs, and `RegistryStore.verify` is also the first step of
+  a checkpoint and of a counter-signature (`checkpoint`, `countersign`), which say nothing of it.
+  So the listing is made only when asked (`verify(nul_bytes=True)`), which `mendari registry
+  verify` does; those two read no archive's files for it (`tests/test_nul_bytes.py`).
+- **Every word of the registry's listing is escaped.** An agent's id, its version, its digest and
+  the file's path are the database's, read from rows a writer of the database may have set, so
+  the command prints each as the rest of the command line prints a registry's words
+  (`_printable`): a row changed to hold a terminal's escape sequence breaks the chain (exit 1)
+  and is listed with the sequence escaped, never sent to the terminal.
+- **Where the text above was changed in place**, with the words the owner accepted:
+  - The paragraph after Status said "Nothing here is built."; the paragraph that follows it
+    says how it was built.
+  - Point 4's second item said "The registry's site evidence groups (`hub/sites.py:845`), a
+    site's live result [...]": the groups at `hub/sites.py:845` are the tickets', and the
+    evidence's are `group_of`'s (the first item of this list). Both key on the version.
 
 ## Not decided here
 

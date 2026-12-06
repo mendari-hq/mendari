@@ -1737,7 +1737,7 @@ class RegistryStore(
         # Answered from what its transaction wrote: the version as read before, deleted.
         return {**found, "deleted": {"reason": reason, "at": deleted_at}}
 
-    def verify(self, *, head: str | None = None) -> dict[str, Any]:
+    def verify(self, *, head: str | None = None, nul_bytes: bool = False) -> dict[str, Any]:
         """Check the chain and the rows it covers. Each event's hash and its order; then every
         namespace, key, token, version, review and counter-signature must be the row its newest
         event hashed (none changed, none removed, none without an event); every archive must
@@ -1750,9 +1750,11 @@ class RegistryStore(
         `after_checkpoint` then counts the events appended since, which the checkpoint says
         nothing about.
 
-        Beside it, `nul_bytes` lists each version whose archive holds a NUL byte in a file the
-        agent digest covers (ADR-0034), with the first such file: a version a registry up to
-        0.3.1 accepted, which every client from 0.3.3 refuses. It says nothing of the chain."""
+        Asked with `nul_bytes` (`mendari registry verify`, the count of ADR-0034), it also lists
+        under that key each version whose archive holds a NUL byte in a file the agent digest
+        covers, with the first such file: a version a registry up to 0.3.1 accepted, which every
+        client from 0.3.3 refuses. That reads the files of every archive, which `checkpoint` and
+        `countersign` do not ask for; it says nothing of the chain."""
         # A named long read (ADR-0029): the whole chain, every row and every archive.
         with self._db.session(exclusive=False, long=True) as db:
             events = db.all("SELECT * FROM hub_events ORDER BY seq")
@@ -1763,6 +1765,8 @@ class RegistryStore(
             }
         archives = {sha: hashlib.sha256(data).hexdigest() for sha, data in held.items()}
         checked = self._verified(events, rows, archives, head)
+        if not nul_bytes:
+            return checked
         return {**checked, "nul_bytes": _nul_byte_versions(rows["versions"], held)}
 
     @staticmethod

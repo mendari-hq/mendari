@@ -17,6 +17,7 @@ Rows that hold one are made here as releases up to 0.3.1 admitted them
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,8 @@ from mendari.core import tenancy
 from mendari.core.agent import load_agent
 from mendari.core.agent_store import AgentStore, PhiRejected, StoreError
 from mendari.core.audit import AuditStore
+from mendari.hub import archive, yank
+from mendari.hub.registry import RegistryStore
 from tests.conftest import Registry
 from tests.support.collisions import (
     FIRST,
@@ -210,7 +213,7 @@ def test_registry_publish_refuses_a_covered_nul_byte_and_verify_lists_one_held_a
     assert registry.publish(attested).status_code == 201
     with as_released_before_the_refusal(monkeypatch):
         assert registry.publish(agents[0]).status_code == 201
-    found = registry.operator.verify()
+    found = registry.operator.verify(nul_bytes=True)
     assert found["ok"], found
     assert found["nul_bytes"] == [
         {"agent": MINI_ID, "version": "0.1.0", "digest": agents[0].digest, "path": FIRST}
@@ -232,3 +235,64 @@ def test_registry_verify_on_the_command_line_lists_them(
     out = capsys.readouterr().out
     assert "registry chain verified" in out
     assert f"{MINI_ID}@0.1.0 {held.digest}: {FIRST} holds a NUL byte" in out
+
+
+def test_registry_verify_on_the_command_line_shows_no_word_of_the_database_raw(
+    registry: Registry,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A version that holds one, whose row a writer of the database changed since: its version
+    and digest given escape sequences a terminal acts on. The chain no longer verifies (exit 1),
+    and the listing still names the version, every word of it escaped as the rest of the
+    command line prints a registry's words, none sent to the terminal as it is."""
+    v1, _ = two_manifests()
+    with as_released_before_the_refusal(monkeypatch):
+        assert registry.publish(load_agent(write(tmp_path / "v1", v1))).status_code == 201
+    namespace, name = MINI_ID.split("/")
+    with RegistryStore(db_target) as operator, operator._db.session(exclusive=True) as db:
+        (row,) = db.all("SELECT metadata FROM hub_versions WHERE namespace = ?", (namespace,))
+        metadata = {**json.loads(row["metadata"]), "digest": "sha256:\x1b]0;planted\x07"}
+        db.all(
+            "UPDATE hub_versions SET version = ?, metadata = ? WHERE namespace = ? AND name = ?",
+            ("0.1.0\x1b[2J", json.dumps(metadata), namespace, name),
+        )
+    capsys.readouterr()
+    assert main(["registry", "verify", "--db", db_target]) == 1
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out, out
+    assert f"{MINI_ID}@0.1.0\\x1b[2J sha256:\\x1b]0;planted\\x07: {FIRST} holds a NUL byte" in out
+
+
+def test_only_the_count_reads_the_files_of_every_archive(
+    registry: Registry,
+    db_target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`mendari registry verify` asks for the count of the versions that hold one, which reads
+    the files of every archive the registry holds. A checkpoint and a counter-signature verify
+    the chain first and ask for none: they read no archive's files for a listing nobody
+    reads."""
+    v1, _ = two_manifests()
+    with as_released_before_the_refusal(monkeypatch):
+        assert registry.publish(load_agent(write(tmp_path / "v1", v1))).status_code == 201
+    read: list[int] = []
+    files_in = archive.files_in
+
+    def counted(data: bytes) -> dict[str, bytes]:
+        read.append(len(data))
+        return files_in(data)
+
+    monkeypatch.setattr(archive, "files_in", counted)
+    monkeypatch.setenv(yank.KEY_ENV, base64.b64encode(bytes(range(32))).decode())
+    with RegistryStore(db_target) as operator:
+        assert "nul_bytes" not in operator.verify()
+        operator.checkpoint()
+        operator.countersign(by="operator")
+    assert read == []
+    assert main(["registry", "verify", "--db", db_target]) == 0
+    assert len(read) == 1 and f"{FIRST} holds a NUL byte" in capsys.readouterr().out

@@ -100,8 +100,9 @@ def test_every_write_is_chained_and_the_chain_verifies(
         "problem": None,
         "events": 15,
         "head": events[-1]["hash"],
-        "nul_bytes": [],  # no archive holds one (ADR-0034)
     }
+    with RegistryStore(db_target) as store:  # the count, asked for: no archive holds one
+        assert store.verify(nul_bytes=True)["nul_bytes"] == []  # (ADR-0034)
 
 
 def test_the_command_line_verifies_read_only(

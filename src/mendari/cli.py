@@ -2430,7 +2430,7 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
         )
     )
     with RegistryStore(args.db, read_only=True) as store:
-        result = store.verify(head=None if stated is None else stated["head"])
+        result = store.verify(head=None if stated is None else stated["head"], nul_bytes=True)
     if result["ok"]:
         print(f"registry chain verified: {result['events']} events, head {result['head']}")
         if stated is None:
@@ -2449,16 +2449,18 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
     held = result["nul_bytes"]
     if held:
         # Listed apart from the chain's integrity (ADR-0034): each one every client from 0.3.3
-        # refuses, whose approvals its pullers revoke.
+        # refuses, whose approvals its pullers revoke. Every word is the database's, read from
+        # rows a writer of the database may have set, so each is printed as `_printable` writes
+        # it, the chain broken or not.
         count = f"{len(held)} version{'s' if len(held) != 1 else ''}"
         print(
             f"{count} whose archive holds a NUL byte in a file the agent digest covers (ADR-0034):"
         )
         for version in held:
-            print(
-                f"  {version['agent']}@{version['version']} {version['digest']}: "
-                f"{_printable(version['path'])} holds a NUL byte"
+            agent, number, digest, path = (
+                _printable(version[key]) for key in ("agent", "version", "digest", "path")
             )
+            print(f"  {agent}@{number} {digest}: {path} holds a NUL byte")
     return 0 if result["ok"] else 1
 
 

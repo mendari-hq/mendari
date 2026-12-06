@@ -117,6 +117,19 @@ def test_the_command_line_names_the_documentation_site_mkdocs_builds() -> None:
         _assert_names_an_existing_path(page)
 
 
+def test_the_documentation_site_lists_each_decision_record_once_under_its_number() -> None:
+    """Every record in docs/decisions/ is an entry of mkdocs.yml's navigation, once, labelled with
+    its own number: two branches that each add a record and its entry merge into both entries,
+    which a hand-resolved conflict could drop or double. `mkdocs build --strict` warns of an
+    omitted page only where CI builds the site, and of a doubled entry nowhere."""
+    mkdocs = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+    entries = re.findall(r'^\s*- "(ADR-\d{4}): [^"]+": decisions/(\S+)$', mkdocs, re.M)
+    records = sorted(path.name for path in (ROOT / "docs" / "decisions").glob("ADR-*.md"))
+    assert sorted(file for _, file in entries) == records
+    assert len({file for _, file in entries}) == len(entries)
+    assert all(file.startswith(f"{number}-") for number, file in entries), entries
+
+
 def docs_page(link: str) -> Path:
     """The file under docs/ that a page of the documentation site is built from: its path
     without `.md`, as a folder, and the site's root is docs/index.md."""
