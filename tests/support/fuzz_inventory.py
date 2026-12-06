@@ -91,8 +91,9 @@ THROUGH: dict[str, str] = {
     "core/re2_syntax.py": "core/patterns.py",
     "providers/__init__.py": "core/agent.py",
     "providers/composite.py": "core/agent.py",
-    # A decision's input, read by `Decision.decide`: the agent's input schema, and its rules'
-    # keywords on the input's texts.
+    # A decision's input, read by `Decision.decide`: the agent's input schema, its rules'
+    # keywords on the input's texts, and the canonical JSON it is hashed and sealed as.
+    "core/canonical.py": "core/decision.py",
     "core/input_schema.py": "core/decision.py",
     "providers/base.py": "core/decision.py",
     "providers/rules.py": "core/decision.py",
