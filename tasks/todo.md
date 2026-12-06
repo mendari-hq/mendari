@@ -5704,7 +5704,8 @@ roles, feedback that captures the right answer, Eastern time everywhere people l
   panels at h2 (was h1 -> h3); header rows on the card's question tables; `aria-current` on the
   active section; no focus rectangle on headings the app focuses. 8 new browser tests (62 in all).
   The QA report with the screenshots was shared with the owner privately.
-- [x] Favicon (#54): `/favicon.ico` (16/32/48 px, from `favicon.svg` via `scripts/make-favicon.py`)
+- [x] Favicon (#54): `/favicon.ico` (16/32/48 px PNGs rendered from `favicon.svg`; the script
+  that made it, `scripts/make-favicon.py`, was removed as dead code in 2026-12)
   ended the only 404 left in production after the redesign
   VoiceOver itself is for a person at the Mac (the report has a two-minute script)
 
