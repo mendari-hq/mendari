@@ -294,15 +294,15 @@ automated.
     where it stands.
 - [ ] **Wave E2. Instruments.** Beside E1, in new files: fuzzing of every parser of untrusted
   input, the API from its contract, the review and action states as a machine, the reference
-  model. Then one clock (79 direct reads to 0), fail points, and the simulator, which drives
+  model. Then one clock (81 direct reads to 0), fail points, and the simulator, which drives
   the decision and the server's look-ups and is done when it finds today's hold fault in the
   unmodified code from a seed. Traces and metrics with nothing a patient wrote; service
   levels computed each day. A formal model gates CI only if traces can be checked against
   it. Then, in `providers/` only and with a record of their own, since both change decisions:
   `repeat` and `check` at once, and a breaker, each measured on a live upstream.
   - [x] Built (2026-12-05 and 2026-12-06, ADR-0031, `notes/plans/e2-instruments.md`) on
-    `eng/e2-instruments`, pull request #428, in eight tasks: one clock (79 direct reads to 0,
-    two exemptions held by function); 72 fuzz targets over 48 modules, every module placed on an
+    `eng/e2-instruments`, pull request #428, in eight tasks: one clock (81 direct reads to 0,
+    two exemptions held by function); 73 fuzz targets over 49 modules, every module placed on an
     inventory held to `src/`, six defects found, fixed and kept in the corpus; every operation
     of the API's document reached from its contract (89, 89, 104 and 177 in four deployments),
     and no error repeats a value it was sent; the review and action machine beside the reference

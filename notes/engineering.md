@@ -261,7 +261,7 @@ was changed, and its "What building it found" says what and why, with the wave's
 - Beside E1, in new files only: fuzzing of every parser of untrusted input; the API
   exercised from its own contract; the review and action states tested as a machine; the
   reference model.
-- Then, since they share E1's files: *one clock* (79 direct reads to 0, and the 30 monotonic
+- Then, since they share E1's files: *one clock* (81 direct reads to 0, and the 30 monotonic
   ones settable); *fail points* at every commit and every upstream call; *the simulator*,
   which drives the decision and the server's look-ups as well as the store, on both
   databases, with seeded ids and nonces. It is done when it finds today's hold fault in the
@@ -281,9 +281,9 @@ Built on 2026-12-05 and 2026-12-06 (ADR-0031, `notes/plans/e2-instruments.md`), 
 eight tasks on `eng/e2-instruments`; two independent reviews of what was built come before the
 merge. What it found and measured:
 
-- *One clock:* direct reads 79 to 0 outside `core/clock.py`, two exemptions held by function (a
+- *One clock:* direct reads 81 to 0 outside `core/clock.py`, two exemptions held by function (a
   stuck socket's watchdog, a pattern's meter of CPU), and a token's times read on the same clock.
-- *Fuzzing:* 72 targets over 48 modules, and every one of the package's 211 modules placed on an
+- *Fuzzing:* 73 targets over 49 modules, and every one of the package's 215 modules placed on an
   inventory held to `src/`. Six defects found and fixed, each kept in the corpus.
 - *The contract:* every operation of the API's document (89, 89, 104 and 177 in four
   deployments) reached by a caller whose role holds its permission. An error now repeats no value
