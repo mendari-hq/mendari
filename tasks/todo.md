@@ -300,8 +300,8 @@ automated.
   levels computed each day. A formal model gates CI only if traces can be checked against
   it. Then, in `providers/` only and with a record of their own, since both change decisions:
   `repeat` and `check` at once, and a breaker, each measured on a live upstream.
-  - [x] Built (2026-12-05 and 2026-12-06, ADR-0031, `notes/plans/e2-instruments.md`, pull
-    request #428 into `eng/e2-instruments`), in eight tasks: one clock (79 direct reads to 0,
+  - [x] Built (2026-12-05 and 2026-12-06, ADR-0031, `notes/plans/e2-instruments.md`) on
+    `eng/e2-instruments`, pull request #428, in eight tasks: one clock (79 direct reads to 0,
     two exemptions held by function); 72 fuzz targets over 48 modules, every module placed on an
     inventory held to `src/`, six defects found, fixed and kept in the corpus; every operation
     of the API's document reached from its contract (89, 89, 104 and 177 in four deployments),

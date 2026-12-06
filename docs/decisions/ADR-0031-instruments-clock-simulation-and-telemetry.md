@@ -531,8 +531,9 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     recorded (`COALESCE(provider_errors, 0) = 0`), and their share; the 50th, 95th and 99th
     percentiles of a decision's latency; how many ended in each outcome; and how many
     organizations the scheduled monitor listed and monitored that day, null for a day more than
-    7 days before today, which the monitor no longer keeps (`MONITOR_KEPT_DAYS`). A day is bounded by its own local midnights taken to UTC, so
-    a day the clocks change on is 23 or 25 hours long and every instant falls in exactly one day.
+    7 days before today, which the monitor no longer keeps (`MONITOR_KEPT_DAYS`). A day is
+    bounded by its own local midnights taken to UTC, so a day the clocks change on is 23 or 25
+    hours long and every instant falls in exactly one day.
     And, as they stand when asked: the decisions that await a person (how many, when the oldest
     was made, how many whole minutes it has waited), and the chain's continuity (its last event's
     sequence number and time; the last `audit.verify` and `checkpoint` runs, when and how they
@@ -560,12 +561,13 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     `deployment`); `mendari system slo --org <id>` gives one organization's, as the route does.
   - **Done otherwise than drafted**, and why:
     - *One percentile, the same on both databases.* The draft named Postgres's `percentile_cont`
-      and a bounded calculation on SQLite: two definitions (the first interpolates between
-      observed latencies), on a database that has no percentile function. Each percentile is the
-      nearest rank instead, the smallest latency that at least that share of the day's decisions
-      took no longer than: rank `ceil(p × n / 100)`, in integers (`slo.rank_sql`), picked by
-      `ROW_NUMBER()` over the day's latencies. Both databases run the same statement and give the
-      same figure, and it is a latency that was observed.
+      and a bounded calculation on SQLite: two definitions, the first interpolating between
+      observed latencies, and the SQLite Python ships has no percentile function (SQLite's is an
+      extension built in only by choice). Each percentile is the nearest rank instead, the
+      smallest latency that at least that share of the day's decisions took no longer than: rank
+      `ceil(p × n / 100)`, in integers (`slo.rank_sql`), picked by `ROW_NUMBER()` over the day's
+      latencies. Both databases run the same statement and give the same figure, and it is a
+      latency that was observed.
     - *No checkpoint's hash or sequence number*, on any path: its time and the jobs' outcomes
       say whether the chain is kept up, and the route serves each organization's administrators.
     - *The chain's last event only with the deployment's figures*: signed in, or with `--org` on
@@ -659,7 +661,8 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   corpus fuzzing and CI job durations), and Statement **11** gains traces, metrics, W3C context,
   daily SLOs, and PHI-canary verification (leaving column inventory & erasure for Wave E7).
 - Statement **3** records the simulator's half of its order check and says what holds today: a
-  hold takes effect, on the instance that set it, for every decision begun after it answered.
+  hold takes effect, on the instance that set it, for every decision begun after the request
+  that set it was answered.
   The same check in `audit verify` and the four windows stay wave E4's.
 - Waves E3 and E4 can write their permanent failing scenarios directly against the baton simulator,
   fail points, and `reference_model.py`.
