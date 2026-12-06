@@ -52,16 +52,17 @@ import pytest
 from fastapi import HTTPException
 from fastapi.telemetry import TelemetryConfig
 from fastapi.testclient import TestClient
+from opentelemetry import context as otel_context
 from opentelemetry import metrics, trace
 from opentelemetry.trace import SpanKind, StatusCode
 
 from mendari import AuditStore
 from mendari import alerts as alerts_module
-from mendari.core import nesting, telemetry, tenancy
+from mendari.core import clock, db, nesting, telemetry, tenancy
 from mendari.core.decision import Decision
 from mendari.errors import OutOfTime, StoreBusy, WriterFenced
 from mendari.providers.agent import AgentProvider
-from mendari.server.app import create_app
+from mendari.server.app import create_app, quota_alert
 from mendari.server.capacity import ModelWork, Slot
 from tests.conftest import (
     CALM_ANSWERS,
@@ -978,6 +979,36 @@ def test_with_an_sdk_a_call_upstream_carries_the_span_it_was_made_in(
     assert [carried(trace_headers(request)) for request in ehr.requests] == [hook, hook]
     assert alerted and all(carried(sent).trace_id == decide.trace_id for sent in alerted)
     assert not found(heard.text())
+
+
+def test_a_quota_alert_posted_on_its_own_thread_carries_the_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside a job's slice or a stop's drain (`db.time_left()` set) the quota alert posts from
+    a thread of its own, which waits no longer than the slice has left: that thread carries the
+    trace it was posted for, as the post made inline does."""
+    sent: list[dict[str, str]] = []
+
+    def post(url: str, *, headers: dict[str, str], **_: Any) -> httpx.Response:
+        sent.append(dict(headers))
+        return httpx.Response(204)
+
+    monkeypatch.setattr(alerts_module.httpx, "post", post)
+    settings = alerts_module.AlertSettings(
+        webhook="https://hooks.example.org/alerts", secret="s" * 40
+    )
+    with AuditStore(tmp_path / "a.db") as store:
+        alert = quota_alert(settings, store)
+        caller = telemetry.extract_trace_context(TRACEPARENT)
+        assert caller is not None
+        token = otel_context.attach(caller)
+        try:
+            alert("default", "decisions", 1)  # outside a slice: posted inline
+            with db.within(clock.monotonic() + 30, own=True):  # a job's slice: its own thread
+                alert("default", "eval_decisions", 1)
+        finally:
+            otel_context.detach(token)
+    assert [headers.get("traceparent") for headers in sent] == [TRACEPARENT, TRACEPARENT]
 
 
 def test_with_an_sdk_and_no_traceparent_a_trace_starts_here(

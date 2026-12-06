@@ -39,7 +39,8 @@ are. What a deployer or a caller may notice:
 - **A caller's `traceparent` is followed and passed upstream**: to an agent's service, a model
   provider, a FHIR server, an EHR's and an identity provider's token and key endpoints, and the
   alert webhook. Those calls carry a new header when the request came with one or an SDK
-  listens. A caller's `tracestate` is never read or passed on.
+  listens. A caller's `tracestate` is never read or passed on. A quota alert posted from a job's
+  slice or a stop's drain, on a thread of its own, carries the same trace as one posted inline.
 - **FastAPI's own OpenTelemetry telemetry is off** in the engine and the registry. A deployment
   that had set a global SDK got FastAPI's request spans, with the raw path and query string,
   and its log records of unhandled exceptions with their messages: it now gets Mendari's spans

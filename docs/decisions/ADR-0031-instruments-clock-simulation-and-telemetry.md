@@ -489,7 +489,10 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
       `standards/fhir_client.py`, and `alerts.py`, gated strictly on
       `span.get_span_context().is_valid` (so no SDK + no incoming `traceparent` sends zero new
       headers, no SDK + valid incoming `traceparent` passes context through, and a recording SDK
-      propagates its child span context).
+      propagates its child span context). A quota alert posted inside a job's slice or a stop's
+      drain runs on a thread of its own (`server/app.py` `quota_alert`), started in a copy of the
+      poster's context (`contextvars.copy_context().run`), so it carries the same trace as one
+      posted inline (`tests/test_telemetry_canary.py`).
   - **PHI canary verification (`tests/support/otel_capture.py`, `tests/test_telemetry_canary.py`):**
     `otel_capture.py` delegates `start_as_current_span` directly through `opentelemetry.trace.use_span`
     so the canary test exercises the real OTel exception hook. Plants a unique canary string in
