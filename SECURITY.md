@@ -163,8 +163,8 @@ Each bullet is one control; the threat model names the row and the tests behind 
   sign-in keeps the identity provider's configuration for an hour. No request body passes
   `MENDARI_MAX_BODY_BYTES` (4 MiB unless set): a larger declared length is refused unread, a
   chunked body once it passes the limit, both with `413` and after the sign-in check. And no
-  JSON body nested more than 64 deep (objects and lists inside each other) reaches a route: a
-  `422`, in words, told from the body's text before anything parses it. Every reader and writer
+  JSON body nested more than 64 deep (objects and lists inside each other) is handed whole to a
+  route: a `422`, in words, told from the body's text before anything parses it. Every reader and writer
   of JSON has a depth of its own (the parser that reads a request some 10,000 levels on one
   Python and 1,000 on another, the serializer of the API's answers 255), and an input one of
   them read and another could not write was decided, kept, and then broke every read of the

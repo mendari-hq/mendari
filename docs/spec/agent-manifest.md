@@ -420,7 +420,7 @@ schema had already found wrong is refused). Which engine an agent runs on is nev
 manifest; the agent format is the same for every agent.
 
 For every agent, an input nested more than 64 deep, objects and lists inside each other, is not
-decided at all: it is refused before anything reads it (a `422` over HTTP, in words), no
+decided at all: it is refused before anything parses it (a `422` over HTTP, in words), no
 decision is made of it and nothing of it is kept. The bound is on what the runtime takes from
 outside, not on the agent (the request's body, a dataset's cases and a behaviour test's input
 are held to it too), and it is far past what an input needs: a decision's input is a few fields,
