@@ -1266,10 +1266,24 @@ class SqliteSession(Session):
         return {row["name"] for row in rows}
 
 
-def _close_all(idle: list[sqlite3.Connection]) -> None:
-    """Close the connections a pool keeps idle, and keep none."""
-    while idle:
-        idle.pop().close()
+# A kept connection, and the file it opened (`_file_of`).
+_Kept = tuple[sqlite3.Connection, tuple[int, int] | None]
+
+
+def _close_all(*held: list[_Kept]) -> None:
+    """Close the connections of each list, and keep none."""
+    for connections in held:
+        while connections:
+            connections.pop()[0].close()
+
+
+def _file_of(path: str) -> tuple[int, int] | None:
+    """Which file is at `path` (its device and inode), None when none is."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return (found.st_dev, found.st_ino)
 
 
 class _SqlitePool:
@@ -1281,53 +1295,65 @@ class _SqlitePool:
     time (any thread, so it is made with `check_same_thread=False`) and given back when the
     session ends: kept, `SQLITE_IDLE_KEPT` at most, unless the session raised SQLite's own error
     (a connection that failed is not lent again) or the pool was closed. `close`, or the
-    collection of the pool, closes every idle connection (Python 3.13 warns of one left open)."""
+    collection of the pool, closes every idle connection (Python 3.13 warns of one left open).
+
+    A kept connection holds the file it opened and the -shm it mapped. So a connection is lent
+    again only while the file at the path is the one it opened and a -shm is beside it (there
+    is one while any connection has the file open): a database moved, replaced or deleted under
+    the store, or its -shm deleted, and the connections kept on it are never lent again, and
+    the session is given one made now, to whatever is at the path, as each session was before
+    any was kept. Those are closed with the pool, not at once: the last connection to close
+    folds its log into the file (unless SQLite sees the file moved or deleted), and a file
+    changed under the store in place is not to be written while the store still serves."""
 
     def __init__(self, path: str) -> None:
         self.path = path
-        self._idle: list[sqlite3.Connection] = []
+        self._idle: list[_Kept] = []
+        self._retired: list[_Kept] = []  # kept on a file no longer at the path: never lent
         self._guard = threading.Lock()
         self._closed = False
-        self._finalizer = weakref.finalize(self, _close_all, self._idle)
+        self._finalizer = weakref.finalize(self, _close_all, self._idle, self._retired)
 
-    def take(self, waited: float) -> tuple[sqlite3.Connection, bool]:
+    def take(self, waited: float) -> tuple[_Kept, bool]:
         """A connection whose wait for a lock is `waited` seconds at most (its busy timeout, set
-        for this session), and whether it was made now rather than kept."""
+        for this session), with the file it opened, and whether it was made now rather than
+        kept."""
+        here = _file_of(self.path) if os.path.exists(f"{self.path}-shm") else None
         with self._guard:
-            connection = self._idle.pop() if self._idle else None
-        if connection is not None:
-            # As `sqlite3.connect(timeout=...)` sets it: the seconds in whole milliseconds.
-            connection.execute(f"PRAGMA busy_timeout = {int(waited * 1000)}")
-            return connection, False
+            self._retired += [kept for kept in self._idle if here is None or kept[1] != here]
+            self._idle[:] = [kept for kept in self._idle if here is not None and kept[1] == here]
+            kept = self._idle.pop() if self._idle else None
+        if kept is not None:
+            # As `sqlite3.connect(timeout=...)` sets it: the seconds in whole milliseconds. A
+            # setting of the connection alone, which reads nothing of the file.
+            kept[0].execute(f"PRAGMA busy_timeout = {int(waited * 1000)}")
+            return kept, False
         made = sqlite3.connect(
             self.path, timeout=waited, isolation_level=None, check_same_thread=False
         )
         made.row_factory = sqlite3.Row
-        return made, True
+        return (made, _file_of(self.path)), True
 
-    def give(self, connection: sqlite3.Connection, keep: bool) -> None:
+    def give(self, kept: _Kept, keep: bool) -> None:
         """Take back a connection a session is done with: kept for the next session if `keep`,
-        it is out of any transaction and there is room; closed otherwise."""
-        if keep and connection.in_transaction:
-            try:
-                connection.execute("ROLLBACK")
-            except sqlite3.Error:
-                keep = False
-        if keep:
+        it is out of any transaction (each session ends its own; closing ends one left open)
+        and there is room; closed otherwise."""
+        if keep and not kept[0].in_transaction:
             with self._guard:
                 if not self._closed and len(self._idle) < SQLITE_IDLE_KEPT:
-                    self._idle.append(connection)
+                    self._idle.append(kept)
                     return
-        connection.close()
+        kept[0].close()
 
     def close(self) -> None:
         """Close every idle connection; from now on each connection given back is closed."""
         with self._guard:
             self._closed = True
-            idle = self._idle[:]
+            idle, retired = self._idle[:], self._retired[:]
             self._idle.clear()
+            self._retired.clear()
         self._finalizer.detach()
-        _close_all(idle)
+        _close_all(idle, retired)
 
 
 class SqliteBackend(Backend):
@@ -1437,7 +1463,8 @@ class SqliteBackend(Backend):
         pool = self._pool or _SqlitePool(self.path)
         if pool is not self._pool:
             pool.close()  # the store is closed: the connection is closed after the session
-        connection, made = pool.take(waited)
+        kept, made = pool.take(waited)
+        connection = kept[0]
         reusable = False
         try:
             if self.refusal is not None:
@@ -1455,7 +1482,7 @@ class SqliteBackend(Backend):
                 raise
             reusable = True
         finally:
-            pool.give(connection, reusable)
+            pool.give(kept, reusable)
 
     @_observed
     @contextmanager

@@ -44,6 +44,13 @@ def sidecars(path: Path) -> list[str]:
     return sorted(p.name for p in path.parent.iterdir() if p.name != path.name)
 
 
+def idle(store: AuditStore) -> list[tuple[sqlite3.Connection, Any]]:
+    """The connections the store keeps idle."""
+    backend = store._db
+    assert isinstance(backend, db_module.SqliteBackend) and backend._pool is not None
+    return backend._pool._idle
+
+
 def chain(store: AuditStore, count: int, tag: str) -> None:
     """`count` events chained on the store in one exclusive session, each with some bulk, so
     that a few hundred of them fill pages a checkpoint copies into the file."""
@@ -113,12 +120,29 @@ def test_sessions_on_threads_at_once_keep_a_few_connections_and_one_chain(
             thread.start()
         for thread in threads:
             thread.join()
-        backend = store._db
-        assert isinstance(backend, db_module.SqliteBackend)
-        pool = backend._pool
-        assert pool is not None and 1 <= len(pool._idle) <= db_module.SQLITE_IDLE_KEPT
+        assert 1 <= len(idle(store)) <= db_module.SQLITE_IDLE_KEPT
         checked = store.verify()
         assert checked["ok"] and checked["events"] >= 12 * 10 * 2
+
+
+def test_at_most_so_many_idle_connections_are_kept(tmp_path: Path) -> None:
+    """More sessions open together than the store keeps: those given back past
+    `SQLITE_IDLE_KEPT` are closed."""
+    together = db_module.SQLITE_IDLE_KEPT + 3
+    with AuditStore(tmp_path / "a.db") as store:
+        inside = threading.Barrier(together)
+
+        def read() -> None:
+            with store._db.session(exclusive=False) as db:
+                db.all("SELECT count(*) AS n FROM audit_events")
+                inside.wait()  # every session open at once
+
+        threads = [threading.Thread(target=read) for _ in range(together)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(idle(store)) == db_module.SQLITE_IDLE_KEPT
 
 
 def test_a_closed_store_keeps_no_connection(tmp_path: Path) -> None:
@@ -127,6 +151,7 @@ def test_a_closed_store_keeps_no_connection(tmp_path: Path) -> None:
     path = tmp_path / "a.db"
     store = AuditStore(path)
     store.close()
+    store.close()  # twice: nothing more to close
     with connects() as made:
         chain(store, 1, "after-close-")
         assert sidecars(path) == []
@@ -148,6 +173,36 @@ def test_a_connection_whose_session_failed_in_sqlite_is_not_lent_again(tmp_path:
             raise MendariError("the caller's own error: the connection is sound")
         with store._db.session(exclusive=False) as db:
             assert db.connection is kept
+            db.all("BEGIN")  # a transaction the session does not end: closing ends it
+        with store._db.session(exclusive=False) as db:
+            assert db.connection is not kept and not db.connection.in_transaction
+
+
+@pytest.mark.parametrize("how", ["deleted", "overwritten"])
+def test_a_database_gone_under_the_store_is_never_read_through_a_kept_connection(
+    tmp_path: Path, how: str
+) -> None:
+    """The file deleted under a live store, or its -wal and -shm deleted and the file overwritten
+    in place: the next session does not read the old file through a kept connection, it opens
+    what is at the path now, as a session did before any connection was kept (and fails here:
+    an empty database, or no database at all). What the store kept is not closed while it
+    serves, so nothing of the old database is written into what is there now."""
+    path = tmp_path / "a.db"
+    with AuditStore(path) as store:
+        chain(store, 50, "a")
+        kept = idle(store)[0][0]
+        for sidecar in ("-wal", "-shm"):
+            Path(f"{path}{sidecar}").unlink()
+        if how == "deleted":
+            path.unlink()
+        else:
+            path.write_bytes(b"not a database " * 512)
+        with pytest.raises(sqlite3.DatabaseError), store._db.session(exclusive=False) as db:
+            assert db.connection is not kept
+            db.all("SELECT count(*) AS n FROM audit_events")
+        assert all(connection is not kept for connection, _ in idle(store))
+        if how == "overwritten":
+            assert path.read_bytes() == b"not a database " * 512
 
 
 def test_a_fenced_store_s_kept_connections_refuse_writes(tmp_path: Path) -> None:
@@ -274,6 +329,25 @@ def test_a_read_as_a_file_is_not_given_once_another_process_opened_it(
             writer.close()
     with AuditStore(path, read_only=True, marks=False) as again:
         assert again.verify()["ok"]
+
+
+def test_a_file_gone_during_a_read_as_a_file_is_not_given(tmp_path: Path) -> None:
+    """The file deleted in the middle of a read made as a file: the read is not given; and a
+    read-only store whose file is gone opens no session (nothing is made in its place)."""
+    path = tmp_path / "a.db"
+    with AuditStore(path) as server:
+        chain(server, 10, "a")
+    reader = AuditStore(path, read_only=True, marks=False)
+    try:
+        with pytest.raises(MendariError) as refused, reader._db.snapshot() as db:
+            db.all("SELECT count(*) AS n FROM audit_events")
+            path.unlink()
+        assert str(refused.value) == db_module.CHANGED_WHILE_READ
+        with pytest.raises(sqlite3.OperationalError), reader._db.snapshot() as db:
+            db.all("SELECT count(*) AS n FROM audit_events")
+        assert sidecars(path) == [] and not path.exists()
+    finally:
+        reader.close()
 
 
 def test_a_read_through_a_live_server_s_files_makes_no_file(tmp_path: Path) -> None:
