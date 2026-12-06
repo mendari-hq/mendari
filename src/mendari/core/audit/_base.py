@@ -123,6 +123,19 @@ def _json_key(key: Any) -> str:
     return str(written)
 
 
+def _parsed(text: Any) -> Any:
+    """A JSON text the store kept, read for a check of it (`verify`): None, as JSON's `null`,
+    for a value that is not text, is not JSON, or is nested deeper than the parser reads. A
+    check that reads an object or an array finds none there, and fails: what it cannot read,
+    it never accounts for."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
 def _record(text: str) -> Any:
     """A decision's record as its row keeps it, for everything that reads one to show it or to
     decide by it: a record kept before inputs were bounded in depth (`core/nesting.py`) may

@@ -99,6 +99,20 @@ are. What a deployer or a caller may notice:
     hour, where it raised `OverflowError`;
   - reading a pattern of an agent from a registry or a store no longer warns on a class that
     holds `[` (an exception wherever warnings are errors), a slip of 0.3.1's own fix.
+- **`mendari audit verify` checks every column a reader takes from a decision row**, and answers
+  whatever the database holds. A reviewed decision's `final_label`, `human_override` and
+  `reviewer` must be its `review.resolved`'s, its review state and `observed_label` what its
+  events say, and its `confidence` and `latency_ms` (as the record rounds them), `cost_usd`,
+  `refused` and `provider_errors` its chained record's: a row changed past the store fails with
+  `reason: "decision"`, where statistics, the monitor and training labels read it unchecked. A
+  payload a check reads that is not the JSON object it must be fails with the new `reason:
+  "payload"` (`POST /api/system/audit/verify` answered `500`, and no alert was sent). `--notes`
+  refuses a note whose salt is not 32 bytes (moving the boundary between salt and text kept its
+  commitment and changed the note shown), and reads the keys it needs in the verification's own
+  snapshot. A grade's salt must be 32 bytes too. And a decision recorded from Python with an
+  input whose keys are not strings (`{10: ...}`) is kept and hashed as the JSON it reads back
+  as, so it verifies; two keys that write alike (`1` and `"1"`) are refused. Nothing that was
+  written changes: no table, chained event or payload key.
 
 ## 0.3.1
 

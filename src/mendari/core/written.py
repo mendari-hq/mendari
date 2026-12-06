@@ -50,7 +50,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from mendari.core import accounts, ids
-from mendari.core.audit import AuditStore, _add_usage, _canonical, _now
+from mendari.core.audit import AuditStore, _add_usage, _canonical, _now, _parsed
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
 
@@ -159,26 +159,29 @@ def check_stored(
     `events`: the chain's `written.graded` and `written.round_closed`, in order; `rounds` and
     `assignments` by id; `items`: an item row's id to its item id. The `seq` of the first event
     its row does not match (0: a row no event accounts for), or None; and what was checked,
-    counted."""
+    counted. Total: an event's payload, or a row's grades or report, that is not the JSON it
+    must be fails there, never raises (`verify`, AC-11)."""
     counts = {"rounds": 0, "grades": 0}
     graded: set[str] = set()
     closed: set[str] = set()
     for event in events:
-        payload = json.loads(event["payload"])
+        payload = _parsed(event["payload"])
         seq = int(event["seq"])
+        if not isinstance(payload, dict):
+            return seq, counts
         if event["event"] == "written.graded":
             assignment = str(payload.get("assignment"))
             row = assignments.get(assignment)
-            ref = payload.get("grade_ref") or {}
-            try:
-                body = json.loads(row["grades"]) if row and row["grades"] else None
-                salt = base64.b64decode(str(body["salt"]), validate=True) if body else None
-            except (ValueError, TypeError, KeyError):
+            ref = payload.get("grade_ref")
+            body = _parsed(row["grades"]) if row else None
+            if row is None or not isinstance(body, dict) or not isinstance(ref, Mapping):
                 return seq, counts
-            if body is None or salt is None or row is None:
+            salt = _grade_salt(body.get("salt"))
+            values = body.get("values") or {}
+            if salt is None or not isinstance(values, Mapping):
                 return seq, counts
             item = items.get(str(row["item_id"]), "")
-            said = grade_ref(salt, str(row["round_id"]), item, assignment, body.get("values") or {})
+            said = grade_ref(salt, str(row["round_id"]), item, assignment, values)
             # The commitment holds no grader: whose grade it is, is the event's own word.
             chained = (payload.get("round"), payload.get("item"), payload.get("grader"))
             if said != ref.get("sha256") or chained != (row["round_id"], item, row["user_id"]):
@@ -188,13 +191,12 @@ def check_stored(
         else:
             round_id = str(payload.get("round"))
             row = rounds.get(round_id)
-            try:
-                stored = json.loads(row["report"]) if row and row["report"] else None
-            except ValueError:
-                return seq, counts
+            stored = _parsed(row["report"]) if row and row["report"] else None
             if row is None or row["state"] != CLOSED:
                 return seq, counts
-            if report_hash(stored) != payload.get("report_sha256"):
+            digest = payload.get("report_sha256")
+            # A report nothing reads hashes as None: only a hash the event holds can match.
+            if not isinstance(digest, str) or report_hash(stored) != digest:
                 return seq, counts
             closed.add(round_id)
             counts["rounds"] += 1
@@ -206,6 +208,21 @@ def check_stored(
         for key, row in rounds.items()
     )
     return (0 if unchained or unclosed else None), counts
+
+
+# A stored grade's salt, in bytes: `check_stored` refuses a grade whose salt is any other length.
+GRADE_SALT_BYTES = 32
+
+
+def _grade_salt(value: Any) -> bytes | None:
+    """A stored grade's salt, None unless it is base64 of exactly `GRADE_SALT_BYTES`."""
+    if not isinstance(value, str):
+        return None
+    try:
+        salt = base64.b64decode(value, validate=True)
+    except ValueError:  # binascii.Error is one
+        return None
+    return salt if len(salt) == GRADE_SALT_BYTES else None
 
 
 def grade_ref(
@@ -882,7 +899,7 @@ class WrittenStore:
                 raise LabelError(problem)
             given = {key: values[key] for key in questions}
             round_id, item = str(row["round_id"]), str(row["item"])
-            salt = ids.token_bytes(32)
+            salt = ids.token_bytes(GRADE_SALT_BYTES)
             now = _now()
             db.all(
                 "UPDATE written_assignments SET grades = ?, graded_at = ?, ended_at = ? "

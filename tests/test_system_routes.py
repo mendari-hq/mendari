@@ -372,6 +372,30 @@ def test_verifying_the_chain_records_when_and_a_broken_chain_raises_the_alert(
     assert "system.audit.verified" in events and "audit.chain.broken" in events
 
 
+def test_a_chain_rewritten_around_a_payload_verify_cannot_read_raises_the_alert(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The survey's AC-11 counterexample: a chain rehashed whole around a `decision.created`
+    with no `record_sha256` raised a KeyError, the route answered 500 and nobody was told. It is
+    a broken chain like any other: answered, recorded, alerted."""
+    from tests.test_verify_complete import rehash
+
+    hook = Webhook()
+    monkeypatch.setattr(alerts_module.httpx, "post", hook)
+    decide(site.store)
+    with site.store._db.session(exclusive=False) as db:
+        first = db.one("SELECT seq, payload FROM audit_events WHERE event = 'decision.created'")
+    assert first is not None
+    payload = json.loads(first["payload"])
+    rehash(site.store, first["seq"], json.dumps({"org": payload["org"]}))
+    answer = site.client.post("/api/system/audit/verify", headers=site.operator)
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert (body["ok"], body["reason"], body["broken_at"]) == (False, "payload", first["seq"])
+    assert [post["body"]["event"] for post in hook.sent] == ["audit.broken"]
+    assert site.check("audit_chain")["state"] == "attention"
+
+
 # -- the test alert -------------------------------------------------------------------------------
 
 

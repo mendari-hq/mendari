@@ -75,7 +75,8 @@ class Verified(BaseModel):
     reason: str | None = Field(
         default=None,
         description="When it failed, which check did: `chain` (an event's hash), `checkpoint`, "
-        "`organization`, `decision`, `store`.",
+        "`organization`, `decision`, `store`, `written`, `payload` (an event's payload it "
+        "cannot read).",
     )
     broken_at: int | None = Field(
         default=None, description="The place in the chain of the first event that fails."

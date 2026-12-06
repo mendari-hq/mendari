@@ -53,7 +53,7 @@ class _Notes(_Chain):
         if self.phi.mode == "encrypt":
             self._refuse_retired(db)
         note_id = note_id or str(ids.uuid4())
-        salt = ids.token_bytes(32)
+        salt = ids.token_bytes(NOTE_SALT_BYTES)
         body = {"salt": base64.b64encode(salt).decode(), "text": text}
         sealed = (
             self.phi.seal_note(note_id, decision_id, body)
@@ -88,6 +88,10 @@ class _Notes(_Chain):
             return "sealed", None
         body = self._note_body(row)
         return ("sealed", None) if body is None else ("open", str(body["text"]))
+
+
+# A kept note's salt, in bytes: `verify` refuses a note whose salt is any other length.
+NOTE_SALT_BYTES = 32
 
 
 def _commitment(salt: bytes, text: str) -> str:

@@ -47,6 +47,7 @@ from mendari.core.audit._base import (
     _later,
     _mark,
     _now,
+    _parsed,
     _scope,
     _sha,
     break_glass_reason,
