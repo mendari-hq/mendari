@@ -43,14 +43,17 @@ on the backend writes nothing (`refusal`). `writer` is no part of an event's has
 `read_only` opens an existing database to read it and nothing else (LP-15: `audit verify`,
 `audit export`, `feedback export`, `monitor`): no file or folder is created, no schema written,
 nothing migrated, no journal mode changed, and the connection itself refuses writes (SQLite
-`mode=ro`, or `immutable` for a file no process has open, a read that counts only if none opened
-it meanwhile: `_read_file`; Postgres `READ ONLY` transactions). A target that does not exist is
-an error, and so is one without the store's schema (`Baseline.missing`).
+`mode=ro`, or `immutable` for a file no process has open, read while no other process can open
+it: `_read_file`; Postgres `READ ONLY` transactions). A target that does not exist is an error,
+and so is one without the store's schema (`Baseline.missing`).
 
 A SQLite file store keeps the connections its sessions used open for the next ones
-(`_SqlitePool`), each session setting its own busy timeout, until it is closed: so a session
-neither connects nor, as the last connection to the file, folds the log into it on closing,
-and a running server's -wal and -shm stay beside the file, which tells a reader it is live.
+(`_SqlitePool`, Python 3.12 or later), each session setting its own busy timeout, until it is
+closed: so a session neither connects nor, as the last connection to the file, folds the log
+into it on closing. While it keeps one, its -wal and -shm stay beside the file, and the -wal
+holds commits not yet folded into it: as for any SQLite database in WAL mode, neither is
+deleted, nor the file replaced, while a server runs (a kept connection is never lent again on a
+file changed so, and what it holds is never written into one).
 
 `ping` runs one statement to tell whether the database answers now (the readiness route,
 LP-21), waiting a bounded time and creating nothing: a SQLite file deleted under a running
@@ -99,17 +102,19 @@ again for a while (`read_back`).
 
 from __future__ import annotations
 
+import errno
 import math
 import os
 import re
 import socket
 import sqlite3
+import sys
 import threading
 import time
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
@@ -164,6 +169,11 @@ SQLITE_LONGEST_WAIT_S = 2_147_483.0
 # the threads of a server that open them together. Past it, a connection a session gives back
 # is closed.
 SQLITE_IDLE_KEPT = 8
+# The size a SQLite store's -wal is cut back to when the log starts over (`journal_size_limit`):
+# above what a log reaches between two checkpoints (about 4 MB: 1,000 pages of 4 KiB), so that
+# a large transaction's log (a migration, a bulk import) does not keep its size on disk for as
+# long as the store keeps a connection.
+SQLITE_WAL_KEPT_BYTES = 8 * 1024 * 1024
 
 
 def _ms(seconds: float) -> int:
@@ -1182,12 +1192,14 @@ class Backend(ABC):
         """Release what the backend holds open: the in-memory database, the Postgres pools."""
 
 
-def _sqlite(connection: sqlite3.Connection, sql: str, timed: frozenset[str] = frozenset()) -> None:
+def _sqlite(
+    connection: sqlite3.Connection, sql: str, timed: frozenset[str] = frozenset()
+) -> sqlite3.Cursor:
     """Run one statement of a session's own (`BEGIN`, `COMMIT`): a wait past the busy timeout
     is `StoreBusy`, or `OutOfTime` where the work's own time was that timeout (`timed`,
     `_ran_out`)."""
     try:
-        connection.execute(sql)
+        return connection.execute(sql)
     except sqlite3.Error as error:
         busy = _busy(error)
         if busy is None:
@@ -1266,15 +1278,16 @@ class SqliteSession(Session):
         return {row["name"] for row in rows}
 
 
-# A kept connection, and the file it opened (`_file_of`).
+# A kept connection, and the file it opened (`_file_of`; None when that is not known).
 _Kept = tuple[sqlite3.Connection, tuple[int, int] | None]
 
-
-def _close_all(*held: list[_Kept]) -> None:
-    """Close the connections of each list, and keep none."""
-    for connections in held:
-        while connections:
-            connections.pop()[0].close()
+# SQLite's setting that keeps a connection from folding its log into the file when it closes
+# (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`), and a connection's way to set it (Python 3.12 or later).
+# Without it a store keeps no connection between its sessions (`_SqlitePool`).
+_NO_FOLD_ON_CLOSE: int | None = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+KEEPS_SQLITE_CONNECTIONS = _NO_FOLD_ON_CLOSE is not None and hasattr(
+    sqlite3.Connection, "setconfig"
+)
 
 
 def _file_of(path: str) -> tuple[int, int] | None:
@@ -1286,74 +1299,105 @@ def _file_of(path: str) -> tuple[int, int] | None:
     return (found.st_dev, found.st_ino)
 
 
+def _live_file(path: str) -> tuple[int, int] | None:
+    """The file at `path` with a -shm beside it (`_file_of`), None when either is missing: the
+    file a kept connection may still be lent on, and fold its log into."""
+    return _file_of(path) if os.path.exists(f"{path}-shm") else None
+
+
+def _release(kept: _Kept, here: tuple[int, int] | None) -> None:
+    """Close a kept connection: as SQLite closes one (the last to close folds the log into the
+    file and deletes the -wal and -shm) while the file it opened is the one at the path with its
+    -shm beside it (`here`), and otherwise without folding anything into the file. A file
+    replaced under the store in place, its -wal and -shm deleted, is the same file to SQLite,
+    which would write the old log into the new content: the log stays where it was."""
+    connection, opened = kept
+    if KEEPS_SQLITE_CONNECTIONS and (opened is None or opened != here):
+        with suppress(sqlite3.Error):
+            connection.setconfig(_NO_FOLD_ON_CLOSE, True)  # type: ignore[attr-defined]
+    connection.close()
+
+
+def _close_kept(path: str, connections: list[_Kept]) -> None:
+    """Close the connections of the list (`_release`), and keep none."""
+    here = _live_file(path)
+    while connections:
+        _release(connections.pop(), here)
+
+
 class _SqlitePool:
     """The connections a SQLite file store keeps open between its sessions, so that a session
-    pays neither for opening one (and setting its journal mode) nor for closing it. Closing the
-    last connection to a WAL database checkpoints the log into the file and deletes the -wal and
-    -shm beside it, which the next session's connection makes again: kept open, the store is a
-    live one, as a reader beside it sees (`_read_file`). A connection is lent to one session at a
-    time (any thread, so it is made with `check_same_thread=False`) and given back when the
-    session ends: kept, `SQLITE_IDLE_KEPT` at most, unless the session raised SQLite's own error
-    (a connection that failed is not lent again) or the pool was closed. `close`, or the
-    collection of the pool, closes every idle connection (Python 3.13 warns of one left open).
+    pays neither for opening one (and setting its journal mode) nor for closing it: closing the
+    last connection to a WAL database folds the log into the file and deletes the -wal and -shm
+    beside it, which the next session's connection makes again. A connection is lent to one
+    session at a time (any thread, so it is made with `check_same_thread=False`) and given back
+    when the session ends: kept, `SQLITE_IDLE_KEPT` at most, unless the session raised SQLite's
+    own error (a connection that failed is not lent again), its database is not in WAL mode, or
+    the pool was closed. `close`, or the collection of the pool, closes every idle connection
+    (Python 3.13 warns of one left open). Where SQLite cannot be told to close a connection
+    without folding its log (`KEEPS_SQLITE_CONNECTIONS`: Python 3.11), nothing is kept, and each
+    session has a connection of its own, as before any was kept.
 
-    A kept connection holds the file it opened and the -shm it mapped. So a connection is lent
-    again only while the file at the path is the one it opened and a -shm is beside it (there
-    is one while any connection has the file open): a database moved, replaced or deleted under
-    the store, or its -shm deleted, and the connections kept on it are never lent again, and
-    the session is given one made now, to whatever is at the path, as each session was before
-    any was kept. Those are closed with the pool, not at once: the last connection to close
-    folds its log into the file (unless SQLite sees the file moved or deleted), and a file
-    changed under the store in place is not to be written while the store still serves."""
+    A kept connection holds the file it opened, and SQLite's state of that file (the -shm it
+    mapped, the -wal it opened) is one for every connection of the process to the same file. So
+    a connection is lent again, or folds its log on closing, only while the file at the path is
+    the one it opened and a -shm is beside it (there is one while any connection has the file
+    open): a database moved, replaced or deleted under the store, or its -wal and -shm deleted,
+    and the connections kept on it are closed at once without folding anything into what is at
+    the path (`_release`), each one lent at the time as it is given back; the session is given
+    one made now, to whatever is at the path, as each session was before any was kept. The
+    commits only the deleted -wal held are lost, as they would be with any SQLite database."""
 
     def __init__(self, path: str) -> None:
         self.path = path
         self._idle: list[_Kept] = []
-        self._retired: list[_Kept] = []  # kept on a file no longer at the path: never lent
         self._guard = threading.Lock()
-        self._closed = False
-        self._finalizer = weakref.finalize(self, _close_all, self._idle, self._retired)
+        self._closed = not KEEPS_SQLITE_CONNECTIONS
+        self._finalizer = weakref.finalize(self, _close_kept, path, self._idle)
 
     def take(self, waited: float) -> tuple[_Kept, bool]:
-        """A connection whose wait for a lock is `waited` seconds at most (its busy timeout, set
-        for this session), with the file it opened, and whether it was made now rather than
-        kept."""
-        here = _file_of(self.path) if os.path.exists(f"{self.path}-shm") else None
+        """A connection, with the file it opened, and whether it was made now (waiting `waited`
+        seconds at most for a lock: its busy timeout) rather than kept (the session sets its
+        own)."""
+        here = _live_file(self.path)
         with self._guard:
-            self._retired += [kept for kept in self._idle if here is None or kept[1] != here]
-            self._idle[:] = [kept for kept in self._idle if here is not None and kept[1] == here]
+            changed = [kept for kept in self._idle if kept[1] != here]
+            self._idle[:] = [kept for kept in self._idle if kept[1] == here]
             kept = self._idle.pop() if self._idle else None
+        for gone in changed:
+            _release(gone, here)
         if kept is not None:
-            # As `sqlite3.connect(timeout=...)` sets it: the seconds in whole milliseconds. A
-            # setting of the connection alone, which reads nothing of the file.
-            kept[0].execute(f"PRAGMA busy_timeout = {int(waited * 1000)}")
             return kept, False
+        # Which file it opened: the one at the path before and after it was opened, or not known
+        # (the file replaced meanwhile), and then the connection is not kept.
+        before = _file_of(self.path)
         made = sqlite3.connect(
             self.path, timeout=waited, isolation_level=None, check_same_thread=False
         )
         made.row_factory = sqlite3.Row
-        return (made, _file_of(self.path)), True
+        after = _file_of(self.path)
+        return (made, before if before == after else None), True
 
     def give(self, kept: _Kept, keep: bool) -> None:
         """Take back a connection a session is done with: kept for the next session if `keep`,
-        it is out of any transaction (each session ends its own; closing ends one left open)
-        and there is room; closed otherwise."""
-        if keep and not kept[0].in_transaction:
+        it is out of any transaction (each session ends its own; closing ends one left open),
+        on the file at the path and there is room; closed otherwise (`_release`)."""
+        here = _live_file(self.path)
+        if keep and kept[1] is not None and kept[1] == here and not kept[0].in_transaction:
             with self._guard:
                 if not self._closed and len(self._idle) < SQLITE_IDLE_KEPT:
                     self._idle.append(kept)
                     return
-        kept[0].close()
+        _release(kept, here)
 
     def close(self) -> None:
         """Close every idle connection; from now on each connection given back is closed."""
         with self._guard:
             self._closed = True
-            idle, retired = self._idle[:], self._retired[:]
+            idle = self._idle[:]
             self._idle.clear()
-            self._retired.clear()
         self._finalizer.detach()
-        _close_all(idle, retired)
+        _close_kept(self.path, idle)
 
 
 class SqliteBackend(Backend):
@@ -1441,8 +1485,9 @@ class SqliteBackend(Backend):
         bounds (`_instant_bounds`: its lock's, or none), which run out as `OutOfTime`. The
         in-memory database is one connection, which a session holds whole: another waits for
         it as long, at most. A file store's connection is one it keeps (`_SqlitePool`), its
-        busy timeout set for this session; once the store is closed, one made for the session
-        and closed after it. A read-only store's is made for the session (`_read_file`)."""
+        busy timeout set for this session; once the store is closed (or where it keeps none), one
+        made for the session and closed after it. A read-only store's is made for the session
+        (`_read_file`)."""
         own_s, left = busy_s or self.bounds.sqlite_busy_s, _left()
         waited = _at_most(own_s, left)  # `within`'s instant
         timed = frozenset({"lock"}) if _instant_bounds(left, own_s) else frozenset()
@@ -1467,20 +1512,26 @@ class SqliteBackend(Backend):
         connection = kept[0]
         reusable = False
         try:
+            if not made:
+                # As `sqlite3.connect(timeout=...)` sets it: the seconds in whole milliseconds.
+                # A setting of the connection alone, which reads nothing of the file.
+                connection.execute(f"PRAGMA busy_timeout = {int(waited * 1000)}")
+            wal = True
             if self.refusal is not None:
                 # A store this process writes nothing to: the connection refuses writes, and
                 # the journal mode is left as it is (every Mendari database is WAL already).
                 connection.execute("PRAGMA query_only=1")
             elif made:
-                _sqlite(connection, "PRAGMA journal_mode=WAL", timed)
+                wal = _sqlite(connection, "PRAGMA journal_mode=WAL", timed).fetchone()[0] == "wal"
+                connection.execute(f"PRAGMA journal_size_limit = {SQLITE_WAL_KEPT_BYTES}")
             try:
                 yield connection, timed
             except sqlite3.Error:
                 raise  # SQLite's own error: the connection is not lent again
             except BaseException:
-                reusable = True
+                reusable = wal
                 raise
-            reusable = True
+            reusable = wal  # a database not in WAL mode keeps no -shm to tell it is still there
         finally:
             pool.give(kept, reusable)
 
@@ -1579,7 +1630,8 @@ class SqliteBackend(Backend):
         if self._memory is not None:
             self._memory.close()
         if self._pool is not None:
-            # The last connection to close checkpoints the log and deletes the -wal and -shm.
+            # The last connection to close folds the log into the file and deletes the -wal and
+            # -shm, if they are still the file's (`_release`).
             self._pool.close()
             self._pool = None
 
@@ -2179,6 +2231,17 @@ _FileState = tuple[int, int, int, int, int]
 # them).
 _LIVE_SUFFIXES = ("-wal", "-shm")
 
+# SQLite's locks on a database file (its file format; `os_unix.c`): a connection takes its
+# shared lock by locking the PENDING byte to read and then the SHARED range to read, and holds
+# the shared lock for as long as it has a WAL database open. A process holding the PENDING byte
+# to write lets no connection take one; one that can lock the SHARED range to write knows that
+# no connection of another process holds one.
+_PENDING_BYTE = 0x40000000
+_SHARED_FIRST = _PENDING_BYTE + 2
+_SHARED_SIZE = 510
+# How often a reader tries the PENDING byte again while another holds it.
+_LOCK_RETRY_S = 0.01
+
 
 def _file_state(path: Path) -> _FileState | None:
     """The file's state (`_FileState`), None when it cannot be read (it is not there)."""
@@ -2200,6 +2263,58 @@ CHANGED_WHILE_READ = (
     "given; read it again"
 )
 
+# What a reader learns by locking a database file (`_kept_out`).
+_Alone = Literal["alone", "open", "unchecked"]
+
+
+def _lock_out(handle: int, waited: float) -> _Alone:
+    """Lock the database file open as `handle` as SQLite's exclusive lock does (`_PENDING_BYTE`,
+    `_SHARED_FIRST`), trying the PENDING byte again for `waited` seconds at most while another
+    reader holds it: `alone` once both are held, `open` when a connection of another process
+    holds its shared lock (or the PENDING byte past the wait), `unchecked` when the file system
+    takes no lock."""
+    if sys.platform == "win32":  # pragma: no cover - SQLite's locks there are not POSIX's
+        return "unchecked"
+    import fcntl  # POSIX's
+
+    until = clock.monotonic() + waited
+    while True:
+        try:
+            fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, _PENDING_BYTE)
+            break
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN):
+                return "unchecked"
+            left = until - clock.monotonic()
+            if left <= 0:
+                return "open"
+            clock.sleep(min(_LOCK_RETRY_S, left))
+    try:
+        fcntl.lockf(handle, fcntl.LOCK_EX | fcntl.LOCK_NB, _SHARED_SIZE, _SHARED_FIRST)
+    except OSError as error:
+        return "open" if error.errno in (errno.EACCES, errno.EAGAIN) else "unchecked"
+    return "alone"
+
+
+@contextmanager
+def _kept_out(path: Path, waited: float) -> Iterator[_Alone]:
+    """Whether the database at `path` is `alone` (no connection of another process has it open,
+    and none can take SQLite's shared lock, so none reads, writes or folds its log into it, until
+    the block ends: a writer that opens it meanwhile waits, as long as its busy timeout allows),
+    `open` (one has), or `unchecked` (this process cannot lock it: it may not write the file, or
+    the file system takes no lock). The locks are this process's, which SQLite's own connections
+    in the same process share: a connection of this process that opens the file is not kept
+    out, and closing one, as closing the immutable connection does, lets every lock go."""
+    try:
+        handle = os.open(path, os.O_RDWR)
+    except OSError:
+        yield "unchecked"
+        return
+    try:
+        yield _lock_out(handle, waited)
+    finally:
+        os.close(handle)
+
 
 @contextmanager
 def _read_file(target: str, waited: float) -> Iterator[sqlite3.Connection]:
@@ -2207,28 +2322,47 @@ def _read_file(target: str, waited: float) -> Iterator[sqlite3.Connection]:
     most for a lock, closed when the block ends; nothing is created or written.
 
     While any connection has the database open, its -shm is beside it (each connection to a WAL
-    database holds it until it closes; the last one deletes it and the -wal): the database is
-    read through them (`mode=ro`), under SQLite's own locks, so a read never sees a writer's
-    change in part, whatever the writer does meanwhile. With neither beside it, no connection
-    has it open, and it is read as a file (`immutable`): so that the reader makes no -wal or
-    -shm, which `mode=ro` would make and, unable to delete them, leave behind (a folder the
-    reader cannot write, a server unable to write a file the reader made). `immutable` tells
-    SQLite that nothing changes the file while it is open, which holds only while no process
-    opens it; so such a read is given only if, once its connection is closed, still neither
-    file is beside it and the file's state (`_FileState`) is as it was before it was opened. A
-    process that opened it since holds the -shm until it closes, and writes the file only by a
-    checkpoint while it holds it, which changes the file's size or times: otherwise the block
-    raises (`CHANGED_WHILE_READ`), in place of whatever it returned or raised, and nothing of a
-    read that may have met the file half changed is given."""
+    database holds it until it closes; the last one deletes it and the -wal), or its shared lock
+    is held: the database is read through them (`mode=ro`), under SQLite's own locks, so a read
+    never sees a writer's change in part, whatever the writer does meanwhile. With neither, no
+    connection has it open, and it is read as a file (`immutable`): so that the reader makes no
+    -wal or -shm, which `mode=ro` would make and, unable to delete them, leave behind (a folder
+    the reader cannot write, a server unable to write a file the reader made). `immutable` tells
+    SQLite that nothing changes the file while it is open, which the reader makes hold: it holds
+    the file's locks as SQLite's exclusive lock does until the read ends (`_kept_out`), so no
+    other process opens it meanwhile. A reader that cannot lock it (one that may not write the
+    file) reads it all the same, and like every read made as a file, its read is given only if,
+    once its connection is closed, still neither file is beside it and the file's state
+    (`_FileState`) is as it was when it began: a connection that opened it since (another process's,
+    where none was kept out, or one of this process's own) holds the -shm until it closes, and
+    writes the file only by folding its log, which changes the file's size or its times (the
+    times to the file system's precision: a reader that kept no one out could miss a fold within
+    the same tick of a clock that coarse, the window that locking the file closes). Otherwise
+    the block raises `CHANGED_WHILE_READ` in place of what it returned or of an error of the
+    read (chained to it), and nothing of a read that may have met the file half changed is
+    given; a wait that ran out (`StoreBusy`) or an interruption is raised as it is."""
     path = Path(target).resolve()
-    before = _file_state(path)
-    as_file = before is not None and not _opened(path)
-    uri = path.as_uri() + ("?immutable=1" if as_file else "?mode=ro")
-    connection = sqlite3.connect(uri, uri=True, timeout=waited, isolation_level=None)
-    connection.row_factory = sqlite3.Row
-    try:
-        yield connection
-    finally:
-        connection.close()
-        if as_file and (_opened(path) or _file_state(path) != before):
+    with ExitStack() as held:
+        as_file = not _opened(path) and held.enter_context(_kept_out(path, waited)) != "open"
+        before = _file_state(path)  # once the file is locked: what happened before is no change
+        as_file = as_file and before is not None and not _opened(path)
+        uri = path.as_uri() + ("?immutable=1" if as_file else "?mode=ro")
+        connection = sqlite3.connect(uri, uri=True, timeout=waited, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+
+        def changed() -> bool:
+            """Whether a read made as a file may have met it changed (closes the connection)."""
+            connection.close()
+            return as_file and (_opened(path) or _file_state(path) != before)
+
+        try:
+            yield connection
+        except Exception as error:
+            if changed() and not isinstance(error, StoreBusy):
+                raise MendariError(CHANGED_WHILE_READ) from error
+            raise
+        except BaseException:
+            connection.close()
+            raise
+        if changed():
             raise MendariError(CHANGED_WHILE_READ)

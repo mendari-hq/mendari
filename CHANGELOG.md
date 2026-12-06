@@ -89,6 +89,27 @@ are. What a deployer or a caller may notice:
   cannot be compared with the database's (not a time, or one with no offset: only an altered
   database holds such a row), every chained write is refused, having written nothing, as
   `ChainHeadUnreadable`, a `503` that says the table, the row's `seq` and what to do.
+- **`audit verify`, `audit export`, `feedback export` and `monitor` read a running server's
+  SQLite database whole.** With no -wal or -shm beside it, a read-only command read the file
+  as it was (`immutable`), and an idle server left none: a read while the server wrote met its
+  checkpoints and reported an intact chain broken (`broken_at`), or the database malformed, in
+  most runs. A server now keeps its -wal and -shm (below), and a read beside them is made
+  through them; a database no process has open is read as a file while the command holds its
+  locks, so a server or command that opens it meanwhile waits for the read to end, within its
+  lock bound (`MENDARI_DB_LOCK_WAIT_S`). A new refusal, exit 1: `the database was opened by
+  another process while it was read as a file: nothing read is given; read it again`, when
+  another process opened the database during a read that could not lock it (a reader that may
+  not write the file), or a connection of the reader's own process did.
+- **A SQLite store keeps its connections between its sessions** (Python 3.12 or later, as the
+  image; on 3.11 each session opens its own, as before): a decision no longer opens the
+  database, sets its journal mode and closes it, which was most of its time. While a server
+  runs, its database's -wal and -shm stay beside it, where they were deleted after each
+  request, and the -wal holds commits not yet folded into the file: delete neither, and
+  replace the file only with the server stopped (the incident runbook's restore). A database
+  replaced or deleted under a running server anyway is read as it is now, and nothing the
+  server kept is written into it. The -wal is cut back to 8 MiB once the log starts over after
+  a large transaction (a migration, a bulk import); the server's stop folds it into the file
+  and deletes both, as each request did.
 - **Fixed, found by fuzzing:**
   - signing in with an id token whose header is not whole UTF-8 is refused as `the id_token is
     not a JWT`, where it raised an error the sign-in was not ready for;
