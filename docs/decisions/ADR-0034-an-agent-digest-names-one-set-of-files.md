@@ -1,7 +1,7 @@
 # ADR-0034: An agent digest names one set of files
 
 ## Status
-Proposed (revised after two independent design reviews)
+Accepted (by the owner on 2026-12-06, after two independent design reviews)
 
 Drafted on 2026-12-06 from the survey of PR #433 (its W6, the digest's framing), for the
 engineering program (`notes/engineering.md`). Nothing here is built. ADR-0032 stays reserved for

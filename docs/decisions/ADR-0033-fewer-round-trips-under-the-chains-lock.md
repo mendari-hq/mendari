@@ -1,7 +1,7 @@
 # ADR-0033: Fewer round trips under the chain's lock, and groups behind a trigger
 
 ## Status
-Proposed (revised after two independent design reviews)
+Accepted (by the owner on 2026-12-06, after two independent design reviews)
 
 Drafted on 2026-12-06 from the survey of pull request #433 (`survey/integrate`, since merged as
 main's `4c39222c`), section 1: hotspot 4 (the work a decision holds under the chain's lock),
