@@ -868,16 +868,20 @@ def test_a_hostile_name_in_the_address_never_reaches_the_badge(registry: Registr
         ("mendari", "%22%3E%3Csvg%20onload%3Dalert(1)%3E"),
         ("MENDARI", "Portal"),
         ("a" * 64, "b"),
-        ("mendari", "x%00y"),
         ("mendari", "%E2%80%AEevil"),
     ):
         answer = registry.client.get(f"/v1/agents/{namespace}/{name}/badge.svg")
         assert answer.status_code == 404, (namespace, name)
         assert parsed(answer.content) == ("Mendari", "agent not found")
         assert b"script" not in answer.content and b"onload" not in answer.content
-    # A name with a slash in it is another address, which no route answers: no image at all.
-    elsewhere = registry.client.get("/v1/agents/mendari/..%2F..%2Fx/badge.svg")
-    assert elsewhere.status_code == 404 and elsewhere.json() == {"detail": "Not Found"}
+    # A name with a slash in it is another address, and a path holding a control character is
+    # no route's (`path_is_whole`): no route answers either, so there is no image at all.
+    for elsewhere in (
+        "/v1/agents/mendari/..%2F..%2Fx/badge.svg",
+        "/v1/agents/mendari/x%00y/badge.svg",
+    ):
+        answer = registry.client.get(elsewhere)
+        assert answer.status_code == 404 and answer.json() == {"detail": "Not Found"}, elsewhere
 
 
 def test_the_badge_s_headers(published: Registry) -> None:
