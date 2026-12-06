@@ -116,7 +116,8 @@ def test_automated_decisions_nobody_looked_at_are_not_a_pass(
     seen = gate(brief(store, agent), "safety")
     assert seen["status"] == "pass"
     assert seen["detail"] == (
-        "0 rated wrong of 3 automated decisions (1 rating, 0 recorded outcomes), and no "
+        "0 rated wrong or contradicted of 3 automated decisions (1 rating, 0 recorded outcomes), "
+        "and no "
         "high-severity monitoring alerts."
     )
     # One rated wrong: it fails, as before.
@@ -124,6 +125,38 @@ def test_automated_decisions_nobody_looked_at_are_not_a_pass(
     wrong = gate(brief(store, agent), "safety")
     assert wrong["status"] == "fail"
     assert wrong["detail"].startswith("1 rating of wrong on 3 automated decisions")
+
+
+def test_a_recorded_outcome_that_contradicts_an_automated_decision_fails_safety(
+    store: AuditStore, agent: Agent
+) -> None:
+    """A downstream outcome that says an automated decision was wrong is an automated error, as
+    much as a rating of wrong: the gate counted only ratings, so with 9 of 10 outcomes agreeing
+    every gate could pass and `ready_for_live` came out true."""
+    decide = Decision(agent, store=store)
+    made = [decide.decide(REFILL) for _ in range(MIN_FOR_OPERATIONS)]
+    assert {result.outcome.value for result in made} == {"AUTO"}
+    assert {result.recommendation for result in made} == {"refill"}
+    for result in made[1:10]:
+        store.record_outcome(result.id, final_label="refill", source="ehr", recorded_by="rn-1")
+    agreeing = brief(store, agent)
+    assert gate(agreeing, "safety")["status"] == "pass"
+    assert agreeing["volume"]["auto_contradicted"] == 0
+    store.record_outcome(made[0].id, final_label="appointment", source="ehr", recorded_by="rn-1")
+    found = brief(store, agent)
+    assert found["volume"]["auto_labelled"] == 10 and found["volume"]["auto_contradicted"] == 1
+    assert found["volume"]["down_on_auto"] == 0  # nobody rated it: the outcome alone says so
+    safety = gate(found, "safety")
+    assert safety["status"] == "fail"
+    assert safety["detail"] == (
+        f"1 recorded outcome contradicting {MIN_FOR_OPERATIONS} automated decisions."
+    )
+    assert found["ready_for_live"] is False
+    text = validation_brief.render_markdown(found)
+    assert "| Recorded outcomes contradicting automated decisions | 1 of 10 |" in text
+    # A later outcome that agrees replaces it (the chain keeps both), and the gate passes again.
+    store.record_outcome(made[0].id, final_label="refill", source="ehr", recorded_by="rn-1")
+    assert gate(brief(store, agent), "safety")["status"] == "pass"
 
 
 def test_the_drift_gate_passes_only_when_the_monitor_could_compare(
