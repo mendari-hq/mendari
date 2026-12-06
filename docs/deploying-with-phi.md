@@ -57,7 +57,9 @@ The public sandbox and the project's own Vercel deployment are **synthetic only*
 
 A request body is 4 MiB at most: raise `MENDARI_MAX_BODY_BYTES` (in
 bytes, 64 KiB or more) if your FHIR Bundles are larger, and give your proxy the same limit
-(nginx's `client_max_body_size`, say). A larger body gets a `413`.
+(nginx's `client_max_body_size`, say). A larger body gets a `413`. A JSON body nested more than
+64 deep, objects and lists inside each other, gets a `422` on every route; no setting changes
+that, and no record of a patient comes near it (HL7's own R4 examples nest 22 deep at most).
 
 **Behind a proxy.** Serve Mendari over https only: its cookies are Secure, and any host but
 `localhost` gets HSTS. The engine needs the client's address, not your proxy's (sign-in and the

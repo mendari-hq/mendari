@@ -162,7 +162,14 @@ Each bullet is one control; the threat model names the row and the tests behind 
   that may read), `/fhir/metadata` reads its version without the audit chain's lock, and
   sign-in keeps the identity provider's configuration for an hour. No request body passes
   `MENDARI_MAX_BODY_BYTES` (4 MiB unless set): a larger declared length is refused unread, a
-  chunked body once it passes the limit, both with `413` and after the sign-in check.
+  chunked body once it passes the limit, both with `413` and after the sign-in check. And no
+  JSON body nested more than 64 deep (objects and lists inside each other) is handed whole to a
+  route: a `422`, in words, told from the body's text before anything parses it. Every reader and writer
+  of JSON has a depth of its own (the parser that reads a request some 10,000 levels on one
+  Python and 1,000 on another, the serializer of the API's answers 255), and an input one of
+  them read and another could not write was decided, kept, and then broke every read of the
+  audit trail. `Decision.decide` holds every agent's input to the same bound, for a caller
+  that comes by no route, and a record kept before it is shown down to it.
 - **Rate limits and quotas.** Two layers. In the app (`MENDARI_RATE_LIMITS`: `on` by default
   with sign-in, `off` in open mode, `log` to count without refusing), the costly routes are
   limited per caller (decisions 600 a minute with bursts of 100 at every entry point, each
@@ -353,11 +360,18 @@ server's process: there is no isolated worker process. To trust a pulled agent, 
   `invalid`, with the directory to remove, while the bundled agent is served.
 - An agent's patterns are checked at load. Every rules pattern (of every variant and composite
   member) and every input-schema `pattern` and `patternProperties` key is compiled as it will
-  run (with `re`; a registry or store agent's also for RE2, which must be able to run it), is at most
+  run (with `re`; a registry or store agent's on RE2, which must be able to run it), is at most
   2,000 characters, and an agent holds at most 500, counted before any is compiled; one that
   fails makes the agent invalid, named by file and rule (`mendari validate` prints no
-  traceback; a server lists the agent under `/api/health` `invalid`). This does not bound how
-  long a pattern takes on an input: see above.
+  traceback; a server lists the agent under `/api/health` `invalid`). What the check itself
+  costs is bounded by reading the pattern, before it is compiled: compiling holds the
+  interpreter, and `a{1,99999}`, ten characters, took RE2 13 s. The ranges of a pattern's
+  classes name at most 1,000,000 characters in all (every agent: `re` walks each one); a
+  registry or store agent's pattern makes at most 3,000 copies of its parts and is written out
+  for RE2 as at most 1,000,000 characters, and such an agent's caps are applied before any of
+  its patterns is compiled. Within those, the slowest check measured took 0.27 s, and an agent
+  holds at most 500 patterns. This does not bound how long an owned agent's pattern takes on an
+  input: see above.
 - An owned agent's input schema cannot multiply the work of checking an input. At load it nests
   at most 32 deep, chains at most 16 `$ref`s and applies at most 1,000 schema objects to one
   value (`$ref`s that fan out: 28 steps of two applied one schema 2**28 times), refers back to
@@ -439,7 +453,9 @@ automates under its own policy only once its organization approves its digest (a
   their time grows with the text's
   length times the pattern's size, held to RE2's 8 MiB a pattern. A pattern RE2
   cannot run (a lookaround, a back reference, a conditional or atomic group, a possessive
-  quantifier) makes the agent invalid at load. The settings that multiply that work are capped
+  quantifier), or one too large to check (more than 3,000 copies of its parts, or more than
+  1,000,000 characters once written out for RE2: refused by reading it, before anything is
+  compiled), makes the agent invalid at load. The settings that multiply that work are capped
   at load (`core/caps.py`): each text field read once, a `negation_window` of at most 200
   characters and at most 50 `negation_cues`, at most 50 schema patterns run on one value or key
   and no schema reference cycle where patterns run, at most 500 runs by the rules on an

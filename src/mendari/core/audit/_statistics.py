@@ -4,14 +4,13 @@ ratings, never an input."""
 
 from __future__ import annotations
 
-import json
 import statistics
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
 from mendari.core import clock
-from mendari.core.audit._base import _Base, _scope
+from mendari.core.audit._base import _Base, _record, _scope
 from mendari.core.audit._decisions import _REFUSED
 from mendari.core.spec import Outcome
 
@@ -131,7 +130,7 @@ class _Statistics(_Base):
             costs.append(row["cost_usd"])
             reasons: list[str] = []
             try:
-                parsed = json.loads(row["record"])
+                parsed = _record(row["record"])
                 raw_reasons = parsed.get("reasons") if isinstance(parsed, dict) else None
                 if isinstance(raw_reasons, list):
                     reasons = [str(r) for r in raw_reasons]

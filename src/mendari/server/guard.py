@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """What every request passes before its route: where it was started, sign-in, the notice, the
-rate limits and the daily cap (`add_guard`); and the limit on a request's body (`BodyCap`).
+rate limits and the daily cap (`add_guard`); and the limits on a request's body (`BodyCap`): its
+size, and how deep it nests when it is JSON (`core/nesting.py`).
 While the store writes nothing (ADR-0028: an older schema not migrated, or a newer release's
 fence), a request that writes (POST, PUT, PATCH, DELETE) is answered with a 503 first, before
 its body is read or a provider is called, and so is any request whose checks would write. Each
@@ -37,6 +38,7 @@ from mendari import notices
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
+from mendari.core.nesting import TOO_DEEP, TextDepth
 from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
 from mendari.server.capacity import ModelWork, Slot, model_work
@@ -54,13 +56,19 @@ from mendari.server.limits import DailyCap, Limiter
 from mendari.server.origin import OriginCheck
 from mendari.server.shared import NOTICE_HEADER, log_event, principal_of
 
+# What a request whose JSON body nests past the bound is answered (`BodyCap`), on every route.
+TOO_DEEP_BODY = f"a request body {TOO_DEEP}"
+
 
 class BodyCap:
-    """No request body over `limit` bytes (MENDARI_MAX_BODY_BYTES), whatever the route. It reads
-    nothing itself: a declared length over the limit is refused before anything is read, and
-    the bytes a route reads, chunked or not, are counted as they arrive and stop with a `413`
-    once they pass it. It runs inside the guard, so sign-in answers first and no body is read
-    before the sign-in check."""
+    """No request body over `limit` bytes (MENDARI_MAX_BODY_BYTES), and none that is JSON nested
+    more than `nesting.MAX_DEPTH` deep, whatever the route. It reads nothing itself: a declared
+    length over the limit is refused before anything is read, and the bytes a route reads,
+    chunked or not, are counted as they arrive, in size and in depth (`nesting.TextDepth`, which
+    parses nothing and keeps nothing). They stop with a `413` once they pass the size, and with
+    a `422` in words at the part of the body whose brackets pass the depth: no route has such a
+    body whole, to parse it, check it or keep any of it. It runs inside the guard, so sign-in
+    answers first and no body is read before the sign-in check."""
 
     def __init__(self, app: ASGIApp, limit: int, counted_within: tuple[str, ...] = ()) -> None:
         self.app = app
@@ -82,14 +90,18 @@ class BodyCap:
             await self.app(scope, receive, send)
             return
         received = 0
+        depth = TextDepth()
 
         async def counted() -> Message:
             nonlocal received
             message = await receive()
             if message["type"] == "http.request":
-                received += len(message.get("body", b""))
+                part = message.get("body", b"")
+                received += len(part)
                 if received > self.limit:  # a route's handler answers it (`_http_error`)
                     raise StarletteHTTPException(413, self.detail)
+                if depth.fed(part, last=not message.get("more_body", False)):
+                    raise StarletteHTTPException(422, TOO_DEEP_BODY)
             return message
 
         await self.app(scope, counted, send)
