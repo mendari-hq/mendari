@@ -489,8 +489,9 @@ def _changes(tag: str | None) -> bool:
     return command in _SCHEMA
 
 
-# A piece of work tried again after the store refused it as busy (`retried`) first waits up to
-# RETRY_FIRST_S, then up to twice as long after each refusal, RETRY_LONGEST_S at most.
+# A piece of work tried again after the store refused it as busy (`retried`) waits up to twice
+# RETRY_FIRST_S after its first refusal (0.1 s), then up to twice as long after each refusal
+# after that, RETRY_LONGEST_S at most.
 RETRY_FIRST_S = 0.05
 RETRY_LONGEST_S = 1.0
 _T = TypeVar("_T")
@@ -522,15 +523,19 @@ def retried(
     when refused, so a try after a refusal starts again from nothing. The last refusal is
     raised as it came."""
     instant = until if until is None or callable(until) else (lambda: until)
-    tries = 0
+    # The ceiling of the next wait, doubled at each refusal up to RETRY_LONGEST_S: doubled, not
+    # worked out from a count of refusals, as `2.0 ** count` overflows past 1,023 of them.
+    ceiling = RETRY_FIRST_S
+    tried = False
     while True:
-        ends = instant if tries or not first_s else _no_sooner(instant, first_s)
+        ends = instant if tried or not first_s else _no_sooner(instant, first_s)
         try:
             with within(ends):
                 return work()
         except StoreBusy:
-            tries += 1
-            wait = ids.jitter(min(RETRY_LONGEST_S, RETRY_FIRST_S * 2**tries))
+            tried = True
+            ceiling = min(RETRY_LONGEST_S, ceiling * 2)
+            wait = ids.jitter(ceiling)
             if instant is None or clock.monotonic() + wait >= instant():
                 raise
             clock.sleep(wait)

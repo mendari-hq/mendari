@@ -566,6 +566,40 @@ def test_a_busy_record_is_tried_again_after_waits_a_seed_fixes_on_the_engines_cl
     assert 0 <= first[1] <= db_module.RETRY_FIRST_S * 4
 
 
+def test_work_refused_past_a_thousand_times_waits_its_longest_and_raises_only_store_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each wait's ceiling doubles up to `RETRY_LONGEST_S` and stays there, however many times
+    the store refuses: worked out as `2.0 ** refusals`, the 1,024th refusal overflowed
+    (`OverflowError`, where the caller is told only of `StoreBusy`). With waits of nothing, a
+    far instant is reached only after that many."""
+    now = [0.0]
+    ceilings: list[float] = []
+    refusals = [0]
+
+    def refused() -> None:
+        refusals[0] += 1
+        raise StoreBusy("lock")
+
+    def jitter(most: float) -> float:
+        ceilings.append(most)
+        return 0.0 if len(ceilings) < 1_500 else most
+
+    monkeypatch.setattr(ids, "jitter", jitter)
+    with (
+        clock.override(
+            utc=lambda: EPOCH,
+            monotonic=lambda: now[0],
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+        ),
+        pytest.raises(StoreBusy),
+    ):
+        db_module.retried(refused, until=1_510.0)
+    assert refusals[0] > 1_024
+    assert ceilings[:6] == [0.1, 0.2, 0.4, 0.8, 1.0, 1.0]
+    assert set(ceilings[4:]) == {db_module.RETRY_LONGEST_S}
+
+
 def test_a_wait_on_the_clock_is_the_operating_systems_unless_an_override_gives_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
