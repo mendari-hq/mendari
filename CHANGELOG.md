@@ -61,8 +61,13 @@ are. What a deployer or a caller may notice:
     here: ...`, and no resource type), an edit's file (`files[0]: not a file of this version`),
     a promotion's report (`reports[0] is not this organization's evaluation of this version`),
     a job's dataset and variants (`declares no dataset of that name (it has ...)`, `has no such
-    variant in such a slot (it has ...)`), and a launch's focus (`this agent decides about a
-    Patient: name one as Patient/<id>`);
+    variant in such a slot (it has ...)`), a launch's focus (`this agent decides about a
+    Patient: name one as Patient/<id>`), a decision's `after` (or `X-Mendari-After`) that names
+    no decision (by its place, `after[0] names no decision this agent may follow`), a CDS hook's
+    prefetch key holding another Patient (named only when the service declares it), a publisher
+    token's namespace (`this organization has no such namespace`), and a FHIR search's
+    unsupported modifier (`status: this modifier is not supported (takes no modifier)`, strict or
+    not);
   - a validation error's `loc` holds the route's own names only: a key the route's model does
     not take, or a key of a map, is left out; the place (`body`, `query`, `path`) and positions
     stay.

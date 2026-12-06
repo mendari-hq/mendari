@@ -237,7 +237,11 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   identifiers ones nothing has); and, once in the first deployment that has the operation, the
   same request again with a marker in each place a caller's value can go: every property of
   the body in turn, an item of every array, a key of every map, each branch of an `anyOf`, every
-  query parameter. Each marked request is made as its recipe makes the operation's own, so that
+  query parameter. A text is marked twice, plainly and as a well-formed id (a version 4 UUID,
+  which is also a namespace's or an organization's name), and a field whose pattern the
+  document declares takes only a marker that matches it, so that a field that checks a value's
+  shape lets it through to the lookup that could repeat it; a map of FHIR resources (a hook's
+  prefetch) is also given the marker as a key holding a Patient. Each marked request is made as its recipe makes the operation's own, so that
   what a request used up (a review resolved, a key revoked, a version deleted) is there again
   and the next reaches as far. One kind of body it reaches no further than the door of: a
   signed record (a site's ticket and report, a yank, a publisher's evaluation) with a field
@@ -277,7 +281,17 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   which search parameter it does not know, at most 64 characters of it, as FHIR's servers do
   (that name is how such a client learns which parameter was refused; without the header the
   parameter is passed over). The test asks every search so, and holds the allowance by name:
-  every search uses it, and nothing else may.
+  every search uses it, and nothing else may. A modifier is not covered by it: an unsupported
+  one is refused, strict or not, by what the parameter takes (`status: this modifier is not
+  supported (takes no modifier)`), never by the modifier sent.
+  - *The single plain marker missed three echoes.* It fails the shape a decision id or a
+    namespace must have, so the lookups behind those checks were never reached, and it was never
+    a prefetch key holding a Patient. With the shaped marker and the Patient, the test found a
+    decision's `after` naming nothing (`unknown decision <id>`, now `after[0] names no decision
+    this agent may follow`), a prefetch key the client made up (now named only when the service
+    declares it), and a publisher token's namespace (`no namespace '<name>'`, now `this
+    organization has no such namespace`); each is in the corpus where the open deployment
+    reaches it.
 - **The corpus** (`tests/fixtures/contract/`). Each request, or the few in a row, that once got
   an answer the contract forbids is kept with its fix and asked every time.
 
