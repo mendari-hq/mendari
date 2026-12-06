@@ -262,6 +262,8 @@ REGISTRY_PEOPLE = r"^/api/registry/(namespaces|tokens|sites)(/|$)"  # sites: LP-
 # Its reviewers' routes (LP-19e): the queue, and the acts on any namespace a reviewer makes.
 REGISTRY_REVIEW = r"^/api/registry/review(/|$)"
 _REGISTRY_ONLY = frozenset({REGISTRY_MOUNT, REGISTRY_PEOPLE, REGISTRY_REVIEW})
+# A character no route's path holds, which `path_is_whole` refuses: C0 controls and DEL.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # (method, path pattern) -> permission, first match wins; unlisted routes need "admin".
 _RULES: list[tuple[str, re.Pattern[str], str]] = [
     (method, re.compile(pattern), permission)
@@ -729,10 +731,13 @@ def path_is_whole(request: Request) -> bool:
     """Whether the path the checks read (`request.url.path`) is the path the router routes
     (`scope["path"]`). A `?` or `#` sent encoded in the path (`%3F`, `%23`) cuts
     `request.url.path` there: Starlette rebuilds the URL from the decoded path, so the guard, the
-    origin check and the limits would decide on a shorter path than the route that answers. No
-    route's path holds either character, so such a request is refused before any check."""
+    origin check and the limits would decide on a shorter path than the route that answers.
+    And a control character (`%0A`, `%00`): Starlette compiles each route as `^...$` and its
+    `$` takes a final line break, so `/auth/token%0A` was routed to `/auth/token` while the
+    limits, which compare `path == "/auth/token"`, counted it as nothing. No route's path holds
+    any of these, so such a request is refused before any check."""
     path = str(request.scope.get("path", ""))
-    return "?" not in path and "#" not in path
+    return "?" not in path and "#" not in path and _CONTROL.search(path) is None
 
 
 def names_a_credential(names: Iterable[str]) -> bool:

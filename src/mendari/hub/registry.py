@@ -143,6 +143,7 @@ from mendari.hub import evaluations as publisher_evaluations
 from mendari.hub import site_reports as site_report_store
 from mendari.hub import sites as site_store
 from mendari.server.app import HSTS, SECURITY_HEADERS
+from mendari.server.auth import path_is_whole
 from mendari.server.errors import answered, log_busy, retry_headers
 from mendari.server.limits import Limiter, LimitSettings, Rate, client_ip, parse_rate
 
@@ -2500,7 +2501,9 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
         refused = None
         response: Response
         writes_refused = store.writes_refused
-        if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+        if not path_is_whole(request):  # a path no route holds, read as another (`path_is_whole`)
+            response = JSONResponse({"detail": "Not Found"}, 404)
+        elif writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
             response = _refused_writes(writes_refused)
         else:
             try:
