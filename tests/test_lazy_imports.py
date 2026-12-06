@@ -46,3 +46,22 @@ def test_every_public_name_is_there_and_nothing_else() -> None:
     from mendari import alerts  # a module of the package, still imported as one
 
     assert alerts.__name__ == "mendari.alerts"
+
+
+STORE_AND_REGISTRY = ["mendari.core.audit", "mendari.core.registry"]
+HELP = """
+import contextlib, io
+from mendari import cli
+with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
+    cli.main(["--help"])
+"""
+
+
+@pytest.mark.parametrize("statement", ["import mendari.cli", HELP], ids=["import", "help"])
+def test_the_command_line_loads_what_a_command_uses_only_with_that_command(
+    statement: str,
+) -> None:
+    """`mendari --help`, and importing the command line, load no agent, decision, provider,
+    store or registry: each command imports those it uses."""
+    modules = HEAVY + STORE_AND_REGISTRY
+    assert loaded_after(statement, modules) == dict.fromkeys(modules, False)

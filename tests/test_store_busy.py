@@ -33,6 +33,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari import cli
+from mendari.core import audit
 from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.errors import StoreBusy
@@ -538,7 +539,7 @@ def test_the_break_glass_open_is_tried_again_with_its_hold(
     schema's lock, a connection) is tried again with the hold, for the same minute, rather than
     ending the command before the hold was ever tried."""
     server(db_target, monkeypatch)  # the server's database
-    real = cli.AuditStore
+    real = audit.AuditStore
     opened: list[float] = []
 
     def busy_once(*args: Any, **kwargs: Any) -> AuditStore:
@@ -547,7 +548,7 @@ def test_the_break_glass_open_is_tried_again_with_its_hold(
             raise StoreBusy("lock")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "AuditStore", busy_once)
+    monkeypatch.setattr(audit, "AuditStore", busy_once)  # imported where it is used
     assert cli.main(["automation", "hold", "--all-orgs", "--reason", "x", "--db", db_target]) == 0
     assert len(opened) == 2
     assert "the database is busy: trying the hold again for up to 60 s" in capsys.readouterr().err
@@ -640,7 +641,7 @@ def test_a_break_glass_try_waits_no_longer_than_the_hold_s_time(
     two minutes (re-check, N1). Every wait of a try ends by the hold's time now (1 s here): every
     try begins inside it, and the command ends with the last try's own work, seconds, never the
     schema lock's minute (a bound in wall time a loaded machine does not reach, re-check 3)."""
-    monkeypatch.setattr(cli, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
+    monkeypatch.setattr(audit, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
     server(db_target, monkeypatch)
     begun = tries_begun(monkeypatch)
     release = threading.Event()
@@ -660,7 +661,7 @@ def test_a_break_glass_hold_that_never_holds_says_so_after_its_time(
     twice, and then says so. Counted where each try begins, and held to the window by when each
     began: a loaded machine slows a try's open, which the window clamps, and the last try's own
     work runs past the window by its own time (re-check 3)."""
-    monkeypatch.setattr(cli, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
+    monkeypatch.setattr(audit, "HOLD_TRIES_S", 1.0)  # the test's, not 60 s
     server(db_target, monkeypatch)
     refusing(monkeypatch, "hold_automation")
     begun = tries_begun(monkeypatch)

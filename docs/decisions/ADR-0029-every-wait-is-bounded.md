@@ -459,9 +459,10 @@ Read from the code and measured on 2026-11-28:
    - CDS Hooks keep four of the slots for themselves (a quarter, where there are fewer than
      sixteen): an EHR does not retry a hook. The other routes share the rest, 28 by default,
      and a hook takes one of the rest when its own are taken.
-   - A slot is given back when its work ends, however the request ends. A client that goes
-     away does not end it: a thread cannot be stopped, so the slot stays held until the work
-     is done, since what is bounded is the threads.
+   - A slot is given back when its work ends, however the request ends: answered, as its
+     answer starts (a caller slow to read the body holds none meanwhile), refused, failed or
+     cut. A client that goes away does not end it: a thread cannot be stopped, so the slot
+     stays held until the work is done, since what is bounded is the threads.
 
 7. **Liveness has a route of its own,** `GET /api/health/live` (and `HEAD`), answered on the
    event loop with no thread, no credential and no database. `/api/health` is unchanged. The
@@ -504,7 +505,10 @@ Read from the code and measured on 2026-11-28:
      two last steps at most, each its first try's 2 s and the pool's check of a connection's
      half a second, and a second to answer), then cancels what is left, whose callers get no
      answer of Mendari's, and the security log says how many requests it cut (`stop.cut`); with
-     no drain (0), as long as it takes, as before.
+     no drain (0), as long as it takes, as before. A request cut while its route's thread runs
+     ends only when that thread does (`server/guard.py`, `to_its_threads_end`): it holds its
+     slot until then, and its caller is told nothing before, so no answer says nothing was kept
+     while the work may still commit.
 
 ## What it costs
 

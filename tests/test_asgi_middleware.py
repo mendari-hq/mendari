@@ -4,11 +4,16 @@ and the FHIR media types call the app behind them in the request's own task, nev
 Starlette's `@app.middleware("http")`, which ran it in a task of its own and handed its answer
 back through a stream. What that left implicit is held here: the order they stand in, an answer
 streamed part by part with every header on its start, a start that names no headers, what a
-request sets around its route left behind in nobody's context, and what is not HTTP passed by."""
+request sets around its route left behind in nobody's context, and what is not HTTP passed by.
+And when a slot for work that calls a model is given back (ADR-0029): as the route's answer
+starts, not once a slow reader has taken its body; and, for a request the server cuts while its
+route's thread runs, only once that thread has ended."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from mendari.core import db as core_db
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
+from mendari.core.decision import Decision
 from mendari.server.app import SECURITY_HEADERS, create_app
 from mendari.server.asgi import Handled
 from mendari.server.headers import add_security_headers
@@ -28,19 +34,23 @@ from tests.conftest import TRIAGE_DIR, message, run_async
 DECIDE = "/api/agents/mendari-test/triage/decide"
 
 
-def get_scope(path: str) -> dict[str, Any]:
-    """A GET of `path` from this machine, as a server hands it to the app."""
+def get_scope(path: str, method: str = "GET", body: bytes = b"") -> dict[str, Any]:
+    """A GET of `path` from this machine (or `method` with a JSON `body`), as a server hands it
+    to the app."""
+    headers = [(b"host", b"127.0.0.1")]
+    if body:
+        headers += [(b"content-type", b"application/json"), (b"content-length", b"%d" % len(body))]
     return {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.4"},
         "http_version": "1.1",
-        "method": "GET",
+        "method": method,
         "scheme": "http",
         "path": path,
         "raw_path": path.encode(),
         "root_path": "",
         "query_string": b"",
-        "headers": [(b"host", b"127.0.0.1")],
+        "headers": headers,
         "server": ("127.0.0.1", 80),
         "client": ("127.0.0.1", 50000),
     }
@@ -187,3 +197,87 @@ def test_what_is_not_http_reaches_the_app_untouched() -> None:
     for kind in ("lifespan", "websocket"):
         run_async(middleware({"type": kind}, nothing, ignore))
     assert reached == ["lifespan", "websocket"]
+
+
+def one_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The triage fixture served with one slot for work that calls a model, once warm."""
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "1")
+    app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
+    with TestClient(app) as client:
+        assert client.post(DECIDE, json=message("warm")).status_code == 200
+    assert app.state.model_work.held() == 0
+    return app
+
+
+def test_a_slot_is_given_back_as_the_answer_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route has answered once its answer starts: its slot is free then, before the body is
+    sent, so a caller that stops reading the body holds no slot while the server waits to write
+    it."""
+    app = one_slot(tmp_path, monkeypatch)
+    held: dict[str, int] = {}
+    decide = Decision.decide
+
+    def watched(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        held["route"] = app.state.model_work.held()
+        return decide(self, *args, **kwargs)
+
+    monkeypatch.setattr(Decision, "decide", watched)
+    body = json.dumps(message("a refill please")).encode()
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(sent: dict[str, Any]) -> None:
+        held.setdefault(sent["type"], app.state.model_work.held())
+
+    run_async(app(get_scope(DECIDE, "POST", body), receive, send))
+    assert held == {"route": 1, "http.response.start": 0, "http.response.body": 0}
+
+
+def test_a_request_cut_while_its_thread_runs_ends_with_its_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server cancels a request whose decision's thread is still running (uvicorn, at the
+    end of a stop's drain): the request ends only once the thread has, keeping its slot until
+    then, and the route answers nothing (the server answers a cut request), as when Starlette's
+    task group waited for it."""
+    app = one_slot(tmp_path, monkeypatch)
+    started, release = threading.Event(), threading.Event()
+    decide = Decision.decide
+
+    def stalled(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(30)
+        return decide(self, *args, **kwargs)
+
+    monkeypatch.setattr(Decision, "decide", stalled)
+    body = json.dumps(message("a refill please")).encode()
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    async def cut() -> tuple[bool, int, int]:
+        request = asyncio.ensure_future(app(get_scope(DECIDE, "POST", body), receive, send))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        request.cancel()
+        await asyncio.sleep(0.2)
+        waiting, held_while = not request.done(), app.state.model_work.held()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        return waiting, held_while, app.state.model_work.held()
+
+    try:
+        waiting, held_while, held_after = run_async(cut())
+    finally:
+        release.set()
+    assert (waiting, held_while, held_after) == (True, 1, 0)
+    assert sent == []

@@ -17,13 +17,25 @@ refuses reads no body, calls no provider and writes nothing to the chain.
 Work that calls a model takes one of the process's slots (`server/capacity.py`, ADR-0029)
 once sign-in says whose it is, and before the rate limit and the daily cap: one that finds
 none is refused at once (`Overloaded`, a `503`), having spent nothing of either. The slot is
-given back when the route has answered. The thread pool's size is set here too
+given back when the route has answered, as its answer starts: a caller slow to read the
+answer's body holds no slot meanwhile. The thread pool's size is set here too
 (`MENDARI_THREADS`), on each request, since each event loop has a pool of its own. Liveness
 (`/api/health/live`) passes through untouched: it takes no thread and reads no credential.
+
+A request the server cancels (uvicorn, at the end of a stop's drain: `cli.py` `_server`) while
+its route's thread runs waits for that thread before it ends (`to_its_threads_end`): a thread
+cannot be stopped, so until it ends the request keeps its slot, the organization it acts for
+and the record of what it kept, and its caller is given no answer while the work may still
+commit.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable
+
+import anyio
 import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -115,6 +127,36 @@ class BodyCap:
         if fhir_route(path):
             return operation_outcome(413, [{"code": "too-costly", "diagnostics": self.detail}])
         return JSONResponse(identified({"detail": self.detail}), 413)
+
+
+async def to_its_threads_end(work: Callable[[], Awaitable[None]]) -> None:
+    """Run `work` (a request, its route included) in a task of its own, and, if this task is
+    cancelled, cancel `work` as a task group would, and wait for it to end before ending too.
+
+    A sync route runs in a thread, which nothing can stop. Cancelled as asyncio cancels a task,
+    the request's wait on its thread would end at once while the thread ran on: its slot would
+    be counted free, the organization it acts for and what it kept left behind, and its caller
+    answered (uvicorn's 500) while the work might still commit. The scope's cancellation is
+    anyio's, which the wait on a thread is shielded from: it ends `work` at the first wait after
+    the thread has ended, as Starlette's `@app.middleware("http")` did through its task group.
+    Not cancelled, `work`'s outcome is this task's, its exception unwrapped."""
+    scope = anyio.CancelScope()
+
+    async def scoped() -> None:
+        with scope:
+            await work()
+
+    task = asyncio.ensure_future(scoped())  # a copy of this context: nothing it sets leaks
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        scope.cancel()
+        while not task.done():  # however often this task is asked to stop meanwhile
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait((task,))
+        if not task.cancelled():
+            task.exception()  # retrieved, so never logged as lost: the cancellation goes on
+        raise
 
 
 def add_guard(
@@ -216,13 +258,22 @@ def add_guard(
         if not path_is_whole(request):
             await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
             return
-        # A slot for work that calls a model, taken in `admit`, is given back however the
-        # request ends: answered (once its answer is sent: none of those routes streams),
-        # refused after it, failed, or cancelled while the admission's thread ran.
-        try:
-            await guarded(request, app_, scope, receive, send)
-        finally:
-            give_back(request)
+        # A slot for work that calls a model, taken in `admit`, is given back as the route's
+        # answer starts (the route has answered: none of those routes streams), and otherwise
+        # however the request ends: refused after it, failed, or cut.
+
+        async def answered(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                give_back(request)
+            await send(message)
+
+        async def run() -> None:
+            try:
+                await guarded(request, app_, scope, receive, answered)
+            finally:
+                give_back(request)
+
+        await to_its_threads_end(run)
 
     async def guarded(
         request: Request, app_: ASGIApp, scope: Scope, receive: Receive, send: Send
@@ -267,6 +318,7 @@ def add_guard(
             log_busy(error)
             return unavailable_response(request.url.path, error)
 
-    # Plain ASGI (`server/asgi.py`): the route runs in this request's own task, inside the
-    # organization it acts for, and its answer, streamed or not, passes through as it was sent.
+    # Plain ASGI (`server/asgi.py`): the route runs inside the organization it acts for, in one
+    # task with no stream between (`to_its_threads_end`), and its answer, streamed or not,
+    # passes through as it was sent.
     app.add_middleware(Handled, handle=_guard)
