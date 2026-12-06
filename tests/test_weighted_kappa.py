@@ -7,7 +7,9 @@ a must-not-fail floor needs matches scipy's beta quantile. Ratings are synthetic
 
 from __future__ import annotations
 
+import math
 import random
+import time
 from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
@@ -18,8 +20,10 @@ from scipy import stats as scipy_stats
 from statsmodels.stats.inter_rater import cohens_kappa
 from statsmodels.stats.proportion import proportion_confint
 
+from mendari.errors import MendariError
 from mendari.evals import stats, written
 from mendari.evals.rater_agreement import kappa, measured, weighted_kappa
+from tests.support.timing import time_bound
 
 SCALES: dict[str, dict[str, float]] = {
     "yes_no": {"no": 0, "yes": 1},
@@ -185,6 +189,67 @@ def test_min_failures_is_the_smallest_perfect_sample() -> None:
             written.min_failures(bad)
     with pytest.raises(TypeError):
         written.min_failures(True)
+
+
+def min_failures_by_walking(floor: float) -> int:
+    """`min_failures` as it was: a walk one n at a time from the estimate (EV-3's hang near 1)."""
+    tail = (1.0 - stats.LEVEL) / 2.0
+    n = max(1, math.floor(math.log(tail) / math.log(floor)))
+    while stats.clopper_pearson(n, n, stats.LEVEL)[0] < floor:
+        n += 1
+    while n > 1 and stats.clopper_pearson(n - 1, n - 1, stats.LEVEL)[0] >= floor:
+        n -= 1
+    return n
+
+
+def test_min_failures_by_bisection_is_the_walks_answer() -> None:
+    """Where the old walk ends in reasonable time, the bisection gives its answer, to the n."""
+    rng = random.Random(7)
+    floors = [rng.uniform(1e-9, 1.0) for _ in range(500)]
+    floors += [1.0 - 10 ** -rng.uniform(0.0, 5.0) for _ in range(300)]
+    floors += [5e-324, 1e-300, 0.025, math.nextafter(0.025, 1.0), 0.8, 0.9]
+    for floor in floors:
+        assert written.min_failures(floor) == min_failures_by_walking(floor), floor
+
+
+@pytest.mark.parametrize(
+    "floor", [0.9999, 1 - 1e-9, 0.999999999999, 1 - 1e-14, math.nextafter(1.0, 0.0)]
+)
+def test_min_failures_next_to_one_is_found_in_bounded_time(floor: float) -> None:
+    """The survey's case (EV-3): a must-not-fail floor of 0.999999999999 validates, and the walk
+    needed over 10**12 steps to answer it (a `mendari written eval` killed after 300 s). The
+    bisection answers any floor under 1 in a few dozen steps, the smallest n whose n-of-n bound
+    `stats.clopper_pearson` puts at or above the floor."""
+    started = time.perf_counter()
+    needed = written.min_failures(floor)
+    assert time.perf_counter() - started < time_bound(1.0)
+    assert stats.clopper_pearson(needed, needed, stats.LEVEL)[0] >= floor
+    assert stats.clopper_pearson(needed - 1, needed - 1, stats.LEVEL)[0] < floor
+    assert needed >= 36_887  # what 0.9999 needs; every floor here is at least that
+
+
+def test_min_failures_stops_where_no_sample_would_meet_the_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search is bounded whatever the bound does: were no n-of-n bound ever to reach the
+    floor, it stops after a fixed number of doublings and says so, instead of running on. It
+    names the largest n it tried (16, the first guess for 0.8, doubled 127 times), never one
+    past it, and refuses as Mendari does (a `MendariError`)."""
+    tried: list[int] = []
+
+    def never(k: int, n: int, level: float = 0.95) -> tuple[float, float]:
+        tried.append(n)
+        return 0.0, 1.0
+
+    monkeypatch.setattr(stats, "clopper_pearson", never)
+    started = time.perf_counter()
+    with pytest.raises(MendariError) as refused:
+        written.min_failures(0.8)
+    assert time.perf_counter() - started < time_bound(1.0)
+    assert tried[0] == 16 and max(tried) == 16 * 2**127 and len(tried) == 128
+    assert str(refused.value) == (
+        f"no sample of {16 * 2**127:,} failures or fewer meets the floor 0.8"
+    )
 
 
 def test_failures_found_interval_matches_statsmodels() -> None:
