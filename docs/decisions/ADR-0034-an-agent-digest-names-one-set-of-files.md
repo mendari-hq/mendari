@@ -187,11 +187,13 @@ it could not; what it stops is a second set of files automating under the approv
      holds one in a covered file.
    - Both ship in 0.3.2, so the count is made with them before 0.3.3 refuses anything.
    - Under 0.3.3 such a version does not load. A promoted one is left out of what its
-     organization serves and logged (`promoted_versions`, `server/app.py:885-901`, as for any
-     version that no longer loads), and the System view's Agents check names it
-     (`server/system.py:1128-1140`, which names today only an agent from disk that did not load).
-     A job on it fails (`evals/store_jobs.py:294-301`), and its promotion is refused
-     (`agent_store.py:1222`). Its row stays, chained and listed.
+     organization serves and logged with why (`promoted_versions`, `server/app.py:885-901`, as
+     for any version that no longer loads), and the System view's Agents check names it when the
+     organization is the operator's, whose view it is (ADR-0008; `server/system.py:1128-1140`,
+     which names today only an agent from disk that did not load); another organization's is
+     named by the log and listed by `store verify`. A job on it fails
+     (`evals/store_jobs.py:294-301`), and its promotion is refused (`agent_store.py:1222`). Its
+     row stays, chained and listed.
    - The registry refuses such a publish (`hub/registry.py:1196, 1209-1212`: the extracted agent
      `does not load`), and `_not_genuine` (`:548-584`), which verifies a held archive without
      extracting it, refuses one too, so none is counter-signed when a namespace's claim is
@@ -363,7 +365,8 @@ it could not; what it stops is a second set of files automating under the approv
    listed is revoked (point 3); the author removes the byte and uploads or publishes a new
    version. Whether the registry recalls a listed version is decided then (Not decided here).
 4. **Deploy 0.3.3.** Nothing migrates. A version listed in step 2 stops being served, and the
-   System view names it; an agent from disk that holds one does not load, named there as now.
+   server's log names it with why (the System view too, for the operator's organization's own);
+   an agent from disk that holds one does not load, named there as now.
 5. **Back.** Deploying 0.3.2 serves such a version again; a revocation stays revoked.
 
 ## Test plan
@@ -378,8 +381,9 @@ it could not; what it stops is a second set of files automating under the approv
 2. **The refusal at every entry**, naming the file: an agent from disk; a store's upload, copy and
    edit and a pull into a store; a publish; an archive extracted; a pull fetched and a pull cached
    (a copy a release up to 0.3.1 cached). A store row written past the API, as 0.3.1 admits one,
-   loads nowhere: it is left out of what is served, named by the System view, refused as a job's
-   target and a promotion, and listed by `store verify` with `ok` true. `_not_genuine` refuses
+   loads nowhere: it is left out of what is served, named by the server's log and, for the
+   operator's organization, by the System view, refused as a job's target and a promotion, and
+   listed by `store verify` with `ok` true. `_not_genuine` refuses
    one. A file in `evals/` that holds one is accepted. A path that is not UTF-8 is refused, naming
    it, on Linux in CI (macOS will not create one). The PHI check still answers first for an upload
    that holds both. A structural test (AST) holds framing 1 taken past the refusal to its callers,
@@ -566,6 +570,12 @@ incorporated, and those that only a rename could cause no longer arise, each hel
   - Point 4's second item said "The registry's site evidence groups (`hub/sites.py:845`), a
     site's live result [...]": the groups at `hub/sites.py:845` are the tickets', and the
     evidence's are `group_of`'s (the first item of this list). Both key on the version.
+  - 0.3.3's: point 2's fourth item said "and the System view's Agents check names it
+    (`server/system.py:1128-1140`, [...])", Test plan 2 "named by the System view", and
+    Migration step 4 "and the System view names it": the view is the operator's organization's,
+    so another organization's version is named by the server's log and `store verify` (below).
+    Test plan 2 said "(a cached copy edited to hold one)" and Test plan 4(a) "its card's
+    benchmark and monitoring's window stay its own (second review, F8)": below, each with why.
 
 0.3.3's part:
 
@@ -580,17 +590,32 @@ incorporated, and those that only a rename could cause no longer arise, each hel
 - **0.3.2's refusals where a version comes in are the load's now.** `_prepare` and
   `RegistryStore.publish` checked the files before loading them; with point 1 the load refuses,
   so those checks are gone (point 5 moves the refusal) and the words are those of any agent that
-  does not load there: `the agent does not load: Agent '<its scratch directory>' is invalid: -
-  notes/build.txt: holds a NUL byte, ...`. As with every load failure of an upload or a publish,
-  they carry the scratch directory's path; that is as it was, and not changed here. The PHI check
-  still answers an upload first. `nul_byte_files` stays for `_not_genuine` and the registry's
-  count, which read an archive without extracting it.
-- **The System view names a promoted version left out by its agent id**, from what
-  `promoted_versions` records for each organization as it loads that organization's versions
-  (`not_served`): "1 promoted store version did not load and is not served:
-  clinic-a/clinical-review." The view is the operator's organization's and names what that
-  organization is served; another organization's are logged, as before, and `store verify`
-  lists every one.
+  does not load there: `the agent does not load: notes/build.txt: holds a NUL byte, ...`. The PHI
+  check still answers an upload first. `nul_byte_files` stays for `_not_genuine` and the
+  registry's count, which read an archive without extracting it.
+- **A load's words name no folder of the server's** (`without_folder`, `core/agent.py`). The
+  refusal comes before the manifest names the agent, so the error is labelled by the folder the
+  files were written to: a scratch folder of the server's, which an upload's, a publish's and a
+  publisher evaluation's answer, and a job's error, then carried (and a job keeps 300
+  characters, which the folder's path took most of). A missing manifest named it too, as it had
+  since the store and the registry were built. Wherever the engine or the registry loads files
+  it wrote to a folder of its own (`_load` in `core/agent_store.py`, the registry's publish, and
+  `_archived` in `hub/evaluations.py`), the words are the problems alone, and a problem that names
+  the folder says `the agent's folder` (`tests/test_nul_bytes.py`). An error labelled by the
+  manifest's id is as it was.
+- **The System view names a promoted version left out by its agent id**: "1 promoted store
+  version did not load and is not served: clinic-a/clinical-review." What was left out is read
+  with what is served, in one entry of the promoted versions' cache (`Promoted`,
+  `server/serving.py`), kept only when no promotion came while it was read; a record of its own,
+  written whenever a read ended, let a read that a promotion overtook name an agent served since
+  (`tests/test_nul_bytes.py`, the race). The view is the operator's organization's (ADR-0008) and
+  names what that organization is served; another organization's version is named to its own
+  people nowhere in the console, so the server's log says, for each left out, its digest, its
+  organization, its agent id and why (the load's words, where it said only the error's class),
+  and `store verify` lists every one. The check says so ("the server's log says why, and
+  `mendari store verify` names the file of one that holds a NUL byte"), and it names every
+  problem it finds, an agent from disk that did not load, a promoted version left out and a
+  recall, each with what to do, where it named the first.
 - **The cached pull of Test plan 2 is a copy a release up to 0.3.1 cached** of a version a
   registry up to 0.3.1 accepted (the pull run with the refusal taken out), not a cached copy
   edited. It is the copy a site holds, and it has the registry's name for its version, so the
@@ -602,8 +627,14 @@ incorporated, and those that only a rename could cause no longer arise, each hel
   scenarios of `tests/test_older_releases.py` run it too. The driver gained the steps an
   organization's store and a registry need, on 0.3.1's own API (`admit`, `admit_pulled`,
   `evaluate`, `promote`, `served`, `approve`, `ticket`); `served_registry` serves this tree's
-  registry over HTTP from a thread of the test, for 0.3.1's client; and an older command or
-  server takes settings of its own (`MENDARI_AGENTS_PATH`).
+  registry over HTTP from a thread of the test, for 0.3.1's client, with both its stores open
+  before the thread starts and closed after it stops, so that a step that fails leaves nothing
+  running (`tests/test_older_harness.py`, in the default suite); and an older command, an older
+  server and this tree's commands take settings of their own (`MENDARI_AGENTS_PATH`). Scenario
+  (d) serves both releases one copy of the demo agent 0.3.1 bundles, under an id of its own, from
+  disk: compared on each release's own bundled copy, the two names agree only while no file of
+  the demo agent changes here (measured: with a line added to this tree's manifest, that
+  comparison fails and this one holds).
 - **F8 is held on an agent from disk.** A store version's card shows no benchmark uploaded with
   it (`card_of`: the store keeps none, LP-20e), and a store version records no deployment
   (`server/serving.py:492-515`), so neither attestation exists for one. 0.3.1 measures a copy
@@ -611,6 +642,19 @@ incorporated, and those that only a rename could cause no longer arise, each hel
   monitoring compares that benchmark with the providers 0.3.1's server recorded and starts its
   window where that server started, as 0.3.1's monitoring does, and this tree's card shows the
   benchmark as the agent's.
+- **The spec names the demo agent's vector by what it is**: "the demo agent
+  mendari/portal-message-agent 0.3.0, as Mendari 0.3.0 and 0.3.1 bundle it", where point 6's
+  block names the commits measured ("the demo agent at 8ac2ca50 and at 4c39222c"): a reader of
+  the spec has the releases, not this repository's history. `tests/test_agent_digest.py` holds
+  the spec's block to the vectors it checks, and that line to the demo agent's manifest.
+- **The spec says which `evals` the digest leaves out**: every file whose path's first part is
+  `evals`, the top-level folder or a top-level file of that name. "The top-level `evals/`" left
+  the file to the reader; 0.3.2's property drew it (above).
+- **A path that is not UTF-8 is named with each character escaped once** (`_shown_in_path`): a
+  byte that is not UTF-8 as `\xff`, a backslash of the name's own doubled, and a character that
+  does not print as Python escapes it; escaping the whole name again when it held one of those
+  doubled every escape. Its words are checked on every platform; the file itself is made only on
+  Linux.
 - **Measured.** With the refusal taken out of `_digest`, 4(b) and 4(c) fail as 0.3.1 behaves:
   the version is served, the System view says nothing of it, it loads, and the registry
   publishes a version that holds one. Each scenario of Test plan 4 runs in 2 to 4 s; the

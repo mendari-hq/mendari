@@ -18,7 +18,8 @@ a file an agent digest covers, beside this tree on one database and one registry
   file, and takes it without; a site ticket 0.3.1 opens is reported and corrected here (first
   review, F4).
 - **(d) A hold** set by either release holds the other's decisions, by the one name both compute
-  (second review, F3).
+  (second review, F3), on one set of files both serve from disk: a copy of the demo agent 0.3.1
+  bundles, so that the name compared is of the same files whatever either release bundles.
 
 Each scenario records what it saw and asserts once, so a failure reports every number. Every
 agent is a copy of a synthetic fixture; every message, dataset and site is synthetic."""
@@ -60,11 +61,11 @@ from tests.conftest import (
 )
 from tests.support.collisions import covered
 from tests.support.older import (
-    DEMO_AGENT,
     RELEASES,
     Evidence,
     Installed,
     Reply,
+    bundled_by,
     current_command,
     install,
     older_command,
@@ -84,10 +85,11 @@ ORG_A = "clinic-a"
 UPLOADED = f"{ORG_A}/clinical-review"  # risk level 2: a governance approval is its route
 PULLED = "mendari/inbox-router"  # from a registry: a registry approval is its route
 HELD = {"notes/build.txt": b"made\0here"}  # a covered file that holds a NUL byte
+# A copy of the demo agent 0.3.1 bundles, which both releases serve from disk (scenario d).
+DEMO_COPY = "mendari-test/portal-message-copy"
 DATASET = "examples"  # each fixture's own, of 12 cases: a job ends in a few slices
 BENCHMARK = "evals/benchmark.json"  # an author's benchmark: an attestation, not covered
 REFERENCE = "CAB-2026-12 (synthetic)"
-DECIDE = f"/api/agents/{DEMO_AGENT}/decide"
 # The demo agent automates a refill; held, a person decides it.
 AUTOMATED = message("Please refill my lisinopril, I am running low.", subject="Refill")
 
@@ -537,33 +539,40 @@ def test_this_trees_registry_served_to_0_3_1_names_refuses_and_takes_its_tickets
 def test_a_hold_set_by_either_release_holds_the_others_decisions_by_the_one_name_both_compute(
     db_target: str, tmp_path: Path
 ) -> None:
-    """0.3.1's server serves the demo agent and automates a refill, recording the build it ran.
-    0.3.1 holds that build (`mendari automation hold --digest`, the name it computed): this
-    tree's decision of the same refill waits for a person, on that hold. 0.3.1 lifts it, and
-    this tree automates the refill again. This tree holds the build by the name it computed:
-    0.3.1 decides the refill for a person, on that hold. The chain verifies."""
+    """Both releases serve one set of files from disk: a copy of the demo agent 0.3.1 bundles,
+    under an id of its own, so that neither serves the agent it bundles. 0.3.1's server automates
+    a refill with it, recording the build it ran. 0.3.1 holds that build (`mendari automation
+    hold --digest`, the name it computed): this tree's decision of the same refill waits for a
+    person, on that hold. 0.3.1 lifts it, and this tree automates the refill again. This tree
+    holds the build by the name it computed: 0.3.1 decides the refill for a person, on that
+    hold. The chain verifies."""
     release = before()
     evidence = Evidence()
+    agents = tmp_path / "agents"
+    copied(bundled_by(release) / "portal-message-agent", DEMO_COPY, agents / "demo-copy")
+    found = {"MENDARI_AGENTS_PATH": str(agents)}
     automated = tmp_path / "automated.json"
     automated.write_text(json.dumps(AUTOMATED))
-    decide = ["decide", DEMO_AGENT, "--input", str(automated), "--db", db_target]
-    hold = ["automation", "hold", "--all-orgs", "--agent", DEMO_AGENT, "--reason", "synthetic"]
+    decide = ["decide", DEMO_COPY, "--input", str(automated), "--db", db_target]
+    hold = ["automation", "hold", "--all-orgs", "--agent", DEMO_COPY, "--reason", "synthetic"]
     cli = tmp_path / "cli"
-    with older_server(release, db_target, tmp_path / "server") as server:
-        first = server.http.post(DECIDE, json=AUTOMATED)
+    with older_server(release, db_target, tmp_path / "server", found) as server:
+        first = server.http.post(f"/api/agents/{DEMO_COPY}/decide", json=AUTOMATED)
     assert first.status_code == 200, first.text
     theirs = str(first.json()["agent"]["digest"])
-    set_there = older_command(release, cli, *hold, "--digest", theirs, "--db", db_target)
+    set_there = older_command(release, cli, *hold, "--digest", theirs, "--db", db_target, env=found)
     assert set_there.returncode == 0, said(set_there)
     held_there = json.loads(set_there.stdout)
-    here = json.loads(current_command(*decide).stdout)
-    lifted = older_command(release, cli, "automation", "lift", held_there["id"], "--db", db_target)
-    free = json.loads(current_command(*decide).stdout)
+    here = json.loads(current_command(*decide, env=found).stdout)
+    lifted = older_command(
+        release, cli, "automation", "lift", held_there["id"], "--db", db_target, env=found
+    )
+    free = json.loads(current_command(*decide, env=found).stdout)
     ours = str(free["agent"]["digest"])
-    set_here = current_command(*hold, "--digest", ours, "--db", db_target)
+    set_here = current_command(*hold, "--digest", ours, "--db", db_target, env=found)
     assert set_here.returncode == 0, said(set_here)
     held_here = json.loads(set_here.stdout)
-    there = older_command(release, cli, *decide)
+    there = older_command(release, cli, *decide, env=found)
     decided_there = json.loads(there.stdout) if there.returncode == 0 else {}
     for who, answer in (
         (f"{BEFORE}'s server", first.json()),

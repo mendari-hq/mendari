@@ -108,7 +108,7 @@ from starlette.concurrency import run_in_threadpool
 
 from mendari import __version__
 from mendari.core import clock
-from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem
+from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem, without_folder
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
 from mendari.core.db import Backend, Baseline, Session, connect, keeping, read_back, repeatable
 from mendari.core.db import chain_head as read_chain_head
@@ -1197,24 +1197,25 @@ class RegistryStore(
         # that did not is refused here, on the files it sent, and nothing of them is kept.
         archive.refuse_site_cases(verified.files)
         with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "agent"
             try:
                 # Checked on the engine its pullers run, against this release's bundled agents:
                 # one whose covered file holds a NUL byte does not load (ADR-0034), named.
-                agent = archive.extract(verified, Path(scratch) / "agent", origin="hub")
+                agent = archive.extract(verified, root, origin="hub")
                 # What `mendari validate` refuses, refused here (LP-20b, `evals/validation.py`).
                 _refuse_invalid(agent)
                 metadata = describe(agent, verified)
                 if checks:  # in a child process of its own (`hub/regression.py`)
                     with regression.slot():  # at most a few at once; else 503, try again
                         metadata["regression"] = regression.check(
-                            Path(scratch) / "agent", self._previous_check(namespace, name, version)
+                            root, self._previous_check(namespace, name, version)
                         )
             except HubError:
                 raise
             except Unavailable:
                 raise
-            except MendariError as error:
-                raise HubError(f"the agent does not load: {error}") from None
+            except MendariError as error:  # named without this registry's scratch folder
+                raise HubError(f"the agent does not load: {without_folder(error, root)}") from None
             except Exception as error:  # the publisher's content: named, never a 500
                 raise HubError(f"the agent does not load ({type(error).__name__})") from None
         if len(str(metadata.get("card_markdown") or "").encode()) > MAX_CARD_BYTES:

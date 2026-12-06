@@ -54,7 +54,14 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
 from mendari.core import accounts, clock
-from mendari.core.agent import MANIFEST, Agent, digest_covers, framing_1, load_agent
+from mendari.core.agent import (
+    MANIFEST,
+    Agent,
+    digest_covers,
+    framing_1,
+    load_agent,
+    without_folder,
+)
 from mendari.core.audit import _canonical, _now, store_version_sha256
 from mendari.core.db import read_back, repeatable
 from mendari.core.origin import Origin
@@ -146,13 +153,14 @@ def _write(files: Mapping[str, bytes], root: Path) -> None:
 
 def _load(root: Path, origin: Origin = "store") -> Agent:
     """The agent at `root` as a store's (or, for a version pulled from a registry, as one from a
-    registry: `origin` `hub`), on the bounded engine; a `StoreError` naming why not."""
+    registry: `origin` `hub`), on the bounded engine; a `StoreError` naming why not, without
+    `root`, a scratch folder of this process's (`without_folder`)."""
     try:
         return load_agent(root, origin=origin)
     except Unavailable:
         raise
     except MendariError as error:
-        raise StoreError(f"the agent does not load: {error}") from None
+        raise StoreError(f"the agent does not load: {without_folder(error, root)}") from None
     except Exception as error:  # someone else's files: named, never a 500
         raise StoreError(f"the agent does not load ({type(error).__name__})") from None
 

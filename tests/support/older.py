@@ -415,6 +415,28 @@ class OlderEngine:
                     stream.close()
 
 
+def bundled_by(installed: Installed) -> Path:
+    """The folder of the agents an installed release bundles, as that release finds it: a copy
+    of one, served to both releases from disk, is the one set of files each names."""
+    found = subprocess.run(
+        [
+            str(installed.python),
+            "-I",
+            "-c",
+            "from mendari.core.reference import bundled_dir; print(bundled_dir())",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=STEP_SECONDS,
+        check=False,
+        env={"PATH": os.environ.get("PATH", os.defpath)},
+    )
+    folder = Path(found.stdout.strip())
+    if found.returncode != 0 or not folder.is_dir():
+        raise AssertionError(f"{installed.version} names no folder of bundled agents: {found}")
+    return folder
+
+
 @contextlib.contextmanager
 def older_engine(installed: Installed, home: Path) -> Iterator[OlderEngine]:
     engine = OlderEngine(installed, home)
@@ -566,44 +588,48 @@ class ServedRegistry:
 @contextlib.contextmanager
 def served_registry(target: str) -> Iterator[ServedRegistry]:
     """This tree's registry on the database at `target`, served by uvicorn in a thread of this
-    process until the block ends, with the `mendari` namespace, its owned token and a key."""
+    process until the block ends, with the `mendari` namespace, its owned token and a key. Both
+    of its stores (the operator's, as `mendari registry ...` opens one, and the one served) are
+    opened before the thread starts and closed after it stops, and the thread starts only inside
+    the block that stops it: a step that fails leaves nothing running and nothing open."""
     import uvicorn
 
     from mendari.hub import archive
     from mendari.hub.registry import RegistryStore, create_registry_app
 
-    server = uvicorn.Server(
-        uvicorn.Config(create_registry_app(target), host="127.0.0.1", port=0, log_level="warning")
-    )
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    operator = RegistryStore(target)
-    try:
-        deadline = time.monotonic() + SERVER_START_SECONDS
-        while not server.started:
-            if not thread.is_alive() or time.monotonic() > deadline:
-                raise AssertionError("this tree's registry did not start")
-            time.sleep(0.05)
-        url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
-        operator.create_namespace("mendari", "community", "Mendari")
-        token = str(
-            operator.mint_token(
-                "mendari", org="mendari", owner="operator", name="tests", days=90, by="operator"
-            )["token"]
-        )
-        private, public = archive.generate_key()
-        with httpx.Client(base_url=url, timeout=STEP_SECONDS) as http:
-            added = http.post(
-                "/v1/namespaces/mendari/keys",
-                json={"public_pem": public.decode()},
-                headers={"authorization": f"Bearer {token}"},
+    with contextlib.ExitStack() as opened:
+        operator = opened.enter_context(RegistryStore(target))
+        served = opened.enter_context(RegistryStore(target))
+        app = create_registry_app(store=served)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        try:
+            thread.start()
+            deadline = time.monotonic() + SERVER_START_SECONDS
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() > deadline:
+                    raise AssertionError("this tree's registry did not start")
+                time.sleep(0.05)
+            url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+            operator.create_namespace("mendari", "community", "Mendari")
+            token = str(
+                operator.mint_token(
+                    "mendari", org="mendari", owner="operator", name="tests", days=90, by="operator"
+                )["token"]
             )
-        assert added.status_code == 201, added.text
-        yield ServedRegistry(url, operator, token, archive.load_private_key(private), private)
-    finally:
-        server.should_exit = True
-        thread.join(GRACE_SECONDS)
-        operator.close()
+            private, public = archive.generate_key()
+            with httpx.Client(base_url=url, timeout=STEP_SECONDS) as http:
+                added = http.post(
+                    "/v1/namespaces/mendari/keys",
+                    json={"public_pem": public.decode()},
+                    headers={"authorization": f"Bearer {token}"},
+                )
+            assert added.status_code == 201, added.text
+            yield ServedRegistry(url, operator, token, archive.load_private_key(private), private)
+        finally:
+            server.should_exit = True
+            if thread.is_alive():
+                thread.join(GRACE_SECONDS)
 
 
 # -- the database, read by no engine -------------------------------------------------------------
@@ -808,13 +834,18 @@ def current_mendari() -> Path:
     return Path(sys.executable).with_name("mendari")
 
 
-def current_command(*arguments: str) -> subprocess.CompletedProcess[str]:
+def current_command(
+    *arguments: str, env: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """One command of this tree's `mendari`, in this process's environment with `env` set
+    besides (`MENDARI_AGENTS_PATH`, for one, as an older command or server takes it)."""
     return subprocess.run(
         [str(current_mendari()), *arguments],
         capture_output=True,
         text=True,
         timeout=STEP_SECONDS + GRACE_SECONDS,
         check=False,
+        env=None if env is None else {**os.environ, **env},
     )
 
 

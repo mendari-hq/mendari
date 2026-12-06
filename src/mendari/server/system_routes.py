@@ -42,7 +42,7 @@ owns.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -385,7 +385,7 @@ def system_deployment_for(
     readiness: Readiness,
     newest_signed: Callable[[], dict[str, Any] | None],
     served_here: Callable[[], dict[str, Agent]],
-    not_served: Callable[[str], list[str]],
+    not_served: Callable[[str], Sequence[str]],
     recall_watch: RecallWatch,
     kept_store: AgentStore | None,
     sign_in: AuthSettings | None,
@@ -397,8 +397,9 @@ def system_deployment_for(
     """`system_deployment`, the `deployment` the System routes read. `health_details` is
     signed-in health's own answer (`server/health_routes.py`) and `readiness` readiness's;
     `newest_signed` the newest signed checkpoint (`server/audit_routes.py`); `served_here`,
-    `not_served` and `recall_watch` what the caller's organization is served, the promoted
-    store versions of an organization that did not load, and what a registry recalled;
+    `not_served` and `recall_watch` what the caller's organization is served, the agent ids
+    of its promoted store versions that did not load (read with those served, as
+    `serving.left_out_of` keeps them), and what a registry recalled;
     `kept_store` the agent store (None: none here); the rest is what `create_app` read of the
     deployment's settings at start-up."""
     registry_probe = system.RegistryProbe(os.environ.get("MENDARI_REGISTRY_URL"))

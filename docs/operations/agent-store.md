@@ -179,8 +179,11 @@ a release up to 0.3.1 admitted such a version, and another set of files can shar
 Such a version still hashes to its digest, so it is never reported corrupt and the exit status
 stays about integrity alone. Revoke each approval listed, and have the author remove the byte
 and add a new version. A store refuses such a version where it comes in, and it loads nowhere:
-a promoted one is left out of what its organization is served, and the System view's Agents
-check names it; a job on it fails, and it is not promoted.
+a promoted one is left out of what its organization is served, and the server's log names it
+with why (`promoted store version <digest> of <organization> (<agent>) is not served: ...`); a
+job on it fails, and it is not promoted. The System view's Agents check names those of the
+operator's organization, whose view it is: another organization's are in the log, and in this
+listing.
 
 ## Prerequisites
 

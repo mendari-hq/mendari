@@ -175,9 +175,10 @@ class Deployment:
     # deployment's own only).
     served: int | None = None
     served_from_registry: int | None = None
-    # The promoted versions of the organization's agent store that did not load (an engine
-    # upgrade, a file gone, a covered file that holds a NUL byte: ADR-0034), by agent id: left
-    # out of what it is served.
+    # The promoted versions of the operator's organization's agent store that did not load (an
+    # engine upgrade, a file gone, a covered file that holds a NUL byte: ADR-0034), by agent id:
+    # left out of what it is served. Another organization's are its own (ADR-0008): the
+    # server's log names each, and `mendari store verify` every one that holds a NUL byte.
     not_served: Sequence[str] = ()
     any_decision: bool = False
     demo_only: bool = False
@@ -1133,39 +1134,45 @@ def _agents(d: Deployment) -> SystemCheck:
     label = "Agents"
     invalid = sorted(d.health.get("invalid") or {})
     served = int(d.health.get("agents") or 0) if d.served is None else d.served
+    # Each of what needs attention, with what to do about it: all of them, never only the first.
+    found: list[tuple[str, str]] = []
     if invalid:
-        return _check(
-            "agents",
-            CONNECTIONS,
-            label,
-            "attention",
-            f"{len(invalid)} agent{'s' if len(invalid) != 1 else ''} did not load: "
-            f"{_listed(invalid)}.",
-            "The server's log says why. Fix or remove the agent, then restart.",
+        found.append(
+            (
+                f"{len(invalid)} agent{'s' if len(invalid) != 1 else ''} did not load: "
+                f"{_listed(invalid)}.",
+                "The server's log says why. Fix or remove the agent, then restart.",
+            )
         )
     if d.not_served:
         count = len(d.not_served)
-        return _check(
-            "agents",
-            CONNECTIONS,
-            label,
-            "attention",
-            f"{count} promoted store version{'s' if count != 1 else ''} did not load and "
-            f"{'are' if count != 1 else 'is'} not served: {_listed(d.not_served)}.",
-            "The server's log says why. Have its authors add a version that loads, and promote "
-            "that one.",
+        found.append(
+            (
+                f"{count} promoted store version{'s' if count != 1 else ''} did not load and "
+                f"{'are' if count != 1 else 'is'} not served: {_listed(d.not_served)}.",
+                "The server's log says why, and `mendari store verify` names the file of one "
+                "that holds a NUL byte (ADR-0034). Have its authors add a version that loads, "
+                "and promote that one.",
+            )
         )
     if d.recalls:
         count = len(d.recalls)
+        found.append(
+            (
+                f"{count} served version{'s were' if count != 1 else ' was'} recalled by "
+                f"{'their' if count != 1 else 'its'} registry and no longer "
+                f"automate{'' if count != 1 else 's'}.",
+                "Adopt the fixed version from the Agents view.",
+            )
+        )
+    if found:
         return _check(
             "agents",
             CONNECTIONS,
             label,
             "attention",
-            f"{count} served version{'s were' if count != 1 else ' was'} recalled by "
-            f"{'their' if count != 1 else 'its'} registry and no longer "
-            f"automate{'' if count != 1 else 's'}.",
-            "Adopt the fixed version from the Agents view.",
+            " ".join(detail for detail, _ in found),
+            " ".join(action for _, action in found),
         )
     if d.demo_only:
         return _check(

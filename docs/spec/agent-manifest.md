@@ -1084,10 +1084,10 @@ with an `input` that matches the input schema as a decision checks it, and each 
 
 ## 11. Identity and versioning
 
-The agent digest covers every file in the agent except the top-level `evals/` and any
-`DECISION_CARD.md`, which are attestations *about* the agent, and hidden entries and
-`__pycache__`, which are not part of it (§3.2). It is computed so, as every release has computed
-it:
+The agent digest covers every file in the agent except those whose path's first part is `evals`
+(the top-level `evals/`, or a top-level file of that name) and any `DECISION_CARD.md`, which are
+attestations *about* the agent, and hidden entries and `__pycache__`, which are not part of it
+(§3.2). It is computed so, as every release has computed it:
 
 1. The covered files are taken in the order of their paths compared part by part (the parts
    between `/`), each part by code point: `a/b` comes before `a-b`, since `a` comes before `a-b`.
@@ -1109,7 +1109,7 @@ a = "x\0b\0y"   (refused: a covered file holds a NUL byte)
   sha256:938fbc10036622392fd65d18a55d15b7e80ee4a3583ca4fadda2d0c1f04efbe4
 a-b = "1", a/b = "2"   (a/b first: the order compares part by part)
   sha256:fd53579792634227e992feb1f0f9a1e41c273de8b2ebadac1c8ec2f8267288e6
-mendari/portal-message-agent 0.3.0, the demo agent 0.3.0 and 0.3.1 bundle
+the demo agent mendari/portal-message-agent 0.3.0, as Mendari 0.3.0 and 0.3.1 bundle it
   sha256:6e3212db17ed3e7da91283a86bb4fd3163fb82788a2f7d4798b29cf79d52c629
 ```
 

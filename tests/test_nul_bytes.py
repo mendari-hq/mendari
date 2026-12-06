@@ -26,12 +26,15 @@ from __future__ import annotations
 import ast
 import base64
 import json
+import logging
 import os
 import re
 import sys
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -39,13 +42,20 @@ from fastapi.testclient import TestClient
 
 from mendari.cli import main
 from mendari.core import tenancy
-from mendari.core.agent import agent_digest, framing_1, load_agent, nul_byte_problem
+from mendari.core.agent import (
+    _not_utf8_problem,
+    agent_digest,
+    framing_1,
+    load_agent,
+    nul_byte_problem,
+)
 from mendari.core.agent_store import AgentStore, PhiRejected, StoreError
 from mendari.core.audit import AuditStore
-from mendari.errors import AgentValidationError
+from mendari.errors import AgentValidationError, HubError
 from mendari.hub import archive, yank
 from mendari.hub.client import RegistryClient, agents_cache, fetch, pull
-from mendari.hub.registry import RegistryStore
+from mendari.hub.registry import REVIEWER, RegistryStore
+from mendari.server import serving as serving_module
 from mendari.server.app import create_app
 from tests.conftest import DASHBOARD, ROOT, Registry
 from tests.support.collisions import (
@@ -173,6 +183,40 @@ def test_a_path_that_is_not_utf8_is_refused_naming_it(tmp_path: Path) -> None:
         load_agent(root)
 
 
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        # A byte that is not UTF-8, as a filesystem's name reads it (`surrogateescape`).
+        ("notes-\udcff.txt", r"notes-\xff.txt"),
+        # With a character that does not print: each escaped once, the byte's as before.
+        ("notes-\udcff\t.txt", r"notes-\xff\t.txt"),
+        # A lone surrogate that no byte reads as, alone and beside one that does.
+        ("notes-\ud800.txt", r"notes-\ud800.txt"),
+        ("x\ud800\udcfe", r"x\ud800\xfe"),
+        # A backslash of the name's own, told from an escape.
+        ("a\\b-\udcfe", r"a\\b-\xfe"),
+    ],
+)
+def test_a_path_that_is_not_utf8_is_named_with_each_character_escaped_once(
+    path: str, shown: str
+) -> None:
+    """On every platform: the words the refusal names a path with (macOS makes no such file, so
+    the test above runs only where one can be made)."""
+    assert _not_utf8_problem(path) == f"{shown}: its path is not UTF-8"
+
+
+def test_an_agent_with_a_binary_file_the_digest_covers_does_not_load(tmp_path: Path) -> None:
+    """What loaded up to 0.3.2 and loads nowhere now: an image among the files the digest covers
+    (a PNG holds NUL bytes in its first chunk). Kept in the top-level `evals/`, which the digest
+    leaves out, the agent loads under the name it has without it."""
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    with pytest.raises(AgentValidationError, match=refused("docs/logo.png")):
+        load_agent(write(tmp_path / "covered", {**mini(), "docs/logo.png": png}))
+    plain = load_agent(write(tmp_path / "plain", mini())).digest
+    attested = load_agent(write(tmp_path / "attested", {**mini(), "evals/logo.png": png}))
+    assert attested.digest == plain
+
+
 def test_a_store_refuses_a_version_whose_covered_file_holds_a_nul_byte(
     agents: AgentStore, store: AuditStore
 ) -> None:
@@ -242,6 +286,50 @@ def test_registry_publish_refuses_a_covered_nul_byte_and_verify_lists_one_held_a
     assert found["nul_bytes"] == [
         {"agent": MINI_ID, "version": "0.1.0", "digest": agents[0].digest, "path": FIRST}
     ]
+
+
+def test_a_refusal_names_the_file_and_never_a_folder_of_the_server(
+    agents: AgentStore, registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The load refuses where a version comes in, and its words go to whoever sent the files:
+    the file and the rule, never the scratch folder the files were written to, a path of the
+    server's (`without_folder`). Nor for a manifest that is missing. A stored version that does
+    not load names none either: its words are what a job on it keeps (300 characters at
+    most), whole."""
+    said = f"the agent does not load: {nul_byte_problem('notes/build.txt')}"
+    with pytest.raises(StoreError) as uploaded:
+        agents.put(ORG_A, {**mini(f"{ORG_A}/inbox"), **HELD}, by="ada", source="upload")
+    assert str(uploaded.value) == said
+    with pytest.raises(StoreError) as missing:
+        agents.put(ORG_A, {"notes/readme.txt": b"no manifest"}, by="ada", source="upload")
+    assert str(missing.value) == (
+        "the agent does not load: agent.yaml not found in the agent's folder"
+    )
+    v1, _ = two_manifests()
+    with as_released_before_the_refusal(monkeypatch):
+        agent = load_agent(write(tmp_path / "v1", v1))
+        held = agents.put(ORG_A, {**mini(f"{ORG_A}/kept"), **HELD}, by="ada", source="upload")
+    answer = registry.publish(agent)
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["detail"] == f"the agent does not load: {nul_byte_problem(FIRST)}"
+    with pytest.raises(StoreError) as loaded:
+        agents.load(ORG_A, held.digest)
+    assert str(loaded.value) == said and len(said) <= 300
+
+
+def test_a_publisher_evaluation_of_a_version_held_already_names_the_file_and_no_folder(
+    registry: Registry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version a registry up to 0.3.1 accepted with one: an evaluation of it extracts its
+    archive to a scratch folder of the registry's, which refuses it, naming the file alone."""
+    _published_as_released_before(registry, tmp_path, monkeypatch)
+    namespace, name = MINI_ID.split("/")
+    found = registry.operator.version(namespace, name, "0.1.0", REVIEWER)
+    with pytest.raises(HubError) as refused_there:
+        registry.operator._archived(namespace, found, tmp_path / "scratch" / "agent")
+    assert str(refused_there.value) == (
+        f"version: its archive does not load ({nul_byte_problem(FIRST)})"
+    )
 
 
 def test_an_archive_extracted_refuses_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,6 +405,10 @@ def test_a_store_version_held_already_loads_nowhere_here(
         assert f"did not load and is not served: {promoted.agent_id}" in named["detail"], named
         advanced = client.post(f"/api/store/jobs/{job['id']}/advance", headers=author)
         assert advanced.status_code == 200 and advanced.json()["state"] == "failed", advanced.text
+        # Its error whole: the refusal's words, with no folder of the server's to cut them.
+        assert advanced.json()["error"] == (
+            f"the agent does not load: {nul_byte_problem('notes/build.txt')}"
+        )
         again = client.post(
             "/api/store/jobs",
             json={"version": other.digest, "dataset": {"id": dataset["id"]}},
@@ -342,6 +434,119 @@ def test_a_store_version_held_already_loads_nowhere_here(
     assert sorted(v["digest"] for v in found["nul_bytes"]["versions"]) == sorted(
         [promoted.digest, other.digest]
     )
+
+
+def _promoted_held(world: Store, org: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """`org`'s `inbox-router`, admitted with a NUL byte and promoted on a report of its own, as
+    a release up to 0.3.1 did: its digest."""
+    files = {**covered(agent_dir(world.tmp, f"{org}/inbox-router")), **HELD}
+    with as_released_before_the_refusal(monkeypatch):
+        kept: AgentStore = world.client.app.state.agent_store  # type: ignore[attr-defined]
+        held = kept.put(org, files, by=f"author-{org}", source="upload")
+        made = _promote(world, held.digest, [_report(world, held.digest, org=org)], org=org)
+    assert made.status_code == 201, made.text
+    return held.digest
+
+
+def test_another_organizations_version_left_out_is_logged_with_why_and_listed_by_store_verify(
+    world: Store,
+    db_target: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The System view is the operator's organization's (ADR-0008): it names what that
+    organization is served, and never another's. Another organization's promoted version that
+    holds one is left out of what that organization is served, and the server's log says which
+    version, of whom, and why, naming the file; `mendari store verify` lists it with its
+    organization."""
+    digest = _promoted_held(world, ORG_B, monkeypatch)
+    monkeypatch.setenv("MENDARI_OPERATOR_ORG", ORG_A)
+    caplog.set_level(logging.WARNING, logger="mendari.providers")
+    with TestClient(create_app(db_path=db_target), base_url=HTTPS, headers=DASHBOARD) as client:
+        served = client.get("/api/agents", headers=world.as_(ORG_B, "viewer"))
+        assert served.status_code == 200, served.text
+        assert f"{ORG_B}/inbox-router" not in {agent["id"] for agent in served.json()}
+        checks = client.get("/api/system/checks", headers=world.as_(ORG_A, "admin"))
+        assert checks.status_code == 200, checks.text
+    (named,) = [check for check in checks.json()["checks"] if check["key"] == "agents"]
+    assert ORG_B not in f"{named['detail']} {named['action']}", named
+    (logged,) = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "mendari.providers" and "is not served" in record.getMessage()
+    ]
+    said = f"the agent does not load: {nul_byte_problem('notes/build.txt')}"
+    assert logged == (
+        f"promoted store version {digest} of {ORG_B} ({ORG_B}/inbox-router) is not served: {said!r}"
+    )
+    capsys.readouterr()  # the servers' request log
+    assert main(["store", "verify", "--db", db_target]) == 0
+    listed = json.loads(capsys.readouterr().out)["nul_bytes"]["versions"]
+    assert [(v["org"], v["digest"], v["path"]) for v in listed] == [
+        (ORG_B, digest, "notes/build.txt")
+    ]
+
+
+def test_what_was_left_out_is_never_that_of_a_read_a_promotion_overtook(
+    world: Store, db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request reads `clinic-a`'s promoted versions, and the one that holds a NUL byte is slow
+    to fail. Meanwhile a version of the same agent that loads is promoted, and the System view
+    reads what `clinic-a` is served now: the agent, served. The slow read then ends with the
+    agent left out: what it found is not kept (a promotion overtook it), so the System view
+    goes on saying what is served, never that the agent was left out."""
+    held = _promoted_held(world, ORG_A, monkeypatch)
+    clean = {**covered(agent_dir(world.tmp, f"{ORG_A}/inbox-router")), "notes/fixed.txt": b"ok"}
+    kept: AgentStore = world.client.app.state.agent_store  # type: ignore[attr-defined]
+    fixed = kept.put(ORG_A, clean, by=f"author-{ORG_A}", source="upload")
+    report = _report(world, fixed.digest)
+    monkeypatch.setenv("MENDARI_OPERATOR_ORG", ORG_A)
+    monkeypatch.setattr(serving_module, "HOLD_SECONDS", 3600.0)  # kept until forgotten
+    entered, release = threading.Event(), threading.Event()
+    app = create_app(db_path=db_target)
+    store: AgentStore = app.state.agent_store
+    load = store.load
+
+    def slow(org: str, digest: str) -> Any:
+        if digest == held and not entered.is_set():
+            entered.set()
+            assert release.wait(30), "the test never let the slow read end"
+        return load(org, digest)
+
+    monkeypatch.setattr(store, "load", slow)
+    with TestClient(app, base_url=HTTPS, headers=DASHBOARD) as client:
+        viewer, admin = world.as_(ORG_A, "viewer"), world.as_(ORG_A, "admin")
+
+        def agents_check() -> dict[str, Any]:
+            checks = client.get("/api/system/checks", headers=admin)
+            assert checks.status_code == 200, checks.text
+            (found,) = [check for check in checks.json()["checks"] if check["key"] == "agents"]
+            return dict(found)
+
+        reading: list[Any] = []
+        reader = threading.Thread(
+            target=lambda: reading.append(client.get("/api/agents", headers=viewer))
+        )
+        reader.start()
+        try:
+            assert entered.wait(30), "the read never reached the version that holds one"
+            promoted = client.post(
+                "/api/store/promotions",
+                json={"version": fixed.digest, "reports": [report], "reference": "CAB-2026-12"},
+                headers=world.as_(ORG_A, "governance"),
+            )
+            assert promoted.status_code == 201, promoted.text
+            while_it_reads = agents_check()
+        finally:
+            release.set()
+            reader.join(30)
+        assert not reader.is_alive() and reading[0].status_code == 200, reading
+        once_it_ended = agents_check()
+        served = client.get("/api/agents", headers=viewer).json()
+    assert f"{ORG_A}/inbox-router" in {agent["id"] for agent in served}
+    states = (while_it_reads["state"], once_it_ended["state"])
+    assert states == ("ok", "ok"), (while_it_reads, once_it_ended)
 
 
 def test_store_verify_lists_a_version_held_already_with_its_approvals_and_calls_it_intact(
