@@ -489,8 +489,9 @@ def _changes(tag: str | None) -> bool:
     return command in _SCHEMA
 
 
-# A piece of work tried again after the store refused it as busy (`retried`) first waits up to
-# RETRY_FIRST_S, then up to twice as long after each refusal, RETRY_LONGEST_S at most.
+# A piece of work tried again after the store refused it as busy (`retried`) waits up to
+# RETRY_FIRST_S doubled once for each refusal so far: up to twice RETRY_FIRST_S (0.1 s) after the
+# first, twice as long again after each one after it, RETRY_LONGEST_S at most.
 RETRY_FIRST_S = 0.05
 RETRY_LONGEST_S = 1.0
 _T = TypeVar("_T")
@@ -517,8 +518,8 @@ def retried(
     each its own bound at most, so the last try ends with it; the first
     is given `first_s` at least, so that work that reaches its first try at or past the instant
     is still tried once. Each wait between two tries is drawn at random up to a ceiling that
-    doubles after each refusal (`RETRY_FIRST_S` to `RETRY_LONGEST_S`), so that work refused
-    together does not come back together. Each try is a transaction of its own, rolled back
+    doubles after each refusal (from twice `RETRY_FIRST_S` to `RETRY_LONGEST_S`), so that work
+    refused together does not come back together. Each try is a transaction of its own, rolled back
     when refused, so a try after a refusal starts again from nothing. The last refusal is
     raised as it came."""
     instant = until if until is None or callable(until) else (lambda: until)
