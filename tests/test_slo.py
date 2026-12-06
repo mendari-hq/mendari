@@ -398,7 +398,14 @@ def test_the_chain_is_told_by_its_jobs_and_last_checkpoint_never_by_a_hash(
     decide = Decision(triage_agent, store=store)
     with tenancy.acting_for("north"):
         decide(message("Can you send a refill for metformin?"))
+    with at(datetime(2026, 1, 1, tzinfo=UTC)):
+        first = store.record_checkpoint()["recorded"]
+    with tenancy.acting_for("south"):
+        decide(message("Is my lab result back yet?"))
     recorded = store.record_checkpoint()["recorded"]
+    # Two checkpoints, at two times: the last one is told.
+    assert first is not None and recorded is not None
+    assert first["created_at"] != recorded["created_at"]
     verified = store.record_run("audit.verify", "ok", "full")
     checkpointed = store.record_run("checkpoint", "failed", "chain")
     store.record_run("backup", "ok")  # not the chain's: never told here
@@ -419,7 +426,7 @@ def test_the_chain_is_told_by_its_jobs_and_last_checkpoint_never_by_a_hash(
     for answer in (every, own):
         text = json.dumps(answer)
         assert not [value for value in hashes if value in text]
-    assert sum(day["decisions"] for day in every["daily"]) == 2
+    assert sum(day["decisions"] for day in every["daily"]) == 3
     assert sum(day["decisions"] for day in own["daily"]) == 1
 
 
