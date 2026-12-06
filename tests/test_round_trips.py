@@ -323,7 +323,7 @@ def test_the_count_is_what_the_wire_carries(
 
 @dataclass(frozen=True)
 class Scenario:
-    work: str  # decide, decide-after, review, action or hold
+    work: str  # decide, decide-after, review, action, hold or health
     sign_in: bool
     phi: str  # off or encrypt
     outcome: str = ""  # a decision's: AUTO, HUMAN_REVIEW, BLOCK or CAPPED
@@ -352,6 +352,8 @@ SCENARIOS = [
     Scenario("action", sign_in=True, phi="encrypt"),
     Scenario("hold", sign_in=False, phi="off"),
     Scenario("hold", sign_in=True, phi="encrypt"),
+    Scenario("health", sign_in=False, phi="off"),
+    Scenario("health", sign_in=True, phi="encrypt"),
 ]
 
 # Linked decisions compared with the unlinked decision of the same shape (ADR-0030).
@@ -500,6 +502,10 @@ def requests_of(scenario: Scenario, server: Served, count: int) -> list[Call]:
             )
 
         return [authorize(decided) for decided in automated]
+    if scenario.work == "health":
+        # Health as a reviewer reads it, its settings and the store's figures with them: the
+        # figures in one snapshot (`AuditStore.health_figures`).
+        return [lambda: client.get("/api/health", headers=server.reviewer)] * count
     assert scenario.work == "hold"
 
     def hold(number: int) -> Call:
@@ -525,6 +531,8 @@ def check_answer(scenario: Scenario, answer: Any) -> None:
     elif scenario.work == "action":
         assert answer.status_code == 200, answer.text
         assert body["disposition"] == "released" and body["repeated"] is False, answer.text
+    elif scenario.work == "health":
+        assert answer.status_code == 200 and "holds" in body and "llm" in body, answer.text
     else:
         assert answer.status_code == 201, answer.text
 

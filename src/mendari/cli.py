@@ -14,18 +14,13 @@ import sys
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from mendari import __version__
 from mendari.core import clock, tenancy
-from mendari.core.agent import Agent
-from mendari.core.audit import HOLD_TRIES_S, SYSTEM_ID, AuditStore, break_glass_reason
 from mendari.core.db import CHECK_FLOOR_S, FIRST_TRY_S
-from mendari.core.decision import Decision
-from mendari.core.registry import discover, newest, resolve_agent
 from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
-from mendari.providers import http as provider_http
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
 from mendari.settings import (
     applies_to,
@@ -36,6 +31,14 @@ from mendari.settings import (
     providers_for,
 )
 
+# The agent, the store, the decision, the registry and the providers load with the command that
+# uses them, each imported where it is used: `mendari --help`, and a command that needs none of
+# them, loads none (tests/test_lazy_imports.py).
+if TYPE_CHECKING:
+    from mendari.core.agent import Agent
+    from mendari.core.audit import AuditStore
+    from mendari.core.decision import Decision
+
 EXIT_DEGRADED = 2
 # `mendari probe`: what `--fail-on` exits with, and how many cases it probes unless told
 # (`evals/probe_report.py` EXIT_FOUND and `evals/probe.py` DEFAULT_LIMIT, which a test holds to
@@ -45,6 +48,9 @@ PROBE_CASES = 50
 
 
 def _decision(args: argparse.Namespace, **kwargs: Any) -> Decision:
+    from mendari.core.decision import Decision
+    from mendari.core.registry import resolve_agent
+
     agent = resolve_agent(args.agent)
     providers = _providers(agent, parse_providers(args.provider), typed=bool(args.provider))
     return Decision(agent, providers=providers, fhir_validation=fhir_validation(), **kwargs)
@@ -140,6 +146,8 @@ def _printable(text: object) -> str:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
+    from mendari.core.registry import discover
+
     found = discover()
     for agent in sorted(found.agents, key=lambda p: p.id):
         m = agent.manifest
@@ -158,6 +166,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
+    from mendari.core.registry import resolve_agent
     from mendari.evals.validation import validate
 
     agent = resolve_agent(args.agent)
@@ -257,6 +266,7 @@ def cmd_probe(args: argparse.Namespace) -> int:
 
 
 def cmd_decide(args: argparse.Namespace) -> int:
+    from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
 
     # Recorded under the PHI mode set here (checked first). A database a protected mode kept
@@ -296,7 +306,10 @@ def cmd_decide(args: argparse.Namespace) -> int:
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
+    from mendari.core.audit import AuditStore
     from mendari.core.card import benchmark
+    from mendari.core.decision import Decision
+    from mendari.core.registry import resolve_agent
     from mendari.errors import EvaluationUnrecorded, usage_said
     from mendari.evals import compare, confidence, gate, operating_point, resolve_dataset
     from mendari.evals.compare import FROM_REGISTRY, not_compared
@@ -484,6 +497,8 @@ def _held_to(args: argparse.Namespace) -> dict[str, Any] | None:
     """`--no-worse-than`: the earlier result the run is held to, or None without the option. It
     is read and checked before the run, and before a shared run asks for its ticket: a file that
     is no result of this agent stops here, and `--out` may then write the new result over it."""
+    from mendari.core.registry import resolve_agent
+
     if not args.no_worse_than:
         return None
     from mendari.evals.gate import baseline_problem
@@ -556,6 +571,8 @@ def _publishing(args: argparse.Namespace, sharing: bool) -> Any:
     is refused, before the run (ADR-0020): it is the publisher's, never a site's share; it
     covers the whole dataset; and the dataset is one the agent's manifest declares (a public set
     in its signed archive, never a file). None without `--publish`."""
+    from mendari.core.registry import resolve_agent
+
     if not args.publish:
         if args.key:
             raise MendariError("--key signs a published evaluation: add --publish")
@@ -762,6 +779,7 @@ def _calibrate_agent(args: argparse.Namespace, agent: Agent, provider: Any) -> i
 
 
 def cmd_calibrate(args: argparse.Namespace) -> int:
+    from mendari.core.registry import resolve_agent
     from mendari.evals import resolve_dataset
     from mendari.providers import build_provider
     from mendari.providers.agent import AgentProvider
@@ -881,6 +899,7 @@ def _written_store(target: str | None, *, writes: bool) -> tuple[Any, str]:
     the deployment's PHI mode, which decides how a round's texts are kept. Otherwise opened
     read-only: nothing is created, migrated or marked. Returns the round store
     (`core/written.py`) and the database's name as shown (no password)."""
+    from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
     from mendari.core.written import WrittenStore
 
@@ -1090,6 +1109,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
 
 def cmd_leaderboard(args: argparse.Namespace) -> int:
+    from mendari.core.decision import Decision
+    from mendari.core.registry import resolve_agent
     from mendari.evals import evaluate, leaderboard, resolve_dataset
 
     if args.run and not args.dataset:  # it would run nothing, and say nothing beside --report
@@ -1137,6 +1158,7 @@ def cmd_leaderboard(args: argparse.Namespace) -> int:
 def cmd_data_coverage(args: argparse.Namespace) -> int:
     """What a labelled set covers (`mendari.coverage/1`, LP-11): distinct cases and positives,
     duplicates that disagree, and the language, source and stratum mix. Read-only."""
+    from mendari.core.registry import resolve_agent
     from mendari.evals import resolve_dataset
     from mendari.evals.coverage import coverage, coverage_text
 
@@ -1157,6 +1179,7 @@ def cmd_data_check(args: argparse.Namespace) -> int:
     do not fail. `--phi` also runs the PHI detector over each file (`mendari.phi-check/1`,
     LP-20d: kinds, files and lines, never a value), and a finding it rejects fails too."""
     from mendari.core import phi_detect
+    from mendari.core.registry import resolve_agent
     from mendari.evals import dataset_checks
     from mendari.evals.harness import load_dataset, resolve_dataset
 
@@ -1208,6 +1231,7 @@ def _phi_text(report: Any) -> str:
 
 def cmd_card(args: argparse.Namespace) -> int:
     from mendari.core.card import card_of
+    from mendari.core.registry import resolve_agent
 
     agent = resolve_agent(args.agent)
     card = card_of(agent)
@@ -1223,6 +1247,8 @@ def cmd_card(args: argparse.Namespace) -> int:
 
 
 def cmd_schema(args: argparse.Namespace) -> int:
+    from mendari.core.registry import resolve_agent
+
     agent = resolve_agent(args.agent)
     _print_json(agent.output_schema if args.output else agent.input_schema)
     return 0
@@ -1348,8 +1374,12 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
     ADR-0029): every decision's deadline falls when the drain (`MENDARI_DRAIN_S`) ends. uvicorn
     waits for the work in flight the drain and `DRAIN_MARGIN_S` more at most, then cancels what
     is left, and the security log says how many requests it cut (`stop.cut`): their callers get
-    uvicorn's own 500, no answer of Mendari's, and a thread cannot be stopped, so what one was
-    doing ends with the process. A drain of 0 waits as long as the work takes, as before."""
+    uvicorn's own 500, no answer of Mendari's. A thread cannot be stopped: a request cut while
+    its route's thread runs ends only when that thread does (`server/guard.py`
+    `to_its_threads_end`), holding its slot until then, and its caller has no answer before it,
+    so none says nothing was kept while the work may still commit; what the thread was doing
+    ends with the process if the process ends first. A drain of 0 waits as long as the work
+    takes, as before."""
     import uvicorn
 
     stop = getattr(app.state, "stop", None)  # the registry's own app has none
@@ -1364,9 +1394,14 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
         async def shutdown(self, sockets: list[Any] | None = None) -> None:
             running = set(self.server_state.tasks)  # the requests in flight at the stop
             await super().shutdown(sockets)
-            # Those not done by now were cancelled at the end of the wait (a request's thread
-            # runs on: its task ends with it, if the process lasts that long).
-            cut = [task for task in running if not task.done() or task.cancelled()]
+            # Those uvicorn cancelled at the end of the wait were cut, whether their task is
+            # still waiting for its route's thread (a thread runs on, and the guard keeps the
+            # request until it ends: `server/guard.py` `to_its_threads_end`) or already ended,
+            # uvicorn answering for it (its 500, or the connection closed): a request's task
+            # that was asked to stop counts that ask (`cancelling`) however it ended.
+            cut = [
+                task for task in running if not task.done() or task.cancelled() or task.cancelling()
+            ]
             if cut:
                 from mendari.server import security_log
 
@@ -1449,6 +1484,7 @@ def cmd_audit_checkpoint(args: argparse.Namespace) -> int:
     one (LP-21j), outside the chain; exit 1 when it is broken (nothing recorded). The checkpoint
     is the one row written: nothing is marked or chained. A database an older release made is
     not migrated here (ADR-0028): the checkpoint is refused, naming `mendari migrate`."""
+    from mendari.core.audit import AuditStore
     from mendari.core.checkpoint import checkpoint_key
 
     key = checkpoint_key()  # a malformed key fails before anything is opened
@@ -1468,6 +1504,8 @@ def _read_store(target: str, *, phi: Any = None) -> AuditStore:
     """The server's audit database opened read-only (LP-15): a missing file or a database that is
     not Mendari's is one line, and nothing is created or written, whatever the command does."""
     import sqlite3
+
+    from mendari.core.audit import AuditStore
 
     try:
         return AuditStore(target, phi=phi, read_only=True)
@@ -1583,6 +1621,8 @@ def _hold_store(target: str | None) -> tuple[AuditStore, str]:
     is created in it). A Mendari store nothing has used yet is held all the same: a backup made
     before the first decision, restored, would otherwise start automating once served (the
     one-machine install's restore holds it). Returns it and its name as shown (no password)."""
+    from mendari.core.audit import AuditStore
+
     target, shown = _hold_target(target)
     return AuditStore(target), shown
 
@@ -1665,6 +1705,8 @@ def _check_hold_org(store: AuditStore, org: str, shown: str) -> None:
 def cmd_automation_hold(args: argparse.Namespace) -> int:
     """The break-glass: written straight to the database, so it works with the server down.
     Running servers see it within a few seconds."""
+    from mendari.core.audit import HOLD_TRIES_S, AuditStore
+
     if args.digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest):
         raise MendariError("--digest is an agent's digest (sha256:<64 hex>)")
     org = None if args.all_orgs else args.org
@@ -1740,6 +1782,7 @@ def _access_store(target: str | None, *, writes: bool = True) -> tuple[AuditStor
     from here: a database a PHI mode protects takes an address's digest keyed with the
     deployment's input-hash key only (`MENDARI_INPUT_HASH_KEY`). Returns it and its name as
     shown (no password)."""
+    from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
 
     target = target or os.environ.get("DATABASE_URL", "").strip() or None
@@ -1883,6 +1926,8 @@ def cmd_access_revoke(args: argparse.Namespace) -> int:
     organization, so it works with the server down. A key or client stops working at once on
     every instance (each request reads it), and a client's access tokens go with it. Each is
     chained with who and why (`key.revoked`, `client.revoked`)."""
+    from mendari.core.audit import break_glass_reason
+
     reason = _access_call(lambda: break_glass_reason(args.reason))
     store, shown = _hold_store(args.db)
     actor = _command_line_actor()
@@ -1917,6 +1962,8 @@ def cmd_access_end_sessions(args: argparse.Namespace) -> int:
     """The break-glass for sessions (LP-21l): signs out every person (`people`: sessions and
     sign-ins under way), every EHR launch (`launches`), or both (`all`), on every instance at
     once. Chained (`sessions.ended`) with the kinds, how many, who and why."""
+    from mendari.core.audit import break_glass_reason
+
     reason = _access_call(lambda: break_glass_reason(args.reason))
     # A server signs people in before its first decision: any Mendari database, named below.
     store, shown = _hold_store(args.db)
@@ -2027,6 +2074,7 @@ EXPORTED_CASES = (
 
 
 def cmd_feedback_export(args: argparse.Namespace) -> int:
+    from mendari.core.registry import resolve_agent
     from mendari.evals.feedback import feedback_dataset, reviewed_dataset
 
     reviews = args.source == "reviews"
@@ -2079,6 +2127,7 @@ def _served_id(agent: str) -> str:
     """The id an engine serves an agent under, from what a sandbox command was given: a
     directory's own id, or the id as typed (the agent need not be on this machine)."""
     from mendari.core.agent import has_manifest
+    from mendari.core.registry import resolve_agent
 
     return resolve_agent(agent).id if has_manifest(Path(agent)) else agent.partition("@")[0]
 
@@ -2114,6 +2163,7 @@ def cmd_sandbox_cds_client(args: argparse.Namespace) -> int:
     """The signed sandbox CDS client (LP-23e): its registry entry, then what each call got, and
     each problem on stderr (exit 1). A server it cannot reach is `main`'s one error line, which
     names its origin only."""
+    from mendari.core.registry import resolve_agent
     from mendari.sandbox import cds_client
 
     if args.limit < 1:
@@ -2131,6 +2181,7 @@ def cmd_sandbox_cds_client(args: argparse.Namespace) -> int:
 
 
 def cmd_sandbox_smart_launch(args: argparse.Namespace) -> int:
+    from mendari.core.registry import resolve_agent
     from mendari.sandbox import smart_launch
 
     if args.launch_url:
@@ -2245,6 +2296,7 @@ def cmd_bulk_export(args: argparse.Namespace) -> int:
 
 
 def cmd_bulk_dataset(args: argparse.Namespace) -> int:
+    from mendari.core.registry import resolve_agent
     from mendari.standards import bulk
     from mendari.standards.fhir import FhirAdapter
 
@@ -2261,6 +2313,7 @@ def cmd_bulk_dataset(args: argparse.Namespace) -> int:
 
 
 def cmd_sandbox_bulk_check(args: argparse.Namespace) -> int:
+    from mendari.core.registry import resolve_agent
     from mendari.sandbox import bulk_check
 
     result = bulk_check.run(args.fhir, resolve_agent(args.agent), args.dataset)
@@ -2294,6 +2347,7 @@ def cmd_keys_generate(args: argparse.Namespace) -> int:
 def cmd_agent_build(args: argparse.Namespace) -> int:
     import hashlib
 
+    from mendari.core.registry import resolve_agent
     from mendari.hub import archive
 
     agent = resolve_agent(args.agent)
@@ -2606,6 +2660,8 @@ def _site_configuration(
     when they are local, else its first wholly local configuration (each slot's first local
     variant). A configuration that calls anything off the site's machines needs
     `--consent-remote`."""
+    from mendari.core.decision import Decision
+
     # Only what --provider names: never $MENDARI_PROVIDERS, a deployment's setting.
     settings = parse_providers(providers) if providers else {}
     chosen = _providers(agent, settings, typed=bool(providers))
@@ -2776,6 +2832,7 @@ def cmd_site_ticket(args: argparse.Namespace) -> int:
     `--out FILE` writes the signed request and sends nothing; on a machine that reaches the
     registry, `--request FILE --out FILE` sends it and writes the ticket and its secret, for
     `mendari eval --ticket` (LP-22f)."""
+    from mendari.core.registry import resolve_agent
     from mendari.evals import resolve_dataset
     from mendari.hub import client as hub_client
 
@@ -3069,6 +3126,7 @@ def cmd_push(args: argparse.Namespace) -> int:
     configurations on that dataset of its own and publish every one, signed with the same key
     (ADR-0020): the one step from a version to its evaluation page. A version the registry
     already holds, the same build, is not pushed again, so the command can be run again."""
+    from mendari.core.registry import resolve_agent
     from mendari.hub import archive
 
     agent = resolve_agent(args.agent)
@@ -3147,6 +3205,7 @@ def _publish_evaluations(
     """Evaluate each configuration on the agent's own dataset and publish it, one line each;
     then where the Agent Hub shows them and the README's badge line. Exit 1 when one was not
     published: the others are, and running the command again sends what is missing."""
+    from mendari.core.decision import Decision
     from mendari.evals import resolve_dataset
     from mendari.evals.harness import evaluation
 
@@ -3292,6 +3351,7 @@ def cmd_monitor(args: argparse.Namespace) -> int:
     decisions rated wrong, overrides that doubled, provider errors, abstentions and latency)."""
     from mendari.alerts import alert_settings, check_webhook
     from mendari.core import tenancy
+    from mendari.core.registry import discover, newest, resolve_agent
     from mendari.evals.monitoring import monitor, organizations, post_alerts, recorded_providers
     from mendari.settings import status_org
 
@@ -3362,6 +3422,7 @@ def cmd_packet(args: argparse.Namespace) -> int:
     setting of this machine is read; the sections on a deployment's data say that none was
     read, and why. --org and --days count a deployment's decisions, so they are refused."""
     from mendari.core import packet
+    from mendari.core.registry import resolve_agent
 
     agent = resolve_agent(args.agent)
     if args.db is None:
@@ -3478,6 +3539,7 @@ def cmd_alerts_test(args: argparse.Namespace) -> int:
 
 
 def cmd_phi_purge(args: argparse.Namespace) -> int:
+    from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
     from mendari.settings import MAX_RETENTION_DAYS, retention_days
 
@@ -3500,6 +3562,7 @@ def cmd_phi_rotate(args: argparse.Namespace) -> int:
     everything opens with it alone. JSON on stdout: key ids and counts, never a key or a value.
     A database an older release made is not migrated here (ADR-0028): its check reads it, and a
     rotation is refused, naming `mendari migrate`."""
+    from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
 
     policy = phi_policy()
@@ -3528,6 +3591,7 @@ def cmd_phi_rotate(args: argparse.Namespace) -> int:
 
 
 def cmd_phi_erase(args: argparse.Namespace) -> int:
+    from mendari.core.audit import SYSTEM_ID, AuditStore
     from mendari.core.phi import phi_policy
 
     if not SYSTEM_ID.fullmatch(args.by):
@@ -3551,6 +3615,7 @@ def cmd_phi_erase(args: argparse.Namespace) -> int:
 
 
 def cmd_notes_erase(args: argparse.Namespace) -> int:
+    from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
 
     _servers_database(args.db, used=True, tables=_EVERY_RELEASE)  # mistyped: refused
@@ -3569,6 +3634,7 @@ def _agent_store(target: str | None, *, writes: bool) -> tuple[Any, str]:
     write, it must be a server's (`_servers_database`); otherwise opened read-only. Returns the
     agent store (`core/agent_store.py`) and the database's name as shown (no password)."""
     from mendari.core.agent_store import AgentStore
+    from mendari.core.audit import AuditStore
 
     if target is None:
         target = os.environ.get("DATABASE_URL", "").strip() or None
@@ -3702,6 +3768,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def cmd_mcp(args: argparse.Namespace) -> int:
+    from mendari.core.audit import AuditStore
     from mendari.core.phi import phi_policy
     from mendari.mcp import McpServer, serve
 
@@ -5598,6 +5665,8 @@ def _pools_for(args: argparse.Namespace) -> None:
     """A command that decides on `--workers` threads makes as many remote calls at once: each pool
     they go out through holds a connection for every one where that is more than it holds by
     default, so that no call waits for one (ADR-0029, point 4; a server's are its slots')."""
+    from mendari.providers import http as provider_http
+
     workers = getattr(args, "workers", None)
     if isinstance(workers, int) and workers > provider_http.DEFAULT_POOL_SIZE:
         provider_http.size_pools(workers)

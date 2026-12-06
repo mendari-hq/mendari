@@ -18,6 +18,8 @@
     "action/open/off": {"round_trips": 13, "sessions": 2, "exclusive_sessions": 1, "statements_under_lock": 6},
     "action/signed-in/encrypt": {"round_trips": 21, "sessions": 4, "exclusive_sessions": 1, "statements_under_lock": 6},
     "hold/open/off": {"round_trips": 6, "sessions": 1, "exclusive_sessions": 1, "statements_under_lock": 3},
-    "hold/signed-in/encrypt": {"round_trips": 10, "sessions": 2, "exclusive_sessions": 1, "statements_under_lock": 3}
+    "hold/signed-in/encrypt": {"round_trips": 10, "sessions": 2, "exclusive_sessions": 1, "statements_under_lock": 3},
+    "health/open/off": {"round_trips": 7, "sessions": 1, "exclusive_sessions": 0, "statements_under_lock": 0},
+    "health/signed-in/encrypt": {"round_trips": 11, "sessions": 2, "exclusive_sessions": 0, "statements_under_lock": 0}
   }
 }

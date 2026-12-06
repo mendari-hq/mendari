@@ -287,4 +287,10 @@ def _key(secret: str) -> str:
 
 
 def _sha(value: Any) -> str:
-    return hashlib.sha256(_canonical(value).encode()).hexdigest()
+    return _sha_of_canonical(_canonical(value))
+
+
+def _sha_of_canonical(text: str) -> str:
+    """`_sha` of a value whose canonical text (`_canonical`) the caller already has: a record
+    serialised once, for its row and its hash alike."""
+    return hashlib.sha256(text.encode()).hexdigest()

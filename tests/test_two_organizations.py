@@ -55,6 +55,7 @@ from mendari.core.audit import (
     DEPLOYMENT_KINDS,
     PERSON_KINDS,
 )
+from mendari.core.audit import _health as audit_health
 from mendari.core.registry import resolve_agent
 from mendari.hub import archive
 from mendari.hub.client import RegistryClient
@@ -418,6 +419,18 @@ DEPLOYMENT_READS = {
     ),
     "last_purge": ("claims memberships", "the last purge in health (its counts claims-only)"),
 }
+# What health reads of the store in one snapshot (`AuditStore.health_figures`,
+# `core/audit/_health.py`): each a function of the session, which the store's own method of the
+# same read calls too. They are probed where health calls them, each as that method is: a
+# deployment-wide read under its entry in DEPLOYMENT_READS, an organization's read given None
+# (or the holds of `everyone`) for every organization.
+SNAPSHOT_READS = {
+    "_calls_on": "usage",
+    "_last_purge": "last_purge",
+    "_holds": "the holds in force for the organization (and the deployment's)",
+    "_org_used": "what the organization used today",
+    "_principal_used": "what the caller itself asked for today: a principal's own, no other's",
+}
 
 
 def owner_of(name: str) -> tuple[type, str]:
@@ -465,6 +478,22 @@ def probing(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         return real_holds(self, org, everyone=everyone)
 
     monkeypatch.setattr(AuditStore, "holds", holds)
+    real_snapshot_holds = audit_health._holds
+
+    def snapshot_holds(db: Any, org: str | None, *, everyone: bool = False) -> Any:
+        if world.signed_in and (everyone or org is None):
+            world.probed.append("holds for every organization, in health's snapshot")
+        return real_snapshot_holds(db, org, everyone=everyone)
+
+    monkeypatch.setattr(audit_health, "_holds", snapshot_holds)
+    real_org_used = audit_health._org_used
+
+    def org_used(db: Any, org: Any, day: str) -> Any:  # None, were it given, is probed
+        if world.signed_in and (org is None or tenancy.is_blank(org)):
+            world.probed.append("org usage for every organization, in health's snapshot")
+        return real_org_used(db, org, day)
+
+    monkeypatch.setattr(audit_health, "_org_used", org_used)
     real_memberships = AuditStore.memberships
 
     def memberships(self: AuditStore, *, org: str | None = None, user_id: str | None = None) -> Any:
@@ -474,20 +503,25 @@ def probing(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     monkeypatch.setattr(AuditStore, "memberships", memberships)
 
-    def deployment(name: str) -> Callable[..., Any]:
-        method = getattr(*owner_of(name))
+    def deployment(name: str, read: Callable[..., Any], where: str = "") -> Callable[..., Any]:
+        """`read`, probed as the deployment-wide read `name`: during a signed-in call it runs
+        only in the modes DEPLOYMENT_READS allows."""
 
-        @functools.wraps(method)
-        def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
+        @functools.wraps(read)
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
             modes, _ = DEPLOYMENT_READS[name]
             if world.signed_in and world.accounts not in modes.split():
-                world.probed.append(f"{name}, deployment-wide, in {world.accounts} mode")
-            return method(self, *args, **kwargs)
+                world.probed.append(f"{name}, deployment-wide, in {world.accounts} mode{where}")
+            return read(*args, **kwargs)
 
         return wrapped
 
     for name in DEPLOYMENT_READS:
-        monkeypatch.setattr(*owner_of(name), deployment(name))
+        monkeypatch.setattr(*owner_of(name), deployment(name, getattr(*owner_of(name))))
+    for name, read in SNAPSHOT_READS.items():
+        if read in DEPLOYMENT_READS:  # the snapshot's deployment-wide reads
+            probed = deployment(read, getattr(audit_health, name), ", in health's snapshot")
+            monkeypatch.setattr(audit_health, name, probed)
     yield
 
 
@@ -2890,6 +2924,22 @@ def test_every_store_method_that_may_read_every_organization_is_probed() -> None
         and "None" in str(parameter.annotation)
     }
     assert found == {*EXPLICIT, "holds", "memberships"}
+
+
+def test_every_read_in_healths_snapshot_is_probed() -> None:
+    """Health reads the store in one snapshot, through functions of the session that no store
+    method's probe sees (`core/audit/_health.py`): each one it imports is in SNAPSHOT_READS, so
+    a new one fails here until it is probed, and each deployment-wide one names its entry in
+    DEPLOYMENT_READS."""
+    reads = {
+        name
+        for name, value in vars(audit_health).items()
+        if inspect.isfunction(value)
+        and value.__module__.startswith("mendari.core.audit.")
+        and value.__module__ != audit_health.__name__
+    }
+    assert reads == set(SNAPSHOT_READS)
+    assert {SNAPSHOT_READS["_calls_on"], SNAPSHOT_READS["_last_purge"]} <= set(DEPLOYMENT_READS)
 
 
 def test_after_another_organizations_decision_is_refused_as_an_unknown_one_is(

@@ -11,12 +11,24 @@ from mendari.core import ids, tenancy
 from mendari.core.audit._base import _now
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._schema import NOTICE_EVENT
+from mendari.core.db import Session as _Session
 from mendari.errors import ReviewError
 
 # How long a caller that sets a hold tries it again while the store is busy (ADR-0029): stopping
 # automation is the one write that is never shed. The route that sets one
 # (`server/governance_routes.py`) and `mendari automation hold`, the break-glass, both.
 HOLD_TRIES_S = 60.0
+
+
+def _holds(db: _Session, org: str | None, *, everyone: bool = False) -> list[dict[str, Any]]:
+    """Active holds, read in the caller's session: `org`'s and the deployment's (org NULL), or
+    every one (`everyone`)."""
+    query = "SELECT * FROM automation_holds WHERE lifted_at IS NULL"
+    params: tuple[Any, ...] = ()
+    if not everyone:
+        query += " AND (org IS NULL OR org = ?)"
+        params = (org,)
+    return [dict(row) for row in db.all(query + " ORDER BY set_at, id", params)]
 
 
 class _Governance(_Chain):
@@ -143,13 +155,8 @@ class _Governance(_Chain):
 
     def holds(self, org: str | None = None, *, everyone: bool = False) -> list[dict[str, Any]]:
         """Active holds: `org`'s and the deployment's (org NULL), or every one (`everyone`)."""
-        query = "SELECT * FROM automation_holds WHERE lifted_at IS NULL"
-        params: tuple[Any, ...] = ()
-        if not everyone:
-            query += " AND (org IS NULL OR org = ?)"
-            params = (org,)
         with self._db.session(exclusive=False) as db:
-            return [dict(row) for row in db.all(query + " ORDER BY set_at, id", params)]
+            return _holds(db, org, everyone=everyone)
 
     def hold_for(self, agent_id: str, agent_digest: str, org: str) -> dict[str, Any] | None:
         """The first active hold that covers a decision of this agent, digest and organization."""

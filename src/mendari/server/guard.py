@@ -17,15 +17,25 @@ refuses reads no body, calls no provider and writes nothing to the chain.
 Work that calls a model takes one of the process's slots (`server/capacity.py`, ADR-0029)
 once sign-in says whose it is, and before the rate limit and the daily cap: one that finds
 none is refused at once (`Overloaded`, a `503`), having spent nothing of either. The slot is
-given back when the route has answered. The thread pool's size is set here too
+given back when the route has answered, as its answer starts: a caller slow to read the
+answer's body holds no slot meanwhile. The thread pool's size is set here too
 (`MENDARI_THREADS`), on each request, since each event loop has a pool of its own. Liveness
 (`/api/health/live`) passes through untouched: it takes no thread and reads no credential.
+
+A request the server cancels (uvicorn, at the end of a stop's drain: `cli.py` `_server`) while
+its route's thread runs waits for that thread before it ends (`to_its_threads_end`): a thread
+cannot be stopped, so until it ends the request keeps its slot, the organization it acts for
+and the record of what it kept, and its caller is given no answer while the work may still
+commit.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+import contextlib
+from collections.abc import Awaitable, Callable
 
+import anyio
 import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -40,6 +50,7 @@ from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
 from mendari.core.nesting import TOO_DEEP, TextDepth
 from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
+from mendari.server.asgi import Handled
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
 from mendari.server.capacity import ModelWork, Slot, model_work
 from mendari.server.errors import (
@@ -116,6 +127,36 @@ class BodyCap:
         if fhir_route(path):
             return operation_outcome(413, [{"code": "too-costly", "diagnostics": self.detail}])
         return JSONResponse(identified({"detail": self.detail}), 413)
+
+
+async def to_its_threads_end(work: Callable[[], Awaitable[None]]) -> None:
+    """Run `work` (a request, its route included) in a task of its own, and, if this task is
+    cancelled, cancel `work` as a task group would, and wait for it to end before ending too.
+
+    A sync route runs in a thread, which nothing can stop. Cancelled as asyncio cancels a task,
+    the request's wait on its thread would end at once while the thread ran on: its slot would
+    be counted free, the organization it acts for and what it kept left behind, and its caller
+    answered (uvicorn's 500) while the work might still commit. The scope's cancellation is
+    anyio's, which the wait on a thread is shielded from: it ends `work` at the first wait after
+    the thread has ended, as Starlette's `@app.middleware("http")` did through its task group.
+    Not cancelled, `work`'s outcome is this task's, its exception unwrapped."""
+    scope = anyio.CancelScope()
+
+    async def scoped() -> None:
+        with scope:
+            await work()
+
+    task = asyncio.ensure_future(scoped())  # a copy of this context: nothing it sets leaks
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        scope.cancel()
+        while not task.done():  # however often this task is asked to stop meanwhile
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait((task,))
+        if not task.cancelled():
+            task.exception()  # retrieved, so never logged as lost: the cancellation goes on
+        raise
 
 
 def add_guard(
@@ -197,8 +238,7 @@ def add_guard(
             over = cap.check(principal.id, principal.org)
         return None if over is None else limited_response(request.url.path, over)
 
-    @app.middleware("http")
-    async def _guard(request: Request, call_next: Any) -> Response:
+    async def _guard(app_: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
         """Every request passes the sign-in guard (a no-op in open mode) and the rate limits.
         First, a request another site started reaches only a public route or a page, to read
         (`server/origin.py`). Then a credential in a URL is refused, in every mode: it would end
@@ -206,44 +246,42 @@ def add_guard(
         credential in it, after this check. A path with an encoded `?` or `#` in it is refused
         before any of them, as a route that does not exist is (`path_is_whole`): every check
         decides on the path the router routes."""
+        request = Request(scope, receive)
         if request.url.path == LIVE_PATH and request.method in ("GET", "HEAD"):
             # Liveness: no thread, no credential, no database. Any other method meets every
             # check below, as on every route.
-            liveness: Response = await call_next(request)
-            return liveness
+            await app_(scope, receive, send)
+            return
         pool = anyio.to_thread.current_default_thread_limiter()
         if pool.total_tokens != threads:  # each event loop has a pool of its own
             pool.total_tokens = threads
         if not path_is_whole(request):
-            return JSONResponse({"detail": "Not Found"}, status_code=404)
-        # A slot for work that calls a model, taken in `admit`, is given back however the
-        # request ends: answered (a route's work is done by then: none of them streams), refused
-        # after it, failed, or cancelled while the admission's thread ran.
-        try:
-            return await guarded(request, call_next)
-        finally:
-            give_back(request)
+            await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+            return
+        # A slot for work that calls a model, taken in `admit`, is given back as the route's
+        # answer starts (the route has answered: none of those routes streams), and otherwise
+        # however the request ends: refused after it, failed, or cut.
 
-    async def guarded(request: Request, call_next: Any) -> Response:
-        try:
-            origins.check(request)
-            if names_a_credential(request.query_params):
-                raise credential_in_url_or_form()
-            writes_refused = store.writes_refused
-            if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                return unavailable_response(request.url.path, writes_refused)
-            # A credential lookup and a limit are database work: in the thread pool, as sync
-            # routes are, so a slow database never stalls the event loop.
-            refused = await run_in_threadpool(admit, request)
-        except AuthError as error:
-            return error_response(request.url.path, error.status, error)
-        except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
-            return unavailable_response(request.url.path, error)
-        except StoreBusy as error:  # a credential's look-up, a limit's bucket: bounded waits
-            log_busy(error)
-            return unavailable_response(request.url.path, error)
+        async def answered(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                give_back(request)
+            await send(message)
+
+        async def run() -> None:
+            try:
+                await guarded(request, app_, scope, receive, answered)
+            finally:
+                give_back(request)
+
+        await to_its_threads_end(run)
+
+    async def guarded(
+        request: Request, app_: ASGIApp, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        refused = await refusal(request)
         if refused is not None:
-            return refused
+            await refused(scope, receive, send)
+            return
         principal = getattr(request.state, "principal", None)
         # Who asked, as the chain names them, rides along with the organization (open mode: none,
         # but for a CDS client's verified token, which is `default`'s).
@@ -258,5 +296,29 @@ def add_guard(
         # What the route commits is recorded (`core/db.py` `keeping`): a busy store it meets
         # after keeping part of its work is never answered as one that kept nothing.
         with acting, keeping():
-            response: Response = await call_next(request)
-        return response
+            await app_(scope, receive, send)
+
+    async def refusal(request: Request) -> Response | None:
+        """The guard's answer to a request it refuses before its route; None: it passes."""
+        try:
+            origins.check(request)
+            if names_a_credential(request.query_params):
+                raise credential_in_url_or_form()
+            writes_refused = store.writes_refused
+            if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+                return unavailable_response(request.url.path, writes_refused)
+            # A credential lookup and a limit are database work: in the thread pool, as sync
+            # routes are, so a slow database never stalls the event loop.
+            return await run_in_threadpool(admit, request)
+        except AuthError as error:
+            return error_response(request.url.path, error.status, error)
+        except WritesRefused as error:  # a session's refresh, a limit's bucket: writes
+            return unavailable_response(request.url.path, error)
+        except StoreBusy as error:  # a credential's look-up, a limit's bucket: bounded waits
+            log_busy(error)
+            return unavailable_response(request.url.path, error)
+
+    # Plain ASGI (`server/asgi.py`): the route runs inside the organization it acts for, in one
+    # task with no stream between (`to_its_threads_end`), and its answer, streamed or not,
+    # passes through as it was sent.
+    app.add_middleware(Handled, handle=_guard)

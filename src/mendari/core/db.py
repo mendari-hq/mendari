@@ -117,8 +117,9 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import wraps
+from functools import cache, wraps
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Literal, ParamSpec, TypeVar
 
 from mendari.core import clock, failpoints, ids
@@ -132,7 +133,23 @@ from mendari.errors import (
     WriterFenced,
     WritesRefused,
 )
-from mendari.providers.deadline import stops_at
+
+
+@cache
+def _deadline() -> ModuleType:
+    """`providers/deadline.py`, where the stop is kept, imported on first use and then held:
+    importing it loads `mendari.providers`, every provider type and the HTTP client with them,
+    which a module that only opens a database need not load to be imported."""
+    from mendari.providers import deadline
+
+    return deadline
+
+
+def stops_at() -> float | None:
+    """When this process stops (`providers/deadline.py` `stops_at`): read on every wait for the
+    database, so the module is looked up once (`_deadline`), not imported again on each call."""
+    return _deadline().stops_at()
+
 
 # A store's migration: brings the schema of the version it found (the argument) up to the
 # current one's, in the schema lock, before the schema's new tables are made (`connect`).

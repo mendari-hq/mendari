@@ -82,10 +82,6 @@ def health_details_for(
     System checks read too. Every parameter is what `create_app` read or built at start-up,
     under the name it has there; nothing is read from the settings again."""
 
-    def deployment_total(name: str, total: Callable[[], Any]) -> dict[str, Any]:
-        """A total over every organization, in health: the operator's in memberships mode."""
-        return {} if auth.memberships else {name: total()}
-
     def purged(last: dict[str, Any] | None) -> dict[str, Any] | None:
         """The last purge as health shows it: in memberships mode when and by what, not how
         many inputs and notes, which are every organization's."""
@@ -98,7 +94,16 @@ def health_details_for(
         as start-up read them, and its organization's own figures. The operator's checks
         (`/api/system/checks`, `server/system.py`) are worked out from this same answer, so
         the two never disagree. `org` is the organization the caller acts for, which its
-        callers checked it has."""
+        callers checked it has. What it reads of the store it reads in one snapshot
+        (`AuditStore.health_figures`)."""
+        capped = cap is not None and principal.kind != "open"
+        figures = store.health_figures(
+            org=org,
+            usage_org=org if principal.kind != "open" else tenancy.DEFAULT_ORG,
+            principal=principal.id if capped else None,
+            # A total over every organization: the operator's in memberships mode, not shown.
+            calls_of=None if auth.memberships else "llm",
+        )
         return {
             # The agent registry is served here (MENDARI_REGISTRY=on, LP-19d): only then.
             **({"registry": True} if registry_on else {}),
@@ -166,7 +171,7 @@ def health_details_for(
             ),
             # When, how many, and by what (None: never); in memberships mode not how many, a
             # total of every organization's (the operator's, ADR-0008).
-            "last_purge": purged(store.last_purge()),
+            "last_purge": purged(figures.last_purge),
             # How new records' input hashes are made: `hmac-sha256:<key id>` under
             # MENDARI_INPUT_HASH_KEY (required in PHI modes hash and encrypt), else `sha256`.
             "input_hash": phi.hash_kind,
@@ -179,12 +184,12 @@ def health_details_for(
             "provider_settings_unused": unused_settings,
             "llm": {
                 **llm.deployment_info(),
-                **deployment_total("calls_today", lambda: store.usage("llm")),
+                **({} if figures.calls_today is None else {"calls_today": figures.calls_today}),
                 "daily_limit": (budget_limits or {}).get("llm"),
             },
             "rate_limits": limiter.describe(request),
             # Automation holds in force for the caller's organization (and the deployment's).
-            "holds": len(store.holds(org)),
+            "holds": figures.holds,
             # The notice people acknowledge before taking data in (mendari.notices).
             "notice": {"version": notices.VERSION, "acknowledgement": acknowledgement},
             # Browser sessions: ended after this long without a request, and at most after.
@@ -197,7 +202,7 @@ def health_details_for(
                 {
                     "principal_quota": {
                         "daily_limit": cap.limit,
-                        "used_today": store.principal_usage(principal.id),
+                        "used_today": figures.principal_used,
                     }
                 }
                 if cap is not None and principal.kind != "open"
@@ -206,9 +211,7 @@ def health_details_for(
             # The caller's organization only: another's usage is its own business.
             "org_quotas": {
                 "daily_limits": org_limits,
-                "used_today": store.org_usage(
-                    org if principal.kind != "open" else tenancy.DEFAULT_ORG
-                ),
+                "used_today": figures.org_used,
             },
         }
 

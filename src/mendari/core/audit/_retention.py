@@ -14,7 +14,19 @@ from mendari.core.audit._base import _now, _scope
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._decisions import _decision, _held_input
 from mendari.core.audit._schema import ERASE_REASONS, PURGE_BATCH, RETENTION_CHAIN, SYSTEM_ID
+from mendari.core.db import Session as _Session
 from mendari.errors import NoteError
+
+
+def _last_purge(db: _Session) -> dict[str, Any] | None:
+    """The last purge's summary, with when it ran (None: none ever did), read in the caller's
+    session."""
+    row = db.one(
+        "SELECT created_at, payload FROM audit_events WHERE decision_id = ? "
+        "ORDER BY seq DESC LIMIT 1",
+        (RETENTION_CHAIN,),
+    )
+    return None if row is None else {"at": row["created_at"], **json.loads(row["payload"])}
 
 
 class _Retention(_Chain):
@@ -165,12 +177,7 @@ class _Retention(_Chain):
     def last_purge(self) -> dict[str, Any] | None:
         """The last purge's summary (`purge`), with when it ran; None if none ever did."""
         with self._db.session(exclusive=False) as db:
-            row = db.one(
-                "SELECT created_at, payload FROM audit_events WHERE decision_id = ? "
-                "ORDER BY seq DESC LIMIT 1",
-                (RETENTION_CHAIN,),
-            )
-        return None if row is None else {"at": row["created_at"], **json.loads(row["payload"])}
+            return _last_purge(db)
 
     def purge_written(self, older_than_days: int) -> int:
         """Retention, with inputs and notes (`purge`): erase the written outputs a grading round

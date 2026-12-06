@@ -684,7 +684,7 @@ def test_the_cli_checks_the_newest_version_of_each_agent(
         checked.append(agent.version)
         return real(store, agent, **kwargs)
 
-    monkeypatch.setattr("mendari.cli.discover", lambda *a, **k: Found())
+    monkeypatch.setattr("mendari.core.registry.discover", lambda *a, **k: Found())
     monkeypatch.setattr(monitoring_module, "monitor", watched)
     AuditStore(tmp_path / "a.db").close()
     assert main(["monitor", "--db", str(tmp_path / "a.db")]) == 0
