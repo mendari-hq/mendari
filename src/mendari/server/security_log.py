@@ -13,7 +13,8 @@ template, `/api/audit/{decision_id}`: never the raw path or its query), `status`
 `Principal.id`: `user:<hash>`, `key:<id>`, `client:<id>`, `ehr:<hash>` (an EHR launch),
 `cds:<id>` (a CDS client's verified token), `open` or `anonymous`), `org`, `ip`,
 `ids` (decision, key, client or approval ids; a grading round's id only, never an item's, an
-assignment's or a grade's), `count`, `latency_ms`, and for an unhandled
+assignment's or a grade's), `count`, `latency_ms`, on an access line `lock_wait_ms` and
+`lock_held_ms` (below), and for an unhandled
 exception its `error` type and `frames` (file, line, function). Never a credential, a token, an
 assertion, a query value, a body, a header, an exception's message or case text: none of them is
 a field. Values are JSON-escaped, so a newline in a claim cannot start a forged line.
@@ -29,7 +30,11 @@ a person can quote it and the line be found.
 (probes) or static files. Where the agent registry is mounted (`MENDARI_REGISTRY=on`, LP-19d),
 one per `/registry/` request too, with the registry's own route template under the mount
 (`/registry/v1/agents/{namespace}/{name}`) and `anonymous` as its actor: the engine reads no
-credential there, and a publisher token is never a field.
+credential there, and a publisher token is never a field. An access line whose request opened
+exclusive sessions says what they waited for the audit chain's lock and held it, in
+milliseconds, summed (`lock_wait_ms`, `lock_held_ms`, ADR-0033: from the server's own clock
+where a decision's record gives it, else from the client's), so that a deployment's log drain
+can sum the lock's share of each second across every instance with no SDK.
 
 **Events**: `auth.signin.ok|refused`, `auth.logout`, `auth.credential.refused` (memberships
 mode adds the reason `no_organization_record`; a CDS client's token refused, `cds_<reason>`,
@@ -125,6 +130,7 @@ from starlette.routing import BaseRoute, Match, Mount
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mendari.core import clock
+from mendari.core.db import LockTimes, timing_the_lock
 from mendari.core.telemetry import UNOBSERVED, Observed, http_method, server_request
 
 LOGGER = "mendari.security"
@@ -143,6 +149,8 @@ FIELDS = (
     "ids",
     "count",
     "latency_ms",
+    "lock_wait_ms",
+    "lock_held_ms",
     "error",
     "frames",
 )
@@ -218,6 +226,8 @@ def event(
     status: int | None = None,
     route: str | None = None,
     latency_ms: int | None = None,
+    lock_wait_ms: float | None = None,
+    lock_held_ms: float | None = None,
     error: str | None = None,
     frames: list[str] | None = None,
 ) -> None:
@@ -235,6 +245,8 @@ def event(
         "count": count,
         "status": status,
         "latency_ms": latency_ms,
+        "lock_wait_ms": lock_wait_ms,
+        "lock_held_ms": lock_held_ms,
         "error": _text(error),
         "frames": frames,
     }
@@ -384,9 +396,10 @@ class RequestLog:
                 traceparent=_traceparent(scope),
                 org=lambda: self.actor(scope)[1],
             )
+        lock = LockTimes()
         try:
             # Inside it, so that it sees the exception as it was raised, before it is replaced.
-            with observed as seen:
+            with observed as seen, timing_the_lock() as lock:
                 try:
                     await self.app(scope, receive, send_with_id)
                 finally:
@@ -406,6 +419,9 @@ class RequestLog:
         finally:
             if logged:
                 actor, org = self.actor(scope)
+                # The chain's lock as the request's exclusive sessions waited for it and held
+                # it, summed (ADR-0033): numbers only, none for a request that took none.
+                took = lock.sessions > 0
                 event(
                     "request",
                     outcome=outcome_of(status),
@@ -413,6 +429,8 @@ class RequestLog:
                     actor=actor,
                     org=org,
                     latency_ms=round((clock.perf_counter() - started) * 1000),
+                    lock_wait_ms=round(lock.wait_ms, 3) if took else None,
+                    lock_held_ms=round(lock.held_ms, 3) if took else None,
                 )
             _request.reset(token)
 

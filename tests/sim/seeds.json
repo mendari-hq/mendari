@@ -2,18 +2,18 @@
   "format": "mendari-sim-seeds/1",
   "about": "The seeds the simulator's tests run (tests/test_simulator.py, tests/test_simulator_faults.py), each with its plan (tests/sim/simulator.py, PLANS). A seed is a whole run: the same seed interleaves the same workers at the same places and writes the same chain, on SQLite and on Postgres. `replay`: runs held to be the same each time. `hold_faults`: for each of the three live hold faults of 0.3.0 (ADR-0031), a run whose first passed hold is that fault; once wave E4 closes a fault, its seed must find nothing, and its test is turned to say so. `planted`: for each planted fault (tests/sim/planted.py), a run that finds nothing in unchanged code and finds the fault once it is planted.",
   "replay": [
-    {"plan": "mixed", "seed": 8},
     {"plan": "mixed", "seed": 9},
+    {"plan": "mixed", "seed": 11},
     {"plan": "served", "seed": 4}
   ],
   "hold_faults": {
-    "decide": {"plan": "decide beside holds", "seed": 2},
-    "authorize": {"plan": "ask beside holds", "seed": 2},
-    "cache": {"plan": "two instances", "seed": 15},
-    "forgetting": {"plan": "two workers an instance", "seed": 588}
+    "decide": {"plan": "decide beside holds", "seed": 0},
+    "authorize": {"plan": "ask beside holds", "seed": 3},
+    "cache": {"plan": "two instances", "seed": 24},
+    "forgetting": {"plan": "two workers an instance", "seed": 98}
   },
   "planted": {
-    "PF-1": {"plan": "reviews", "seed": 0},
+    "PF-1": {"plan": "reviews", "seed": 1},
     "PF-2": {"plan": "reviews", "seed": 6},
     "PF-3": {"plan": "reviews", "seed": 6},
     "PF-4": {"plan": "reviews", "seed": 6},

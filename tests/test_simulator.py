@@ -411,6 +411,22 @@ def test_a_commit_that_ran_out_of_time_is_tried_again_on_the_runs_clock(
     ]
 
 
+def test_a_write_cut_once_sent_is_looked_up_and_answered_as_recorded(
+    folders: list[Path], tmp_path: Path
+) -> None:
+    """On Postgres a decision's write and its `COMMIT` go in one round trip (ADR-0033). Cut
+    once sent, as the server completes it, the record looks the write up by its transaction's
+    id and is answered as recorded, on its first try: the model, told at the commit, holds each
+    answer to what the store holds."""
+    plan = Plan(workers=2, ops=3, weights={"decide": 1}, kinds={"refill": 1}, cut=1000)
+    run = run_on("postgres", tmp_path, folders, 1, plan)
+    assert run.findings == [] and len(run.rows) == 6
+    assert sum(line.endswith("once sent") for line in run.log) == 6
+    # Each reached the cut once: none was tried again.
+    assert all(op.reached["db.commit.sent"] == 1 for op in run.ops)
+    assert all(op.error is None and op.answer.id in run.rows for op in run.ops)
+
+
 @pytest.mark.parametrize("kind", BACKENDS)
 def test_a_commit_that_failed_keeps_nothing_and_its_caller_is_told(
     kind: str, folders: list[Path], tmp_path: Path

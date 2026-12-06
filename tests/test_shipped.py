@@ -438,9 +438,12 @@ def _recorded_events() -> set[str]:
     for path in (ROOT / "src" / "mendari").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute | ast.Name):
-                # A store's method, or the registry's own `record_event` (`hub/registry.py`).
+                # A store's method, or the registry's own `record_event` (`hub/registry.py`); an
+                # event laid out to be chained later in its write (`_chained`, ADR-0033).
                 called = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
-                position = {"_append": 2, "_append_many": 1, "record_event": 1}.get(called)
+                position = {"_append": 2, "_append_many": 1, "record_event": 1, "_chained": 0}.get(
+                    called
+                )
                 if position is not None and len(node.args) > position:
                     event = node.args[position]
                     if isinstance(event, ast.Constant):

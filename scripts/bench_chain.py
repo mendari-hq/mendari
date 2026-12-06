@@ -18,9 +18,17 @@ every decision is automated, as a deployment's are, and measures:
   and its commit, on a warm server and one caller: counted in the server
   (`tests/support/round_trips.py`) and, where a proxy is in the way, on the wire as well;
 - with **1 caller and with 8**: decisions a second, each caller's latency (p50, p95), how long
-  the chain's lock is held, how long a writer waits for it (the statement that takes it), and
-  how long a session waits for one of the pool's connections;
-- with 8 callers over **2 processes** as well.
+  the chain's lock is held, how long a writer waits for it (the statement that takes it), how
+  long a session waits for one of the pool's connections, and the lock's share of each second
+  (the holds summed over the time measured);
+- with 8 callers over **2 processes** as well;
+- at 0 ms, the **one-machine install's shape** (`deploy/site`: one engine, its 32 decisions at
+  once, `MENDARI_MAX_DECISIONS`): one process and 32 callers, its p95 and the lock's share of
+  each second beside its rate (ADR-0033, point 6). The install keeps 4 of its 32 slots for CDS
+  Hooks (`server/capacity.py`), so the server here has 4 more, and the threads they need
+  (`MENDARI_MAX_DECISIONS`, `MENDARI_THREADS`), and one organization's share is all of them
+  (`MENDARI_MAX_DECISIONS_PER_ORG`): the 32 decide at once, as one organization's callers.
+  Reported, never held: at 0 ms the figures follow the machine's load.
 
 **The delay** is a proxy's (`tests/support/delay_proxy.py`), added once to every round trip, in
 a process of its own. It is measured, never assumed: `round trip` in the table is what one
@@ -103,6 +111,9 @@ ROUTINE = "ex-01"  # a routine refill: automated when a live agent service answe
 DELAYS_MS = (0.0, 1.0, 5.0)
 CALLERS = (1, 8)
 PROCESSES = (1, 2)
+# The one-machine install's shape (deploy/site/docker-compose.yml, MENDARI_MAX_DECISIONS): one
+# process, this many callers, the database 0 ms away. Reported only.
+INSTALL_CALLERS = 32
 # Decisions made before any is measured, on each server: its pool's connections, what it reads
 # once. Then the decisions counted one by one for their round trips.
 WARM, COUNTED = 6, 5
@@ -427,6 +438,9 @@ def _load(
     took = sorted(latency for each in latencies for latency in each)
     taken = [server.take() for server in servers]
     held = sorted(value for each in taken for value in each["held"])
+    # The chain's lock is held by one session at a time: its holds summed, over the time
+    # measured, are the share of each second it was held.
+    lock_share = round(sum(held) / elapsed, 3) if elapsed > 0 else 0.0
     lock_wait = sorted(value for each in taken for value in each["lock_wait"])
     queued = sorted(value for each in taken for value in each["queued"])
     return {
@@ -437,10 +451,19 @@ def _load(
         "lock_held_ms": _spread_ms(held),
         "lock_wait_ms": _spread_ms(lock_wait),
         "pool_wait_ms": _spread_ms(queued),
+        "lock_share": lock_share,
         "round_trips_per_decision": round(
             sum(each["round_trips"] for each in taken) / max(1, len(took)), 2
         ),
     }
+
+
+def callers_of(processes: int, delay_ms: float) -> tuple[int, ...]:
+    """The numbers of callers a setting measures: 1 and 8 on one process, 8 on two, and on one
+    process with no delay the one-machine install's shape as well (`INSTALL_CALLERS`)."""
+    if processes > 1:
+        return CALLERS[-1:]
+    return CALLERS + (() if delay_ms else (INSTALL_CALLERS,))
 
 
 def _percentile(ordered: Sequence[float], part: float) -> float:
@@ -530,7 +553,7 @@ def _measure(
                     row["round_trips"] = min(counted, key=lambda each: each["decision"])
                 if wire is not None:
                     wire.reset()  # what it adds, over this row's callers alone
-                for callers in CALLERS if processes == 1 else CALLERS[-1:]:
+                for callers in callers_of(processes, delay_ms):
                     row["callers"][str(callers)] = _load(servers, key, body, callers, seconds)
                 if wire is not None:
                     added = wire.counts().added
@@ -560,6 +583,10 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
         targets["pooler"] = args.pooler_url
     runs: list[list[dict[str, Any]]] = []
     load: list[list[float]] = []  # the machine's one-minute load as each run began and ended
+    from mendari.server.capacity import CDS_SLOTS
+    from mendari.settings import THREADS_KEPT
+
+    slots = INSTALL_CALLERS + CDS_SLOTS  # the install's 32 decide at once beside CDS's own
     with tempfile.TemporaryDirectory(prefix="mendari-bench-") as folder, ExitStack() as stack:
         logs = Path(folder)
         env = {
@@ -569,6 +596,10 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             "MENDARI_PHI_KEY": base64.b64encode(os.urandom(32)).decode(),
             "MENDARI_INPUT_HASH_KEY": base64.b64encode(os.urandom(32)).decode(),
             "MENDARI_RATE_LIMITS": RATE_LIMITS,
+            # The install's 32 decisions at once, one organization's here (INSTALL_CALLERS).
+            "MENDARI_MAX_DECISIONS": str(slots),
+            "MENDARI_THREADS": str(slots + THREADS_KEPT),
+            "MENDARI_MAX_DECISIONS_PER_ORG": str(INSTALL_CALLERS),
             **stack.enter_context(_agent_service(logs)),
         }
         for run in range(args.runs):
@@ -704,7 +735,7 @@ def merge(taken: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 HEAD = (
     "target  delay  added  round trip  proc  round trips   callers  decisions/s    p50 ms    "
-    "p95 ms  lock held p50/p95  lock wait p50/p95  pool wait p50/p95"
+    "p95 ms  lock held p50/p95  lock wait p50/p95  pool wait p50/p95  lock share"
 )
 
 
@@ -731,7 +762,7 @@ def _show(row: dict[str, Any] | None) -> None:
         print(
             f"{lead}   {callers:>7}  {got['decisions_per_s']:11.1f}  {got['p50_ms']:8.1f}  "
             f"{got['p95_ms']:8.1f}  {pair('lock_held_ms')}  {pair('lock_wait_ms')}  "
-            f"{pair('pool_wait_ms')}",
+            f"{pair('pool_wait_ms')}  {got.get('lock_share', 0.0):10.3f}",
             flush=True,
         )
         lead = " " * len(lead)

@@ -30,7 +30,7 @@
     "mendari.core.audit._accounts:_Accounts.set_membership_roles": 6,
     "mendari.core.audit._base:_Base.__init__ [open]": 8,
     "mendari.core.audit._decisions:_Decisions.chain_input_reads": 3,
-    "mendari.core.audit._decisions:_Decisions.record": 22,
+    "mendari.core.audit._decisions:_Decisions.record": 1,
     "mendari.core.audit._decisions:_Decisions.reveal_inputs": 3,
     "mendari.core.audit._feedback:_Feedback.record_card_feedback": 4,
     "mendari.core.audit._feedback:_Feedback.record_feedback": 7,

@@ -152,6 +152,23 @@ def test_every_response_carries_a_request_id_and_errors_repeat_it(
     ]
 
 
+def test_an_access_line_says_how_long_its_request_waited_for_and_held_the_chain_s_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ADR-0033: the chain's lock as the request's exclusive sessions waited for it and held
+    it, summed, in milliseconds, numbers only; a request that took no exclusive session says
+    neither. A log drain can sum them with no SDK."""
+    client = TestClient(create_app(db_path=tmp_path / "a.db"))
+    capsys.readouterr()
+    client.post(DECIDE, json=message("Synthetic: a refill of my inhaler, please."))
+    client.get("/api/no/such/route")
+    decided, missing = [line for line in logged(capsys) if line["event"] == "request"]
+    assert decided["status"] == 200 and missing["status"] == 404
+    assert isinstance(decided["lock_wait_ms"], float) and decided["lock_wait_ms"] >= 0
+    assert isinstance(decided["lock_held_ms"], float) and decided["lock_held_ms"] > 0
+    assert "lock_wait_ms" not in missing and "lock_held_ms" not in missing
+
+
 @pytest.mark.parametrize(
     ("headers", "params", "event", "reason", "status"),
     [

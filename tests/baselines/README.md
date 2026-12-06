@@ -51,15 +51,19 @@ least 5%; one whose runs spread wider than 15% is not steady, and is reported on
 figures are. A check measures the median of three runs, so that one run's dip on a shared
 machine is not read as the code's.
 
-- **This machine** (`bench_chain.json`: five runs taken apart over 26 minutes at a load of 2 to
-  7, by fix 10, merged again by fix 11 with each figure's own tolerance). At 1 ms the eight-caller
-  figures, which the chain's lock bounds, pass a fall of 6% and 7% straight, 5% through
-  PgBouncer; at 5 ms the eight-caller figures 7%, one caller 10% straight and 11% through
-  PgBouncer. One caller at 1 ms (its runs 22% and 24% apart) is reported only.
+- **This machine** (`bench_chain.json`: ADR-0033's stage 1, one measurement of five runs,
+  `--runs 5`, over 17 minutes at a load of 4.7 to 6.2 on 2026-12-06, with the one-machine
+  install's shape at 0 ms; a first measurement, at loads of 6 to 17, spread up to 24% at 1 ms
+  and was set aside). At 1 and 5 ms every eight-caller figure passes a fall of 5%, straight and
+  through PgBouncer, on one process or two (their runs 0.7% to 1.3% apart); one caller 7% at
+  1 ms, and at 5 ms 6% straight and 5% through PgBouncer. Main's before it: five runs taken
+  apart over 26 minutes at a load of 2 to 7 (fix 10, merged again by fix 11).
 - **CI** (`bench_chain_ci.json`: nine runs of the `round-trips` job on this branch's code, merged
   with `--floor 0.13`). At 5 ms every figure passes a fall of 13%: its nine runs agree within 4%
   to 8%, but a day's twenty measurements of the job, every branch's, spread up to 12.1% at 5 ms,
   since each run is a different runner. At 1 ms no figure is held: on four processors its runs
   spread 17% to 28% (up to 55% over the twenty), and are reported. So CI catches a change that
   slows the chain's lock by more than 13% at 5 ms; this machine's check, the smaller ones and
-  those at 1 ms.
+  those at 1 ms. Until the job's own runs of ADR-0033's stage 1 are merged into it, it holds
+  main's code before stage 1, without the install's shape: stage 1 makes fewer round trips and
+  more decisions a second than it holds, which the check lets pass and reports as a gain to keep.

@@ -192,18 +192,31 @@ class _Base(RateBuckets):
         rotation would leave behind."""
         if self.phi.mode != "encrypt":
             return
-        current = key_id(self.phi.key)
-        if db.one("SELECT name FROM settings WHERE name = ?", (RETIRED + current,)):
-            raise MendariError(
-                f"This deployment's PHI key {current} was retired by a key rotation: deploy the "
-                "current MENDARI_PHI_KEY (the retired one belongs in MENDARI_PHI_READ_KEYS)."
-            )
+        if db.one("SELECT name FROM settings WHERE name = ?", (RETIRED + key_id(self.phi.key),)):
+            raise self._retired()
+
+    def _retired(self) -> MendariError:
+        """The refusal of a write that would seal under this deployment's key, which a rotation
+        retired (`_refuse_retired`)."""
+        return MendariError(
+            f"This deployment's PHI key {key_id(self.phi.key)} was retired by a key rotation: "
+            "deploy the current MENDARI_PHI_KEY (the retired one belongs in "
+            "MENDARI_PHI_READ_KEYS)."
+        )
 
     def _refuse_plaintext(self, db: _Session) -> None:
         if self.phi.mode != "off":
             return
+        self._refuse_marked(self._protected_on(db) if self.protected is None else None)
+
+    def _refuse_marked(self, protected: str | None) -> None:
+        """`_refuse_plaintext` with the database's mark already read in the caller's transaction
+        (`protected`: its value, None for none): remembered while none was, and a write under
+        mode `off` refused once one is."""
+        if self.phi.mode != "off":
+            return
         if self.protected is None:
-            self.protected = self._protected_on(db)
+            self.protected = protected
         if self.protected:
             raise MendariError(
                 f"This database is protected (first kept under PHI mode {self.protected}): run "
@@ -218,14 +231,7 @@ class _Base(RateBuckets):
         process may set it)."""
         if self.phi.mode != "off":
             return
-        if self.protected is None:
-            self.protected = self._protected()
-        if self.protected:
-            raise MendariError(
-                f"This database is protected (first kept under PHI mode {self.protected}): run "
-                "with the deployment's PHI mode, hash or encrypt, and its keys. A protected "
-                "database never takes plaintext again."
-            )
+        self._refuse_marked(self._protected() if self.protected is None else None)
 
     @property
     def backend(self) -> str:

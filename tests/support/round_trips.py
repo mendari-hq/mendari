@@ -4,13 +4,17 @@ opened, and what each exclusive session ran between taking the chain's lock and 
 
 **A round trip** is one request sent and its answer waited for. psycopg does that in one place:
 it flushes what it queued and reads until the server is ready again (`psycopg.generators`:
-`execute`, and `send` for a stream). Everything it sends outside pipeline and COPY mode, which
-Mendari does not use, goes through there, so a `BEGIN`, a `COMMIT`, the pool's check of the
-connection it hands out and a statement count one each, as they do on the wire, and a script of
-several statements sent at once counts one. Opening a connection is no round trip but a
-handshake of several exchanges: connections opened are counted apart (`connections`).
-`tests/test_round_trips.py` holds the count to the wire: a proxy between psycopg and Postgres
-(`tests/support/delay_proxy.py`) sees as many client turns for the same work.
+`execute`, and `send` for a stream). Everything it sends outside pipeline and COPY mode (Mendari
+uses no COPY) goes through there, so a `BEGIN`, a `COMMIT`, the pool's check of the connection
+it hands out and a statement count one each, as they do on the wire, and a script of several
+statements sent at once counts one. **A pipeline** (`Connection.pipeline`: a decision's record
+sends its write and `COMMIT` in one, ADR-0033) is one round trip too, however many statements it
+carries, since one Sync ends it and nothing is answered before it: it is counted as its block
+ends, and what psycopg sends inside it is not counted again. Opening a connection is no round
+trip but a handshake of several exchanges: connections opened are counted apart
+(`connections`). `tests/test_round_trips.py` holds the count to the wire: a proxy between
+psycopg and Postgres (`tests/support/delay_proxy.py`) sees as many client turns for the same
+work.
 
 **A session** is one use of `mendari.core.db.PostgresBackend`: `session` (exclusive or not),
 `snapshot`, `ping`, and the open itself (`open`), which makes or checks the store's schema
@@ -21,7 +25,9 @@ under the chain's lock, or in one snapshot when read-only. Each is counted in th
 - `statements`: what the caller ran. In an exclusive session these are the statements between
   taking the lock and the commit, the figure the baselines hold down;
 - `closing`: `COMMIT` or `ROLLBACK`. The lock is held until it is answered, so an exclusive
-  session holds the lock for `statements + 1` round trips.
+  session holds the lock for `statements + 1` round trips, or fewer where a pipeline carried
+  several of them, `COMMIT` among them, in one (`shared`: the statements that rode in a round
+  trip another of them counted; `held_trips`).
 
 An open has no context manager of the backend's to mark its parts, so they are read from its
 shape: its statements start with `check_baseline`, the first thing an open runs once it has its
@@ -86,6 +92,8 @@ class SessionTrips:
     opening: int = 0
     statements: int = 0
     closing: int = 0
+    # Of those, the ones a pipeline sent in a round trip that another of its statements counts.
+    shared: int = 0
     # Its statements could run: it had its connection, its transaction and, exclusive, the lock.
     entered: bool = False
     asked: float = 0.0  # perf_counter() readings from here on
@@ -101,7 +109,13 @@ class SessionTrips:
 
     @property
     def round_trips(self) -> int:
-        return self.opening + self.statements + self.closing
+        return self.opening + self.statements + self.closing - self.shared
+
+    @property
+    def held_trips(self) -> int:
+        """The round trips an exclusive session holds the chain's lock for: its statements and
+        its commit, less what a pipeline sent together."""
+        return self.statements + self.closing - self.shared
 
     @property
     def key(self) -> str:
@@ -171,6 +185,8 @@ class RoundTrips:
         # For each site that opened an exclusive session, the most statements one of them ran
         # between taking the lock and the commit (`SessionTrips.key` -> statements).
         self.sites: dict[str, int] = {}
+        # The statements queued in each pipeline under way: (thread, connection) -> statements.
+        self._pipelines: dict[tuple[int, int], list[str]] = {}
 
     @contextmanager
     def measure(self) -> Iterator[Measured]:
@@ -261,9 +277,50 @@ class RoundTrips:
             session.closing += 1
             session.released = answered
 
+    def _pipelined(self, connection: Any, statement: str) -> None:
+        """A statement queued in the pipeline under way on `connection`, on this thread."""
+        with self._guard:
+            self._pipelines.setdefault((threading.get_ident(), id(connection)), []).append(
+                statement
+            )
+
+    def _pipeline_trip(self, connection: Any, answered: float) -> None:
+        """The pipeline on `connection` ended: one round trip, which carried each statement
+        queued in it (none: its Sync alone, counted as one statement). A `COMMIT` or `ROLLBACK`
+        among them is the session's closing, answered with the pipeline; the others are its
+        statements."""
+        key = (threading.get_ident(), id(connection))
+        with self._guard:
+            queued = self._pipelines.pop(key, [])
+            self.round_trips += 1
+        session = self._by_connection.get(key)
+        if session is None:
+            session = getattr(self._local, "opening", None)
+        if session is None:
+            with self._guard:
+                self.outside += 1
+            return
+        session._last_answered = answered
+        ends = sum(1 for statement in queued if _ends(statement))
+        ran = len(queued) - ends if queued else 1
+        if session._phase == _OPENING:
+            session.opening += ran + ends
+        else:
+            session.statements += ran
+            session.closing += ends
+        session.shared += ran + ends - 1
+        if ends:
+            session.released = answered
+            session._phase = _CLOSING
+
     def _connected(self) -> None:
         with self._guard:
             self.connections += 1
+
+
+def _ends(statement: str) -> bool:
+    """Whether a statement ends its transaction: `COMMIT` or `ROLLBACK`."""
+    return statement.strip().rstrip(";").strip().upper() in ("COMMIT", "ROLLBACK")
 
 
 def _site() -> str:
@@ -322,11 +379,15 @@ def _replace(owner: Any, name: str, value: Any) -> None:
 
 
 def _wrap_wire(counter: RoundTrips) -> None:
-    """psycopg's own turn-arounds, wherever one of its modules holds them by name."""
+    """psycopg's own turn-arounds, wherever one of its modules holds them by name, but inside a
+    pipeline, which is one round trip, counted as its block ends; and the statements queued in a
+    pipeline, by the connection it is on."""
     for name in ("execute", "send"):
         original = getattr(generators, name)
 
         def counted(connection: Any, original: Any = original) -> Any:
+            if connection.pipeline_status:  # the pipeline's own round trip (`_pipeline_trip`)
+                return (yield from original(connection))
             sent = time.perf_counter()
             try:
                 return (yield from original(connection))
@@ -352,6 +413,28 @@ def _wrap_wire(counter: RoundTrips) -> None:
     _replace(psycopg, "connect", connected(psycopg.connect))
     method = vars(psycopg.Connection)["connect"].__func__
     _replace(psycopg.Connection, "connect", classmethod(connected(method)))
+
+    pipeline = vars(psycopg.Connection)["pipeline"]
+
+    @contextmanager
+    def counted_pipeline(self: Any, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        connection = self.pgconn
+        try:
+            with pipeline(self, *args, **kwargs) as made:
+                yield made
+        finally:
+            counter._pipeline_trip(connection, time.perf_counter())
+
+    execute = vars(psycopg.Cursor)["execute"]
+
+    def counted_execute(self: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+        if self._conn._pipeline is not None:
+            text = query.decode() if isinstance(query, bytes) else str(query)
+            counter._pipelined(self._conn.pgconn, text)
+        return execute(self, query, *args, **kwargs)
+
+    _replace(psycopg.Connection, "pipeline", counted_pipeline)
+    _replace(psycopg.Cursor, "execute", counted_execute)
 
 
 def _wrap_backend(counter: RoundTrips) -> None:

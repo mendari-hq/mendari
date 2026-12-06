@@ -97,6 +97,8 @@ BUDGET = ("core/decision.py", "acquire")
 BOUNDARIES = {
     ("mcp.py", "_call"): "a tool's error for the MCP client, in Mendari's words: try again",
     ("install.py", "main"): "the installer's last word: one line on stderr and exit 1",
+    ("core/db.py", "outcome"): "a cut COMMIT's fate not told (ADR-0033): never `Unavailable`, "
+    "which says nothing was kept, but None, and the cut's own driver's error stands",
 }
 
 

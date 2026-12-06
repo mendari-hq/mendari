@@ -1,33 +1,33 @@
 {
   "format": "mendari-bench-chain/1",
-  "taken": "2026-12-04T15:21:28Z",
+  "taken": "2026-12-06T18:32:00Z",
   "machine": {
     "system": "Darwin 24.6.0 arm64",
     "cpus": 10,
     "python": "3.12.12",
     "psycopg": "3.3.6",
-    "commit": "746ab009"
+    "commit": "4c39222c"
   },
   "load": [
     [
-      1.8,
-      2.4
+      6.0,
+      5.5
     ],
     [
-      2.1,
-      3.3
+      5.5,
+      6.0
     ],
     [
-      2.3,
-      3.2
+      6.0,
+      4.7
     ],
     [
-      2.0,
-      3.5
+      4.7,
+      5.1
     ],
     [
-      3.0,
-      7.2
+      5.1,
+      6.2
     ]
   ],
   "runs": 5,
@@ -38,491 +38,559 @@
       "target": "direct",
       "delay_ms": 0.0,
       "processes": 1,
-      "round_trip_ms": 0.304,
+      "round_trip_ms": 0.321,
       "callers": {
         "1": {
-          "decisions": 563,
-          "decisions_per_s": 70.37,
-          "p50_ms": 13.957,
-          "p95_ms": 15.211,
+          "decisions": 804,
+          "decisions_per_s": 100.45,
+          "p50_ms": 9.294,
+          "p95_ms": 13.801,
           "lock_held_ms": {
-            "p50": 4.543,
-            "p95": 4.98
+            "p50": 1.135,
+            "p95": 1.44
           },
           "lock_wait_ms": {
-            "p50": 0.328,
-            "p95": 0.409
-          },
-          "pool_wait_ms": {
-            "p50": 0.027,
-            "p95": 0.054
-          },
-          "round_trips_per_decision": 29.05,
-          "decisions_per_s_runs": [
-            70.27,
-            72.17,
-            70.86,
-            65.67,
-            70.37
-          ]
-        },
-        "8": {
-          "decisions": 1224,
-          "decisions_per_s": 152.35,
-          "p50_ms": 51.8,
-          "p95_ms": 56.655,
-          "lock_held_ms": {
-            "p50": 6.227,
-            "p95": 7.211
-          },
-          "lock_wait_ms": {
-            "p50": 5.695,
-            "p95": 6.923
-          },
-          "pool_wait_ms": {
-            "p50": 0.037,
-            "p95": 25.096
-          },
-          "round_trips_per_decision": 29.05,
-          "decisions_per_s_runs": [
-            146.87,
-            152.35,
-            148.6,
-            153.88,
-            157.06
-          ]
-        }
-      },
-      "round_trips": {
-        "decision": 29,
-        "sessions": 5,
-        "under_lock": 10
-      }
-    },
-    {
-      "target": "direct",
-      "delay_ms": 0.0,
-      "processes": 2,
-      "round_trip_ms": 0.304,
-      "callers": {
-        "8": {
-          "decisions": 1456,
-          "decisions_per_s": 181.26,
-          "p50_ms": 43.736,
-          "p95_ms": 47.974,
-          "lock_held_ms": {
-            "p50": 5.38,
-            "p95": 6.03
-          },
-          "lock_wait_ms": {
-            "p50": 15.77,
-            "p95": 17.524
-          },
-          "pool_wait_ms": {
-            "p50": 0.035,
-            "p95": 11.831
-          },
-          "round_trips_per_decision": 29.05,
-          "decisions_per_s_runs": [
-            174.18,
-            181.26,
-            172.55,
-            181.72,
-            184.18
-          ]
-        }
-      }
-    },
-    {
-      "target": "direct",
-      "delay_ms": 1.0,
-      "processes": 1,
-      "round_trip_ms": 1.428,
-      "callers": {
-        "1": {
-          "decisions": 161,
-          "decisions_per_s": 20.06,
-          "p50_ms": 46.565,
-          "p95_ms": 59.928,
-          "lock_held_ms": {
-            "p50": 16.877,
-            "p95": 20.565
-          },
-          "lock_wait_ms": {
-            "p50": 1.457,
-            "p95": 1.651
-          },
-          "pool_wait_ms": {
-            "p50": 0.03,
-            "p95": 0.158
-          },
-          "round_trips_per_decision": 29.07,
-          "decisions_per_s_runs": [
-            16.83,
-            21.1,
-            21.28,
-            20.06,
-            17.47
-          ],
-          "tolerance": null
-        },
-        "8": {
-          "decisions": 471,
-          "decisions_per_s": 57.91,
-          "p50_ms": 136.723,
-          "p95_ms": 143.279,
-          "lock_held_ms": {
-            "p50": 16.99,
-            "p95": 17.798
-          },
-          "lock_wait_ms": {
-            "p50": 15.486,
-            "p95": 16.345
-          },
-          "pool_wait_ms": {
-            "p50": 0.032,
-            "p95": 76.074
-          },
-          "round_trips_per_decision": 29.08,
-          "decisions_per_s_runs": [
-            56.33,
-            58.21,
-            57.91,
-            59.24,
-            57.08
-          ],
-          "tolerance": 0.06
-        }
-      },
-      "round_trips": {
-        "decision": 29,
-        "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
-      },
-      "added_ms": {
-        "mean": 1.008,
-        "p95": 1.016
-      }
-    },
-    {
-      "target": "direct",
-      "delay_ms": 1.0,
-      "processes": 2,
-      "round_trip_ms": 1.428,
-      "callers": {
-        "8": {
-          "decisions": 474,
-          "decisions_per_s": 58.38,
-          "p50_ms": 136.252,
-          "p95_ms": 140.097,
-          "lock_held_ms": {
-            "p50": 16.972,
-            "p95": 17.573
-          },
-          "lock_wait_ms": {
-            "p50": 49.499,
-            "p95": 50.992
-          },
-          "pool_wait_ms": {
-            "p50": 0.033,
-            "p95": 41.562
-          },
-          "round_trips_per_decision": 29.07,
-          "decisions_per_s_runs": [
-            56.88,
-            56.18,
-            58.38,
-            59.62,
-            59.85
-          ],
-          "tolerance": 0.07
-        }
-      },
-      "added_ms": {
-        "mean": 1.008,
-        "p95": 1.013
-      }
-    },
-    {
-      "target": "direct",
-      "delay_ms": 5.0,
-      "processes": 1,
-      "round_trip_ms": 5.479,
-      "callers": {
-        "1": {
-          "decisions": 45,
-          "decisions_per_s": 5.62,
-          "p50_ms": 181.497,
-          "p95_ms": 189.658,
-          "lock_held_ms": {
-            "p50": 65.546,
-            "p95": 67.319
-          },
-          "lock_wait_ms": {
-            "p50": 5.609,
-            "p95": 5.762
-          },
-          "pool_wait_ms": {
-            "p50": 0.091,
-            "p95": 0.189
-          },
-          "round_trips_per_decision": 29.33,
-          "decisions_per_s_runs": [
-            5.62,
-            6.0,
-            5.99,
-            5.52,
-            5.46
-          ],
-          "tolerance": 0.1
-        },
-        "8": {
-          "decisions": 135,
-          "decisions_per_s": 15.9,
-          "p50_ms": 491.518,
-          "p95_ms": 528.255,
-          "lock_held_ms": {
-            "p50": 61.311,
-            "p95": 65.659
-          },
-          "lock_wait_ms": {
-            "p50": 55.822,
-            "p95": 60.709
-          },
-          "pool_wait_ms": {
-            "p50": 0.033,
-            "p95": 278.335
-          },
-          "round_trips_per_decision": 29.12,
-          "decisions_per_s_runs": [
-            15.15,
-            15.93,
-            15.93,
-            15.9,
-            14.94
-          ],
-          "tolerance": 0.07
-        }
-      },
-      "round_trips": {
-        "decision": 29,
-        "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
-      },
-      "added_ms": {
-        "mean": 5.02,
-        "p95": 5.037
-      }
-    },
-    {
-      "target": "direct",
-      "delay_ms": 5.0,
-      "processes": 2,
-      "round_trip_ms": 5.479,
-      "callers": {
-        "8": {
-          "decisions": 136,
-          "decisions_per_s": 16.02,
-          "p50_ms": 492.432,
-          "p95_ms": 499.128,
-          "lock_held_ms": {
-            "p50": 61.429,
-            "p95": 62.66
-          },
-          "lock_wait_ms": {
-            "p50": 179.071,
-            "p95": 182.027
-          },
-          "pool_wait_ms": {
-            "p50": 0.037,
-            "p95": 155.186
-          },
-          "round_trips_per_decision": 29.24,
-          "decisions_per_s_runs": [
-            16.07,
-            16.02,
-            16.08,
-            15.09,
-            15.11
-          ],
-          "tolerance": 0.07
-        }
-      },
-      "added_ms": {
-        "mean": 5.01,
-        "p95": 5.018
-      }
-    },
-    {
-      "target": "pooler",
-      "delay_ms": 0.0,
-      "processes": 1,
-      "round_trip_ms": 0.316,
-      "callers": {
-        "1": {
-          "decisions": 516,
-          "decisions_per_s": 64.45,
-          "p50_ms": 15.546,
-          "p95_ms": 17.589,
-          "lock_held_ms": {
-            "p50": 5.085,
-            "p95": 5.659
-          },
-          "lock_wait_ms": {
-            "p50": 0.374,
-            "p95": 0.45
+            "p50": 0.439,
+            "p95": 0.528
           },
           "pool_wait_ms": {
             "p50": 0.028,
-            "p95": 0.055
+            "p95": 0.057
           },
-          "round_trips_per_decision": 29.05,
+          "lock_share": 0.119,
+          "round_trips_per_decision": 19.05,
           "decisions_per_s_runs": [
-            63.28,
-            66.77,
-            64.45,
-            66.46,
-            58.68
+            95.69,
+            102.58,
+            97.51,
+            106.73,
+            100.45
           ]
         },
         "8": {
-          "decisions": 1132,
-          "decisions_per_s": 140.8,
-          "p50_ms": 56.152,
-          "p95_ms": 61.323,
+          "decisions": 1750,
+          "decisions_per_s": 218.23,
+          "p50_ms": 36.235,
+          "p95_ms": 42.905,
           "lock_held_ms": {
-            "p50": 6.774,
-            "p95": 7.757
+            "p50": 2.459,
+            "p95": 3.793
           },
           "lock_wait_ms": {
-            "p50": 6.194,
-            "p95": 7.374
+            "p50": 1.567,
+            "p95": 3.928
           },
           "pool_wait_ms": {
-            "p50": 0.035,
-            "p95": 28.237
+            "p50": 0.876,
+            "p95": 3.053
           },
-          "round_trips_per_decision": 29.05,
+          "lock_share": 0.555,
+          "round_trips_per_decision": 19.06,
           "decisions_per_s_runs": [
-            138.05,
-            141.67,
-            137.77,
-            140.8,
-            144.04
+            216.66,
+            219.76,
+            218.23,
+            218.7,
+            207.52
+          ]
+        },
+        "32": {
+          "decisions": 1711,
+          "decisions_per_s": 211.11,
+          "p50_ms": 149.316,
+          "p95_ms": 170.937,
+          "lock_held_ms": {
+            "p50": 2.606,
+            "p95": 4.203
+          },
+          "lock_wait_ms": {
+            "p50": 1.736,
+            "p95": 4.227
+          },
+          "pool_wait_ms": {
+            "p50": 27.695,
+            "p95": 34.441
+          },
+          "lock_share": 0.577,
+          "round_trips_per_decision": 19.09,
+          "decisions_per_s_runs": [
+            211.66,
+            211.11,
+            210.75,
+            211.87,
+            206.01
           ]
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10
+        "under_lock": 1
       }
     },
     {
-      "target": "pooler",
+      "target": "direct",
       "delay_ms": 0.0,
       "processes": 2,
-      "round_trip_ms": 0.316,
+      "round_trip_ms": 0.321,
       "callers": {
         "8": {
-          "decisions": 1275,
-          "decisions_per_s": 158.64,
-          "p50_ms": 49.931,
-          "p95_ms": 53.928,
+          "decisions": 2652,
+          "decisions_per_s": 330.79,
+          "p50_ms": 23.438,
+          "p95_ms": 28.742,
           "lock_held_ms": {
-            "p50": 6.155,
-            "p95": 6.733
+            "p50": 2.021,
+            "p95": 2.849
           },
           "lock_wait_ms": {
-            "p50": 18.072,
-            "p95": 19.262
+            "p50": 1.447,
+            "p95": 3.839
           },
           "pool_wait_ms": {
-            "p50": 0.034,
-            "p95": 12.984
+            "p50": 0.04,
+            "p95": 0.338
           },
-          "round_trips_per_decision": 29.05,
+          "lock_share": 0.703,
+          "round_trips_per_decision": 19.05,
           "decisions_per_s_runs": [
-            157.22,
-            160.24,
-            158.64,
-            156.54,
-            164.88
+            329.48,
+            334.65,
+            330.79,
+            327.97,
+            335.1
           ]
         }
       }
     },
     {
-      "target": "pooler",
+      "target": "direct",
       "delay_ms": 1.0,
       "processes": 1,
-      "round_trip_ms": 1.495,
+      "round_trip_ms": 1.512,
       "callers": {
         "1": {
-          "decisions": 146,
-          "decisions_per_s": 18.19,
-          "p50_ms": 54.88,
-          "p95_ms": 63.695,
+          "decisions": 193,
+          "decisions_per_s": 24.05,
+          "p50_ms": 42.794,
+          "p95_ms": 47.376,
           "lock_held_ms": {
-            "p50": 18.847,
-            "p95": 21.28
+            "p50": 3.281,
+            "p95": 4.246
           },
           "lock_wait_ms": {
-            "p50": 1.541,
-            "p95": 1.691
+            "p50": 1.78,
+            "p95": 2.168
           },
           "pool_wait_ms": {
-            "p50": 0.052,
-            "p95": 0.136
+            "p50": 0.099,
+            "p95": 0.201
           },
-          "round_trips_per_decision": 29.08,
+          "lock_share": 0.08,
+          "round_trips_per_decision": 19.08,
           "decisions_per_s_runs": [
-            18.19,
-            21.43,
-            20.58,
-            17.33,
-            17.12
+            25.56,
+            23.98,
+            24.05,
+            24.23,
+            23.91
           ],
-          "tolerance": null
+          "tolerance": 0.07
         },
         "8": {
-          "decisions": 457,
-          "decisions_per_s": 56.16,
-          "p50_ms": 140.792,
-          "p95_ms": 147.099,
+          "decisions": 1248,
+          "decisions_per_s": 155.16,
+          "p50_ms": 50.622,
+          "p95_ms": 58.275,
           "lock_held_ms": {
-            "p50": 17.469,
-            "p95": 18.293
+            "p50": 2.457,
+            "p95": 3.171
           },
           "lock_wait_ms": {
-            "p50": 15.93,
-            "p95": 16.639
+            "p50": 1.624,
+            "p95": 3.416
           },
           "pool_wait_ms": {
-            "p50": 0.03,
-            "p95": 78.845
+            "p50": 3.663,
+            "p95": 6.198
           },
-          "round_trips_per_decision": 29.08,
+          "lock_share": 0.399,
+          "round_trips_per_decision": 19.07,
           "decisions_per_s_runs": [
-            56.16,
-            56.77,
-            55.96,
-            56.93,
-            56.06
+            154.85,
+            154.21,
+            155.16,
+            155.64,
+            155.94
           ],
           "tolerance": 0.05
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
+        "under_lock": 1,
+        "wire": 19
       },
       "added_ms": {
-        "mean": 1.009,
+        "mean": 1.011,
+        "p95": 1.02
+      }
+    },
+    {
+      "target": "direct",
+      "delay_ms": 1.0,
+      "processes": 2,
+      "round_trip_ms": 1.512,
+      "callers": {
+        "8": {
+          "decisions": 1778,
+          "decisions_per_s": 221.4,
+          "p50_ms": 35.35,
+          "p95_ms": 40.537,
+          "lock_held_ms": {
+            "p50": 2.526,
+            "p95": 3.121
+          },
+          "lock_wait_ms": {
+            "p50": 1.905,
+            "p95": 4.273
+          },
+          "pool_wait_ms": {
+            "p50": 0.038,
+            "p95": 0.197
+          },
+          "lock_share": 0.579,
+          "round_trips_per_decision": 19.06,
+          "decisions_per_s_runs": [
+            222.19,
+            221.59,
+            220.51,
+            221.15,
+            221.4
+          ],
+          "tolerance": 0.05
+        }
+      },
+      "added_ms": {
+        "mean": 1.01,
+        "p95": 1.024
+      }
+    },
+    {
+      "target": "direct",
+      "delay_ms": 5.0,
+      "processes": 1,
+      "round_trip_ms": 5.773,
+      "callers": {
+        "1": {
+          "decisions": 64,
+          "decisions_per_s": 7.99,
+          "p50_ms": 125.421,
+          "p95_ms": 133.914,
+          "lock_held_ms": {
+            "p50": 8.114,
+            "p95": 9.546
+          },
+          "lock_wait_ms": {
+            "p50": 6.027,
+            "p95": 6.563
+          },
+          "pool_wait_ms": {
+            "p50": 0.132,
+            "p95": 0.223
+          },
+          "lock_share": 0.065,
+          "round_trips_per_decision": 19.12,
+          "decisions_per_s_runs": [
+            8.33,
+            7.89,
+            7.98,
+            7.99,
+            8.0
+          ],
+          "tolerance": 0.06
+        },
+        "8": {
+          "decisions": 345,
+          "decisions_per_s": 42.38,
+          "p50_ms": 184.5,
+          "p95_ms": 210.729,
+          "lock_held_ms": {
+            "p50": 6.667,
+            "p95": 8.495
+          },
+          "lock_wait_ms": {
+            "p50": 5.713,
+            "p95": 9.13
+          },
+          "pool_wait_ms": {
+            "p50": 16.194,
+            "p95": 24.636
+          },
+          "lock_share": 0.293,
+          "round_trips_per_decision": 19.17,
+          "decisions_per_s_runs": [
+            42.38,
+            42.42,
+            41.99,
+            42.32,
+            42.41
+          ],
+          "tolerance": 0.05
+        }
+      },
+      "round_trips": {
+        "decision": 19,
+        "sessions": 5,
+        "under_lock": 1,
+        "wire": 19
+      },
+      "added_ms": {
+        "mean": 5.043,
+        "p95": 5.161
+      }
+    },
+    {
+      "target": "direct",
+      "delay_ms": 5.0,
+      "processes": 2,
+      "round_trip_ms": 5.773,
+      "callers": {
+        "8": {
+          "decisions": 569,
+          "decisions_per_s": 70.25,
+          "p50_ms": 111.883,
+          "p95_ms": 118.532,
+          "lock_held_ms": {
+            "p50": 6.56,
+            "p95": 7.385
+          },
+          "lock_wait_ms": {
+            "p50": 5.851,
+            "p95": 9.152
+          },
+          "pool_wait_ms": {
+            "p50": 0.038,
+            "p95": 0.189
+          },
+          "lock_share": 0.468,
+          "round_trips_per_decision": 19.08,
+          "decisions_per_s_runs": [
+            70.03,
+            70.26,
+            70.1,
+            70.25,
+            70.55
+          ],
+          "tolerance": 0.05
+        }
+      },
+      "added_ms": {
+        "mean": 5.017,
+        "p95": 5.031
+      }
+    },
+    {
+      "target": "pooler",
+      "delay_ms": 0.0,
+      "processes": 1,
+      "round_trip_ms": 0.377,
+      "callers": {
+        "1": {
+          "decisions": 704,
+          "decisions_per_s": 87.94,
+          "p50_ms": 10.654,
+          "p95_ms": 15.343,
+          "lock_held_ms": {
+            "p50": 1.213,
+            "p95": 1.757
+          },
+          "lock_wait_ms": {
+            "p50": 0.498,
+            "p95": 0.582
+          },
+          "pool_wait_ms": {
+            "p50": 0.03,
+            "p95": 0.088
+          },
+          "lock_share": 0.111,
+          "round_trips_per_decision": 19.05,
+          "decisions_per_s_runs": [
+            87.94,
+            90.79,
+            87.39,
+            84.78,
+            89.26
+          ]
+        },
+        "8": {
+          "decisions": 1714,
+          "decisions_per_s": 213.66,
+          "p50_ms": 36.972,
+          "p95_ms": 43.251,
+          "lock_held_ms": {
+            "p50": 2.41,
+            "p95": 3.802
+          },
+          "lock_wait_ms": {
+            "p50": 1.497,
+            "p95": 3.688
+          },
+          "pool_wait_ms": {
+            "p50": 1.001,
+            "p95": 3.176
+          },
+          "lock_share": 0.543,
+          "round_trips_per_decision": 19.06,
+          "decisions_per_s_runs": [
+            214.57,
+            213.66,
+            213.28,
+            216.48,
+            211.88
+          ]
+        },
+        "32": {
+          "decisions": 1704,
+          "decisions_per_s": 210.09,
+          "p50_ms": 149.991,
+          "p95_ms": 171.414,
+          "lock_held_ms": {
+            "p50": 2.549,
+            "p95": 4.13
+          },
+          "lock_wait_ms": {
+            "p50": 1.655,
+            "p95": 4.123
+          },
+          "pool_wait_ms": {
+            "p50": 28.005,
+            "p95": 34.578
+          },
+          "lock_share": 0.564,
+          "round_trips_per_decision": 19.1,
+          "decisions_per_s_runs": [
+            211.15,
+            209.11,
+            210.33,
+            208.71,
+            210.09
+          ]
+        }
+      },
+      "round_trips": {
+        "decision": 19,
+        "sessions": 5,
+        "under_lock": 1
+      }
+    },
+    {
+      "target": "pooler",
+      "delay_ms": 0.0,
+      "processes": 2,
+      "round_trip_ms": 0.377,
+      "callers": {
+        "8": {
+          "decisions": 2519,
+          "decisions_per_s": 314.24,
+          "p50_ms": 24.898,
+          "p95_ms": 29.947,
+          "lock_held_ms": {
+            "p50": 2.087,
+            "p95": 2.902
+          },
+          "lock_wait_ms": {
+            "p50": 1.514,
+            "p95": 3.895
+          },
+          "pool_wait_ms": {
+            "p50": 0.04,
+            "p95": 0.322
+          },
+          "lock_share": 0.691,
+          "round_trips_per_decision": 19.05,
+          "decisions_per_s_runs": [
+            314.35,
+            311.15,
+            314.91,
+            314.24,
+            312.12
+          ]
+        }
+      }
+    },
+    {
+      "target": "pooler",
+      "delay_ms": 1.0,
+      "processes": 1,
+      "round_trip_ms": 1.564,
+      "callers": {
+        "1": {
+          "decisions": 191,
+          "decisions_per_s": 23.81,
+          "p50_ms": 43.702,
+          "p95_ms": 48.194,
+          "lock_held_ms": {
+            "p50": 3.361,
+            "p95": 4.333
+          },
+          "lock_wait_ms": {
+            "p50": 1.817,
+            "p95": 2.188
+          },
+          "pool_wait_ms": {
+            "p50": 0.098,
+            "p95": 0.214
+          },
+          "lock_share": 0.08,
+          "round_trips_per_decision": 19.08,
+          "decisions_per_s_runs": [
+            24.12,
+            22.58,
+            23.81,
+            23.29,
+            24.12
+          ],
+          "tolerance": 0.07
+        },
+        "8": {
+          "decisions": 1204,
+          "decisions_per_s": 149.79,
+          "p50_ms": 52.521,
+          "p95_ms": 60.504,
+          "lock_held_ms": {
+            "p50": 2.524,
+            "p95": 3.225
+          },
+          "lock_wait_ms": {
+            "p50": 1.688,
+            "p95": 3.469
+          },
+          "pool_wait_ms": {
+            "p50": 3.863,
+            "p95": 6.446
+          },
+          "lock_share": 0.394,
+          "round_trips_per_decision": 19.08,
+          "decisions_per_s_runs": [
+            148.47,
+            149.79,
+            150.2,
+            150.23,
+            148.53
+          ],
+          "tolerance": 0.05
+        }
+      },
+      "round_trips": {
+        "decision": 19,
+        "sessions": 5,
+        "under_lock": 1,
+        "wire": 19
+      },
+      "added_ms": {
+        "mean": 1.011,
         "p95": 1.019
       }
     },
@@ -530,150 +598,154 @@
       "target": "pooler",
       "delay_ms": 1.0,
       "processes": 2,
-      "round_trip_ms": 1.495,
+      "round_trip_ms": 1.564,
       "callers": {
         "8": {
-          "decisions": 462,
-          "decisions_per_s": 56.89,
-          "p50_ms": 139.888,
-          "p95_ms": 144.56,
+          "decisions": 1707,
+          "decisions_per_s": 212.53,
+          "p50_ms": 36.792,
+          "p95_ms": 42.302,
           "lock_held_ms": {
-            "p50": 17.387,
-            "p95": 18.163
+            "p50": 2.618,
+            "p95": 3.174
           },
           "lock_wait_ms": {
-            "p50": 50.43,
-            "p95": 52.864
+            "p50": 1.989,
+            "p95": 4.33
           },
           "pool_wait_ms": {
-            "p50": 0.034,
-            "p95": 42.909
+            "p50": 0.038,
+            "p95": 0.217
           },
-          "round_trips_per_decision": 29.07,
+          "lock_share": 0.577,
+          "round_trips_per_decision": 19.05,
           "decisions_per_s_runs": [
-            56.42,
-            56.89,
-            55.93,
-            57.72,
-            56.97
+            212.18,
+            213.63,
+            211.18,
+            213.66,
+            212.53
           ],
           "tolerance": 0.05
         }
       },
       "added_ms": {
-        "mean": 1.008,
-        "p95": 1.013
+        "mean": 1.01,
+        "p95": 1.025
       }
     },
     {
       "target": "pooler",
       "delay_ms": 5.0,
       "processes": 1,
-      "round_trip_ms": 5.671,
+      "round_trip_ms": 5.85,
       "callers": {
         "1": {
-          "decisions": 44,
-          "decisions_per_s": 5.39,
-          "p50_ms": 183.763,
-          "p95_ms": 188.686,
+          "decisions": 63,
+          "decisions_per_s": 7.83,
+          "p50_ms": 127.815,
+          "p95_ms": 132.862,
           "lock_held_ms": {
-            "p50": 66.605,
-            "p95": 68.487
+            "p50": 8.138,
+            "p95": 9.779
           },
           "lock_wait_ms": {
-            "p50": 5.731,
-            "p95": 5.886
+            "p50": 6.119,
+            "p95": 6.819
           },
           "pool_wait_ms": {
-            "p50": 0.118,
-            "p95": 0.248
+            "p50": 0.136,
+            "p95": 0.271
           },
-          "round_trips_per_decision": 29.36,
+          "lock_share": 0.064,
+          "round_trips_per_decision": 19.13,
           "decisions_per_s_runs": [
-            5.93,
-            5.36,
-            5.92,
-            5.39,
-            5.37
+            7.93,
+            7.78,
+            7.71,
+            7.83,
+            7.87
           ],
-          "tolerance": 0.11
+          "tolerance": 0.05
         },
         "8": {
-          "decisions": 128,
-          "decisions_per_s": 15.09,
-          "p50_ms": 525.532,
-          "p95_ms": 533.736,
+          "decisions": 344,
+          "decisions_per_s": 42.27,
+          "p50_ms": 186.46,
+          "p95_ms": 205.559,
           "lock_held_ms": {
-            "p50": 64.779,
-            "p95": 67.772
+            "p50": 6.619,
+            "p95": 8.57
           },
           "lock_wait_ms": {
-            "p50": 59.071,
-            "p95": 62.254
+            "p50": 5.725,
+            "p95": 9.251
           },
           "pool_wait_ms": {
-            "p50": 0.087,
-            "p95": 294.765
+            "p50": 16.437,
+            "p95": 25.105
           },
-          "round_trips_per_decision": 29.12,
+          "lock_share": 0.293,
+          "round_trips_per_decision": 19.13,
           "decisions_per_s_runs": [
-            15.78,
-            14.8,
-            15.72,
-            14.73,
-            15.09
+            42.11,
+            41.96,
+            42.27,
+            42.29,
+            42.53
           ],
-          "tolerance": 0.07
+          "tolerance": 0.05
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
+        "under_lock": 1,
+        "wire": 19
       },
       "added_ms": {
-        "mean": 5.023,
-        "p95": 5.041
+        "mean": 5.043,
+        "p95": 5.173
       }
     },
     {
       "target": "pooler",
       "delay_ms": 5.0,
       "processes": 2,
-      "round_trip_ms": 5.671,
+      "round_trip_ms": 5.85,
       "callers": {
         "8": {
-          "decisions": 127,
-          "decisions_per_s": 14.95,
-          "p50_ms": 528.643,
-          "p95_ms": 537.656,
+          "decisions": 567,
+          "decisions_per_s": 70.16,
+          "p50_ms": 112.092,
+          "p95_ms": 119.125,
           "lock_held_ms": {
-            "p50": 65.849,
-            "p95": 68.183
+            "p50": 6.519,
+            "p95": 7.286
           },
           "lock_wait_ms": {
-            "p50": 191.862,
-            "p95": 196.774
+            "p50": 5.879,
+            "p95": 9.661
           },
           "pool_wait_ms": {
-            "p50": 0.118,
-            "p95": 162.432
+            "p50": 0.036,
+            "p95": 0.163
           },
-          "round_trips_per_decision": 29.25,
+          "lock_share": 0.465,
+          "round_trips_per_decision": 19.08,
           "decisions_per_s_runs": [
-            15.88,
-            14.95,
-            14.9,
-            14.87,
-            15.08
+            69.83,
+            70.29,
+            69.72,
+            70.37,
+            70.16
           ],
-          "tolerance": 0.07
+          "tolerance": 0.05
         }
       },
       "added_ms": {
-        "mean": 5.024,
-        "p95": 5.046
+        "mean": 5.017,
+        "p95": 5.034
       }
     }
   ],

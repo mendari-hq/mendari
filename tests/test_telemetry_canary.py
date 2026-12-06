@@ -167,6 +167,7 @@ INSTRUMENTS = {
     "mendari.db.sessions": "counter",
     "mendari.store.busy": "counter",
     "mendari.decide.shed": "counter",
+    "mendari.db.lock_held_ms": "histogram",
 }
 
 
@@ -294,7 +295,7 @@ def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_thos
                 watched = telemetry.db_session("sqlite", True)
                 assert watched is not None
                 with watched:
-                    pass
+                    telemetry.lock_held("sqlite", 1.0)  # as an exclusive session ends
             seen.decided("AUTO", "routine")
         telemetry.count_shed("slots")
 
@@ -1473,7 +1474,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
 
     left: set[str] = set()  # the spans an exception left, by what each is a span of
     for owner, name, error in (
-        (AuditStore, "_append_many", KeyError),  # inside the exclusive session that records
+        (AuditStore, "_write", KeyError),  # inside the exclusive session that records
         (AgentProvider, "answer", ZeroDivisionError),  # inside the slot
         (AuditStore, "record", LookupError),  # inside the decision
         (AuditStore, "query", RuntimeError),  # inside the request alone

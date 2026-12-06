@@ -11,6 +11,12 @@ ships after 0.2.1, as 0.2.2, and changes no table: 0.2.2 can be taken back to 0.
 
 It changes no decision in normal running. Under overload it refuses work that used to wait.
 
+Amended by [ADR-0033](ADR-0033-fewer-round-trips-under-the-chains-lock.md) (2026-12-06): a
+decision's record whose `COMMIT` is cut on the client is looked up by its transaction's id,
+read as the chain's lock was taken. One the database kept is answered as recorded, one it did
+not is tried again as a busy store's work is, and only where that cannot be told is it the
+driver's error, a `500`, as below. Every other write's cut `COMMIT` stays as below.
+
 Built on 2026-11-29 (wave E1b), test first. Where building it departed from the text below, or
 said more than it did, the text was changed and "What building it found" says what and why.
 Two engineers who wrote none of it then reviewed what was built, and what they found was fixed

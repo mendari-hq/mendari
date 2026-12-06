@@ -14,8 +14,11 @@ The schema and the kinds are read where they are listed (a new store's catalog; 
 code systems, which list every kind the engine chains, and the registry's `REGISTRY_EVENTS`):
 `tests/test_writer_pin.py` holds them. The rest is built in many places, so it is collected from
 what the suite really writes: every insert and update a store's session runs (`record`, wrapped
-around the sessions here), merged across pytest-xdist's workers (`pytest_testnodedown`) and
-compared at the end of the run (`pytest_sessionfinish`):
+around the sessions here), and every row a write sent with its `COMMIT` takes
+(`Session.commit_with`, ADR-0033: a decision's record, whose one statement is a data-modifying
+`WITH` on Postgres, which `written` does not read, so each of its inserts is read as the insert
+it is, on both databases alike), merged across pytest-xdist's workers (`pytest_testnodedown`)
+and compared at the end of the run (`pytest_sessionfinish`):
 
 - **payloads**: each chained event's, by its kind;
 - **documents** (`DOCUMENTS`): each JSON column a reader concludes from, by `<table>.<column>`,
@@ -450,23 +453,37 @@ def record(sql: str, params: Sequence[Any]) -> None:
 
 
 def install() -> None:
-    """Wrap the two sessions' `all`, so that every statement the suite's stores run is seen."""
+    """Wrap the two sessions' `all`, so that every statement the suite's stores run is seen,
+    and their `commit_with`, so that every row a write sent with its `COMMIT` takes is: from
+    the inserts it was given (`db.Insert`), each read as its own `INSERT`, once it committed."""
     from mendari.core import db
 
     for session in (db.SqliteSession, db.PostgresSession):
         original = session.all
-        if getattr(original, "_pinned", False):
-            continue
+        if not getattr(original, "_pinned", False):
 
-        def all_(
-            self: Any, sql: str, params: Sequence[Any] = (), _original: Any = original
-        ) -> list[dict[str, Any]]:
-            rows = _original(self, sql, params)
-            record(sql, tuple(params))
-            return list(rows)
+            def all_(
+                self: Any, sql: str, params: Sequence[Any] = (), _original: Any = original
+            ) -> list[dict[str, Any]]:
+                rows = _original(self, sql, params)
+                record(sql, tuple(params))
+                return list(rows)
 
-        all_._pinned = True  # type: ignore[attr-defined]
-        session.all = all_  # type: ignore[method-assign]
+            all_._pinned = True  # type: ignore[attr-defined]
+            session.all = all_  # type: ignore[method-assign]
+        committing = session.commit_with
+        if not getattr(committing, "_pinned", False):
+
+            def commit_with(
+                self: Any, inserts: Sequence[Any], returning: str, _original: Any = committing
+            ) -> list[dict[str, Any]]:
+                rows = _original(self, inserts, returning)
+                for insert in inserts:
+                    record(insert.sql(), tuple(insert.params()))
+                return list(rows)
+
+            commit_with._pinned = True  # type: ignore[attr-defined]
+            session.commit_with = commit_with  # type: ignore[method-assign]
 
 
 def seen_as_json() -> str:

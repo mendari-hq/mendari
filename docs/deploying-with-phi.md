@@ -1306,7 +1306,12 @@ the process's before the server starts, as your SDK's documentation says
   `mendari.provider.calls` (by agent, slot, variant, and `ok` or the failure's code, an
   evaluation's calls included);
   `mendari.db.sessions` and `mendari.store.busy` (the waits on the database that ran out, by
-  the wait); and `mendari.decide.shed` (work that calls a model refused for want of a slot).
+  the wait); `mendari.db.lock_held_ms` (how long each exclusive session held the audit chain's
+  lock, by the database's kind: the server's own times where a decision's record gives them,
+  [ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md)); and
+  `mendari.decide.shed` (work that calls a model refused for want of a slot). Each access line
+  of the security log also says what its request waited for that lock and held it
+  (`lock_wait_ms`, `lock_held_ms`), which needs no SDK.
 - **What they carry** is two allow-lists of attribute names, and values from Mendari's own
   vocabulary or from what you set up: a method, a route's template, a status, an outcome, a
   priority, a slot, a variant, a failure's code, the database's kind, an agent's id and version,

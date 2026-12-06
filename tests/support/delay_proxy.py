@@ -7,7 +7,9 @@ many packets carry it. A **round trip** is a turn that asks for something and is
 every turn but a connection's handshake (its startup packet and each authentication message)
 and its goodbye (`Terminate`, which nothing answers). Those are told apart by the first byte of
 the turn, which is all of the protocol this reads; a connection under TLS cannot be read, so
-connect through the proxy with `sslmode=disable`.
+connect through the proxy with `sslmode=disable`. A pipeline's request ends with a Sync, then a
+Flush (psycopg's `Pipeline.__exit__`), and the Sync's answer can come back before the Flush is
+sent, which then asks for nothing more: a bare Flush sent after an answer is no turn.
 
 **The delay** is added once a turn, before its first bytes go upstream, as a network that far
 away adds it to a request and its answer together. A turn is due at the time its first bytes
@@ -46,6 +48,7 @@ WAIT_PART = 0.6
 _CHUNK = 1 << 16
 _HANDSHAKE = (0, ord("p"))  # a startup, TLS or cancel packet's length; an authentication message
 _TERMINATE = ord("X")
+_FLUSH = b"H\x00\x00\x00\x04"  # a Flush message, whole: it asks the server for nothing new
 
 
 @dataclass
@@ -154,6 +157,8 @@ class DelayProxy:
                 target.sendall(data)
             elif link.held is not None:
                 link.held += data  # the rest of a turn that is still held back
+            elif link.answered and data == _FLUSH:
+                target.sendall(data)  # the end of a pipeline's request, already answered
             elif link.answered:
                 link.answered = False
                 self._begin_turn(link, data)

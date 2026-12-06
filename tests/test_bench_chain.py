@@ -349,7 +349,9 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
         for processes in bench.PROCESSES
     }
     for kept in held["rows"]:
-        callers = {"1", "8"} if kept["processes"] == 1 else {"8"}
+        callers = {str(n) for n in bench.callers_of(kept["processes"], kept["delay_ms"])}
+        if path == CI_BASELINE:  # the install's shape (ADR-0033): the runner's next baseline's
+            callers.discard(str(bench.INSTALL_CALLERS))
         assert set(kept["callers"]) == callers
         assert kept["round_trip_ms"] > kept["delay_ms"]  # the real round trip, never the nominal
         for got in kept["callers"].values():
@@ -360,6 +362,15 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
             # Through a proxy the wire carried what the server counted.
             assert counted.get("wire", counted["decision"]) == counted["decision"]
     assert bench.check(held, copy.deepcopy(held)) == []
+
+
+def test_the_one_machine_install_s_shape_is_measured_where_the_database_is_0_ms_away() -> None:
+    """ADR-0033, point 6: one process and the install's 32 callers, at 0 ms only, reported
+    beside the 1 and 8 callers every setting of one process measures."""
+    assert bench.INSTALL_CALLERS == 32
+    assert bench.callers_of(1, 0.0) == (1, 8, 32)
+    assert bench.callers_of(1, 1.0) == bench.callers_of(1, 5.0) == (1, 8)
+    assert bench.callers_of(2, 0.0) == bench.callers_of(2, 1.0) == (8,)
 
 
 def test_ci_holds_its_runner_to_the_runner_s_own_baseline() -> None:

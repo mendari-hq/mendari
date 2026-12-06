@@ -225,7 +225,8 @@ root_package = "mendari"
 # A module imports those below it and none beside it (`|`): the schema is below the base, the
 # base below the chain, the chain below every part, and a part reads another only where that
 # one is a layer below it (a review reads decisions; decisions keep notes and write the usage
-# ledger). Every module of the package is in a layer (`exhaustive`): a new one is placed here.
+# ledger, in one statement whose rows `_write` lays out). Every module of the package is in a
+# layer (`exhaustive`): a new one is placed here.
 [[tool.importlinter.contracts]]
 name = "The audit store's modules stand in layers"
 type = "layers"
@@ -237,6 +238,7 @@ layers = [
     _governance | _operations | _machines | _accounts | _administrative_events | _statistics | \
     _workflow_runs""",
     "_decisions",
+    "_write",
     "_notes | _usage",
     "_chain",
     "_base",

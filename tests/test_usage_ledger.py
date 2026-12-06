@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -20,12 +21,15 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, CallBudget, Decision, load_agent
 from mendari.cli import main
 from mendari.core import clock, tenancy
+from mendari.core.audit._usage import USAGE_UPSERT
+from mendari.core.audit._write import EVENT_COLUMNS
 from mendari.errors import StoreBusy
 from mendari.evals import harness
 from mendari.evals.harness import evaluation, resolve_dataset
@@ -279,9 +283,14 @@ def test_figures_no_call_could_report_never_reach_the_ledger(
 def test_usage_is_written_in_the_decision_s_and_the_report_s_own_transaction(
     db_target: str, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A decision's usage is written in the one statement that writes its record (ADR-0033: on
+    SQLite an insert a table, in one transaction), a report's in its own transaction: the
+    database refusing the chained rows keeps no usage, and refusing the usage keeps no decision
+    and no report."""
     gateway(monkeypatch)
     dataset = resolve_dataset(triage_agent, "test").head(2)
     run = evaluation(Decision(triage_agent, providers=LLM), dataset)
+    refused = (sqlite3.Error, psycopg.Error)  # the database's own refusal, as raised
     with AuditStore(db_target) as store:
         asked = Decision(triage_agent, providers=LLM, store=store)
 
@@ -289,17 +298,20 @@ def test_usage_is_written_in_the_decision_s_and_the_report_s_own_transaction(
             raise RuntimeError("the write failed")
 
         with monkeypatch.context() as patched:  # the chain write fails: no usage either
-            patched.setattr(AuditStore, "_append", broken)
-            with pytest.raises(RuntimeError):
+            # The decision's chained rows name a column the table does not have.
+            set_in_store(patched, "EVENT_COLUMNS", (*EVENT_COLUMNS[:-1], "no_such_column"))
+            patched.setattr(AuditStore, "_append", broken)  # the report's
+            with pytest.raises(refused):
                 asked(message("Refill please."))
             with pytest.raises(RuntimeError):
                 store.save_report(run.report, ledger=run.ledger.dumps(), usage=run.usage)
         assert rows(store) == []
         with monkeypatch.context() as patched:  # the usage write fails: no decision, no report
-            set_in_store(patched, "_add_usage", broken)
-            with pytest.raises(RuntimeError):
+            # Each ledger row, the decision's and the report's, sets a column the table lacks.
+            set_in_store(patched, "USAGE_UPSERT", f"{USAGE_UPSERT}, no_such_column = 1")
+            with pytest.raises(refused):
                 asked(message("Refill please."))
-            with pytest.raises(RuntimeError):
+            with pytest.raises(refused):
                 store.save_report(run.report, ledger=run.ledger.dumps(), usage=run.usage)
         assert store.query() == [] and store.reports() == []
 

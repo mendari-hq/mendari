@@ -20,6 +20,7 @@ from mendari.core.audit._schema import (
 )
 from mendari.core.db import Session as _Session
 from mendari.core.db import chain_head as read_chain_head
+from mendari.core.db import keep_head
 from mendari.core.phi import key_id
 
 
@@ -30,12 +31,23 @@ class _Chain(_Base):
         (`_append_many` refuses one that does not)."""
         return {**payload, "org": org}
 
+    @staticmethod
+    def _chained(kind: str, payload: Any) -> tuple[str, Any]:
+        """An event laid out to be chained later in its write, `(kind, payload)`, as a
+        decision's record lists its events before the chain's lock (ADR-0033). Its kind is a
+        literal at each call, as at `_append`'s and `_append_many`'s, so that every kind the
+        code chains is read from its source (`tests/test_audit_fhir.py`,
+        `tests/test_shipped.py`)."""
+        return kind, payload
+
     def _mark_hash_epoch(self, db: _Session) -> str | None:
         """A new input hash key starts an epoch: the first record hashed under a key id this
         database has not seen chains `input_hash.epoch` (the key id), once per key, whichever
         deployments share the database. Old hashes stay as they were, under the key id each
         names; hashes of two epochs never match, and nothing here tries. The key id, for the
-        caller to remember once its transaction commits (None: already remembered)."""
+        caller to remember once its transaction commits (None: already remembered). A
+        decision's record decides the same from the read its lock carries
+        (`_Decisions._write`)."""
         current = key_id(self.phi.hash_key)
         if self._hash_epoch == current:
             return None
@@ -55,39 +67,22 @@ class _Chain(_Base):
         self, db: _Session, event: str, entries: Sequence[tuple[str, Any]]
     ) -> list[dict[str, Any]]:
         """Chain one kind of event on several decisions (`(decision_id, payload)`), in order:
-        the chain N `_append`s would write, with one read of its head and one insert (per
-        `_APPEND_BATCH` rows), so 2 round trips under the lock instead of 2N. Each row's
-        `prev_hash` is the row before's `hash`, so `verify()` holds only if `seq` follows the
-        insert's order, as an identity column does. The events, as `_events_of` gives them.
-
-        Every kind but the deployment's names its organization (`_bound`): a writer that
-        forgets is refused here, before anything is chained, so a new kind cannot leave it out.
-        So is a session that is not exclusive (`db.Session.exclusive`): only the chain's lock
-        keeps the head read here the head the insert follows.
+        the chain N `_append`s would write, with one insert (per `_APPEND_BATCH` rows). The
+        head is read once a transaction (`chain_head`) and kept after the insert (`keep_head`,
+        ADR-0033), so a session that appends again reads nothing more: one round trip under the
+        lock where N `_append`s took 2N. Each row's `prev_hash` is the row before's `hash`, so
+        `verify()` holds only if `seq` follows the insert's order, as an identity column does.
+        The events, as `_events_of` gives them.
 
         Each row names its writer, the version of the mark this engine writes (ADR-0028): the
         database refuses a row that names another (`core/db.py`, the fence), so a release
         migrated past while it runs chains nothing more (`WriterFenced`). Not hashed."""
         if not entries:
             return []
-        # A separator in either would let two different events hash alike (`_chain_hash`).
-        if _SEPARATOR in event or any(_SEPARATOR in decision_id for decision_id, _ in entries):
-            raise ValueError("an event's kind or subject never holds the chain's separator")
-        if not db.exclusive:
-            # Outside the chain's lock two writers read the same head and fork the chain.
-            raise RuntimeError("the audit chain is appended to in an exclusive session only")
-        if event not in DEPLOYMENT_KINDS:
-            for _, payload in entries:
-                if not (isinstance(payload, Mapping) and "org" in payload):
-                    raise ValueError(f"a {event} event names its organization: chain it bound")
+        listed = [(decision_id, event, payload) for decision_id, payload in entries]
+        self._checked(db, listed)
         head, created_at = read_chain_head(db, "audit_events")
-        prev = head or GENESIS
-        rows = []
-        for decision_id, payload in entries:
-            body = _canonical(payload)
-            digest = _chain_hash(prev, decision_id, event, body, created_at)
-            rows.append((decision_id, event, body, created_at, prev, digest))
-            prev = digest
+        rows = _linked(listed, head, created_at)
         chained = []
         writer = ENGINE_SCHEMA.version
         for start in range(0, len(rows), _APPEND_BATCH):
@@ -113,7 +108,42 @@ class _Chain(_Base):
                         "hash": digest,
                     }
                 )
+        keep_head(db, "audit_events", rows[-1][5], created_at)
         return chained
+
+    def _checked(self, db: _Session, entries: Sequence[tuple[str, str, Any]]) -> None:
+        """What may be chained (`(decision_id, kind, payload)`), refused before anything is:
+        a kind or a subject that holds the chain's separator; a session that is not exclusive
+        (`db.Session.exclusive`), since only the chain's lock keeps the head a writer read the
+        head its insert follows; and an event of any kind but the deployment's that does not
+        name its organization (`_bound`), so a new kind cannot leave it out."""
+        # A separator in either would let two different events hash alike (`_chain_hash`).
+        if any(_SEPARATOR in event or _SEPARATOR in subject for subject, event, _ in entries):
+            raise ValueError("an event's kind or subject never holds the chain's separator")
+        if not db.exclusive:
+            # Outside the chain's lock two writers read the same head and fork the chain.
+            raise RuntimeError("the audit chain is appended to in an exclusive session only")
+        for _, event, payload in entries:
+            if event not in DEPLOYMENT_KINDS and not (
+                isinstance(payload, Mapping) and "org" in payload
+            ):
+                raise ValueError(f"a {event} event names its organization: chain it bound")
+
+
+def _linked(
+    entries: Sequence[tuple[str, str, Any]], head: str | None, created_at: str
+) -> list[tuple[str, str, str, str, str, str]]:
+    """Each of `entries` (`(decision_id, kind, payload)`) chained in order after `head` (None: an
+    empty chain) at `created_at`: its subject, kind, canonical payload, time, `prev_hash` and
+    `hash`, each row's `prev_hash` the row before's `hash`."""
+    prev = head or GENESIS
+    rows = []
+    for decision_id, event, payload in entries:
+        body = _canonical(payload)
+        digest = _chain_hash(prev, decision_id, event, body, created_at)
+        rows.append((decision_id, event, body, created_at, prev, digest))
+        prev = digest
+    return rows
 
 
 # The fields are joined with US (\x1f), unescaped, so the join is unambiguous only while no

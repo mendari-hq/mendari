@@ -16,7 +16,8 @@ exactly:
 - `sessions`: the sessions it opened, each a connection taken from the pool;
 - `exclusive_sessions`: those that took the chain's lock;
 - `statements_under_lock`: the statements those ran between taking the lock and the commit.
-  The lock is held one round trip longer than that, for the commit.
+  The lock is held one round trip longer than that, for the commit, but where a statement goes
+  with `COMMIT` in one pipeline (a decision's record, ADR-0033): one round trip for both.
 
 A figure that rose fails with its name: a round trip was added. A figure that fell fails too,
 and says what to write in the baseline, so that a gain is kept. A later change that means to
@@ -59,6 +60,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mendari.core.audit import AuditStore
+from mendari.core.db import Insert
 from mendari.providers.agent import AgentProvider
 from mendari.server.app import create_app
 from tests.conftest import (
@@ -245,6 +247,27 @@ def test_a_session_inside_another_is_counted_apart(schema_url: str, trips: Round
     assert measured.round_trips == inside.round_trips + outside.round_trips
 
 
+def test_a_pipeline_is_one_round_trip(schema_url: str, trips: RoundTrips) -> None:
+    """A write sent with its `COMMIT` in one pipeline (`Session.commit_with`, ADR-0033) is one
+    round trip: its statement and `COMMIT` ride in it together, so the lock is held for that
+    one, and the read that goes with the lock adds none."""
+    with AuditStore(schema_url) as store:
+        backend = store._db
+        with (
+            trips.measure() as measured,
+            backend.session(exclusive=True, reads="SELECT 1 AS one") as db,
+        ):
+            assert db.opened is not None and db.opened["one"] == 1
+            written = Insert("settings", ("name", "value"), (("pipelined", "1"),))
+            db.commit_with([written], "")
+    (session,) = measured.sessions
+    # The check and BEGIN with the lock and the read; the write; COMMIT, in the write's trip.
+    assert (session.opening, session.statements, session.closing) == (2, 1, 1)
+    assert (session.shared, session.round_trips, session.held_trips) == (1, 3, 1)
+    assert measured.round_trips == 3 and measured.under_lock == [1]
+    assert session.held_s > 0 and session.released >= session.lock_answered > 0
+
+
 def test_a_connection_handed_on_is_counted_for_the_thread_that_took_it() -> None:
     """The pool hands a connection back out the moment it is returned, before the session that
     returned it has ended: another thread's check of it belongs to that thread's session.
@@ -309,7 +332,7 @@ def test_the_count_is_what_the_wire_carries(
                     server.decide(example(case))
                 after = wire.counts()
                 assert measured.round_trips == after.round_trips - before.round_trips
-                assert measured.round_trips > 20 and measured.outside == 0
+                assert measured.round_trips > 15 and measured.outside == 0
         seen = wire.counts()
     assert life.round_trips == seen.round_trips
     assert life.connections == seen.connections > 0
