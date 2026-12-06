@@ -16,14 +16,14 @@
   },
   "lowered": {},
   "floors": {
-    "total": {"lines": 96.43, "branches": 92.53},
-    "core": {"lines": 96.62, "branches": 92.87},
+    "total": {"lines": 96.56, "branches": 92.78},
+    "core": {"lines": 96.97, "branches": 93.53},
     "evals": {"lines": 96.68, "branches": 92.14},
     "hub": {"lines": 94.36, "branches": 87.81},
-    "mendari": {"lines": 95.75, "branches": 91.71},
-    "providers": {"lines": 96.64, "branches": 92.04},
+    "mendari": {"lines": 95.79, "branches": 91.79},
+    "providers": {"lines": 96.65, "branches": 92.07},
     "sandbox": {"lines": 90.08, "branches": 77.31},
-    "server": {"lines": 97.23, "branches": 95.07},
-    "standards": {"lines": 97.82, "branches": 94.72}
+    "server": {"lines": 97.27, "branches": 95.18},
+    "standards": {"lines": 97.93, "branches": 94.88}
   }
 }
