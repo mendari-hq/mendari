@@ -42,6 +42,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, get_type_hints
@@ -56,7 +57,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 
 from mendari import AuditStore
 from mendari import alerts as alerts_module
-from mendari.core import telemetry
+from mendari.core import telemetry, tenancy
 from mendari.core.decision import Decision
 from mendari.errors import OutOfTime, StoreBusy, WriterFenced
 from mendari.providers.agent import AgentProvider
@@ -82,7 +83,6 @@ from tests.support import cds_messages, otel_capture
 from tests.support.cds_messages import HOOK, message_ehr
 from tests.support.chart_ehr import ChartEhr
 from tests.support.otel_capture import Capture, SpanRecord
-from tests.support.timing import time_bound
 from tests.test_openapi_contract import MARKER, sample
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -241,6 +241,13 @@ def test_with_nobody_listening_the_api_is_asked_once_in_sixteen_observations(
     for _ in range(40):
         assert all(part is not None for part in process.heard())
     assert asked == before  # both found: the API is not asked again
+    # The other way round, a meter first: it is kept, and only the tracer is asked for again.
+    given["tracer"] = trace.ProxyTracerProvider()
+    metered = telemetry._Process()
+    assert metered.heard()[0] is None and metered.heard()[1] is not None
+    before = dict(asked)
+    assert metered.heard(now=True)[0] is None
+    assert (asked["tracer"], asked["meter"]) == (before["tracer"] + 1, before["meter"])
 
 
 def test_with_nobody_listening_a_hook_reads_no_clock_and_makes_nothing(
@@ -270,6 +277,105 @@ def test_with_nobody_listening_a_hook_reads_no_clock_and_makes_nothing(
         seen.answered(200)
         seen.decided("AUTO", "routine")
     assert read == []
+
+
+def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_those() -> None:
+    """A deployment may set a tracer provider and no meter provider, or the reverse: each
+    hook then emits what is listened for, and the rest of it does nothing."""
+
+    def work() -> None:
+        with (
+            telemetry.server_request("GET", "/api/audit", traceparent=None, org=lambda: None),
+            telemetry.deciding("a/b", "1.0.0", shadow=False, linked=False) as seen,
+        ):
+            with telemetry.provider_call("a/b", "slot", "rules"):
+                watched = telemetry.db_session("sqlite", True)
+                assert watched is not None
+                with watched:
+                    pass
+            seen.decided("AUTO", "routine")
+        telemetry.count_shed("slots")
+
+    spans_only, measurements_only = Capture(), Capture()
+    with telemetry.override(tracer_provider=spans_only.tracer_provider):
+        work()
+    with telemetry.override(meter_provider=measurements_only.meter_provider):
+        work()
+    assert [span.name for span in spans_only.spans] == [
+        "GET /api/audit",
+        "mendari.decision",
+        "mendari.provider",
+        "mendari.db.session",
+    ]
+    assert spans_only.measurements == [] and spans_only.instruments == []
+    assert measurements_only.spans == []
+    assert sorted({one.name for one in measurements_only.measurements}) == sorted(
+        set(INSTRUMENTS) - {"mendari.store.busy"}
+    )
+
+
+def test_a_decision_for_a_principal_of_no_organization_names_none(heard: Capture) -> None:
+    """Asking which organization such a principal acts for is refused, by design
+    (`core/tenancy.py`). Telemetry asks, and takes the refusal as no organization: it never
+    raises into the work it observes."""
+    with (
+        tenancy.acting_for_nobody("someone"),
+        telemetry.deciding("a/b", "1.0.0", shadow=False, linked=False) as seen,
+    ):
+        seen.decided("HUMAN_REVIEW", "routine")
+    with (
+        tenancy.acting_for("north-clinic"),
+        telemetry.deciding("a/b", "1.0.0", shadow=False, linked=False) as seen,
+    ):
+        seen.decided("HUMAN_REVIEW", "routine")
+    nobody, somebody = heard.named("mendari.decision")
+    assert "mendari.org" not in nobody.attributes
+    assert somebody.attributes["mendari.org"] == "north-clinic"
+
+
+def test_two_threads_under_one_listener_share_its_tracer_and_its_instruments() -> None:
+    """A listener's tracer and instruments are made once, whoever asks first: a second thread
+    that asks while the first is making them waits, and is given the same."""
+    capture = Capture()
+    making, made = threading.Event(), threading.Event()
+    get_tracer = capture.tracer_provider.get_tracer
+
+    def slow(*asked: Any, **named: Any) -> Any:
+        making.set()  # the first thread is inside, making the tracer
+        assert made.wait(30)
+        return get_tracer(*asked, **named)
+
+    capture.tracer_provider.get_tracer = slow  # type: ignore[method-assign]
+    listener = telemetry._Given(capture.tracer_provider, capture.meter_provider)
+    waiting = threading.Event()
+
+    class Watched:
+        """The listener's own lock, which says when a thread comes for it while it is held."""
+
+        def __init__(self, lock: Any):
+            self.lock = lock
+
+        def __enter__(self) -> None:
+            if self.lock.locked():
+                waiting.set()
+            self.lock.acquire()
+
+        def __exit__(self, *_: object) -> None:
+            self.lock.release()
+
+    listener._lock = Watched(listener._lock)  # type: ignore[assignment]
+    heard_by: list[Any] = []
+    threads = [threading.Thread(target=lambda: heard_by.append(listener.heard())) for _ in range(2)]
+    threads[0].start()
+    assert making.wait(30)
+    threads[1].start()  # it finds nothing made yet, and comes for the lock the first holds
+    assert waiting.wait(30)
+    made.set()
+    for thread in threads:
+        thread.join(30)
+    first, second = heard_by
+    assert first[0] is second[0] is not None and first[1] is second[1] is not None
+    assert len(capture.instruments) == len(INSTRUMENTS)  # made once
 
 
 def test_a_span_carries_only_names_on_the_allow_list_and_short_printable_values(
@@ -1628,7 +1734,7 @@ def test_a_deployments_own_providers_are_given_mendaris_signals_and_no_others(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=time_bound(180),
+        timeout=600,  # against a child that hangs: no bound on how fast it is
         check=False,
     )
     assert ran.returncode == 0, ran.stderr[-2000:]
