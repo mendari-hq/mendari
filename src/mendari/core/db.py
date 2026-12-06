@@ -567,7 +567,9 @@ class LockTimes:
     that took the lock, and from its answer to `COMMIT`'s. A session the lock refused (its wait
     run out, or the round trip that took it cut) counts, with what it waited and no hold; so
     does a write whose answer was cut, whose hold the client cannot measure (the look-up's time
-    is no part of it). Numbers only: the access line says them (`server/security_log.py`)."""
+    is no part of it). On SQLite the registry's sessions take the same database-wide write lock
+    on the engine's file and are not timed, so the figures there are the chain store's share of
+    that lock. Numbers only: the access line says them (`server/security_log.py`)."""
 
     __slots__ = ("_guard", "held_ms", "sessions", "wait_ms")
 

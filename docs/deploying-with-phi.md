@@ -1235,8 +1235,11 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
   what it waited for it and held it, in milliseconds summed over its sessions (`lock_wait_ms`,
   `lock_held_ms`, [ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md)): a
   session the lock refused counts its wait and no hold, one whose write's answer was cut its
-  wait alone, and the agent registry's own lock none. A log drain sums them into the lock's
-  share of each second across every instance.
+  wait alone, and the agent registry's own lock none. On SQLite the registry writes to the
+  engine's file and takes the same database-wide write lock (`BEGIN IMMEDIATE`), so there the
+  figures are the audit store's share of that lock: the registry's holds count nowhere, and
+  under a burst of publishes or claims the wait can look large beside the hold. A log drain
+  sums them into the lock's share of each second across every instance.
 - **Security events**, each with a fixed `reason` code: `auth.signin.ok|refused`,
   `auth.logout`, `auth.credential.refused`, `auth.permission.refused`, `auth.origin.refused`
   (a request another site started, §2), in memberships mode `auth.organization.selected` (a

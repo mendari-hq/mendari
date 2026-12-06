@@ -187,6 +187,46 @@ def test_on_postgres_the_lock_s_wait_and_hold_are_the_server_s_own(
     assert heard == [times.held_ms]
 
 
+def test_on_postgres_a_session_that_waited_for_the_lock_counts_the_wait_not_the_hold(
+    pg_url: str, heard: list[float]
+) -> None:
+    """Another connection holds the chain's lock for 300 ms after the session asks for it: the
+    wait is the grant less the arrival, about 300 ms, and the hold runs from the grant, so it
+    is short. Swapping the two stamps would read a wait of 0, and a hold counted from the
+    arrival would carry the wait (the re-check of F10)."""
+    import threading
+
+    with AuditStore(pg_url) as store:
+        key = store._db.lock_key  # type: ignore[attr-defined]
+        locked, done = threading.Event(), threading.Event()
+
+        def hold() -> None:
+            with psycopg.connect(POSTGRES_URL, autocommit=True) as holder:
+                holder.execute("SELECT pg_advisory_lock(%s)", (key,))
+                locked.set()
+                time.sleep(0.3)
+                holder.execute("SELECT pg_advisory_unlock(%s)", (key,))
+            done.set()
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        assert locked.wait(10)
+        heard.clear()
+        try:
+            with (
+                timing_the_lock() as times,
+                store._db.session(exclusive=True, reads="SELECT 1 AS one") as db,
+            ):
+                db.commit_with([Insert("settings", ("name", "value"), (("waited", "1"),))], "")
+        finally:
+            holder.join(10)
+    assert db.opened is not None and db.opened.get("granted") is not None  # the server's stamps
+    assert done.is_set() and times.sessions == 1
+    assert times.wait_ms >= 250, times.wait_ms
+    assert 0 < times.held_ms < 250, times.held_ms
+    assert heard == [times.held_ms]
+
+
 @pytest.mark.parametrize("returning", ["", "name"], ids=["no rows", "returning"])
 def test_the_write_s_end_is_stamped_once_every_insert_has_run(pg_url: str, returning: str) -> None:
     """A write's inserts other than its last run in the same statement (`_written_with`), and
