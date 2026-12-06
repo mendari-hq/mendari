@@ -89,7 +89,7 @@ practice exists it is named, and followed rather than reinvented.
 | 9 | **Recovery is automatic, bounded and measured.** How much may be lost and how long it may take are stated, for a site and for the hosted service | A drill on the site's compose file: the database is killed under load and restored. Decisions lost and minutes to ready stay under the stated figures, with no step by hand. A backup counts once it is off the machine |
 | 10 | **The database enforces tenancy and refuses an impossible row, and no key lives in the environment.** | The catalog shows a forced policy on every table that holds an organization's data, and the exempt tables are named. A session bound to one organization reads none of another's seeded rows, from any table. A named list of rows the rules forbid is refused by the database itself. No environment variable decodes to key material |
 | 11 | **Everything is seen, and nothing a patient wrote is** (OpenTelemetry, W3C trace context passed upstream) | With a canary string in every input, text and note, none appears in a log line, a span, a metric's label or an error's body. A test fails when a required signal is absent. Every column that can hold a patient's text is listed, a test fails on one that is not, and after an erasure the canary is found nowhere |
-| 12 | **The tests are measured, and time has one source.** | Branch coverage with a floor that only rises; mutation testing on the gate code with a floor that only rises; a coverage-guided fuzzer on every parser of untrusted input; the API exercised from its own contract; direct reads of a clock outside `core/clock.py`: 0; a chained event's time from the database's clock, so it never goes backwards between instances; CI's minutes and its flaky tests reported |
+| 12 | **The tests are measured, and time has one source.** | Branch coverage with a floor that only rises; mutation testing on the gate code with a floor that only rises; a fuzzer on every parser of untrusted input (Hypothesis, derandomized, with every input it found kept as a corpus: ADR-0031, Alternatives); the API exercised from its own contract; direct reads of a clock outside `core/clock.py`: 0; a chained event's time from the database's clock, so it never goes backwards between instances; CI's minutes, by job, and its flaky tests reported |
 | 13 | **What is published can be checked** (SLSA provenance, Sigstore) | The release itself verifies what it published: signatures and provenance on the images as on the package, and a wheel and an sdist that rebuild to the same bytes |
 | 14 | **It works with data in it.** | With 1 and 10 million events seeded, verification, the review queue, retention and the benchmark stay under stated ceilings of time and memory, and a soak run holds them |
 | 15 | **This standard is executable.** | Each statement names its checks, as the threat model's entries do (`tests/test_threat_model.py`). A test fails when a statement names none, or names one that did not run |
@@ -277,6 +277,32 @@ was changed, and its "What building it found" says what and why, with the wave's
   is measured on a live upstream, states what it does to what automates, and never reaches
   an evaluation or a job, which would spend the rest of a dataset on a ten-second fault.
 
+Built on 2026-12-05 and 2026-12-06 (ADR-0031, `notes/plans/e2-instruments.md`), test first, in
+eight tasks on `eng/e2-instruments`; two independent reviews of what was built come before the
+merge. What it found and measured:
+
+- *One clock:* direct reads 79 to 0 outside `core/clock.py`, two exemptions held by function (a
+  stuck socket's watchdog, a pattern's meter of CPU), and a token's times read on the same clock.
+- *Fuzzing:* 72 targets over 48 modules, and every one of the package's 211 modules placed on an
+  inventory held to `src/`. Six defects found and fixed, each kept in the corpus.
+- *The contract:* every operation of the API's document (89, 89, 104 and 177 in four
+  deployments) reached by a caller whose role holds its permission. An error now repeats no value
+  it was sent: the changelog lists the messages reworded for it.
+- *The simulator:* the three live hold faults of 0.3.0 found in unmodified code from committed
+  seeds, on both databases, and a fourth window it found: on the instance that sets a hold, a
+  decision begun between the hold's commit and that instance forgetting what it kept is
+  automated past it (E4's, with the other three). Six planted faults found, 6 of 6. The same
+  seed gives the same run twice and on either database.
+- *Traces and metrics:* four spans and eight instruments, none carrying what a patient wrote
+  under any PHI mode (the canary); 2.02 µs a recorded decision with nobody listening. Daily
+  service levels for whoever operates the deployment: `GET /api/system/slo`, `mendari system
+  slo`.
+- *Not here:* the formal model does not gate (deferred to E4's record: ADR-0031, Alternatives);
+  `repeat` and `check` at once, and the breaker, wait for ADR-0032.
+- *CI's minutes:* the job `test` took 15.6 to 24.8 minutes on the wave's last three runs, against
+  16.2 to 19.3 on main's; the draft's target of 2 minutes added is not shown met (ADR-0031, Cost
+  and yield).
+
 **E3. The write path.**
 
 - *One statement under the lock,* for every exclusive session; an exemption is named and
@@ -359,7 +385,7 @@ governance revision allowed it.
 | Every wave | Decisions a second and p50 with the database at 0, 1 and 5 ms (185, 36 and 11 today). A decision's round trips through the route, in all and under the lock (17 and 6). The evaluation at 326 of 600. CI's minutes and its flaky tests |
 | E0 | Contract violations between modules (0). Lines in the largest module (6,482 today). Branch coverage of `core/` and the mutation score of the gate code, as baselines: `core/` 96.50% of statements and 92.75% of branches (10,904 of 11,299 and 3,478 of 3,750; the package 96.32% and 92.20%, 39,882 of 41,406 and 12,132 of 13,158, every file measured, the gate code's every line and branch run), and of the gate code's 2,134 mutants 2,119 killed and 15 equivalent, a score of 100% over the bodies of the functions mutmut mutates, the validators' and properties' work included, the arguments of `len` and `isinstance` and the words of f-strings included (`scripts/run_mutmut.py`), every mutant mutmut stops at its time limits judged by its tests run again alone; the 24 functions with no mutant recorded with why, and the values at module and class level held as written by `tests/test_gate_constants.py`, its bounds each at its edge, each dataclass field, parameter default and decorator with them (CI's report of pull request #397 on 0.2.2, run 47468540841, 2026-12-04). Published artifacts the release verified (all) |
 | E1 | Writes accepted from 0.1.2 and 0.2.0 after the migration (0). The longest wait behind a stalled holder (inside the bound). Decisions decided and not recorded under saturation (0) |
-| E2 | Planted faults the simulator finds (all). Direct clock reads (79 to 0) |
+| E2 | Planted faults the simulator finds (all: 6 of 6, and the three live hold faults of 0.3.0 from committed seeds on both databases, with a fourth window it found, E4's). Direct clock reads (79 to 0, two exemptions held by function) |
 | E3 | Statements under the lock for a write (1 at most). Decisions a second at 5 ms (at least today's same-machine 185) |
 | E4 | Duplicate effects in 10,000 retried requests with dropped answers (0). Releases chained after a hold that covers them (0, in histories and nightly in production) |
 | E5 | Tamper cases the second verifier catches (all). Commit to signed head, p99 |

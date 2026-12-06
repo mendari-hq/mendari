@@ -300,6 +300,23 @@ automated.
   levels computed each day. A formal model gates CI only if traces can be checked against
   it. Then, in `providers/` only and with a record of their own, since both change decisions:
   `repeat` and `check` at once, and a breaker, each measured on a live upstream.
+  - [x] Built (2026-12-05 and 2026-12-06, ADR-0031, `notes/plans/e2-instruments.md`, pull
+    request #428 into `eng/e2-instruments`), in eight tasks: one clock (79 direct reads to 0,
+    two exemptions held by function); 72 fuzz targets over 48 modules, every module placed on an
+    inventory held to `src/`, six defects found, fixed and kept in the corpus; every operation
+    of the API's document reached from its contract (89, 89, 104 and 177 in four deployments),
+    and no error repeats a value it was sent; the review and action machine beside the reference
+    model; fail points and seeded ids; the simulator, which finds the three live hold faults of
+    0.3.0 from committed seeds on both databases, a fourth window (below, under E4) and six
+    planted faults of six; four spans and eight instruments with nothing a patient wrote in
+    them; daily service levels (`GET /api/system/slo`, `mendari system slo`). Statements 1 and
+    12 of the standard held, 11 and 3 moved (`STILL_TO_HOLD` 14 to 12). The formal model is
+    deferred to E4's record.
+  - [ ] Two independent reviews of what was built, every finding fixed, then the merge into
+    `main` (no schema change: `mendari-engine/3`). CI's job `test` took 15.6 to 24.8 minutes on
+    the wave's last three runs against main's 16.2 to 19.3: the 2 minutes added that ADR-0031
+    aimed at are not shown met.
+  - [ ] `repeat` and `check` at once, and a breaker for each upstream: ADR-0032, after the merge.
 - [ ] **Wave E3. The write path.** One statement under the lock for every exclusive session
   (77 places), bytes written before it, a ceiling on a decision's round trips through the
   route, room for the conditions E4 adds, and how the write runs under row-level security.
@@ -307,9 +324,14 @@ automated.
 - [ ] **Wave E4. The retry contract.** Idempotency keys on every route that changes
   something (what a repeated answer carries under each PHI mode; the key sent upstream
   derives from the caller's); a hold is a line on the chain, checked by one function in
-  `audit verify` and the simulator; a release is a signed statement with a stated lifetime,
-  and an effect that cannot be undone is checked online; an effect has a receipt; one Python
-  client. One permanent scenario, written first and failing.
+  `audit verify` and the simulator (the simulator's half is E2's `check_hold_order`). It closes
+  the four hold windows the simulator finds: the three of 0.3.0, and a fourth E2 found, where
+  the instance that sets a hold forgets what it kept of the holds only after the hold's commit,
+  so a decision begun on that instance in between is automated past it (seed `forgetting`, 588,
+  `tests/test_simulator.py`); each of those tests is then turned to say it finds nothing. A
+  release is a signed statement with a stated lifetime, and an effect that cannot be undone is
+  checked online; an effect has a receipt; one Python client. One permanent scenario, written
+  first and failing.
 - [ ] **Wave E5. The log.** Its specification and vectors first (what an outsider can check,
   no free text in a leaf, what a head reveals, what an erasure leaves provable); a Merkle
   tree with a signed head at every batch; a receipt with each decision, under PHI mode
