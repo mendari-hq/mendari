@@ -178,11 +178,11 @@ def is_spdx_expression(text: str) -> bool:
         if expect_term:
             if token == "(":
                 depth += 1
-            elif token not in _SPDX_OPERATORS and token != ")" and _SPDX_ID.match(token):
+            elif token not in _SPDX_OPERATORS and token != ")" and _SPDX_ID.fullmatch(token):
                 expect_term = False
                 if position + 1 < len(tokens) and tokens[position + 1] == "WITH":
                     exception = tokens[position + 2] if position + 2 < len(tokens) else ""
-                    if exception in _SPDX_OPERATORS or not _SPDX_ID.match(exception):
+                    if exception in _SPDX_OPERATORS or not _SPDX_ID.fullmatch(exception):
                         return False
                     position += 2
             else:

@@ -22,7 +22,7 @@ from pathlib import Path
 DIRECTORY = Path(__file__).resolve().parent.parent / "dashboard" / "snippets"
 FILES = ("quickstart", "workflow-runs", "fhir", "cds", "auth")  # in reading order
 
-STEP = re.compile(r"^# step: (?P<name>[a-z][a-z0-9-]*) — (?P<title>\S.*)$")
+STEP = re.compile(r"^# step: (?P<name>[a-z][a-z0-9-]*) — (?P<title>\S.*)\Z")
 # A call's URL is always the quoted "$MENDARI/…", so a check can find it and a reader can point
 # the same text at any server.
 _URL = re.compile(r'"\$MENDARI(?P<path>/[^"?]*)(?:\?[^"]*)?"')

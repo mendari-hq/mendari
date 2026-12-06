@@ -74,7 +74,7 @@ from mendari.server import security_log
 
 Mode = Literal["on", "log", "off"]
 _UNITS = {"s": 1, "min": 60, "h": 3600}
-_RATE = re.compile(r"^(\d+)/(\d*)(s|min|h)(?::(\d+))?$")
+_RATE = re.compile(r"^(\d+)/(\d*)(s|min|h)(?::(\d+))?\Z")
 # Every this many takes, an instance purges up to PURGE_BATCH empty buckets.
 PURGE_EVERY = 100
 PURGE_BATCH = 100
@@ -124,11 +124,11 @@ DEFAULT_RATES: dict[str, Rate] = {
 # aggregate read about an agent, made for a meeting and not for polling).
 _EXPORTS = re.compile(
     r"^/api/(audit/(administrative/)?export/fhir"
-    r"|agents/[^/]+/[^/]+/(feedback/export|committee-packet))$"
+    r"|agents/[^/]+/[^/]+/(feedback/export|committee-packet))\Z"
 )
-_OUTBOUND = re.compile(r"^/api/(hub/(search|agents/[^/]+/[^/]+)|connections/[^/]+/[^/]+/check)$")
+_OUTBOUND = re.compile(r"^/api/(hub/(search|agents/[^/]+/[^/]+)|connections/[^/]+/[^/]+/check)\Z")
 # Where an agent's connection is set: setting its address looks its name up.
-_CONNECTION = re.compile(r"^/api/connections/[^/]+/[^/]+$")
+_CONNECTION = re.compile(r"^/api/connections/[^/]+/[^/]+\Z")
 
 
 @dataclass(frozen=True)
@@ -254,7 +254,7 @@ class DailyCapReached(RateLimited):
 # draft order (counted in its route, `DailyCap.charge`). Not what only needs the permission
 # (acknowledging the notice, or asking about an action of a decision made).
 _DECIDES = re.compile(
-    r"^/(api/agents/[^/]+/[^/]+/(decide|fhir/decide)|fhir/\$decide|api/smart/decide)$"
+    r"^/(api/agents/[^/]+/[^/]+/(decide|fhir/decide)|fhir/\$decide|api/smart/decide)\Z"
 )
 
 

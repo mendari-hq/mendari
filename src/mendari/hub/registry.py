@@ -2316,8 +2316,8 @@ REGISTRY_RATES: dict[str, Rate] = {
     "registry_ticket_key": Rate(20, 3600, 5),
 }
 # The paths `_rate_class` sorts by: a site's reports, and its ticket requests and withdrawals.
-_REPORTS = re.compile(r"^/v1/agents/[^/]+/[^/]+/[^/]+/reports$")
-_TICKETS = re.compile(r"^/v1/tickets(?:/[^/]+/withdraw)?$")
+_REPORTS = re.compile(r"^/v1/agents/[^/]+/[^/]+/[^/]+/reports\Z")
+_TICKETS = re.compile(r"^/v1/tickets(?:/[^/]+/withdraw)?\Z")
 
 
 def _answer_headers(request: Request) -> dict[str, str]:

@@ -57,10 +57,10 @@ _WORK = re.compile(
     r"^/(api/agents/[^/]+/[^/]+/(decide|fhir/decide|evals)"
     r"|fhir/\$decide|api/smart/decide"
     r"|api/store/jobs/[^/]+/advance|api/store/versions/[^/]+/tests"
-    r"|api/connections/[^/]+/[^/]+/check)$"
+    r"|api/connections/[^/]+/[^/]+/check)\Z"
 )
-_PROPOSED = re.compile(r"^/api/store/versions/[^/]+/proposed-tests$")
-_HOOK = re.compile(r"^/cds-services/[^/]+$")
+_PROPOSED = re.compile(r"^/api/store/versions/[^/]+/proposed-tests\Z")
+_HOOK = re.compile(r"^/cds-services/[^/]+\Z")
 
 
 def model_work(method: str, path: str) -> Kind | None:

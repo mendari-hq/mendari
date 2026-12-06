@@ -64,7 +64,7 @@ _JWKS_PATH = "/jwks.json"
 _TAG = f"{SANDBOX_TAG['system']}|{SANDBOX_TAG['code']}"
 # A prefetch template that reads one resource by an id the hook's context gives:
 # `Communication/{{context.communicationId}}`.
-_READ_BY_ID = re.compile(r"^(\w+)/\{\{\s*context\.(\w+)\s*\}\}$")
+_READ_BY_ID = re.compile(r"^(\w+)/\{\{\s*context\.(\w+)\s*\}\}\Z")
 
 
 class Answer(Protocol):
