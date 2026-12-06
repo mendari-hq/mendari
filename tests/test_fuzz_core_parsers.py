@@ -32,6 +32,7 @@ from mendari.core import (
     patterns,
     phi,
     session_seal,
+    telemetry,
     templates,
     text,
     workflow_runs,
@@ -57,6 +58,7 @@ from tests.support.parser_cases import (
     Nested,
     anything,
     fuzz,
+    header_text,
     joined,
     json_bytes,
     json_values,
@@ -419,6 +421,47 @@ def test_action_shape(case: tuple[Any, Any]) -> None:
     listed = actions.proposals_problem([{"name": case[0], "arguments": case[1]}, case[1]])
     assert listed is None or isinstance(listed, str)
     actions.proposals_problem(case[1])
+
+
+# -- a caller's trace -----------------------------------------------------------------------------
+
+TRACE, SPAN = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+traceparent_like = (
+    wild_text
+    | header_text
+    | joined("00", "ff", "01", "-", TRACE, SPAN, "0" * 32, "0" * 16, " ", "\t", ",", "Z", most=9)
+)
+TRACEPARENT_FORMS: tuple[str, ...] = (
+    "",
+    f"00-{TRACE}-{SPAN}-01",
+    f"00-{TRACE}-{SPAN}-01-more",
+    f"01-{TRACE}-{SPAN}-01-more",  # a later version's: read as far as the first's goes
+    f"ff-{TRACE}-{SPAN}-01",
+    f"00-{'0' * 32}-{'0' * 16}-00",
+    f"00-{TRACE}-{SPAN}-01, 00-{TRACE}-{SPAN}-01",
+    "-" * 600,
+    LONE,
+    "\x00",
+)
+
+
+@fuzz(
+    st.tuples(wild_text | st.sampled_from(["GET", "POST", "QUERY"]), traceparent_like),
+    examples=tuple(("GET", form) for form in TRACEPARENT_FORMS),
+)
+def test_trace_context(case: tuple[str, str]) -> None:
+    """A request's method and its `traceparent` header as a caller sends them: a trace to
+    follow, or none; and what goes upstream of it is that header alone: its two ids and its
+    flags, in the standard's first form, whatever else the caller's held."""
+    method, sent = case
+    found = telemetry.extract_trace_context(sent)
+    passed: dict[str, str] = {}
+    with telemetry.server_request(method, None, traceparent=sent, org=lambda: None):
+        telemetry.inject_trace_headers(passed)
+    assert (found is None) == (passed == {})
+    if found is not None:
+        assert set(passed) == {"traceparent"}
+        assert passed["traceparent"].split("-") == ["00", *sent.strip(" \t").split("-")[1:4]]
 
 
 # -- the inventory --------------------------------------------------------------------------------

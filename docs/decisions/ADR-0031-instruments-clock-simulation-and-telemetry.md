@@ -477,6 +477,48 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     inputs, and **an exception `str(exc)` escaping a span**, across PHI modes `off`, `hash`, and
     `encrypt`, asserting **0** canary occurrences in log lines, span names/attributes/events/status
     descriptions, metric names/labels, and error bodies.
+  - **What building it found** (telemetry). Where the build departs from the text above, the
+    build holds, and `core/telemetry.py` says each as a limit:
+    - *FastAPI instruments itself.* The FastAPI this release locks carries its own
+      OpenTelemetry telemetry, on by default once a process has providers: a server span with
+      the raw path (`url.path`) and the whole query string (`url.query`), and a log record of
+      every unhandled exception with its message and stack. So Mendari's apps are made with it
+      off, every signal (`FASTAPI_ARGUMENTS`), and the request's span is Mendari's own. The
+      test that sets the process's providers runs a plain FastAPI app beside Mendari's as its
+      control, and that app hands the listener all three.
+    - *A caller's `tracestate` is not read.* It is free text of the caller's choosing (up to
+      256 printable characters an entry), and would be recorded on every span of an SDK and
+      sent to every upstream service. The standard lets a service at a boundary of trust drop
+      it. A `traceparent` is read and passed on: its ids are hexadecimal. What goes upstream as
+      `tracestate` is only what a listening SDK put on its own span. A request that already
+      runs inside a span (a host's own instrumentation) is that span's child, and its header is
+      not read again.
+    - *A method is a caller's text.* A method no server knows is `_OTHER` on a span and a
+      metric, and the canary found the security log writing it as sent: it says `_OTHER` too.
+    - *A body's own key is a caller's text.* The canary found a `422` repeating, in `loc`, a key
+      the route's model forbids, whatever its words, as section 3's contract test did in the
+      same days: a refusal now says where a body is wrong in the route's own words
+      (`server/errors.py` `own_words`), and the canary plants such a key in every body.
+    - *Nobody listening is cheaper than a no-op span.* A hook asks whether anyone listens and,
+      if nobody does, is handed one shared object: no span, no clock read, no attribute. The
+      API's own answer costs half a microsecond while no provider is set, so the process's
+      listener asks it on the first observation and every sixteenth after (`ASK_EVERY`): a
+      provider set after the process began to work is heard within sixteen observations.
+    - *The cap covers what hangs on an agent.* Past `MAX_METRIC_AGENTS` an agent's slot and
+      variant are `other` with its id, since each agent brings its own. `mendari.org` is on
+      spans only.
+    - *A slot's span covers the whole asking of it*, the budget's count and the provider's own
+      check included, so each slot of a decision is one span and one count, by `ok` or the code
+      its failure is recorded under.
+    - *A decision is one the trail records.* `Decision.decide` also decides an evaluation's
+      cases, a test's and a probe's, with no store. Counted, a 600-case evaluation would be 600
+      decisions on every dashboard and none in the audit trail: a decision made with no store
+      has no span and is not counted, and the slots it asks are, as any are.
+    - *Spans are for every request but the probes*, static files and pages included; the
+      access line stays as it was.
+    - A path identifier in a lookup's refusal (`unknown decision <id>`), which section 3 tracks
+      apart, is never on a span, a measurement or a log line: the canary test plants a second
+      string in every path and searches all three for it.
 - **Daily service levels (`src/mendari/core/slo.py`, `GET /api/system/slo`, `mendari system slo`).**
   - `core/slo.py` holds pure computation helpers (outside `core/audit/`, imported by
     `core/audit/_statistics.py` to satisfy all `[tool.importlinter]` contracts; `core/telemetry.py`

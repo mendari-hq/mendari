@@ -38,6 +38,7 @@ FUZZED: dict[str, str] = {
     "core/actions.py": CORE,
     "core/session_seal.py": CORE,
     "core/decision.py": CORE,
+    "core/telemetry.py": CORE,  # a request's `traceparent` header, and its method
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,

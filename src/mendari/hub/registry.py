@@ -117,6 +117,7 @@ from mendari.core.https_only import is_local_host
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
 from mendari.core.rate_buckets import RateBuckets
 from mendari.core.registry import precedence
+from mendari.core.telemetry import FASTAPI_ARGUMENTS
 from mendari.errors import (
     HubError,
     MendariError,
@@ -2429,7 +2430,15 @@ def _registry_app(store: RegistryStore, *, owned: bool) -> FastAPI:
     pages: dict[str, Any] = (
         {} if owned else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     )
-    app = FastAPI(title="Mendari Hub registry", version=__version__, lifespan=lifespan, **pages)
+    # FastAPI's own telemetry off, as in the engine (`core/telemetry.py`): its spans would
+    # carry each request's raw path and query.
+    app = FastAPI(
+        title="Mendari Hub registry",
+        version=__version__,
+        lifespan=lifespan,
+        **pages,
+        **FASTAPI_ARGUMENTS,
+    )
     limiter = Limiter(store, registry_limit_settings())
     evaluation_page.hub_url()  # a Hub address that is not one stops the registry here, not later
     described = app.openapi

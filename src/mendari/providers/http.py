@@ -16,6 +16,9 @@ end. A name is looked up with what remains of it too (`looked_up`: the system's 
 be ended from outside, so the lookup runs on a thread of its own, left to end on its own), and
 each address a name has is tried with what remains.
 
+Every call carries the trace it was made in, where there is one (W3C `traceparent`,
+`core/telemetry.py` `inject_trace_headers`): ids, never anything of the request's own.
+
 Every call of the process goes out through a pool of connections the whole process shares (the
 deployment's client here, and `reach.public_client`). Each holds a connection for every call
 the process may make at once (`size_pools`: a server's slots, `server/capacity.py`
@@ -76,6 +79,7 @@ import httpcore
 import httpx
 
 from mendari.core import clock, failpoints, patterns
+from mendari.core.telemetry import inject_trace_headers
 from mendari.core.text import well_formed
 from mendari.errors import (
     ConnectionsFull,
@@ -815,7 +819,7 @@ def _post_once(
             "POST",
             endpoint,
             content=content,
-            headers={**headers, "content-type": "application/json"},
+            headers=inject_trace_headers({**headers, "content-type": "application/json"}),
             timeout=timeout,
         ) as response:
             if own.began is None:

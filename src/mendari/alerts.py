@@ -3,8 +3,9 @@
 retried and recorded in one place, for the monitor and the quota alert alike.
 
 **What leaves.** Ids, counts and Mendari's own messages: an agent's id, an organization's id, an
-alert's kind, severity and message. Never case text, a remote error body, the webhook's URL or
-the signing secret.
+alert's kind, severity and message; and, where the alert is sent inside a trace, that trace's
+ids (W3C `traceparent`, `core/telemetry.py`). Never case text, a remote error body, the
+webhook's URL or the signing secret.
 
 **Formats** (`MENDARI_ALERT_FORMAT`):
 - `mendari` (the default): JSON with `source`, `delivery` (this alert's id), `event`
@@ -51,6 +52,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from mendari.core import clock, failpoints
+from mendari.core.telemetry import inject_trace_headers
 from mendari.errors import MendariError
 
 if TYPE_CHECKING:
@@ -312,11 +314,13 @@ def _post(
 ) -> tuple[int | None, str | None]:
     """One post: its HTTP status (None without an answer) and an error code (None: delivered).
     The code is fixed text, never the answer's body or the URL."""
-    headers = {
-        "content-type": "application/json",
-        "mendari-delivery": delivery,
-        "mendari-event": event,
-    }
+    headers = inject_trace_headers(
+        {
+            "content-type": "application/json",
+            "mendari-delivery": delivery,
+            "mendari-event": event,
+        }
+    )
     if settings.secret is not None:
         headers["mendari-signature"] = signature(settings.secret, body, int(clock.epoch_s()))
     try:

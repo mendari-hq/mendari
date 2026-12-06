@@ -232,6 +232,18 @@ working notes outside the repository: all 24 findings `E2D-1`–`E2D-24` folded 
     route's own names only. Also: a job's dataset reference takes exactly one key (`name` or
     `id`), and four answers declare what they always hold in the API's document
     (`DecisionAnswer`, `TrailRecord`, `PendingByAgent`).
+  - And what Task 7 changed for an operator and a caller: **traces and metrics, to whoever
+    listens** (ADR-0031, section 6; `docs/deploying-with-phi.md`, *Traces and metrics*: the four
+    spans, the eight instruments, what they carry, and that nothing is emitted until the
+    deployment sets its own SDK's providers); **a caller's `traceparent` is followed and passed
+    upstream** (an agent's service, a model provider, a FHIR server, an EHR's and an identity
+    provider's token and key endpoints, the alert webhook: a new header on those calls when the
+    request came with one or an SDK listens, and never a `tracestate` of the caller's);
+    **FastAPI's own OpenTelemetry telemetry is off** in the engine and the registry (a
+    deployment that had set a global SDK got FastAPI's request spans, with the raw path and
+    query, and its log records of unhandled exceptions: it now gets Mendari's spans instead);
+    and **the security log's `method` is `_OTHER` for a method no server knows** (it was the
+    word the client sent).
 - **Verification:**
   - Demo agent evaluation: **326 of 600** automated unchanged.
   - `scripts/bench_chain.py --check tests/baselines/bench_chain.json` + `tests/test_round_trips.py`
