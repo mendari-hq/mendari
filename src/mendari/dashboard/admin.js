@@ -28,7 +28,7 @@ const people = () => state.accounts === "memberships" && signedIn() && may("keys
 // Its credentials: an administrator who signed in, in either accounts mode (never open mode).
 const credentials = () => signedIn() && may("keys");
 
-export const ADMIN_TABS = [
+const ADMIN_TABS = [
   { key: "members", label: "Members", shown: people, load: () => api("/api/auth/members"), show: showMembers },
   { key: "invitations", label: "Invitations", shown: people, load: () => api("/api/auth/invitations"), show: showInvitations },
   { key: "requests", label: "Requests to join", shown: people, load: () => api("/api/auth/access-requests"), show: showRequests },
@@ -1003,7 +1003,7 @@ function looksPrivate(text) {
 // is or holds a private key (`looksPrivate`). A PEM public key (SPKI) becomes a JWK here, its
 // `kid` its RFC 7638 thumbprint. The server's check of what is stored
 // (backend_services.check_jwks) stays the only one that counts.
-export async function publicKeySet(text) {
+async function publicKeySet(text) {
   const pasted = String(text ?? "").trim();
   if (looksPrivate(pasted)) throw privateKey();
   if (pasted.length > MAX_PASTED) throw new Error("That is too long for a JWK Set: paste the public keys only.");
