@@ -77,8 +77,9 @@ from mendari.providers.base import Answer
 # Highest risk level at which AUTO is permitted without a governance override.
 MAX_AUTONOMOUS_RISK = RiskLevel.CLINICAL_INFORMATION
 OVERRIDABLE_RISK = (RiskLevel.CLINICAL_SUPPORT, RiskLevel.PATIENT_PREDICTION)
-# How the confidence thresholds' reason begins (step 2), in each of its three forms below.
-_THRESHOLD_REASON = re.compile(r"confidence \d\.\d\d (?:>=|<|is below) ")
+# How the confidence thresholds' reason begins (step 2), in each of its three forms below: its
+# figures as `_figures` writes them.
+_THRESHOLD_REASON = re.compile(r"confidence \S+ (?:>=|<|is below) ")
 
 
 def threshold_reason(reason: str) -> bool:
@@ -86,6 +87,16 @@ def threshold_reason(reason: str) -> bool:
     confidence and a threshold as bare figures, with no interval, so a CDS Hooks card leaves it
     out (`standards/cds_hooks.py`). The audit trail keeps it as it is."""
     return _THRESHOLD_REASON.match(reason) is not None
+
+
+def _figures(value: float, bound: float) -> tuple[str, str]:
+    """`value` and `bound` as a threshold's reason writes them: to two places, unless that would
+    say they are equal when they are not (0.8996 "below" 0.9 is not "0.90 is below ... 0.90");
+    then each as its shortest exact form, which two different numbers never share."""
+    shown = f"{value:.2f}", f"{bound:.2f}"
+    if (shown[0] == shown[1]) == (value == bound):
+        return shown
+    return repr(value), repr(bound)
 
 
 @dataclass(frozen=True)
@@ -176,20 +187,17 @@ def apply_policy(
             recommendation = primary.label
             if primary.confidence < policy.thresholds.review:
                 outcome, recommendation = Outcome.ABSTAIN, None
-                reasons.append(
-                    f"confidence {primary.confidence:.2f} < review threshold "
-                    f"{policy.thresholds.review:.2f}"
-                )
+                shown, bound = _figures(primary.confidence, policy.thresholds.review)
+                reasons.append(f"confidence {shown} < review threshold {bound}")
             elif primary.confidence >= auto_at:
                 outcome = Outcome.AUTO
-                reasons.append(
-                    f"confidence {primary.confidence:.2f} >= auto threshold {auto_at:.2f}"
-                )
+                shown, bound = _figures(primary.confidence, auto_at)
+                reasons.append(f"confidence {shown} >= auto threshold {bound}")
             else:
                 outcome = Outcome.HUMAN_REVIEW
+                shown, bound = _figures(primary.confidence, auto_at)
                 reasons.append(
-                    f"confidence {primary.confidence:.2f} is below the auto threshold "
-                    f"{auto_at:.2f} for {primary.label!r}"
+                    f"confidence {shown} is below the auto threshold {bound} for {primary.label!r}"
                 )
 
     was_block = rule_name is not None and outcome is Outcome.BLOCK

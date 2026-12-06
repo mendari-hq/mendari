@@ -130,6 +130,47 @@ def test_the_confidence_thresholds_reason_is_known_as_theirs(triage_agent: Agent
         assert result.reasons and not any(map(threshold_reason, result.reasons)), result.reasons
 
 
+@pytest.mark.parametrize(
+    ("confidence", "outcome", "reason"),
+    [
+        (0.95, Outcome.AUTO, "confidence 0.95 >= auto threshold 0.90"),
+        (0.90, Outcome.AUTO, "confidence 0.90 >= auto threshold 0.90"),
+        # Two places would say "0.90 is below ... 0.90" and "0.50 < ... 0.50": each says its own.
+        (0.8996, Outcome.HUMAN_REVIEW, "confidence 0.8996 is below the auto threshold 0.9 for"),
+        (0.899, Outcome.HUMAN_REVIEW, "confidence 0.899 is below the auto threshold 0.9 for"),
+        (0.9004, Outcome.AUTO, "confidence 0.9004 >= auto threshold 0.9"),
+        (0.60, Outcome.HUMAN_REVIEW, "confidence 0.60 is below the auto threshold 0.90 for"),
+        (0.4996, Outcome.ABSTAIN, "confidence 0.4996 < review threshold 0.5"),
+        (0.30, Outcome.ABSTAIN, "confidence 0.30 < review threshold 0.50"),
+    ],
+)
+def test_a_threshold_s_reason_never_says_the_opposite_of_its_comparison(
+    triage_agent: Agent, confidence: float, outcome: Outcome, reason: str
+) -> None:
+    """The reason wrote both figures to two places, so it could contradict the comparison that
+    decided: "confidence 0.90 is below the auto threshold 0.90". Two places stay, unless they
+    would read as equal figures that are not; then each is written exactly."""
+    result = apply_policy(triage_agent.manifest, routine("nurse", confidence), {}, None, SCREENED)
+    assert result.outcome is outcome
+    assert result.reasons[0].startswith(reason) and threshold_reason(result.reasons[0])
+
+
+@settings(max_examples=300, deadline=None)
+@given(confidence=st.floats(min_value=0.0, max_value=1.0))
+def test_a_threshold_s_figures_read_back_as_the_comparison_that_decided(
+    triage_agent: Agent, confidence: float
+) -> None:
+    """Whatever the confidence, its figure and the threshold's, read back as numbers, compare as
+    the policy compared them (the nurse's thresholds: 0.90 and 0.50)."""
+    result = apply_policy(triage_agent.manifest, routine("nurse", confidence), {}, None, SCREENED)
+    words = result.reasons[0].split()
+    shown, bound = float(words[1]), float(words[7] if words[2] == "is" else words[5])
+    if result.outcome is Outcome.AUTO:
+        assert shown >= bound and words[2] == ">="
+    else:
+        assert shown < bound and words[2] in ("<", "is")
+
+
 def test_a_site_code_is_named_in_the_reasons_whatever_the_outcome(triage_agent: Agent) -> None:
     """The `site_code` cap (LP-23i) turns AUTO into HUMAN_REVIEW; a decision already going to a
     person (below the auto threshold, below the review threshold, a rule's HUMAN_REVIEW) keeps

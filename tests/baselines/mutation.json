@@ -12,7 +12,7 @@
         "mendari.core.policy._cap",
         "mendari.core.policy.apply_policy"
       ],
-      "hash": "5148c55cc719"
+      "hash": "109a46146e92"
     },
     {
       "function": "mendari.core.policy.action_stops",
