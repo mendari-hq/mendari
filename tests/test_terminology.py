@@ -44,6 +44,21 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # The fixes for input someone else wrote (#430): no definition changed; each carries the
+    # version, so each content is new.
+    "0.3.1": {
+        "CodeSystem/decision-outcome": "3a5c49d39d2d995b",
+        "CodeSystem/audit-event": "6f6fde59ce09b44b",
+        "CodeSystem/audit-administrative-event": "97c89acada22f383",
+        "CodeSystem/card-override-reasons": "c39a054cf819c7a4",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "de6a139c655bb318",
+        "CodeSystem/message-channel": "2eb5a27f8ce6961f",
+    },
     # ADR-0030: workflow runs link decisions. Adds NamingSystem/workflow-run-id for
     # Task.groupIdentifier; every other definition is 0.2.2's, each carrying the version.
     "0.3.0": {
