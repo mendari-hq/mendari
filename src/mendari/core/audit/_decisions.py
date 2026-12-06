@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from mendari.core import actions, clock, tenancy
 from mendari.core.audit._base import _canonical, _now, _record, _scope, _sha_of_canonical
-from mendari.core.audit._chain import _linked
+from mendari.core.audit._chain import _chainable, _hashed, _held
 from mendari.core.audit._notes import _Notes
 from mendari.core.audit._schema import (
     _PRIORITY_ORDER,
@@ -30,7 +30,7 @@ from mendari.core.db import head_of, keep_head, read_back, repeatable, unique_vi
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
-from mendari.errors import InputRefused
+from mendari.errors import InputRefused, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
@@ -91,16 +91,18 @@ class _Decisions(_Notes):
         before its lock (`_prepared`); the lock's own message reads the head and the facts the
         write depends on (`_opening_read`); and one statement writes every row, sent with
         `COMMIT` (`_write`), so the lock is held for that round trip. A try that meets the
-        decision an earlier try recorded (a unique key's refusal, the stored record the same)
-        is answered as recorded (`_recorded_already`)."""
+        decision an earlier try recorded (a unique key's refusal of its `decisions` row, the
+        stored record the same) is answered as recorded (`_recorded_already`); any other
+        refusal, or one whose record cannot be read back, is raised as it is."""
         prepared = self._prepared(result, inputs, store_input=store_input)
         epoch = self._unremembered_epoch()
+        marking = self._marking(epoch)
         reads = self._opening_read([prepared], epoch)
         try:
             with self._db.session(exclusive=True, reads=reads) as db:
-                written = self._write(db, [prepared], epoch=epoch)
+                written = self._write(db, [prepared], epoch=epoch, marking=marking)
         except Exception as error:
-            if not (unique_violation(error) and self._recorded_already(prepared)):
+            if not (unique_violation(error, "decisions") and self._recorded_already(prepared)):
                 raise
             wrote()  # an earlier try's commit, found: the request kept it
             return
@@ -116,10 +118,11 @@ class _Decisions(_Notes):
     ) -> Prepared:
         """What a decision's record writes that does not depend on the chain's head, made
         before its lock, in the caller's thread and context (ADR-0033): its row, its record's
-        canonical text and digest, its events' payloads in the order they are chained, its
-        notes (ids, salts, sealed bodies), its sealed input, its usage, and which of the
-        store's facts its write depends on. Refused here, before anything is written, as
-        today: an input nested too deep, and plaintext a protected database would keep."""
+        canonical text and digest, its events' canonical payloads in the order they are
+        chained, its notes (ids, salts, sealed bodies), its sealed input, its usage, and which
+        of the store's facts its write depends on. Refused here, before anything is written,
+        as today: an input nested too deep, plaintext a protected database would keep, and an
+        event that may not be chained (`_chainable`)."""
         from mendari.core.decision import kept_as_json  # here: decision's imports load this module
 
         if too_deep(inputs):  # the last place before a record is written, whoever calls it
@@ -206,11 +209,12 @@ class _Decisions(_Notes):
                 self.phi.encrypt(result.id, dict(inputs)),
                 self.phi.seal_details(result.id, details) if evidence else None,
             )
+        _chainable([(result.id, kind, payload) for kind, payload in events])
         return Prepared(
             id=result.id,
             digest=digest,
             decision=decision,
-            events=tuple(events),
+            events=tuple((kind, _canonical(payload)) for kind, payload in events),
             notes=tuple(notes),
             sealed=sealed,
             usage=tuple(usage_rows(org, "decision", result.usage)),
@@ -226,6 +230,17 @@ class _Decisions(_Notes):
         current = key_id(self.phi.hash_key)
         return None if self._hash_epoch == current else current
 
+    def _marking(self, epoch: str | None) -> tuple[str, str] | None:
+        """The event that marks the epoch of the input hash key whose id is `epoch`, made
+        before the chain's lock as a record's own events are (`_prepared`): its kind and
+        canonical payload, chained only where the lock's read finds the epoch unmarked
+        (`_write`). None with no epoch to look for."""
+        if epoch is None:
+            return None
+        kind, payload = self._chained("input_hash.epoch", {"key_id": epoch})
+        _chainable([(KEYS_CHAIN, kind, payload)])
+        return kind, _canonical(payload)
+
     def _opening_read(self, prepared: Sequence[Prepared], epoch: str | None) -> str:
         """The read the lock of a write of `prepared` carries (`_write`, ADR-0033): the chain's
         head, and each fact the write depends on, only where today's record reads it."""
@@ -236,14 +251,22 @@ class _Decisions(_Notes):
             epoch=epoch,
         )
 
-    def _write(self, db: _Session, prepared: Sequence[Prepared], *, epoch: str | None) -> Written:
+    def _write(
+        self,
+        db: _Session,
+        prepared: Sequence[Prepared],
+        *,
+        epoch: str | None,
+        marking: tuple[str, str] | None,
+    ) -> Written:
         """Write `prepared` as the session's last step (ADR-0033), from what its opening read
         found (`_opening_read`), with no other round trip: a fact that refuses the write raises
         what it raises today (the database's protection, the key's retirement); the input hash
-        key's epoch, unmarked, is marked and its event chained first; every event is hashed in
-        order after the head; and one statement writes every row, the chained ones in one list
-        in chain order, sent with `COMMIT` (`Session.commit_with`). A list of one for now: a
-        later form changes how it is sent and how many it takes, never what it writes."""
+        key's epoch (`epoch`), unmarked, is marked and its event (`marking`) chained first;
+        every event is hashed in order after the head, from the canonical payloads made before
+        the lock; and one statement writes every row, the chained ones in one list in chain
+        order, sent with `COMMIT` (`Session.commit_with`). A list of one for now: a later form
+        changes how it is sent and how many it takes, never what it writes."""
         opened = db.opened
         if opened is None:
             raise RuntimeError("a record is written in a session whose lock carried its read")
@@ -254,16 +277,15 @@ class _Decisions(_Notes):
         head, created_at = head_of(opened, "audit_events")
         listed: list[tuple[str, str, Any]] = []
         settings: list[tuple[str, str]] = []
-        if epoch is not None and not opened.get("epoch_marked"):
+        if epoch is not None and marking is not None and not opened.get("epoch_marked"):
             # Under the lock nothing else writes this row (`_mark_hash_epoch` alone does): a
             # plain insert, whose conflict would be an error that rolls the record back.
             settings.append((HASH_EPOCH + epoch, _now()))
-            kind, payload = self._chained("input_hash.epoch", {"key_id": epoch})
-            listed.append((KEYS_CHAIN, kind, payload))
+            listed.append((KEYS_CHAIN, *marking))
         for each in prepared:
-            listed.extend((each.id, kind, payload) for kind, payload in each.events)
-        self._checked(db, listed)
-        chained = _linked(listed, head, created_at)
+            listed.extend((each.id, kind, body) for kind, body in each.events)
+        _held(db)
+        chained = _hashed(listed, head, created_at)
         # The usage's day, read under the lock as `_add_usage` reads it.
         day = clock.today().isoformat()
         written = inserts(
@@ -276,13 +298,18 @@ class _Decisions(_Notes):
     def _recorded_already(self, prepared: Prepared) -> bool:
         """Whether the decision `prepared` is for is recorded, with the same record: a try that
         met it (a unique key's refusal) was answered by an earlier try's commit. Read back as
-        work that was kept is (`read_back`)."""
+        work that was kept is (`read_back`); a store that cannot answer within that leaves it
+        not to be told, so the refusal stands (never `StoreBusy`, which a decision's record
+        takes for nothing kept: `core/decision.py`, `DecisionUnrecorded`)."""
 
         def read() -> dict[str, Any] | None:
             with self._db.session(exclusive=False) as db:
                 return db.one("SELECT record FROM decisions WHERE id = ?", (prepared.id,))
 
-        found = read_back(read)
+        try:
+            found = read_back(read)
+        except Unavailable:
+            return False
         return found is not None and _sha_of_canonical(str(found["record"])) == prepared.digest
 
     # -- reads ----------------------------------------------------------------------------

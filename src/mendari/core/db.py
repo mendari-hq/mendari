@@ -523,13 +523,20 @@ def wrote() -> None:
     _wrote()
 
 
-def unique_violation(error: BaseException) -> bool:
-    """Whether a driver's error is a unique index's refusal of a row (Postgres's 23505;
-    SQLite's unique or primary key constraint)."""
+def unique_violation(error: BaseException, table: str) -> bool:
+    """Whether a driver's error is a unique index's refusal of a row of `table`: Postgres's
+    23505, whose report names the table; SQLite's unique or primary key constraint, whose
+    message names it (`UNIQUE constraint failed: decisions.id`)."""
     if isinstance(error, sqlite3.IntegrityError):
         named = getattr(error, "sqlite_errorname", "")
-        return named in ("SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY")
-    return getattr(error, "sqlstate", None) == "23505"
+        failed = str(error).rpartition("failed: ")[2]
+        return named in ("SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY") and (
+            failed.startswith(f"{table}.")
+        )
+    if getattr(error, "sqlstate", None) != "23505":
+        return False
+    diag = getattr(error, "diag", None)
+    return diag is not None and diag.table_name == table
 
 
 # What a Postgres command tag says of a statement that changes the database: its command (with
@@ -553,11 +560,14 @@ def _changes(tag: str | None) -> bool:
 
 class LockTimes:
     """The chain's lock as one request's work waited for it and held it (ADR-0033): summed over
-    the exclusive sessions the work ran, in milliseconds, and how many there were. From the
+    the exclusive sessions of the chain's store the work ran, in milliseconds, and how many
+    there were (`Backend.times_lock`: another store's lock is not the chain's). From the
     server's own times where a session's write gives them (its lock's grant less its message's
     arrival; the write's end less the grant), and elsewhere from the client's: the round trip
-    that took the lock, and from its answer to `COMMIT`'s. Numbers only: the access line says
-    them (`server/security_log.py`)."""
+    that took the lock, and from its answer to `COMMIT`'s. A session the lock refused (its wait
+    run out, or the round trip that took it cut) counts, with what it waited and no hold; so
+    does a write whose answer was cut, whose hold the client cannot measure (the look-up's time
+    is no part of it). Numbers only: the access line says them (`server/security_log.py`)."""
 
     __slots__ = ("_guard", "held_ms", "sessions", "wait_ms")
 
@@ -590,14 +600,17 @@ def timing_the_lock() -> Iterator[LockTimes]:
         _LOCK_TIMES.reset(token)
 
 
-def _lock_timed(kind: str, wait_s: float, held_s: float) -> None:
-    """An exclusive session waited `wait_s` for the chain's lock and held it `held_s`: the
-    request's record (`timing_the_lock`) and the histogram (`mendari.db.lock_held_ms`) say so."""
-    wait_ms, held_ms = max(0.0, wait_s * 1000), max(0.0, held_s * 1000)
+def _lock_timed(kind: str, wait_s: float, held_s: float | None) -> None:
+    """An exclusive session waited `wait_s` for the chain's lock and held it `held_s` (None: a
+    hold not known, or none, `LockTimes`): the request's record (`timing_the_lock`) says both,
+    and the histogram (`mendari.db.lock_held_ms`) a hold that is known."""
+    wait_ms = max(0.0, wait_s * 1000)
+    held_ms = None if held_s is None else max(0.0, held_s * 1000)
     record = _LOCK_TIMES.get()
     if record is not None:
-        record.add(wait_ms, held_ms)
-    lock_held(kind, held_ms)
+        record.add(wait_ms, 0.0 if held_ms is None else held_ms)
+    if held_ms is not None:
+        lock_held(kind, held_ms)
 
 
 # A piece of work tried again after the store refused it as busy (`retried`) waits up to twice
@@ -738,8 +751,11 @@ class _Watchdog:
     them has its connection's socket shut down, so the
     read or write blocked on it fails at once, the work is refused as busy (`StoreBusy`, where
     nothing could have committed), and the pool discards the connection. A `COMMIT` cut so is
-    raised as the driver raised it: whether it committed is unknown. One thread for the
-    process, asleep until the soonest instant armed; arming costs no round trip."""
+    raised as the driver raised it, whether it committed being unknown, but a decision's
+    record's: its write and `COMMIT`, one round trip, are looked up by the transaction's id
+    (`PostgresSession.commit_with`, ADR-0033), and answered as recorded, refused as busy, or,
+    not to be told, raised as the driver raised it. One thread for the process, asleep until
+    the soonest instant armed; arming costs no round trip."""
 
     def __init__(self) -> None:
         self._reset()
@@ -905,21 +921,49 @@ _STAMPS = (
 # What a write sent with `COMMIT` returns beside its own columns (`PostgresSession.commit_with`):
 # the server's time at its end, in seconds: the lock's hold, measured there.
 _ENDED = "extract(epoch FROM clock_timestamp())::float8 AS ended"
+
+
+def _written_with(inserts: Sequence[Insert], returning: str) -> str:
+    """One data-modifying `WITH` of `inserts` (`PostgresSession.commit_with`), each a query of
+    it that returns one column (the last insert `returning`, where given). Its main query reads
+    how many rows each wrote, the last insert's first, then the others in their order, which
+    Postgres so runs in that order (the order it ran them in when the last insert was the main
+    statement and nothing read the others: what `tests/test_record_write.py` measured, and its
+    planted fault PF-8 relies on), and only then reads the server's time (`ended`): the write's
+    end once every insert has run, so that the lock's hold leaves none of them out. With
+    `returning`, the last insert's rows, each beside both (`done.*`: a column of a query in
+    `FROM` that nothing reads is never computed, and with it unread, the inserts it counts
+    would run after `ended`)."""
+    last = len(inserts) - 1
+    named = ", ".join(
+        f"w{n} AS ({insert.sql()} RETURNING {returning if n == last and returning else '1'})"
+        for n, insert in enumerate(inserts)
+    )
+    counted = " + ".join(f"(SELECT count(*) FROM w{n})" for n in (last, *range(last)))
+    done = f"SELECT {counted} AS written, {_ENDED}"
+    if returning:
+        return f"WITH {named} SELECT w{last}.*, done.* FROM w{last}, ({done}) AS done"
+    return f"WITH {named} {done}"
+
+
 # How long a cut write's look-up waits for the backend it ends (`pg_terminate_backend`), in
 # milliseconds: past it, what became of the write is not to be told (ADR-0033, point 3).
 TERMINATE_WAIT_MS = 2000
 # The kinds of a driver's error that say no answer of the server was read: a connection lost or
 # refused (class 08), or its server or backend ended by an operator (57P01 to 57P03). With none
-# (`sqlstate` None) the client itself lost the connection.
+# (`sqlstate` None) the client itself lost the connection, or found it closed (psycopg's "the
+# connection is closed", an `OperationalError` too).
 _UNANSWERED = ("08", "57P01", "57P02", "57P03")
 
 
 def _unanswered(error: BaseException) -> bool:
     """Whether a driver's error leaves a round trip's outcome unknown: no answer of the server's
     was read, as when the watchdog shut its socket. Only an operational error can say so: never
-    an error of the client's own before it sent anything (a value it cannot adapt, a connection
-    it had closed), nor a pipeline aborted by an earlier statement's refusal, which the server
-    answered (psycopg gives it no SQLSTATE)."""
+    an error of the client's own before it sent anything (a value it cannot adapt), nor a
+    pipeline aborted by an earlier statement's refusal, which the server answered (psycopg gives
+    it no SQLSTATE). A connection found closed is one with no SQLSTATE: `commit_with` asks
+    whether its connection is closed before it sends anything, so that a write that never left
+    is refused as busy, with nothing to look up."""
     import psycopg
 
     if not isinstance(error, psycopg.OperationalError):
@@ -1181,8 +1225,8 @@ class Session(ABC):
     # The row the session's opening read returned (`Backend.session`'s `reads`), None without
     # one: on Postgres it travels in the message that takes the chain's lock (ADR-0033).
     opened: dict[str, Any] | None = None
-    # Whether the session committed of itself (`PostgresSession.commit_with`): the end of its
-    # block then commits nothing more.
+    # Whether the session committed of itself (`commit_with`): no statement runs on it after,
+    # and the end of its block commits nothing more.
     committed: bool = False
     # The head each chain this session appended to now has, by table (`keep_head`): read once a
     # transaction, then kept (ADR-0033). Set by each session's own `__init__`.
@@ -1203,11 +1247,13 @@ class Session(ABC):
         """Write `inserts` as the session's last step, and commit (ADR-0033): one statement of
         its caller's (`db.statement.before`, with the last insert's SQL; never
         `db.statement.after`, whose answer is the commit's), whose rows are the last insert's,
-        `returning` each. Nothing runs on the session after it. On Postgres one data-modifying
-        `WITH`, the last insert its main statement and the others its siblings, which Postgres
-        runs in no order it promises (so rows whose order matters go in one insert), sent with
-        `COMMIT` in one round trip (`PostgresSession.commit_with`); on SQLite one `INSERT` a
-        table, in process, in order, committed as the session's block ends, at once."""
+        `returning` each; then `db.commit.before` and `db.commit.after`, as a commit's. Nothing
+        runs on the session after it: a statement raises `RuntimeError`, and what the block
+        raises after it takes nothing back, on either database. On Postgres one data-modifying
+        `WITH` of every insert, which Postgres runs in no order it promises (so rows whose
+        order matters go in one insert), sent with `COMMIT` in one round trip
+        (`PostgresSession.commit_with`); on SQLite one `INSERT` a table, in process, in order,
+        and `COMMIT`."""
 
     @abstractmethod
     def columns(self, table: str) -> set[str]:
@@ -1328,6 +1374,11 @@ class Backend(ABC):
     bounds: Bounds
     # Called once with the refusal when the database first fences this process.
     on_fenced: Callable[[WriterFenced], None] | None = None
+    # Whether its exclusive sessions' waits for their lock and holds of it are timed
+    # (`timing_the_lock`, the histogram `mendari.db.lock_held_ms`): the audit chain's store's
+    # alone (`connect`'s `times_lock`), whose lock those figures are (ADR-0033). The registry's
+    # own lock, on the same database, is another.
+    times_lock: bool = False
 
     def refuse(self, error: BaseException) -> WritesRefused | None:
         """The refusal a driver's error stands for, or None for any other error: the fence on
@@ -1441,20 +1492,27 @@ def _immediate(
     connection: sqlite3.Connection, timed: frozenset[str] = frozenset()
 ) -> Iterator[None]:
     """A SQLite transaction that takes the database's write lock up front (`BEGIN IMMEDIATE`,
-    waited for the busy timeout at most): committed when the block ends, rolled back when it
-    raises."""
+    waited for the busy timeout at most): committed when the block ends, unless its session
+    committed already (`SqliteSession.commit_with`), and rolled back when it raises, unless
+    it committed."""
     _sqlite(connection, "BEGIN IMMEDIATE", timed)
     try:
         yield
-        if failpoints.ENABLED:
-            failpoints.hit("db.commit.before")
-        _sqlite(connection, "COMMIT", timed)
-        if failpoints.ENABLED:
-            failpoints.hit("db.commit.after")
+        if connection.in_transaction:
+            _commit(connection, timed)
     except BaseException:
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
+
+
+def _commit(connection: sqlite3.Connection, timed: frozenset[str]) -> None:
+    """Commit a SQLite transaction, between the fail points of a commit."""
+    if failpoints.ENABLED:
+        failpoints.hit("db.commit.before")
+    _sqlite(connection, "COMMIT", timed)
+    if failpoints.ENABLED:
+        failpoints.hit("db.commit.after")
 
 
 def _text_or_bytes(raw: bytes) -> str | bytes:
@@ -1484,8 +1542,13 @@ class SqliteSession(Session):
         # that time's (`OutOfTime`), not a busy store's.
         self.timed = timed
         self.heads = {}
+        # When its `commit_with` committed, on the process's clock (`clock.perf_counter`): the
+        # end of its hold of the database's write lock (`_lock_timed`). None until then.
+        self.released: float | None = None
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        if self.committed:
+            raise RuntimeError("this session has committed: nothing more runs on it")
         if failpoints.ENABLED:
             failpoints.hit("db.statement.before", sql=sql)
         try:
@@ -1500,6 +1563,11 @@ class SqliteSession(Session):
         return rows
 
     def commit_with(self, inserts: Sequence[Insert], returning: str) -> list[dict[str, Any]]:
+        """Each insert in its turn, in process, then `COMMIT` (`Session.commit_with`): the
+        session's transaction ends here, as Postgres's does, so that nothing its caller does
+        after it is in it, nor takes it back."""
+        if self.committed:
+            raise RuntimeError("this session has committed: nothing more runs on it")
         *siblings, main = inserts
         sql = main.sql() + (f" RETURNING {returning}" if returning else "")
         if failpoints.ENABLED:
@@ -1513,6 +1581,10 @@ class SqliteSession(Session):
             if refused is None:
                 raise
             raise _ran_out(refused, self.timed) from None
+        if self.connection.in_transaction:  # an exclusive session's: committed here
+            _commit(self.connection, self.timed)
+            self.released = clock.perf_counter()
+        self.committed = True
         return rows
 
     def columns(self, table: str) -> set[str]:
@@ -1831,6 +1903,7 @@ class SqliteBackend(Backend):
             # IMMEDIATE takes the write lock up front so hash-chain appends are serialised.
             asked = clock.perf_counter()
             granted: float | None = None
+            db: SqliteSession | None = None
             try:
                 with _immediate(connection, timed):
                     granted = clock.perf_counter()
@@ -1840,10 +1913,22 @@ class SqliteBackend(Backend):
                         db.opened = None if found is None else dict(found)
                     yield db
             finally:
-                if granted is not None:
-                    _lock_timed(self.kind, granted - asked, clock.perf_counter() - granted)
+                if self.times_lock:
+                    self._lock_timed(asked, granted, db)
             if connection.total_changes > before:  # committed, and it wrote
                 _wrote()
+
+    def _lock_timed(self, asked: float, granted: float | None, db: SqliteSession | None) -> None:
+        """What an exclusive session waited for the database's write lock and held it
+        (`_lock_timed`), on the process's clock: from asking to its grant, then to its commit
+        (`commit_with`'s, `released`) or the session's end. One the lock refused (its busy
+        timeout run out) waited until then, and held nothing."""
+        now = clock.perf_counter()
+        if granted is None:
+            _lock_timed(self.kind, now - asked, None)
+            return
+        released = db.released if db is not None and db.released is not None else now
+        _lock_timed(self.kind, granted - asked, released - granted)
 
     @_observed
     @contextmanager
@@ -2001,8 +2086,15 @@ class PostgresSession(Session):
         # The server's time at the end of a write sent with `COMMIT`, in seconds, where the
         # write gave it (`commit_with`, its `ended` column): the lock's hold, measured there.
         self.ended: float | None = None
+        # Whether that write's round trip was cut before its answer was read (`commit_with`):
+        # then how long the server held the lock is not known (`_lock_timed`).
+        self.cut = False
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        if self.committed:
+            # Its transaction, and the chain's lock with it, ended at `commit_with`: a statement
+            # now would run on the connection alone, outside both.
+            raise RuntimeError("this session has committed: nothing more runs on it")
         if failpoints.ENABLED:
             failpoints.hit("db.statement.before", sql=sql)
         bound = tuple(params)
@@ -2050,33 +2142,37 @@ class PostgresSession(Session):
     def commit_with(self, inserts: Sequence[Insert], returning: str) -> list[dict[str, Any]]:
         """The inserts in one data-modifying `WITH` and `COMMIT`, in one pipeline with one Sync
         at its end, so that no answer comes back until `COMMIT` has answered and the chain's
-        lock is held for that round trip alone (ADR-0033). The main statement also returns the
-        server's time at its end (`ended`): the lock's hold, measured there (`_lock_timed`).
+        lock is held for that round trip alone (ADR-0033). The statement's main query reads
+        how many rows each insert wrote, the last insert's first and then the others in their
+        order (the order Postgres ran a `WITH`'s inserts in when its main statement was the
+        last insert and none read the others), and then the server's time (`ended`): the
+        lock's hold, measured there once every insert has run (`_lock_timed`).
 
-        The round trip is armed on the client for what the server may take for it, the bounds
-        of the statement and of `COMMIT`, and the client's margin. A refusal the server answered
+        A connection already closed sends nothing: `StoreBusy("statement")`, nothing kept. The
+        round trip is armed on the client for what the server may take for it, the bounds of
+        the statement and of `COMMIT`, and the client's margin. A refusal the server answered
         is raised as `all` raises it. A round trip cut before its answer was read (the watchdog
         shut its socket, the connection was lost) is looked up by the transaction's id and
         backend, which the session's opening read gave (`opened`: `xid`, `pid`;
         `PostgresBackend.outcome`): committed, the session has committed; aborted,
         `StoreBusy("statement")`, nothing kept; not to be told, the driver's error, as a cut
-        `COMMIT` is. The fail points `db.commit.before`, `db.commit.sent` (sent, its answer not
-        yet read; `session`) and `db.commit.after` are reached as a commit's are."""
+        `COMMIT` is. The fail points `db.commit.before`, `db.commit.sent` (sent in full, its
+        answer not yet read; `session`) and `db.commit.after` are reached as a commit's are."""
         import psycopg
+        from psycopg import generators
 
         if self.committed:
             raise RuntimeError("this session has committed: nothing more runs on it")
         *siblings, main = inserts
-        returned = f"{returning}, {_ENDED}" if returning else _ENDED
-        sql = f"{main.sql()} RETURNING {returned}"
+        sql = f"{main.sql()} RETURNING {returning}" if returning else main.sql()
         if failpoints.ENABLED:
             failpoints.hit("db.statement.before", sql=sql)
-        if siblings:
-            written = ", ".join(f"w{n} AS ({insert.sql()})" for n, insert in enumerate(siblings))
-            sql = f"WITH {written} {sql}"
+        sql = _written_with(inserts, returning)
         bound = tuple(value for insert in (*siblings, main) for value in insert.params())
         if failpoints.ENABLED:
             failpoints.hit("db.commit.before")
+        if self.connection.closed:  # lost since its last answer: nothing of the write leaves
+            raise StoreBusy("statement")
         self.last_sql = sql
         both = _client_s(2 * self.statement_s) if self.statement_s else None
         armed = None if both is None else _WATCHDOG.arm(self.connection, both)
@@ -2085,6 +2181,10 @@ class PostgresSession(Session):
             with self.connection.pipeline():
                 cursor = self.connection.execute(_pg_sql(sql, bool(bound)), bound)
                 self.connection.execute("COMMIT")
+                # Sent in full now (nothing more when the socket took it all, as it takes a small
+                # write's): psycopg sends a pipeline's commands only as far as the socket takes
+                # them at once, and a large write's rest would leave with the Sync.
+                self.connection.wait(generators.send(self.connection.pgconn))
                 if failpoints.ENABLED:
                     failpoints.hit("db.commit.sent", session=self)
             rows = list(cursor.fetchall()) if cursor.description else []
@@ -2098,6 +2198,7 @@ class PostgresSession(Session):
                 if refused is None:
                     raise
                 raise _ran_out(refused, self.timed) from None
+            self.cut = True  # its hold is not known: the look-up's time is no part of it
             outcome = self._outcome()
             if outcome == "aborted":
                 raise StoreBusy("statement") from None  # nothing was kept: tried again
@@ -2107,11 +2208,13 @@ class PostgresSession(Session):
             if armed is not None:
                 _WATCHDOG.disarm(armed)  # answered: what it says stands, whenever it came
         self.committed = self.changed = True
-        if rows and "ended" in rows[0]:
+        if rows:
             self.ended = max(float(row["ended"]) for row in rows)
         if failpoints.ENABLED:
             failpoints.hit("db.commit.after")
-        return rows
+        if not returning:
+            return []
+        return [{k: v for k, v in row.items() if k not in ("written", "ended")} for row in rows]
 
     def _outcome(self) -> Literal["committed", "aborted"] | None:
         """What became of this session's transaction, whose `COMMIT` was sent and cut: by the id
@@ -2355,7 +2458,12 @@ class PostgresBackend(Backend):
         each statement, `BEGIN` and `COMMIT` included, ended on the client past its bound and
         the client's margin (`_WATCHDOG`): committed when the block ends, rolled back when it
         raises. A wait that runs out anywhere in it raises `StoreBusy`, but a `COMMIT` cut on
-        the client, which is raised as the driver raised it: whether it committed is unknown."""
+        the client, which is raised as the driver raised it, whether it committed being
+        unknown; a write sent with its `COMMIT` (`PostgresSession.commit_with`, a decision's
+        record) is looked up instead. With `reads`, the round trip that takes the lock carries
+        the read, the server's stamps first (`_STAMPS`), and is bounded for both
+        (`_opening_s`); an exclusive session of the chain's store says what it waited and held
+        (`_lock_timed`), refused or not."""
         import psycopg
 
         if failpoints.ENABLED:
@@ -2383,8 +2491,9 @@ class PostgresBackend(Backend):
                 begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
                 opening_s = client_s
                 if reads is not None:  # the read goes with the lock, in the same round trip
+                    # The stamps first, so that the lock's grant is read before the read runs.
                     begin = (
-                        f"{begin}; SELECT {_STAMPS}, r.* FROM (SELECT 1) AS one "
+                        f"{begin}; SELECT stamps.*, r.* FROM (SELECT {_STAMPS}) AS stamps "
                         f"LEFT JOIN ({reads}) AS r ON TRUE"
                     )
                     opening_s = _opening_s(self.bounds, long=long, left=left)
@@ -2393,13 +2502,17 @@ class PostgresBackend(Backend):
                 )
                 session.statement_s = statement_s
                 asked = clock.perf_counter()
-                granted: float | None = None
+                answered: float | None = None  # when the round trip that took the lock ended
+                took = False
                 try:
                     try:
-                        opened = PostgresSession(
-                            connection, client_s=opening_s, timed=timed
-                        )._execute(begin, last=reads is not None)
-                        granted = clock.perf_counter()
+                        try:
+                            opened = PostgresSession(
+                                connection, client_s=opening_s, timed=timed
+                            )._execute(begin, last=reads is not None)
+                        finally:
+                            answered = clock.perf_counter()
+                        took = True
                         if reads is not None:
                             session.opened = opened[0] if opened else None
                         yield session
@@ -2414,8 +2527,8 @@ class PostgresBackend(Backend):
                         if failpoints.ENABLED:
                             failpoints.hit("db.commit.after")
                 finally:
-                    if granted is not None and lock_key is not None:
-                        self._lock_timed(session, asked, granted)
+                    if lock_key is not None and answered is not None and self.times_lock:
+                        self._lock_timed(session, asked, answered, took=took)
                 if session.changed:  # committed, and it wrote
                     _wrote()
         except psycopg.Error as error:
@@ -2424,19 +2537,28 @@ class PostgresBackend(Backend):
                 raise
             raise _ran_out(busy, timed) from None
 
-    def _lock_timed(self, session: PostgresSession, asked: float, granted: float) -> None:
+    def _lock_timed(
+        self, session: PostgresSession, asked: float, answered: float, *, took: bool
+    ) -> None:
         """What an exclusive session waited for the chain's lock and held it (`_lock_timed`):
         the server's own times where its opening read and its write gave them (the lock's grant
         less the message's arrival; the write's end less the grant), else the client's, from the
-        round trip that took the lock and from its answer to now, its commit's or rollback's."""
+        round trip that took the lock (`asked` to `answered`) and from its answer to now, its
+        commit's or rollback's. A session the lock refused (`took` false: its wait run out, or
+        that round trip cut) waited that round trip, and held nothing; a write whose answer was
+        cut (`PostgresSession.cut`) held it for a time the client cannot know."""
+        if not took:
+            _lock_timed(self.kind, answered - asked, None)
+            return
         opened = session.opened or {}
         arrived, given = opened.get("arrived"), opened.get("granted")
+        held: float | None = None if session.cut else clock.perf_counter() - answered
         if arrived is None or given is None:
-            _lock_timed(self.kind, granted - asked, clock.perf_counter() - granted)
+            _lock_timed(self.kind, answered - asked, held)
             return
-        given = float(given)
-        held = clock.perf_counter() - granted if session.ended is None else session.ended - given
-        _lock_timed(self.kind, given - float(arrived), held)
+        if session.ended is not None:
+            held = session.ended - float(given)
+        _lock_timed(self.kind, float(given) - float(arrived), held)
 
     def outcome(self, xid: str, pid: int) -> Literal["committed", "aborted"] | None:
         """What became of a transaction whose `COMMIT` was sent and whose answer was cut
@@ -2563,6 +2685,7 @@ def connect(
     read_only: bool = False,
     migrate: bool = False,
     bounds: Bounds | None = None,
+    times_lock: bool = False,
 ) -> Backend:
     """A SQLite path (or ":memory:") or a postgres:// / postgresql:// URL, with `schema` created
     (a DDL template with `{real}`, `{serial}` and `{blob}`) in an empty database. `lock_key` is
@@ -2572,11 +2695,13 @@ def connect(
     this release's version (`migration`, then the schema's new tables and indexes, the fence and
     the mark, in one transaction); without it an older store is opened to read only (`refusal`).
     `bounds` are how long its work may wait (default: the deployment's, `MENDARI_DB_...`).
-    A URL of another scheme is refused, never taken for a file name (or printed: it can hold a
-    password)."""
+    `times_lock`: its exclusive sessions' waits for their lock and holds of it are timed
+    (`Backend.times_lock`), the audit chain's store's alone. A URL of another scheme is
+    refused, never taken for a file name (or printed: it can hold a password)."""
     bounds = bounds or _bounds()
+    backend: Backend
     if target.startswith(("postgres://", "postgresql://")):
-        return PostgresBackend(
+        backend = PostgresBackend(
             target,
             migrate_url,
             schema=schema,
@@ -2587,20 +2712,23 @@ def connect(
             migrate=migrate,
             bounds=bounds,
         )
-    if "://" in target:
+    elif "://" in target:
         raise MendariError(
             "the database is neither a SQLite path nor a postgres:// or postgresql:// URL "
             "(a driver suffix such as +psycopg is not one)"
         )
-    return SqliteBackend(
-        target,
-        schema=schema,
-        migration=migration,
-        baseline=baseline,
-        read_only=read_only,
-        migrate=migrate,
-        bounds=bounds,
-    )
+    else:
+        backend = SqliteBackend(
+            target,
+            schema=schema,
+            migration=migration,
+            baseline=baseline,
+            read_only=read_only,
+            migrate=migrate,
+            bounds=bounds,
+        )
+    backend.times_lock = times_lock
+    return backend
 
 
 @contextmanager

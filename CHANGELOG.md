@@ -216,13 +216,23 @@ are. What a deployer or a caller may notice:
   that can be told (no connection to look on, the store still busy after 10 s, a refusal, a
   backend not ended), the driver's error, a `500`, as before, and never a `503`, which would say
   that nothing was kept. A try that meets its own decision already recorded, with the same
-  record, is answered as recorded too. Every other write answers a cut `COMMIT` as before.
+  record, is answered as recorded too; one that cannot read it back answers with the refusal, a
+  `500`, never a `503`. Every other write answers a cut `COMMIT` as before.
 - **The access line says what each request waited for the audit chain's lock and held it**:
   `lock_wait_ms` and `lock_held_ms`, its exclusive sessions' summed, from the server's own clock
-  where a decision's record gives it (numbers only, and none for a request that took no lock), so
-  that a log drain can sum the lock's share of each second across every instance with no SDK;
-  and, where a deployment brings its own SDK, the histogram `mendari.db.lock_held_ms`, by the
-  database's kind.
+  where a decision's record gives it (numbers only, and none for a request that never asked for
+  it), so that a log drain can sum the lock's share of each second across every instance with
+  no SDK; and, where a deployment brings its own SDK, the histogram `mendari.db.lock_held_ms`,
+  by the database's kind. A try the lock refused counts the wait it was given and no hold, so a
+  request refused every time still says what it waited; a write whose answer was cut counts its
+  wait alone, its hold not being known (the look-up's time is none of it); and the agent
+  registry's own lock counts nowhere. The deployment guide's §7 names every field of an access
+  line.
+- **A pooler trial**, `scripts/trial_pooler.py`: a decision's record through a pooler in
+  transaction mode, before a deployment serves it through one. In a database of its own, with
+  synthetic messages, it records decisions through the pooler and verifies the chain, and cuts
+  two writes to see the look-up answer each there. Stage 1 was tried through PgBouncer 1.26;
+  run the trial against any other pooler first (the hosted service's, Neon's, among them).
 
 ## 0.3.1
 

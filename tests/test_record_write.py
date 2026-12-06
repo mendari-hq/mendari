@@ -7,21 +7,28 @@ one statement sent with `COMMIT` (`_write`, `Session.commit_with`).
 - **Property 1.** Over decisions of every shape (organizations, agents, outcomes; PHI `off`,
   `hash` and `encrypt`; 0 to 5 texts and actions; linked or not; a hash key new to the database
   or not), with ids, salts and nonces seeded and the chain's time pinned, the new write leaves
-  every table as main's path does (`main_record`, kept here as the reference), byte for byte;
-  its events' `seq` order is their hash order; and `verify` passes. Planted fault PF-8, a
-  chained row in a sibling statement, is caught by it.
+  every table as main's path does (`main_record`, kept here as the reference with main's own
+  helpers and SQL, so that a slip in what only the new write runs, a note's, a usage row's or
+  the chain's hashing, is caught), byte for byte; its events' `seq` order is their hash order;
+  and `verify` passes. Planted fault PF-8, a chained row in a sibling statement, is caught by
+  it. Nothing is made canonical under the chain's lock.
 - **A fact that refuses the write** (the database's protection, the key's retirement), set
   after the record's first check, is read in the lock's message and refuses as it did, with
   nothing written.
+- **After `commit_with`** nothing runs on the session, on either database, and nothing after
+  takes the write back.
 - **The look-up, on Postgres**: a cut of the first round trip is `StoreBusy` and keeps nothing,
   and the next try records; a cut after the write was sent, which the server completes, is
   answered as recorded on the first try, in one exclusive session; one whose backend the
   look-up ends is `StoreBusy`, keeps nothing, and the next try records (planted fault PF-7, a
   cut taken as kept without the look-up, is caught there); a look-up that cannot run is the
-  driver's error. Through a pooler as well (`MENDARI_TEST_POOLER_URL`, PgBouncer in
-  transaction mode): the backend's id is the server's, and a cut is looked up as it is straight.
-- **A try that meets its own decision** is answered as recorded; one whose record changed is
-  the driver's refusal.
+  driver's error; a connection found closed sends nothing and looks nothing up; and a write
+  larger than a socket takes has left whole when `db.commit.sent` is reached. Through a pooler
+  as well (`MENDARI_TEST_POOLER_URL`, PgBouncer in transaction mode): the backend's id is the
+  server's, and a cut is looked up as it is straight.
+- **A try that meets its own decision** is answered as recorded; one whose record changed, or
+  that cannot read it back, is the driver's refusal; another table's refusal of a unique key is
+  never read back.
 - **The kept head** is the table's head after every append, by table; no savepoint in `src/`.
 - **The writer pin** reads a Postgres record's tables, columns, kinds and payload keys as
   SQLite's.
@@ -31,6 +38,7 @@ SQLite and Postgres. Every message and text is synthetic."""
 from __future__ import annotations
 
 import ast
+import base64
 import itertools
 import json
 import os
@@ -54,12 +62,22 @@ from mendari import Agent, AuditStore, Decision
 from mendari.core import clock, failpoints, ids, tenancy
 from mendari.core import db as db_module
 from mendari.core.actions import ActionResult
-from mendari.core.audit import _chain, _decisions
-from mendari.core.audit._base import _canonical, _sha_of_canonical
+from mendari.core.audit import _base, _chain, _decisions, _notes, _usage
+from mendari.core.audit._base import SALT_BYTES, _canonical, _now, _sha_of_canonical
 from mendari.core.audit._decisions import _take_evidence
-from mendari.core.audit._schema import _REVIEWABLE, RETIRED
-from mendari.core.audit._usage import _add_usage
-from mendari.core.db import Insert, PostgresBackend, PostgresSession, SqliteSession
+from mendari.core.audit._notes import _commitment
+from mendari.core.audit._schema import (
+    _APPEND_BATCH,
+    _REVIEWABLE,
+    DEPLOYMENT_KINDS,
+    ENGINE_SCHEMA,
+    GENESIS,
+    HASH_EPOCH,
+    KEYS_CHAIN,
+    RETIRED,
+    USAGE_PURPOSES,
+)
+from mendari.core.db import Insert, PostgresBackend, PostgresSession, Session, SqliteSession
 from mendari.core.decision import DecisionResult, kept_as_json
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.spec import Effect, Outcome
@@ -98,6 +116,156 @@ SAVEPOINTS = ("SAVEPOINT ", "ROLLBACK TO ")
 
 
 # -- main's path, the reference ---------------------------------------------------------------
+#
+# Main's `_Decisions.record` (4c39222c) with each helper of its own that this change touched,
+# as main wrote it (`git show 4c39222c:src/mendari/core/audit/`): the reference shares none of
+# the new write's code for a note, a usage row or a chained event, so a slip in one of those
+# (`_made_note`, `usage_rows`, `_hashed`) is a difference here
+# (`test_a_slip_in_what_only_the_new_write_runs_is_caught`). It shares what this change left
+# as it was: canonical JSON and its digest, the chain's hash, a note's commitment, the PHI
+# seals, a payload's organization (`_bound`) and the record's own shape (`to_record`,
+# `_take_evidence`).
+
+PROTECTED_REFUSAL = (
+    "This database is protected (first kept under PHI mode {}): run with the deployment's PHI "
+    "mode, hash or encrypt, and its keys. A protected database never takes plaintext again."
+)
+
+
+def main_refuse_plaintext(store: AuditStore, db: Session | None = None) -> None:
+    """Main's `refuse_plaintext` (no session) and `_refuse_plaintext` (in `db`)."""
+    if store.phi.mode != "off":
+        return
+    if store.protected is None:
+        store.protected = store._protected() if db is None else store._protected_on(db)
+    if store.protected:
+        raise MendariError(PROTECTED_REFUSAL.format(store.protected))
+
+
+def main_refuse_retired(store: AuditStore, db: Session) -> None:
+    """Main's `_refuse_retired`."""
+    if store.phi.mode != "encrypt":
+        return
+    current = key_id(store.phi.key)
+    if db.one("SELECT name FROM settings WHERE name = ?", (RETIRED + current,)):
+        raise MendariError(f"This deployment's PHI key {current} was retired by a key rotation")
+
+
+def main_chain_head(db: Session) -> tuple[str | None, str]:
+    """Main's `chain_head`: the head and the database's time, read each time it is asked."""
+    now = (
+        """to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"+00:00"')"""
+        if db.kind == "postgres"
+        else "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
+    )
+    row = db.one(
+        f"SELECT h.seq, h.hash, h.created_at, {now} AS db_now FROM (SELECT 1) AS seed LEFT JOIN "
+        "(SELECT seq, hash, created_at FROM audit_events ORDER BY seq DESC LIMIT 1) AS h ON TRUE"
+    )
+    assert row is not None
+    return row["hash"], clock.chain_timestamp(row["created_at"], row["db_now"])
+
+
+def main_append_many(db: Session, event: str, entries: list[tuple[str, Any]]) -> None:
+    """Main's `_append_many`: its checks, a read of the head, each payload made canonical and
+    hashed after the one before, and one insert (per `_APPEND_BATCH` rows)."""
+    if not entries:
+        return
+    separator = _chain._SEPARATOR
+    if separator in event or any(separator in decision_id for decision_id, _ in entries):
+        raise ValueError("an event's kind or subject never holds the chain's separator")
+    if not db.exclusive:
+        raise RuntimeError("the audit chain is appended to in an exclusive session only")
+    if event not in DEPLOYMENT_KINDS:
+        for _, payload in entries:
+            if not (isinstance(payload, Mapping) and "org" in payload):
+                raise ValueError(f"a {event} event names its organization: chain it bound")
+    head, created_at = main_chain_head(db)
+    prev = head or GENESIS
+    rows = []
+    for decision_id, payload in entries:
+        body = _canonical(payload)
+        digest = _chain._chain_hash(prev, decision_id, event, body, created_at)
+        rows.append((decision_id, event, body, created_at, prev, digest))
+        prev = digest
+    for start in range(0, len(rows), _APPEND_BATCH):
+        batch = rows[start : start + _APPEND_BATCH]
+        marks = ", ".join("(?, ?, ?, ?, ?, ?, ?)" for _ in batch)
+        db.all(
+            "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, "
+            f"hash, writer) VALUES {marks} RETURNING seq",
+            [value for row in batch for value in (*row, ENGINE_SCHEMA.version)],
+        )
+
+
+def main_keep_note(
+    store: AuditStore, db: Session, decision_id: str, event: str, text: str | None
+) -> dict[str, str] | None:
+    """Main's `_keep_note`: refused as main refused, then made and written in the session."""
+    if text is None:
+        return None
+    main_refuse_plaintext(store, db)
+    if store.phi.mode == "encrypt":
+        main_refuse_retired(store, db)
+    note_id = str(ids.uuid4())
+    salt = ids.token_bytes(SALT_BYTES)
+    body = {"salt": base64.b64encode(salt).decode(), "text": text}
+    sealed = (
+        store.phi.seal_note(note_id, decision_id, body)
+        if store.phi.mode == "encrypt"
+        else _canonical(body)
+    )
+    db.all(
+        "INSERT INTO notes (id, decision_id, event, org, created_at, sealed) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (note_id, decision_id, event, tenancy.current() or tenancy.DEFAULT_ORG, _now(), sealed),
+    )
+    return {"id": note_id, "sha256": _commitment(salt, text)}
+
+
+def main_add_usage(db: Session, org: str, purpose: str, usage: Mapping[str, Metered]) -> None:
+    """Main's `_add_usage`: one upsert for each provider type that made a call."""
+    assert purpose in USAGE_PURPOSES
+    day = clock.today().isoformat()
+    for provider_type, metered in sorted(usage.items()):
+        if not metered.calls:
+            continue
+        db.all(
+            "INSERT INTO usage_ledger (day, org, provider_type, purpose, calls, priced_calls, "
+            "input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (day, org, provider_type, purpose) DO UPDATE SET "
+            "calls = usage_ledger.calls + excluded.calls, "
+            "priced_calls = usage_ledger.priced_calls + excluded.priced_calls, "
+            "input_tokens = usage_ledger.input_tokens + excluded.input_tokens, "
+            "output_tokens = usage_ledger.output_tokens + excluded.output_tokens, "
+            "cost_usd = usage_ledger.cost_usd + excluded.cost_usd",
+            (
+                day,
+                org,
+                provider_type,
+                purpose,
+                metered.calls,
+                metered.priced,
+                metered.input_tokens,
+                metered.output_tokens,
+                metered.cost_usd,
+            ),
+        )
+
+
+def main_mark_hash_epoch(store: AuditStore, db: Session) -> str | None:
+    """Main's `_mark_hash_epoch`."""
+    current = key_id(store.phi.hash_key)
+    if store._hash_epoch == current:
+        return None
+    added = db.all(
+        "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING "
+        "RETURNING name",
+        (HASH_EPOCH + current, _now()),
+    )
+    if added:
+        main_append_many(db, "input_hash.epoch", [(KEYS_CHAIN, {"key_id": current})])
+    return current
 
 
 def main_record(
@@ -108,14 +276,14 @@ def main_record(
     store_input: str = "full",
 ) -> None:
     """Main's `_Decisions.record` (4c39222c), the reference the new write is held to: every row
-    in a statement of its own under the lock, the head read again for each kind of event (the
-    session's kept head forgotten before each, as main kept none)."""
+    in a statement of its own under the lock, the head read again for each kind of event, on
+    main's own helpers (above)."""
     inputs = kept_as_json(inputs)
     record = result.to_record()
     keep = store_input == "full" and store.phi.mode != "hash"
     in_record = keep and store.phi.mode == "off"
     if in_record:
-        store.refuse_plaintext()
+        main_refuse_plaintext(store)
     record["input"] = dict(inputs) if in_record else None
     evidence = {} if in_record else _take_evidence(record)
     status = "pending" if result.outcome.value in _REVIEWABLE else "not_required"
@@ -123,11 +291,10 @@ def main_record(
     kept_record = _canonical(record)
     with store._db.session(exclusive=True) as db:
         if in_record:
-            store._refuse_plaintext(db)
+            main_refuse_plaintext(store, db)
         if keep and store.phi.mode == "encrypt":
-            store._refuse_retired(db)
-        db.heads.clear()
-        epoch = store._mark_hash_epoch(db) if store.phi.hash_key else None
+            main_refuse_retired(store, db)
+        epoch = main_mark_hash_epoch(store, db) if store.phi.hash_key else None
         run = result.workflow_run
         db.all(
             "INSERT INTO decisions (id, created_at, agent_id, agent_version, outcome, "
@@ -161,8 +328,7 @@ def main_record(
         requester = tenancy.requester()
         if requester is not None:
             created["requested_by"] = requester
-        db.heads.clear()
-        store._append(db, result.id, "decision.created", store._bound(created, org))
+        main_append_many(db, "decision.created", [(result.id, store._bound(created, org))])
         written = sorted(result.outputs.items()) if status == "pending" else []
         held = [
             (
@@ -170,7 +336,7 @@ def main_record(
                 store._bound(
                     {
                         "output": name,
-                        "note_ref": store._keep_note(db, result.id, "output.held", text)
+                        "note_ref": main_keep_note(store, db, result.id, "output.held", text)
                         if keep
                         else None,
                     },
@@ -179,16 +345,15 @@ def main_record(
             )
             for name, text in written
         ]
-        db.heads.clear()
-        store._append_many(db, "output.held", held)
+        main_append_many(db, "output.held", held)
         proposed = [
             (
                 result.id,
                 store._bound(
                     {
                         **action.chained(),
-                        "note_ref": store._keep_note(
-                            db, result.id, "action.proposed", action.kept()
+                        "note_ref": main_keep_note(
+                            store, db, result.id, "action.proposed", action.kept()
                         )
                         if keep
                         else None,
@@ -198,9 +363,8 @@ def main_record(
             )
             for action in result.actions or ()
         ]
-        db.heads.clear()
-        store._append_many(db, "action.proposed", proposed)
-        _add_usage(db, org, "decision", result.usage)
+        main_append_many(db, "action.proposed", proposed)
+        main_add_usage(db, org, "decision", result.usage)
         if keep and store.phi.mode == "encrypt":
             db.all(
                 "INSERT INTO decision_inputs (decision_id, created_at, ciphertext, details) "
@@ -503,6 +667,54 @@ def test_a_chained_row_in_a_sibling_statement_is_caught(
     assert any(problem.startswith("audit_events:") for problem in problems)
 
 
+@pytest.mark.parametrize(
+    "slip", ["a note's columns", "a usage row's values", "a chained row's time"]
+)
+@pytest.mark.parametrize("kind", BACKENDS)
+def test_a_slip_in_what_only_the_new_write_runs_is_caught(
+    kind: str, slip: str, base: DecisionResult, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reference runs none of the code the new write makes its rows with (main's helpers,
+    above): a slip planted in a note's row (`_made_note`: its kind and organization swapped), a
+    usage row (`usage_rows`: its input and output tokens swapped) or a chained row (`_hashed`:
+    its time a millisecond off), each wherever the code calls it, is a difference in that
+    table between the two stores."""
+    if kind == "postgres" and not POSTGRES_URL:
+        pytest.skip("set MENDARI_TEST_DATABASE_URL to run the Postgres backend tests")
+    if slip == "a note's columns":
+        made = _notes._Notes._made_note
+
+        def swapped(self: Any, decision_id: str, event: str, text: str, **given: Any) -> Any:
+            row, note_ref = made(self, decision_id, event, text, **given)
+            note_id, decided, kind_of, org, created, sealed = row
+            return (note_id, decided, org, kind_of, created, sealed), note_ref
+
+        monkeypatch.setattr(_notes._Notes, "_made_note", swapped)
+        table = "notes"
+    elif slip == "a usage row's values":
+        rows_of = _usage.usage_rows
+
+        def misplaced(org: str, purpose: str, usage: Mapping[str, Metered]) -> Any:
+            return [(*row[:5], row[6], row[5], row[7]) for row in rows_of(org, purpose, usage)]
+
+        for module in (_usage, _decisions):
+            monkeypatch.setattr(module, "usage_rows", misplaced)
+        table = "usage_ledger"
+    else:
+        hashed = _chain._hashed
+
+        def late(entries: Any, head: str | None, created_at: str) -> Any:
+            return [
+                (*row[:3], f"{row[3]}+late", *row[4:]) for row in hashed(entries, head, created_at)
+            ]
+
+        for module in (_chain, _decisions):
+            monkeypatch.setattr(module, "_hashed", late)
+        table = "audit_events"
+    problems = written_alike(kind, SEVERAL, base, tmp_path)
+    assert any(problem.startswith(f"{table}:") for problem in problems), problems
+
+
 # -- a fact that refuses the write ------------------------------------------------------------
 
 
@@ -594,6 +806,132 @@ def test_a_try_that_meets_its_own_decision_is_answered_as_recorded(
         with pytest.raises((sqlite3.IntegrityError, psycopg.errors.UniqueViolation)):
             store.record(changed, message(TEXT))
         assert decisions_in(store) == kept and store.verify()["ok"] is True
+
+
+def test_a_try_that_meets_its_own_decision_and_cannot_read_it_back_raises_the_refusal(
+    db_target: str, base: DecisionResult, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read back that would tell a try which met its own decision whether the stored record
+    is its own stays busy past its time: that is not to be told, so the unique key's refusal is
+    raised as it is. Never `StoreBusy`, which a decision's record takes for nothing kept
+    (`Decision._record` tries again, then answers `DecisionUnrecorded`, a 503 that says the
+    decision is kept nowhere, and the caller decides it again)."""
+    with AuditStore(db_target) as store:
+        result = shaped(base, Shape(seed=24), 0)
+        store.record(result, message(TEXT))
+        kept = decisions_in(store)
+        backend = type(store._db)
+        session = backend.session
+        locked: list[str] = []  # the exclusive sessions opened, by their fail point
+
+        def busy_once_locked(self: Any, *, exclusive: bool, **given: Any) -> Any:
+            if locked and not exclusive:  # after the write: the read back
+                raise StoreBusy("connection", "no reader is to be had")
+            return session(self, exclusive=exclusive, **given)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(backend, "session", busy_once_locked)
+            patched.setattr(db_module, "READ_BACK_S", 0.3)
+            with (
+                failpoints.install({"db.session.open": exclusive_sessions(locked)}),
+                pytest.raises((sqlite3.IntegrityError, psycopg.errors.UniqueViolation)),
+            ):
+                store.record(result, message(TEXT))
+        assert locked and decisions_in(store) == kept
+
+
+def test_a_unique_key_s_refusal_of_another_table_s_row_is_not_read_back(
+    db_target: str, base: DecisionResult, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a refusal of the decision's own row (`decisions`) can mean an earlier try kept it:
+    one of another table's (here two notes given one id) is raised at once, and nothing is read
+    back. Nothing is kept."""
+    looked: list[str] = []
+
+    def recorded_already(self: Any, prepared: Any) -> bool:
+        looked.append(prepared.id)
+        return False
+
+    monkeypatch.setattr(_decisions._Decisions, "_recorded_already", recorded_already)
+    with AuditStore(db_target) as store:
+        before = decisions_in(store)
+        result = shaped(base, Shape(texts=2, seed=25), 0)
+        one = uuid.UUID(int=25, version=4)
+        with monkeypatch.context() as patched:
+            patched.setattr(ids, "uuid4", lambda: one)
+            with pytest.raises((sqlite3.IntegrityError, psycopg.errors.UniqueViolation)) as raised:
+                store.record(result, message(TEXT))
+        assert "notes" in str(raised.value)
+        assert looked == [] and decisions_in(store) == before
+
+
+def test_nothing_is_made_canonical_under_the_chain_s_lock(
+    db_target: str, base: DecisionResult, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0033, point 2: each event's canonical payload, the input hash key's epoch's too, is
+    made before the chain's lock (`_prepared`, `_marking`); under it (`_write`) the events are
+    only hashed after the head, and no JSON is made while every other writer waits."""
+    under: list[bool] = []
+    made_under: list[str] = []
+    canonical = _base.canonical
+
+    def counted(value: Any) -> str:
+        text = canonical(value)
+        if under:
+            made_under.append(text)
+        return text
+
+    write = _decisions._Decisions._write
+
+    def locked(self: Any, db: Any, prepared: Any, **given: Any) -> Any:
+        under.append(True)
+        try:
+            return write(self, db, prepared, **given)
+        finally:
+            under.clear()
+
+    monkeypatch.setattr(_base, "canonical", counted)
+    monkeypatch.setattr(_decisions._Decisions, "_write", locked)
+    with AuditStore(db_target, phi=MODES["off, keyed"]) as store:
+        store._hash_epoch = None  # as a process that has not seen the key's epoch
+        result = shaped(base, Shape(texts=2, actions=("held", "free"), seed=26), 0)
+        before = decisions_in(store)
+        store.record(result, message(TEXT))
+        # The epoch's event and the decision's five, chained.
+        assert decisions_in(store) == (before[0] + 1, before[1] + 6)
+        assert store.verify()["ok"] is True
+    assert made_under == []
+
+
+class Raised(Exception):
+    """What a test's block raises after its session committed."""
+
+
+def test_nothing_runs_on_a_session_after_its_commit_with_and_nothing_after_takes_it_back(
+    db_target: str,
+) -> None:
+    """`commit_with` ends the session's transaction on either database (`Session.commit_with`):
+    a statement after it is refused (on Postgres it would run on the connection alone, outside
+    the transaction and the chain's lock, and be kept whatever followed; on SQLite it would
+    join a transaction still open, which a raise would roll back), and what the block raises
+    after it takes the write back on neither."""
+
+    def setting(name: str) -> Insert:
+        return Insert("settings", ("name", "value"), ((name, "1"),))
+
+    with AuditStore(db_target) as store:
+        with pytest.raises(Raised), store._db.session(exclusive=True) as db:
+            db.commit_with([setting("after_commit_with_a")], "")
+            with pytest.raises(RuntimeError, match="nothing more runs on it"):
+                db.all(
+                    "INSERT INTO settings (name, value) VALUES (?, ?)", ("after_commit_with_b", "1")
+                )
+            with pytest.raises(RuntimeError, match="nothing more runs on it"):
+                db.commit_with([setting("after_commit_with_c")], "")
+            raise Raised
+        with store._db.session(exclusive=False) as db:
+            kept = db.all("SELECT name FROM settings WHERE name LIKE ?", ("after_commit_with_%",))
+    assert [row["name"] for row in kept] == ["after_commit_with_a"]
 
 
 # -- the look-up, on Postgres ----------------------------------------------------------------
@@ -842,7 +1180,6 @@ def test_a_write_the_driver_refuses_before_sending_it_is_that_error_and_nothing_
         (psycopg.errors.UniqueViolation(), False),
         (psycopg.ProgrammingError("cannot adapt type 'object'"), False),
         (psycopg.DataError("PostgreSQL text fields cannot contain NUL (0x00) bytes"), False),
-        (psycopg.InterfaceError("the connection is closed"), False),
     ],
     ids=lambda value: type(value).__name__ if isinstance(value, Exception) else str(value),
 )
@@ -853,9 +1190,81 @@ def test_only_a_driver_s_error_with_no_answer_read_is_a_cut(
     refused (class 08), a server or backend ended (57P01 to 57P03), the client's own loss of the
     connection (no SQLSTATE). Never a refusal the server answered (a statement cancelled by its
     bound, a pipeline aborted by an earlier statement's refusal, a unique index's), nor an error
-    of the client's own before it sent anything (a value it cannot adapt, a connection it had
-    closed)."""
+    of the client's own before it sent anything (a value it cannot adapt). A connection found
+    closed is a case of its own (below)."""
     assert db_module._unanswered(error) is is_cut
+
+
+def test_a_connection_found_closed_sends_nothing_and_looks_nothing_up(
+    pg_url: str, base: DecisionResult, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """psycopg says a connection is closed with an `OperationalError` and no SQLSTATE ("the
+    connection is closed"), as it says the client lost one: no reading of the error tells the
+    two apart (`_unanswered`). So `commit_with` asks before it sends: a write whose connection
+    is closed by then sends nothing, is `StoreBusy` with nothing looked up and nothing kept,
+    and the next try records the decision."""
+    with psycopg.connect(pg_url) as closed:
+        pass
+    with pytest.raises(psycopg.OperationalError) as raised:
+        closed.execute("SELECT 1")
+    assert raised.value.sqlstate is None and "closed" in str(raised.value)
+    assert db_module._unanswered(raised.value)  # read as a cut would be
+    looked: list[str] = []
+
+    def outcome(backend: PostgresBackend, xid: str, pid: int) -> None:
+        looked.append(xid)
+
+    commit_with = PostgresSession.commit_with
+    closing = [True]
+
+    def closed_first(self: PostgresSession, inserts: Any, returning: str) -> Any:
+        if closing:  # lost since the lock's answer, before the write is sent
+            closing.clear()
+            self.connection.close()
+        return commit_with(self, inserts, returning)
+
+    result = shaped(base, Shape(seed=14), 0)
+    with AuditStore(pg_url) as store:
+        before = decisions_in(store)
+        with monkeypatch.context() as patched:
+            patched.setattr(PostgresBackend, "outcome", outcome)
+            patched.setattr(PostgresSession, "commit_with", closed_first)
+            with pytest.raises(StoreBusy):
+                store.record(result, message(TEXT))
+            assert looked == [] and decisions_in(store) == before
+            store.record(result, message(TEXT))
+        assert decisions_in(store) == (before[0] + 1, before[1] + 1)
+        assert store.verify()["ok"] is True
+
+
+def test_at_db_commit_sent_a_write_larger_than_a_socket_takes_has_left_whole(
+    pg_url: str,
+) -> None:
+    """`db.commit.sent` is reached once the write and its `COMMIT` have left in full: the
+    server commits a write of 8 MiB while the fail point holds, as it does a small one. psycopg
+    sends a pipeline's commands only as far as the socket takes them at once, and the rest left
+    with the pipeline's end, after the fail point: a cut there of a large write cut a `COMMIT`
+    that had never left, not the case the fail point names."""
+    statuses: list[str | None] = []
+
+    def committed_by_now(name: str, context: Mapping[str, Any]) -> None:
+        xid = str(context["session"].opened["xid"])
+        until = time.monotonic() + 10
+        while (status := status_of(pg_url, xid)) != "committed" and time.monotonic() < until:
+            time.sleep(0.01)
+        statuses.append(status)
+
+    large = "x" * (8 << 20)
+    with AuditStore(pg_url) as store:
+        with (
+            failpoints.install({"db.commit.sent": committed_by_now}),
+            store._db.session(exclusive=True, reads="SELECT 1 AS one") as db,
+        ):
+            db.commit_with([Insert("settings", ("name", "value"), (("large", large),))], "")
+        with store._db.session(exclusive=False) as db:
+            found = db.one("SELECT length(value) AS n FROM settings WHERE name = 'large'")
+    assert statuses == ["committed"]
+    assert found is not None and found["n"] == len(large)
 
 
 @pytest.fixture

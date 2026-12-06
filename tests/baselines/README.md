@@ -64,6 +64,9 @@ machine is not read as the code's.
   since each run is a different runner. At 1 ms no figure is held: on four processors its runs
   spread 17% to 28% (up to 55% over the twenty), and are reported. So CI catches a change that
   slows the chain's lock by more than 13% at 5 ms; this machine's check, the smaller ones and
-  those at 1 ms. Until the job's own runs of ADR-0033's stage 1 are merged into it, it holds
-  main's code before stage 1, without the install's shape: stage 1 makes fewer round trips and
-  more decisions a second than it holds, which the check lets pass and reports as a gain to keep.
+  those at 1 ms. Its round trips are ADR-0033's stage 1's: a decision's are the same on any
+  machine, so the two files hold the same counts, row by row (`tests/test_bench_chain.py`), and
+  CI fails a round trip that comes back; they were tightened by hand to this machine's, as a
+  ceiling is. Its decisions a second are still main's before stage 1, without the install's
+  shape, until the job's own runs of stage 1 are merged into it: until then CI lets stage 1's
+  rate fall back as far as main's, and only this machine's check holds it.

@@ -37,7 +37,7 @@ there.
 - `db.commit.before`, `db.commit.after`: around a transaction's commit. An error at the first
   is a commit that failed: nothing is kept. One at the second is a commit whose answer was
   lost: the write is kept and the caller is not told.
-- `db.commit.sent`: a write and its `COMMIT` were sent in one round trip
+- `db.commit.sent`: a write and its `COMMIT` were sent, in full, in one round trip
   (`PostgresSession.commit_with`, ADR-0033) and its answer is not yet read: `session`. A driver's
   operational error there with no answer read (a connection lost, a backend ended) is a cut of
   that round trip, which the database may still complete (the decision's record looks it up);

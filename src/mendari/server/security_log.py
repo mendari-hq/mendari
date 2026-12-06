@@ -31,10 +31,13 @@ a person can quote it and the line be found.
 one per `/registry/` request too, with the registry's own route template under the mount
 (`/registry/v1/agents/{namespace}/{name}`) and `anonymous` as its actor: the engine reads no
 credential there, and a publisher token is never a field. An access line whose request opened
-exclusive sessions says what they waited for the audit chain's lock and held it, in
-milliseconds, summed (`lock_wait_ms`, `lock_held_ms`, ADR-0033: from the server's own clock
-where a decision's record gives it, else from the client's), so that a deployment's log drain
-can sum the lock's share of each second across every instance with no SDK.
+exclusive sessions of the audit chain's store says what they waited for the chain's lock and
+held it, in milliseconds, summed (`lock_wait_ms`, `lock_held_ms`, ADR-0033: from the server's
+own clock where a decision's record gives it, else from the client's), so that a deployment's
+log drain can sum the lock's share of each second across every instance with no SDK. A
+session the lock refused counts, with its wait and no hold; one whose write's answer was cut
+counts its wait, its hold not being known; the registry's own lock is not the chain's, and
+none of its sessions counts (`core/db.py`, `LockTimes`).
 
 **Events**: `auth.signin.ok|refused`, `auth.logout`, `auth.credential.refused` (memberships
 mode adds the reason `no_organization_record`; a CDS client's token refused, `cds_<reason>`,
@@ -419,8 +422,9 @@ class RequestLog:
         finally:
             if logged:
                 actor, org = self.actor(scope)
-                # The chain's lock as the request's exclusive sessions waited for it and held
-                # it, summed (ADR-0033): numbers only, none for a request that took none.
+                # The chain's lock as the request's exclusive sessions of the chain's store
+                # waited for it and held it, summed (ADR-0033): numbers only, none for a
+                # request that asked for it in none.
                 took = lock.sessions > 0
                 event(
                     "request",

@@ -118,9 +118,9 @@
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10
+        "under_lock": 1
       }
     },
     {
@@ -231,10 +231,10 @@
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
+        "under_lock": 1,
+        "wire": 19
       },
       "added_ms": {
         "mean": 1.028,
@@ -354,10 +354,10 @@
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
+        "under_lock": 1,
+        "wire": 19
       },
       "added_ms": {
         "mean": 5.027,
@@ -475,9 +475,9 @@
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10
+        "under_lock": 1
       }
     },
     {
@@ -588,10 +588,10 @@
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
+        "under_lock": 1,
+        "wire": 19
       },
       "added_ms": {
         "mean": 1.028,
@@ -711,10 +711,10 @@
         }
       },
       "round_trips": {
-        "decision": 29,
+        "decision": 19,
         "sessions": 5,
-        "under_lock": 10,
-        "wire": 29
+        "under_lock": 1,
+        "wire": 19
       },
       "added_ms": {
         "mean": 5.028,

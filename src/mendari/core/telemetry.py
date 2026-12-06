@@ -879,7 +879,9 @@ def _session(
 
 def lock_held(kind: str, held_ms: float) -> None:
     """An exclusive session of a `kind` database held the chain's lock `held_ms` (`core/db.py`
-    `_lock_timed`): its histogram, where a deployment listens."""
+    `_lock_timed`): its histogram, where a deployment listens. Only a hold that is known: a
+    session the lock refused held nothing, and one whose write's answer was cut held it for a
+    time its client cannot tell."""
     meters = _heard()[1]
     if meters is not None:
         meters.record(DB_LOCK_HELD, held_ms, {DB_KIND: kind})

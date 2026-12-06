@@ -55,17 +55,18 @@ class Prepared:
     """A decision's record, made before the chain's lock (`_Decisions._prepared`): everything
     that does not depend on the chain's head. Its id and its record's digest (the
     `record_sha256` its `decision.created` chains); its `decisions` row (`DECISION_COLUMNS`);
-    its events, `(kind, payload)` in the order they are chained, each payload bound to its
-    organization; its notes' rows (`NOTE_COLUMNS`), sealed where they are; its sealed input's
-    row (`INPUT_COLUMNS`), if it keeps one; its usage ledger rows, each but its day
-    (`_usage.usage_rows`); and which of the store's facts its write depends on: `plaintext`,
-    an input kept in the clear under PHI mode `off` (the database's protection refuses it), and
-    `sealing`, a value sealed under `encrypt` (the key's retirement refuses it)."""
+    its events, `(kind, body)` in the order they are chained, each body its payload made
+    canonical (`_canonical`) and bound to its organization; its notes' rows (`NOTE_COLUMNS`),
+    sealed where they are; its sealed input's row (`INPUT_COLUMNS`), if it keeps one; its
+    usage ledger rows, each but its day (`_usage.usage_rows`); and which of the store's facts
+    its write depends on: `plaintext`, an input kept in the clear under PHI mode `off` (the
+    database's protection refuses it), and `sealing`, a value sealed under `encrypt` (the key's
+    retirement refuses it)."""
 
     id: str
     digest: str
     decision: tuple[Any, ...]
-    events: tuple[tuple[str, dict[str, Any]], ...]
+    events: tuple[tuple[str, str], ...]
     notes: tuple[tuple[Any, ...], ...]
     sealed: tuple[Any, ...] | None
     usage: tuple[tuple[Any, ...], ...]

@@ -112,34 +112,60 @@ class _Chain(_Base):
         return chained
 
     def _checked(self, db: _Session, entries: Sequence[tuple[str, str, Any]]) -> None:
-        """What may be chained (`(decision_id, kind, payload)`), refused before anything is:
-        a kind or a subject that holds the chain's separator; a session that is not exclusive
-        (`db.Session.exclusive`), since only the chain's lock keeps the head a writer read the
-        head its insert follows; and an event of any kind but the deployment's that does not
-        name its organization (`_bound`), so a new kind cannot leave it out."""
-        # A separator in either would let two different events hash alike (`_chain_hash`).
-        if any(_SEPARATOR in event or _SEPARATOR in subject for subject, event, _ in entries):
-            raise ValueError("an event's kind or subject never holds the chain's separator")
-        if not db.exclusive:
-            # Outside the chain's lock two writers read the same head and fork the chain.
-            raise RuntimeError("the audit chain is appended to in an exclusive session only")
-        for _, event, payload in entries:
-            if event not in DEPLOYMENT_KINDS and not (
-                isinstance(payload, Mapping) and "org" in payload
-            ):
-                raise ValueError(f"a {event} event names its organization: chain it bound")
+        """What may be chained (`(decision_id, kind, payload)`) in `db`, refused before anything
+        is: what `_chainable` refuses, and a session the chain's lock does not hold
+        (`_held`)."""
+        _chainable(entries)
+        _held(db)
+
+
+def _chainable(entries: Sequence[tuple[str, str, Any]]) -> None:
+    """What may be chained of `entries` (`(decision_id, kind, payload)`), in any session,
+    refused before anything is: a kind or a subject that holds the chain's separator, and an
+    event of any kind but the deployment's that does not name its organization (`_bound`), so
+    a new kind cannot leave it out. A decision's record asks before the chain's lock, as it
+    makes its events (`_Decisions._prepared`, ADR-0033)."""
+    # A separator in either would let two different events hash alike (`_chain_hash`).
+    if any(_SEPARATOR in event or _SEPARATOR in subject for subject, event, _ in entries):
+        raise ValueError("an event's kind or subject never holds the chain's separator")
+    for _, event, payload in entries:
+        if event not in DEPLOYMENT_KINDS and not (
+            isinstance(payload, Mapping) and "org" in payload
+        ):
+            raise ValueError(f"a {event} event names its organization: chain it bound")
+
+
+def _held(db: _Session) -> None:
+    """Refuse to chain in a session that is not exclusive (`db.Session.exclusive`): only the
+    chain's lock keeps the head a writer read the head its insert follows."""
+    if not db.exclusive:
+        # Outside the chain's lock two writers read the same head and fork the chain.
+        raise RuntimeError("the audit chain is appended to in an exclusive session only")
 
 
 def _linked(
     entries: Sequence[tuple[str, str, Any]], head: str | None, created_at: str
 ) -> list[tuple[str, str, str, str, str, str]]:
     """Each of `entries` (`(decision_id, kind, payload)`) chained in order after `head` (None: an
-    empty chain) at `created_at`: its subject, kind, canonical payload, time, `prev_hash` and
-    `hash`, each row's `prev_hash` the row before's `hash`."""
+    empty chain) at `created_at`, each payload made canonical (`_hashed`)."""
+    return _hashed(
+        [(subject, event, _canonical(payload)) for subject, event, payload in entries],
+        head,
+        created_at,
+    )
+
+
+def _hashed(
+    entries: Sequence[tuple[str, str, str]], head: str | None, created_at: str
+) -> list[tuple[str, str, str, str, str, str]]:
+    """Each of `entries` (`(decision_id, kind, body)`, its body a payload's canonical text,
+    `_canonical`) chained in order after `head` (None: an empty chain) at `created_at`: its
+    subject, kind, body, time, `prev_hash` and `hash`, each row's `prev_hash` the row before's
+    `hash`. Nothing here makes JSON: under the chain's lock a decision's record hashes the
+    bodies it made before it (`_Decisions._write`, ADR-0033)."""
     prev = head or GENESIS
     rows = []
-    for decision_id, event, payload in entries:
-        body = _canonical(payload)
+    for decision_id, event, body in entries:
         digest = _chain_hash(prev, decision_id, event, body, created_at)
         rows.append((decision_id, event, body, created_at, prev, digest))
         prev = digest

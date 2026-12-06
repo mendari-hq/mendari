@@ -151,6 +151,7 @@ class _Base(RateBuckets):
             migrate_url=migrate_url,
             read_only=read_only,
             migrate=migrate,
+            times_lock=True,  # the chain's lock: the access line's and the histogram's
         )
         self.path = str(target) if self._db.kind == "sqlite" else None
         if read_only or self._db.refusal is not None:
