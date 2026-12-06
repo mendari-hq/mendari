@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A SQLite file store keeps its connections open between its sessions (`core/db.py`
-`_SqlitePool`), so a read-only open beside a live store reads through its files.
+`_SqlitePool`), and a read-only open reads a database another process may write only under
+SQLite's own locks (`_read_file`).
 
 - **A session takes a kept connection.** Opening one per session cost a connect, a
   `PRAGMA journal_mode=WAL` and a close that, as the last connection to the file, folded the
@@ -14,7 +15,8 @@
   with no -wal or -shm beside it as a file (`immutable`); an idle server always left none, so
   `audit verify` beside a live server read pages a checkpoint was rewriting and reported an
   intact chain as broken, or the database as malformed, in most runs. It reads through
-  the server's files now.
+  the server's files now, and a read made as a file is not given when another process opened
+  the database meanwhile.
 
 SQLite only: Postgres has pools of its own (`tests/test_pooling.py`).
 """
@@ -31,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from mendari.core import clock
+from mendari.core import clock, failpoints
 from mendari.core import db as db_module
 from mendari.core.audit import AuditStore
 from mendari.errors import MendariError, NotMigrated, OutOfTime, StoreBusy
@@ -230,6 +232,48 @@ def test_a_read_beside_a_server_that_writes_never_sees_a_break(tmp_path: Path) -
             results.append({k: checked.get(k) for k in ("ok", "broken_at")})
         assert server.verify()["ok"]
     assert results == [{"ok": True, "broken_at": None}] * 6
+
+
+@pytest.mark.parametrize("left", ["open", "closed"])
+def test_a_read_as_a_file_is_not_given_once_another_process_opened_it(
+    tmp_path: Path, left: str
+) -> None:
+    """With no -wal or -shm beside it, nothing has the database open, and a read-only open reads
+    it as a file. If a writer opens it in the middle of the read (and writes, checkpoints and
+    closes, or is still there when the read ends), the read is not given: an error that says
+    to read it again, never a chain reported broken."""
+    path = tmp_path / "a.db"
+    with AuditStore(path) as server:
+        chain(server, 1000, "a")
+    assert sidecars(path) == []
+    reader = AuditStore(path, read_only=True, marks=False)
+    writers: list[AuditStore] = []
+    reached: list[str] = []
+
+    def open_a_writer(name: str, _context: Any) -> None:
+        if reached:  # once, at the read's first statement (and none of the writer's own)
+            return
+        reached.append(name)
+        writer = AuditStore(path)
+        writers.append(writer)
+        chain(writer, 1000, "b")
+        if left == "closed":
+            writer.close()
+
+    try:
+        with (
+            failpoints.install({"db.statement.after": open_a_writer}),
+            pytest.raises(MendariError) as refused,
+        ):
+            reader.verify()
+        assert str(refused.value) == db_module.CHANGED_WHILE_READ
+        assert writers
+    finally:
+        reader.close()
+        for writer in writers:
+            writer.close()
+    with AuditStore(path, read_only=True, marks=False) as again:
+        assert again.verify()["ok"]
 
 
 def test_a_read_through_a_live_server_s_files_makes_no_file(tmp_path: Path) -> None:
