@@ -1,0 +1,259 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A SQLite file store keeps its connections open between its sessions (`core/db.py`
+`_SqlitePool`), so a read-only open beside a live store reads through its files.
+
+- **A session takes a kept connection.** Opening one per session cost a connect, a
+  `PRAGMA journal_mode=WAL` and a close that, as the last connection to the file, folded the
+  log into it and deleted the -wal and -shm: about 80% of a decision's time, measured. Kept
+  open, the store's -wal and -shm stay beside it until it is closed, and closing it leaves the
+  folder as it found it.
+- **Each session's waits are its own.** A kept connection's busy timeout is set for each
+  session: a wait inside `within` ends by its instant, whatever the session before allowed.
+- **A connection that failed is not lent again**, and a closed store keeps nothing.
+- **A read beside a writer never reads a change in part.** A read-only open read a database
+  with no -wal or -shm beside it as a file (`immutable`); an idle server always left none, so
+  `audit verify` beside a live server read pages a checkpoint was rewriting and reported an
+  intact chain as broken, or the database as malformed, in most runs. It reads through
+  the server's files now.
+
+SQLite only: Postgres has pools of its own (`tests/test_pooling.py`).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mendari.core import clock
+from mendari.core import db as db_module
+from mendari.core.audit import AuditStore
+from mendari.errors import MendariError, NotMigrated, OutOfTime, StoreBusy
+from tests.support.timing import time_bound
+
+
+def sidecars(path: Path) -> list[str]:
+    return sorted(p.name for p in path.parent.iterdir() if p.name != path.name)
+
+
+def chain(store: AuditStore, count: int, tag: str) -> None:
+    """`count` events chained on the store in one exclusive session, each with some bulk, so
+    that a few hundred of them fill pages a checkpoint copies into the file."""
+    with store._db.session(exclusive=True) as db:
+        store._append_many(
+            db,
+            "deployment.recorded",
+            [(f"deployment:{tag}{i}", {"id": i, "release": "x" * 400}) for i in range(count)],
+        )
+
+
+@contextmanager
+def connects() -> Iterator[list[str]]:
+    """Every SQLite connection made in the block, by what it opened."""
+    made: list[str] = []
+    real = sqlite3.connect
+
+    def spy(target: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        made.append(str(target))
+        return real(target, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sqlite3, "connect", spy)
+        yield made
+
+
+# -- a session takes a kept connection ---------------------------------------------------------
+
+
+def test_sessions_take_the_connection_the_store_keeps(tmp_path: Path) -> None:
+    path = tmp_path / "a.db"
+    store = AuditStore(path)
+    try:
+        with connects() as made:
+            for i in range(20):
+                chain(store, 1, f"s{i}-")
+                with store._db.session(exclusive=False) as db:
+                    db.all("SELECT count(*) AS n FROM audit_events")
+                with store._db.snapshot() as db:
+                    db.all("SELECT count(*) AS n FROM audit_events")
+        assert made == []  # the one the open made, kept
+        assert sidecars(path) == ["a.db-shm", "a.db-wal"]  # a live store, as a reader sees
+        assert store.verify()["ok"]
+    finally:
+        store.close()
+    assert sidecars(path) == []  # the last connection closed: the log folded into the file
+    with AuditStore(path, read_only=True, marks=False) as reader:
+        assert reader.verify()["ok"]
+
+
+def test_sessions_on_threads_at_once_keep_a_few_connections_and_one_chain(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "a.db"
+    with AuditStore(path) as store:
+        start = threading.Barrier(12)
+
+        def work(n: int) -> None:
+            start.wait()
+            for i in range(10):
+                chain(store, 2, f"t{n}-{i}-")
+                with store._db.session(exclusive=False) as db:
+                    db.all("SELECT max(seq) AS seq FROM audit_events")
+
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(12)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        backend = store._db
+        assert isinstance(backend, db_module.SqliteBackend)
+        pool = backend._pool
+        assert pool is not None and 1 <= len(pool._idle) <= db_module.SQLITE_IDLE_KEPT
+        checked = store.verify()
+        assert checked["ok"] and checked["events"] >= 12 * 10 * 2
+
+
+def test_a_closed_store_keeps_no_connection(tmp_path: Path) -> None:
+    """Closed, a store still opens its sessions, as before it kept any: each on a connection of
+    its own, closed after it, so nothing is left open and no -wal or -shm stays."""
+    path = tmp_path / "a.db"
+    store = AuditStore(path)
+    store.close()
+    with connects() as made:
+        chain(store, 1, "after-close-")
+        assert sidecars(path) == []
+        chain(store, 1, "again-")
+    assert len(made) == 2 and sidecars(path) == []
+
+
+def test_a_connection_whose_session_failed_in_sqlite_is_not_lent_again(tmp_path: Path) -> None:
+    with AuditStore(tmp_path / "a.db") as store:
+        with store._db.session(exclusive=False) as db:
+            first = db.connection
+        with pytest.raises(sqlite3.OperationalError), store._db.session(exclusive=False) as db:
+            assert db.connection is first
+            db.all("SELECT * FROM no_such_table")
+        with store._db.session(exclusive=False) as db:
+            assert db.connection is not first
+        with pytest.raises(MendariError), store._db.session(exclusive=False) as db:
+            kept = db.connection
+            raise MendariError("the caller's own error: the connection is sound")
+        with store._db.session(exclusive=False) as db:
+            assert db.connection is kept
+
+
+def test_a_fenced_store_s_kept_connections_refuse_writes(tmp_path: Path) -> None:
+    """A store under a refusal writes nothing (ADR-0028), on a connection it kept from before
+    the refusal as on a new one."""
+    with AuditStore(tmp_path / "a.db") as store:
+        chain(store, 1, "before-")
+        store._db.refusal = NotMigrated("mendari-engine", 2, 3)
+        with store._db.session(exclusive=False) as db:
+            assert db.all("PRAGMA query_only") == [{"query_only": 1}]
+
+
+# -- each session's waits are its own ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_kept_connection_waits_as_its_session_says(tmp_path: Path, own: bool) -> None:
+    """The open's connection waits for the schema's lock a minute (`SCHEMA_LOCK_WAIT_S`) and is
+    kept; a session taking it inside `within` waits for the write lock until the instant, not
+    the open's minute nor the lock's bound: a busy store (`StoreBusy`), or, where the instant
+    is the work's own time, `OutOfTime`."""
+    path = tmp_path / "a.db"
+    with AuditStore(path) as store:
+        holder = sqlite3.connect(path, isolation_level=None)
+        try:
+            holder.execute("BEGIN IMMEDIATE")
+            expected = OutOfTime if own else StoreBusy
+            started = time.perf_counter()
+            with (
+                pytest.raises(expected) as refused,
+                db_module.within(clock.monotonic() + 0.2, own=own),
+            ):
+                chain(store, 1, "waits-")
+            assert time.perf_counter() - started < time_bound(3.0)
+            assert type(refused.value) is expected and refused.value.wait == "lock"
+            holder.execute("ROLLBACK")
+        finally:
+            holder.close()
+        chain(store, 1, "after-")  # and the connection is lent again, with the lock free
+        assert store.verify()["ok"]
+
+
+# -- a read beside a writer never reads a change in part ---------------------------------------
+
+
+@contextmanager
+def writing(store: AuditStore, tag: str) -> Iterator[None]:
+    """A thread that chains events on the store, 200 at a time, for as long as the block runs."""
+    stop = threading.Event()
+
+    def write() -> None:
+        batch = 0
+        while not stop.is_set():
+            chain(store, 200, f"{tag}-{batch}-")
+            batch += 1
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        writer.join()
+
+
+def test_a_read_beside_a_server_that_writes_never_sees_a_break(tmp_path: Path) -> None:
+    """`audit verify` beside a live server that was idle when the read began and writes while
+    it runs, again and again: always intact (where an idle server had left no -wal or -shm,
+    the read was made as a file and met the server's checkpoints: an intact chain reported
+    broken, or a "malformed" database, in most runs)."""
+    path = tmp_path / "a.db"
+    results = []
+    with AuditStore(path) as server:
+        chain(server, 20_000, "a")
+        for trial in range(6):
+            # Opened while the server is idle, then read while it writes.
+            with (
+                AuditStore(path, read_only=True, marks=False) as reader,
+                writing(server, f"w{trial}"),
+            ):
+                checked = reader.verify()
+            results.append({k: checked.get(k) for k in ("ok", "broken_at")})
+        assert server.verify()["ok"]
+    assert results == [{"ok": True, "broken_at": None}] * 6
+
+
+def test_a_read_through_a_live_server_s_files_makes_no_file(tmp_path: Path) -> None:
+    """A read-only open beside a live store reads through its -wal and -shm (`mode=ro`), and one
+    with neither beside it reads the file as it is (`immutable`): it makes neither."""
+    path = tmp_path / "a.db"
+    with AuditStore(path) as server:
+        chain(server, 5, "a")
+        with connects() as made, AuditStore(path, read_only=True, marks=False) as reader:
+            assert reader.verify()["ok"]
+        assert made and all(uri.endswith("?mode=ro") for uri in made)
+    assert sidecars(path) == []
+    with connects() as made, AuditStore(path, read_only=True, marks=False) as reader:
+        assert reader.verify()["ok"]
+    assert made and all(uri.endswith("?immutable=1") for uri in made)
+    assert sidecars(path) == []
+
+
+def test_a_raw_reader_beside_a_kept_connection_sees_every_commit(tmp_path: Path) -> None:
+    """A connection the store keeps commits as a fresh one did: another process's reader sees
+    each write as soon as it is committed."""
+    path = tmp_path / "a.db"
+    with AuditStore(path) as store, closing(sqlite3.connect(path)) as other:
+        for i in range(3):
+            chain(store, 1, f"c{i}-")
+            (count,) = other.execute("SELECT count(*) FROM audit_events").fetchone()
+            assert count >= i + 1

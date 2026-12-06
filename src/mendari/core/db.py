@@ -46,6 +46,11 @@ nothing migrated, no journal mode changed, and the connection itself refuses wri
 `mode=ro`; Postgres `READ ONLY` transactions). A target that does not exist is an error, and so
 is one without the store's schema (`Baseline.missing`).
 
+A SQLite file store keeps the connections its sessions used open for the next ones
+(`_SqlitePool`), each session setting its own busy timeout, until it is closed: so a session
+neither connects nor, as the last connection to the file, folds the log into it on closing,
+and a running server's -wal and -shm stay beside the file, which tells a reader it is live.
+
 `ping` runs one statement to tell whether the database answers now (the readiness route,
 LP-21), waiting a bounded time and creating nothing: a SQLite file deleted under a running
 server stays missing.
@@ -100,6 +105,7 @@ import socket
 import sqlite3
 import threading
 import time
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
@@ -152,6 +158,11 @@ LONG_READ_S = 600.0
 # SQLite's longest busy timeout (its milliseconds are a signed 32-bit number): the lock's bound
 # turned off.
 SQLITE_LONGEST_WAIT_S = 2_147_483.0
+# The idle connections a SQLite file store keeps open between its sessions, at most
+# (`_SqlitePool`): one serves a process that opens its sessions one at a time, and a few more
+# the threads of a server that open them together. Past it, a connection a session gives back
+# is closed.
+SQLITE_IDLE_KEPT = 8
 
 
 def _ms(seconds: float) -> int:
@@ -1254,6 +1265,70 @@ class SqliteSession(Session):
         return {row["name"] for row in rows}
 
 
+def _close_all(idle: list[sqlite3.Connection]) -> None:
+    """Close the connections a pool keeps idle, and keep none."""
+    while idle:
+        idle.pop().close()
+
+
+class _SqlitePool:
+    """The connections a SQLite file store keeps open between its sessions, so that a session
+    pays neither for opening one (and setting its journal mode) nor for closing it. Closing the
+    last connection to a WAL database checkpoints the log into the file and deletes the -wal and
+    -shm beside it, which the next session's connection makes again: kept open, the store is a
+    live one, as a reader beside it sees. A connection is lent to one session at a time (any
+    thread, so it is made with `check_same_thread=False`) and given back when the session ends:
+    kept, `SQLITE_IDLE_KEPT` at most, unless the session raised SQLite's own error (a connection
+    that failed is not lent again) or the pool was closed. `close`, or the collection of the
+    pool, closes every idle connection (Python 3.13 warns of one left open)."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._idle: list[sqlite3.Connection] = []
+        self._guard = threading.Lock()
+        self._closed = False
+        self._finalizer = weakref.finalize(self, _close_all, self._idle)
+
+    def take(self, waited: float) -> tuple[sqlite3.Connection, bool]:
+        """A connection whose wait for a lock is `waited` seconds at most (its busy timeout, set
+        for this session), and whether it was made now rather than kept."""
+        with self._guard:
+            connection = self._idle.pop() if self._idle else None
+        if connection is not None:
+            # As `sqlite3.connect(timeout=...)` sets it: the seconds in whole milliseconds.
+            connection.execute(f"PRAGMA busy_timeout = {int(waited * 1000)}")
+            return connection, False
+        made = sqlite3.connect(
+            self.path, timeout=waited, isolation_level=None, check_same_thread=False
+        )
+        made.row_factory = sqlite3.Row
+        return made, True
+
+    def give(self, connection: sqlite3.Connection, keep: bool) -> None:
+        """Take back a connection a session is done with: kept for the next session if `keep`,
+        it is out of any transaction and there is room; closed otherwise."""
+        if keep and connection.in_transaction:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                keep = False
+        if keep:
+            with self._guard:
+                if not self._closed and len(self._idle) < SQLITE_IDLE_KEPT:
+                    self._idle.append(connection)
+                    return
+        connection.close()
+
+    def close(self) -> None:
+        """Close every idle connection; from now on each connection given back is closed."""
+        with self._guard:
+            self._closed = True
+            idle = self._idle[:]
+            self._idle.clear()
+        self._finalizer.detach()
+        _close_all(idle)
+
+
 class SqliteBackend(Backend):
     kind = "sqlite"
 
@@ -1273,6 +1348,8 @@ class SqliteBackend(Backend):
         self.baseline = baseline
         self.bounds = bounds or _bounds()
         self._lock = threading.RLock()  # serialises access to the shared in-memory connection
+        # A file store's kept connections (`_SqlitePool`); a read-only open keeps none.
+        self._pool: _SqlitePool | None = None
         if read_only:
             self._memory = None
             if found_version(path, baseline, self.bounds) is None:
@@ -1285,6 +1362,16 @@ class SqliteBackend(Backend):
             if path == ":memory:"
             else None
         )
+        if self._memory is None:
+            self._pool = _SqlitePool(path)
+        try:
+            self._open(schema, migration, baseline, migrate)
+        except BaseException:
+            self.close()
+            raise
+
+    def _open(self, schema: str, migration: Migration, baseline: Baseline, migrate: bool) -> None:
+        """Make, mark or migrate the store's schema, or find it current (`_open_schema`)."""
         ddl = schema.format(real="REAL", serial="INTEGER PRIMARY KEY AUTOINCREMENT", blob="BLOB")
         # IMMEDIATE, the schema lock: one process makes, marks or migrates the schema at a time,
         # and a schema is made and marked (or migrated and marked again) in one transaction or
@@ -1326,7 +1413,9 @@ class SqliteBackend(Backend):
         `within`'s instant where that comes first; and the waits of it that its work's own time
         bounds (`_instant_bounds`: its lock's, or none), which run out as `OutOfTime`. The
         in-memory database is one connection, which a session holds whole: another waits for
-        it as long, at most."""
+        it as long, at most. A file store's connection is one it keeps (`_SqlitePool`), its
+        busy timeout set for this session; once the store is closed, one made for the session
+        and closed after it. A read-only store's is made for the session."""
         own_s, left = busy_s or self.bounds.sqlite_busy_s, _left()
         waited = _at_most(own_s, left)  # `within`'s instant
         timed = frozenset({"lock"}) if _instant_bounds(left, own_s) else frozenset()
@@ -1347,19 +1436,35 @@ class SqliteBackend(Backend):
             live = any(Path(f"{path}{suffix}").exists() for suffix in ("-wal", "-shm"))
             uri = path.as_uri() + ("?mode=ro" if live else "?immutable=1")
             connection = sqlite3.connect(uri, uri=True, timeout=waited, isolation_level=None)
-        else:
-            connection = sqlite3.connect(self.path, timeout=waited, isolation_level=None)
-        connection.row_factory = sqlite3.Row
+            connection.row_factory = sqlite3.Row
+            try:
+                connection.execute("PRAGMA query_only=1")
+                yield connection, timed
+            finally:
+                connection.close()
+            return
+        pool = self._pool or _SqlitePool(self.path)
+        if pool is not self._pool:
+            pool.close()  # the store is closed: the connection is closed after the session
+        connection, made = pool.take(waited)
+        reusable = False
         try:
-            if self.read_only or self.refusal is not None:
+            if self.refusal is not None:
                 # A store this process writes nothing to: the connection refuses writes, and
                 # the journal mode is left as it is (every Mendari database is WAL already).
                 connection.execute("PRAGMA query_only=1")
-            else:
+            elif made:
                 _sqlite(connection, "PRAGMA journal_mode=WAL", timed)
-            yield connection, timed
+            try:
+                yield connection, timed
+            except sqlite3.Error:
+                raise  # SQLite's own error: the connection is not lent again
+            except BaseException:
+                reusable = True
+                raise
+            reusable = True
         finally:
-            connection.close()
+            pool.give(connection, reusable)
 
     @_observed
     @contextmanager
@@ -1455,6 +1560,10 @@ class SqliteBackend(Backend):
     def close(self) -> None:
         if self._memory is not None:
             self._memory.close()
+        if self._pool is not None:
+            # The last connection to close checkpoints the log and deletes the -wal and -shm.
+            self._pool.close()
+            self._pool = None
 
 
 def _pg_sql(sql: str, has_params: bool) -> str:
