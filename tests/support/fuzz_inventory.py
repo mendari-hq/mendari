@@ -270,6 +270,7 @@ NO_INPUT: tuple[str, ...] = (
     "providers/signals.py",
     "server/__init__.py",
     "server/api_docs.py",
+    "server/asgi.py",
     "server/capacity.py",
     "server/headers.py",
     "server/landing.py",

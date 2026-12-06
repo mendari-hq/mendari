@@ -1323,9 +1323,14 @@ def _server(app: Any, host: str, port: int, **options: Any) -> Any:
         async def shutdown(self, sockets: list[Any] | None = None) -> None:
             running = set(self.server_state.tasks)  # the requests in flight at the stop
             await super().shutdown(sockets)
-            # Those not done by now were cancelled at the end of the wait (a request's thread
-            # runs on: its task ends with it, if the process lasts that long).
-            cut = [task for task in running if not task.done() or task.cancelled()]
+            # Those uvicorn cancelled at the end of the wait were cut, whether their task is
+            # still waiting for its thread (a thread runs on: the task ends with it, if the
+            # process lasts that long) or already ended, uvicorn answering for it (its 500,
+            # or the connection closed): a request's task that was asked to stop counts that ask
+            # (`cancelling`) however it ended.
+            cut = [
+                task for task in running if not task.done() or task.cancelled() or task.cancelling()
+            ]
             if cut:
                 from mendari.server import security_log
 

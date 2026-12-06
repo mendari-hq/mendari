@@ -16,12 +16,13 @@ import base64
 import hashlib
 import re
 from collections.abc import Mapping
-from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import Response
+from starlette.datastructures import URL, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mendari.core.https_only import is_local_host
+from mendari.server.asgi import Handled
 from mendari.server.auth import challenge
 from mendari.server.shared import NOTICE_HEADER, REGISTRY_PREFIX
 
@@ -76,30 +77,41 @@ def add_security_headers(
     `registry_headers` the mounted agent registry's own headers (None: no registry is mounted
     here)."""
 
-    @app.middleware("http")
-    async def _security_headers(request: Request, call_next: Any) -> Response:
-        """Outside the guard, so refusals from the guard get the headers too. Every response gets
-        a CSP and COEP: a page sets its own policy (computed from its HTML), anything else gets
-        the dashboard's. Any host but this machine also gets HSTS."""
-        response: Response = await call_next(request)
-        path = request.url.path
+    def secure(headers: MutableHeaders, status: int, url: URL) -> None:
+        """Every response gets a CSP and COEP: a page sets its own policy (computed from its
+        HTML), anything else gets the dashboard's. Any host but this machine also gets HSTS."""
+        path = url.path
         if registry_headers is not None and path.startswith(REGISTRY_PREFIX):
             # What the engine answers for the mounted registry before the registry is reached
             # (the origin check, the body limit, a 500): the registry's own headers too, so
             # every answer under it carries the policy that loads nothing (LP-19d).
             for name, value in registry_headers.items():
-                response.headers.setdefault(name, value)
+                headers.setdefault(name, value)
         for name, value in SECURITY_HEADERS.items():
-            response.headers.setdefault(name, value)
+            headers.setdefault(name, value)
         if path.startswith("/api/"):  # data, often an organization's: never stored anywhere
-            response.headers["Cache-Control"] = "no-store"
+            headers["Cache-Control"] = "no-store"
         elif path.startswith(("/auth/", "/smart/", "/cds-services/")) or path == "/fhir/$decide":
-            response.headers.setdefault("Cache-Control", "no-store")
+            headers.setdefault("Cache-Control", "no-store")
         api = path.startswith(("/api/", "/fhir/")) or path == "/fhir"
-        if api and response.status_code in (401, 403) and NOTICE_HEADER not in response.headers:
-            response.headers.setdefault("WWW-Authenticate", challenge())  # RFC 7235 and 6750
-        response.headers.setdefault("Content-Security-Policy", csp)
-        response.headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
-        if not is_local_host(request.url.hostname):  # browsers ignore it over plain http
-            response.headers.setdefault("Strict-Transport-Security", HSTS)
-        return response
+        if api and status in (401, 403) and NOTICE_HEADER not in headers:
+            headers.setdefault("WWW-Authenticate", challenge())  # RFC 7235 and 6750
+        headers.setdefault("Content-Security-Policy", csp)
+        headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
+        if not is_local_host(url.hostname):  # browsers ignore it over plain http
+            headers.setdefault("Strict-Transport-Security", HSTS)
+
+    async def _security_headers(app_: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
+        """Outside the guard, so refusals from the guard get the headers too: set on the start
+        of the answer, as it is sent, whatever follows it (a body streamed in parts too)."""
+        url = Request(scope).url
+
+        async def secured(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message.setdefault("headers", [])  # optional in ASGI: none sent, none yet
+                secure(MutableHeaders(scope=message), message["status"], url)
+            await send(message)
+
+        await app_(scope, receive, secured)
+
+    app.add_middleware(Handled, handle=_security_headers)  # plain ASGI: `server/asgi.py`
