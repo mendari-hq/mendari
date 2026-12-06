@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.3.1
 
 Four ways input someone else wrote could stop or break a running Mendari are closed. Each was
 found by sending such input to its parsers and routes, and each was in every release so far.

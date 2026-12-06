@@ -1,6 +1,6 @@
 [project]
 name = "mendari"
-version = "0.3.0"
+version = "0.3.1"
 description = "Open-source governance and evaluation for healthcare AI agents: policy, human review, audit and published evaluations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -110,13 +110,13 @@ packages = ["src/mendari"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Browser tests (tests/browser) need Chromium and a live server: run them with `-m browser`.
-# The older releases' tests install 0.1.2, 0.2.0, 0.2.1 and 0.2.2 from PyPI: run them with `-m older`.
+# The older releases' tests install 0.1.2, 0.2.0, 0.2.1, 0.2.2 and 0.3.0 from PyPI: run them with `-m older`.
 addopts = "-q -m 'not browser and not slow and not older'"
 markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
     "core: the edit loop, about a minute: manifest loading, decisions, policy (uv run pytest -m core)",
-    "older: the released 0.1.2, 0.2.0, 0.2.1 and 0.2.2, from PyPI, against this tree (uv run pytest -m older)",
+    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2 and 0.3.0, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
     "error",
