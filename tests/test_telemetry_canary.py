@@ -24,6 +24,10 @@ The contract test's own marker, in each place a caller's value can go of every d
 operation of a deployment that holds something, is searched for the same way in
 `tests/test_telemetry_contract.py`, a file of its own so that the two run side by side.
 
+**What the canary is driven through** is HTTP (every route, documented or not), an agent's
+service and an EHR's FHIR server. The command line and the MCP server reach the same hooks,
+whose arguments are ids and enumerations (`core/telemetry.py`), and are not driven here.
+
 The listener is `tests/support/otel_capture.py`. Everything is synthetic.
 """
 

@@ -85,6 +85,9 @@ and its header is not read again.
 - Three kinds of call carry no trace context: a registry's client (`hub/client.py`), the
   watch for a registry's recalls (`server/recalls.py`) and the installer's own.
 - An agent's own service is another process: what it traces is its author's.
+- A registry run on its own (`mendari.hub.registry`, not mounted under an engine) has no
+  request span: the request's span is the engine's request log's. Its sessions on the database
+  are observed as any are.
 """
 
 from __future__ import annotations
