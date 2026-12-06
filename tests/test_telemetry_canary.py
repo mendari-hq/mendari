@@ -57,7 +57,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 
 from mendari import AuditStore
 from mendari import alerts as alerts_module
-from mendari.core import telemetry, tenancy
+from mendari.core import nesting, telemetry, tenancy
 from mendari.core.decision import Decision
 from mendari.errors import OutOfTime, StoreBusy, WriterFenced
 from mendari.providers.agent import AgentProvider
@@ -1327,7 +1327,8 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     """A decision's whole life with the canary in every text it takes: what the patient wrote,
     the record's narrative, what the agent drafted and proposed, a reviewer's note, an outcome,
     feedback, a hold's reason, an approval's reference; then every way a caller's own words
-    arrive: a path, a query, a header, a method, a body that is refused."""
+    arrive: a path, a query, a header, a method, a body that is refused, one nested too deep to
+    be read at all."""
     served, asked, ehr = canary_app
     caplog.set_level(logging.DEBUG)  # every logger's every line, as a host could show them
     answers: list[Any] = []  # a TestClient's responses
@@ -1419,6 +1420,12 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     ):
         ask(method, url, **sent)
     assert sum(answer.status_code >= 400 for answer in answers) >= 12  # refusals were made
+    # An input nested past the bound, the canary its every key and its innermost value: refused
+    # whole at the door, before any route has it (`core/nesting.py`).
+    deep: Any = CANARY
+    for _ in range(nesting.MAX_DEPTH + 1):
+        deep = {CANARY: deep}
+    assert ask("POST", DEMO_DECIDE, json={"message": deep}).status_code == 422
 
     # An exception whose message carries it, leaving each span in turn.
     def raising(error: type[Exception]) -> Callable[..., Any]:

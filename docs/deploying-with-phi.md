@@ -1278,7 +1278,9 @@ the process's before the server starts, as your SDK's documentation says
   database, which holds the audit chain's lock (`mendari.db.session`).
 - **Metrics:** `mendari.http.requests` and `mendari.http.duration_ms`; `mendari.decisions` (by
   agent, outcome, priority, shadow, workflow-linked) and `mendari.decision.duration_ms`, which
-  count the decisions the trail holds and never an evaluation's cases;
+  count the decisions the trail holds and never an evaluation's cases, and as `error` each
+  that raised instead: a failure of the engine's or its refusal of what it was asked, which a
+  span's `mendari.error.type` and the request's status tell apart;
   `mendari.provider.calls` (by agent, slot, variant, and `ok` or the failure's code, an
   evaluation's calls included);
   `mendari.db.sessions` and `mendari.store.busy` (the waits on the database that ran out, by

@@ -72,6 +72,10 @@ and its header is not read again.
 - A provider set after the process has begun to work is heard within `ASK_EVERY` (16)
   observations, not at the next one. One set before the first request, as an SDK's
   configuration does, is heard from the first.
+- `mendari.decisions` says `error` for every decision that raised, whether the engine failed
+  (a busy store, a fault) or refused what it was asked (an `after` that names no run it may
+  join, an input nested too deep): the span's `mendari.error.type` and the request's status
+  tell the two apart, the metric does not.
 - A caller's `tracestate` is never read, so it is neither recorded nor passed upstream: it is
   free text of the caller's choosing (up to 256 printable characters an entry), and the
   standard lets a service at a boundary of trust drop it. What goes upstream as `tracestate`
