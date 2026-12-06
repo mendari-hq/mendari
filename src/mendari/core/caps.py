@@ -53,7 +53,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from mendari.core import re2_syntax
-from mendari.core.patterns import MAX_AGENT_PATTERNS, RULES_FLAGS
+from mendari.core.patterns import MAX_AGENT_PATTERNS, RULES_FLAGS, rules_patterns
 from mendari.core.schema_graph import Weight, _components, _graph, _once
 from mendari.core.spec import AgentManifest
 
@@ -79,10 +79,18 @@ def schema_size(pattern: str) -> int:
 
 def rules_problems(relative: str, rules: Any) -> list[str]:
     """Why a bounded agent's `rules` config (`relative`, as read) multiplies its work: a text
-    field named twice, a longer negation window or more negation cues than the caps."""
+    field named twice, a longer negation window or more negation cues than the caps. And a
+    pattern whose matches, one after another, RE2 would start in other places than `re`
+    (`re2_syntax.each_match`): the rules read where each starts, for the negation cues before
+    it."""
     if not isinstance(rules, Mapping):
         return []  # the provider says what is wrong with it
-    problems = _repeated(relative, "text_fields", rules.get("text_fields"))
+    problems = [
+        f"{relative}: {where}: {problem}"
+        for where, pattern in rules_patterns(rules)
+        if (problem := re2_syntax.each_match(pattern, RULES_FLAGS)) is not None
+    ]
+    problems += _repeated(relative, "text_fields", rules.get("text_fields"))
     questions = rules.get("questions")
     if isinstance(questions, Mapping):
         for question, spec in questions.items():
