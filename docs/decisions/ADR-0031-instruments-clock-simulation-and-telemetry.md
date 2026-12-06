@@ -233,7 +233,10 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
   the body in turn, an item of every array, a key of every map, each branch of an `anyOf`, every
   query parameter. Each marked request is made as its recipe makes the operation's own, so that
   what a request used up (a review resolved, a key revoked, a version deleted) is there again
-  and the next reaches as far.
+  and the next reaches as far. One kind of body it reaches no further than the door of: a
+  signed record (a site's ticket and report, a yank, a publisher's evaluation) with a field
+  changed is a bad signature, refused before the field is read. The fuzz files hold those
+  parsers (section 2).
 - **What every answer is held to**, whatever its status:
   - never a 5xx, and `X-Request-Id` on every answer;
   - a `204` has no body, an NDJSON answer parses line by line;

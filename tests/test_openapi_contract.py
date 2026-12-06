@@ -25,7 +25,9 @@ place a caller's value can go (`marked`): every property of the body in turn, an
 array, a key of every map, each branch of an `anyOf`, and every query parameter. A marked
 request is made as its recipe makes the operation's own, so that what a request used up (a
 review resolved, a key revoked) is there again for the next. An operation is marked once: in
-the open deployment if it has it, else in the fullest.
+the open deployment if it has it, else in the fullest. A signed record (a ticket, a report, a
+yank, an evaluation) is marked like any body, and is then a bad signature, refused before the
+marked field is read: the fuzz files hold those parsers.
 
 **What each answer is held to**, whatever its status:
 
