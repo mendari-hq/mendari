@@ -128,6 +128,16 @@ RELEASES: dict[str, Release] = {
             uploaded="2026-12-05T02:07:24Z",
             mark="mendari-engine/2",
         ),
+        Release(
+            version="0.3.0",
+            wheel="mendari-0.3.0-py3-none-any.whl",
+            url="https://files.pythonhosted.org/packages/62/37/"
+            "410642eb48fdd97812170cfa4740919365f19c9cd1680795efa560e21f3e/"
+            "mendari-0.3.0-py3-none-any.whl",
+            sha256="0fadabfd0448451aeaf12213bca4726231f956e53311c5333072dd6853ef3698",
+            uploaded="2026-12-05T16:30:24Z",
+            mark="mendari-engine/3",
+        ),
     )
 }
 

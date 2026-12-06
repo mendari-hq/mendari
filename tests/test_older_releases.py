@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The released 0.1.2, 0.2.0, 0.2.1 and 0.2.2, installed from PyPI, against this tree on one
+"""The released 0.1.2, 0.2.0, 0.2.1, 0.2.2 and 0.3.0, installed from PyPI, against this tree on one
 database, SQLite and Postgres (ADR-0028, point 5): what the database accepts from a release at an
 older mark once this tree has moved it forward, and that a release at this tree's mark shares it
 with this tree. `uv run pytest -m older`: they need the network the first time and take minutes,
@@ -22,8 +22,8 @@ A release at an older mark (0.1.2 and 0.2.0 write `mendari-engine/1`, 0.2.1 and 
 - **A newer engine and an older store.** This tree writes nothing to a database an older
   release made until the named migration has run, and writes once it has.
 
-A release at this tree's mark (none for 0.3.0, which raises the mark to `mendari-engine/3`:
-ADR-0030; `AT_THIS_MARK` is empty until a release writes `/3`):
+A release at this tree's mark (0.3.0, the first to write `mendari-engine/3`: ADR-0030;
+`AT_THIS_MARK`):
 
 - **Both ways.** This tree's named step finds nothing to do on a database the release made and
   writes nothing, and the two then write to it in turn, as an upgrade that rolls out and a
