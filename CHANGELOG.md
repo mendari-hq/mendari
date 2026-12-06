@@ -77,10 +77,10 @@ are. What a deployer or a caller may notice:
   what they were; a client made from the document now has their fields.
 - **A chained event's time is the database's**, on the audit chain and the registry's: never
   earlier than the event before it, so it no longer goes back between instances whose clocks
-  differ. Its format is unchanged. A newest event whose time cannot be compared with it (not a
-  time, or one with no offset: only an altered database holds such a row) refuses every
-  chained write by name, a `503` that says the table, the row's `seq` and what to do, where a
-  bare `TypeError` stopped every write with nothing to go on.
+  differ. Its format is unchanged. A new refusal: while the newest event holds a time that
+  cannot be compared with the database's (not a time, or one with no offset: only an altered
+  database holds such a row), every chained write is refused, having written nothing, as
+  `ChainHeadUnreadable`, a `503` that says the table, the row's `seq` and what to do.
 - **Fixed, found by fuzzing:**
   - signing in with an id token whose header is not whole UTF-8 is refused as `the id_token is
     not a JWT`, where it raised an error the sign-in was not ready for;

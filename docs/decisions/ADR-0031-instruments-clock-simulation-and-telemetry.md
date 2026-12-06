@@ -150,9 +150,9 @@ Wave E2 adds six instruments without changing any decision, schema mark, or depe
     backwards across instances or restarts. All rows in one `_append_many` batch share the clamped
     timestamp.
   - **A head whose time cannot be compared** (not a timestamp, or one with no offset: only an
-    altered database holds such a row) refuses the write by name: `ChainHeadUnreadable`, a `503`
-    that says the table and the row's `seq` and what to do, where a bare `TypeError` stopped
-    every write with nothing to go on. Nothing is written after such a row.
+    altered database holds such a row) is a new refusal: every chained write after it is
+    refused by name, `ChainHeadUnreadable`, a `503` that says the table and the row's `seq` and
+    what to do. Nothing is written after such a row until it is set right.
   - **Override behavior:** `clock.override(..., chain_uses_clock=False)` (default) keeps chained
     events on the database clock so multi-instance clock-skew tests (+60 s vs -60 s Python clocks)
     prove chained timestamps still follow the database monotonically. Setting
