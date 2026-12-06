@@ -639,6 +639,56 @@ def test_a_read_as_a_file_keeps_another_process_out_until_it_ends(tmp_path: Path
     assert checked["ok"] and checked["events"] == 2000
 
 
+def test_a_writer_let_in_as_the_read_closes_does_not_undo_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing the connection of a read made as a file lets go of the locks that kept another
+    process out (they are the process's, and any handle closed drops them all). A writer
+    waiting on them opens the file then, making its -shm: the read, whole before it, is given.
+    The close is held until the writer is in, so the writer always lands in that moment."""
+    path = tmp_path / "a.db"
+    with AuditStore(path) as server:
+        chain(server, 200, "a")
+    assert sidecars(path) == []
+    writers: list[subprocess.Popen[str]] = []
+
+    class HeldClose(sqlite3.Connection):
+        def close(self) -> None:
+            super().close()
+            if writers and not getattr(self, "_waited", False):
+                self._waited = True
+                assert said(writers[0]) == "open"  # in, its -shm made, before the check
+
+    connect = sqlite3.connect
+
+    def connecting(target: str, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if "immutable=1" in target:
+            kwargs["factory"] = HeldClose
+        return connect(target, *args, **kwargs)
+
+    def start_a_writer(name: str, _context: Any) -> None:
+        if writers:
+            return
+        writer = start_other_process(path, 10, "b")
+        writers.append(writer)
+        assert said(writer) == "opening"
+
+    monkeypatch.setattr(db_module.sqlite3, "connect", connecting)
+    try:
+        with (
+            AuditStore(path, read_only=True, marks=False) as reader,
+            failpoints.install({"db.statement.after": start_a_writer}),
+        ):
+            checked = reader.verify()
+        assert checked["ok"] and checked["events"] == 200
+        (writer,) = writers
+        assert said(writer) == "done 10"
+        assert writer.wait(60) == 0
+    finally:
+        for writer in writers:
+            stop_other_process(writer)
+
+
 @pytest.mark.parametrize("left", ["open", "closed"])
 def test_a_read_as_a_file_is_not_given_once_its_own_process_opened_it(
     tmp_path: Path, left: str

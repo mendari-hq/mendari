@@ -2401,9 +2401,14 @@ def _read_file(target: str, waited: float) -> Iterator[sqlite3.Connection]:
         connection.row_factory = sqlite3.Row
 
         def changed() -> bool:
-            """Whether a read made as a file may have met it changed (closes the connection)."""
+            """Whether a read made as a file may have met it changed (closes the connection).
+            Looked at before the connection is closed: closing any handle to the file lets go
+            of every lock this process holds on it (POSIX locks are the process's), the ones
+            `_kept_out` holds included, and a writer kept out until then opens the file at
+            once, making its -shm, which is no change to what was read."""
+            met = as_file and (_opened(path) or _file_state(path) != before)
             connection.close()
-            return as_file and (_opened(path) or _file_state(path) != before)
+            return met
 
         try:
             yield connection
