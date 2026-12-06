@@ -3,6 +3,9 @@
 which needed a terminal before.
 
 - `GET /api/system/checks`: readiness as a list of checks (`server/system.py`).
+- `GET /api/system/slo`: daily service levels (`core/slo.py`): each of the last days'
+  decisions, their availability, latency percentiles and outcomes, the monitor's days, the review
+  backlog, and the audit chain's continuity, as `mendari system slo` reports them.
 - `POST /api/system/audit/verify`: verify the whole audit chain now. When and how it ended is
   recorded outside the chain (`system_runs`), so the checks say when it was last verified; a
   chain that does not verify raises the same alert as the scheduled checkpoint's.
@@ -21,11 +24,13 @@ routes (`POST /api/holds`, `POST /api/audit/{id}/erase`), under their own permis
 
 **Scope.** The checks are the deployment's, but what they show of an organization (its EHRs,
 its CDS clients, its holds) is the caller's organization's only, as `/api/health` shows it. The
-EHR check refuses a base that is not registered to the caller's organization as it refuses an
-unknown one.
+service levels' decisions, backlog and monitoring are the caller's organization's only (open
+mode: every organization's), and the chain's last event, a count of every organization's events,
+is left out; `mendari system slo` gives the deployment's. The EHR check refuses a base that is
+not registered to the caller's organization as it refuses an unknown one.
 
 **Limits.** The three actions count against `label` (`server/limits.py`): per person, at a
-person's pace. Reading the checks is not limited.
+person's pace. Reading the checks and the service levels is not limited.
 
 **Recorded.** Each action writes a line to the security log (`system.audit.verified`,
 `system.alert.tested`, `system.ehr.checked`, with a fixed reason and no address): what must last
@@ -37,14 +42,14 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from mendari import __version__
 from mendari.alerts import AlertSettings, check_webhook, send_test
-from mendari.core import accounts, clock
+from mendari.core import accounts, clock, slo
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
@@ -113,6 +118,79 @@ class EhrCheck(BaseModel):
     findings: list[EhrFinding]
 
 
+class Latencies(BaseModel):
+    """A day's latency percentiles, in milliseconds, each by the nearest rank: a time one of
+    the day's decisions took. Null with no decision."""
+
+    p50: float | None
+    p95: float | None
+    p99: float | None
+
+
+class MonitoredDay(BaseModel):
+    listed: int = Field(description="The organizations the scheduled monitor listed that day.")
+    done: int = Field(description="Those it monitored.")
+
+
+class ServiceDay(BaseModel):
+    """One local calendar day (`MENDARI_TIMEZONE`)."""
+
+    date: str = Field(description="The day, YYYY-MM-DD.")
+    decisions: int = Field(description="The decisions recorded that day.")
+    available: int = Field(
+        description="Those whose every question was answered: no provider error recorded."
+    )
+    availability: float | None = Field(description="`available` over `decisions`.")
+    latency_ms: Latencies
+    outcomes: dict[str, int] = Field(
+        description="How many ended in each outcome (`AUTO`, `HUMAN_REVIEW`, `ABSTAIN`, `BLOCK`)."
+    )
+    monitoring: MonitoredDay | None = Field(
+        description="Null for a day before those the monitor keeps (the last 7 before today)."
+    )
+
+
+class ReviewBacklog(BaseModel):
+    pending: int = Field(description="The decisions awaiting a person now.")
+    oldest_at: str | None = Field(description="When the oldest of them was made.")
+    waited_minutes: int | None = Field(description="How long it has waited, in whole minutes.")
+
+
+class JobRun(BaseModel):
+    ran_at: str
+    outcome: Literal["ok", "partial", "failed"]
+    detail: str | None = Field(description="A fixed code: a verification's reason, a step.")
+
+
+class ChainHead(BaseModel):
+    seq: int = Field(description="The last event's place in the chain.")
+    at: str = Field(description="When it was chained.")
+
+
+class AuditContinuity(BaseModel):
+    head: ChainHead | None = Field(
+        description="The chain's last event: with the deployment's figures only (open mode, "
+        "`mendari system slo`), null with an organization's."
+    )
+    verified: JobRun | None = Field(description="The chain's last full verification.")
+    checkpointed: JobRun | None = Field(description="The checkpoint job's last run.")
+    checkpoint_at: str | None = Field(description="When the last checkpoint was recorded.")
+
+
+class ServiceLevels(BaseModel):
+    """How each of the last days went, and how the review backlog and the audit chain stand."""
+
+    generated_at: str
+    zone: str = Field(description="The time zone whose calendar days these are.")
+    scope: Literal["deployment", "organization"] = Field(
+        description="Whose decisions: every organization's, or your organization's."
+    )
+    days: int
+    daily: list[ServiceDay] = Field(description="Oldest first; the last is today.")
+    review: ReviewBacklog
+    audit: AuditContinuity
+
+
 def add_system_routes(
     app: FastAPI,
     auth: Auth,
@@ -166,6 +244,36 @@ def add_system_routes(
         organization (its EHRs, its CDS clients) is your organization's only."""
         principal = operator(request)
         return system.answer(deployment(request, principal), version=__version__)
+
+    @app.get(
+        "/api/system/slo",
+        tags=["System"],
+        summary="Daily service levels",
+    )
+    def service_levels(
+        days: Annotated[
+            int,
+            Query(
+                ge=1,
+                le=slo.MAX_DAYS,
+                description=f"How many local days, today the last (1 to {slo.MAX_DAYS}).",
+            ),
+        ] = slo.DEFAULT_DAYS,
+    ) -> ServiceLevels:
+        """How each of the last `days` calendar days went in the deployment's time zone
+        (`MENDARI_TIMEZONE`): the decisions recorded, how many had every question answered
+        (`availability`), the 50th, 95th and 99th percentiles of the time they took, each by
+        the nearest rank, their outcomes, and how many organizations the scheduled monitor
+        listed and monitored. Then the decisions awaiting a person and how long the oldest has
+        waited, and the audit chain's continuity: its last full verification, its checkpoint
+        job's last run and when the last checkpoint was recorded.
+
+        Signed in, the decisions, the backlog and the monitoring are your organization's
+        only, and the chain's last event, a count of every organization's events, is left out
+        (`audit.head` is null); `mendari system slo` gives the deployment's, as open mode does.
+        Counts, times and fixed codes: never an input, an id or a hash. Read in one snapshot of
+        existing tables."""
+        return ServiceLevels.model_validate(store.daily_service_levels(days))
 
     @app.post(
         "/api/system/audit/verify",

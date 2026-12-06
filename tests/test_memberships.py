@@ -77,9 +77,11 @@ LABELLING_ROUTES = {
     ("GET", "/api/written/labelling/next"),
     ("POST", "/api/written/labelling/{assignment_id}"),
 }
-# The deployment's operators' (`operate`: its readiness checks and their actions), in every mode.
+# The deployment's operators' (`operate`: its readiness checks, its daily service levels and the
+# actions), in every mode.
 OPERATING_ROUTES = {
     ("GET", "/api/system/checks"),
+    ("GET", "/api/system/slo"),
     ("POST", "/api/system/audit/verify"),
     ("POST", "/api/system/alerts/test"),
     ("POST", "/api/system/ehr-check"),

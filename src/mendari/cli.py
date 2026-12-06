@@ -1927,6 +1927,23 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_system_slo(args: argparse.Namespace) -> int:
+    """Daily service levels, read-only (`core/slo.py`): each of the last `--days` local days'
+    decisions, availability, latency percentiles, outcomes and monitoring, the review backlog,
+    and the audit chain's continuity, as `GET /api/system/slo` answers them. Every
+    organization's, the chain's last event with them; with `--org`, that organization's, and
+    the chain's last event left out, as the route leaves it out for an organization."""
+    from mendari.core import slo
+
+    if not 1 <= args.days <= slo.MAX_DAYS:
+        raise MendariError(f"--days is 1 to {slo.MAX_DAYS}")
+    with _read_store(args.db) as store, contextlib.ExitStack() as acting:
+        if args.org is not None:
+            acting.enter_context(tenancy.acting_for(args.org))
+        _print_json(store.daily_service_levels(args.days))
+    return 0
+
+
 MAX_EXPORTED = 100_000  # the most decisions one `feedback export` reads
 # Said with every export that wrote a record (`core/site_cases.py`).
 EXPORTED_CASES = (
@@ -3831,7 +3848,7 @@ GROUPS = (
         "Operations",
         (),
         (
-            *("monitor", "alerts", "usage", "audit", "automation", "access"),
+            *("monitor", "alerts", "usage", "system", "audit", "automation", "access"),
             *("phi", "notes", "store", "registry", "packet"),
         ),
     ),
@@ -4434,6 +4451,21 @@ def build_parser() -> argparse.ArgumentParser:
     usage.add_argument("--days", type=int, default=30, help="the ledger's last days (1-366)")
     usage.add_argument("--org", help="one organization's ledger (default: every one)")
     usage.set_defaults(handler=cmd_usage)
+
+    system_cmd = sub.add_parser(
+        "system", help="the deployment's own figures: its daily service levels"
+    ).add_subparsers(dest="system_command", required=True)
+    service_levels = system_cmd.add_parser(
+        "slo", help="each of the last days' decisions, latency, outcomes and monitoring"
+    )
+    service_levels.add_argument(
+        "--db", default="var/mendari.db", help="SQLite path or postgresql:// URL"
+    )
+    service_levels.add_argument(
+        "--days", type=int, default=7, help="how many local days, today the last (1-90)"
+    )
+    service_levels.add_argument("--org", help="one organization's (default: every one)")
+    service_levels.set_defaults(handler=cmd_system_slo)
 
     automation = sub.add_parser(
         "automation", help="hold or lift automation (works with the server down)"

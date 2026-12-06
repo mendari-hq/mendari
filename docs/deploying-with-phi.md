@@ -1139,6 +1139,22 @@ memberships mode, `mendari usage`) and in the decisions' errors.
     failure is its own line, and the others still run) or on alerts with no webhook to post
     them, and 3 when one could not be posted. The Kubernetes job fails on 1 or 3 and is never
     re-run (a re-run would post every organization's alert again).
+- **Daily service levels:** `GET /api/system/slo` (the `operate` permission; `?days=` 1 to 90,
+  7 by default) and `mendari system slo --db "$DATABASE_URL" [--days 7] [--org <id>]` say how
+  each local day of `MENDARI_TIMEZONE` went, today the last: the decisions recorded; how many had
+  no provider error recorded (`available`) and their share (`availability`); the 50th, 95th and
+  99th percentiles of a decision's latency in milliseconds, each by the nearest rank (a latency
+  that was observed); how many ended in each outcome; and how many organizations the scheduled
+  monitor listed and monitored that day (null for a day more than 7 days back, which the monitor
+  no longer keeps). Beside them, as they stand when asked: the decisions that await a person
+  (`review`: how many, when the oldest was made, how many minutes it has waited) and the audit
+  chain's continuity (`audit`: its last event's `seq` and time, the last `audit.verify` and
+  `checkpoint` runs and how they ended, the last checkpoint's time). Signed in, the decisions,
+  the backlog and the monitoring are the caller's organization's (`scope`: `organization`), and
+  the chain's last event, a count of every organization's, is left out; the command line and
+  open mode give the deployment's (`scope`: `deployment`), or one organization's with `--org`.
+  It holds counts, times and fixed codes only, never an input, a note, an id or a hash, and it
+  reads in one read-only transaction and writes nothing.
 - **Governance:** agents at risk level 2 or 3 automate only after someone with the `governance`
   role approves that exact version on its Decision Card (a reference such as committee minutes,
   and an expiry). Level 4 never automates.

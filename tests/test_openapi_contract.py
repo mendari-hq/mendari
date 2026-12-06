@@ -2,9 +2,9 @@
 """Every operation of the API's own OpenAPI document, driven against a deployment that holds
 something, by a caller who may use it (ADR-0031, section 3).
 
-Four deployments, each read from its own `app.openapi()`: open (88 operations), sign-in with
-roles from claims (88), memberships under PHI mode `encrypt` (103), and memberships with the
-registry, the agent store and the registry's reviewers (176). No request leaves the process.
+Four deployments, each read from its own `app.openapi()`: open (89 operations), sign-in with
+roles from claims (89), memberships under PHI mode `encrypt` (104), and memberships with the
+registry, the agent store and the registry's reviewers (177). No request leaves the process.
 
 **A seeded world** (`tests/support/contract_world.py`). An operation asked with made-up
 identifiers is refused at the door, and nothing of what it does is then held to anything. Each
@@ -85,7 +85,7 @@ OPEN_PLACES = 6
 # its operations; in the fullest, each operation the first does not have. The two between hold
 # the same routes under other callers.
 MARKED = ("open", "registry")
-OPERATIONS = {"open": 88, "claims": 88, "memberships": 103, "registry": 176}
+OPERATIONS = {"open": 89, "claims": 89, "memberships": 104, "registry": 177}
 # An agent's files are its source, not a caller's value in the rule's sense: the answer that
 # says why an edited version does not load names what is wrong in them, as a compiler does
 # (`tests/test_manifest_problems.py` holds those wordings, and the store looks for PHI in a

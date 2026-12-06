@@ -491,6 +491,7 @@ def test_every_route_has_the_permission_it_should(tmp_path: Path) -> None:
     system = {(m, p) for m, p in routes if p.startswith("/api/system")}
     assert system == {
         ("GET", "/api/system/checks"),
+        ("GET", "/api/system/slo"),
         ("POST", "/api/system/audit/verify"),
         ("POST", "/api/system/alerts/test"),
         ("POST", "/api/system/ehr-check"),

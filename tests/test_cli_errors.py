@@ -58,6 +58,7 @@ SET_ID = "00000000-0000-4000-8000-000000000000"  # a grading round's id, of no r
 BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "list": (["--no-such-option"], {}),
     "usage": (["--db", "{missing_db}"], {}),
+    "system slo": (["--db", "{missing_db}"], {}),
     "validate": (["no/such-agent"], {}),
     "test": ([TRIAGE, "--provider", "routr=llm"], {}),
     "probe": (["no/such-agent"], {}),
