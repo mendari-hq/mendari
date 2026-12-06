@@ -108,6 +108,27 @@ def _print_json(value: Any) -> None:
     print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
 
 
+# What a terminal would act on or show as something else: control characters (C0 and C1: an
+# escape sequence sets the window's title, clears the screen or colours a fake line), format
+# characters (bidirectional overrides), line and paragraph separators, private-use and surrogate
+# code points. As `hub/yank.py` `printable_line` refuses them in a reason.
+_UNSHOWN = frozenset(("Cc", "Cf", "Zl", "Zp", "Co", "Cs"))
+
+
+def _printable(text: object) -> str:
+    """`text` as a terminal may print it: each character in `_UNSHOWN` written as its escape
+    (`\\x1b`, `\\u202e`), so a registry's or a manifest's words show what they hold and do
+    nothing else."""
+    import unicodedata
+
+    written = str(text)
+    if written.isprintable():
+        return written
+    return "".join(
+        ascii(ch)[1:-1] if unicodedata.category(ch) in _UNSHOWN else ch for ch in written
+    )
+
+
 # -- commands --------------------------------------------------------------------------------
 
 
@@ -115,7 +136,8 @@ def cmd_list(args: argparse.Namespace) -> int:
     found = discover()
     for agent in sorted(found.agents, key=lambda p: p.id):
         m = agent.manifest
-        print(f"{m.id:<40} {m.version:<8} risk {int(m.risk.level)}  {m.name}")
+        # The id and version are checked at load; the name is the author's words.
+        print(f"{m.id:<40} {m.version:<8} risk {int(m.risk.level)}  {_printable(m.name)}")
     for root, problem in found.problems.items():
         print(f"invalid agent at {root}:\n{problem}", file=sys.stderr)
     # An owned agent whose provider configs `mendari validate` refuses still loads: said here.
@@ -3138,7 +3160,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
             else f"the record does not verify: {recall['problem']}"
         )
         print(
-            f"  RECALLED ({recall['severity']}) by {by} at {recall['at']}: {recall['reason']}\n"
+            f"  RECALLED ({_printable(recall['severity'])}) by {by} at {_printable(recall['at'])}: "
+            f"{_printable(recall['reason'])}\n"
             f"  {signed}; do not automate with this version",
             file=sys.stderr,
         )
@@ -3187,9 +3210,11 @@ def cmd_search(args: argparse.Namespace) -> int:
     for item in found:
         # No figure: what a registry sends beside an entry may be the publisher's own benchmark,
         # and an uploaded number is never shown (ADR-0012). The risk level is the publisher's word.
-        risk = f"risk {item['risk']['level']} (declared)"
-        print(f"{item['id']}@{item['version']}  {risk}  {item['publisher_type']}")
-        print(f"    {item['summary'][:110]}")
+        # Every word is the registry's: printed with no character a terminal would act on.
+        risk = f"risk {_printable(item['risk']['level'])} (declared)"
+        entry = f"{_printable(item['id'])}@{_printable(item['version'])}"
+        print(f"{entry}  {risk}  {_printable(item['publisher_type'])}")
+        print(f"    {_printable(str(item['summary'])[:110])}")
     if not found:
         print("no agents match")
     return 0
