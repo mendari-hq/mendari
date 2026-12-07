@@ -1159,17 +1159,19 @@ jobs:
             --sources-out /tmp/sbom/mendari-engine-amd64.sources.json
 
   older-releases:
-    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0 and 0.3.1, installed from
-    # PyPI (each wheel checked by the sha256 tests/support/older.py pins, its dependencies as of
-    # its upload, wheels only), against this tree on one database, SQLite and Postgres. A release at an
+    # ADR-0028, point 5: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0 and 0.3.1, installed from PyPI
+    # (each wheel checked by the sha256 tests/support/older.py pins, its dependencies as of its
+    # upload, wheels only), against this tree on one database, SQLite and Postgres. A release at an
     # older mark (0.1.2, 0.2.0, 0.2.1, 0.2.2): started after the migration, its engine refuses
     # the database, its read-only commands too; running through it, its engine or server gets 0
     # chained writes accepted, nothing of a refused transaction is kept and the chain verifies;
     # a running 0.1.2 cannot resolve a review held with texts; this tree writes nothing to an
-    # older store until `mendari migrate` has run. Each release at this tree's mark (0.3.0, the
-    # first to write /3, and 0.3.1): it and this tree write to one database in turn, each resolving the
-    # other's review, and going back to it works. Each run installs the
-    # releases again, so it also proves the pins still resolve. Not a required check.
+    # older store until `mendari migrate` has run. A release at this tree's mark (0.3.0, the
+    # first to write /3, and 0.3.1): it and this tree write to one database in turn, each
+    # resolving the other's review, and going back to it works; 0.3.1, the last to admit a NUL
+    # byte in a file an agent digest covers, shares this tree's names for agents, stores,
+    # registry and holds (ADR-0034). Each run installs the releases again, so it also proves
+    # the pins still resolve. Not a required check.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:

@@ -6,6 +6,49 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+ADR-0034's second step, now that 0.3.2 lists on every database the versions this step
+refuses ([ADR-0034](docs/decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md),
+Migration). Nothing migrates, and `mendari-engine/3` and `mendari-registry/2` stay as they are.
+
+- **An agent one of whose covered files holds a NUL byte, or whose path is not UTF-8, does not
+  load, wherever its digest is computed**: from disk, a store's version, a registry's publish,
+  an archive extracted, a pull fetched or a copy cached before. It is refused naming the file
+  (`notes/build.txt: holds a NUL byte`; a path that is not UTF-8 with each character escaped
+  once, where a bare `UnicodeEncodeError` was raised), and nothing is written or cached. 0.3.2's
+  refusal where a version comes in is this one now, in a load's words: `the agent does not load:
+  notes/build.txt: holds a NUL byte, ...`. An agent none of whose covered files holds one loads
+  as before, under its name. One that does, which loaded up to 0.3.2, no longer loads: a binary
+  file among the files the digest covers (an image, a model's weights, text written in UTF-16)
+  is refused, and is kept out of the agent or in its top-level `evals/`, which the digest leaves
+  out.
+- **A load's words name no folder of the server's.** A store's upload, copy, edit and pull, a
+  registry's publish and a publisher evaluation's archive are loaded from a scratch folder, whose
+  path the refusal carried, and so did a missing manifest's (`agent.yaml not found in ...`); a
+  job's error, cut at 300 characters, kept little else. They name the files and the rule alone
+  now, and a problem that named the folder says `the agent's folder`.
+- **A store version held already that holds one is not served.** A promoted one is left out of
+  what its organization is served, and the server's log says which version, of which
+  organization and agent, and why (it named only the error's class); the System view's Agents
+  check names those of the operator's organization, whose view it is ("1 promoted store version
+  did not load and is not served: …"), and `mendari store verify` lists every organization's. A
+  job on it fails, and a new job and its promotion are refused. Its row stays, listed by
+  `mendari store verify` as before, intact.
+- **The System view's Agents check names every problem it finds**, each with what to do: an
+  agent from disk that did not load, a promoted store version left out and a version its
+  registry recalled, where it named the first of them alone.
+- **A registry counter-signs no version that holds one after the fact**: `mendari registry
+  countersign` skips it, saying why, and so does approving a namespace's claim.
+- **Spec §11 states the digest exactly**: the covered files (a top-level file named `evals` is
+  left out as the folder is, as every release has left it out), their order, what is hashed for
+  each, and vectors; §3.2 carries the rule. `spec_version` stays `"0.4"`.
+- **0.3.1 is checked beside this release** (CI's `older-releases` job, on SQLite and Postgres):
+  a store version 0.3.1 admitted keeps its name, its authors and its reports here; one that
+  holds a NUL byte is listed and not served here, and served again by 0.3.1; 0.3.1's client
+  pulls from this release's registry and is refused a publish that holds one; and a hold set by
+  either release holds the other's decisions.
+
 ## 0.3.2
 
 The engine gains its instruments

@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import yaml
 from jsonschema import Draft202012Validator
@@ -42,7 +42,7 @@ from mendari.core.spec import (
     version_key,
 )
 from mendari.core.templates import template_problems
-from mendari.errors import AgentValidationError
+from mendari.errors import AgentValidationError, MendariError
 
 MANIFEST = "agent.yaml"
 # Attestations *about* an agent (eval reports, the rendered card) are excluded from its digest,
@@ -568,46 +568,109 @@ def _bounded_caps(manifest: AgentManifest, input_schema: Any, parsed: dict[str, 
 
 
 def agent_digest(root: Path) -> str:
-    """sha256 over every file that defines the agent's behaviour, in a stable order."""
+    """The agent digest of the agent at `root` (spec section 11), refused as `_digest` refuses
+    one: a covered file that holds a NUL byte, or a path that is not UTF-8."""
     return _digest(root)[0]
 
 
 def _digest(root: Path, label: str = "") -> tuple[str, Digested, dict[str, str]]:
-    """The agent digest; the identity on disk of every file it hashed (of the file read, so a link
-    inside the agent counts as the file it leads to) with the SHA-256 of what it read; and each
-    licensed code system (`LICENSED_CODE_SYSTEMS`) a hashed file names, with the first file
-    naming it. A file that cannot be read is an `AgentValidationError` naming it (labelled
-    `label`)."""
+    """The agent digest (`framing_1`); the identity on disk of every file it hashed (of the file
+    read, so a link inside the agent counts as the file it leads to) with the SHA-256 of what it
+    read; and each licensed code system (`LICENSED_CODE_SYSTEMS`) a hashed file names, with the
+    first file naming it. Every digest the engine computes of an agent comes from here.
+
+    A file that cannot be read is an `AgentValidationError` naming it (labelled `label`), and so
+    are a path that is not UTF-8 and a covered file that holds a NUL byte (ADR-0034): the digest
+    marks where a file ends with one, so such a file could carry the files of another set, and
+    two sets would share one name. Refused, the agent never loads, so no two agents that load
+    share a digest."""
+    framed = framing_1(root, label)
+    if framed.held is not None:
+        raise AgentValidationError(label or str(root), [nul_byte_problem(framed.held)])
+    return framed.digest, framed.digested, framed.named
+
+
+class Framed(NamedTuple):
+    """What framing 1 gives the files under an agent's root (`framing_1`)."""
+
+    digest: str  # `sha256:` and 64 lowercase hex digits
+    digested: Digested
+    named: dict[str, str]
+    # The first covered file, in the digest's order, that holds a NUL byte: `_digest` refuses
+    # the agent; None, no such file.
+    held: str | None
+
+
+def framing_1(root: Path, label: str = "") -> Framed:
+    """The agent digest as every release computes it (spec section 11, framing 1): for each file
+    the digest covers (`digest_covers`), in the order of its path's parts, each part by code
+    point, the path in UTF-8, a NUL byte, the content and a NUL byte, into one SHA-256; with the
+    first covered file that holds a NUL byte (`held`), which `_digest` refuses.
+
+    Past that refusal it is read by `_digest` and by the count of the versions a store holds
+    already (`AgentStore.verify`, so that one listed is never called corrupt), and by nothing
+    else (`tests/test_nul_bytes.py` holds the two). A path that is not UTF-8 has no stream at
+    all: an `AgentValidationError` naming it, as a file that cannot be read is."""
     digest = hashlib.sha256()
     digested = {}
     named: dict[str, str] = {}
+    held: str | None = None
     for file in sorted(p for p in root.rglob("*") if p.is_file()):
         relative = file.relative_to(root)
         if _attestation(relative.parts) or any(_excluded(part) for part in relative.parts):
             continue
+        path = relative.as_posix()
+        try:
+            encoded = path.encode()
+        except UnicodeEncodeError:  # a name a Linux filesystem holds; read back escaped
+            raise AgentValidationError(label or str(root), [_not_utf8_problem(path)]) from None
         try:
             with file.open("rb") as handle:
                 content = handle.read()
                 status = os.fstat(handle.fileno())
         except OSError as error:  # unreadable (its mode), or gone since it was listed
-            problem = f"{relative.as_posix()}: cannot be read ({type(error).__name__})"
+            problem = f"{path}: cannot be read ({type(error).__name__})"
             raise AgentValidationError(label or str(root), [problem]) from None
         digested[(status.st_dev, status.st_ino)] = hashlib.sha256(content).hexdigest()
         lower_content = content.lower()
         if any(hint in lower_content for hint in LICENSED_HINTS):
             for url in licensed_systems(content.decode("utf-8", "replace")):
-                named.setdefault(url, relative.as_posix())
-        digest.update(relative.as_posix().encode())
+                named.setdefault(url, path)
+        if held is None and b"\0" in content:
+            held = path
+        digest.update(encoded)
         digest.update(b"\0")
         digest.update(content)
         digest.update(b"\0")
-    return "sha256:" + digest.hexdigest(), digested, named
+    return Framed("sha256:" + digest.hexdigest(), digested, named, held)
+
+
+def _not_utf8_problem(path: str) -> str:
+    """Why an agent with a file whose path is not UTF-8 is refused, naming the path with each
+    character escaped once (`_shown_in_path`): a byte that is not UTF-8 as `\\xff`, whatever
+    else the name holds."""
+    return f"{''.join(_shown_in_path(character) for character in path)}: its path is not UTF-8"
+
+
+def _shown_in_path(character: str) -> str:
+    """One character of a path as a refusal names it: a byte that is not UTF-8, which the
+    filesystem's name reads as a surrogate from U+DC80 to U+DCFF (`surrogateescape`), as
+    `\\xff`; a backslash as `\\\\`, so that an escape is told from the name's own; anything else
+    that does not print (a control character, another surrogate) as Python escapes it; the rest
+    as it is."""
+    code = ord(character)
+    if 0xDC80 <= code <= 0xDCFF:
+        return f"\\x{code - 0xDC00:02x}"
+    if character == "\\":
+        return "\\\\"
+    return character if character.isprintable() else ascii(character)[1:-1]
 
 
 def digest_covers(path: str) -> bool:
     """Whether the agent digest covers an agent's file, by its path relative to the agent's root
-    (`/`-separated): every file but an attestation about the agent (in the top-level `evals/`, a
-    `DECISION_CARD.md`), a hidden entry and a cache (spec section 11)."""
+    (`/`-separated): every file but an attestation about the agent (one whose path's first part
+    is `evals`, the top-level folder or a top-level file of that name; a `DECISION_CARD.md`), a
+    hidden entry and a cache (spec section 11)."""
     parts = tuple(path.split("/"))
     return not (_attestation(parts) or any(_excluded(part) for part in parts))
 
@@ -630,6 +693,28 @@ def nul_byte_problem(path: str) -> str:
         f"{shown}: holds a NUL byte, which no file the agent digest covers may hold: remove "
         "it, or keep the file out of the agent"
     )
+
+
+def without_folder(error: MendariError, root: Path) -> str:
+    """What a failed load of the agent written at `root` says to whoever sent its files, when
+    `root` is a folder of the server's own (an upload's, a publish's or a stored version's
+    scratch): the error's words without that folder's path. An `AgentValidationError` raised
+    before the manifest named the agent (a covered file that holds a NUL byte, no manifest) is
+    labelled by the folder, so its problems are named alone; where a problem names the folder,
+    it reads `the agent's folder`."""
+    places = sorted({str(root), str(root.resolve())}, key=len, reverse=True)
+
+    def unplaced(text: str) -> str:
+        for place in places:
+            text = text.replace(place, "the agent's folder")
+        return text
+
+    if not isinstance(error, AgentValidationError):
+        return unplaced(str(error))
+    problems = [unplaced(problem) for problem in error.problems]
+    if error.agent in places:
+        return "; ".join(problems)
+    return str(AgentValidationError(error.agent, problems))
 
 
 # Manifest fields naming a file the agent decides or tests with, in a provider variant or a
@@ -875,8 +960,9 @@ def parse_yaml(data: bytes, name: str, label: str) -> Any:
     `AgentValidationError` naming `name`, a `YamlExpansion` for the last two), never a raw error
     or a stall. A value that is refused
     or cannot be built is named by why (or its error's type) and its line and column only: the
-    value can be anything the agent wrote. A file that does not parse keeps the parser's message
-    (what it expected, where, and the line around it)."""
+    value can be anything the agent wrote. A file that does not parse is named by the parser's
+    own words (what it was reading and what it found) and the line and column, never the lines
+    around the fault that its message quotes (`_unparsed`)."""
     try:
         loader = _ManifestLoader(_decoded(data))
         try:
@@ -900,8 +986,8 @@ def parse_yaml(data: bytes, name: str, label: str) -> Any:
             loader.dispose()
     except AgentValidationError:
         raise
-    except yaml.YAMLError as error:  # the file does not parse: the parser's message
-        raise AgentValidationError(label, [f"{name}: invalid YAML: {error}"]) from None
+    except yaml.YAMLError as error:  # the file does not parse: what the parser found, and where
+        raise AgentValidationError(label, [f"{name}: invalid YAML: {_unparsed(error)}"]) from None
     except Exception as error:  # not UTF-8, nested too deep for the parser, …
         raise AgentValidationError(
             label, [f"{name}: invalid YAML ({type(error).__name__})"]
@@ -990,6 +1076,19 @@ def _text(data: bytes, name: str, label: str) -> str:
 
 def _at(mark: yaml.Mark) -> str:
     return f"line {mark.line + 1}, column {mark.column + 1}"
+
+
+def _unparsed(error: yaml.YAMLError) -> str:
+    """Why a YAML file does not parse: the parser's own words (what it was reading and what it
+    found) and the line and column, never the file's lines, which its message quotes around the
+    fault (`str(error)` shows them): a load's words reach logs and job errors, where no input
+    is quoted (threat model I10)."""
+    if not isinstance(error, yaml.MarkedYAMLError):
+        return type(error).__name__
+    words = "; ".join(str(part) for part in (error.context, error.problem) if part)
+    words = words or type(error).__name__
+    mark = error.problem_mark or error.context_mark
+    return f"{words} ({_at(mark)})" if mark is not None else words
 
 
 def _expansion_problem(root: yaml.Node) -> str | None:

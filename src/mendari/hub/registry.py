@@ -108,7 +108,7 @@ from starlette.concurrency import run_in_threadpool
 
 from mendari import __version__
 from mendari.core import clock
-from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem
+from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem, without_folder
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
 from mendari.core.db import (
     Backend,
@@ -559,9 +559,11 @@ def _signing_key(to: str = "counter-sign") -> Ed25519PrivateKey | None:
 def _not_genuine(db: Session, version: Mapping[str, Any]) -> str | None:
     """Why a stored version is not one the registry could have accepted (None: it is), checked
     again from what is stored before it is counter-signed after the fact: its archive is there
-    and hashes to its name, is signed by a key of its namespace, and its signed manifest names
-    this agent, version, digest and that key. A row written straight into the database with no
-    archive a namespace key signed fails here."""
+    and hashes to its name, is signed by a key of its namespace, its signed manifest names this
+    agent, version, digest and that key, and no file the agent digest covers holds a NUL byte
+    (ADR-0034: a publish refuses one, which a registry up to 0.3.1 accepted). A row written
+    straight into the database with no archive a namespace key signed fails here, without
+    anything extracted."""
     stored = json.loads(version["metadata"])
     digest, publisher_key = stored.get("digest"), stored.get("key_id")
     if not (
@@ -592,6 +594,9 @@ def _not_genuine(db: Session, version: Mapping[str, Any]) -> str | None:
         return "its archive is another agent or version"
     if manifest.get("digest") != digest or verified.key_id != publisher_key:
         return "its archive is another build, or signed by another key, than it records"
+    nul = nul_byte_files(verified.files)
+    if nul:
+        return nul_byte_problem(nul[0])
     return None
 
 
@@ -1201,29 +1206,26 @@ class RegistryStore(
         # A site's cases are never published. `archive.build` looks before it signs; a client
         # that did not is refused here, on the files it sent, and nothing of them is kept.
         archive.refuse_site_cases(verified.files)
-        # Nor is a file the agent digest covers that holds a NUL byte (ADR-0034): refused on
-        # the files sent, before anything is extracted.
-        held = nul_byte_files(verified.files)
-        if held:
-            raise HubError(nul_byte_problem(held[0]))
         with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "agent"
             try:
-                # Checked on the engine its pullers run, against this release's bundled agents.
-                agent = archive.extract(verified, Path(scratch) / "agent", origin="hub")
+                # Checked on the engine its pullers run, against this release's bundled agents:
+                # one whose covered file holds a NUL byte does not load (ADR-0034), named.
+                agent = archive.extract(verified, root, origin="hub")
                 # What `mendari validate` refuses, refused here (LP-20b, `evals/validation.py`).
                 _refuse_invalid(agent)
                 metadata = describe(agent, verified)
                 if checks:  # in a child process of its own (`hub/regression.py`)
                     with regression.slot():  # at most a few at once; else 503, try again
                         metadata["regression"] = regression.check(
-                            Path(scratch) / "agent", self._previous_check(namespace, name, version)
+                            root, self._previous_check(namespace, name, version)
                         )
             except HubError:
                 raise
             except Unavailable:
                 raise
-            except MendariError as error:
-                raise HubError(f"the agent does not load: {error}") from None
+            except MendariError as error:  # named without this registry's scratch folder
+                raise HubError(f"the agent does not load: {without_folder(error, root)}") from None
             except Exception as error:  # the publisher's content: named, never a 500
                 raise HubError(f"the agent does not load ({type(error).__name__})") from None
         if len(str(metadata.get("card_markdown") or "").encode()) > MAX_CARD_BYTES:

@@ -95,6 +95,7 @@ from mendari.server.pages import (
 from mendari.server.readiness import Stop
 from mendari.server.scheduled_routes import add_scheduled_routes, chain_broken_for
 from mendari.server.serving import (
+    Promoted,
     agent_providers_for,
     kept_connections,
     longest_call,
@@ -883,23 +884,28 @@ def create_app(
 
         store_jobs = JobStore(agent_store, served=lambda: agents, decision_for=job_decision)
 
-        def promoted_versions(org: str) -> dict[str, tuple[Agent, str, bool]]:
+        def promoted_versions(org: str) -> Promoted:
             """`org`'s promoted versions, each loaded on its own: one that no longer loads (an
-            engine upgrade, a file gone) is left out and logged, never the request's failure."""
-            found: dict[str, tuple[Agent, str, bool]] = {}
+            engine upgrade, a file gone, a covered file that holds a NUL byte: ADR-0034) is left
+            out and logged with why, never the request's failure. Those left out are read with
+            those served (`left_out_of`): the System view names its organization's."""
+            served: dict[str, tuple[Agent, str, bool]] = {}
+            left_out: list[str] = []
             for agent_id, (digest, promotion, automate) in agent_store.promoted(org).items():
                 try:
-                    found[agent_id] = (agent_store.load(org, digest), promotion, automate)
+                    served[agent_id] = (agent_store.load(org, digest), promotion, automate)
                 except Unavailable:
                     raise
-                except MendariError as error:
+                except MendariError as error:  # its words name no folder (`without_folder`)
                     providers_logger.warning(
-                        "promoted store version %s of %s is not served: %s",
+                        "promoted store version %s of %s (%s) is not served: %r",
                         digest,
                         org,
-                        type(error).__name__,
+                        agent_id,
+                        str(error),
                     )
-            return found
+                    left_out.append(agent_id)
+            return Promoted(served, tuple(sorted(left_out)))
 
         promoted_source.append(promoted_versions)
         add_store_routes(
@@ -962,6 +968,7 @@ def create_app(
         readiness=serving.readiness,
         newest_signed=newest_signed,
         served_here=served_here,
+        not_served=serving.left_out_of,
         recall_watch=recall_watch,
         kept_store=kept_store,
         sign_in=sign_in,

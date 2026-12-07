@@ -533,6 +533,14 @@ CASES: list[Case] = [
         "attention",
         "1 agent did not load: clinic/triage",
     ),
+    # A promoted store version that no longer loads (ADR-0034: a covered file holds a NUL byte).
+    (
+        "agents",
+        {"not_served": ["clinic-a/inbox", "clinic-a/triage"]},
+        "attention",
+        "2 promoted store versions did not load and are not served: clinic-a/inbox and "
+        "clinic-a/triage",
+    ),
     (
         "agents",
         {"recalls": [{"agent": "acme/triage", "version": "1.2.0", "reason": "recalled (high)"}]},
@@ -556,6 +564,31 @@ def test_each_check_in_each_state(key: str, changes: dict[str, Any], state: str,
     # What to do is said exactly when there is something to do.
     assert (check.action is not None) == (state in ("attention", "not_set")), check
     assert (check.action or "x").strip() and not check.detail.startswith(" ")
+
+
+def test_the_agents_check_names_every_problem_it_finds_and_what_to_do_for_each() -> None:
+    """An agent from disk that did not load, a promoted store version left out and a version a
+    registry recalled, all at once: each is said, with what to do about it, and none hides the
+    others behind it."""
+    check = found(
+        healthy(
+            health=health(invalid={"clinic/triage": "its manifest does not load"}),
+            not_served=["clinic-a/inbox"],
+            recalls=[{"agent": "acme/triage", "version": "1.2.0", "reason": "recalled (high)"}],
+        )
+    )["agents"]
+    assert check.state == "attention", check
+    assert check.detail == (
+        "1 agent did not load: clinic/triage. 1 promoted store version did not load and is not "
+        "served: clinic-a/inbox. 1 served version was recalled by its registry and no longer "
+        "automates."
+    )
+    assert check.action == (
+        "The server's log says why. Fix or remove the agent, then restart. The server's log "
+        "says why, and `mendari store verify` names the file of one that holds a NUL byte "
+        "(ADR-0034). Have its authors add a version that loads, and promote that one. Adopt the "
+        "fixed version from the Agents view."
+    )
 
 
 def test_every_state_of_every_check_is_covered() -> None:

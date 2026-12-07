@@ -20,10 +20,11 @@ changed; `tests/test_older_releases.py` asks 0.3.1 itself)."""
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
 import pytest
+import yaml
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
@@ -241,6 +242,44 @@ def test_the_demo_agent_at_the_commits_the_record_measured() -> None:
     if framed(_covered(DEMO_AGENT_DIR)) != DEMO:
         pytest.skip("the demo agent's files changed since 4c39222c: its name changed with them")
     assert agent_digest(DEMO_AGENT_DIR) == DEMO
+
+
+def _the_specs_vectors() -> list[tuple[str, str]]:
+    """Section 11's block of vectors as the spec writes it: each set's line, without what is said
+    in brackets after it, and the digest written under it."""
+    text = (ROOT / "docs" / "spec" / "agent-manifest.md").read_text(encoding="utf-8")
+    lines = text.split("The vectors:\n\n```\n", 1)[1].split("\n```\n", 1)[0].splitlines()
+    return [(lines[at].split("   (")[0], lines[at + 1].strip()) for at in range(0, len(lines), 2)]
+
+
+def _as_written(files: Mapping[str, bytes]) -> str:
+    """A set of files as the spec's block writes one: `path = "content"`, a newline written
+    `\\n` and a NUL byte `\\0`."""
+
+    def content(data: bytes) -> str:
+        return data.decode().replace("\n", "\\n").replace("\0", "\\0")
+
+    return ", ".join(f'{path} = "{content(data)}"' for path, data in files.items())
+
+
+def test_the_spec_writes_the_vectors_checked_here() -> None:
+    """Each set the spec's block names is one checked here, under the digest checked here, in
+    the block's order; its last line is the demo agent's (below)."""
+    written = _the_specs_vectors()
+    sets = [VECTORS["one"], VECTORS["two"], (JOINED, VECTORS["two"][1]), VECTORS["parts"]]
+    assert written[:-1] == [(_as_written(files), digest) for files, digest in sets]
+    assert written[-1][1] == DEMO
+
+
+def test_the_spec_names_the_demo_agent_as_its_manifest_does() -> None:
+    """The demo agent's line names it by its id and version, and the releases that bundle it."""
+    if framed(_covered(DEMO_AGENT_DIR)) != DEMO:
+        pytest.skip("the demo agent's files changed since 4c39222c: its name changed with them")
+    manifest = yaml.safe_load((DEMO_AGENT_DIR / "agent.yaml").read_text(encoding="utf-8"))
+    assert _the_specs_vectors()[-1][0] == (
+        f"the demo agent {manifest['id']} {manifest['version']}, as Mendari 0.3.0 and 0.3.1 "
+        "bundle it"
+    )
 
 
 def _covered(root: Path) -> dict[str, bytes]:

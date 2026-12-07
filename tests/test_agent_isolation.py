@@ -6,6 +6,7 @@ building raise, that agent is listed under /api/health `invalid` and every other
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from collections.abc import Callable
@@ -623,10 +624,16 @@ def test_a_constructor_error_names_its_type_and_place_never_the_value(tmp_path: 
     assert raised.value.problems == [
         f"agent.yaml: invalid YAML value (ConstructorError, line {lines}, column 11)"
     ]
-    # A file that does not parse keeps the parser's message: what it expected, and where.
-    _append("agent.yaml", "x_broken: [1, 2\n")(root)
-    with pytest.raises(AgentValidationError, match=r"agent\.yaml: invalid YAML: while parsing"):
+    # A file that does not parse keeps the parser's words: what it expected, and where; never
+    # the file's own lines, which the parser's message quotes around the fault (threat model I10).
+    _append("agent.yaml", "x_broken: [canary-text-in-the-file, 2\n")(root)
+    with pytest.raises(
+        AgentValidationError, match=r"agent\.yaml: invalid YAML: while parsing"
+    ) as raised:
         load_agent(root)
+    (problem,) = raised.value.problems
+    assert "canary-text-in-the-file" not in str(raised.value)
+    assert re.search(r"\(line \d+, column \d+\)$", problem)
 
 
 @pytest.mark.parametrize(

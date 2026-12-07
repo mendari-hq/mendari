@@ -77,6 +77,15 @@ def _again(error: MendariError) -> MendariError:
     return fresh
 
 
+class Promoted(NamedTuple):
+    """An organization's promoted agent store versions, as its store reads them
+    (`promoted_source`): those served, agent id -> (agent, promotion id, whether it may
+    automate), and the agent ids of those left out because they did not load (ADR-0034)."""
+
+    served: dict[str, tuple[Agent, str, bool]]
+    left_out: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class Serving:
     """What `start_serving` found and built, as `create_app` hands it to the routes."""
@@ -86,9 +95,10 @@ class Serving:
     declarations: EhrDeclarations | None
     terms: Terminology
     built: dict[str, Decision]  # each served agent's Decision; none for one that did not build
-    promoted_source: list[Callable[[str], dict[str, tuple[Agent, str, bool]]]]
+    promoted_source: list[Callable[[str], Promoted]]
     forget_promoted: Callable[[], None]
     promoted_here: Callable[[], dict[str, tuple[Agent, str, bool]]]
+    left_out_of: Callable[[str], tuple[str, ...]]
     served_here: Callable[[], dict[str, Agent]]
     agent_or_404: Callable[[str], Agent]
     variants_for: Callable[[Agent], tuple[dict[str, str], list[str]]]
@@ -286,19 +296,36 @@ def start_serving(
     # An organization's promoted agent store versions (LP-20h): read through `promoted_source`,
     # which the store sets when it is on, per organization and kept `HOLD_SECONDS` (a promotion
     # or retirement here clears it at once). Never another organization's.
-    promoted_source: list[Callable[[str], dict[str, tuple[Agent, str, bool]]]] = []
-    promoted_cache: dict[str, tuple[float, int, dict[str, tuple[Agent, str, bool]]]] = {}
+    promoted_source: list[Callable[[str], Promoted]] = []
+    promoted_cache: dict[str, tuple[float, int, Promoted]] = {}
     promoted_generation = [0]
 
     def forget_promoted() -> None:
         promoted_generation[0] += 1
         promoted_cache.clear()
 
+    def promoted_of(org: str) -> Promoted:
+        """`org`'s promoted versions, those served and those left out together, never an id
+        this deployment serves from disk (which a store version never replaces). Kept only when
+        no promotion or retirement came while they were read, so that what was left out is
+        always told of the versions served: a read that a promotion overtook is not kept."""
+        now = clock.monotonic()
+        cached = promoted_cache.get(org)
+        if cached is not None and now - cached[0] < HOLD_SECONDS:
+            return cached[2]
+        generation = promoted_generation[0]
+        read = promoted_source[0](org)
+        found = Promoted(
+            {agent_id: kept for agent_id, kept in read.served.items() if agent_id not in agents},
+            tuple(agent_id for agent_id in read.left_out if agent_id not in agents),
+        )
+        if generation == promoted_generation[0]:
+            promoted_cache[org] = (now, generation, found)
+        return found
+
     def promoted_here() -> dict[str, tuple[Agent, str, bool]]:
         """The caller's organization's promoted versions, agent id -> (agent, promotion id,
-        whether it may automate); none
-        without the store, without an organization, or for an id this deployment serves from
-        disk (which a store version never replaces)."""
+        whether it may automate); none without the store or without an organization."""
         if not promoted_source:
             return {}
         try:
@@ -307,19 +334,15 @@ def start_serving(
             return {}
         if org is None:
             return {}
-        now = clock.monotonic()
-        cached = promoted_cache.get(org)
-        if cached is not None and now - cached[0] < HOLD_SECONDS:
-            return cached[2]
-        generation = promoted_generation[0]
-        found = {
-            agent_id: served
-            for agent_id, served in promoted_source[0](org).items()
-            if agent_id not in agents
-        }
-        if generation == promoted_generation[0]:
-            promoted_cache[org] = (now, generation, found)
-        return found
+        return promoted_of(org).served
+
+    def left_out_of(org: str) -> tuple[str, ...]:
+        """The agent ids of `org`'s promoted versions that did not load and are not served
+        (ADR-0034), read as `promoted_here` reads the versions served: the System view's Agents
+        check names them. None without the store."""
+        if not promoted_source:
+            return ()
+        return promoted_of(org).left_out
 
     def served_here() -> dict[str, Agent]:
         """The agents this request may use: those read from disk at start-up, for everyone, and
@@ -637,6 +660,7 @@ def start_serving(
         promoted_source=promoted_source,
         forget_promoted=forget_promoted,
         promoted_here=promoted_here,
+        left_out_of=left_out_of,
         served_here=served_here,
         agent_or_404=agent_or_404,
         variants_for=variants_for,

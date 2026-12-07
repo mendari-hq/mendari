@@ -42,7 +42,7 @@ owns.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -385,6 +385,7 @@ def system_deployment_for(
     readiness: Readiness,
     newest_signed: Callable[[], dict[str, Any] | None],
     served_here: Callable[[], dict[str, Agent]],
+    not_served: Callable[[str], Sequence[str]],
     recall_watch: RecallWatch,
     kept_store: AgentStore | None,
     sign_in: AuthSettings | None,
@@ -395,8 +396,10 @@ def system_deployment_for(
 ) -> Callable[[Request, Principal], system.Deployment]:
     """`system_deployment`, the `deployment` the System routes read. `health_details` is
     signed-in health's own answer (`server/health_routes.py`) and `readiness` readiness's;
-    `newest_signed` the newest signed checkpoint (`server/audit_routes.py`); `served_here`
-    and `recall_watch` what the caller's organization is served and what a registry recalled;
+    `newest_signed` the newest signed checkpoint (`server/audit_routes.py`); `served_here`,
+    `not_served` and `recall_watch` what the caller's organization is served, the agent ids
+    of its promoted store versions that did not load (read with those served, as
+    `serving.left_out_of` keeps them), and what a registry recalled;
     `kept_store` the agent store (None: none here); the rest is what `create_app` read of the
     deployment's settings at start-up."""
     registry_probe = system.RegistryProbe(os.environ.get("MENDARI_REGISTRY_URL"))
@@ -428,8 +431,10 @@ def system_deployment_for(
         runs = store.runs()
         sent = store.last_alerts()
         public = {"status": "ok", "version": __version__, "sign_in": auth.enabled}
-        # What this organization is served: the deployment's agents and its own store's.
+        # What this organization is served: the deployment's agents and its own store's, and
+        # (read after, which refreshes it) what of its own store's did not load.
         served = served_here()
+        left_out = not_served(org_of(principal))
         return system.Deployment(
             health={**public, **health_details(request, principal, org_of(principal))},
             ready=readiness.answer().body,
@@ -463,6 +468,7 @@ def system_deployment_for(
             agent_store=kept_store is not None,
             served=len(served),
             served_from_registry=sum(agent.origin == "hub" for agent in served.values()),
+            not_served=tuple(left_out),
             any_decision=store.any_decision(),
             demo_only=set(served) == {DEMO_AGENT},
             recalls=[

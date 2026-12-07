@@ -80,6 +80,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from mendari import __version__
 from mendari.core import clock
+from mendari.core.agent import without_folder
 from mendari.core.origin import is_local
 from mendari.core.spec import Provenance
 from mendari.errors import HubError, MendariError, Unavailable
@@ -676,8 +677,9 @@ class EvaluationStore:
             raise
         except Unavailable:
             raise
-        except MendariError as error:
-            raise HubError(f"version: its archive does not load ({error})") from None
+        except MendariError as error:  # named without this registry's scratch folder
+            why = without_folder(error, dest)
+            raise HubError(f"version: its archive does not load ({why})") from None
 
     @staticmethod
     def _answer(row: Mapping[str, Any]) -> dict[str, Any]:
