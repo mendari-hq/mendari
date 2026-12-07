@@ -203,10 +203,10 @@
           </div>
           <div class="terminal">
             <p class="terminal-bar"><span>Wrap, eval &amp; publish your agent</span><span>CLI</span></p>
-            <pre><code><span class="prompt" aria-hidden="true">$ </span>mendari new triage-agent --id my-org/triage-agent
-<span class="prompt" aria-hidden="true">$ </span>mendari test triage-agent
-<span class="prompt" aria-hidden="true">$ </span>mendari eval triage-agent --dataset examples
-<span class="prompt" aria-hidden="true">$ </span>mendari push triage-agent --key keys/publisher.key</code></pre>
+            <pre><code><span class="cmd">mendari new triage-agent --id my-org/triage-agent</span>
+<span class="cmd">mendari test triage-agent</span>
+<span class="cmd">mendari eval triage-agent --dataset examples</span>
+<span class="cmd">mendari push triage-agent --key keys/publisher.key</span></code></pre>
           </div>
         </div>
 
@@ -258,17 +258,17 @@
         <div class="intro">
           <h2>Try the demo agent, or launch the Governance Console.</h2>
           <p><code>mendari test</code> and <code>mendari eval</code> run the bundled demo agent offline. Scaffold your own HTTP or LLM agent with <code>mendari new</code>, or start <code>mendari serve</code> for the local API and Governance Console.</p>
-          <p class="small">The source opens to the public at launch. Until then, cloning needs access to the repository.</p>
+          <p class="small">You need <a href="https://git-scm.com/downloads" rel="noopener noreferrer">Git</a> and <a href="https://docs.astral.sh/uv/getting-started/installation/" rel="noopener noreferrer">uv</a> (uv installs Python for you if needed). The same commands run in Terminal on macOS and Linux, and in PowerShell or Command Prompt on Windows.</p>
         </div>
         <div class="terminal">
           <p class="terminal-bar"><span>Terminal</span><span>Python 3.11+, uv</span></p>
-          <pre><code><span class="prompt" aria-hidden="true">$ </span>git clone https://github.com/mendari-hq/mendari.git
-<span class="prompt" aria-hidden="true">$ </span>cd mendari
-<span class="prompt" aria-hidden="true">$ </span>uv sync
-<span class="prompt" aria-hidden="true">$ </span>uv run mendari test agents/portal-message-agent
-<span class="prompt" aria-hidden="true">$ </span>uv run mendari eval agents/portal-message-agent --dataset examples
-<span class="prompt" aria-hidden="true">$ </span>uv run mendari new my-agent --id my-org/my-agent
-<span class="prompt" aria-hidden="true">$ </span>uv run mendari serve   <span class="comment"># http://127.0.0.1:8000</span></code></pre>
+          <pre><code><span class="cmd">git clone https://github.com/mendari-hq/mendari.git</span>
+<span class="cmd">cd mendari</span>
+<span class="cmd">uv sync</span>
+<span class="cmd">uv run mendari test agents/portal-message-agent</span>
+<span class="cmd">uv run mendari eval agents/portal-message-agent --dataset examples</span>
+<span class="cmd">uv run mendari new my-agent --id my-org/my-agent</span>
+<span class="cmd">uv run mendari serve<span class="note" data-note="# http://127.0.0.1:8000"></span></span></code></pre>
         </div>
       </div>
     </section>

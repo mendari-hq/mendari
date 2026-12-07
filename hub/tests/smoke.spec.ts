@@ -27,6 +27,28 @@ function watchConsole(page: Page): string[] {
   return errors;
 }
 
+// A command block shows and copies its commands as they are typed. No `$ ` prompt is shown, written
+// or drawn: a reader types or copies what is shown, and `$` is a command no shell has. The notes are
+// drawn by the style sheet, so a copy leaves them out: Command Prompt has no `#` comment.
+test("a command block on the home page shows no prompt and copies as commands", async ({ page }) => {
+  await page.goto("/");
+  const copied = await page.locator("pre").evaluateAll((blocks) =>
+    blocks.map((block) => {
+      const selection = window.getSelection()!;
+      selection.selectAllChildren(block);
+      return selection.toString();
+    }),
+  );
+  expect(copied.length).toBeGreaterThan(0);
+  for (const line of copied.flatMap((block) => block.split("\n")).filter((line) => line.trim())) {
+    expect(line.trim()).toMatch(/^mendari [^#$]+$/);
+  }
+  const drawn = await page.locator("pre *").evaluateAll((elements) =>
+    elements.map((element) => getComputedStyle(element, "::before").content),
+  );
+  expect(drawn.join(" ")).not.toContain("$");
+});
+
 test("the home page lists every published agent, with no uploaded figure", async ({ page }) => {
   const errors = watchConsole(page);
   await page.goto("/");

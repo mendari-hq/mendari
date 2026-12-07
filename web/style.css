@@ -1362,7 +1362,9 @@ td .interval {
   color: var(--band-muted);
 }
 
-.start code {
+.start code,
+.start a,
+.start a:hover {
   color: #ffffff;
 }
 
@@ -1399,8 +1401,19 @@ td .interval {
   color: inherit;
 }
 
-.prompt,
-.comment {
+/* A command block shows its commands as they are typed, with no `$ ` prompt for a reader to type
+   or copy. A command too long for the box wraps indented under itself, so where the next one starts
+   stays plain. A note is drawn, not written, so a copy leaves it out: Command Prompt has no `#`
+   comment, and would hand the note to the program. */
+.cmd {
+  display: inline-block;
+  width: 100%;
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+.note::before {
+  content: "   " attr(data-note);
   color: #9aa6b8;
 }
 

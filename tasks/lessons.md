@@ -1,5 +1,35 @@
 # Lessons
 
+## 2026-12-06 - communication
+
+### What happened
+The owner, on Windows, copied mendari.co's quickstart into Command Prompt, and every line failed
+("'$' is not recognized as an internal or external command"). The page wrote a `$ ` prompt as
+text before each command (aria-hidden but selectable), so a copy carried it. Two more failures
+sat behind that one. The live page was a build from before #366 and showed `mendari new --agent`,
+which main refuses. And the serve line's `# http://127.0.0.1:8000` note is no comment in Command
+Prompt, so mendari got it as arguments. The first fix drew the prompt with CSS, out of copies. The
+owner then decided no prompt should be shown at all, because a reader types what the page shows.
+
+### Root cause
+The commands on the public pages were written for someone who knows a terminal's conventions on
+macOS or Linux: that `$` belongs to the shell and `#` starts a comment. Nothing ran them the way a
+newcomer would, in Command Prompt or PowerShell. And the page is deployed by hand, so it drifted
+from main without anyone saying so.
+
+### Rule
+A block of commands for a reader to run shows each command exactly as it is typed. There is no
+`$ ` prompt, written or drawn, and nothing after a command on its line that a shell would read. A
+note is drawn by the style sheet, so a copy leaves it out. Before a command goes on a page, run it
+as shown in a POSIX shell and on Windows in Command Prompt and PowerShell. A one-off
+`windows-latest` run does the Windows part; CI has no Windows job. When a merge changes `web/`,
+deploy it, or say that the live page is now behind main.
+
+### Verification
+`tests/test_site_commands.py` checks that a copy of each `<pre>` on mendari.co is only commands,
+and that neither site's style sheet draws a `$`. The Hub's `smoke.spec.ts` checks what its blocks
+copy and draw.
+
 ## 2026-12-05 - architecture
 
 ### What happened

@@ -74,12 +74,12 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
               </p>
               <pre>
                 <code>
-                  <span className="comment"># Hospital IT: pull &amp; shadow-test locally</span>{"\n"}
-                  <span className="prompt" aria-hidden="true">$ </span>mendari pull mendari/portal-message-agent{"\n"}
-                  <span className="prompt" aria-hidden="true">$ </span>mendari eval mendari/portal-message-agent --dataset your-cases.jsonl{"\n"}
-                  <span className="comment"># AI Builders: wrap an agent &amp; publish scorecard</span>{"\n"}
-                  <span className="prompt" aria-hidden="true">$ </span>mendari new my-agent --id my-org/my-agent{"\n"}
-                  <span className="prompt" aria-hidden="true">$ </span>mendari push my-agent --key keys/publisher.key
+                  <span className="note" data-note="# Hospital IT: pull & shadow-test locally" />{"\n"}
+                  mendari pull mendari/portal-message-agent{"\n"}
+                  mendari eval mendari/portal-message-agent --dataset your-cases.jsonl{"\n"}
+                  <span className="note" data-note="# AI Builders: wrap an agent & publish scorecard" />{"\n"}
+                  mendari new my-agent --id my-org/my-agent{"\n"}
+                  mendari push my-agent --key keys/publisher.key
                 </code>
               </pre>
             </div>
@@ -153,7 +153,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
             </p>
             <pre>
               <code>
-                <span className="prompt" aria-hidden="true">$ </span>mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share
+                mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share
               </code>
             </pre>
           </div>
