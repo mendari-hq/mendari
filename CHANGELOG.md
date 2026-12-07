@@ -193,6 +193,35 @@ are. What a deployer or a caller may notice:
   server. A FHIR date with one after it (`2024-01-01` and a line break) no longer gives a
   medication's stop date.
 
+An agent digest names one set of files
+([ADR-0034](docs/decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md)). The digest marks
+where each file ends with a NUL byte, so a file that holds one can carry the files of another
+set, and two sets of files can share one digest: an approval of the first then lets the second
+automate. No agent measured holds such a file, and no digest changes: every release from 0.3.0
+computes the same name for every agent, nothing migrates, and `mendari-engine/3` and
+`mendari-registry/2` stay as they are. It comes in two steps; the first:
+
+- **A version one of whose covered files holds a NUL byte is refused where it comes in**: a
+  store's upload, copy and edit, a pull into a store, and a registry's publish (`422`, naming
+  the file, before anything is extracted or loaded). An upload that reads as a person's details
+  is refused for that first, as before. A file the digest does not cover (the top-level
+  `evals/`, a `DECISION_CARD.md`, a hidden entry) may hold one.
+- **`mendari store verify` and `mendari registry verify` list the versions held already that
+  hold one.** The store's, under `nul_bytes`, with each one's organization, agent, version,
+  digest and file, and each approval in force under one of their digests, in any organization;
+  the registry's, after its chain's lines. Neither is a problem: such a version hashes to its
+  digest, and the exit status stays about integrity. Count them on every database before the
+  second step refuses them wherever an agent is loaded (ADR-0034, Migration).
+- **Two organizations' versions that share a digest each load their own.** A store's cache kept
+  an uploaded version under its digest alone, so once one organization's was built, another
+  organization's request for its own was answered with it. Each organization's is now built for
+  it alone.
+- **Two versions of an agent that share a digest are counted, corrected and grouped apart** on a
+  registry: a site's live result is one per version and digest, configuration and dataset; a
+  correction supersedes a report of the same version only; and the agent's tickets and site
+  evidence are grouped by version and digest. For a version whose digest is its own, nothing
+  changes.
+
 ## 0.3.1
 
 Four ways input someone else wrote could stop or break a running Mendari are closed. Each was

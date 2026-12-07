@@ -320,6 +320,19 @@ class _Unpacked(io.RawIOBase):
         return len(data)
 
 
+def files_in(archive: bytes) -> dict[str, bytes]:
+    """An archive's agent files (path -> content), read as `verify` reads them, within the same
+    limits, without checking its signature: what `RegistryStore.verify` counts of an archive it
+    holds already (ADR-0034), whatever key signed it since. A `HubError` for bytes that are no
+    archive."""
+    prefix = "agent/"
+    return {
+        name.removeprefix(prefix): data
+        for name, data in _read(archive).items()
+        if name.startswith(prefix)
+    }
+
+
 def _read(archive: bytes) -> dict[str, bytes]:
     limit = min(MAX_UNPACKED_BYTES, max(EXPANSION_FLOOR, MAX_EXPANSION * len(archive)))
     members: dict[str, bytes] = {}

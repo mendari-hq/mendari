@@ -341,10 +341,11 @@ What sites' signed reports say of one agent (LP-22g), served by a registry at
 `GET /v1/agents/{namespace}/{name}/site-evidence` and worked out on every read from the reports
 it verified (`hub/site_evidence.py`); nothing in it is a rate a site sent.
 
-- **Groups.** One per agent digest, configuration and remote consent, never across them: two
-  digests are two agents as far as evidence goes, and a remote configuration is never pooled
-  with a local one. Each group gives its version, digest, configuration and consent; the
-  reports in the pool (`sites`, with the total of their cases); the reports left out with the
+- **Groups.** One per agent version and digest, configuration and remote consent, never across
+  them: two digests are two agents as far as evidence goes, two versions that share a digest are
+  two groups (ADR-0034), and a remote configuration is never pooled with a local one. Each group
+  gives its version, digest, configuration and consent; the reports in the pool (`sites`, with
+  the total of their cases); the reports left out with the
   reason (`left_out`: the publisher's own site, whose organization holds the agent's
   namespace; a report signed with a key later revoked as compromised; a report superseded by a
   correction); and, beside the figures, how many of the group's tickets are unreported (open,

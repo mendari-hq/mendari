@@ -2430,7 +2430,7 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
         )
     )
     with RegistryStore(args.db, read_only=True) as store:
-        result = store.verify(head=None if stated is None else stated["head"])
+        result = store.verify(head=None if stated is None else stated["head"], nul_bytes=True)
     if result["ok"]:
         print(f"registry chain verified: {result['events']} events, head {result['head']}")
         if stated is None:
@@ -2443,10 +2443,25 @@ def cmd_registry_verify(args: argparse.Namespace) -> int:
                 f"it holds the checkpoint of {stated['date']}; {result['after_checkpoint']} "
                 "events since, which the checkpoint says nothing about"
             )
-        return 0
-    where = f" at event {result['seq']}" if result["seq"] is not None else ""
-    print(f"registry chain broken{where}: {result['problem']}", file=sys.stderr)
-    return 1
+    else:
+        where = f" at event {result['seq']}" if result["seq"] is not None else ""
+        print(f"registry chain broken{where}: {result['problem']}", file=sys.stderr)
+    held = result["nul_bytes"]
+    if held:
+        # Listed apart from the chain's integrity (ADR-0034): each one every client from 0.3.3
+        # refuses, whose approvals its pullers revoke. Every word is the database's, read from
+        # rows a writer of the database may have set, so each is printed as `_printable` writes
+        # it, the chain broken or not.
+        count = f"{len(held)} version{'s' if len(held) != 1 else ''}"
+        print(
+            f"{count} whose archive holds a NUL byte in a file the agent digest covers (ADR-0034):"
+        )
+        for version in held:
+            agent, number, digest, path = (
+                _printable(version[key]) for key in ("agent", "version", "digest", "path")
+            )
+            print(f"  {agent}@{number} {digest}: {path} holds a NUL byte")
+    return 0 if result["ok"] else 1
 
 
 def cmd_registry_checkpoint(args: argparse.Namespace) -> int:
@@ -3657,11 +3672,23 @@ def cmd_store_versions(args: argparse.Namespace) -> int:
 
 def cmd_store_verify(args: argparse.Namespace) -> int:
     """Every kept file of every agent store hashes to its key, and every version whose files are
-    kept to its digest (LP-20e). Read-only; exit 1 on a problem."""
+    kept to its digest (LP-20e). Read-only; exit 1 on a problem. Each version one of whose files
+    the digest covers holds a NUL byte is listed apart (`nul_bytes`, ADR-0034), with the
+    approvals in force under its digest: never a problem, since it hashes to its digest."""
     store, _ = _agent_store(args.db, writes=False)
     with store.store:
         found = store.verify()
     _print_json(found)
+    held = found["nul_bytes"]
+    if held["versions"]:
+        versions, approvals = len(held["versions"]), len(held["approvals"])
+        print(
+            f"{versions} version{' holds' if versions == 1 else 's hold'} a NUL byte in a file "
+            f"the agent digest covers, with {approvals} approval{'' if approvals == 1 else 's'} "
+            "in force under their digests: listed under nul_bytes (ADR-0034). Revoke each "
+            "approval, and have each author remove the byte and add a new version.",
+            file=sys.stderr,
+        )
     return 0 if found["ok"] else 1
 
 

@@ -353,16 +353,29 @@ class SiteReportStore:
         }
 
     def correction_target(
-        self, db: Session, site: str, supersedes: str, digest: str, configuration: str
+        self,
+        db: Session,
+        site: str,
+        supersedes: str,
+        version: tuple[str, str, str],
+        digest: str,
+        configuration: str,
     ) -> dict[str, Any]:
         """The report a correction's ticket names: the site's own live report for the same
-        digest and configuration, not already superseded nor named by another correction."""
+        version (namespace, name, version) and digest, and the same configuration, not already
+        superseded nor named by another correction. Keyed on the version beside the digest, so
+        a correction of one version never supersedes another's report (ADR-0034)."""
         row = db.one("SELECT * FROM hub_site_reports WHERE id = ?", (supersedes,))
         if row is None or row["site"] != site:
             raise HubError("no such report of this site to supersede", 404)
-        if row["digest"] != digest or row["configuration"] != configuration:
+        if (
+            (row["namespace"], row["name"], row["version"]) != version
+            or row["digest"] != digest
+            or row["configuration"] != configuration
+        ):
             raise HubError(
-                "a correction supersedes a report of the same digest and configuration", 409
+                "a correction supersedes a report of the same version, digest and configuration",
+                409,
             )
         now = _iso(clock.utc_now())
         for other in db.all(
