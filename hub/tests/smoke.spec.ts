@@ -27,6 +27,26 @@ function watchConsole(page: Page): string[] {
   return errors;
 }
 
+// A copy of a command block holds its commands and nothing else: the prompt and the notes are
+// drawn by the style sheet. Copied, `$` is a command no shell has, and Command Prompt hands `#`
+// and what follows to the program.
+test("a command block on the home page copies as commands, and still shows its prompt", async ({ page }) => {
+  await page.goto("/");
+  const copied = await page.locator("pre").evaluateAll((blocks) =>
+    blocks.map((block) => {
+      const selection = window.getSelection()!;
+      selection.selectAllChildren(block);
+      return selection.toString();
+    }),
+  );
+  expect(copied.length).toBeGreaterThan(0);
+  for (const line of copied.flatMap((block) => block.split("\n")).filter((line) => line.trim())) {
+    expect(line.trim()).toMatch(/^mendari [^#$]+$/);
+  }
+  const prompt = await page.locator(".cmd").first().evaluate((command) => getComputedStyle(command, "::before").content);
+  expect(prompt).toContain("$");
+});
+
 test("the home page lists every published agent, with no uploaded figure", async ({ page }) => {
   const errors = watchConsole(page);
   await page.goto("/");

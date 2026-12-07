@@ -1362,7 +1362,9 @@ td .interval {
   color: var(--band-muted);
 }
 
-.start code {
+.start code,
+.start a,
+.start a:hover {
   color: #ffffff;
 }
 
@@ -1399,8 +1401,17 @@ td .interval {
   color: inherit;
 }
 
-.prompt,
-.comment {
+/* A command's prompt and note are drawn, not written: a copy of the block holds only its commands,
+   which run as they are in any shell (Command Prompt has no `#` comment). The empty alternative
+   text keeps a screen reader from reading the prompt; a browser without it keeps the first. */
+.cmd::before {
+  content: "$ ";
+  content: "$ " / "";
+  color: #9aa6b8;
+}
+
+.cmd[data-note]::after {
+  content: "   " attr(data-note);
   color: #9aa6b8;
 }
 
