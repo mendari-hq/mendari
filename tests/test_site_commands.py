@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A command block on mendari.co (web/index.html) copies as commands a shell runs as they are: in
-Terminal on macOS and Linux, and in PowerShell or Command Prompt on Windows. Its prompt (`$ `) and
-its notes (`# ...`) are drawn by the style sheet (`.cmd::before`, `.cmd[data-note]::after`) and
-never written in the page. Copied, `$` is a command no shell has ("'$' is not recognized" in
-Command Prompt, "$: command not found" in bash), and Command Prompt has no `#` comment: it hands
-`#` and what follows to the program. A copy holds a block's text and nothing CSS draws, which is
-what this reads."""
+"""A command block on mendari.co (web/index.html) shows and copies its commands as they are typed,
+and they run as they are: in Terminal on macOS and Linux, and in PowerShell or Command Prompt on
+Windows. No command shows a `$ ` prompt, written in the page or drawn by a style sheet: a reader
+types or copies what is shown, and `$` is a command no shell has ("'$' is not recognized" in
+Command Prompt, "$: command not found" in bash). A note (`# ...`) is drawn by the style sheet
+(`.note::before`), never written: Command Prompt has no `#` comment and hands `#` and what follows
+to the program. A copy holds a block's text and nothing CSS draws, which is what this reads."""
 
 from __future__ import annotations
 
+import re
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -46,3 +47,8 @@ def test_a_copied_command_block_is_only_commands() -> None:
         for line in block.splitlines():
             assert line.split(" ", 1)[0] in PROGRAMS, repr(line)  # no "$ " before a command
             assert "#" not in line, repr(line)  # and no "# ..." after it
+
+
+def test_no_style_sheet_draws_a_prompt() -> None:
+    for sheet in ("web/style.css", "hub/app/globals.css"):
+        assert not re.search(r'content:\s*"\$', (ROOT / sheet).read_text(encoding="utf-8")), sheet

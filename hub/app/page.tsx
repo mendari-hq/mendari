@@ -75,11 +75,11 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
               <pre>
                 <code>
                   <span className="note" data-note="# Hospital IT: pull & shadow-test locally" />{"\n"}
-                  <span className="cmd">mendari pull mendari/portal-message-agent</span>{"\n"}
-                  <span className="cmd">mendari eval mendari/portal-message-agent --dataset your-cases.jsonl</span>{"\n"}
+                  mendari pull mendari/portal-message-agent{"\n"}
+                  mendari eval mendari/portal-message-agent --dataset your-cases.jsonl{"\n"}
                   <span className="note" data-note="# AI Builders: wrap an agent & publish scorecard" />{"\n"}
-                  <span className="cmd">mendari new my-agent --id my-org/my-agent</span>{"\n"}
-                  <span className="cmd">mendari push my-agent --key keys/publisher.key</span>
+                  mendari new my-agent --id my-org/my-agent{"\n"}
+                  mendari push my-agent --key keys/publisher.key
                 </code>
               </pre>
             </div>
@@ -153,7 +153,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
             </p>
             <pre>
               <code>
-                <span className="cmd">mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share</span>
+                mendari eval &lt;agent-id&gt; --dataset your-cases.jsonl --share
               </code>
             </pre>
           </div>

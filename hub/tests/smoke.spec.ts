@@ -27,10 +27,10 @@ function watchConsole(page: Page): string[] {
   return errors;
 }
 
-// A copy of a command block holds its commands and nothing else: the prompt and the notes are
-// drawn by the style sheet. Copied, `$` is a command no shell has, and Command Prompt hands `#`
-// and what follows to the program.
-test("a command block on the home page copies as commands, and still shows its prompt", async ({ page }) => {
+// A command block shows and copies its commands as they are typed. No `$ ` prompt is shown, written
+// or drawn: a reader types or copies what is shown, and `$` is a command no shell has. The notes are
+// drawn by the style sheet, so a copy leaves them out: Command Prompt has no `#` comment.
+test("a command block on the home page shows no prompt and copies as commands", async ({ page }) => {
   await page.goto("/");
   const copied = await page.locator("pre").evaluateAll((blocks) =>
     blocks.map((block) => {
@@ -43,8 +43,10 @@ test("a command block on the home page copies as commands, and still shows its p
   for (const line of copied.flatMap((block) => block.split("\n")).filter((line) => line.trim())) {
     expect(line.trim()).toMatch(/^mendari [^#$]+$/);
   }
-  const prompt = await page.locator(".cmd").first().evaluate((command) => getComputedStyle(command, "::before").content);
-  expect(prompt).toContain("$");
+  const drawn = await page.locator("pre *").evaluateAll((elements) =>
+    elements.map((element) => getComputedStyle(element, "::before").content),
+  );
+  expect(drawn.join(" ")).not.toContain("$");
 });
 
 test("the home page lists every published agent, with no uploaded figure", async ({ page }) => {
