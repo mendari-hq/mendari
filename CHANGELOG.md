@@ -242,7 +242,7 @@ where each file ends with a NUL byte, so a file that holds one can carry the fil
 set, and two sets of files can share one digest: an approval of the first then lets the second
 automate. No agent measured holds such a file, and no digest changes: every release from 0.3.0
 computes the same name for every agent, nothing migrates, and `mendari-engine/3` and
-`mendari-registry/2` stay as they are. It comes in two steps; the first, in this release:
+`mendari-registry/2` stay as they are. It comes in two steps; the first:
 
 - **A version one of whose covered files holds a NUL byte is refused where it comes in**: a
   store's upload, copy and edit, a pull into a store, and a registry's publish (`422`, naming
