@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.3.2
 
 The engine gains its instruments
 ([ADR-0031](docs/decisions/ADR-0031-instruments-clock-simulation-and-telemetry.md)): one clock,

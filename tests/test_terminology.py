@@ -44,6 +44,22 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # ADR-0034's first part, the instruments (ADR-0031) and the survey's fixes: no definition
+    # changed (each hashes to 0.3.1's with that version); each carries the version, so each
+    # content that does is new.
+    "0.3.2": {
+        "CodeSystem/decision-outcome": "b88167943275af04",
+        "CodeSystem/audit-event": "5301622f0065c520",
+        "CodeSystem/audit-administrative-event": "c5075a72ad845817",
+        "CodeSystem/card-override-reasons": "842d39458ea90d10",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "8f6738b566771c24",
+        "CodeSystem/message-channel": "1b485e59b4b89248",
+    },
     # The fixes for input someone else wrote (#430): no definition changed; each carries the
     # version, so each content is new.
     "0.3.1": {

@@ -51,7 +51,7 @@ first time). Name a release's image by digest instead, so that what runs is exac
 published:
 
 ```bash
-./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.3.1@sha256:<digest>
+./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.3.2@sha256:<digest>
 ```
 
 [Verifying a release](../operations/verifying-a-release.md) shows how to find that digest and
