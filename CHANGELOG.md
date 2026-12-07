@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.3.3
 
 ADR-0034's second step, now that 0.3.2 lists on every database the versions this step
 refuses ([ADR-0034](docs/decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md),
@@ -48,6 +48,14 @@ Migration). Nothing migrates, and `mendari-engine/3` and `mendari-registry/2` st
   holds a NUL byte is listed and not served here, and served again by 0.3.1; 0.3.1's client
   pulls from this release's registry and is refused a publish that holds one; and a hold set by
   either release holds the other's decisions.
+
+Also fixed:
+
+- **A kept text cut as a text leaves a string's brackets alone.** Cutting a record deeper than
+  the parser reads (0.3.1) matched its brackets anew one character on wherever a match failed,
+  inside a string: a text whose last part held a string with a bracket in it (a top-level
+  string, `"[[}"`) was cut inside that string. Only a text nested past the parser's limit is
+  cut this way, so no record was read wrong; the property that found it now holds that input.
 
 ## 0.3.2
 
