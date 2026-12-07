@@ -49,6 +49,51 @@ Migration). Nothing migrates, and `mendari-engine/3` and `mendari-registry/2` st
   pulls from this release's registry and is refused a publish that holds one; and a hold set by
   either release holds the other's decisions.
 
+ADR-0033's first stage, on Postgres:
+
+- **A decision's record holds the audit chain's lock for one round trip on Postgres**
+  ([ADR-0033](docs/decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md), stage 1),
+  where it held it for a round trip a statement, 5 to 15 of them, and one for its `COMMIT`: the
+  chain's head and what the write depends on are read in the message that takes the lock, and
+  every row is written in one statement sent with `COMMIT`. A decision makes 5 to 15 fewer round
+  trips (19 on the signed-in route, where it made 24 to 34), and a write that appends to a chain
+  more than once reads its head once (a review: 10 round trips, where it made 12). Measured on
+  one machine with the bench (`scripts/bench_chain.py`): with the database 1 or 5 ms away, 8
+  callers made 2.6 to 2.9 times as many decisions a second in one process and 3.8 to 4.8 times
+  over two; at the one-machine install's shape (one process, the database beside it, and 28
+  callers, as many decide calls as the install admits at once), 1.2 times (1.3 through
+  PgBouncer), its p95 lower (148 ms against 177); and the lock, held 97 to 99% of each second
+  wherever callers overlapped, is held 31 to 73%. No table, chained
+  event or payload key changes, so a deployment can go back to the release before it with no
+  restore; one decision's chained events now share one `created_at`, and a note's time is taken
+  before the lock, which `verify` and every reader allow. SQLite writes the same rows, an insert
+  a table.
+- **A decision whose `COMMIT` was cut on its way is looked up** (amends ADR-0029), by its
+  transaction's id, read as the lock was taken: one the database kept is answered as recorded,
+  where it was a `500` and the caller's next request decided again; one it did not keep is tried
+  again within the decision's time, as a busy store's is. A transaction still running is ended
+  first (its backend, only while it still holds that transaction, waited for 2 s). Where none of
+  that can be told (no connection to look on, the store still busy after 10 s, a refusal, a
+  backend not ended), the driver's error, a `500`, as before, and never a `503`, which would say
+  that nothing was kept. A try that meets its own decision already recorded, with the same
+  record, is answered as recorded too; one that cannot read it back answers with the refusal, a
+  `500`, never a `503`. Every other write answers a cut `COMMIT` as before.
+- **The access line says what each request waited for the audit chain's lock and held it**:
+  `lock_wait_ms` and `lock_held_ms`, its exclusive sessions' summed, from the server's own clock
+  where a decision's record gives it (numbers only, and none for a request that never asked for
+  it), so that a log drain can sum the lock's share of each second across every instance with
+  no SDK; and, where a deployment brings its own SDK, the histogram `mendari.db.lock_held_ms`,
+  by the database's kind. A try the lock refused counts the wait it was given and no hold, so a
+  request refused every time still says what it waited; a write whose answer was cut counts its
+  wait alone, its hold not being known (the look-up's time is none of it); and the agent
+  registry's own lock counts nowhere. The deployment guide's §7 names every field of an access
+  line.
+- **A pooler trial**, `scripts/trial_pooler.py`: a decision's record through a pooler in
+  transaction mode, before a deployment serves it through one. In a database of its own, with
+  synthetic messages, it records decisions through the pooler and verifies the chain, and cuts
+  two writes to see the look-up answer each there. Stage 1 was tried through PgBouncer 1.26;
+  run the trial against any other pooler first (the hosted service's, Neon's, among them).
+
 Also fixed:
 
 - **A kept text cut as a text leaves a string's brackets alone.** Cutting a record deeper than
@@ -243,48 +288,6 @@ are. What a deployer or a caller may notice:
   baseline's question and label, an EHR's OAuth error code, a FHIR reference to read from a
   server. A FHIR date with one after it (`2024-01-01` and a line break) no longer gives a
   medication's stop date.
-- **A decision's record holds the audit chain's lock for one round trip on Postgres**
-  ([ADR-0033](docs/decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md), stage 1),
-  where it held it for a round trip a statement, 5 to 15 of them, and one for its `COMMIT`: the
-  chain's head and what the write depends on are read in the message that takes the lock, and
-  every row is written in one statement sent with `COMMIT`. A decision makes 5 to 15 fewer round
-  trips (19 on the signed-in route, where it made 24 to 34), and a write that appends to a chain
-  more than once reads its head once (a review: 10 round trips, where it made 12). Measured on
-  one machine with the bench (`scripts/bench_chain.py`): with the database 1 or 5 ms away, 8
-  callers made 2.6 to 2.9 times as many decisions a second in one process and 3.8 to 4.8 times
-  over two; at the one-machine install's shape (one process, the database beside it, and 28
-  callers, as many decide calls as the install admits at once), 1.2 times (1.3 through
-  PgBouncer), its p95 lower (148 ms against 177); and the lock, held 97 to 99% of each second
-  wherever callers overlapped, is held 31 to 73%. No table, chained
-  event or payload key changes, so a deployment can go back to the release before it with no
-  restore; one decision's chained events now share one `created_at`, and a note's time is taken
-  before the lock, which `verify` and every reader allow. SQLite writes the same rows, an insert
-  a table.
-- **A decision whose `COMMIT` was cut on its way is looked up** (amends ADR-0029), by its
-  transaction's id, read as the lock was taken: one the database kept is answered as recorded,
-  where it was a `500` and the caller's next request decided again; one it did not keep is tried
-  again within the decision's time, as a busy store's is. A transaction still running is ended
-  first (its backend, only while it still holds that transaction, waited for 2 s). Where none of
-  that can be told (no connection to look on, the store still busy after 10 s, a refusal, a
-  backend not ended), the driver's error, a `500`, as before, and never a `503`, which would say
-  that nothing was kept. A try that meets its own decision already recorded, with the same
-  record, is answered as recorded too; one that cannot read it back answers with the refusal, a
-  `500`, never a `503`. Every other write answers a cut `COMMIT` as before.
-- **The access line says what each request waited for the audit chain's lock and held it**:
-  `lock_wait_ms` and `lock_held_ms`, its exclusive sessions' summed, from the server's own clock
-  where a decision's record gives it (numbers only, and none for a request that never asked for
-  it), so that a log drain can sum the lock's share of each second across every instance with
-  no SDK; and, where a deployment brings its own SDK, the histogram `mendari.db.lock_held_ms`,
-  by the database's kind. A try the lock refused counts the wait it was given and no hold, so a
-  request refused every time still says what it waited; a write whose answer was cut counts its
-  wait alone, its hold not being known (the look-up's time is none of it); and the agent
-  registry's own lock counts nowhere. The deployment guide's §7 names every field of an access
-  line.
-- **A pooler trial**, `scripts/trial_pooler.py`: a decision's record through a pooler in
-  transaction mode, before a deployment serves it through one. In a database of its own, with
-  synthetic messages, it records decisions through the pooler and verifies the chain, and cuts
-  two writes to see the look-up answer each there. Stage 1 was tried through PgBouncer 1.26;
-  run the trial against any other pooler first (the hosted service's, Neon's, among them).
 
 An agent digest names one set of files
 ([ADR-0034](docs/decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md)). The digest marks
