@@ -12,7 +12,7 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from mendari.core import nesting
@@ -353,6 +353,7 @@ def test_a_value_past_the_bound_is_shown_down_to_it(kind: str) -> None:
 
 @settings(max_examples=200, deadline=None)
 @given(towers, st.integers(1, 8))
+@example(value="[[}", limit=1)  # a string's brackets, with none outside it: never cut
 def test_a_text_is_cut_to_what_its_value_is_shown_as(value: Any, limit: int) -> None:
     text = json.dumps(value, ensure_ascii=False)
     cut = shown(value, limit)

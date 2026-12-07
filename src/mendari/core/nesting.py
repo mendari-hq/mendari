@@ -220,8 +220,11 @@ def shallow_text(text: str, limit: int = MAX_DEPTH) -> str:
         return text
     marker = json.dumps(NOT_SHOWN)
     kept: list[str] = []
-    depth, copied, cut = 0, 0, -1
-    for found in _TO_BRACKET.finditer(text):
+    depth, copied, cut, at = 0, 0, -1, -1
+    # Each match runs on from where the last one ended, past the strings between: `finditer`
+    # would look again one character on, inside a string, after the first text with no bracket
+    # outside one (a top-level string, "[[}").
+    while (found := _TO_BRACKET.match(text, at + 1)) is not None:
         at = found.end() - 1
         if text[at] in "[{":
             depth += 1
