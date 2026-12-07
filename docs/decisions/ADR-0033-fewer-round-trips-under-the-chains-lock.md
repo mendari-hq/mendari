@@ -20,6 +20,20 @@ run again for this revision, or their figures measured again by its own, and agr
 was titled "Decisions commit in groups, once one round trip is not enough"; the reviews moved
 what it decides now, and the title follows.
 
+Stage 1 was built on 2026-12-06 on `adr/0033-stage1`, test first: points 2, 3 and 6. An
+engineer who wrote none of it then re-checked the build, and each of the 22 findings was fixed,
+two of them in part ("The re-check of the build"). Where building it departed from the text
+below, the text says what was built, and "What building it found" says what and why. Two of its
+asks wait on others: the trial through the hosted pooler (Neon), a script
+(`scripts/trial_pooler.py`) the owner runs against the pull request's Neon preview branch before
+stage 1 is merged, since stage 1 was built where neither can be reached; and the CI runner's own
+rates in its bench baseline (`bench_chain_ci.json`), which only runs on that runner write.
+Group commit and point 4's function are not built. Built, the bench measured 2.6 to 4.8 times
+main's decisions a second with the database 1 or 5 ms away and its 8 callers (the prototype's
+5.3 to 10.6 times were with 64), and 1.20 times at the one-machine install's shape, 28 callers
+(1.35 through PgBouncer), the lock held 59% of each second there and the p95 lower ("What
+building it found", Measured).
+
 It decides:
 
 1. **Stage 1, as wave E3's first trial** (point 2): the record sends its read with `BEGIN` and its
@@ -72,10 +86,10 @@ average it was taken at, which other work on the machine moved between 4.5 and 2
   sealed while the lock is held. The record's canonical text is already made before the lock
   (`_decisions.py:97-99`).
 - **So the lock is held for round trips, and where it binds it is the deployment's ceiling.** The
-  bench (`tests/baselines/bench_chain.json`, 2026-12-04; its holds are timed from the lock's
-  answer to `COMMIT`'s), 8 callers: 57.91 decisions a second with the database 1 ms away, the
-  lock held 16.99 ms at the median (1000 / 16.99 = 58.9), and 15.90 at 5 ms, held 61.31 ms
-  (16.3). Two processes: 58.38 and 16.02. A second process adds nothing at a distance.
+  bench (`tests/baselines/bench_chain.json` as main holds it, 2026-12-04; its holds are timed
+  from the lock's answer to `COMMIT`'s), 8 callers: 57.91 decisions a second with the database
+  1 ms away, the lock held 16.99 ms at the median (1000 / 16.99 = 58.9), and 15.90 at 5 ms, held
+  61.31 ms (16.3). Two processes: 58.38 and 16.02. A second process adds nothing at a distance.
 - **At 0 ms the lock binds too, once callers overlap.** The database on the same machine is the
   one-machine install's shape (`deploy/site/docker-compose.yml`: one engine, 2 writers at `:44`,
   32 decisions at once at `:46`). There, in the bench, 8 callers hold the lock 152.35 x 6.227 ms
@@ -263,7 +277,8 @@ What they say:
   but the p95 rose, from 259.2 to 396.2 ms (the first run alike: 264.4 and 421.5): once the lock
   no longer orders the callers, the tail is the process's, which the prototype only approximates
   (its readers and threads are its own, not the engine's), and the bench as built measures it
-  (point 6).
+  (point 6). The install admits 28 decide calls at once, not 32 (4 of its 32 slots are kept for
+  CDS Hooks): the bench as built measures 28 ("What building it found").
 - **A lone decision gains as well.** With one caller, 95.0 decisions a second today, 124.3 with
   w10p and 118.8 with the function at 0 ms (each decision 10.0, 7.9 and 8.3 ms at the median);
   17.2, 28.4 and 27.6 at 1 ms (57.4, 34.8 and 35.8 ms, its 16 other round trips and 3 ms of CPU
@@ -292,16 +307,22 @@ What they say:
   each only where today's record reads it. The sealing leaves the lock.
 - **The first round trip takes the lock and reads, at the session's open.** `BEGIN`'s message
   (`Bounds.begin`, `core/db.py:330-345`) carries, after the lock, one read with no parameters: the
-  head and the database's time (`chain_head`'s join, `core/db.py:1070-1088`); the three facts,
-  each an `EXISTS` on `settings` whose only literals are names made from the deployment's key ids
-  (`phi_key_retired:`, `phi_protected`, `hash_epoch:`, `core/audit/_schema.py:51-62`), never from a
-  request; the transaction's id and backend (`pg_current_xact_id()`, `pg_backend_pid()`), for
-  point 3; and the server's clock at the lock's grant and at the message's arrival
-  (`clock_timestamp()`, `statement_timestamp()`: in a message of several statements Postgres
-  stamps the latter when the message arrived, measured: it trailed `clock_timestamp()` by 320.5 ms
-  after a 300 ms sleep earlier in the same message). The read goes with the open's own message,
-  so the lock is still taken at the open: `db.session.open` with `lock` stays the simulator's lock
-  point, and nothing in the simulator moves.
+  head and the database's time (`chain_head`'s join, `core/db.py:1070-1088`); the three facts on
+  `settings`, whose only literals are names made from the deployment's key ids (`phi_key_retired:`,
+  `phi_protected`, `hash_epoch:`, `core/audit/_schema.py:51-62`), never from a request, and any
+  other text refused (`core/audit/_write.py`, `literal`): the key's retirement and the epoch each
+  an `EXISTS`, the database's protection its mark's value, which its refusal names ("first kept
+  under PHI mode encrypt"); the transaction's id and backend (`pg_current_xact_id()`,
+  `pg_backend_pid()`), for point 3; and the server's clock at the lock's grant and at the
+  message's arrival (`clock_timestamp()`, `statement_timestamp()`: in a message of several
+  statements Postgres stamps the latter when the message arrived, measured: it trailed
+  `clock_timestamp()` by 320.5 ms after a 300 ms sleep earlier in the same message). The id, the
+  backend and the two clocks are the session's own (`_STAMPS`, `core/db.py`), joined to whatever
+  read an exclusive session brings (`Backend.session`'s `reads`), so the record's read names only
+  the head and its facts. On SQLite the read runs just after `BEGIN IMMEDIATE`, with no stamps.
+  The read goes with the open's own message, so the lock is still taken at the open:
+  `db.session.open` with `lock` stays the simulator's lock point, and the read is no statement of
+  the caller's (`db.statement.*` is not reached for it).
 - **Under the lock, in Python, no round trip.** A fact that refuses the write raises the error it
   raises today, from the one read. The chained time is `clock.chain_timestamp` of the head's and
   the database's times, as `chain_head` computes it (`core/clock.py:117-128`): the clamp, the
@@ -332,7 +353,9 @@ What they say:
   used anywhere in `src/`; a test holds the kept head to the table's at every append (point 6).
 - **The write takes a list** of prepared decisions (`_write(db, prepared)`), of one for now, so
   that a later form changes how it is sent and how many it takes, never what it writes. On SQLite,
-  which has no data-modifying `WITH`, it is one `INSERT` a table, in process, after the same read.
+  which has no data-modifying `WITH`, it is one `INSERT` a table, in process, after the same read,
+  reaching the fail point `db.statement.before` once, as Postgres's one statement does, so that a
+  seed of the simulator hands over at the same places on both databases.
 - **The rows are today's, with two compatible changes.** For the same head and the same chained
   time, every row is byte for byte today's (property 1 of point 6). One decision's events now
   share one `created_at`, where today each kind is stamped by its own head read a round trip or
@@ -349,16 +372,25 @@ What they say:
   lock across a round trip") hold only for a write in one round trip (point 4).
 - **The lock's wait and hold go on the access line.** Each request's line
   (`server/security_log.py`, `FIELDS` at `:131`) gains `lock_wait_ms` and `lock_held_ms`, the
-  chain's lock waited for and held by its exclusive sessions, summed: from the server's stamps
-  where the write gives them (the lock's grant less the message's arrival; the write's end less
-  the lock's grant), and elsewhere from the lock's answer to `COMMIT`'s on the client, the
-  interval the server held it, both answers coming back the same way. Numbers only, so no PHI;
+  chain's lock waited for and held by the exclusive sessions of the chain's store, summed: from
+  the server's stamps where the write gives them (the lock's grant less the message's arrival;
+  the write's end, once every row of it is written, less the lock's grant), and elsewhere from
+  the lock's answer to `COMMIT`'s on the client, the interval the server held it, both answers
+  coming back the same way. A session the lock refused (its wait run out, or the round trip
+  that takes it cut) counts the wait it was given and no hold; a write whose answer was cut
+  counts its wait and no hold, which the client cannot know (the look-up's time is none of it);
+  the registry's own lock, on the same database, is another lock and counts nowhere. Numbers
+  only, so no PHI;
   they need no SDK, so the hosted service emits them (point 5 reads them). The histogram
   `mendari.db.lock_held_ms` (ADR-0031's metrics, by database kind only) is recorded too, where a
   deployment brings its own SDK: `core/telemetry.py` uses `opentelemetry-api` alone
   (`pyproject.toml:32`), and `vercel.json` sets no exporter.
 - **Through poolers.** Pipeline mode through PgBouncer in transaction mode and through the hosted
-  pooler is E3's trial, before stage 1 ships; it was not measured here.
+  pooler is E3's trial, before stage 1 ships; it was not measured here. Through PgBouncer 1.26 it
+  was run as stage 1 was built ("What building it found"). Through the hosted pooler (Neon) it is
+  a script, `scripts/trial_pooler.py`, which the owner runs against the pull request's Neon
+  preview branch before stage 1 is merged: `main` deploys to the hosted service, so merging it
+  ships it.
 
 ### 3. A cut commit is looked up, for every decision (amends ADR-0029)
 
@@ -384,14 +416,16 @@ What they say:
   | `committed` | as recorded: `_wrote()` (`core/db.py:504`), `decision.record.after`, the route's answer |
   | `aborted` | `StoreBusy("statement")`: nothing kept, and `retried` tries again within the decision's time |
   | `in progress` | its backend is ended (`pg_terminate_backend`, only while that backend still holds this transaction: `pg_stat_activity.backend_xid` equals the id, which Postgres 16 casts from `xid8`, measured), then the status read again and answered as above |
-  | unreadable: no connection, a refusal, or the backend not ended within its 2 s | the driver's error, as today |
+  | unreadable: no connection, the store still busy past `READ_BACK_S`, a refusal, or the backend not ended within its 2 s | the driver's error, as today, never `StoreBusy` |
 
   A cut of the first round trip stays `StoreBusy`, as today: nothing written was sent.
 - **A try that meets its own decision is answered from it.** A unique violation on a row of the
   decision's own id is read back (`read_back`) and the stored record's digest compared with the
   one it would write (`_decisions.py:139`): the same, and it is answered as recorded; otherwise
-  the error. With the look-up no try should meet its own row; this keeps a try that does from
-  answering a recorded decision with a 500 (review 1's case, and stage 3's rewrites).
+  the error. A read back that cannot answer within its bound leaves the error standing, never
+  `StoreBusy`, which would say that nothing was kept; another table's refusal of a unique key
+  is never read back. With the look-up no try should meet its own row; this keeps a try that
+  does from answering a recorded decision with a 500 (review 1's case, and stage 3's rewrites).
 - **Its bounds.** The look-up runs as `read_back` runs (`core/db.py:611`): on a reader, tried
   while the store is busy, `READ_BACK_S` (10 s, `:585`) at most and its first try `FIRST_TRY_S`
   (`:593`) at least, past the decision's instant if need be, as the read that answers kept work
@@ -404,10 +438,12 @@ What they say:
   the engine's own role, which opened it, and a refusal is "unreadable". On SQLite no commit is
   cut on a client, and nothing changes. A process that dies after sending its write leaves the
   outcome to the database, as today; a caller that sends the request again is E4's.
-- **Tested** (point 6) with a new fail point, `db.commit.sent`, hit once the pipeline is flushed and
-  before its answer is read (16 points in all), and in the simulator, on Postgres, a new fault:
-  the round trip is cut and the server completes it. Planted fault PF-7: a cut after the write
-  was sent answered as recorded without the look-up.
+- **Tested** (point 6) with a new fail point, `db.commit.sent`, hit once the write and `COMMIT`
+  are sent, in full, and before the pipeline's Sync, so before any answer is read (16 points in all): the
+  server runs both as they arrive, with no Sync, so a cut there can find the transaction
+  committed. And in the simulator, on Postgres, a new fault: the round trip is cut and the server
+  completes it. Planted fault PF-7: a cut after the write was sent answered as recorded without
+  the look-up.
 - **What it changes for a caller.** Today a cut `COMMIT` is a 500 for a decision that may be
   recorded, and the caller's next request decides again; ADR-0029 left it so. Now it is the
   decision, when the database kept it, and a `503` with `Retry-After` only when it did not.
@@ -480,8 +516,9 @@ Group commit is designed and built only when all of these hold, each measured:
    preview branch, with synthetic data and the owner's approval. On those figures, group commit
    is chosen against asynchronous commit with a barrier (Alternatives), which takes c out of every
    hold without a batch.
-5. After stage 1, the one-machine install's shape (one process, 32 callers, 0 ms) is measured in
-   the bench as built, and its lock's share of each second is one of the inputs to 2.
+5. After stage 1, the one-machine install's shape (one process, 28 callers, what the install
+   admits at once, 0 ms) is measured in the bench as built, and its lock's share of each second
+   is one of the inputs to 2.
 
 #### The arithmetic, modelled and conditional on c
 
@@ -595,17 +632,252 @@ starts from them:
   pin is fed instead from the prepared rows `_write` takes, through one hook both databases pass,
   and a test holds a Postgres record's tables, columns, kinds and payload keys to SQLite's.
 - **The kept head** equals the table's head at every append, keyed by table, asserted in the tests.
-- **Baselines.** `tests/baselines/round_trips.json` and `lock_ratchet.json` lowered as point 2
-  says (`MENDARI_ROUND_TRIPS=update`, `MENDARI_LOCK_RATCHET=update`); `scripts/bench_chain.py`
-  gains the one-machine install's shape (one process, 32 callers, 0 ms), reporting its decisions'
-  p95 and the lock's share of each second beside its rate (at 0 ms the bench reports and does not
-  hold: its figures there follow the machine's load), and a new baseline (`bench_chain.json`,
-  `bench_chain_ci.json`); the demo agent's evaluation stays 326 of 600; the
-  simulator's committed seeds (`tests/sim/seeds.json`) run again, since the record now hands over
-  at two round trips where it handed over at 11, and a seed whose run changed is found again.
+- **Baselines.** `tests/baselines/round_trips.json` lowered as point 2 says, written from a run
+  (`MENDARI_ROUND_TRIPS=update`); `lock_ratchet.json` lowered at every site the kept head lowers,
+  21 of its 101: `_Decisions.record` from 22 to 1, and 20 others by one or two statements, each
+  to what runs of every test that takes Postgres measured ("What building it found");
+  `scripts/bench_chain.py` gains the one-machine install's shape (one process, 28 callers, what
+  the install admits at once, 0 ms), reporting its decisions' p95 and the lock's share of each
+  second beside its rate (at 0 ms the bench reports and does not hold: its figures there follow
+  the machine's load, as one caller's at 1 ms do), and a new baseline, `bench_chain.json`,
+  written from a run; `bench_chain_ci.json`, the CI runner's own, holds stage 1's round trips,
+  the same on any machine, and its rates are written by a run on that runner; until then the
+  test that holds its shape leaves the install's callers out of it. The demo agent's evaluation
+  stays 326 of 600; the simulator's
+  committed seeds (`tests/sim/seeds.json`) run again, since the record now hands over at two
+  round trips where it handed over at 11, and a seed whose run changed is found again.
 - **Older releases.** The same-mark tests (`tests/test_older_releases.py:431`, `:499`) write one
   decision at a time, which is what stage 1 writes, so they cover it unchanged: an older release
   of the same mark appends after a stage-1 record, and the other way round, and `verify` passes.
+
+## What building it found
+
+Stage 1 was built on 2026-12-06 on `adr/0033-stage1`, test first, from main's `4c39222c`:
+points 2, 3 and 6, and what stage 1 owes point 5 (the access line's two fields, the histogram,
+the bench's install shape). Group commit and point 4's function were not built. Where building
+it departed from the text above, the text says what was built, and this says what and why:
+
+- **The protection is read as its value** (point 2). The refusal of plaintext names the PHI mode
+  the database was first kept under, which an `EXISTS` does not give; the key's retirement and
+  the epoch are each an `EXISTS`, as written. The refusal before the lock stays as main has it
+  (`refuse_plaintext`, on a reader, until the process knows the database's mark): the opening
+  read is the check under the lock.
+- **The stamps are the session's** (point 2). The transaction's id and backend and the server's
+  two clocks are joined to any read an exclusive session brings (`SELECT` the stamps, then the
+  read's columns, `LEFT JOIN`ed so that a read that finds nothing still answers them), not
+  written into the record's read: whatever writer next brings a read has its look-up and its
+  lock's times with it.
+- **Where `db.commit.sent` is** (point 3): after the write and `COMMIT` are sent, before the
+  pipeline's Sync. The server runs both as they arrive: the look-up's tests wait there until the
+  transaction reads `committed`, then cut. Sent in full: psycopg sends a pipeline's commands only
+  as far as the socket takes them at once, and the rest of a large write (4 MiB or more,
+  measured) left with the Sync, after the fail point, so the record sends what is left first
+  (`generators.send`, nothing more for a write the socket took whole), and a test holds an
+  8 MiB write committed while the fail point holds.
+- **What is a cut** (point 3): the watchdog's, or the driver's operational error with no answer
+  of the server's read (a connection lost or refused, class 08; a server or backend ended,
+  57P01 to 57P03; or no SQLSTATE at all). A refusal the server answered is raised as any
+  statement's is, a pipeline aborted by an earlier statement's refusal among them (psycopg
+  gives it no SQLSTATE), and an error of the client's own before anything was sent (a value the
+  driver cannot adapt) is raised at once: looked up, it would find the session's own
+  transaction in progress, end its backend and answer busy, to be tried again for nothing. A
+  connection the client found closed is an `OperationalError` with no SQLSTATE too ("the
+  connection is closed", psycopg 3.3), which no reading of the error tells from a cut, so the
+  record asks whether its connection is closed before it sends anything: such a write is
+  `StoreBusy`, with nothing sent and nothing to look up.
+- **A look-up that cannot be told is never `Unavailable`** (point 3, the table's last row).
+  Whatever stops it, a store still busy past `READ_BACK_S` among them, the cut's own driver's
+  error stands, a `500`: `StoreBusy` would say that nothing was kept, and the record may have
+  been. `tests/test_unavailable.py` lists the look-up among its boundaries, with why.
+- **SQLite's write reaches `db.statement.before` once** (point 2), as Postgres's one statement
+  does: otherwise a seed of the simulator hands over at more places on SQLite than on Postgres,
+  and `test_a_seed_is_the_same_run_on_sqlite_and_on_postgres` fails.
+- **The seeds moved, as point 6 expected.** The record now hands over at two round trips where it
+  handed over at 11, so the four hold faults' seeds, one replay's and PF-1's ran otherwise and
+  found something else, or nothing. Found again by running each test's own assertions over seeds
+  0 to 399 on SQLite (0 to 1,499 for the fourth fault) and confirming the first ones on Postgres:
+  the replay's `mixed 8` became `mixed 11` (its run now changed hands 8 times between its 3
+  workers, where the test asks more than 9), and the faults' seeds `decide` 2 to 0, `authorize`
+  2 to 3, `cache` 15 to 24, `forgetting` 588 to 98, PF-1 0 to 1; `mixed 9`, `served 4` and PF-2 to
+  PF-6 still hold. The first three faults are common (234, 88 and 40 seeds in 400 find them), the
+  fourth rare (4 in 1,500: 98, 650, 850 and 1,288).
+- **The simulator's cut** (point 3): a plan's `cut`, in a thousand decisions, on Postgres, drawn
+  only where it is not 0 so that no other plan's draws move. At `db.commit.sent` the round trip
+  is cut once the server has completed it, and the look-up is one step of the operation
+  (`_looking_up`), as an instance's opening again is one: its reader would otherwise reach a
+  session's fail points and tell the scheduler that the operation's own session holds no lock.
+  A plan whose every decision is cut (seed 1) answers each as recorded on its first try, the
+  model holding each answer to the store.
+- **PF-7 and PF-8 are the record's tests'.** They are planted from `tests/sim/planted.py` beside
+  the simulator's six (`WRITE_FAULTS`) and caught by `tests/test_record_write.py`, as point 6
+  says; the simulator's seeds and `FOUND_AS` stay the six. PF-6, a session that swallows its own
+  `COMMIT`'s failure, cannot reach a decision's record on Postgres, whose commit is in
+  `commit_with`: it is caught on the run's other writes, on its seed as before.
+- **The wire, counted.** The delay proxy, which counts a round trip as a turn on the wire, met
+  psycopg's end of a pipeline: a Sync, then a Flush, and the Sync's answer can come back before
+  the Flush is sent; a bare Flush sent after an answer asks for nothing and is no turn. The test
+  that the wire carries what the server counts held its signed-in decision to more than 20
+  round trips: it makes 19 now, and the test holds it to more than 15.
+- **The kept head lowers the reviews too.** `round_trips.json`, written from a run: each decide
+  scenario fell as point 2 says, to the round trip (5 to 15; the signed-in AUTO's 29 to 19), and
+  the reviews, which point 2 did not count, fell from 12 and 16 round trips to 10 and 14, from 9
+  statements under the lock to 7, their appends reading the head once. Every scenario holds the
+  same baseline through PgBouncer.
+- **The ratchet** (point 6). The whole suite was not run on the shared machine stage 1 was
+  built on, so the ratchet was lowered from runs of every test file that takes Postgres (137
+  files, 5,067 tests, at loads of 3.4 to 14), with a plugin of the build's own beside the
+  ratchet's counter: for each site, the most statements one of its sessions ran under the lock,
+  and the most it would have run had each append read the chain's head again, as main's did.
+  That second figure met each of the 101 sites' baselines exactly, so the runs reached every
+  site's figure the whole suite wrote; where the first was lower, the kept head had lowered the
+  site, and its baseline now holds the first: 20 sites beside `_Decisions.record` (22 to 1),
+  `_Review.resolve_review` from 11 to 9, `_Accounts.accept_invitation` 16 to 14,
+  `_Accounts.first_administrator` and `RegistryStore.decide_claim` 19 to 17, and 16 others by
+  one (an account's, a key's, an erasure's, a connection's, the registry's and its sites').
+  With the kept head taken away (each append reading the head, as main's), a check over the
+  tests that reach those figures fails at each of the 20 sites (`OVER`), and with it passes. A
+  test of the kept head first checked it with a statement of its own inside the product's
+  session, which the ratchet counted against the product's site
+  (`RegistryStore.create_namespace`, 6 against its 5): it now checks on a reader once each call
+  is done, and adds nothing under the lock.
+- **The bench's install shape is what the install admits** (point 6). The install takes 32
+  pieces of work at once and keeps 4 of them for CDS Hooks (`DEFAULT_MAX_DECISIONS`,
+  `server/capacity.py`'s `cds_slots`), so it admits 28 decide calls at once and refuses a 29th
+  at once (`decide.shed`, `slots`). The bench's install shape is 28 callers, on servers left at
+  the install's own capacity: they take no `MENDARI_*` of the deployment's but the sign-in, the
+  PHI mode and keys and the rates. Its first measurement gave them 36 slots, and one
+  organization's share of all 32, so that 32 callers were admitted, a shape the install does
+  not run. A test holds the shape to the settings' own figures. Its rows gain the lock's share
+  of each second (its holds summed over the time measured).
+- **Through PgBouncer** (point 2's trial, in part): every round-trip scenario holds the same
+  baseline through PgBouncer 1.26 in transaction mode; the look-up runs there as it runs straight
+  (`test_through_a_pooler_a_cut_write_is_looked_up_as_it_is_straight`: the backend's id is the
+  server's); and the bench runs there (below). Through the hosted pooler (Neon) the trial is
+  the owner's, before stage 1 is merged, since `main` deploys to the hosted service: its
+  credentials and the pull request's Neon preview branch are the owner's, and stage 1 was built
+  on a machine with neither. It is a script, `scripts/trial_pooler.py`, given the database's
+  direct URL and its pooler's: in a database of its own, which it drops, it records decisions
+  through the pooler and verifies the chain, and cuts two writes there, one the server
+  committed (answered as recorded, in one exclusive session) and one still running (its backend
+  ended, `StoreBusy`, nothing kept, and the next try records it); it says each step, and fails
+  the run on any. `tests/test_trial_pooler.py` runs it through PgBouncer, and holds that a step
+  that fails is said and fails the run.
+- **A layer for the write.** `core/audit/_write.py` lays out the write's rows and its opening
+  read; it stands in its own layer of the audit store's import contract, between `_decisions` and
+  `_notes | _usage`, and on the fuzz inventory among the modules that read only what the
+  deployment or the engine wrote (`tests/support/fuzz_inventory.py`, `OWN`).
+- **The kinds a record chains are still read from the source.** Two tests collect every kind the
+  code chains from the literal at each call that chains one (`tests/test_audit_fhir.py`, whose
+  set `tests/test_chain_orgs.py` reads too, and `tests/test_shipped.py`). A decision's record
+  now lists its events before the lock and chains them in its one statement, so it names each
+  kind at a call of its own, `_Chain._chained(kind, payload)`, which gives them back as they
+  are, and the tests read that call as they read `_append`'s.
+- **Measured.** The bench (`scripts/bench_chain.py`, this branch's for both trees: the engine's
+  own servers, 8 s a setting) on `mendari-pg-test`, straight and through PgBouncer, once the
+  re-check's fixes were committed. Stage 1 from its commit (`4cff2187`, the tree clean), 5 runs
+  at loads 5.1 to 8.3. Main at 1 and 5 ms as the build measured it (`4c39222c`, in a worktree of
+  its own), 3 runs at loads 3.8 to 7.5. At 0 ms, where main's lock binds and its figures follow
+  the machine's load, main (`bd25a986`, the same code as `4c39222c`) and stage 1 ran in turn, a
+  run of each at a time, 3 runs each at loads 6.0 to 9.4; a measurement of main alone there, at
+  loads 5.9 to 13.9, spread 17 to 85% between runs and was set aside. A first measurement of
+  stage 1 from its commit, at loads 6.1 to 9.4, was set aside too: its eight callers at 1 ms
+  straight spread 29% (its first run, at a load spike, fell 22% under the median), so the
+  baseline would have held that figure to nothing, where it must hold every eight-caller figure
+  at 1 and 5 ms (`tests/test_bench_chain.py`). Two measurements of stage 1 taken before the
+  re-check, of its tree before it was committed, are replaced: one of 5 runs at loads 4.7 to
+  6.2, whose install's shape was 32 callers on 36 slots (RC-19), its figures at 1 and 5 ms 0.3
+  to 3.9% higher than these for eight callers and 7 to 11% for one; and a first, set aside at
+  loads 6.0 to 17.0, its figures at 1 ms spreading 12 to 24%. Medians of the runs; the lock's
+  hold at the median, timed for both from the lock's answer to `COMMIT`'s
+  (`tests/support/round_trips.py`); and its share of each second:
+
+  | Setting (straight) | Decisions a second, main / stage 1 | Lock held, ms | Lock's share |
+  |---|---|---|---|
+  | 0 ms, 1 caller | 76.6 / 93.4 (1.22 times) | 3.96 / 1.24 | 0.31 / 0.12 |
+  | 0 ms, 8 callers | 178.5 / 215.3 (1.21) | 5.32 / 2.53 | 0.97 / 0.57 |
+  | 0 ms, 28 callers: the install's shape | 176.3 / 211.5 (1.20); p95 176.5 / 148.3 ms | 5.35 / 2.64 | 0.97 / 0.59 |
+  | 0 ms, 8 callers over 2 processes | 194.2 / 328.7 (1.69) | 4.98 / 2.11 | 0.98 / 0.73 |
+  | 1 ms, 1 caller | 17.5 / 22.4 (1.28) | 20.37 / 3.73 | 0.35 / 0.09 |
+  | 1 ms, 8 callers | 57.6 / 150.2 (2.61); p95 146.6 / 63.5 ms | 16.84 / 2.66 | 0.99 / 0.43 |
+  | 1 ms, 8 callers over 2 processes | 57.9 / 218.5 (3.78) | 16.95 / 2.67 | 0.99 / 0.61 |
+  | 5 ms, 1 caller | 5.3 / 7.2 (1.36) | 69.43 / 9.43 | 0.37 / 0.07 |
+  | 5 ms, 8 callers | 14.3 / 41.7 (2.91); p95 561.3 / 227.3 ms | 67.55 / 7.23 | 0.97 / 0.31 |
+  | 5 ms, 8 callers over 2 processes | 14.6 / 70.0 (4.81) | 67.59 / 6.89 | 0.99 / 0.49 |
+
+  Through PgBouncer stage 1's figures follow straight's: within 1.3% at 5 ms, 2 to 4% under at
+  1 ms, and from 9% under to 0.5% over at 0 ms, where main's are 10 to 19% under. The install's
+  shape there: 157.9 / 212.6 (1.35 times; p95 195.7 / 145.4 ms); two processes, 55.5 / 210.0 at
+  1 ms (3.79) and 14.4 / 69.4 at 5 ms (4.81). What they say:
+
+  - **The lock no longer binds.** Main held it 97 to 99% of each second wherever callers
+    overlapped, stage 1 31 to 73%. It holds it for one round trip and the work between the
+    read's answer and the write's sending: 1.24 ms alone at 0 ms and 2.1 to 2.8 ms with others
+    at 0 and 1 ms (the thread that holds it shares the process's interpreter, Context's
+    pattern), 6.9 to 7.2 ms at 5 ms (main's 67.6 to 68.6).
+  - **At a distance the readers and the callers bind, not the lock.** A decision makes 19 round
+    trips, 18 of them outside the lock. At 5 ms one process's 4 readers allow about 45 decisions
+    a second (Context), and one process recorded 41.7; over two, each of the 8 callers waits
+    about 112 ms a decision (its median), so they can make about 71 a second, and recorded 70.0,
+    the lock held 49% of each second. Point 1's larger multiples (5.3 to 10.6 times) were
+    measured with 4 processes of 16 callers, which this bench does not run; with its 8 callers it
+    measured 2.6 to 4.8 times main.
+  - **At the install's shape the process binds.** 1.20 times main straight and 1.35 through
+    PgBouncer, each p95 lower (176.5 to 148.3 ms; 195.7 to 145.4), where point 1's prototype
+    recorded its p95 rising. The prototype's 1.39 to 1.42 times were of a lower "today" (138.8 a
+    second; the engine's main recorded 176.3 here) and of a hold read at the server, 1.40 to
+    1.46 ms, 27 to 28% of each second. The engine's, timed on the client, is 2.64 ms, 59%, and
+    1.24 ms alone, where the prototype's was 0.5 to 0.8: more than the clocks' difference (the
+    answer's way back, under the 0.3 ms round trip) explains, so the engine does more between
+    the read's answer and the write's sending (its events hashed, its rows laid out and their
+    values adapted, in Python), while its callers' threads share one interpreter. Two processes
+    went to 328.7 a second, holding it 73% of each second.
+  - **A lone decision gains.** 1.22 times at 0 ms, 1.28 at 1 ms and 1.36 at 5 ms (p95 204.3 to
+    150.3 ms): 10 fewer round trips on the bench's route (signed in, `encrypt`, AUTO: 29 to 19).
+
+  `tests/baselines/bench_chain.json` is stage 1's five runs, from its commit (`machine.commit`
+  `4cff2187`, `dirty` false: RC-22). Each figure at 1 and 5 ms is held to its runs' spread: at
+  5 ms eight callers to a fall of 5 to 7% and one caller to 10 to 12%, at 1 ms eight callers to
+  9 to 15%; one caller at 1 ms is reported only (RC-18; `tests/baselines/README.md`).
+
+### The re-check of the build
+
+Once stage 1 was built, an engineer who wrote none of it reviewed the branch, measuring on
+`mendari-pg-test` with scripts of their own: 1 High, 3 Medium, 13 Low and 5 Nit findings, two of
+them one (RC-5 and RC-16). Each finding, and what was done. Each fix has a test that fails
+without it: every fix was taken back alone (its code as before, or a mutant of it), and its
+test run, and failed, 22 times of 22 over 19 findings (RC-1, RC-3 and RC-11 two ways, RC-9
+three); the ratchet's 20 sites failed with the kept head taken away. RC-8's trial is a test of
+its own, and RC-21 a rebase. "In part" says what was not done, and why.
+
+| # | Severity | Finding | Done |
+|---|---|---|---|
+| RC-1 | Medium | A try the lock refused added nothing to the access line: a request refused every time had no `lock_wait_ms`, and point 5's trigger read low exactly when the lock shed work | A session the lock refused counts, with the wait it was given and no hold, on both databases (`LockTimes`); `tests/test_lock_times.py`, and the line of a request whose first tries were refused (`tests/test_security_log.py`) |
+| RC-2 | Low | A cut write's hold was the client's, the look-up's time with it (a second's look-up read as a second's hold, measured) | A write whose answer was cut counts its wait and no hold, which the client cannot know; the histogram is given only a hold that is known |
+| RC-3 | Low | A statement after `commit_with` ran on Postgres outside the transaction and the lock, and on SQLite joined the transaction, which a later raise rolled back | Nothing runs on a session after `commit_with`, on either database (`RuntimeError`), and SQLite's commits there, as Postgres's does, so that nothing raised after it takes the write back |
+| RC-4 | Nit | The registry's own lock was timed as the chain's | Only the audit store's backend times its lock (`connect`'s `times_lock`) |
+| RC-5, RC-16 | Nit, Low | `_unanswered` said a connection the client had closed is no cut, and its test pinned an exception psycopg does not raise for one | psycopg 3.3 says "the connection is closed" with an `OperationalError` and no SQLSTATE, which nothing in the error tells from a lost connection: `commit_with` asks whether its connection is closed before it sends anything (`StoreBusy`, nothing looked up), and the test takes psycopg's own error from a closed connection ("What is a cut", above) |
+| RC-6 | Nit | No test of the write's own watchdog | A relay lets the write and `COMMIT` through and freezes what follows: the client ends the round trip at two statements' bounds and looks the write up, committed or refused at its commit (`tests/test_client_bounds.py`) |
+| RC-7 | Nit | `db.commit.sent` was reached before a large write had left (4 MiB and more still in libpq's buffer) | The rest is sent before the fail point ("Where `db.commit.sent` is", above); an 8 MiB write commits while it holds |
+| RC-8 | High | The hosted pooler's trial, which point 2 asks before stage 1 ships, was not run, and merging ships it | In part. The trial is a script, `scripts/trial_pooler.py`, run through PgBouncer here (`tests/test_trial_pooler.py`, and by hand: every step `ok`); the owner runs it against the pull request's Neon preview branch before stage 1 is merged ("Through PgBouncer", above). Not run here: stage 1 was built on a machine with neither the owner's credentials nor the preview's deployment |
+| RC-9 | Medium | No test held the two round trips' client bounds (two mutants survived) | The opening round trip, a lock held 2 s and a read of 2 s, waited for past one statement's bound and the margin, never cut; the write ended at two statements' bounds, never at one's nor never; and the guide's figures held to the code's |
+| RC-10 | Medium | No Postgres test of the access line's lock figures (a mutant that read the client's clock survived) | On Postgres the wait and the hold are the server's: a read of 300 ms under the lock is in the hold and not the wait, and a second's pause after the commit in neither; and the line's figures are the session's |
+| RC-11 | Low | Any unique violation was read back, and a read back that stayed busy raised `StoreBusy`, a 503 for a decision that may be kept | Only a refusal of the decision's own `decisions` row is read back (the table its report names); one that cannot be read back leaves the refusal standing (point 3) |
+| RC-12 | Low | The kept head lowered other sites of the ratchet, which stayed at main's figures | 20 sites lowered ("The ratchet", above); with the kept head taken away, the check fails at each |
+| RC-13 | Low | The write's end was stamped before its other inserts ran (a sibling's 300 ms left out, measured) | The statement's main query reads how many rows each insert wrote, the last insert's first, then the server's clock (`_written_with`): the end once every insert has run, with or without rows returned; Postgres runs the inserts in that order, the order property 1 and PF-8 hold |
+| RC-14 | Low | Payloads were made canonical under the lock, unlike point 2, unrecorded | Made before the lock, as point 2 says (`_prepared`, and the epoch's event in `_marking`), each checked there as chainable; under the lock, only hashed (`_hashed`) |
+| RC-15 | Low | Property 1's reference ran the new write's own helpers for notes, usage and chained rows | The reference holds main's own helpers (`4c39222c`), and a slip planted in each helper of the new write is caught |
+| RC-17 | Low | `bench_chain_ci.json` held main's figures | In part. Its round trips are stage 1's, the same on any machine, and a test holds both baselines' alike; its rates wait for the `round-trips` job's own runs of this branch, which only CI makes |
+| RC-18 | Low | One caller at 1 ms was held to a fall of 7%, from one measurement at a light load | Reported only, whatever one measurement's runs spread: it follows the machine's load (stage 1's runs of it spread 18 to 22% at loads 6 to 17, 7% at 4.7 to 6.2, 3 to 17% at 5.1 to 9.4) |
+| RC-19 | Low | The install's shape was 32 callers on 36 slots, which the install does not run | 28 callers on the install's own capacity ("The bench's install shape", above), measured again |
+| RC-20 | Low | The guide's §4 and §7 and the watchdog's docstring predated the look-up | §4 gives a decision's record its two bounds and the look-up, §7 every field of an access line, the docstring the look-up; tests hold §4's figures to the code's and §7's fields to a line's |
+| RC-21 | Low | The branch stood on `4c39222c`, and main had since added this record as proposed, and ADR-0034 | Rebased on `bd25a986`: this record as accepted, and `mkdocs.yml` with both |
+| RC-22 | Nit | The bench's `machine.commit` named main's commit for stage 1's figures | A measurement says whether its tree was its commit (`dirty`), and stage 1 was measured again from its own commit |
+
+One limit stands, as point 5 already conditions on it: the server's hold ends at the write's
+end, before `COMMIT`'s own work (the commit record's flush, c in point 1), after which the lock
+is let go. Where c is about 0, as on `mendari-pg-test`, the hold is the lock's; where a commit
+costs more, the lock is held c longer than the access line says, and c is measured where it is
+paid before the trigger is read (point 5).
 
 ## What the design reviews found
 
@@ -679,20 +951,24 @@ answer for a cut commit:
   decisions a second with stage 1 (196.0 against 138.8), its lock held 27% of each second where
   today it is held 95 to 96%, so a burst there no longer queues at the lock; each decision takes
   127.8 ms at the median against 228.4, though in the prototype the p95 rose, 396.2 ms against
-  259.2 (point 1), which the bench as built measures (point 6).
+  259.2 (point 1), which the bench as built measures (point 6). Built, with the 28 callers the
+  install admits at once, it measured 1.20 times main's (211.5 against 176.3; 1.35 times
+  through PgBouncer), the lock held 59% of each second where main's is held 97%, and the p95
+  lower, 148.3 ms against 176.5 ("What building it found").
 
 **Cost.**
 
 - **Stage 1:** the write path of `core/audit/_decisions.py`, `_chain.py`, `_notes.py` and
-  `_usage.py`'s day; in `core/db.py`, the read in `BEGIN`'s message, the write sent with `COMMIT`,
-  the look-up and the round trips' client bounds; one fail point, two planted faults, the round-trip
-  counter's pipeline mode, the pin's hook and two fields of the access line. No table, kind, key,
+  `_usage.py`'s day, laid out in a module of its own (`_write.py`); in `core/db.py`, the read in
+  `BEGIN`'s message, the write sent with `COMMIT`, the look-up and the round trips' client bounds;
+  one fail point, two planted faults, the round-trip counter's pipeline mode, the pin's hook, two
+  fields of the access line and a histogram. No table, kind, key,
   dependency or setting. Its risks: the one statement's correctness, which property 1 holds to
   main's path and PF-8 tests; the look-up's, which the cases of point 6 and PF-7 test; pipeline
   mode through the poolers, E3's trial; a role refused `pg_terminate_backend`, where a cut
   commit is answered as today; and the tail at the one-machine install's shape, whose p95 rose in
-  the prototype (point 1) and which the bench as built reports. The baselines it lowers are written
-  again and the simulator's seeds found again.
+  the prototype (point 1) and fell in the bench as built (148.3 ms against 176.5). The baselines
+  it lowers are written again and the simulator's seeds found again.
 - **The rest of E3:** E3's, with point 4's asks.
 - **Group commit:** its own record's, once its trigger is met.
 
@@ -701,7 +977,10 @@ answer for a cut commit:
 - Stage 1 delivers the survey's change 7 past its estimate: measured at 5.3 to 5.6 times today
   where the lock binds at 1 ms and 10.0 to 10.6 times at 5 ms, where the survey estimated 3 to 5
   times and the draft's form measured 2.8 to 4.0; at the one-machine install's shape it records
-  1.41 times today, and the lock is no longer what binds there.
+  1.41 times today, and the lock is no longer what binds there. Those are the prototype's, with
+  4 processes of 16 callers. Built, the bench, whose 8 callers run on one or two processes,
+  measured 2.6 to 4.8 times main at 1 and 5 ms, and 1.20 times at the install's shape (28
+  callers), where the lock is held 59% of each second.
 - Review item 3 holds: the chained write is rewritten once, by E3, whose first trial is stage 1,
   and E4 adds its conditions to that write. Nothing here departs from it.
 - Stage 1 holds the lock across one round trip. Statement 4's counter passes; its words are met
@@ -713,9 +992,10 @@ answer for a cut commit:
 - E4 designs its conditions as predicates on one read under the lock, applied to each decision of
   a list on its own.
 - Group commit waits for its trigger, and its design for the record of the wave that builds it.
-- The survey's "only route to about 100x" stays open: measured, stage 1 is worth 10.0 to 10.6
-  times at 5 ms and the function 8.9 to 31; modelled, a write in one round trip raises the lock's
-  ceiling about 170 to 220 times where c is about 0, and about 27 to 31 times where it is 2 ms.
+- The survey's "only route to about 100x" stays open: measured in the prototype, stage 1 is
+  worth 10.0 to 10.6 times at 5 ms and the function 8.9 to 31; modelled, a write in one round
+  trip raises the lock's ceiling about 170 to 220 times where c is about 0, and about 27 to 31
+  times where it is 2 ms.
 
 ## Not decided here
 

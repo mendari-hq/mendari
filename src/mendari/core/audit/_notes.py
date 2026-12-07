@@ -52,6 +52,21 @@ class _Notes(_Chain):
         self._refuse_plaintext(db)  # under `off` a note is kept as it is (on the open session)
         if self.phi.mode == "encrypt":
             self._refuse_retired(db)
+        row, note_ref = self._made_note(decision_id, event, text, note_id=note_id)
+        db.all(
+            "INSERT INTO notes (id, decision_id, event, org, created_at, sealed) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            row,
+        )
+        return note_ref
+
+    def _made_note(
+        self, decision_id: str, event: str, text: str, *, note_id: str | None = None
+    ) -> tuple[tuple[str, str, str, str, str, str], dict[str, str]]:
+        """A note made to be kept, in no session: its `notes` row (`id`, `decision_id`,
+        `event`, `org`, `created_at`, `sealed`) and the `note_ref` its event chains. A
+        decision's record makes its notes so before the chain's lock (ADR-0033); the write's
+        refusals are its own (`_keep_note`, `_Decisions._write`)."""
         note_id = note_id or str(ids.uuid4())
         salt = ids.token_bytes(SALT_BYTES)
         body = {"salt": base64.b64encode(salt).decode(), "text": text}
@@ -60,12 +75,9 @@ class _Notes(_Chain):
             if self.phi.mode == "encrypt"
             else _canonical(body)
         )
-        db.all(
-            "INSERT INTO notes (id, decision_id, event, org, created_at, sealed) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (note_id, decision_id, event, tenancy.current() or tenancy.DEFAULT_ORG, _now(), sealed),
-        )
-        return {"id": note_id, "sha256": _commitment(salt, text)}
+        org = tenancy.current() or tenancy.DEFAULT_ORG
+        row = (note_id, decision_id, event, org, _now(), sealed)
+        return row, {"id": note_id, "sha256": _commitment(salt, text)}
 
     def _note_body(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
         """A kept note's `{salt, text}`; None when sealed under a key this deployment does not

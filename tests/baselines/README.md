@@ -51,15 +51,28 @@ least 5%; one whose runs spread wider than 15% is not steady, and is reported on
 figures are. A check measures the median of three runs, so that one run's dip on a shared
 machine is not read as the code's.
 
-- **This machine** (`bench_chain.json`: five runs taken apart over 26 minutes at a load of 2 to
-  7, by fix 10, merged again by fix 11 with each figure's own tolerance). At 1 ms the eight-caller
-  figures, which the chain's lock bounds, pass a fall of 6% and 7% straight, 5% through
-  PgBouncer; at 5 ms the eight-caller figures 7%, one caller 10% straight and 11% through
-  PgBouncer. One caller at 1 ms (its runs 22% and 24% apart) is reported only.
+- **This machine** (`bench_chain.json`: ADR-0033's stage 1, one measurement of five runs,
+  `--runs 5`, from its own commit with the tree clean (`machine.dirty`), over 17 minutes at a
+  load of 5.1 to 8.3 on 2026-12-06, with the one-machine install's shape at 0 ms: 28 callers on
+  the install's own capacity). Every eight-caller figure at 1 and 5 ms is held, as a baseline
+  must hold it, so a measurement that leaves one reported only is set aside: the first from the
+  commit, at loads of 6.1 to 9.4, whose eight callers at 1 ms straight spread 29% (one run, at
+  a load spike, fell 22%). Two measurements of the tree before it was committed are replaced
+  too, one of them set aside at loads of 6 to 17, where it spread up to 24% at 1 ms. At 5 ms
+  eight callers pass a fall of 5% to 7% (their runs 0.9% to 6.6% apart) and one caller 12%
+  straight and 10% through PgBouncer; at 1 ms eight callers pass 9% to 15% (8.6% to 14.6%
+  apart), and one caller is reported only (`REPORTED_ONLY`: it follows the machine's load).
+  Main's before it: five runs taken apart over 26 minutes at a load of 2 to 7 (fix 10, merged
+  again by fix 11).
 - **CI** (`bench_chain_ci.json`: nine runs of the `round-trips` job on this branch's code, merged
   with `--floor 0.13`). At 5 ms every figure passes a fall of 13%: its nine runs agree within 4%
   to 8%, but a day's twenty measurements of the job, every branch's, spread up to 12.1% at 5 ms,
   since each run is a different runner. At 1 ms no figure is held: on four processors its runs
   spread 17% to 28% (up to 55% over the twenty), and are reported. So CI catches a change that
   slows the chain's lock by more than 13% at 5 ms; this machine's check, the smaller ones and
-  those at 1 ms.
+  those at 1 ms. Its round trips are ADR-0033's stage 1's: a decision's are the same on any
+  machine, so the two files hold the same counts, row by row (`tests/test_bench_chain.py`), and
+  CI fails a round trip that comes back; they were tightened by hand to this machine's, as a
+  ceiling is. Its decisions a second are still main's before stage 1, without the install's
+  shape, until the job's own runs of stage 1 are merged into it: until then CI lets stage 1's
+  rate fall back as far as main's, and only this machine's check holds it.

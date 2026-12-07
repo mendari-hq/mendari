@@ -79,7 +79,7 @@ MADE: dict[tuple[str, str], str] = {
     ("hub/site_reports.py", "accept_submission"): "an id",
     ("hub/sites.py", "register_site"): "an id",
     ("server/scheduled_routes.py", "monitor_each_organization"): "a run's id",
-    ("core/audit/_notes.py", "_keep_note"): "a note's salt",
+    ("core/audit/_notes.py", "_made_note"): "a note's salt",
     ("core/written.py", "record_grades"): "a salt",
     ("core/phi.py", "seal_with"): "a nonce",
     ("core/session_seal.py", "seal"): "a nonce",

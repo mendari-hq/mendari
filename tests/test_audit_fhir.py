@@ -365,8 +365,10 @@ NOT_ON_A_DECISION = {
 
 def recorded_kinds() -> set[str]:
     """Every event kind the code chains, by its literal at each call, by position or as
-    `event=`. Only `_append` (to `_append_many`) and `record_event` (to `_append`) pass their
-    caller's on; any other call without a literal fails here."""
+    `event=`: to `_append`, `_append_many` and `record_event`, and to `_chained`, which lays an
+    event out to be chained later in its write (a decision's record, ADR-0033). Only `_append`
+    (to `_append_many`) and `record_event` (to `_append`) pass their caller's on; any other call
+    without a literal fails here."""
     recorded: set[str] = set()
     passing_on = {("_append", "_append_many"), ("record_event", "_append")}
     for path in (ROOT / "src" / "mendari").rglob("*.py"):
@@ -380,7 +382,9 @@ def recorded_kinds() -> set[str]:
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
-            position = {"_append": 2, "_append_many": 1, "record_event": 1}.get(node.func.attr)
+            position = {"_append": 2, "_append_many": 1, "record_event": 1, "_chained": 0}.get(
+                node.func.attr
+            )
             if position is None:
                 continue
             named = [keyword.value for keyword in node.keywords if keyword.arg == "event"]

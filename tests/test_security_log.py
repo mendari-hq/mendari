@@ -11,6 +11,9 @@ import io
 import json
 import logging
 import os
+import sqlite3
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -24,13 +27,22 @@ from fastapi.testclient import TestClient
 from mendari import AuditStore
 from mendari import alerts as alerts_module
 from mendari.alerts import AlertSettings
+from mendari.core import failpoints
 from mendari.core.decision import Decision
 from mendari.server import app as app_module
 from mendari.server import security_log, smart_routes
 from mendari.server.app import create_app, quota_alert
 from mendari.server.security_log import FIELDS, InternalError
 from mendari.standards.fhir_client import FhirClient, GuardedHttp
-from tests.conftest import HASH_KEY_B64, encrypt_mode, hosted, message, security_lines, signed_in
+from tests.conftest import (
+    HASH_KEY_B64,
+    encrypt_mode,
+    hosted,
+    message,
+    postgres_target,
+    security_lines,
+    signed_in,
+)
 from tests.support.platform import (
     SMART_APP,
     SMART_CLIENT,
@@ -150,6 +162,111 @@ def test_every_response_carries_a_request_id_and_errors_repeat_it(
         missing.headers["x-request-id"],
         fhir.headers["x-request-id"],
     ]
+
+
+def test_an_access_line_says_how_long_its_request_waited_for_and_held_the_chain_s_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ADR-0033: the chain's lock as the request's exclusive sessions waited for it and held
+    it, summed, in milliseconds, numbers only; a request that took no exclusive session says
+    neither. A log drain can sum them with no SDK."""
+    client = TestClient(create_app(db_path=tmp_path / "a.db"))
+    capsys.readouterr()
+    client.post(DECIDE, json=message("Synthetic: a refill of my inhaler, please."))
+    client.get("/api/no/such/route")
+    decided, missing = [line for line in logged(capsys) if line["event"] == "request"]
+    assert decided["status"] == 200 and missing["status"] == 404
+    assert isinstance(decided["lock_wait_ms"], float) and decided["lock_wait_ms"] >= 0
+    assert isinstance(decided["lock_held_ms"], float) and decided["lock_held_ms"] > 0
+    assert "lock_wait_ms" not in missing and "lock_held_ms" not in missing
+
+
+GUIDE = Path(__file__).resolve().parents[1] / "docs" / "deploying-with-phi.md"
+
+
+def test_the_guide_names_every_field_an_access_line_carries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The deployment guide's §7 is what a log parser is written from: its access line's bullet
+    names, by its key, each field a request's access line carries, the chain's lock's two
+    among them (ADR-0033, point 5's trigger is read from them)."""
+    client = TestClient(create_app(db_path=tmp_path / "a.db"))
+    capsys.readouterr()
+    client.post(DECIDE, json=message("Synthetic: a refill of my inhaler, please."))
+    (line,) = [line for line in logged(capsys) if line["event"] == "request"]
+    assert {"lock_wait_ms", "lock_held_ms"} <= set(line)
+    logs = GUIDE.read_text(encoding="utf-8").split("\n## 7. Logs\n", 1)[1]
+    bullet = logs[logs.index("- **One access line per request**") :]
+    bullet = bullet[: bullet.index("\n- **")]
+    unnamed = sorted(key for key in line if key != "event" and f"`{key}`" not in bullet)
+    assert unnamed == [], f"§7's access line does not name {unnamed}"
+
+
+def test_an_access_line_s_lock_wait_holds_each_try_the_lock_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another writer holds the database's lock for 1.5 s from the record's start, past the
+    lock's bound (0.3 s): the record's tries are refused and tried again until it is let go,
+    and the line's wait holds each refused try's, never the last try's alone (point 5's
+    trigger reads the wait beside the hold)."""
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
+    path = tmp_path / "a.db"
+    client = TestClient(create_app(db_path=path))
+    client.post(DECIDE, json=message("Synthetic: a refill of my inhaler, please."))
+    capsys.readouterr()
+    held = threading.Event()
+
+    def another_writer() -> None:
+        other = sqlite3.connect(path, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        held.set()
+        time.sleep(1.5)
+        other.execute("ROLLBACK")
+        other.close()
+
+    started: list[bool] = []
+
+    def at_the_record(name: str, context: Any) -> None:
+        if not started:
+            started.append(True)
+            threading.Thread(target=another_writer, daemon=True).start()
+            assert held.wait(10)
+
+    with failpoints.install({"decision.record.before": at_the_record}):
+        answer = client.post(DECIDE, json=message("Synthetic: a refill of my tablets, please."))
+    assert answer.status_code == 200
+    (line,) = [line for line in logged(capsys) if line["event"] == "request"]
+    assert line["lock_wait_ms"] >= 290, line  # a refused try's bound at least
+
+
+def test_on_postgres_an_access_line_s_lock_figures_are_the_server_s(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """On Postgres the line's figures come from the server's own stamps (ADR-0033, point 2):
+    the server process half a second slow once the decision's write has committed (a busy
+    process) is no part of the hold, which the client's clock would count."""
+    with postgres_target() as url:
+        client = TestClient(create_app(db_path=url))
+        client.post(DECIDE, json=message("Synthetic: a refill of my inhaler, please."))
+        capsys.readouterr()
+        sent: list[bool] = []
+
+        def slow_once_committed(name: str, context: Any) -> None:
+            if sent:
+                sent.clear()
+                time.sleep(0.5)
+
+        with failpoints.install(
+            {
+                "db.commit.sent": lambda name, context: sent.append(True),
+                "db.commit.after": slow_once_committed,
+            }
+        ):
+            answer = client.post(DECIDE, json=message("Synthetic: a refill of my tablets."))
+        assert answer.status_code == 200
+        (line,) = [line for line in logged(capsys) if line["event"] == "request"]
+    assert 0 < line["lock_held_ms"] < 250, line
+    assert 0 <= line["lock_wait_ms"] < 250, line
 
 
 @pytest.mark.parametrize(

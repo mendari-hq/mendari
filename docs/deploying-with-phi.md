@@ -891,7 +891,9 @@ own settings then hold, or the old wait without end. A value that is not a numbe
 How to choose them:
 
 - **The lock's wait** (`MENDARI_DB_LOCK_WAIT_S`). A decision holds the chain's lock for a few
-  milliseconds (5 with the database on the same machine, 80 with it 5 ms away), so 5 s is a queue
+  milliseconds (about 2 with the database on the same machine, about 8 with it 5 ms away: one
+  round trip and the write,
+  [ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md)), so 5 s is a queue
   of hundreds of decisions. `store.busy` with `lock` in normal running says the database is far,
   or slow: measure before you raise it, and keep it below the idle bound.
 - **A statement and idle time** (`MENDARI_DB_STATEMENT_S`, `MENDARI_DB_IDLE_S`). No statement of a
@@ -954,7 +956,16 @@ which find a database host that is gone in about a minute; and each statement, `
 the wait for one ends (half a second at least, so that a connection that answers is never cut
 for a try begun close to its time), its connection closed under it: refused as busy
 (`store.busy`, `statement`, or `connection` for the check), or, for a `COMMIT`, an error whose
-outcome is unknown. A statement's bound off is off on the client too. These follow the
+outcome is unknown. A decision's record on Postgres is two round trips, each ended on the
+client 5 s past all the server may take for it
+([ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md)): the one that
+begins it, takes the chain's lock and reads, past the lock's wait and a statement's (40 s with
+the defaults); the one that writes it and commits, past two statements' (65 s). That write cut
+before its answer is looked up on another connection, by its transaction (10 s at most; a
+backend still running it is ended first, and waited for 2 s): committed, the decision is
+answered as recorded; aborted, nothing of it was kept, and it is tried again as on a busy
+database (below); not to be told, the error whose outcome is unknown, as a cut `COMMIT`'s. A
+statement's bound off is off on the client too. These follow the
 settings above and add none: a database URL that sets its own
 (`?keepalives_idle=60&connect_timeout=10`, or `PGCONNECT_TIMEOUT`) keeps them. A store's open
 reads its schema with the ordinary bounds, and takes the long read's (10 minutes) only for what
@@ -1216,10 +1227,19 @@ collector, journald) and keep it as your policy says; Mendari keeps no log table
 
 - **One access line per request** to `/api`, `/fhir`, `/cds-services`, `/auth` and `/smart`
   (`"event":"request"`), refused ones included, not `/api/health`, `/api/health/ready` (probes)
-  or static files: the method (`_OTHER` for one no server knows: a client may send any word
-  as a method), the route's template (`/api/audit/{decision_id}`, never the path or its query), the status,
-  the caller (`user:<hash>`, `key:<id>`, `client:<id>`, `open` or `anonymous`), its organization
-  and address, and the latency.
+  or static files: `ts`, `request_id`, the `method` (`_OTHER` for one no server knows: a client
+  may send any word as a method), the `route`'s template (`/api/audit/{decision_id}`, never the
+  path or its query), the `status` and its `outcome`, the caller as `actor` (`user:<hash>`,
+  `key:<id>`, `client:<id>`, `open` or `anonymous`), its organization (`org`) and address
+  (`ip`), and the latency (`latency_ms`). A request that asked for the audit chain's lock says
+  what it waited for it and held it, in milliseconds summed over its sessions (`lock_wait_ms`,
+  `lock_held_ms`, [ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md)): a
+  session the lock refused counts its wait and no hold, one whose write's answer was cut its
+  wait alone, and the agent registry's own lock none. On SQLite the registry writes to the
+  engine's file and takes the same database-wide write lock (`BEGIN IMMEDIATE`), so there the
+  figures are the audit store's share of that lock: the registry's holds count nowhere, and
+  under a burst of publishes or claims the wait can look large beside the hold. A log drain
+  sums them into the lock's share of each second across every instance.
 - **Security events**, each with a fixed `reason` code: `auth.signin.ok|refused`,
   `auth.logout`, `auth.credential.refused`, `auth.permission.refused`, `auth.origin.refused`
   (a request another site started, §2), in memberships mode `auth.organization.selected` (a
@@ -1306,7 +1326,13 @@ the process's before the server starts, as your SDK's documentation says
   `mendari.provider.calls` (by agent, slot, variant, and `ok` or the failure's code, an
   evaluation's calls included);
   `mendari.db.sessions` and `mendari.store.busy` (the waits on the database that ran out, by
-  the wait); and `mendari.decide.shed` (work that calls a model refused for want of a slot).
+  the wait); `mendari.db.lock_held_ms` (how long each exclusive session of the audit store held
+  the audit chain's lock, by the database's kind: the server's own times where a decision's
+  record gives them, and nothing for a session the lock refused or whose write's answer was
+  cut, [ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md)); and
+  `mendari.decide.shed` (work that calls a model refused for want of a slot). Each access line
+  of the security log also says what its request waited for that lock and held it
+  (`lock_wait_ms`, `lock_held_ms`), which needs no SDK.
 - **What they carry** is two allow-lists of attribute names, and values from Mendari's own
   vocabulary or from what you set up: a method, a route's template, a status, an outcome, a
   priority, a slot, a variant, a failure's code, the database's kind, an agent's id and version,

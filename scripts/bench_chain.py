@@ -18,9 +18,17 @@ every decision is automated, as a deployment's are, and measures:
   and its commit, on a warm server and one caller: counted in the server
   (`tests/support/round_trips.py`) and, where a proxy is in the way, on the wire as well;
 - with **1 caller and with 8**: decisions a second, each caller's latency (p50, p95), how long
-  the chain's lock is held, how long a writer waits for it (the statement that takes it), and
-  how long a session waits for one of the pool's connections;
-- with 8 callers over **2 processes** as well.
+  the chain's lock is held, how long a writer waits for it (the statement that takes it), how
+  long a session waits for one of the pool's connections, and the lock's share of each second
+  (the holds summed over the time measured);
+- with 8 callers over **2 processes** as well;
+- at 0 ms, the **one-machine install's shape** (`deploy/site`: one engine with its defaults):
+  one process and as many callers as its decide calls run at once (`INSTALL_CALLERS`: the work
+  at once, `MENDARI_MAX_DECISIONS`, 32, less the 4 slots CDS Hooks keep, `server/capacity.py`;
+  one more is refused at once, `decide.shed`), its p95 and the lock's share of each second
+  beside its rate (ADR-0033, point 6). The servers run the install's own settings of the work
+  at once (`server_settings` sets none). Reported, never held: at 0 ms the figures follow the
+  machine's load.
 
 **The delay** is a proxy's (`tests/support/delay_proxy.py`), added once to every round trip, in
 a process of its own. It is measured, never assumed: `round trip` in the table is what one
@@ -45,7 +53,8 @@ held to its own runs' spread in the baseline (`figure_tolerance`: re-check 8, N8
 figure was held to the widest spread of any, and the eight-caller figures, which measure the
 chain's lock, could fall a fifth and pass), at least `MIN_TOLERANCE`; a figure whose runs spread
 wider than `STEADY_SPREAD` is not steady, and is reported only, as the 0 ms ones are, where the
-figure follows the machine and its load. `--tolerance` holds every figure at 1 and 5 ms to the
+figure follows the machine and its load, and as one caller at 1 ms is however steady one
+measurement's runs were (`REPORTED_ONLY`). `--tolerance` holds every figure at 1 and 5 ms to the
 one given instead. `round trip` tells a busy machine from a slow change: when one round trip
 takes much longer than the baseline's on the same path, the machine is the cause.
 
@@ -95,6 +104,9 @@ from tests.support import round_trips  # noqa: E402
 from tests.support.delay_proxy import Proxy, proxy  # noqa: E402
 from tests.support.round_trips import SessionTrips  # noqa: E402
 
+from mendari.server.capacity import cds_slots  # noqa: E402
+from mendari.settings import DEFAULT_MAX_DECISIONS  # noqa: E402
+
 FORMAT = "mendari-bench-chain/1"
 AGENT = "mendari/portal-message-agent"
 DECIDE = f"/api/agents/{AGENT}/decide"
@@ -103,6 +115,11 @@ ROUTINE = "ex-01"  # a routine refill: automated when a live agent service answe
 DELAYS_MS = (0.0, 1.0, 5.0)
 CALLERS = (1, 8)
 PROCESSES = (1, 2)
+# The one-machine install's shape (deploy/site/docker-compose.yml, its defaults): one process,
+# the database 0 ms away, and as many callers as its decide calls run at once: the work at once
+# (MENDARI_MAX_DECISIONS) less the slots CDS Hooks keep (`server/capacity.py`), 28; the 29th is
+# refused at once. Reported only.
+INSTALL_CALLERS = DEFAULT_MAX_DECISIONS - cds_slots(DEFAULT_MAX_DECISIONS)
 # Decisions made before any is measured, on each server: its pool's connections, what it reads
 # once. Then the decisions counted one by one for their round trips.
 WARM, COUNTED = 6, 5
@@ -115,6 +132,11 @@ BASELINE_RUNS = 5
 MIN_TOLERANCE = 0.05
 # A figure whose runs spread wider than this about their median is not steady: reported only.
 STEADY_SPREAD = 0.15
+# Figures reported only however steady one measurement's runs were, as (delay in ms, callers):
+# one caller at 1 ms waits on its own work as long as on the delay, so it follows the machine's
+# load. Main's measurements of it spread 22% and 24%; stage 1's 18% to 22% at loads of 6 to 17,
+# 7% at 4.7 to 6.2, and 3% to 17% at 5.1 to 9.4 (ADR-0033's re-check, RC-18).
+REPORTED_ONLY = frozenset({(1.0, 1)})
 # A measurement of fewer runs is no baseline; held to as one all the same, it allows this much.
 TOLERANCE = 0.15
 # How many runs `--check` measures, unless `--runs` says: their medians are held to the baseline.
@@ -427,6 +449,9 @@ def _load(
     took = sorted(latency for each in latencies for latency in each)
     taken = [server.take() for server in servers]
     held = sorted(value for each in taken for value in each["held"])
+    # The chain's lock is held by one session at a time: its holds summed, over the time
+    # measured, are the share of each second it was held.
+    lock_share = round(sum(held) / elapsed, 3) if elapsed > 0 else 0.0
     lock_wait = sorted(value for each in taken for value in each["lock_wait"])
     queued = sorted(value for each in taken for value in each["queued"])
     return {
@@ -437,10 +462,19 @@ def _load(
         "lock_held_ms": _spread_ms(held),
         "lock_wait_ms": _spread_ms(lock_wait),
         "pool_wait_ms": _spread_ms(queued),
+        "lock_share": lock_share,
         "round_trips_per_decision": round(
             sum(each["round_trips"] for each in taken) / max(1, len(took)), 2
         ),
     }
+
+
+def callers_of(processes: int, delay_ms: float) -> tuple[int, ...]:
+    """The numbers of callers a setting measures: 1 and 8 on one process, 8 on two, and on one
+    process with no delay the one-machine install's shape as well (`INSTALL_CALLERS`)."""
+    if processes > 1:
+        return CALLERS[-1:]
+    return CALLERS + (() if delay_ms else (INSTALL_CALLERS,))
 
 
 def _percentile(ordered: Sequence[float], part: float) -> float:
@@ -530,7 +564,7 @@ def _measure(
                     row["round_trips"] = min(counted, key=lambda each: each["decision"])
                 if wire is not None:
                     wire.reset()  # what it adds, over this row's callers alone
-                for callers in CALLERS if processes == 1 else CALLERS[-1:]:
+                for callers in callers_of(processes, delay_ms):
                     row["callers"][str(callers)] = _load(servers, key, body, callers, seconds)
                 if wire is not None:
                     added = wire.counts().added
@@ -541,15 +575,36 @@ def _measure(
 
 
 def _machine() -> dict[str, Any]:
-    commit = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True
-    ).stdout.strip()
+    """What measured: the machine, and the code, as the commit checked out and whether the
+    tree's tracked files differ from it (`dirty`: then the commit is not what was measured)."""
+
+    def git(*arguments: str) -> str:
+        return subprocess.run(
+            ["git", *arguments], cwd=ROOT, capture_output=True, text=True
+        ).stdout.strip()
+
     return {
         "system": f"{platform.system()} {platform.release()} {platform.machine()}",
         "cpus": os.cpu_count(),
         "python": platform.python_version(),
         "psycopg": psycopg.__version__,
-        "commit": commit,
+        "commit": git("rev-parse", "--short", "HEAD"),
+        "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+    }
+
+
+def server_settings() -> dict[str, str]:
+    """What every server measured is given, beside its agent service: sign-in, PHI mode
+    `encrypt` with keys of its own, and rate limits nobody reaches. Nothing of the work it runs
+    at once (`MENDARI_MAX_DECISIONS`, `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS_PER_ORG`): those
+    stay the install's defaults, which `INSTALL_CALLERS` follows."""
+    return {
+        "MENDARI_OIDC_ISSUER": "https://idp.example.org",
+        "MENDARI_OIDC_CLIENT_ID": "mendari",
+        "MENDARI_PHI_MODE": "encrypt",
+        "MENDARI_PHI_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "MENDARI_INPUT_HASH_KEY": base64.b64encode(os.urandom(32)).decode(),
+        "MENDARI_RATE_LIMITS": RATE_LIMITS,
     }
 
 
@@ -562,15 +617,7 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
     load: list[list[float]] = []  # the machine's one-minute load as each run began and ended
     with tempfile.TemporaryDirectory(prefix="mendari-bench-") as folder, ExitStack() as stack:
         logs = Path(folder)
-        env = {
-            "MENDARI_OIDC_ISSUER": "https://idp.example.org",
-            "MENDARI_OIDC_CLIENT_ID": "mendari",
-            "MENDARI_PHI_MODE": "encrypt",
-            "MENDARI_PHI_KEY": base64.b64encode(os.urandom(32)).decode(),
-            "MENDARI_INPUT_HASH_KEY": base64.b64encode(os.urandom(32)).decode(),
-            "MENDARI_RATE_LIMITS": RATE_LIMITS,
-            **stack.enter_context(_agent_service(logs)),
-        }
+        env = {**server_settings(), **stack.enter_context(_agent_service(logs))}
         for run in range(args.runs):
             if args.runs > 1:
                 print(f"-- run {run + 1} of {args.runs}")
@@ -627,18 +674,29 @@ def figure_tolerance(
     return max(floor, math.ceil(wide * 100 - 1e-9) / 100)
 
 
+def own_tolerance(
+    result: dict[str, Any], delay_ms: float, callers: int, got: dict[str, Any]
+) -> float | None:
+    """A baseline's own tolerance for one of its figures at 1 or 5 ms (`got`, under `callers`
+    callers, the database `delay_ms` away): `figure_tolerance`, or None, reported only, for a
+    figure in `REPORTED_ONLY` whatever its runs spread."""
+    if (float(delay_ms), int(callers)) in REPORTED_ONLY:
+        return None
+    return figure_tolerance(result, got, result["floor"])
+
+
 def held_by(result: dict[str, Any], given: float | None, floor: float | None = None) -> None:
     """Write a measurement's own tolerances, the ones it holds another to as a baseline: the one
     given for every figure (`tolerance`), else each figure's own at 1 and 5 ms (its `tolerance`:
-    `figure_tolerance`, None where it is reported only), none under `floor` (written as the
-    file's `floor`)."""
+    `own_tolerance`, None where it is reported only), none under `floor` (written as the file's
+    `floor`)."""
     result["tolerance"] = TOLERANCE if given is None else given
     result["floor"] = MIN_TOLERANCE if floor is None else floor
     for row in result["rows"]:
-        for got in row["callers"].values():
+        for callers, got in row["callers"].items():
             got.pop("tolerance", None)
             if given is None and float(row["delay_ms"]) in CHECKED_DELAYS_MS:
-                got["tolerance"] = figure_tolerance(result, got, result["floor"])
+                got["tolerance"] = own_tolerance(result, row["delay_ms"], int(callers), got)
 
 
 def tolerance_of(
@@ -704,7 +762,7 @@ def merge(taken: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 HEAD = (
     "target  delay  added  round trip  proc  round trips   callers  decisions/s    p50 ms    "
-    "p95 ms  lock held p50/p95  lock wait p50/p95  pool wait p50/p95"
+    "p95 ms  lock held p50/p95  lock wait p50/p95  pool wait p50/p95  lock share"
 )
 
 
@@ -731,7 +789,7 @@ def _show(row: dict[str, Any] | None) -> None:
         print(
             f"{lead}   {callers:>7}  {got['decisions_per_s']:11.1f}  {got['p50_ms']:8.1f}  "
             f"{got['p95_ms']:8.1f}  {pair('lock_held_ms')}  {pair('lock_wait_ms')}  "
-            f"{pair('pool_wait_ms')}",
+            f"{pair('pool_wait_ms')}  {got.get('lock_share', 0.0):10.3f}",
             flush=True,
         )
         lead = " " * len(lead)
@@ -767,10 +825,12 @@ def holds(baseline: dict[str, Any], given: float | None) -> list[str]:
             allowed = tolerance_of(baseline, got, given)
             name = f"{row['target']}, {row['delay_ms']:g} ms, {row['processes']} proc, {callers}"
             if allowed is None:
-                said.append(
-                    f"{name} caller(s): reported only (its runs spread wider than "
-                    f"{STEADY_SPREAD:.0%}: not steady)"
+                why = (
+                    "it follows the machine's load"
+                    if (float(row["delay_ms"]), int(callers)) in REPORTED_ONLY
+                    else f"its runs spread wider than {STEADY_SPREAD:.0%}: not steady"
                 )
+                said.append(f"{name} caller(s): reported only ({why})")
             else:
                 said.append(f"{name} caller(s): held, a fall of {allowed:.0%} passes")
     return said

@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
 from mendari.core import tenancy
-from mendari.core.db import Session
+from mendari.core.db import Insert, Session
 from mendari.core.phi import PhiMode, PhiPolicy
 from mendari.errors import MendariError, NoteError
 from mendari.server.app import create_app
@@ -440,10 +440,15 @@ class _Counted(Session):
         self.inner, self.seen = inner, seen
         self.kind = inner.kind
         self.exclusive = inner.exclusive  # the chain is appended to in an exclusive one only
+        self.heads = inner.heads  # the head its transaction read once (ADR-0033)
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         self.seen.append(sql)
         return self.inner.all(sql, params)
+
+    def commit_with(self, inserts: Sequence[Insert], returning: str) -> list[dict[str, Any]]:
+        self.seen.append(inserts[-1].sql())  # one statement of the caller's (ADR-0033)
+        return self.inner.commit_with(inserts, returning)
 
     def columns(self, table: str) -> set[str]:
         return self.inner.columns(table)

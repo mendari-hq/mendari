@@ -9,22 +9,28 @@ import json
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from mendari.core import actions, tenancy
-from mendari.core.audit._base import _canonical, _record, _scope, _sha_of_canonical
+from mendari.core import actions, clock, tenancy
+from mendari.core.audit._base import _canonical, _now, _record, _scope, _sha_of_canonical
+from mendari.core.audit._chain import _chainable, _hashed, _held
 from mendari.core.audit._notes import _Notes
 from mendari.core.audit._schema import (
     _PRIORITY_ORDER,
     _REVIEWABLE,
+    ENGINE_SCHEMA,
+    HASH_EPOCH,
+    KEYS_CHAIN,
     RESULT_EVENTS,
     TEXT_HELD,
     TEXT_RESOLVED,
 )
-from mendari.core.audit._usage import _add_usage
+from mendari.core.audit._usage import usage_rows
+from mendari.core.audit._write import Prepared, Written, inserts, opening_read
 from mendari.core.db import Session as _Session
-from mendari.core.db import repeatable
+from mendari.core.db import head_of, keep_head, read_back, repeatable, unique_violation, wrote
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
+from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
-from mendari.errors import InputRefused
+from mendari.errors import InputRefused, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
@@ -79,7 +85,44 @@ class _Decisions(_Notes):
         The texts the agent wrote (`result.outputs`) are kept the same way, and only for a
         decision that awaits review (ADR-0027): one `output.held` each, before the actions, by
         the output's name in sorted order, the text its note. A decision that waits for nobody
-        (AUTO, BLOCK) chains and keeps nothing of its texts."""
+        (AUTO, BLOCK) chains and keeps nothing of its texts.
+
+        Written in two round trips (ADR-0033): what does not depend on the chain's head is made
+        before its lock (`_prepared`); the lock's own message reads the head and the facts the
+        write depends on (`_opening_read`); and one statement writes every row, sent with
+        `COMMIT` (`_write`), so the lock is held for that round trip. A try that meets the
+        decision an earlier try recorded (a unique key's refusal of its `decisions` row, the
+        stored record the same) is answered as recorded (`_recorded_already`); any other
+        refusal, or one whose record cannot be read back, is raised as it is."""
+        prepared = self._prepared(result, inputs, store_input=store_input)
+        epoch = self._unremembered_epoch()
+        marking = self._marking(epoch)
+        reads = self._opening_read([prepared], epoch)
+        try:
+            with self._db.session(exclusive=True, reads=reads) as db:
+                written = self._write(db, [prepared], epoch=epoch, marking=marking)
+        except Exception as error:
+            if not (unique_violation(error, "decisions") and self._recorded_already(prepared)):
+                raise
+            wrote()  # an earlier try's commit, found: the request kept it
+            return
+        if written.epoch is not None:  # committed: this process need not look again
+            self._hash_epoch = written.epoch
+
+    def _prepared(
+        self,
+        result: DecisionResult,
+        inputs: Mapping[str, Any],
+        *,
+        store_input: Literal["full", "hash"],
+    ) -> Prepared:
+        """What a decision's record writes that does not depend on the chain's head, made
+        before its lock, in the caller's thread and context (ADR-0033): its row, its record's
+        canonical text and digest, its events' canonical payloads in the order they are
+        chained, its notes (ids, salts, sealed bodies), its sealed input, its usage, and which
+        of the store's facts its write depends on. Refused here, before anything is written,
+        as today: an input nested too deep, plaintext a protected database would keep, and an
+        event that may not be chained (`_chainable`)."""
         from mendari.core.decision import kept_as_json  # here: decision's imports load this module
 
         if too_deep(inputs):  # the last place before a record is written, whoever calls it
@@ -94,112 +137,180 @@ class _Decisions(_Notes):
         evidence = {} if in_record else _take_evidence(record)
         status = "pending" if result.outcome.value in _REVIEWABLE else "not_required"
         org = tenancy.current() or tenancy.DEFAULT_ORG  # the row's, and its events' when bound
-        # Serialised once, before the chain's lock: the row keeps these bytes and the chained
-        # digest is of them (`verify` hashes the row's text the same way).
+        # Serialised once: the row keeps these bytes and the chained digest is of them (`verify`
+        # hashes the row's text the same way).
         kept_record = _canonical(record)
-        with self._db.session(exclusive=True) as db:
-            if in_record:
-                self._refuse_plaintext(db)
-            if keep and self.phi.mode == "encrypt":
-                self._refuse_retired(db)
-            epoch = self._mark_hash_epoch(db) if self.phi.hash_key else None
-            workflow_run_id = None if result.workflow_run is None else result.workflow_run.id
-            after_ids = (
-                None if result.workflow_run is None else _canonical(list(result.workflow_run.after))
+        digest = _sha_of_canonical(kept_record)
+        workflow_run_id = None if result.workflow_run is None else result.workflow_run.id
+        after_ids = (
+            None if result.workflow_run is None else _canonical(list(result.workflow_run.after))
+        )
+        held_from = None if result.held_from is None else result.held_from.value
+        decision = (
+            result.id,
+            result.created_at,
+            result.agent_id,
+            result.agent_version,
+            result.outcome.value,
+            result.recommendation,
+            result.priority.value,
+            result.confidence,
+            result.latency_ms,
+            result.cost_usd,
+            kept_record,
+            status,
+            org,
+            int(result.rejected),
+            len(result.errors),
+            workflow_run_id,
+            after_ids,
+            result.agent_digest,
+            held_from,
+        )
+        created: dict[str, Any] = {"record_sha256": digest}
+        requester = tenancy.requester()
+        # Who asked: with sign-in on, and in open mode for a CDS client's verified token
+        # (`cds <id>`, LP-23b); never anyone else in open mode.
+        if requester is not None:
+            created["requested_by"] = requester
+        events: list[tuple[str, dict[str, Any]]] = [
+            self._chained("decision.created", self._bound(created, org))
+        ]
+        notes: list[tuple[Any, ...]] = []
+
+        def kept_note(event: str, text: str | None) -> dict[str, str] | None:
+            # A text or arguments apart from the chain, as a note, exactly when the decision's
+            # input is kept (`_keep_note`'s, made before the lock).
+            if not keep or text is None:
+                return None
+            row, note_ref = self._made_note(result.id, event, text)
+            notes.append(row)
+            return note_ref
+
+        # Each text the agent wrote, for the person this decision waits for (ADR-0027): its
+        # output's name, and the text apart. Nobody reads a text of a decision that waits for
+        # nobody, so none is kept.
+        for name, text in sorted(result.outputs.items()) if status == "pending" else []:
+            note_ref = kept_note("output.held", text)
+            held = self._bound({"output": name, "note_ref": note_ref}, org)
+            events.append(self._chained("output.held", held))
+        # Each action proposed with the answer (spec §13.9): what the chain keeps of it
+        # (`ActionResult.chained`), and its arguments apart.
+        for action in result.actions or ():
+            note_ref = kept_note("action.proposed", action.kept())
+            proposed = self._bound({**action.chained(), "note_ref": note_ref}, org)
+            events.append(self._chained("action.proposed", proposed))
+        sealed = None
+        if keep and self.phi.mode == "encrypt":  # apart from the chained record
+            details = {"evidence": evidence}
+            sealed = (
+                result.id,
+                result.created_at,
+                self.phi.encrypt(result.id, dict(inputs)),
+                self.phi.seal_details(result.id, details) if evidence else None,
             )
-            held_from = None if result.held_from is None else result.held_from.value
-            db.all(
-                "INSERT INTO decisions (id, created_at, agent_id, agent_version, outcome, "
-                "recommendation, priority, confidence, latency_ms, cost_usd, record, "
-                "review_status, org, refused, provider_errors, workflow_run_id, after_ids, "
-                "agent_digest, held_from) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    result.id,
-                    result.created_at,
-                    result.agent_id,
-                    result.agent_version,
-                    result.outcome.value,
-                    result.recommendation,
-                    result.priority.value,
-                    result.confidence,
-                    result.latency_ms,
-                    result.cost_usd,
-                    kept_record,
-                    status,
-                    org,
-                    int(result.rejected),
-                    len(result.errors),
-                    workflow_run_id,
-                    after_ids,
-                    result.agent_digest,
-                    held_from,
-                ),
-            )
-            created: dict[str, Any] = {"record_sha256": _sha_of_canonical(kept_record)}
-            requester = tenancy.requester()
-            # Who asked: with sign-in on, and in open mode for a CDS client's verified token
-            # (`cds <id>`, LP-23b); never anyone else in open mode.
-            if requester is not None:
-                created["requested_by"] = requester
-            self._append(db, result.id, "decision.created", self._bound(created, org))
-            # Each text the agent wrote, for the person this decision waits for (ADR-0027), in
-            # the same transaction: its output's name, and the text apart, as a note, exactly
-            # when the decision's input is kept. Nobody reads a text of a decision that waits
-            # for nobody, so none is kept.
-            written = sorted(result.outputs.items()) if status == "pending" else []
-            held = [
-                (
-                    result.id,
-                    self._bound(
-                        {
-                            "output": name,
-                            "note_ref": self._keep_note(db, result.id, "output.held", text)
-                            if keep
-                            else None,
-                        },
-                        org,
-                    ),
-                )
-                for name, text in written
-            ]
-            self._append_many(db, "output.held", held)
-            # Each action proposed with the answer (spec §13.9), in the same transaction: what the
-            # chain keeps of it (`ActionResult.chained`), and its arguments apart, as a note,
-            # exactly when the decision's input is kept.
-            proposed = [
-                (
-                    result.id,
-                    self._bound(
-                        {
-                            **action.chained(),
-                            "note_ref": self._keep_note(
-                                db, result.id, "action.proposed", action.kept()
-                            )
-                            if keep
-                            else None,
-                        },
-                        org,
-                    ),
-                )
-                for action in result.actions or ()
-            ]
-            self._append_many(db, "action.proposed", proposed)
-            _add_usage(db, org, "decision", result.usage)
-            if keep and self.phi.mode == "encrypt":  # apart from the chained record
-                details = {"evidence": evidence}
-                db.all(
-                    "INSERT INTO decision_inputs (decision_id, created_at, ciphertext, details) "
-                    "VALUES (?, ?, ?, ?)",
-                    (
-                        result.id,
-                        result.created_at,
-                        self.phi.encrypt(result.id, dict(inputs)),
-                        self.phi.seal_details(result.id, details) if evidence else None,
-                    ),
-                )
-        if epoch is not None:  # committed: this process need not look again
-            self._hash_epoch = epoch
+        _chainable([(result.id, kind, payload) for kind, payload in events])
+        return Prepared(
+            id=result.id,
+            digest=digest,
+            decision=decision,
+            events=tuple((kind, _canonical(payload)) for kind, payload in events),
+            notes=tuple(notes),
+            sealed=sealed,
+            usage=tuple(usage_rows(org, "decision", result.usage)),
+            plaintext=in_record,
+            sealing=keep and self.phi.mode == "encrypt",
+        )
+
+    def _unremembered_epoch(self) -> str | None:
+        """The input hash key's id, while this process has not seen its epoch marked
+        (`_mark_hash_epoch`); None without a key, or once it has."""
+        if not self.phi.hash_key:
+            return None
+        current = key_id(self.phi.hash_key)
+        return None if self._hash_epoch == current else current
+
+    def _marking(self, epoch: str | None) -> tuple[str, str] | None:
+        """The event that marks the epoch of the input hash key whose id is `epoch`, made
+        before the chain's lock as a record's own events are (`_prepared`): its kind and
+        canonical payload, chained only where the lock's read finds the epoch unmarked
+        (`_write`). None with no epoch to look for."""
+        if epoch is None:
+            return None
+        kind, payload = self._chained("input_hash.epoch", {"key_id": epoch})
+        _chainable([(KEYS_CHAIN, kind, payload)])
+        return kind, _canonical(payload)
+
+    def _opening_read(self, prepared: Sequence[Prepared], epoch: str | None) -> str:
+        """The read the lock of a write of `prepared` carries (`_write`, ADR-0033): the chain's
+        head, and each fact the write depends on, only where today's record reads it."""
+        return opening_read(
+            self._db.kind,
+            protected=self.protected is None and any(p.plaintext for p in prepared),
+            retired=key_id(self.phi.key) if any(p.sealing for p in prepared) else None,
+            epoch=epoch,
+        )
+
+    def _write(
+        self,
+        db: _Session,
+        prepared: Sequence[Prepared],
+        *,
+        epoch: str | None,
+        marking: tuple[str, str] | None,
+    ) -> Written:
+        """Write `prepared` as the session's last step (ADR-0033), from what its opening read
+        found (`_opening_read`), with no other round trip: a fact that refuses the write raises
+        what it raises today (the database's protection, the key's retirement); the input hash
+        key's epoch (`epoch`), unmarked, is marked and its event (`marking`) chained first;
+        every event is hashed in order after the head, from the canonical payloads made before
+        the lock; and one statement writes every row, the chained ones in one list in chain
+        order, sent with `COMMIT` (`Session.commit_with`). A list of one for now: a later form
+        changes how it is sent and how many it takes, never what it writes."""
+        opened = db.opened
+        if opened is None:
+            raise RuntimeError("a record is written in a session whose lock carried its read")
+        if any(p.plaintext for p in prepared):
+            self._refuse_marked(opened.get("protected") if self.protected is None else None)
+        if any(p.sealing for p in prepared) and opened.get("retired"):
+            raise self._retired()
+        head, created_at = head_of(opened, "audit_events")
+        listed: list[tuple[str, str, Any]] = []
+        settings: list[tuple[str, str]] = []
+        if epoch is not None and marking is not None and not opened.get("epoch_marked"):
+            # Under the lock nothing else writes this row (`_mark_hash_epoch` alone does): a
+            # plain insert, whose conflict would be an error that rolls the record back.
+            settings.append((HASH_EPOCH + epoch, _now()))
+            listed.append((KEYS_CHAIN, *marking))
+        for each in prepared:
+            listed.extend((each.id, kind, body) for kind, body in each.events)
+        _held(db)
+        chained = _hashed(listed, head, created_at)
+        # The usage's day, read under the lock as `_add_usage` reads it.
+        day = clock.today().isoformat()
+        written = inserts(
+            prepared, chained, day=day, settings=settings, writer=ENGINE_SCHEMA.version
+        )
+        db.commit_with(written, "")
+        keep_head(db, "audit_events", chained[-1][5], created_at)
+        return Written(inserts=written, epoch=epoch)
+
+    def _recorded_already(self, prepared: Prepared) -> bool:
+        """Whether the decision `prepared` is for is recorded, with the same record: a try that
+        met it (a unique key's refusal) was answered by an earlier try's commit. Read back as
+        work that was kept is (`read_back`); a store that cannot answer within that leaves it
+        not to be told, so the refusal stands (never `StoreBusy`, which a decision's record
+        takes for nothing kept: `core/decision.py`, `DecisionUnrecorded`)."""
+
+        def read() -> dict[str, Any] | None:
+            with self._db.session(exclusive=False) as db:
+                return db.one("SELECT record FROM decisions WHERE id = ?", (prepared.id,))
+
+        try:
+            found = read_back(read)
+        except Unavailable:
+            return False
+        return found is not None and _sha_of_canonical(str(found["record"])) == prepared.digest
 
     # -- reads ----------------------------------------------------------------------------
 

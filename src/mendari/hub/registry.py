@@ -110,7 +110,16 @@ from mendari import __version__
 from mendari.core import clock
 from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
-from mendari.core.db import Backend, Baseline, Session, connect, keeping, read_back, repeatable
+from mendari.core.db import (
+    Backend,
+    Baseline,
+    Session,
+    connect,
+    keep_head,
+    keeping,
+    read_back,
+    repeatable,
+)
 from mendari.core.db import chain_head as read_chain_head
 from mendari.core.https_only import is_local_host
 from mendari.core.rate_buckets import SCHEMA as RATE_SCHEMA
@@ -507,6 +516,7 @@ def record_event(
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (subject, event, body, created, prev, digest, REGISTRY_SCHEMA.version),
     )
+    keep_head(db, "hub_events", digest, created)  # read once a transaction (ADR-0033)
 
 
 def _now_ms() -> str:

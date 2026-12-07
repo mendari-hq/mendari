@@ -183,6 +183,7 @@ OWN: tuple[str, ...] = (
     "core/audit/_usage.py",
     "core/audit/_verify.py",
     "core/audit/_workflow_runs.py",
+    "core/audit/_write.py",  # a record's rows and the read its lock carries (ADR-0033)
     "core/db.py",
     "core/migration.py",
     "core/packet.py",

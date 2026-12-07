@@ -18,6 +18,11 @@ it only after its own retries, about fifteen minutes on Linux.
 - **A wait the server cannot end ends on the client** (`core/db.py` `_WATCHDOG`): a statement,
   `BEGIN`, `COMMIT` and the pool's check of a connection, past its bound and the client's
   margin, its connection's socket shut down.
+- **A decision's record, in two round trips** (ADR-0033, point 3): the one that takes the
+  chain's lock carries the opening read, and is waited for the lock's bound, the read's and
+  the margin; the one that carries the write and its `COMMIT` is waited for two statements'
+  bounds and the margin, and once cut its write is looked up: answered as recorded where the
+  server committed it, busy (nothing kept) where it did not.
 
 Each runs on Postgres, straight to the server and through PgBouncer where the suite has one
 (`MENDARI_TEST_POOLER_URL`), behind a relay that can freeze (`tests/test_readiness.py`):
@@ -37,17 +42,19 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
 
-from mendari import cli
+from mendari import Agent, cli
 from mendari.core import db as db_module
 from mendari.core.audit import ENGINE_SCHEMA, AuditStore
-from mendari.core.db import Bounds, PostgresBackend, client_options, found_version
+from mendari.core.db import Bounds, PostgresBackend, PostgresSession, client_options, found_version
+from mendari.core.decision import Decision
 from mendari.errors import StoreBusy
-from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL
+from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL, message
 from tests.support.released import postgres
 from tests.support.timing import time_bound
 from tests.test_readiness import Relay
@@ -469,6 +476,121 @@ def test_a_write_whose_server_stops_answering_keeps_nothing(
         assert again.verify()["ok"]
 
 
+# -- a decision's record, in two round trips (ADR-0033) ------------------------------------------
+
+
+def test_the_round_trip_that_takes_the_chain_s_lock_and_reads_is_given_both_bounds(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round trip that takes the chain's lock carries the session's opening read, so the
+    client waits for it the lock's bound, the read's statement bound and its margin: a lock
+    held 2 s and a read of 2 s, each within its own bound (3 s), take 4 s in all, past the
+    statement's bound and the margin (3.3 s), and are waited for, never cut."""
+    if not postgres(db_target):
+        pytest.skip("Postgres's round trip")
+    import psycopg
+
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.3)
+    bounded(monkeypatch, lock_wait_s="3", statement_s="3")
+    store = AuditStore(db_target)
+    try:
+        key = store._db.lock_key  # type: ignore[attr-defined]
+        held = threading.Event()
+
+        def another_writer() -> None:
+            with psycopg.connect(POSTGRES_URL, autocommit=True) as other:
+                other.execute("BEGIN")
+                other.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+                held.set()
+                time.sleep(2.0)
+                other.execute("COMMIT")
+
+        writer = threading.Thread(target=another_writer)
+        writer.start()
+        assert held.wait(10)
+
+        def opened() -> Any:
+            with store._db.session(exclusive=True, reads="SELECT pg_sleep(2) AS slept") as db:
+                return db.opened
+
+        took, outcome = ends_within(opened, 3 + 3 + 0.3 + MARGIN_S, lambda: None)
+        writer.join(10)
+        assert isinstance(outcome, dict) and "slept" in outcome, outcome
+        assert took > 3.3, took  # past what the statement's bound and the margin allow
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("found", ["committed", "refused at its commit"])
+def test_a_decision_s_write_whose_server_stops_answering_ends_on_the_client_and_is_looked_up(
+    relay: tuple[Relay, str],
+    served: str,
+    triage_agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    found: str,
+) -> None:
+    """A decision's write and its `COMMIT` reach the server, or the pooler, which then stops
+    answering: the client ends the wait at two statements' bounds and its margin (the write's
+    statement, then `COMMIT`'s: 2.5 s here), never at one statement's, nor never, and looks the
+    write up by its transaction's id once the server is heard again. Committed, the decision is
+    answered as recorded; refused at its commit (a deferred check), it is busy with nothing
+    kept, and the next try records it."""
+    import psycopg
+
+    between, url = relay
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
+    bounded(monkeypatch, statement_s="1")
+    result = Decision(triage_agent)(message("Synthetic: a refill of my inhaler, please."))
+    store = AuditStore(url)
+    try:
+        if found != "committed":
+            with psycopg.connect(served, autocommit=True) as connection:
+                connection.execute(
+                    "CREATE FUNCTION refused_at_commit() RETURNS trigger LANGUAGE plpgsql AS "
+                    "$$ BEGIN RAISE EXCEPTION 'refused at its commit'; END $$"
+                )
+                connection.execute(
+                    "CREATE CONSTRAINT TRIGGER refused_at_commit AFTER INSERT ON decisions "
+                    "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "
+                    "refused_at_commit()"
+                )
+        commit_with = PostgresSession.commit_with
+        looked_up = PostgresBackend.outcome
+
+        def unanswered_once_sent(self: PostgresSession, inserts: Any, returning: str) -> Any:
+            between.freeze_at(b"COMMIT")  # the write and its COMMIT pass, and nothing after
+            return commit_with(self, inserts, returning)
+
+        def heard_again(self: PostgresBackend, xid: str, pid: int) -> Any:
+            between.restore()
+            return looked_up(self, xid, pid)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(PostgresSession, "commit_with", unanswered_once_sent)
+            patched.setattr(PostgresBackend, "outcome", heard_again)
+            took, outcome = ends_within(
+                lambda: store.record(result, message("Synthetic: a refill of my inhaler.")),
+                2 + 0.5 + MARGIN_S,
+                between.restore,
+            )
+        assert between.froze_at_marker == 1, "the write never passed: nothing was frozen"
+        assert 2.5 <= took < time_bound(2 + 0.5 + MARGIN_S), took
+        if found == "committed":
+            assert outcome is None, outcome  # answered as recorded
+            assert store.get(result.id) is not None
+        else:
+            assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
+            assert store.get(result.id) is None
+            with psycopg.connect(served, autocommit=True) as connection:
+                connection.execute("DROP TRIGGER refused_at_commit ON decisions")
+            store.record(result, message("Synthetic: a refill of my inhaler."))
+            assert store.get(result.id) is not None
+        assert store.verify()["ok"]
+    finally:
+        between.restore()
+        store.close()
+
+
 # -- a try begun close to its instant costs the pool nothing (re-check, R5) ------------------
 
 
@@ -527,3 +649,25 @@ def test_a_late_try_still_gives_up_a_server_that_stopped_answering(
     finally:
         between.restore()
         store.close()
+
+
+GUIDE = Path(__file__).resolve().parents[1] / "docs" / "deploying-with-phi.md"
+
+
+def test_the_guide_gives_a_decision_s_record_its_two_bounds_as_the_code_sets_them() -> None:
+    """The deployment guide's §4 says when the client ends a decision's two round trips with the
+    defaults (ADR-0033, point 3): the opening one past the lock's wait and a statement's, the
+    write past two statements', each with the client's margin; and how long a cut write is
+    looked up. Its figures are the code's, so that an operator sizing the bounds from it reads
+    what the code does (ADR-0033's re-check, RC-20)."""
+    bounds = Bounds()
+    opening = db_module._opening_s(bounds, long=False, left=None)
+    write = db_module._client_s(2 * bounds.statement_s)
+    assert (opening, write) == (40.0, 65.0)
+    text = " ".join(GUIDE.read_text(encoding="utf-8").split())
+    paragraph = text[text.index("**On the client too.**") :]
+    paragraph = paragraph[: paragraph.index("**A decision that was paid for")]
+    assert f"a statement's ({opening:g} s with the defaults)" in paragraph
+    assert f"past two statements' ({write:g} s)" in paragraph
+    assert f"({db_module.READ_BACK_S:g} s at most;" in paragraph
+    assert f"waited for {db_module.TERMINATE_WAIT_MS / 1000:g} s)" in paragraph

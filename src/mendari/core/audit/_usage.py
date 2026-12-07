@@ -57,35 +57,64 @@ def usage_totals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [totals[key] for key in sorted(totals)]
 
 
+# A usage ledger row's columns, and how a row of the same day, organization, provider type and
+# purpose takes another's counts: each added to its own (`_add_usage`, and a decision's record,
+# `core/audit/_write.py`).
+USAGE_COLUMNS = (
+    "day",
+    "org",
+    "provider_type",
+    "purpose",
+    "calls",
+    "priced_calls",
+    "input_tokens",
+    "output_tokens",
+    "cost_usd",
+)
+USAGE_UPSERT = (
+    "ON CONFLICT (day, org, provider_type, purpose) DO UPDATE SET "
+    "calls = usage_ledger.calls + excluded.calls, "
+    "priced_calls = usage_ledger.priced_calls + excluded.priced_calls, "
+    "input_tokens = usage_ledger.input_tokens + excluded.input_tokens, "
+    "output_tokens = usage_ledger.output_tokens + excluded.output_tokens, "
+    "cost_usd = usage_ledger.cost_usd + excluded.cost_usd"
+)
+
+
+def usage_rows(
+    org: str, purpose: str, usage: Mapping[str, Metered]
+) -> list[tuple[str, str, str, int, int, int, int, float]]:
+    """The ledger rows remote calls make (`providers.base.Metered` by provider type), each but
+    its day: `org`, provider type, `purpose`, calls, priced calls, input and output tokens and
+    cost, by provider type, for the types that made any call."""
+    if purpose not in USAGE_PURPOSES:
+        raise ValueError(f"a usage purpose is one of {USAGE_PURPOSES}")
+    return [
+        (
+            org,
+            provider_type,
+            purpose,
+            metered.calls,
+            metered.priced,
+            metered.input_tokens,
+            metered.output_tokens,
+            metered.cost_usd,
+        )
+        for provider_type, metered in sorted(usage.items())
+        if metered.calls
+    ]
+
+
 def _add_usage(db: _Session, org: str, purpose: str, usage: Mapping[str, Metered]) -> None:
     """Add remote calls (`providers.base.Metered` by provider type) to today's usage ledger
     rows of `org` and `purpose`, in the caller's transaction: providers never write."""
-    if purpose not in USAGE_PURPOSES:
-        raise ValueError(f"a usage purpose is one of {USAGE_PURPOSES}")
+    rows = usage_rows(org, purpose, usage)
     day = clock.today().isoformat()
-    for provider_type, metered in sorted(usage.items()):
-        if not metered.calls:
-            continue
+    for row in rows:
         db.all(
-            "INSERT INTO usage_ledger (day, org, provider_type, purpose, calls, priced_calls, "
-            "input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (day, org, provider_type, purpose) DO UPDATE SET "
-            "calls = usage_ledger.calls + excluded.calls, "
-            "priced_calls = usage_ledger.priced_calls + excluded.priced_calls, "
-            "input_tokens = usage_ledger.input_tokens + excluded.input_tokens, "
-            "output_tokens = usage_ledger.output_tokens + excluded.output_tokens, "
-            "cost_usd = usage_ledger.cost_usd + excluded.cost_usd",
-            (
-                day,
-                org,
-                provider_type,
-                purpose,
-                metered.calls,
-                metered.priced,
-                metered.input_tokens,
-                metered.output_tokens,
-                metered.cost_usd,
-            ),
+            f"INSERT INTO usage_ledger ({', '.join(USAGE_COLUMNS)}) "
+            f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) {USAGE_UPSERT}",
+            (day, *row),
         )
 
 

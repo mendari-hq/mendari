@@ -496,10 +496,13 @@ def exclusive_sessions(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     opened: list[bool] = []
     for backend in (db_module.SqliteBackend, db_module.PostgresBackend):
 
-        def spy(self: Any, *, exclusive: bool, _original: Any = backend.session) -> Any:
+        def spy(
+            self: Any, *, exclusive: bool, _original: Any = backend.session, **given: Any
+        ) -> Any:
             if exclusive:
                 opened.append(exclusive)
-            return _original(self, exclusive=exclusive)
+            # `given`: a decision's record brings its opening read (`reads`, ADR-0033).
+            return _original(self, exclusive=exclusive, **given)
 
         monkeypatch.setattr(backend, "session", spy)
     return opened

@@ -37,6 +37,11 @@ there.
 - `db.commit.before`, `db.commit.after`: around a transaction's commit. An error at the first
   is a commit that failed: nothing is kept. One at the second is a commit whose answer was
   lost: the write is kept and the caller is not told.
+- `db.commit.sent`: a write and its `COMMIT` were sent, in full, in one round trip
+  (`PostgresSession.commit_with`, ADR-0033) and its answer is not yet read: `session`. A driver's
+  operational error there with no answer read (a connection lost, a backend ended) is a cut of
+  that round trip, which the database may still complete (the decision's record looks it up);
+  a socket shut there, as the watchdog shuts one, is the cut itself.
 - `decision.hold.after_read`: a decision has read whether automation is held, and has not yet
   applied its policy. `decision.authorize.after_hold_read`: the same for an action asked for
   after a decision. `decision.record.before`, `decision.record.after`: around a decision's
@@ -68,6 +73,7 @@ POINTS = frozenset(
         "db.statement.after",
         "db.commit.before",
         "db.commit.after",
+        "db.commit.sent",
         "decision.hold.after_read",
         "decision.authorize.after_hold_read",
         "decision.record.before",

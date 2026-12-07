@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Six faults planted in the engine from test code (ADR-0031), for the simulator to catch.
+"""Eight faults planted in the engine from test code (ADR-0031): six for the simulator to
+catch, and two of a decision's record in two round trips (ADR-0033) for its own tests to catch
+(`tests/test_record_write.py`).
 
 Each is a patch of the engine made by a test and undone with it (`monkeypatch`): no branch of
 `src/mendari/` knows of any of them, and none reads a setting. Each is the fault a slip in the
@@ -16,7 +18,17 @@ code it patches would be:
 - `PF-5`, **a workflow run's cap ignored**: a decision is automated whatever came before it in
   its run.
 - `PF-6`, **a commit that failed is not said**: the session swallows the failure of its own
-  commit, so the caller is answered and nothing was kept.
+  commit, so the caller is answered and nothing was kept. On Postgres a decision's record
+  commits inside its block (`Session.commit_with`), where the fault does not reach it: there it
+  is caught on the other writes' commits.
+
+The record's (`WRITE_FAULTS`), on Postgres:
+
+- `PF-7`, **a cut write taken as kept**: a write cut once sent is answered as recorded without
+  the look-up (`PostgresBackend.outcome`), whatever became of it.
+- `PF-8`, **a chained row in a sibling statement**: the write's first chained row (the input
+  hash key's epoch, or the decision's own) is sent in a statement of its own beside the others
+  in the one `WITH`, which Postgres runs in no order it promises.
 """
 
 from __future__ import annotations
@@ -32,7 +44,14 @@ from mendari import AuditStore
 from mendari.core import workflow_runs
 from mendari.core.audit import _review
 from mendari.core.audit._schema import VERDICTS
-from mendari.core.db import Bounds, PostgresBackend, Session, SqliteBackend
+from mendari.core.db import (
+    Bounds,
+    Insert,
+    PostgresBackend,
+    PostgresSession,
+    Session,
+    SqliteBackend,
+)
 from tests.sim.simulator import CommitFailed
 
 
@@ -101,8 +120,10 @@ def a_runs_cap_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
 def a_failed_commit_not_said(monkeypatch: pytest.MonkeyPatch) -> None:
     def swallowing(session: Callable[..., Any]) -> Callable[..., Any]:
         @contextmanager
-        def swallows(self: Any, *, exclusive: bool, long: bool = False) -> Iterator[Any]:
-            entered = session(self, exclusive=exclusive, long=long)
+        def swallows(
+            self: Any, *, exclusive: bool, long: bool = False, **given: Any
+        ) -> Iterator[Any]:
+            entered = session(self, exclusive=exclusive, long=long, **given)
             db = entered.__enter__()
             try:
                 yield db
@@ -120,6 +141,28 @@ def a_failed_commit_not_said(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(backend, "session", swallowing(backend.session))
 
 
+def a_cut_write_taken_as_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    def committed(self: PostgresBackend, xid: str, pid: int) -> str:
+        return "committed"  # the fault: never looked up
+
+    monkeypatch.setattr(PostgresBackend, "outcome", committed)
+
+
+def a_chained_row_in_a_sibling(monkeypatch: pytest.MonkeyPatch) -> None:
+    commit_with = PostgresSession.commit_with
+
+    def split(self: PostgresSession, inserts: Sequence[Insert], returning: str) -> Any:
+        *siblings, main = inserts
+        if main.table == "audit_events" and len(main.rows) > 1:
+            # The fault: the first chained row in a statement of its own, a sibling.
+            first = Insert(main.table, main.columns, main.rows[:1])
+            rest = Insert(main.table, main.columns, main.rows[1:])
+            inserts = (*siblings, first, rest)
+        return commit_with(self, inserts, returning)
+
+    monkeypatch.setattr(PostgresSession, "commit_with", split)
+
+
 PLANTED: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
     "PF-1": no_chain_lock,
     "PF-2": a_review_resolved_twice,
@@ -127,4 +170,9 @@ PLANTED: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
     "PF-4": a_denied_action_released,
     "PF-5": a_runs_cap_ignored,
     "PF-6": a_failed_commit_not_said,
+}
+# A decision's record's, caught by its own tests (`tests/test_record_write.py`), on Postgres.
+WRITE_FAULTS: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
+    "PF-7": a_cut_write_taken_as_kept,
+    "PF-8": a_chained_row_in_a_sibling,
 }

@@ -14,6 +14,9 @@ from typing import Any
 
 import pytest
 
+from mendari import settings
+from mendari.server import capacity
+
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tests" / "baselines" / "bench_chain.json"
 CI_BASELINE = ROOT / "tests" / "baselines" / "bench_chain_ci.json"
@@ -204,22 +207,23 @@ def test_each_figure_is_held_to_its_own_runs_spread() -> None:
     within a few percent, could fall a fifth and pass. Each is held to its own runs' spread now,
     at least MIN_TOLERANCE, and one whose runs are not steady is reported only."""
     runs = [one_run(per_s) for per_s in (60.0, 61.0, 59.0, 62.0, 58.0)]
-    for run, alone in zip(runs, (20.0, 24.0, 17.0, 21.0, 22.0), strict=True):
-        run["rows"][1]["callers"]["1"]["decisions_per_s"] = alone  # one caller at 1 ms
-        run["rows"][1]["callers"]["1"]["decisions_per_s_runs"] = [alone]
+    for run, alone in zip(runs, (6.0, 7.2, 5.1, 6.3, 6.6), strict=True):
+        run["rows"][3]["callers"]["1"]["decisions_per_s"] = alone  # one caller at 5 ms
+        run["rows"][3]["callers"]["1"]["decisions_per_s_runs"] = [alone]
     merged = bench.merge(runs)
     bench.held_by(merged, None)
     at_1_ms = merged["rows"][1]["callers"]
     # 58 to 62 decisions a second about a median of 60: 6.7%, rounded up to the next percent.
     assert at_1_ms["8"]["tolerance"] == 0.07
-    # 17 to 24 about 21: a third, not steady: reported only, and no other figure's tolerance.
-    assert at_1_ms["1"]["tolerance"] is None
+    # 5.1 to 7.2 about 6.3: a third, not steady: reported only, and no other figure's tolerance.
+    assert merged["rows"][3]["callers"]["1"]["tolerance"] is None
+    assert merged["rows"][3]["callers"]["8"]["tolerance"] == bench.MIN_TOLERANCE
     # Runs that agree still allow the least tolerance; at 0 ms nothing is held.
     assert merged["rows"][2]["callers"]["8"]["tolerance"] == bench.MIN_TOLERANCE
     assert "tolerance" not in merged["rows"][0]["callers"]["8"]
     now = copy.deepcopy(merged)
     now["rows"][1]["callers"]["8"]["decisions_per_s"] = 60.0 * 0.92  # 8% below: past its 7%
-    now["rows"][1]["callers"]["1"]["decisions_per_s"] = 21.0 * 0.5  # half: reported only
+    now["rows"][3]["callers"]["1"]["decisions_per_s"] = 6.3 * 0.5  # half: reported only
     assert bench.check(merged, now) == [
         "direct, 1 ms, 1 process(es), 8 caller(s): 55.2 decisions a second, more than 7% below "
         "the baseline's 60.0"
@@ -229,11 +233,42 @@ def test_each_figure_is_held_to_its_own_runs_spread() -> None:
     bench.held_by(merged, None, 0.13)
     assert merged["floor"] == 0.13
     assert merged["rows"][1]["callers"]["8"]["tolerance"] == 0.13
-    assert merged["rows"][1]["callers"]["1"]["tolerance"] is None
+    assert merged["rows"][3]["callers"]["1"]["tolerance"] is None
     # Fewer runs than a baseline takes: no spread, and the baseline's own for every figure.
     four = bench.merge(runs[:4])
     bench.held_by(four, None)
     assert four["rows"][1]["callers"]["8"]["tolerance"] == bench.TOLERANCE
+
+
+def test_one_caller_at_1_ms_is_reported_only_however_steady_its_runs() -> None:
+    """ADR-0033's re-check, RC-18: one caller at 1 ms waits on its own work as long as on the
+    delay, so it follows the machine's load (main's measurements of it spread 22% and 24%,
+    stage 1's 3% to 22%): one measurement whose runs agreed does not hold a later check to their
+    spread. It is reported only, and says why; one caller at 5 ms, where the delay dominates, is
+    held."""
+    runs = [one_run(per_s) for per_s in (60.0, 61.0, 59.0, 62.0, 58.0)]
+    for run, alone in zip(runs, (20.0, 20.4, 19.8, 20.2, 20.6), strict=True):  # 4% apart
+        for kept in (run["rows"][1], run["rows"][3]):  # 1 ms and 5 ms
+            kept["callers"]["1"]["decisions_per_s"] = alone
+            kept["callers"]["1"]["decisions_per_s_runs"] = [alone]
+    merged = bench.merge(runs)
+    bench.held_by(merged, None)
+    assert merged["rows"][1]["callers"]["1"]["tolerance"] is None
+    assert merged["rows"][3]["callers"]["1"]["tolerance"] == bench.MIN_TOLERANCE
+    assert frozenset({(1.0, 1)}) == bench.REPORTED_ONLY
+    now = copy.deepcopy(merged)
+    now["rows"][1]["callers"]["1"]["decisions_per_s"] = 20.2 * 0.8  # a fifth below
+    assert bench.check(merged, now) == []
+    now["rows"][3]["callers"]["1"]["decisions_per_s"] = 20.2 * 0.8
+    assert bench.check(merged, now) == [
+        "direct, 5 ms, 1 process(es), 1 caller(s): 16.2 decisions a second, more than 5% below "
+        "the baseline's 20.2"
+    ]
+    said = bench.holds(merged, None)
+    assert "direct, 1 ms, 1 proc, 1 caller(s): reported only (it follows the machine's load)" in (
+        said
+    )
+    assert "direct, 5 ms, 1 proc, 1 caller(s): held, a fall of 5% passes" in said
 
 
 def test_a_figure_measured_once_has_no_spread(capsys: pytest.CaptureFixture[str]) -> None:
@@ -335,12 +370,14 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
     # baseline's floor (a runner's own, on CI's), or none where the figure is not steady.
     assert bench.MIN_TOLERANCE <= held["floor"] < bench.STEADY_SPREAD
     for kept in held["rows"]:
-        for got in kept["callers"].values():
+        for callers, got in kept["callers"].items():
             if float(kept["delay_ms"]) not in bench.CHECKED_DELAYS_MS:
                 assert "tolerance" not in got
                 continue
-            own = bench.figure_tolerance(held, got, held["floor"])
+            own = bench.own_tolerance(held, kept["delay_ms"], int(callers), got)
             assert got["tolerance"] == own and (own is None or held["floor"] <= own < 1)
+            if (float(kept["delay_ms"]), int(callers)) in bench.REPORTED_ONLY:
+                assert own is None
     settings = {(r["target"], r["delay_ms"], r["processes"]) for r in held["rows"]}
     assert settings == {
         (target, delay, processes)
@@ -349,7 +386,9 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
         for processes in bench.PROCESSES
     }
     for kept in held["rows"]:
-        callers = {"1", "8"} if kept["processes"] == 1 else {"8"}
+        callers = {str(n) for n in bench.callers_of(kept["processes"], kept["delay_ms"])}
+        if path == CI_BASELINE:  # the install's shape (ADR-0033): the runner's next baseline's,
+            callers.discard(str(bench.INSTALL_CALLERS))  # merged from its runs of stage 1
         assert set(kept["callers"]) == callers
         assert kept["round_trip_ms"] > kept["delay_ms"]  # the real round trip, never the nominal
         for got in kept["callers"].values():
@@ -360,6 +399,60 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
             # Through a proxy the wire carried what the server counted.
             assert counted.get("wire", counted["decision"]) == counted["decision"]
     assert bench.check(held, copy.deepcopy(held)) == []
+
+
+def test_the_one_machine_install_s_shape_is_what_the_install_admits_at_once() -> None:
+    """ADR-0033, point 6, and its re-check, RC-19: one process and as many callers as the
+    install's decide calls run at once with its defaults, the work at once less the slots CDS
+    Hooks keep (28: the 29th is refused at once), at 0 ms only, beside the 1 and 8 callers every
+    setting of one process measures. The servers are given nothing of the work at once: they run
+    the install's own settings, not more slots or threads, nor one organization's share of all."""
+    total = settings.DEFAULT_MAX_DECISIONS
+    assert bench.INSTALL_CALLERS == total - capacity.cds_slots(total) == 28
+    work = capacity.ModelWork(total, per_org=total // 2)  # the defaults, as the server makes it
+    taken = [work.take("default", kind="work") for _ in range(bench.INSTALL_CALLERS)]
+    assert all(isinstance(slot, capacity.Slot) for slot in taken)
+    assert work.take("default", kind="work") == "slots"  # one more is refused at once
+    given = bench.server_settings()
+    assert not {"MENDARI_MAX_DECISIONS", "MENDARI_THREADS", "MENDARI_MAX_DECISIONS_PER_ORG"} & (
+        set(given)
+    )
+    assert bench.callers_of(1, 0.0) == (1, 8, 28)
+    assert bench.callers_of(1, 1.0) == bench.callers_of(1, 5.0) == (1, 8)
+    assert bench.callers_of(2, 0.0) == bench.callers_of(2, 1.0) == (8,)
+
+
+def test_both_baselines_hold_the_same_round_trips() -> None:
+    """ADR-0033's re-check, RC-17: a decision's round trips are the same on any machine
+    (tests/baselines/README.md), so the runner's baseline holds this machine's counts, row by
+    row, and CI's check fails a round trip that comes back whatever its runner's decisions a
+    second: neither baseline holds another code's counts."""
+    mine, ci = (json.loads(path.read_text(encoding="utf-8")) for path in (BASELINE, CI_BASELINE))
+
+    def counts(held: dict[str, Any]) -> dict[Any, Any]:
+        return {bench._key(kept): kept.get("round_trips") for kept in held["rows"]}
+
+    assert counts(ci) == counts(mine)
+
+
+def test_a_measurement_says_whether_its_tree_was_its_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-0033's re-check, RC-22: a measurement names the commit checked out, and whether the
+    tree's tracked files differed from it (`dirty`), so a baseline never names code it did not
+    measure; this machine's baseline was measured from its commit as it stands."""
+    answers = {"rev-parse": "abc1234", "status": " M src/mendari/core/db.py"}
+
+    def git(arguments: list[str], **kwargs: Any) -> Any:
+        assert arguments[0] == "git" and kwargs["cwd"] == bench.ROOT
+        return type("Done", (), {"stdout": answers[arguments[1]] + "\n"})()
+
+    monkeypatch.setattr(bench.subprocess, "run", git)
+    assert (bench._machine()["commit"], bench._machine()["dirty"]) == ("abc1234", True)
+    answers["status"] = ""
+    assert bench._machine()["dirty"] is False
+    held = json.loads(BASELINE.read_text(encoding="utf-8"))
+    assert held["machine"]["dirty"] is False
 
 
 def test_ci_holds_its_runner_to_the_runner_s_own_baseline() -> None:

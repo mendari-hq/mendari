@@ -240,6 +240,7 @@ PROVIDER_CALLS: Final = "mendari.provider.calls"
 DB_SESSIONS: Final = "mendari.db.sessions"
 STORE_BUSY: Final = "mendari.store.busy"
 DECIDE_SHED: Final = "mendari.decide.shed"
+DB_LOCK_HELD: Final = "mendari.db.lock_held_ms"
 _OF_A_REQUEST: Final = frozenset({HTTP_METHOD, HTTP_ROUTE, HTTP_STATUS_CLASS})
 METRICS: Final = (
     Metric(HTTP_REQUESTS, "counter", "{request}", "Requests answered.", _OF_A_REQUEST),
@@ -287,6 +288,14 @@ METRICS: Final = (
         "{request}",
         "Work that calls a model refused for want of a slot, by why.",
         frozenset({SHED_REASON}),
+    ),
+    Metric(
+        DB_LOCK_HELD,
+        "histogram",
+        "ms",
+        "How long an exclusive session held the audit chain's lock: the server's own times "
+        "where its write gives them, else the client's (ADR-0033).",
+        frozenset({DB_KIND}),
     ),
 )
 # How a session ended: committed; refused as busy (a wait ran out); its work's own time ran out
@@ -866,6 +875,16 @@ def _session(
             meters.count(DB_SESSIONS, {**said, DB_OUTCOME: outcome})
             if waited is not None:
                 meters.count(STORE_BUSY, {STORE_WAIT: waited, DB_KIND: kind})
+
+
+def lock_held(kind: str, held_ms: float) -> None:
+    """An exclusive session of a `kind` database held the chain's lock `held_ms` (`core/db.py`
+    `_lock_timed`): its histogram, where a deployment listens. Only a hold that is known: a
+    session the lock refused held nothing, and one whose write's answer was cut held it for a
+    time its client cannot tell."""
+    meters = _heard()[1]
+    if meters is not None:
+        meters.record(DB_LOCK_HELD, held_ms, {DB_KIND: kind})
 
 
 def count_shed(reason: str) -> None:

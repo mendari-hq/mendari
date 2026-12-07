@@ -48,7 +48,12 @@ instance it ran on is then dead: every other operation under way on it dies wher
 would have gone on, and the instance is opened again (a new store handle, new decisions,
 nothing kept in memory) before its workers go on. What had committed is in the model; what had
 not is nowhere. An operation may also be told to meet a commit that ran out of time (the engine
-tries a decision's record and a hold again, on the run's clock) or one that failed.
+tries a decision's record and a hold again, on the run's clock) or one that failed. On Postgres a
+decision may be told to meet a cut of the round trip that carries its write and its `COMMIT`
+(`db.commit.sent`, ADR-0033), once the server has completed it: its connection's socket is shut
+as a network that drops the answer would, the record looks the write up
+(`PostgresBackend.outcome`, one step of its operation), and the answer is held to the model as
+any is.
 
 **Limits.** What a run does not show:
 
@@ -78,6 +83,7 @@ import json
 import os
 import random
 import sqlite3
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -86,11 +92,13 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
+from unittest import mock
 
 from mendari import AuditStore, Decision, load_agent
 from mendari.core import clock, failpoints, ids
+from mendari.core import db as db_module
 from mendari.core.audit import HOLD_TRIES_S
-from mendari.core.db import retried
+from mendari.core.db import PostgresBackend, retried
 from mendari.core.phi import PhiPolicy
 from mendari.errors import ReviewError, StoreBusy, WorkflowRunConflict
 from mendari.server.serving import HOLD_SECONDS, Serving, start_serving
@@ -147,6 +155,9 @@ CRASH_AT = (
 # A hold's scope by name (`review_machine.SCOPES`): the last four cover the first version of
 # the agent in this organization, the first four cover nothing of it.
 COVERING = SCOPES[4:]
+# How long a cut waits, on the operating system's clock, for the server to complete the write it
+# cuts (`Simulation.cut`): past it, the cut is a finding.
+CUT_WAIT_S = 10.0
 
 
 class CommitFailed(Exception):
@@ -161,7 +172,10 @@ class Plan:
     `served`: each instance is built as a server builds it (`start_serving`), so its look-up
     of the holds is kept a few seconds; otherwise each decision reads the holds from its store.
     `crash`, `busy` and `fail` are how many operations in a thousand are told to crash, to
-    meet a commit that ran out of time, and to meet a commit that failed."""
+    meet a commit that ran out of time, and to meet a commit that failed; `cut`, on Postgres,
+    how many decisions in a thousand are told to meet a cut of the round trip that carries
+    their write and its `COMMIT`, which the server completes (drawn only where it is not 0, so
+    that no other plan's draws move)."""
 
     workers: int = 3
     ops: int = 6
@@ -173,6 +187,7 @@ class Plan:
     crash: int = 0
     busy: int = 0
     fail: int = 0
+    cut: int = 0
     stay: float | None = None
 
 
@@ -274,7 +289,8 @@ class Finding:
     released on its own word, though a hold was in force at its commit), `hold order` (the
     same, read from the chain), `model` (the store, or an answer, is not what the reference
     model says), `verify` (the chain does not verify), `kept` (the store holds more or less
-    than was committed), `error` (an operation failed with an error nothing planted) or
+    than was committed), `error` (an operation failed with an error nothing planted), `cut` (a
+    write told to meet a cut that the server did not commit in time, `Simulation.cut`) or
     `stuck`."""
 
     kind: str
@@ -530,14 +546,16 @@ class Run:
 @dataclass
 class Hand:
     """What the simulation keeps of one worker: its instance, the operation it is on, whether
-    the session it has open takes the chain's lock, and whether it is opening its instance
-    again (one step, whatever it reaches)."""
+    the session it has open takes the chain's lock, whether it is opening its instance again
+    (one step, whatever it reaches), and whether it is looking a cut write up (`_looking_up`:
+    one step too)."""
 
     name: str
     instance: Instance
     op: Op | None = None
     locked: bool = False
     quiet: bool = False
+    looking: bool = False
 
 
 class Simulation:
@@ -576,6 +594,7 @@ class Simulation:
                 chain_uses_clock=True,
             ),
             failpoints.install(every=self.reached),
+            _looking_up(self),
         ):
             self.instances = [Instance(self, f"i{n}") for n in range(self.plan.instances)]
             first = self.instances[0]
@@ -640,7 +659,12 @@ class Simulation:
         has it again, dies there if it was told to, or if its instance died meanwhile."""
         worker = self.scheduler.current()
         hand = self.hands.get(worker) if worker is not None else None
-        if hand is None or name not in YIELDS:
+        if hand is None or hand.looking:
+            return  # a cut write's look-up is one step of its operation (`_looking_up`)
+        if name == "db.commit.sent":
+            self.cut(hand, context)
+            return
+        if name not in YIELDS:
             return
         if name == "db.session.open":
             hand.locked = bool(context["lock"])
@@ -668,6 +692,33 @@ class Simulation:
             if how == "busy":
                 raise StoreBusy("statement")
             raise CommitFailed
+
+    def cut(self, hand: Hand, context: Mapping[str, Any]) -> None:
+        """A decision's write and its `COMMIT` were sent in one round trip and their answer is
+        not yet read (`db.commit.sent`, ADR-0033). An operation told to meet a cut there has the
+        socket of its session's connection shut once the server has committed the write, read
+        on the run's own connection (`pg_xact_status`, on the operating system's clock, at most
+        `CUT_WAIT_S`), as a network that drops the answer would: its record looks the write up
+        and is answered from what the database kept."""
+        op = hand.op
+        if op is None or hand.quiet or not hand.locked:
+            return
+        op.reached["db.commit.sent"] += 1
+        if op.told != ("cut", "db.commit.sent", op.reached["db.commit.sent"]):
+            return
+        session = context["session"]
+        xid = (session.opened or {}).get("xid")
+        waited_until = time.monotonic() + CUT_WAIT_S
+        while True:
+            found = self.reader.all("SELECT pg_xact_status(?::xid8) AS status", (xid,))
+            if found and found[0]["status"] == "committed":
+                break
+            if time.monotonic() > waited_until:
+                self.found("cut", f"#{op.n}'s write was not committed within {CUT_WAIT_S:g} s")
+                break
+            time.sleep(0.002)
+        db_module._shut(session.connection)
+        self.log.append(f"{op.worker} cut #{op.n} once sent")
 
     def held(self, lock: Any) -> bool:
         """Whether a lock a worker waits for is held now: the chain's, asked of the database;
@@ -773,9 +824,15 @@ class Simulation:
             on_answer=on_answer,
             **about,
         )
-        for how, rate in (("crash", plan.crash), ("busy", plan.busy), ("fail", plan.fail)):
+        rates = [("crash", plan.crash), ("busy", plan.busy), ("fail", plan.fail)]
+        if plan.cut and kind in ("decide", "decide_after"):  # a decision's record is cut
+            rates.append(("cut", plan.cut))
+        for how, rate in rates:
             if op.told is None and kind != "wait" and draw.randrange(1000) < rate:
-                point = draw.choice(CRASH_AT) if how == "crash" else "db.commit.before"
+                if how == "crash":
+                    point = draw.choice(CRASH_AT)
+                else:
+                    point = "db.commit.sent" if how == "cut" else "db.commit.before"
                 nth = draw.randint(1, 6) if point == "db.statement.before" else 1
                 op.told = (how, point, nth)
         self.ops.append(op)
@@ -1355,6 +1412,29 @@ class Simulation:
             findings=list(self.findings),
             ops=list(self.ops),
         )
+
+
+@contextmanager
+def _looking_up(simulation: Simulation) -> Iterator[None]:
+    """A cut write's look-up (`PostgresBackend.outcome`, ADR-0033) as one step of the operation
+    whose write was cut, as an instance's opening again is one: the reader it looks on reaches
+    the fail points of a session, which neither say that the operation's own session holds no
+    lock nor commit the operation. It runs unchanged."""
+    outcome = PostgresBackend.outcome
+
+    def looked_up(backend: PostgresBackend, xid: str, pid: int) -> Any:
+        worker = simulation.scheduler.current()
+        hand = simulation.hands.get(worker) if worker is not None else None
+        if hand is None:
+            return outcome(backend, xid, pid)
+        hand.looking = True
+        try:
+            return outcome(backend, xid, pid)
+        finally:
+            hand.looking = False
+
+    with mock.patch.object(PostgresBackend, "outcome", looked_up):
+        yield
 
 
 @contextmanager
