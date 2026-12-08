@@ -2,7 +2,7 @@
   "format": "mendari-lock-ratchet/1",
   "about": "For each function of the product that opens an exclusive session on Postgres, the most statements one of its sessions ran between taking the chain's lock and its commit, over the whole suite (tests/lock_ratchet.py). Written by MENDARI_LOCK_RATCHET=update on a run of the whole suite on Postgres; a run that exceeds a figure, or meets a site that is not here, fails.",
   "sites": {
-    "mendari.core.agent_store:AgentStore._insert": 22,
+    "mendari.core.agent_store:AgentStore._insert": 10,
     "mendari.core.agent_store:AgentStore.add_dataset": 9,
     "mendari.core.agent_store:AgentStore.add_key": 5,
     "mendari.core.agent_store:AgentStore.add_part": 4,
