@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 from mendari.core import clock, tenancy
 from mendari.core.audit._base import _Base
 from mendari.core.audit._schema import USAGE_PURPOSES
+from mendari.core.db import Insert, repeatable
 from mendari.core.db import Session as _Session
-from mendari.core.db import repeatable
 from mendari.errors import ProviderError
 
 if TYPE_CHECKING:
@@ -58,7 +58,7 @@ def usage_totals(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 # A usage ledger row's columns, and how a row of the same day, organization, provider type and
-# purpose takes another's counts: each added to its own (`_add_usage`, and a decision's record,
+# purpose takes another's counts: each added to its own (`usage_insert`, and a decision's record,
 # `core/audit/_write.py`).
 USAGE_COLUMNS = (
     "day",
@@ -105,17 +105,16 @@ def usage_rows(
     ]
 
 
-def _add_usage(db: _Session, org: str, purpose: str, usage: Mapping[str, Metered]) -> None:
-    """Add remote calls (`providers.base.Metered` by provider type) to today's usage ledger
-    rows of `org` and `purpose`, in the caller's transaction: providers never write."""
+def usage_insert(org: str, purpose: str, usage: Mapping[str, Metered]) -> Insert | None:
+    """Remote calls (`providers.base.Metered` by provider type) as one write of a list
+    (`Session.commit_with`): today's usage ledger rows of `org` and `purpose`, each added to the
+    row its day, organization, provider type and purpose already have (`USAGE_UPSERT`); None
+    when no call was made."""
     rows = usage_rows(org, purpose, usage)
+    if not rows:
+        return None
     day = clock.today().isoformat()
-    for row in rows:
-        db.all(
-            f"INSERT INTO usage_ledger ({', '.join(USAGE_COLUMNS)}) "
-            f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) {USAGE_UPSERT}",
-            (day, *row),
-        )
+    return Insert("usage_ledger", USAGE_COLUMNS, tuple((day, *row) for row in rows), USAGE_UPSERT)
 
 
 def _count_org(db: _Session, day: str, org: str, metric: str, limit: int) -> int | None:
@@ -174,12 +173,20 @@ class _Usage(_Base):
         """Add remote calls to today's usage ledger, for the organization this request acts for,
         in a session of their own, outside the chain: what a decision used that could not be
         recorded (ADR-0029, `Decision.decide`). A decision recorded writes its own in its record's
-        transaction (`record`)."""
+        transaction (`record`).
+
+        Its upsert is sent with its `COMMIT` in one round trip (ADR-0038, D3: invariant W's (d)):
+        no client, however stalled, holds the row a decision's record upserts under the chain's
+        lock, which then waits at most for the server to run the statements in flight on it. A
+        trip cut before its answer is looked up by the transaction's id its opening read, never
+        sent again blindly, so the calls are counted once: committed, it is kept; aborted,
+        `StoreBusy` (nothing kept, the calls unkept to its caller)."""
         if not any(metered.calls for metered in usage.values()):
             return
         org = tenancy.current() or tenancy.DEFAULT_ORG
-        with repeatable(), self._db.session(exclusive=False) as db:
-            _add_usage(db, org, purpose, usage)
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=()) as db:
+            insert = usage_insert(org, purpose, usage)
+            db.commit_with([] if insert is None else [insert], "")
 
     def usage_ledger(
         self, org: str | None = None, *, since: str | None = None, until: str | None = None
@@ -284,7 +291,7 @@ class _Usage(_Base):
         counted). One statement, so instances never count past the limit together."""
         if daily_limit < 1:  # admits nothing, and writes nothing (the INSERT would count one)
             return None
-        with repeatable(), self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False, counter=True) as db:
             return _count_org(db, clock.today().isoformat(), org, metric, daily_limit)
 
     def consume_principal(self, principal: str, *, daily_limit: int, cost: int = 1) -> int | None:
@@ -296,7 +303,7 @@ class _Usage(_Base):
             raise ValueError("cost must be at least 1")
         if cost > daily_limit:  # a cap of 0 admits nothing, and writes nothing
             return None
-        with repeatable(), self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False, counter=True) as db:
             row = db.one(
                 "INSERT INTO principal_usage (day, principal, count) VALUES (?, ?, ?) "
                 "ON CONFLICT (day, principal) DO UPDATE SET count = principal_usage.count + ? "

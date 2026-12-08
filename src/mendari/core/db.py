@@ -13,7 +13,7 @@ beside it), a REPEATABLE READ, READ ONLY transaction on Postgres.
 
 **The baseline** (`Baseline`). The first release's schema is each store's baseline: the
 transaction that makes a store's schema also marks it, a row `schema` naming `<store>/<version>`
-(`mendari-engine/3`, `mendari-registry/2` now). Every open, read-only included, reads the mark
+(`mendari-engine/4`, `mendari-registry/3` now). Every open, read-only included, reads the mark
 before anything else: a write open in the schema lock, a read-only one in one snapshot (it never
 waits for a writer), which holds a schema and its mark together since they commit together. A
 store whose anchor table is there without its mark was made by a pre-release Mendari: it is
@@ -73,9 +73,18 @@ held: a holder that stalls (a frozen process, a connection half open) holds the 
 for the idle bound at most, and its own next statement fails. SQLite has no statement or idle
 bound: its busy timeout is the lock's.
 
-A store has **two pools** on Postgres: `readers` connections for everything but exclusive
-sessions, which take one of `writers`, so a writer waiting for the chain's lock never holds a
-connection a read needs. Taking a connection waits `connect_s` at most. A wait that runs out,
+A store has **four pools** on Postgres: exclusive sessions take one of `writers`, so a writer
+waiting for the chain's lock never holds a connection a read needs; a counter's session
+(`session(counter=True)`, and `atomic`: an unchained write to a row that many requests count
+on, a daily budget, a quota, a rate bucket, ADR-0036) takes one of `counters`, so a counter
+waiting for a row another transaction holds never holds a connection a read or the chain needs;
+writes that chain nothing and must commit together (`unchained`: an upload's parts, a job's
+slice, ADR-0038) take one of `unchained`, opened only while in use; everything else takes one
+of `readers`, 4+2+2+2 = 10 connections a store by default (`Bounds.connections`), 20 with the
+registry's. Taking a connection waits `connect_s` at most, a counter's the lock's bound at most
+(`Bounds.counter_connect_s`): it would wait no longer for its row. A store this process writes
+nothing to has no `writers`, `counters` or `unchained`, and a counter's session there is a
+reader's, READ ONLY, as every write is refused. A wait that runs out,
 anywhere, is one error, `StoreBusy`, naming the wait; nothing of the transaction is kept.
 
 **On the client too.** Every connection is made with a bound on making it and TCP keepalives
@@ -110,6 +119,7 @@ again for a while (`read_back`).
 from __future__ import annotations
 
 import errno
+import logging
 import math
 import os
 import re
@@ -123,16 +133,18 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache, wraps
 from pathlib import Path
-from types import ModuleType
+from types import MappingProxyType, ModuleType
 from typing import Any, Literal, ParamSpec, TypeVar
 
 from mendari.core import clock, failpoints, ids
-from mendari.core.telemetry import db_session, lock_held
+from mendari.core.telemetry import count_bytes_over, db_session, lock_held
 from mendari.errors import (
     ChainHeadUnreadable,
+    ChainWriteDiverged,
+    ChainWriteRefused,
     MendariError,
     NotMigrated,
     OutOfTime,
@@ -301,9 +313,13 @@ class Bounds:
     - `idle_s`: a transaction idle between two statements
       (`idle_in_transaction_session_timeout`): past it the server ends the session and frees
       what it held;
-    - `connect_s`: taking a connection from one of the store's pools;
-    - `readers` and `writers`: the size of the two pools (Postgres): exclusive sessions take a
-      writer, everything else a reader."""
+    - `connect_s`: taking a connection from one of the store's pools (a counter's: at most the
+      lock's bound, `counter_connect_s`);
+    - `readers`, `writers`, `counters` and `unchained`: the size of the four pools (Postgres):
+      exclusive sessions take a writer, a counter's session (ADR-0036) a counter, an unchained
+      one (`Backend.unchained`, ADR-0038) an unchained connection, opened only while in use,
+      everything else a reader. A process opens up to their sum for each store that it writes
+      to (`connections`): 4+2+2+2 = 10 by default, 20 with the registry's."""
 
     lock_s: float = 5.0
     statement_s: float = 30.0
@@ -311,6 +327,13 @@ class Bounds:
     connect_s: float = 30.0
     readers: int = 4
     writers: int = 2
+    counters: int = 2
+    unchained: int = 2
+
+    @property
+    def connections(self) -> int:
+        """The most connections a process opens to a store it writes to: its four pools'."""
+        return self.readers + self.writers + self.counters + self.unchained
 
     def statement(self, *, long: bool = False, left: float | None = None) -> float:
         """The bound of one statement (0: off): a named long read's is the longer one; with
@@ -384,9 +407,24 @@ class Bounds:
         return self.lock_s or SQLITE_LONGEST_WAIT_S
 
     @property
-    def connect_wait_s(self) -> float:
-        """The wait for a pooled connection: its bound, or the longest a thread can wait."""
-        return self.connect_s or threading.TIMEOUT_MAX
+    def counter_connect_s(self) -> float:
+        """The bound of a counter's wait for a connection of its pool (0: off, ADR-0036): the
+        lock's bound where that is on and shorter than the connection's (or the connection's is
+        off), else the connection's. Each connection of the pool is held by a counter for its
+        statement, or for the lock's bound at most where another transaction holds its row: a
+        counter that would wait for its row that long at most waits no longer for a connection,
+        and one that ran out is `StoreBusy("connection")`, which its caller answers as it
+        answers one for the row (`lock`)."""
+        if self.lock_s and (not self.connect_s or self.lock_s < self.connect_s):
+            return self.lock_s
+        return self.connect_s
+
+
+def _connection_wait(bound_s: float) -> float:
+    """The wait for a pooled connection whose bound is `bound_s` (a pool's `connect_s`, or a
+    counter's `counter_connect_s`): that bound, or, where it is off (0), the longest a thread
+    can wait."""
+    return bound_s or threading.TIMEOUT_MAX
 
 
 def _bounds() -> Bounds:
@@ -920,32 +958,148 @@ _STAMPS = (
     "extract(epoch FROM clock_timestamp())::float8 AS granted, "
     "extract(epoch FROM statement_timestamp())::float8 AS arrived"
 )
+# A converted session's opening (ADR-0038, point 1), statement by statement, in one pipeline
+# (`_opening_statements`): the server's clock as the lock is asked for (`arrived`: its own
+# statement, before the lock's, since each statement of a pipeline has its own
+# `statement_timestamp`), then, once granted, the transaction's id and backend and the clock
+# again (`granted`), and, after the reads, once more (`read`): the reads' time under the hold.
+_ARRIVED = "SELECT extract(epoch FROM clock_timestamp())::float8 AS arrived"
+_GRANTED = (
+    "SELECT pg_current_xact_id()::text AS xid, pg_backend_pid() AS pid, "
+    "extract(epoch FROM clock_timestamp())::float8 AS granted"
+)
+_READ = "SELECT extract(epoch FROM clock_timestamp())::float8 AS read"
+
+
+def _opening_statements(
+    begin: str, head: str, reads: Sequence[Read]
+) -> list[tuple[str, str, tuple[Any, ...]]]:
+    """What a converted session's opening sends on Postgres, in order, each `(role, sql,
+    parameters)`: `begin`'s statements one by one (`Bounds.begin` with the lock: `BEGIN` and its
+    bounds, as a pipeline takes one statement a message), `arrived`, the lock (`begin`'s last),
+    `granted`, the chain's `head` (`head_read`; none for an unchained session, which takes no
+    lock), each read (`read`, or `locked` for one that locks its rows), then `read`'s stamp
+    (`read_at`)."""
+    parts = begin.split("; ")
+    locks = [part for part in parts if part.startswith("SELECT pg_advisory_xact_lock(")]
+    statements = [("begin", part, ()) for part in parts if part not in locks]
+    statements += [
+        ("arrived", _ARRIVED, ()),
+        *(("lock", part, ()) for part in locks),
+        ("granted", _GRANTED, ()),
+        *((("head", head, ()),) if head else ()),
+    ]
+    statements += [
+        ("locked" if read.lock else "read", read.statement("postgres"), read.params)
+        for read in reads
+    ]
+    statements.append(("read_at", _READ, ()))
+    return statements
+
+
+def _pipelined(
+    connection: Any,
+    statements: Sequence[tuple[str, str, tuple[Any, ...]]],
+    client_s: float | None,
+    stamps: dict[str, Any] | None = None,
+) -> list[list[dict[str, Any]]]:
+    """Send `statements` (`_opening_statements`) in one pipeline with one Sync, one round trip,
+    ended on the client past `client_s` (`StoreBusy("statement")`), and return each one's rows.
+    A refusal aborts the rest of the pipeline and leaves the transaction aborted until the
+    session's block rolls it back; a lock refused by a read that locks its rows (`locked`, the
+    statement that failed: the first one not answered) is a row another transaction holds
+    (`NOWAIT`): `StoreBusy("row")`, the chain's lock granted before it, whose stamps (`arrived`,
+    `granted`) are put in `stamps`. Any other lock refused (a table a migration holds, waited
+    for the lock's bound) is the driver's error, which the session's block raises as
+    `StoreBusy("lock")`."""
+    import psycopg
+
+    cursors: list[Any] = []
+    armed = None if client_s is None else _WATCHDOG.arm(connection, client_s)
+    try:
+        with connection.pipeline():
+            for _, sql, params in statements:
+                cursor = connection.cursor()
+                cursor.execute(_pg_sql(sql, bool(params)), params or None)
+                cursors.append(cursor)
+        return [list(cursor.fetchall()) if cursor.description else [] for cursor in cursors]
+    except psycopg.Error as error:
+        if armed is not None and _WATCHDOG.disarm(armed):
+            raise StoreBusy("statement") from None  # the server stopped answering
+        armed = None
+        failed = next(
+            (n for n, cursor in enumerate(cursors) if cursor.pgresult is None), len(cursors)
+        )
+        if (
+            isinstance(error, psycopg.errors.LockNotAvailable)
+            and failed < len(statements)
+            and statements[failed][0] == "locked"
+        ):
+            if stamps is not None:
+                for (role, _, _), cursor in zip(statements[:failed], cursors, strict=False):
+                    if role in ("arrived", "granted") and cursor.description:
+                        stamps.update(cursor.fetchall()[0])
+            raise StoreBusy("row") from None
+        raise
+    finally:
+        if armed is not None:
+            _WATCHDOG.disarm(armed)
+
+
 # What a write sent with `COMMIT` returns beside its own columns (`PostgresSession.commit_with`):
 # the server's time at its end, in seconds: the lock's hold, measured there.
 _ENDED = "extract(epoch FROM clock_timestamp())::float8 AS ended"
 
 
-def _written_with(inserts: Sequence[Insert], returning: str) -> str:
-    """One data-modifying `WITH` of `inserts` (`PostgresSession.commit_with`), each a query of
-    it that returns one column (the last insert `returning`, where given). Its main query reads
-    how many rows each wrote, the last insert's first, then the others in their order, which
+def _written_with(writes: Writes, returning: str) -> tuple[str, list[Any]]:
+    """One data-modifying `WITH` of `writes` (`PostgresSession.commit_with`), each a query of
+    it that returns one column (the last write `returning`, where given), a write conditioned on
+    the guard `WHERE` the guard wrote its count, one on a refusal `WHERE` its predicate holds;
+    and its parameters, in the order its marks take them. Its main query reads how many rows
+    each wrote (`w<n>_count`), the last write's first, then the others in their order, which
     Postgres so runs in that order (the order it ran them in when the last insert was the main
     statement and nothing read the others: what `tests/test_record_write.py` measured, and its
-    planted fault PF-8 relies on), and only then reads the server's time (`ended`): the write's
-    end once every insert has run, so that the lock's hold leaves none of them out. With
-    `returning`, the last insert's rows, each beside both (`done.*`: a column of a query in
-    `FROM` that nothing reads is never computed, and with it unread, the inserts it counts
-    would run after `ended`)."""
-    last = len(inserts) - 1
-    named = ", ".join(
-        f"w{n} AS ({insert.sql()} RETURNING {returning if n == last and returning else '1'})"
-        for n, insert in enumerate(inserts)
+    planted fault PF-8 relies on), in a query of its own (`OFFSET 0`: never folded into the one
+    around it); then holds them (`checked`, `_checked_sql`), and only then reads the server's
+    time (`ended`): the write's end once every write has run, so that the lock's hold leaves
+    none of them out. With `returning`, the last write's rows, each beside the counts (`done.*`:
+    a column of a query in `FROM` that nothing reads is never computed, and with it unread, the
+    writes it counts would run after `ended`), joined to them so that a last write of no row
+    still has its counts read and held."""
+    items = writes.writes
+    last = len(items) - 1
+    guard = writes.guard
+    named: list[str] = []
+    params: list[Any] = []
+    for n, write in enumerate(items):
+        condition = ""
+        if write.when == GUARD and guard is not None:
+            condition = f"(SELECT count(*) FROM w{guard}) = {items[guard].count}"
+        elif isinstance(write.when, Refusal):
+            condition = write.when.sql
+        returned = returning if n == last and returning else "1"
+        query = f"w{n} AS ({write.statement('postgres', condition)} RETURNING {returned})"
+        if n == guard and any(items[m].when == GUARD for m in range(n)):
+            # Named before the writes it conditions, which read its count (a query names only
+            # what is named before it): a guard that is the list's last write, whose rows it
+            # returns (a reservation taken over, ADR-0037). Its place in the text orders nothing.
+            named.insert(0, query)
+            params = writes.params_of(n) + params
+            continue
+        named.append(query)
+        params += writes.params_of(n)
+    counts = ", ".join(f"(SELECT count(*) FROM w{n}) AS w{n}_count" for n in (last, *range(last)))
+    done = (
+        f"SELECT c.*, {_checked_sql(writes)} AS checked, {_ENDED} "
+        f"FROM (SELECT {counts} OFFSET 0) AS c"
     )
-    counted = " + ".join(f"(SELECT count(*) FROM w{n})" for n in (last, *range(last)))
-    done = f"SELECT {counted} AS written, {_ENDED}"
     if returning:
-        return f"WITH {named} SELECT w{last}.*, done.* FROM w{last}, ({done}) AS done"
-    return f"WITH {named} {done}"
+        return (
+            f"WITH {', '.join(named)} SELECT w{last}.*, done.* FROM ({done}) AS done "
+            f"LEFT JOIN w{last} ON TRUE",
+            params,
+        )
+    return f"WITH {', '.join(named)} {done}", params
 
 
 # How long a cut write's look-up waits for the backend it ends (`pg_terminate_backend`), in
@@ -1189,20 +1343,143 @@ def _statements(script: str) -> list[str]:
     return statements
 
 
+# What a write of a list may be conditioned on (`Insert.when`, `Update.when`, `Delete.when`,
+# ADR-0038 point 2): the list's guard write (`GUARD`), or a refusal's predicate (`Refusal`).
+GUARD: Literal["guard"] = "guard"
+# The most parameters one list of writes sends (`Writes`): SQLite's limit of variables in one
+# statement, the lower of the two databases' (Postgres takes 65,535), so that a list written on
+# either is refused alike when it is built, never by one database alone.
+MAX_WRITE_PARAMETERS = 32_766
+# The chains: each list writes a chain's rows in one insert, its last (ADR-0033, point 2).
+CHAIN_TABLES = frozenset({"audit_events", "hub_events"})
+# A table's or a column's name, the code's own (a write's names are never a request's).
+_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*")
+# A refusal's fact, as `ChainWriteRefused` and the statement's error name it.
+_FACT = re.compile(r"[a-z][a-z_]{0,31}")
+# A table a predicate reads: a name after FROM or JOIN that is not a function's.
+_READ_TABLE = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()", re.IGNORECASE)
+# A FROM that lists a second table after a comma (with or without an alias first), whose name
+# `_READ_TABLE` would not see: a predicate joins its tables with JOIN, which it sees.
+_COMMA_JOIN = re.compile(
+    r"\bFROM\s+[A-Za-z_][A-Za-z0-9_]*(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]*)?\s*,", re.IGNORECASE
+)
+# What follows an insert's values for a conflict that writes nothing.
+_DOES_NOTHING = re.compile(r"\bDO\s+NOTHING\b", re.IGNORECASE)
+# Or a conflict that takes the row over only where a predicate holds, else writes nothing (a
+# key's row past its day, ADR-0037): `DO UPDATE ... WHERE`.
+_TAKES_OVER_IF = re.compile(r"\bDO\s+UPDATE\b.*\bWHERE\b", re.IGNORECASE | re.DOTALL)
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A predicate the writes conditioned on it need true (ADR-0038, point 2): `sql`, a boolean
+    expression with a `?` for each of `params`, read in the write's own statement (on SQLite, once,
+    before the list's first write). False, every write conditioned on it writes nothing, and the
+    list is refused before `COMMIT` as `ChainWriteRefused(fact)`, nothing of it kept. `fact`
+    names it (`stop`, `phi`, `epoch`, `head_time`), a lower-case word."""
+
+    fact: str
+    sql: str
+    params: tuple[Any, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not _FACT.fullmatch(self.fact):
+            raise ValueError("a refusal's fact is a lower-case word")
+        if not self.sql.strip() or ";" in self.sql:
+            raise ValueError("a refusal reads one predicate")
+
+
+When = Refusal | Literal["guard"] | None
+
+
+def _named(*names: str) -> None:
+    for name in names:
+        if not _IDENTIFIER.fullmatch(name):
+            raise ValueError(f"{name!r} is not a table's or a column's name of the code's own")
+
+
+def _tables_read(sql: str) -> set[str]:
+    """The tables a predicate (or an insert's `ON CONFLICT` clause) reads, by name, lower-case:
+    each after FROM or JOIN. A comma join is refused (`ValueError`): its second table would go
+    unseen by `_no_read_of_another`."""
+    if _COMMA_JOIN.search(sql):
+        raise ValueError("a write's predicate joins its tables with JOIN, not a comma")
+    return {name.lower() for name in _READ_TABLE.findall(sql)}
+
+
+def _counted(write: Insert | Update | Delete) -> None:
+    """What every write of a list holds of its count and its condition."""
+    if write.expected is not None and write.expected < 0:
+        raise ValueError(f"a write to {write.table} expects a count of rows, 0 or more")
+    if write.when is not None and write.when != GUARD and not isinstance(write.when, Refusal):
+        raise ValueError(f"a write to {write.table} is conditioned on the guard or a refusal")
+    if write.guard and write.when is not None:
+        raise ValueError("the guard is conditioned on nothing")
+
+
+def _values(table: str, columns: Sequence[str], rows: Sequence[Sequence[Any]], kind: str) -> str:
+    """A VALUES list of `rows`, a `?` a value. On Postgres a column whose every value is text or
+    NULL has its first row's mark typed as the table's column, `COALESCE(?, (NULL::t).c)`:
+    psycopg sends text untyped, which a values list read as a query (not an insert's own list)
+    takes for `text` (and NULL alone for `text` too), so a list of them into an integer column
+    would be refused; typed so, the list's column takes the table's type, as a plain `INSERT ...
+    VALUES` gives it, and every row after is read as that type."""
+    first = [
+        f"COALESCE(?, (NULL::{table}).{column})"
+        if kind == "postgres" and all(row[at] is None or isinstance(row[at], str) for row in rows)
+        else "?"
+        for at, column in enumerate(columns)
+    ]
+    marks = "(" + ", ".join("?" for _ in columns) + ")"
+    return ", ".join(["(" + ", ".join(first) + ")", *(marks for _ in rows[1:])])
+
+
+def _clauses(*parts: str) -> str:
+    """The predicates given (an empty one left out), each in its parentheses, all of them."""
+    return " AND ".join(f"({part})" for part in parts if part)
+
+
 @dataclass(frozen=True)
 class Insert:
     """The rows one write inserts into one table (`Session.commit_with`): the table, its
     columns, each row's values in their order, and what follows the VALUES list, if anything
-    (an `ON CONFLICT` clause). Its names are the code's own, never a request's."""
+    (an `ON CONFLICT` clause). Its names are the code's own, never a request's.
+
+    `expected`: the rows it writes (ADR-0038, point 2): one a row unless said, and said where a
+    conflict may write nothing (`DO NOTHING`, or `DO UPDATE ... WHERE`, a row taken over only
+    where its predicate holds), from what the session's opening read. `guard`: the list's guard
+    (an insert that may write nothing on a conflict, a reservation), whose count is returned
+    rather than held. `when`: what it is conditioned on (`GUARD`, a `Refusal`)."""
 
     table: str
     columns: tuple[str, ...]
     rows: tuple[tuple[Any, ...], ...]
     then: str = ""
+    expected: int | None = field(default=None, kw_only=True)
+    guard: bool = field(default=False, kw_only=True)
+    when: When = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         if not self.rows or any(len(row) != len(self.columns) for row in self.rows):
             raise ValueError(f"an insert into {self.table} gives each column a value, in a row")
+        _named(self.table, *self.columns)
+        _counted(self)
+        nothing = bool(_DOES_NOTHING.search(self.then) or _TAKES_OVER_IF.search(self.then))
+        if self.guard and not nothing:
+            raise ValueError(
+                "a guard insert may write nothing on a conflict (ON CONFLICT DO NOTHING, or "
+                "DO UPDATE ... WHERE)"
+            )
+        if nothing and self.expected is None and not self.guard:
+            raise ValueError(
+                f"an insert into {self.table} that may do nothing on a conflict says how many "
+                "rows it expects to write"
+            )
+
+    @property
+    def count(self) -> int:
+        """The rows it is expected to write."""
+        return len(self.rows) if self.expected is None else self.expected
 
     def sql(self) -> str:
         """The statement, with a `?` for each value."""
@@ -1211,8 +1488,675 @@ class Insert:
         values = ", ".join(marks for _ in self.rows)
         return f"INSERT INTO {self.table} ({', '.join(self.columns)}) VALUES {values}{then}"
 
+    def statement(self, kind: str, condition: str = "") -> str:
+        """The statement on `kind`'s database, conditioned on `condition` (a predicate, a `?`
+        for each of its parameters, which follow the insert's own): its rows selected from
+        their values list `WHERE` it holds. Unconditioned, `sql()`, as a plain insert."""
+        if not condition:
+            return self.sql()
+        then = f" {self.then}" if self.then else ""
+        values = _values(self.table, self.columns, self.rows, kind)
+        return (
+            f"INSERT INTO {self.table} ({', '.join(self.columns)}) SELECT * FROM (VALUES "
+            f"{values}) AS v WHERE {_clauses(condition)}{then}"
+        )
+
     def params(self) -> list[Any]:
         return [value for row in self.rows for value in row]
+
+    def reads(self) -> set[str]:
+        return _tables_read(self.then)
+
+    def named(self) -> tuple[tuple[str, ...], set[tuple[Any, ...]]] | None:
+        return None
+
+    def pinned(self) -> list[tuple[str, str, dict[str, Any]]]:
+        """Its rows as the writer pin reads them (`tests/support/writer_pin.py`)."""
+        return [
+            ("insert", self.table, dict(zip(self.columns, row, strict=True))) for row in self.rows
+        ]
+
+
+@dataclass(frozen=True)
+class Update:
+    """The rows one write updates in one table, each named by its key (ADR-0038, point 2): each
+    row of `rows` is its key's values (`key`), then the values its `columns` are set to, then
+    the values its `compared` columns must still hold (a compare-and-set, NULL as NULL). Sent as
+    `UPDATE t SET c = v.column2 ... FROM (VALUES ...) AS v WHERE t.k = v.column1 ...` on both
+    databases (the values list's columns are `column1`, `column2` ...: SQLite refuses an alias
+    that names them). `where`: a further predicate on the table's row, with `where_params`.
+    `expected`, `guard` and `when` as for an `Insert` (one a row, unless said)."""
+
+    table: str
+    key: tuple[str, ...]
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Any, ...], ...]
+    compared: tuple[str, ...] = ()
+    where: str = ""
+    where_params: tuple[Any, ...] = ()
+    expected: int | None = field(default=None, kw_only=True)
+    guard: bool = field(default=False, kw_only=True)
+    when: When = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        width = len(self.key) + len(self.columns) + len(self.compared)
+        if not self.key or not self.columns:
+            raise ValueError(f"an update of {self.table} names its rows' key and its columns")
+        if not self.rows or any(len(row) != width for row in self.rows):
+            raise ValueError(
+                f"an update of {self.table} gives each row its key, its values and its compared "
+                "values"
+            )
+        _named(self.table, *self.key, *self.columns, *self.compared)
+        if set(self.key) & set(self.columns):
+            raise ValueError(f"an update of {self.table} names a row by a key it does not change")
+        if len({row[: len(self.key)] for row in self.rows}) != len(self.rows):
+            raise ValueError(f"an update of {self.table} changes a row twice")
+        if ";" in self.where:
+            raise ValueError("an update's predicate is one")
+        _counted(self)
+
+    @property
+    def count(self) -> int:
+        return len(self.rows) if self.expected is None else self.expected
+
+    def statement(self, kind: str, condition: str = "") -> str:
+        width = len(self.key)
+        sets = ", ".join(f"{c} = v.column{width + n + 1}" for n, c in enumerate(self.columns))
+        same = "IS NOT DISTINCT FROM" if kind == "postgres" else "IS"
+        listed = (*self.key, *self.columns, *self.compared)
+        after = width + len(self.columns)
+        match = [f"{self.table}.{k} = v.column{n + 1}" for n, k in enumerate(self.key)]
+        compare = [
+            f"{self.table}.{c} {same} v.column{after + n + 1}" for n, c in enumerate(self.compared)
+        ]
+        where = _clauses(*match, *compare, self.where, condition)
+        values = _values(self.table, listed, self.rows, kind)
+        return f"UPDATE {self.table} SET {sets} FROM (VALUES {values}) AS v WHERE {where}"
+
+    def sql(self) -> str:
+        return self.statement("sqlite")
+
+    def params(self) -> list[Any]:
+        return [value for row in self.rows for value in row] + list(self.where_params)
+
+    def reads(self) -> set[str]:
+        return _tables_read(self.where)
+
+    def named(self) -> tuple[tuple[str, ...], set[tuple[Any, ...]]] | None:
+        return self.key, {row[: len(self.key)] for row in self.rows}
+
+    def pinned(self) -> list[tuple[str, str, dict[str, Any]]]:
+        width = len(self.key)
+        return [
+            (
+                "update",
+                self.table,
+                dict(zip(self.columns, row[width : width + len(self.columns)], strict=True)),
+            )
+            for row in self.rows
+        ]
+
+
+@dataclass(frozen=True)
+class Delete:
+    """The rows one write deletes from one table (ADR-0038, point 2): by key, each of `keys` a
+    row's values of `key`, `DELETE FROM t WHERE k IN (VALUES ...)`, with a further predicate
+    (`where`, `where_params`: a compare-and-set) if any; or, with no `keys`, by `where` alone (a
+    housekeeping delete), whose `expected` count is then said, and which a list admits only as
+    the one write of its table. `expected`, `guard` and `when` as for an `Insert`; a guard
+    delete names its rows by key (a compare-and-set's: its count, returned, says whether the
+    rows were still as read)."""
+
+    table: str
+    key: tuple[str, ...] = ()
+    keys: tuple[tuple[Any, ...], ...] = ()
+    where: str = ""
+    where_params: tuple[Any, ...] = ()
+    expected: int | None = field(default=None, kw_only=True)
+    guard: bool = field(default=False, kw_only=True)
+    when: When = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        _named(self.table, *self.key)
+        if self.guard and not self.keys:
+            raise ValueError("a guard delete names its rows by key")
+        if self.keys:
+            if not self.key or any(len(each) != len(self.key) for each in self.keys):
+                raise ValueError(f"a delete from {self.table} gives each row its key")
+            if len(set(self.keys)) != len(self.keys):
+                raise ValueError(f"a delete from {self.table} names a row twice")
+        elif not self.where.strip() or self.expected is None:
+            raise ValueError(
+                f"a delete from {self.table} names its rows by key, or by a predicate and the "
+                "count it expects"
+            )
+        if ";" in self.where:
+            raise ValueError("a delete's predicate is one")
+        _counted(self)
+
+    @property
+    def count(self) -> int:
+        return len(self.keys) if self.expected is None else self.expected
+
+    def statement(self, kind: str, condition: str = "") -> str:
+        keyed = ""
+        if self.keys:
+            target = self.key[0] if len(self.key) == 1 else f"({', '.join(self.key)})"
+            keyed = f"{target} IN (VALUES {_values(self.table, self.key, self.keys, kind)})"
+        return f"DELETE FROM {self.table} WHERE {_clauses(keyed, self.where, condition)}"
+
+    def sql(self) -> str:
+        return self.statement("sqlite")
+
+    def params(self) -> list[Any]:
+        return [value for each in self.keys for value in each] + list(self.where_params)
+
+    def reads(self) -> set[str]:
+        return _tables_read(self.where)
+
+    def named(self) -> tuple[tuple[str, ...], set[tuple[Any, ...]]] | None:
+        return (self.key, set(self.keys)) if self.keys else None
+
+    def pinned(self) -> list[tuple[str, str, dict[str, Any]]]:
+        return []
+
+
+Write = Insert | Update | Delete
+
+
+def _chain_last(writes: Sequence[Write]) -> None:
+    """A chain's rows are written by one insert, the list's last (ADR-0033, point 2): Postgres
+    runs a `WITH`'s siblings in no order it promises, and a chained row in a sibling would take a
+    `seq` out of its hash order (planted fault PF-8)."""
+    chained = [n for n, write in enumerate(writes) if write.table in CHAIN_TABLES]
+    if chained and (chained != [len(writes) - 1] or not isinstance(writes[-1], Insert)):
+        raise ValueError("a chain's rows are written by one insert, the list's last")
+
+
+def _same_table(writes: Sequence[Write]) -> None:
+    """Two writes of one table are admitted only where every update or delete among them names
+    its rows by key, no row is named twice, at most one of them inserts, an insert that says what
+    a conflict does is its table's one write, and no insert of the list makes a row another names
+    (ADR-0038, point 2, from T3): Postgres keeps one change of a row a statement changes twice,
+    silently, or refuses it (`ON CONFLICT DO UPDATE` twice), and two inserts of one key race on
+    one snapshot, where SQLite, one write after another, keeps both or the first."""
+    tables: dict[str, list[Write]] = {}
+    for write in writes:
+        tables.setdefault(write.table, []).append(write)
+    for table, group in tables.items():
+        if len(group) < 2:
+            continue
+        inserts = [write for write in group if isinstance(write, Insert)]
+        if len(inserts) > 1:
+            raise ValueError(f"one insert of a list writes {table}")
+        if any(write.then for write in inserts):
+            raise ValueError(
+                f"an insert into {table} that meets a conflict is its table's one write"
+            )
+        named: dict[tuple[str, ...], set[tuple[Any, ...]]] = {}
+        for write in group:
+            if isinstance(write, Delete) and not write.keys:
+                raise ValueError(f"a delete from {table} by a predicate is its table's one write")
+            rows = write.named()
+            if rows is None:
+                continue
+            key, found = rows
+            if named.get(key, set()) & found:
+                raise ValueError(f"two writes of one list change a row of {table}")
+            named.setdefault(key, set()).update(found)
+        for write in group:
+            if not isinstance(write, Insert):
+                continue
+            for key, found in named.items():
+                if set(key) <= set(write.columns):
+                    at = [write.columns.index(name) for name in key]
+                    if {tuple(row[n] for n in at) for row in write.rows} & found:
+                        raise ValueError(f"an insert into {table} makes a row another write names")
+
+
+def _no_read_of_another(writes: Sequence[Write]) -> None:
+    """No write reads a table another write of its list writes: Postgres runs them on one
+    snapshot, SQLite one after another, so such a read would differ. One allowance: the guard's
+    predicate may read the table of a write it conditions (ADR-0038, point 2), which the guard
+    reads as it was before either changed it on both (Postgres: one snapshot; SQLite: the guard
+    first)."""
+    written: dict[str, list[int]] = {}
+    for n, write in enumerate(writes):
+        written.setdefault(write.table.lower(), []).append(n)
+    for n, write in enumerate(writes):
+        read = write.reads()
+        if isinstance(write.when, Refusal):
+            read |= _tables_read(write.when.sql)
+        for table in read:
+            others = [m for m in written.get(table, []) if m != n]
+            if not others:
+                continue
+            if write.guard and all(writes[m].when == GUARD for m in others):
+                continue
+            raise ValueError(f"a write to {write.table} reads {table}, which its list writes")
+
+
+@dataclass(frozen=True)
+class Writes:
+    """The writes of one session's last step (`Session.commit_with`, ADR-0038, point 2), in
+    their order, each `Insert`, `Update` or `Delete` with the rows it is expected to write.
+    Refused when built (`ValueError`), on both databases alike: a table written twice but as
+    `_same_table` admits; a chain written but by one insert, the last (`_chain_last`); a write
+    that reads another's table (`_no_read_of_another`); more than one guard, or a write
+    conditioned on a guard the list does not have; a refusal none of whose writes expects a row;
+    and more than `MAX_WRITE_PARAMETERS` parameters in all.
+
+    Each count is held, on both databases, before `COMMIT` (`_judged`; Postgres: the
+    statement's own query, `_written_with`): a write conditioned on nothing at its count; the
+    writes conditioned on the guard at theirs with the guard at its, or all at 0 with the guard
+    short (the fenced answer: what the guard does not condition is kept, and the session's
+    `fenced` says so, whenever the guard is short, a list with nothing conditioned on it
+    included); a guard over its count is never admitted; the writes of one refusal at their
+    counts, or all at 0 (`ChainWriteRefused`); any other count `ChainWriteDiverged`, nothing
+    kept."""
+
+    writes: tuple[Write, ...]
+
+    def __post_init__(self) -> None:
+        writes = self.writes
+        guards = [n for n, write in enumerate(writes) if write.guard]
+        if len(guards) > 1:
+            raise ValueError("a list of writes has one guard at most")
+        if not guards and any(write.when == GUARD for write in writes):
+            raise ValueError("a write conditioned on the guard is in a list that has one")
+        for fact, group in self.refusals.items():
+            if len({writes[n].when for n in group}) != 1:
+                raise ValueError(f"the writes conditioned on {fact!r} read one predicate")
+            if not any(writes[n].count for n in group):
+                raise ValueError(f"a write conditioned on {fact!r} expects a row")
+        _chain_last(writes)
+        _same_table(writes)
+        _no_read_of_another(writes)
+        if self.parameters > MAX_WRITE_PARAMETERS:
+            raise ValueError(
+                f"a list of writes sends {MAX_WRITE_PARAMETERS:,} parameters at most: split it"
+            )
+
+    @property
+    def guard(self) -> int | None:
+        """Where the list's guard is, if it has one."""
+        return next((n for n, write in enumerate(self.writes) if write.guard), None)
+
+    @property
+    def refusals(self) -> dict[str, list[int]]:
+        """The writes conditioned on each refusal, by its fact."""
+        found: dict[str, list[int]] = {}
+        for n, write in enumerate(self.writes):
+            if isinstance(write.when, Refusal):
+                found.setdefault(write.when.fact, []).append(n)
+        return found
+
+    @property
+    def parameters(self) -> int:
+        return sum(len(self.params_of(n)) for n in range(len(self.writes)))
+
+    @property
+    def bytes(self) -> int:
+        """Its parameters' bytes (`param_bytes`): what it sends of the data."""
+        return sum(
+            param_bytes(value) for n in range(len(self.writes)) for value in self.params_of(n)
+        )
+
+    def params_of(self, n: int) -> list[Any]:
+        """The parameters of write `n` as its statement takes them: its own, then its
+        refusal's."""
+        write = self.writes[n]
+        extra = list(write.when.params) if isinstance(write.when, Refusal) else []
+        return write.params() + extra
+
+    def said(self, counts: Sequence[int]) -> str:
+        """Each write's table and counts, as `ChainWriteDiverged` names them: never a value."""
+        return ", ".join(
+            f"w{n} {write.table} expected {write.count} wrote {counts[n]}"
+            for n, write in enumerate(self.writes)
+        )
+
+
+def _judged(writes: Writes, counts: Sequence[int]) -> bool:
+    """The counts each write of `writes` wrote, held as `Writes` says: whether the list was
+    fenced (its guard short, whether or not any write is conditioned on it; every write it
+    conditions then at 0). Raises `ChainWriteDiverged` (a guard over its count included), or
+    `ChainWriteRefused` for a refusal whose writes all wrote nothing. What the Postgres
+    statement's own query checks (`_checked_sql`), in process."""
+    items = writes.writes
+    diverged = any(
+        counts[n] != write.count
+        for n, write in enumerate(items)
+        if write.when is None and not write.guard
+    )
+    guard = writes.guard
+    guarded = [n for n, write in enumerate(items) if write.when == GUARD]
+    fenced = guard is not None and counts[guard] < items[guard].count
+    if guard is not None:
+        diverged = diverged or counts[guard] > items[guard].count
+    if guard is not None and guarded:
+        full = counts[guard] == items[guard].count and all(
+            counts[n] == items[n].count for n in guarded
+        )
+        diverged = diverged or not (full or (fenced and all(counts[n] == 0 for n in guarded)))
+    refused: list[str] = []
+    for fact, group in writes.refusals.items():
+        whole = all(counts[n] == items[n].count for n in group)
+        none = all(counts[n] == 0 for n in group)
+        diverged = diverged or not (whole or none)
+        if none and not whole:
+            refused.append(fact)
+    if diverged:
+        raise ChainWriteDiverged(writes.said(counts))
+    if refused:
+        raise ChainWriteRefused(refused[0])
+    return fenced
+
+
+def _checked_sql(writes: Writes) -> str:
+    """`_judged` as SQL, over the counts `c.w<n>_count`: an error of its own, raised before
+    `COMMIT` where a count is not one `Writes` admits, by casting to an integer a text built
+    from the counts (ADR-0038, T2): `mendari.diverged: ...`, or `mendari.refused:<fact> ...`,
+    each naming the writes' tables and counts, never a value. A cast of a text that does not
+    depend on the counts would be folded when the statement is planned, and raise on every
+    write: the counts are in each text."""
+    items = writes.writes
+    count = [f"c.w{n}_count" for n in range(len(items))]
+    said = " || ', ' || ".join(
+        f"'w{n} {write.table} expected {write.count} wrote ' || {count[n]}"
+        for n, write in enumerate(items)
+    )
+    bad = [
+        f"{count[n]} <> {write.count}"
+        for n, write in enumerate(items)
+        if write.when is None and not write.guard
+    ]
+    guard = writes.guard
+    guarded = [n for n, write in enumerate(items) if write.when == GUARD]
+    if guard is not None:
+        bad.append(f"{count[guard]} > {items[guard].count}")
+    if guard is not None and guarded:
+        full = " AND ".join(
+            [
+                f"{count[guard]} = {items[guard].count}",
+                *(f"{count[n]} = {items[n].count}" for n in guarded),
+            ]
+        )
+        fenced = " AND ".join(
+            [f"{count[guard]} < {items[guard].count}", *(f"{count[n]} = 0" for n in guarded)]
+        )
+        bad.append(f"NOT (({full}) OR ({fenced}))")
+    refused = []
+    for fact, group in writes.refusals.items():
+        whole = " AND ".join(f"{count[n]} = {items[n].count}" for n in group)
+        none = " AND ".join(f"{count[n]} = 0" for n in group)
+        bad.append(f"NOT (({whole}) OR ({none}))")
+        refused.append(f"WHEN {none} THEN ('mendari.refused:{fact} ' || {said})::int")
+    if not bad:
+        return "NULL::int"
+    diverged = f"WHEN {' OR '.join(bad)} THEN ('mendari.diverged: ' || {said})::int"
+    return f"CASE {diverged} {' '.join(refused)} END"
+
+
+# What the counts' check raised (`_checked_sql`), as the database's error message quotes it.
+_REFUSED_WRITE = re.compile(r'"mendari\.(diverged|refused):([^"]*)"')
+
+
+def _write_refused(error: BaseException) -> ChainWriteDiverged | ChainWriteRefused | None:
+    """The error a Postgres write's own check raised (`_checked_sql`), or None for any other."""
+    import psycopg
+
+    if not isinstance(error, psycopg.errors.InvalidTextRepresentation):
+        return None
+    found = _REFUSED_WRITE.search(error.diag.message_primary or "")
+    if found is None:
+        return None
+    if found.group(1) == "refused":
+        return ChainWriteRefused(found.group(2).split(" ", 1)[0])
+    return ChainWriteDiverged(found.group(2).strip())
+
+
+@dataclass(frozen=True)
+class Read:
+    """One read of an exclusive session's opening (ADR-0038, point 1): `sql`, one statement with
+    a `?` for each of `params`, keyed and bounded (an index's equality on the request's own keys,
+    with a `LIMIT` or a key list the request bounds), whose rows the session finds in `found`.
+    `lock`: the rows it reads are locked (`FOR UPDATE NOWAIT` on Postgres: one another
+    transaction holds is `StoreBusy("row")` at once, never waited for under the chain's lock;
+    SQLite holds the whole database already)."""
+
+    sql: str
+    params: tuple[Any, ...] = ()
+    lock: bool = False
+
+    def __post_init__(self) -> None:
+        text = " ".join(self.sql.split()).upper()
+        if not text.startswith(("SELECT ", "WITH ")) or ";" in self.sql:
+            raise ValueError("an opening read is one SELECT")
+        if " FOR UPDATE" in text or " FOR SHARE" in text or " FOR NO KEY" in text:
+            raise ValueError("an opening read locks its rows with `lock`, not in its text")
+
+    def statement(self, kind: str) -> str:
+        return f"{self.sql} FOR UPDATE NOWAIT" if self.lock and kind == "postgres" else self.sql
+
+
+@dataclass(frozen=True)
+class LockExemption:
+    """A site let hold the chain's lock for more than one statement, or for more bytes than one
+    write may send (`LOCK_EXEMPTIONS`): its bound in statements (None: a site not converted
+    yet, whose statements its baseline holds until its batch converts it), its bound in
+    parameter bytes (None: none of its own, `LOCK_WRITE_BYTES`; a callable: computed from a
+    setting each time it is read, never from the suite's inputs), and why it cannot be less."""
+
+    statements: int | None
+    bytes: int | Callable[[], int] | None
+    reason: str
+
+    def bound(self) -> int | None:
+        """Its bound in bytes as the settings make it now (None: none of its own)."""
+        return self.bytes() if callable(self.bytes) else self.bytes
+
+
+# What one list of writes under the chain's lock may send, in parameter bytes (`param_bytes`),
+# unless its site is listed in `LOCK_EXEMPTIONS` with a bound of its own
+# (notes/plans/e3-completion.md, section 2.2): a list past it is logged and counted as an
+# invariant broken (`mendari.lock.bytes_over`, `BYTES_OVER`), which the suite fails on. 1 MiB:
+# about 84 ms on the wire at 100 Mbit/s.
+LOCK_WRITE_BYTES = 1024 * 1024
+# The worst expansion of a request's body into the record that keeps it, in bytes written per
+# byte of the body: `encrypt`'s, the worst PHI mode's (canonical JSON keeps a character past
+# ASCII as a `\uXXXX` escape, three times its UTF-8 bytes at worst, and sealing adds a third).
+# Measured: `tests/test_record_bytes.py`.
+SEALED_EXPANSION = 4
+# What a decision's record keeps beside its input, at most: its notes, each written text held
+# once (`output.held`: `spec.MAX_OUTPUTS`, 8, texts of `spec.MAX_OUTPUT_CHARS`, 8,000,
+# characters, twelve bytes of canonical JSON each at worst, sealed: a third more; measured at
+# 1,029,308 bytes for the eight with their events), and the rest of its rows (its actions, as a
+# request declares them; its reasons and stamps) in 512 KiB. Held by
+# `tests/test_lock_exemption_bounds.py`, which sends the largest body the limit admits.
+RECORD_BESIDE_INPUT_BYTES = 8 * 8_000 * 12 * 4 // 3 + 512 * 1024
+# What an upload's part writes beside its bytes: its upload's id (a UUID) and its number.
+PART_KEY_BYTES = 64
+# A written round's making, at most: what `core/written.py` keeps of its items, ledger and
+# header (`MAX_ROUND_BYTES`, 16 MiB, refused past it before the lock), and its items' ids, its
+# events and its usage in 1 MiB (`tests/test_lock_exemption_bounds.py` makes the largest).
+ROUND_BYTES = 16 * 1024 * 1024 + 1024 * 1024
+# A store evaluation job's cases as `JobStore._keep` sends them, all again with each slice: at
+# most `evals/store_jobs.py`'s `MAX_CASES`, 5,000, each its ledger line (a case's hash, its
+# outcome, and per question its answer, its probabilities and its model) and its latency, in
+# `JOB_CASE_BYTES`, about five times a fixture agent's (`tests/test_lock_exemption_bounds.py`:
+# 396 bytes a case), and the job's header in 64 KiB. A ledger of more questions or labels than
+# that a case passes it and is counted (`mendari.lock.bytes_over`): the sign that `_keep` should
+# send only its slice's cases, never needed once batch 3b's release takes it out of the lock.
+JOB_CASES = 5_000
+JOB_CASE_BYTES = 2_048
+JOB_BYTES = JOB_CASES * JOB_CASE_BYTES + 64 * 1024
+
+
+def _body_bytes() -> int:
+    """The largest request body the server takes (`MENDARI_MAX_BODY_BYTES`)."""
+    from mendari import settings
+
+    return settings.max_body_bytes()
+
+
+def _record_bytes() -> int:
+    """A decision's record's bound in bytes: the request's body, sealed, and what the record
+    keeps beside it (section 2.8)."""
+    return _body_bytes() * SEALED_EXPANSION + RECORD_BESIDE_INPUT_BYTES
+
+
+def _dataset_bytes() -> int:
+    """A dataset's bound in bytes, as `add_dataset` keeps it: its upload, a request's body,
+    sealed."""
+    return _body_bytes() * SEALED_EXPANSION
+
+
+def _part_bytes() -> int:
+    """An upload's part's bound in bytes: a request's body, and its key."""
+    return _body_bytes() + PART_KEY_BYTES
+
+
+# What a key rotation's part sends beside its re-sealed values: its chained event (`phi.rotated`)
+# and the marks of the keys it moved values off (`core/audit/_rotation.py` `_PART_SPARE_BYTES`).
+RESEAL_SPARE_BYTES = 64 * 1024
+
+
+def _reseal_bytes() -> int:
+    """A key rotation's part's bound in bytes: one value re-sealed alone, the largest the store
+    keeps (a kept input with its details, as its record was held to: `_record_bytes`, more than
+    a dataset's `_dataset_bytes`), with its part's event and marks."""
+    return _record_bytes() + RESEAL_SPARE_BYTES
+
+
+# The sites, as the lock's ratchet names them (`module:qualified name`, a store's open with
+# `[open: schema]`), let hold the chain's lock past one statement or one write's bytes, each
+# with its bounds and its reason (notes/plans/e3-completion.md, section 2.8). The ratchet
+# (`tests/lock_ratchet.py`) holds a listed site to its bounds as well as to its baselines, and
+# each list of writes under the lock is held to its site's bound in bytes as it is sent
+# (`_bytes_held`).
+LOCK_EXEMPTIONS: Mapping[str, LockExemption] = MappingProxyType(
+    {
+        "mendari.core.audit._decisions:_Decisions.record": LockExemption(
+            None,
+            _record_bytes,
+            "the record itself: its sealed input and notes are what is chained, bounded by the "
+            "request's body (MENDARI_MAX_BODY_BYTES), sealed, and the texts it may hold. Its "
+            "statements are its baseline's until batch 2b makes it one",
+        ),
+        "mendari.core.agent_store:AgentStore.add_dataset": LockExemption(
+            1,
+            _dataset_bytes,
+            "a dataset as kept, keyed by its id and not content-addressed: moved before the "
+            "lock it would leave rows no event names. Bounded by its upload, a request's body, "
+            "sealed",
+        ),
+        "mendari.core.written:WrittenStore.create_round": LockExemption(
+            1,
+            ROUND_BYTES,
+            "a round's items are named by its chained event, so they are written with it: its "
+            "texts, contexts and ledger are refused past MAX_ROUND_BYTES (16 MiB) before the "
+            "lock, a context past MAX_CONTEXT_BYTES too",
+        ),
+        "mendari.core.agent_store:AgentStore.add_part": LockExemption(
+            1,
+            _part_bytes,
+            "release N (section 2.5): an upload's part, a request's body at most, is written "
+            "under the lock until batch 3b's release takes the site out of it",
+        ),
+        "mendari.core.audit._rotation:_Rotation._apply_inputs": LockExemption(
+            1,
+            _reseal_bytes,
+            "a key rotation's part is at most LOCK_WRITE_BYTES of new values, but a kept input "
+            "past it is re-sealed alone, a part of its own, rather than stalling the rotation: "
+            "bounded by what its record was held to (MENDARI_MAX_BODY_BYTES, sealed)",
+        ),
+        "mendari.core.audit._rotation:_Rotation._rotate_datasets": LockExemption(
+            1,
+            _reseal_bytes,
+            "a key rotation's part is at most LOCK_WRITE_BYTES of new values, but a dataset past "
+            "it is re-sealed alone, a part of its own: bounded by its upload, a request's body, "
+            "sealed. A note, a connection's token and a written item are each far under "
+            "LOCK_WRITE_BYTES, so their rotation sites need no exemption",
+        ),
+        "mendari.evals.store_jobs:JobStore._keep": LockExemption(
+            1,
+            JOB_BYTES,
+            "release N (section 2.5): a job's slice keeps its cases with every case kept before "
+            "it, the whole ledger of up to 5,000 cases, under the lock until batch 3b's release "
+            "takes the site out of it",
+        ),
+    }
+)
+# How many lists of writes each site sent under the chain's lock past its bound (`_bytes_held`),
+# in this process: what the suite fails on (`tests/conftest.py`).
+BYTES_OVER: dict[str, int] = {}
+_logger = logging.getLogger("mendari.db")
+# The modules between a site and its write (`_lock_site`), and the session's own steps, which
+# a wrapper of them (an instrument's, a check's) runs under in another module.
+_MACHINERY = frozenset({__name__, "contextlib"})
+_STEPS = frozenset({"commit_with", "all", "one"})
+
+
+def param_bytes(value: Any) -> int:
+    """A parameter's own size, as the lock's ratchet counts it (`tests/support/round_trips.py`
+    `value_bytes`): bytes as they are, text in UTF-8, a number as it is written, nothing for
+    NULL."""
+    if value is None:
+        return 0
+    if isinstance(value, bytes | bytearray):
+        return len(value)
+    if isinstance(value, memoryview):
+        return value.nbytes
+    if isinstance(value, str):
+        return len(value.encode("utf-8", "surrogatepass"))
+    if isinstance(value, bool):
+        return 1
+    return len(str(value).encode())
+
+
+def _lock_site() -> tuple[str, LockExemption | None]:
+    """The site of a write under the chain's lock, as the ratchet names it, with its exemption:
+    the nearest frame on the stack that `LOCK_EXEMPTIONS` lists, else the nearest that is not
+    the machinery's (its exemption None)."""
+    frame: Any = sys._getframe(1)
+    first: str | None = None
+    while frame is not None:
+        module = frame.f_globals.get("__name__", "")
+        if module not in _MACHINERY and frame.f_code.co_name not in _STEPS:
+            name = f"{module}:{frame.f_code.co_qualname}"
+            first = first or name
+            exempt = LOCK_EXEMPTIONS.get(name)
+            if exempt is not None:
+                return name, exempt
+        frame = frame.f_back
+    return first or "?", None
+
+
+def _bytes_held(writes: Writes, kind: str) -> None:
+    """Hold a list of writes sent under the chain's lock to its bound in bytes (section 2.2):
+    `LOCK_WRITE_BYTES`, or its site's own (`LOCK_EXEMPTIONS`). Past it, the site is logged (its
+    name, the bytes and the bound: never a value) and counted (`BYTES_OVER`,
+    `mendari.lock.bytes_over`): an invariant broken, never a refusal of the write, which keeps
+    work already done. The stack is read only past `LOCK_WRITE_BYTES`."""
+    sent = writes.bytes
+    if sent <= LOCK_WRITE_BYTES:
+        return
+    site, exempt = _lock_site()
+    bound = None if exempt is None else exempt.bound()
+    if bound is None:
+        bound = LOCK_WRITE_BYTES
+    if sent <= bound:
+        return
+    BYTES_OVER[site] = BYTES_OVER.get(site, 0) + 1
+    _logger.warning(
+        "mendari.lock.bytes_over: %s sent %d bytes under the chain's lock, past its bound of %d",
+        site,
+        sent,
+        bound,
+    )
+    count_bytes_over(kind)
 
 
 class Session(ABC):
@@ -1225,14 +2169,102 @@ class Session(ABC):
     # a session of the open itself, which reads the mark and makes or migrates the schema.
     backend: Backend | None = None
     # The row the session's opening read returned (`Backend.session`'s `reads`), None without
-    # one: on Postgres it travels in the message that takes the chain's lock (ADR-0033).
+    # one: on Postgres it travels in the message that takes the chain's lock (ADR-0033). A
+    # converted session's (below) is its opening's stamps on Postgres (`xid`, `pid`, `arrived`,
+    # `granted`, `read`), None on SQLite.
     opened: dict[str, Any] | None = None
+    # Whether its opening was a list of reads (`Read`, ADR-0038): its chain's head is read
+    # there too (`head_rows`), and what it appends to its chain is laid out (`stage`) and
+    # written by its `commit_with`, in one insert, the last, in the order laid out.
+    converted: bool = False
     # Whether the session committed of itself (`commit_with`): no statement runs on it after,
     # and the end of its block commits nothing more.
     committed: bool = False
+    # What its `commit_with` wrote (ADR-0038, point 2): each write's count, in the list's order
+    # (None before), and whether the list was fenced (its guard short, the writes the guard
+    # conditions at 0, a converted session's laid out chain among them, the others kept:
+    # ADR-0037's fenced claimant).
+    counts: list[int] | None = None
+    fenced: bool = False
     # The head each chain this session appended to now has, by table (`keep_head`): read once a
-    # transaction, then kept (ADR-0033). Set by each session's own `__init__`.
+    # transaction, then kept (ADR-0033). Set by each session's own `__init__` (`_fresh`), with:
     heads: dict[str, tuple[str, str]]
+    # the rows of each read of a converted session's opening, in their order (`Read`);
+    found: list[list[dict[str, Any]]]
+    # the head row of its chain its opening read (`head_read`), by table, for `chain_head`;
+    head_rows: dict[str, dict[str, Any]]
+    # and the chained rows its appends laid out, by table: the columns, the rows, and the
+    # events as each append returned them, whose `seq` its write fills.
+    staged: dict[str, tuple[tuple[str, ...], list[tuple[Any, ...]], list[dict[str, Any]]]]
+
+    def _fresh(self) -> None:
+        self.heads, self.found, self.head_rows, self.staged = {}, [], {}, {}
+
+    def stage(
+        self,
+        table: Chain,
+        columns: tuple[str, ...],
+        rows: Sequence[tuple[Any, ...]],
+        laid: Sequence[dict[str, Any]],
+    ) -> None:
+        """Lay out chained `rows` of `table` (each with its `writer`) for this converted
+        session's write (`commit_with`), after those laid out before; `laid` are the events as
+        the append returns them, each given its `seq` once written."""
+        if not self.converted:
+            raise RuntimeError("only a converted session lays out what it chains")
+        if self.committed:
+            raise RuntimeError("this session has committed: nothing more runs on it")
+        held = self.staged.setdefault(table, (columns, [], []))
+        if held[0] != columns:
+            raise ValueError(f"the rows laid out for {table} name one list of columns")
+        held[1].extend(rows)
+        held[2].extend(laid)
+
+    def _planned(self, writes: Sequence[Write] | Writes, returning: str) -> tuple[Writes, str]:
+        """The list a `commit_with` writes: `writes`, and, last, one insert of what the session
+        laid out (`stage`), whose `seq`s it returns to fill the events laid out. In a guarded
+        list that insert is conditioned on the guard (ADR-0037 section 2, point 5): a fenced
+        claimant chains nothing, and its `COMMIT` commits nothing chained."""
+        items = tuple(writes.writes if isinstance(writes, Writes) else writes)
+        if self.staged:
+            if returning:
+                raise ValueError("a write of what its session laid out returns the chain's seq")
+            when: When = GUARD if any(write.guard for write in items) else None
+            for table, (columns, rows, _) in self.staged.items():
+                items += (Insert(table, columns, tuple(rows), when=when),)
+            returning = "seq"
+        return Writes(items), returning
+
+    def _sent(self, inserts: Sequence[Write] | Writes, returning: str) -> tuple[Writes, str]:
+        """`_planned`, as `commit_with` sends it: under the chain's lock, held to its bound in
+        bytes (`_bytes_held`), once a list."""
+        writes, returning = self._planned(inserts, returning)
+        if self.exclusive:
+            _bytes_held(writes, self.kind)
+        return writes, returning
+
+    def _filled(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`commit_with`'s rows, the laid out events given their `seq` first (and then no row
+        returned: they were the chain's). A write cut and found committed returned none: its
+        events keep no `seq`."""
+        if not self.staged:
+            return rows
+        if self.fenced:  # nothing was chained: the head is the one before its appends
+            for table in self.staged:
+                self.heads.pop(table, None)
+        laid = [event for _, _, events in self.staged.values() for event in events]
+        if rows:
+            seqs = sorted(int(row["seq"]) for row in rows)
+            for event, seq in zip(laid, seqs, strict=True):
+                event["seq"] = seq
+        self.staged = {}
+        return []
+
+    def _flushed(self) -> None:
+        """At the end of a converted session's block: what it laid out and did not write is
+        written now (`commit_with`, with nothing else)."""
+        if self.staged and not self.committed:
+            self.commit_with((), "")
 
     @abstractmethod
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
@@ -1245,17 +2277,22 @@ class Session(ABC):
         return rows[0] if rows else None
 
     @abstractmethod
-    def commit_with(self, inserts: Sequence[Insert], returning: str) -> list[dict[str, Any]]:
-        """Write `inserts` as the session's last step, and commit (ADR-0033): one statement of
-        its caller's (`db.statement.before`, with the last insert's SQL; never
-        `db.statement.after`, whose answer is the commit's), whose rows are the last insert's,
-        `returning` each; then `db.commit.before` and `db.commit.after`, as a commit's. Nothing
-        runs on the session after it: a statement raises `RuntimeError`, and what the block
-        raises after it takes nothing back, on either database. On Postgres one data-modifying
-        `WITH` of every insert, which Postgres runs in no order it promises (so rows whose
-        order matters go in one insert), sent with `COMMIT` in one round trip
-        (`PostgresSession.commit_with`); on SQLite one `INSERT` a table, in process, in order,
-        and `COMMIT`."""
+    def commit_with(
+        self, inserts: Sequence[Write] | Writes, returning: str
+    ) -> list[dict[str, Any]]:
+        """Write `inserts` (`Insert`s, `Update`s and `Delete`s: a `Writes`, ADR-0038 point 2)
+        as the session's last step, and commit (ADR-0033): one statement of its caller's
+        (`db.statement.before`, with the last write's SQL; never `db.statement.after`, whose
+        answer is the commit's), whose rows are the last write's, `returning` each; then
+        `db.commit.before` and `db.commit.after`, as a commit's. Each write's count is held as
+        `Writes` says before `COMMIT` (`ChainWriteDiverged`, `ChainWriteRefused`, nothing kept);
+        the counts are the session's `counts`, a fenced list its `fenced`. A converted session's
+        laid out chain (`stage`) is written last. Nothing runs on the session after it: a
+        statement raises `RuntimeError`, and what the block raises after it takes nothing back,
+        on either database. On Postgres one data-modifying `WITH` of every write, which Postgres
+        runs on one snapshot in no order it promises (so rows whose order matters go in one
+        insert), sent with `COMMIT` in one round trip (`PostgresSession.commit_with`); on SQLite
+        one statement a write, in process, the guard's first, then in order, and `COMMIT`."""
 
     @abstractmethod
     def columns(self, table: str) -> set[str]:
@@ -1313,13 +2350,16 @@ def head_of(row: Mapping[str, Any], table: Chain) -> tuple[str | None, str]:
 def chain_head(db: Session, table: Chain) -> tuple[str | None, str]:
     """The head of a chain and the time the next event is stamped with (`head_of`). Read once a
     transaction: a session that appended to `table` already has the head it wrote (`keep_head`),
-    and its later events are stamped with the time its first read gave (ADR-0033). No savepoint
-    is used, so a session's kept head is always its transaction's."""
+    and its later events are stamped with the time its first read gave (ADR-0033); a converted
+    session's opening read it already (`head_rows`, ADR-0038), so neither reads it again. No
+    savepoint is used, so a session's kept head is always its transaction's."""
     kept = db.heads.get(table)
     if kept is not None:
         return kept
-    columns, source = head_read(db.kind, table)
-    row = db.one(f"SELECT {columns} {source}")
+    row = db.head_rows.get(table)
+    if row is None:
+        columns, source = head_read(db.kind, table)
+        row = db.one(f"SELECT {columns} {source}")
     assert row is not None
     return head_of(row, table)
 
@@ -1434,24 +2474,65 @@ class Backend(ABC):
         raise MendariError(f"the {self.baseline.name} schema mark is not one this release reads")
 
     @abstractmethod
-    def session(self, *, exclusive: bool, long: bool = False, reads: str | None = None) -> Any:
+    def session(
+        self,
+        *,
+        exclusive: bool,
+        long: bool = False,
+        reads: str | Sequence[Read] | None = None,
+        counter: bool = False,
+    ) -> Any:
         """Context manager yielding a Session. Exclusive sessions are transactions serialised
-        with every other exclusive session (required for hash-chain appends). `long` names a
+        with every other exclusive session (required for hash-chain appends). `counter` names
+        an unchained write to a row many requests count on (a daily budget, a quota, a rate
+        bucket: ADR-0036), never an exclusive session: on Postgres it takes a connection of the
+        counters' pool, with no lock of the chain's, so a counter waiting for its row holds no
+        connection a read or the chain needs; on SQLite nothing changes (each of its writes
+        commits as it runs, as a plain session's). `long` names a
         long read (a verification, an export): it takes the longer bound (`LONG_READ_S`).
-        `reads`, for an exclusive session: one read with no parameters, run as the lock is
-        taken, its row the session's `opened` (ADR-0033): on Postgres in the message that takes
-        the lock, so it adds no round trip, with the transaction's `xid` and `pid` and the
-        server's `granted` and `arrived` beside its own columns (`_STAMPS`); on SQLite right
-        after `BEGIN IMMEDIATE`. Neither is a statement of the caller's (`db.statement.*` is
-        not reached)."""
+
+        `reads`, for an exclusive session only. A text (stage 1's form, ADR-0033): one read with
+        no parameters, run as the lock is taken, its row the session's `opened`: on Postgres in
+        the message that takes the lock, so it adds no round trip, with the transaction's `xid`
+        and `pid` and the server's `granted` and `arrived` beside its own columns (`_STAMPS`);
+        on SQLite right after `BEGIN IMMEDIATE`. A list of `Read`s, maybe empty (ADR-0038,
+        point 1): a **converted** session, whose opening is one round trip on Postgres, a
+        pipeline with one Sync (`_opening_statements`): `BEGIN` and its bounds, `arrived`, the
+        lock, `granted` with `xid` and `pid`, its chain's head (`head_rows`), each read with its
+        parameters, then `read`; the stamps are its `opened`, each read's rows its `found`. On
+        SQLite, the head and each read right after `BEGIN IMMEDIATE`. A read's locked row that
+        another transaction holds is `StoreBusy("row")`, at once. Neither form is a statement
+        of the caller's (`db.statement.*` is not reached).
+
+        A counter's session takes a list of `Read`s too, maybe empty (ADR-0038, D3): its
+        opening reads its transaction's id and backend with its `BEGIN`, and its reads (the
+        database's time, a row it compares and sets), in one round trip on Postgres (`opened`,
+        `found`), so that a write it sends with its `COMMIT` (`commit_with`, one round trip) is
+        looked up where that trip is cut, never counted twice; on SQLite it is one `BEGIN
+        IMMEDIATE` transaction, as `atomic`'s, its reads run first. No lock of the chain's is
+        taken, nor its head read."""
+
+    @abstractmethod
+    def unchained(self, reads: Sequence[Read] = ()) -> Any:
+        """Context manager yielding a Session for writes that chain nothing and must commit
+        together, outside the chain's lock (ADR-0038, point 5): an upload's parts, a job's slice
+        and its usage, a checkpoint's row, each alone with its own rows by a row lock, a unique
+        key or a conditional update. On SQLite one `BEGIN IMMEDIATE` transaction, as `atomic`'s;
+        on Postgres one READ COMMITTED transaction with the deployment's bounds and no advisory
+        lock, on a connection of the `unchained` pool (`Bounds.unchained`, none held while
+        none is in use), waited for the connection's bound: none of its users is on a
+        decision's path, and a blob or a job's lines there never starve a counter's or a
+        read's connection. A store this process writes nothing to refuses it, as an exclusive
+        session. `reads`: as a counter's session's, read in its opening (`found`)."""
 
     @abstractmethod
     def atomic(self) -> Any:
         """Context manager yielding a Session whose writes are kept together or not at all,
         outside the chain's lock: counters in two tables, one call counted against two
-        limits. Postgres's plain session already is one transaction; SQLite's writes each
-        commit alone, so this one takes the database's write lock up front (as each of them
-        does in turn), waited for the busy timeout at most."""
+        limits. A counter's session (`session(counter=True)`): on Postgres, which is one
+        transaction already, a connection of the counters' pool; SQLite's writes each commit
+        alone, so this one takes the database's write lock up front (as each of them does in
+        turn), waited for the busy timeout at most."""
 
     @abstractmethod
     def snapshot(self, *, long: bool = False) -> Any:
@@ -1487,6 +2568,13 @@ def _sqlite(
         if busy is None:
             raise
         raise _ran_out(busy, timed) from None
+
+
+def _read_into(connection: sqlite3.Connection, db: Session, reads: Sequence[Read]) -> None:
+    """Each of an opening's `reads`, in its order, on SQLite: its rows the session's `found`."""
+    for read in reads:
+        cursor = connection.execute(read.statement("sqlite"), read.params)
+        db.found.append([dict(row) for row in cursor.fetchall()])
 
 
 @contextmanager
@@ -1543,7 +2631,7 @@ class SqliteSession(Session):
         # The waits of it that its work's own time bounds (`_instant_bounds`): run out, each is
         # that time's (`OutOfTime`), not a busy store's.
         self.timed = timed
-        self.heads = {}
+        self._fresh()
         # When its `commit_with` committed, on the process's clock (`clock.perf_counter`): the
         # end of its hold of the database's write lock (`_lock_timed`). None until then.
         self.released: float | None = None
@@ -1564,30 +2652,74 @@ class SqliteSession(Session):
             failpoints.hit("db.statement.after", sql=sql)
         return rows
 
-    def commit_with(self, inserts: Sequence[Insert], returning: str) -> list[dict[str, Any]]:
-        """Each insert in its turn, in process, then `COMMIT` (`Session.commit_with`): the
-        session's transaction ends here, as Postgres's does, so that nothing its caller does
-        after it is in it, nor takes it back."""
+    def commit_with(
+        self, inserts: Sequence[Write] | Writes, returning: str
+    ) -> list[dict[str, Any]]:
+        """Each write in its turn, in process, then `COMMIT` (`Session.commit_with`): each
+        refusal's predicate read first, once; the guard's write next, its count read (ADR-0037
+        section 2, point 5); then the others in their order, a write conditioned on the guard or
+        a refusal skipped (0) where it does not hold, as Postgres's statement writes nothing of
+        it; the counts held (`_judged`) before `COMMIT`, a list refused rolled back by the
+        session's block. The session's transaction ends here, as Postgres's does, so that
+        nothing its caller does after it is in it, nor takes it back."""
         if self.committed:
             raise RuntimeError("this session has committed: nothing more runs on it")
-        *siblings, main = inserts
-        sql = main.sql() + (f" RETURNING {returning}" if returning else "")
+        if not self.connection.in_transaction:
+            raise RuntimeError("a write sent as a session's last step is one transaction's")
+        writes, returning = self._sent(inserts, returning)
+        items = writes.writes
+        if not items:
+            _commit(self.connection, self.timed)
+            self.released = clock.perf_counter()
+            self.committed, self.counts = True, []
+            return []
+        last = len(items) - 1
+        main = items[last].sql() + (f" RETURNING {returning}" if returning else "")
         if failpoints.ENABLED:
-            failpoints.hit("db.statement.before", sql=sql)
+            failpoints.hit("db.statement.before", sql=main)
+        counts = [0] * len(items)
+        rows: list[dict[str, Any]] = []
+        guard = writes.guard
         try:
-            for insert in siblings:  # in process: each in its turn
-                self.connection.execute(insert.sql(), insert.params())
-            rows = [dict(row) for row in self.connection.execute(sql, main.params()).fetchall()]
+            holds: dict[str, bool] = {}
+            for fact, group in writes.refusals.items():
+                refusal = items[group[0]].when
+                assert isinstance(refusal, Refusal)  # a write `refusals` lists has one
+                read = self.connection.execute(
+                    f"SELECT CASE WHEN ({refusal.sql}) THEN 1 ELSE 0 END", refusal.params
+                )
+                holds[fact] = bool(read.fetchone()[0])
+            order = [] if guard is None else [guard]
+            order += [n for n in range(len(items)) if n != guard]
+            for n in order:
+                write = items[n]
+                if (
+                    write.when == GUARD
+                    and guard is not None
+                    and counts[guard] != items[guard].count
+                ):
+                    continue  # the guard is short: what it conditions writes nothing
+                if isinstance(write.when, Refusal) and not holds[write.when.fact]:
+                    continue
+                if n == last and returning:
+                    rows = [
+                        dict(row)
+                        for row in self.connection.execute(main, write.params()).fetchall()
+                    ]
+                    counts[n] = len(rows)
+                else:
+                    counts[n] = self.connection.execute(write.sql(), write.params()).rowcount
         except sqlite3.DatabaseError as error:
             refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(error)
             if refused is None:
                 raise
             raise _ran_out(refused, self.timed) from None
-        if self.connection.in_transaction:  # an exclusive session's: committed here
-            _commit(self.connection, self.timed)
-            self.released = clock.perf_counter()
+        self.counts = counts
+        self.fenced = _judged(writes, counts)  # raised: the session's block rolls it back
+        _commit(self.connection, self.timed)
+        self.released = clock.perf_counter()
         self.committed = True
-        return rows
+        return self._filled(rows)
 
     def columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.all(f"PRAGMA table_info({table})")}
@@ -1878,11 +3010,23 @@ class SqliteBackend(Backend):
     @_observed
     @contextmanager
     def session(
-        self, *, exclusive: bool, long: bool = False, reads: str | None = None
+        self,
+        *,
+        exclusive: bool,
+        long: bool = False,
+        reads: str | Sequence[Read] | None = None,
+        counter: bool = False,
     ) -> Iterator[Session]:
-        # `long` changes nothing here: SQLite has no statement or idle bound.
-        if reads is not None and not exclusive:
+        # `long` changes nothing here: SQLite has no statement or idle bound. Nor does `counter`:
+        # its connections are not pooled by kind, and a plain session's writes commit as each
+        # runs, a counter's as any other's.
+        if reads is not None and not isinstance(reads, str):
+            reads = tuple(reads)
+        stamped = counter and not exclusive and isinstance(reads, tuple)  # sent with COMMIT
+        if reads is not None and not exclusive and not stamped:
             raise ValueError("an opening read is an exclusive session's")
+        if counter and exclusive:
+            raise ValueError("a counter's session is never an exclusive one")
         if exclusive and self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
@@ -1893,6 +3037,15 @@ class SqliteBackend(Backend):
             if self.refusal is not None and self._memory is not None:
                 connection.execute("PRAGMA query_only=1")  # fenced since it was opened
             before = connection.total_changes
+            if stamped:  # its writes kept together and sent with `COMMIT` (`commit_with`)
+                with _immediate(connection, timed):
+                    counted = SqliteSession(connection, backend=self, timed=timed)
+                    assert isinstance(reads, tuple)  # `stamped` says so
+                    _read_into(connection, counted, reads)
+                    yield counted
+                if connection.total_changes > before:  # committed, and it wrote
+                    _wrote()
+                return
             if not exclusive:
                 try:
                     yield SqliteSession(connection, backend=self, timed=timed)
@@ -1910,10 +3063,19 @@ class SqliteBackend(Backend):
                 with _immediate(connection, timed):
                     granted = clock.perf_counter()
                     db = SqliteSession(connection, exclusive=True, backend=self, timed=timed)
-                    if reads is not None:  # in process: no round trip to save
+                    if isinstance(reads, str):  # in process: no round trip to save
                         found = connection.execute(reads).fetchone()
                         db.opened = None if found is None else dict(found)
+                    elif reads is not None:  # a converted session: its head, then its reads
+                        db.converted = True
+                        anchor = self.baseline.anchor
+                        columns, source = head_read(self.kind, anchor)  # type: ignore[arg-type]
+                        head = connection.execute(f"SELECT {columns} {source}").fetchone()
+                        if head is not None:
+                            db.head_rows[anchor] = dict(head)
+                        _read_into(connection, db, reads)
                     yield db
+                    db._flushed()
             finally:
                 if self.times_lock:
                     self._lock_timed(asked, granted, db)
@@ -1934,7 +3096,7 @@ class SqliteBackend(Backend):
 
     @_observed
     @contextmanager
-    def atomic(self) -> Iterator[Session]:
+    def atomic(self) -> Iterator[SqliteSession]:
         if self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if self.refusal is not None:
@@ -1947,6 +3109,13 @@ class SqliteBackend(Backend):
                 yield SqliteSession(connection, backend=self, timed=timed)
             if connection.total_changes > before:  # committed, and it wrote
                 _wrote()
+
+    @contextmanager
+    def unchained(self, reads: Sequence[Read] = ()) -> Iterator[Session]:
+        # One `BEGIN IMMEDIATE` transaction, as `atomic`'s: SQLite has one writer at a time.
+        with self.atomic() as db:
+            _read_into(db.connection, db, tuple(reads))
+            yield db
 
     def _fenced_by(self, error: BaseException) -> bool:
         # The only trigger of a store is its fence, which refuses with RAISE(ROLLBACK).
@@ -2081,7 +3250,7 @@ class PostgresSession(Session):
         # The last statement sent on this session, so a migration that times out waiting for a
         # table lock can name the table it waited for (`migration_waited`).
         self.last_sql: str = ""
-        self.heads = {}
+        self._fresh()
         # The server's bound on one statement (0: off), which a write sent with `COMMIT` is
         # armed for twice on the client (`commit_with`).
         self.statement_s = 0.0
@@ -2141,14 +3310,20 @@ class PostgresSession(Session):
             self.changed = True
         return list(cursor.fetchall()) if cursor.description else []
 
-    def commit_with(self, inserts: Sequence[Insert], returning: str) -> list[dict[str, Any]]:
-        """The inserts in one data-modifying `WITH` and `COMMIT`, in one pipeline with one Sync
+    def commit_with(
+        self, inserts: Sequence[Write] | Writes, returning: str
+    ) -> list[dict[str, Any]]:
+        """The writes in one data-modifying `WITH` and `COMMIT`, in one pipeline with one Sync
         at its end, so that no answer comes back until `COMMIT` has answered and the chain's
         lock is held for that round trip alone (ADR-0033). The statement's main query reads
-        how many rows each insert wrote, the last insert's first and then the others in their
+        how many rows each write wrote, the last write's first and then the others in their
         order (the order Postgres ran a `WITH`'s inserts in when its main statement was the
-        last insert and none read the others), and then the server's time (`ended`): the
-        lock's hold, measured there once every insert has run (`_lock_timed`).
+        last insert and none read the others), holds them (`_checked_sql`: a count not one
+        `Writes` admits raises before `COMMIT`, which the pipeline then skips, the transaction
+        left aborted until the session's block rolls it back: `ChainWriteDiverged` or
+        `ChainWriteRefused`, nothing kept), and then reads the server's time (`ended`): the
+        lock's hold, measured there once every write has run (`_lock_timed`). A list of no
+        writes is `COMMIT` alone.
 
         A connection already closed sends nothing: `StoreBusy("statement")`, nothing kept. The
         round trip is armed on the client for what the server may take for it, the bounds of
@@ -2158,19 +3333,31 @@ class PostgresSession(Session):
         backend, which the session's opening read gave (`opened`: `xid`, `pid`;
         `PostgresBackend.outcome`): committed, the session has committed; aborted,
         `StoreBusy("statement")`, nothing kept; not to be told, the driver's error, as a cut
-        `COMMIT` is. The fail points `db.commit.before`, `db.commit.sent` (sent in full, its
-        answer not yet read; `session`) and `db.commit.after` are reached as a commit's are."""
+        `COMMIT` is. A write found committed so has no counts to read (`counts` None). The fail
+        points `db.commit.before`, `db.commit.sent` (sent in full, its answer not yet read;
+        `session`) and `db.commit.after` are reached as a commit's are."""
         import psycopg
         from psycopg import generators
 
         if self.committed:
             raise RuntimeError("this session has committed: nothing more runs on it")
-        *siblings, main = inserts
-        sql = f"{main.sql()} RETURNING {returning}" if returning else main.sql()
+        writes, returning = self._sent(inserts, returning)
+        if not writes.writes:
+            if failpoints.ENABLED:
+                failpoints.hit("db.commit.before")
+            with _watched(self.connection, self.client_s):
+                self.connection.commit()
+            self.committed, self.counts = True, []
+            if failpoints.ENABLED:
+                failpoints.hit("db.commit.after")
+            return []
+        main = writes.writes[-1].sql()
         if failpoints.ENABLED:
-            failpoints.hit("db.statement.before", sql=sql)
-        sql = _written_with(inserts, returning)
-        bound = tuple(value for insert in (*siblings, main) for value in insert.params())
+            failpoints.hit(
+                "db.statement.before", sql=f"{main} RETURNING {returning}" if returning else main
+            )
+        sql, params = _written_with(writes, returning)
+        bound = tuple(params)
         if failpoints.ENABLED:
             failpoints.hit("db.commit.before")
         if self.connection.closed:  # lost since its last answer: nothing of the write leaves
@@ -2194,6 +3381,11 @@ class PostgresSession(Session):
             cut = armed is not None and _WATCHDOG.disarm(armed)
             armed = None
             if not (cut or _unanswered(error)):
+                # The counts' own check (`_checked_sql`): raised before COMMIT, which the
+                # pipeline skipped; the session's block rolls the transaction back.
+                checked = _write_refused(error)
+                if checked is not None:
+                    raise checked from None
                 refused = (None if self.backend is None else self.backend.refuse(error)) or _busy(
                     error
                 )
@@ -2210,13 +3402,21 @@ class PostgresSession(Session):
             if armed is not None:
                 _WATCHDOG.disarm(armed)  # answered: what it says stands, whenever it came
         self.committed = self.changed = True
+        items = writes.writes
+        last = len(items) - 1
         if rows:
             self.ended = max(float(row["ended"]) for row in rows)
+            self.counts = [int(rows[0][f"w{n}_count"]) for n in range(len(items))]
+            self.fenced = _judged(writes, self.counts)  # as the statement held them
+            if self.counts[last] == 0:
+                rows = []  # the last write wrote nothing: its columns were NULL beside the counts
         if failpoints.ENABLED:
             failpoints.hit("db.commit.after")
+        done = {f"w{n}_count" for n in range(len(items))} | {"checked", "ended"}
+        rows = [{k: v for k, v in row.items() if k not in done} for row in rows]
         if not returning:
             return []
-        return [{k: v for k, v in row.items() if k not in ("written", "ended")} for row in rows]
+        return self._filled(rows)
 
     def _outcome(self) -> Literal["committed", "aborted"] | None:
         """What became of this session's transaction, whose `COMMIT` was sent and cut: by the id
@@ -2392,7 +3592,7 @@ class PostgresBackend(Backend):
             if self.refusal is None and found is not None and found < baseline.version:
                 self.migrated = (found, baseline.version)
 
-        def pool(size: int, name: str) -> Any:
+        def pool(size: int, name: str, connect_s: float | None = None, *, least: int = 1) -> Any:
             # Autocommit: each transaction begins with its own statement (`Bounds.begin`).
             # prepare_threshold=None: prepared statements break behind transaction-mode poolers
             # (Neon's pooled endpoint, PgBouncer).
@@ -2401,10 +3601,10 @@ class PostgresBackend(Backend):
             # and one whose server stopped answering is given up on the client.
             return ConnectionPool(
                 url,
-                min_size=1,
+                min_size=least,
                 max_size=size,
                 max_idle=60,
-                timeout=bounds.connect_wait_s,
+                timeout=_connection_wait(bounds.connect_s if connect_s is None else connect_s),
                 check=_checked,
                 kwargs={
                     "row_factory": dict_row,
@@ -2417,14 +3617,21 @@ class PostgresBackend(Backend):
                 open=True,
             )
 
-        # Readers and writers apart: a writer waiting for the chain's lock holds a connection of
-        # the writers' pool, never one a read needs. A store this process writes nothing to
-        # has no writers.
+        # Readers, writers and counters apart: a writer waiting for the chain's lock holds a
+        # connection of the writers' pool, and a counter waiting for its row one of the
+        # counters' (ADR-0036), never one a read needs, nor a counter one the chain does. A store
+        # this process writes nothing to has neither writers nor counters.
         self._readers = pool(bounds.readers, f"{baseline.name}-readers")
-        self._writers = (
-            None
-            if read_only or self.refusal is not None
-            else pool(bounds.writers, f"{baseline.name}-writers")
+        writes = not read_only and self.refusal is None
+        self._writers = pool(bounds.writers, f"{baseline.name}-writers") if writes else None
+        self._counters = (
+            pool(bounds.counters, f"{baseline.name}-counters", bounds.counter_connect_s)
+            if writes
+            else None
+        )
+        # Writes that chain nothing (ADR-0038, point 5): none held while none is in use.
+        self._unchained = (
+            pool(bounds.unchained, f"{baseline.name}-unchained", least=0) if writes else None
         )
 
     def _level(self, snapshot: bool = False) -> str:
@@ -2452,9 +3659,11 @@ class PostgresBackend(Backend):
         long: bool = False,
         lock_key: int | None = None,
         exclusive: bool = False,
-        reads: str | None = None,
+        reads: str | tuple[Read, ...] | None = None,
+        connect_s: float | None = None,
     ) -> Iterator[PostgresSession]:
-        """A session on a connection of `pool` (waited for the connection's bound at most), in a
+        """A session on a connection of `pool` (waited for the connection's bound at most, or
+        `connect_s` where given: 0 is off, a counter's is shorter, ADR-0036), in a
         transaction at `level` begun with its bounds (`Bounds.begin`), each wait also ending by
         the instant this work must end by, if any (`within`, read as each wait begins), and
         each statement, `BEGIN` and `COMMIT` included, ended on the client past its bound and
@@ -2462,10 +3671,13 @@ class PostgresBackend(Backend):
         raises. A wait that runs out anywhere in it raises `StoreBusy`, but a `COMMIT` cut on
         the client, which is raised as the driver raised it, whether it committed being
         unknown; a write sent with its `COMMIT` (`PostgresSession.commit_with`, a decision's
-        record) is looked up instead. With `reads`, the round trip that takes the lock carries
-        the read, the server's stamps first (`_STAMPS`), and is bounded for both
-        (`_opening_s`); an exclusive session of the chain's store says what it waited and held
-        (`_lock_timed`), refused or not."""
+        record) is looked up instead. With `reads` a text, the round trip that takes the lock
+        carries the read, the server's stamps first (`_STAMPS`), and is bounded for both
+        (`_opening_s`); with a list of `Read`s, the session is a converted one, whose opening
+        is one pipeline (`_opening_statements`, `_pipelined`), bounded for the lock and each of
+        its statements, and whose laid out chain is written as its block ends (`_flushed`). An
+        exclusive session of the chain's store says what it waited and held (`_lock_timed`),
+        refused or not."""
         import psycopg
 
         if failpoints.ENABLED:
@@ -2475,8 +3687,9 @@ class PostgresBackend(Backend):
         timed: frozenset[str] = frozenset()
         try:
             left = _left()
-            waited = _at_most(self.bounds.connect_wait_s, left)
-            if _instant_bounds(left, self.bounds.connect_s):
+            own_s = self.bounds.connect_s if connect_s is None else connect_s
+            waited = _at_most(_connection_wait(own_s), left)
+            if _instant_bounds(left, own_s):
                 timed = frozenset({"connection"})
             with _handed_within(waited), pool.connection(timeout=waited) as connection:
                 left = _left()
@@ -2492,13 +3705,23 @@ class PostgresBackend(Backend):
                 client_s = _client_s(statement_s)
                 begin = self.bounds.begin(level, long=long, lock_key=lock_key, left=left)
                 opening_s = client_s
-                if reads is not None:  # the read goes with the lock, in the same round trip
+                if isinstance(reads, str):  # the read goes with the lock, in the same round trip
                     # The stamps first, so that the lock's grant is read before the read runs.
                     begin = (
                         f"{begin}; SELECT stamps.*, r.* FROM (SELECT {_STAMPS}) AS stamps "
                         f"LEFT JOIN ({reads}) AS r ON TRUE"
                     )
                     opening_s = _opening_s(self.bounds, long=long, left=left)
+                statements: list[tuple[str, str, tuple[Any, ...]]] = []
+                if isinstance(reads, tuple):
+                    # The chain's head where its lock is taken; an unchained session's opening
+                    # has only the stamps, for the look-up of a cut write (`commit_with`).
+                    columns, source = head_read(self.kind, self.baseline.anchor)  # type: ignore[arg-type]
+                    head = f"SELECT {columns} {source}" if lock_key is not None else ""
+                    statements = _opening_statements(begin, head, reads)
+                    opening_s = _opening_s(self.bounds, long=long, left=left)
+                    if opening_s is not None:  # and each read's statement, after the lock's
+                        opening_s += (len(reads) + 1) * statement_s
                 session = PostgresSession(
                     connection, exclusive=exclusive, backend=self, client_s=client_s, timed=timed
                 )
@@ -2508,16 +3731,37 @@ class PostgresBackend(Backend):
                 took = False
                 try:
                     try:
+                        refused_at: dict[str, Any] = {}  # a row refused: the lock's stamps
                         try:
-                            opened = PostgresSession(
-                                connection, client_s=opening_s, timed=timed
-                            )._execute(begin, last=reads is not None)
+                            if statements:
+                                found = _pipelined(connection, statements, opening_s, refused_at)
+                            else:
+                                opened = PostgresSession(
+                                    connection, client_s=opening_s, timed=timed
+                                )._execute(begin, last=reads is not None)
+                        except StoreBusy as refused:
+                            if refused.wait == "row":  # refused after the chain's lock was granted:
+                                took = True  # held from then until the rollback
+                                session.opened = refused_at
+                            raise
                         finally:
                             answered = clock.perf_counter()
                         took = True
-                        if reads is not None:
+                        if statements:
+                            session.converted = lock_key is not None
+                            stamps: dict[str, Any] = {}
+                            for (role, _, _), rows in zip(statements, found, strict=True):
+                                if role in ("arrived", "granted", "read_at") and rows:
+                                    stamps.update(rows[0])
+                                elif role == "head" and rows:
+                                    session.head_rows[self.baseline.anchor] = rows[0]
+                                elif role in ("read", "locked"):
+                                    session.found.append(rows)
+                            session.opened = stamps
+                        elif reads is not None:
                             session.opened = opened[0] if opened else None
                         yield session
+                        session._flushed()
                     except BaseException:
                         _roll_back(connection)
                         raise
@@ -2603,29 +3847,66 @@ class PostgresBackend(Backend):
     @_observed
     @contextmanager
     def session(
-        self, *, exclusive: bool, long: bool = False, reads: str | None = None
+        self,
+        *,
+        exclusive: bool,
+        long: bool = False,
+        reads: str | Sequence[Read] | None = None,
+        counter: bool = False,
     ) -> Iterator[Session]:
-        if reads is not None and not exclusive:
+        if reads is not None and not isinstance(reads, str):
+            reads = tuple(reads)
+        stamped = counter and not exclusive and isinstance(reads, tuple)  # sent with COMMIT
+        if reads is not None and not exclusive and not stamped:
             raise ValueError("an opening read is an exclusive session's")
+        if counter and exclusive:
+            raise ValueError("a counter's session is never an exclusive one")
         if exclusive and self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
             raise self.refusal
+        connect_s = self.bounds.connect_s
         if exclusive:
             assert self._writers is not None  # a store that writes has them
             pool, lock_key = self._writers, self.lock_key
+        elif counter and self._counters is not None:
+            # Its own pool and its own, shorter, wait for a connection (ADR-0036); no lock but
+            # its row's. A store this process writes nothing to has none: a counter's session is
+            # then a reader's, READ ONLY (`_level`), whose write the server refuses, as before.
+            pool, lock_key = self._counters, None
+            connect_s = self.bounds.counter_connect_s
         else:
             pool, lock_key = self._readers, None
+            reads = None if stamped and not reads else reads
         level = self._level()
         with self._transaction(
-            pool, level, long=long, lock_key=lock_key, exclusive=exclusive, reads=reads
+            pool,
+            level,
+            long=long,
+            lock_key=lock_key,
+            exclusive=exclusive,
+            reads=reads,
+            connect_s=connect_s,
         ) as db:
             yield db
 
     @contextmanager
     def atomic(self) -> Iterator[Session]:
         # A plain session is one transaction already: its writes commit together or not at all.
-        with self.session(exclusive=False) as db:
+        # Counters in two tables, so a counter's (ADR-0036).
+        with self.session(exclusive=False, counter=True) as db:
+            yield db
+
+    @_observed
+    @contextmanager
+    def unchained(self, reads: Sequence[Read] = ()) -> Iterator[Session]:
+        if self.read_only:
+            raise MendariError("this database was opened read-only: nothing is written to it")
+        if self.refusal is not None:
+            raise self.refusal
+        assert self._unchained is not None  # a store that writes has it
+        # Its opening one pipeline of stamps and its reads (no lock): a cut write is looked up.
+        with self._transaction(self._unchained, self._level(), reads=tuple(reads)) as db:
             yield db
 
     def _fenced_by(self, error: BaseException) -> bool:
@@ -2674,6 +3955,10 @@ class PostgresBackend(Backend):
         self._readers.close()
         if self._writers is not None:
             self._writers.close()
+        if self._counters is not None:
+            self._counters.close()
+        if self._unchained is not None:
+            self._unchained.close()
 
 
 def connect(

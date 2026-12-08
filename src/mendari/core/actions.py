@@ -43,6 +43,13 @@ NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
 NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 PROPOSED = "action.proposed"  # the event of a proposal; its note is the kept arguments
 RESOLVED = "action.resolved"  # the event of a held action's release or denial
+# An online action's start, and its receipt (ADR-0037, section 5): one start for each action, and
+# for each start the runner's outcome, or an administrator's `unknown` for a runner that never
+# reported. The truth replaces the guess: a runner's `done` or `failed` stands over `unknown`.
+STARTED = "action.started"
+EFFECTED = "action.effected"
+EFFECT_OUTCOMES = ("done", "failed", "unknown")
+FINAL_OUTCOMES = ("done", "failed")
 
 # What may be done with a proposed action: `released` (the caller may run it), `held` (it waits
 # for its decision's reviewer), `blocked` (it must not be run) or `denied` (a reviewer refused
@@ -132,7 +139,10 @@ class ActionResult:
 
     def to_dict(self) -> dict[str, Any]:
         """The action as its caller gets it back, arguments included: the caller sent them, or
-        its own agent did."""
+        its own agent did. A declared action says how it is checked once released (`check`,
+        `policy.check_of`: `online` where its runner must start it with Mendari)."""
+        from mendari.core.policy import check_of  # here: the gate code imports this module
+
         shown: dict[str, Any] = {
             "id": self.id,
             "name": self.name,
@@ -142,6 +152,8 @@ class ActionResult:
             "arguments": dict(self.arguments),
             "arguments_hash": self.arguments_hash,
         }
+        if self.effect is not None and self.declared:
+            shown["check"] = check_of(self.effect)
         if self.problems:
             shown["problems"] = list(self.problems)
         return shown
@@ -364,7 +376,11 @@ def state(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     arguments can hold free text, which a review releases by name (ADR-0027): one whose
     proposal says so, and a declared action that still waits and whose proposal says nothing.
     That one was chained before proposals said either way; nothing says its arguments cannot
-    hold free text, so it is read as one whose can."""
+    hold free text, so it is read as one whose can.
+
+    An online action that was started (ADR-0037, section 5) has its `start` (its id, its runner
+    and when) and its `state`: `started` until a receipt says `done`, `failed` or `unknown`,
+    a runner's `done` or `failed` standing over an administrator's `unknown`."""
     found: dict[str, dict[str, Any]] = {}
     unsaid: set[str] = set()
     for event in events:
@@ -407,6 +423,18 @@ def state(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 resolved_at=event.get("created_at"),
                 resolved_by=payload.get("reviewer"),
             )
+        elif event.get("event") == STARTED and action_id in found:
+            # Only then: an action never started is as it always was.
+            found[action_id]["start"] = {
+                "start_id": payload.get("start_id"),
+                "runner": payload.get("runner"),
+                "started_at": event.get("created_at"),
+            }
+            found[action_id]["state"] = "started"
+        elif event.get("event") == EFFECTED and action_id in found:
+            said = payload.get("outcome")
+            if found[action_id].get("state") not in FINAL_OUTCOMES:  # the truth over a guess
+                found[action_id]["state"] = said
     for action_id in unsaid:
         if found[action_id]["disposition"] == "held":
             found[action_id]["free_text"] = True

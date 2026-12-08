@@ -89,8 +89,14 @@ What the engine holds any design to:
    inputs are kept: sealed under PHI mode `encrypt`, apart from the chain under `off`, not at
    all under `hash`, and only for an agent that keeps its inputs. A name the manifest does not
    declare is the agent's text, so it is kept with the arguments and never chained.
-8. **Mendari runs nothing.** It authorizes and records.
+8. **Mendari runs nothing.** It authorizes and records. Its Python client (`mendari.client`,
+   ADR-0037, section 7) calls only the runner's own callable, in the runner's process: the
+   server runs no effect.
 9. **A release is final** in this version: a hold stops new releases, not one already given.
+   *Superseded for automated releases by ADR-0037 (section 1, point 6), from E4 phase 1: an
+   action released on a decision's own word (`automated`), or with it (`with_decision`) by an
+   agent from a registry, is judged again under the stops in force each time it is asked for.
+   A person's release stays final.*
 10. **A recorded governance approval that lets a level 2 or 3 agent automate also lets its
     `write` and `contact` actions be released with an AUTO decision.** The approval names one
     digest, and that digest's Decision Card lists each action and how it is gated.

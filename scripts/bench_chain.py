@@ -12,7 +12,12 @@ it), a delay and a number of server processes. For each one this starts real ser
 (`mendari serve`, each a process with its own pools: four connections for reads and two for
 the chain's writes, ADR-0029), signed in with a service key, PHI mode `encrypt`, rate limits
 on, the bundled demo agent answered by a live agent service (`mendari.agent_kit`), so that
-every decision is automated, as a deployment's are, and measures:
+every decision is automated, as a deployment's are, and metered: the service reports each call's
+tokens and price (`tests/support/metered.py`, the metered provider the round trips' scenarios
+use too), so that every decision's record writes its priced row of the usage ledger, as a paid
+model's would (each setting's row says how many calls the ledger holds for it, `metered`, and
+the measurement fails when the ledger's calls for a setting are not one for each decision it
+answered, or one is unpriced). It measures:
 
 - **round trips** for one decision, and the statements it runs between taking the chain's lock
   and its commit, on a warm server and one caller: counted in the server
@@ -102,6 +107,7 @@ sys.path.insert(0, str(ROOT))  # tests.support: the counter and the proxy the te
 import psycopg  # noqa: E402
 from tests.support import round_trips  # noqa: E402
 from tests.support.delay_proxy import Proxy, proxy  # noqa: E402
+from tests.support.metered import USAGE, ledger_counts  # noqa: E402
 from tests.support.round_trips import SessionTrips  # noqa: E402
 
 from mendari.server.capacity import cds_slots  # noqa: E402
@@ -224,7 +230,8 @@ def _serve(port: int, database: str, env: dict[str, str], control: Connection, l
 
 
 def _agent(port: int, env: dict[str, str], log: str) -> None:
-    """A live agent service for the demo agent: a routine refill, confidently, for any case."""
+    """A live agent service for the demo agent: a routine refill, confidently, for any case,
+    each call metered (`tests/support/metered.py`)."""
     _own_settings(env, log)
     import uvicorn
 
@@ -238,6 +245,7 @@ def _agent(port: int, env: dict[str, str], log: str) -> None:
             service_version="0.1.0",
             actions=[("assign_queue", {"queue": "refill"})],
             outputs={"acknowledgement": "Thank you for your message. We have received it."},
+            usage=USAGE,
         )
 
     app = create_app(handler, service_version="0.1.0")
@@ -371,7 +379,11 @@ def _routine_message() -> bytes:
 
 
 class Caller:
-    """One caller: a connection kept open to one server, deciding one case at a time."""
+    """One caller: a connection kept open to one server, deciding one case at a time. Every
+    caller's decisions answered are counted (`Caller.decided`), for the usage ledger's check."""
+
+    decided = 0
+    _counting = threading.Lock()
 
     def __init__(self, port: int, key: str, body: bytes) -> None:
         self.connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
@@ -392,6 +404,8 @@ class Caller:
         took = time.perf_counter() - started
         if answer.status != 200:
             raise RuntimeError(f"a decision was refused ({answer.status}): {read[:300]!r}")
+        with Caller._counting:
+            Caller.decided += 1
         decided = json.loads(read)
         if decided["outcome"] != "AUTO":
             raise RuntimeError(f"a decision was not automated: {decided.get('reasons')}")
@@ -543,7 +557,9 @@ def _measure(
                 name="bench", role="service", org="default", created_by="bench_chain"
             )["key"]
         round_trip_ms = round(_round_trip_ms(database, delay_ms), 3)
+        metered_before = 0
         for processes in PROCESSES:
+            Caller.decided = 0
             with _servers(processes, database, env, logs) as servers:
                 row: dict[str, Any] = {
                     "target": target,
@@ -569,8 +585,20 @@ def _measure(
                 if wire is not None:
                     added = wire.counts().added
                     row["added_ms"] = {"mean": _ms(added.mean), "p95": _ms(added.p95)}
-                rows.append(row)
-                _show(row)
+            # Every call of the setting's decisions is in the usage ledger, priced: one call a
+            # decision answered (the warm-up's, the counted ones and the load's).
+            with AuditStore(_with_database(admin_url, name), phi=policy) as store:
+                calls, priced = ledger_counts(store.usage_ledger())
+            if priced != calls or calls - metered_before != Caller.decided:
+                raise RuntimeError(
+                    f"the usage ledger holds {calls} calls, {priced} of them priced, after "
+                    f"{metered_before}, for {Caller.decided} decisions: a decision's usage was "
+                    "not written, or not priced"
+                )
+            row["metered"] = calls - metered_before
+            metered_before = calls
+            rows.append(row)
+            _show(row)
     return rows
 
 
@@ -718,7 +746,9 @@ def _median(rows: list[Any]) -> Any:
     run by run as well (`decisions_per_s_runs`), for their spread."""
     first = rows[0]
     if isinstance(first, dict):
-        merged = {key: _median([row[key] for row in rows]) for key in first}
+        # A figure every run has: one a later measurement adds (`metered`) is not in an older's.
+        kept = [key for key in first if all(key in row for row in rows)]
+        merged = {key: _median([row[key] for row in rows]) for key in kept}
         if "decisions_per_s" in first:
             merged["decisions_per_s_runs"] = [row["decisions_per_s"] for row in rows]
         return merged

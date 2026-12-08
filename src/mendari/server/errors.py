@@ -60,6 +60,7 @@ from mendari.errors import (
     ConnectionsFull,
     Cut,
     DecisionUnrecorded,
+    EffectRefused,
     EvaluationCut,
     EvaluationUnrecorded,
     Exhausted,
@@ -85,6 +86,7 @@ from mendari.errors import (
     SmartError,
     Stopping,
     StoreBusy,
+    TokenRefused,
     Unavailable,
     UnknownCard,
     WorkflowRunConflict,
@@ -100,6 +102,8 @@ from mendari.server.smart_routes import error_page
 _STATUS = {
     AgentNotFoundError: 404,
     ReviewError: 409,
+    EffectRefused: 409,  # a start or a receipt refused (ADR-0037, section 5), with its reason
+    TokenRefused: 422,
     WorkflowRunConflict: 409,
     WorkflowRunRefused: 422,
     InputRefused: 422,  # nested past the bound (`core/nesting.py`): nothing of it was kept
@@ -184,8 +188,10 @@ def error_response(path: str, status: int, error: MendariError) -> JSONResponse:
     if not fhir_route(path):
         name = error.error if isinstance(error, JobPaused) else type(error).__name__
         said: dict[str, Any] = {"error": name, "detail": str(error)}
-        if isinstance(error, InvitationRefused):  # which refusal: a fixed code
+        if isinstance(error, InvitationRefused | EffectRefused | TokenRefused):  # a fixed code
             said["reason"] = error.reason
+        if isinstance(error, EffectRefused) and error.start_id is not None:
+            said["start_id"] = error.start_id
         if isinstance(error, JobWaiting):  # the seconds to wait, for a caller that reads no header
             said["retry_after"] = provider_s(error.turned.named_s)
         if getattr(error, "paid_again", False):

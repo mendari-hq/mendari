@@ -3,13 +3,20 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import os
 import re
 from collections.abc import Collection, Mapping, Sequence
-from typing import TYPE_CHECKING, Literal, cast
+from dataclasses import dataclass
+from datetime import date
+from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from mendari import release_format
 from mendari.errors import MendariError
+from mendari.release_format import PublicKey
 
 if TYPE_CHECKING:
     from mendari.core.db import Bounds
@@ -157,10 +164,12 @@ def database_bounds() -> Bounds:
     """How long work may wait on a store's database (ADR-0029, `core/db.py` `Bounds`), from
     `MENDARI_DB_LOCK_WAIT_S` (a lock: 5 s), `MENDARI_DB_STATEMENT_S` (a statement: 30 s),
     `MENDARI_DB_IDLE_S` (a transaction idle between statements: 15 s) and
-    `MENDARI_DB_CONNECT_WAIT_S` (a free connection: 30 s), each 0 for no bound of Mendari's;
-    and the size of a store's two pools, `MENDARI_DB_POOL` (reads: 4) and `MENDARI_DB_WRITERS`
-    (exclusive sessions: 2). Read by every open of a store; a value that is none of these stops
-    it, naming the setting and never its value."""
+    `MENDARI_DB_CONNECT_WAIT_S` (a free connection: 30 s; a counter's, the lock's bound at most),
+    each 0 for no bound of Mendari's; and the size of a store's four pools, `MENDARI_DB_POOL`
+    (reads: 4), `MENDARI_DB_WRITERS` (exclusive sessions: 2), `MENDARI_DB_COUNTERS`
+    (counters' unchained writes, ADR-0036: 2) and `MENDARI_DB_UNCHAINED` (writes that chain
+    nothing and commit together, ADR-0038: 2, opened only while in use). Read by every open of
+    a store; a value that is none of these stops it, naming the setting and never its value."""
     from mendari.core.db import Bounds
 
     default = Bounds()
@@ -171,6 +180,8 @@ def database_bounds() -> Bounds:
         connect_s=_wait_s("MENDARI_DB_CONNECT_WAIT_S", default.connect_s),
         readers=_count("MENDARI_DB_POOL", default.readers, least=1, most=MAX_POOL),
         writers=_count("MENDARI_DB_WRITERS", default.writers, least=1, most=MAX_POOL),
+        counters=_count("MENDARI_DB_COUNTERS", default.counters, least=1, most=MAX_POOL),
+        unchained=_count("MENDARI_DB_UNCHAINED", default.unchained, least=1, most=MAX_POOL),
     )
 
 
@@ -591,3 +602,134 @@ def providers_for(
             elif scoped or slot in slots:
                 skipped.append(f"{key}={variant}")
     return chosen, skipped
+
+
+# -- release tokens (ADR-0037, section 4) ---------------------------------------------------------
+RELEASE_KEY = "MENDARI_RELEASE_KEY"
+RELEASE_NEXT_KEY = "MENDARI_RELEASE_NEXT_KEY"
+RELEASE_PREVIOUS_KEYS = "MENDARI_RELEASE_PREVIOUS_KEYS"
+RELEASE_TTL_S = "MENDARI_RELEASE_TTL_S"
+MAX_PREVIOUS_RELEASE_KEYS = 8
+
+
+@dataclass(frozen=True)
+class PreviousReleaseKey:
+    """A release key that signs no more: its public key, the introduction it signed of the key
+    after it, and the last day it is published (`until`)."""
+
+    key: PublicKey
+    introduction: str
+    until: date
+
+
+@dataclass(frozen=True)
+class ReleaseSettings:
+    """The release key's settings, read and checked: its seed; the next key announced, with its
+    introduction (signed by this key, naming it); the previous keys; and a token's lifetime."""
+
+    seed: bytes
+    following: tuple[PublicKey, str] | None
+    previous: tuple[PreviousReleaseKey, ...]
+    ttl_s: int
+
+
+def release_settings() -> ReleaseSettings | None:
+    """The release key's settings (`MENDARI_RELEASE_KEY`, `MENDARI_RELEASE_NEXT_KEY`,
+    `MENDARI_RELEASE_PREVIOUS_KEYS`, `MENDARI_RELEASE_TTL_S`; ADR-0037, section 4, point 5), or
+    None when no key is set: release tokens are then off. A malformed one stops the server, as
+    the checkpoint key's does (a token that cannot be checked is worse than none):
+
+    - the key: 32 random bytes in base64 (`openssl rand -base64 32`), an Ed25519 seed;
+    - the next key: the introduction `mendari release-key rotate` printed, signed by this key;
+    - the previous keys: the JSON list `mendari release-key rotate` printed, each a public key
+      (a JWK), the introduction it signed of the key after it, and its last day published;
+    - the lifetime: whole seconds, 10 to 60 (default 60), never above."""
+    ttl_s = _release_ttl_s()  # checked even with no key: a typo is said at once
+    raw = os.environ.get(RELEASE_KEY, "").strip()
+    if not raw:
+        others = [n for n in (RELEASE_NEXT_KEY, RELEASE_PREVIOUS_KEYS) if os.environ.get(n)]
+        if others:
+            raise MendariError(f"{', '.join(others)}: set only beside {RELEASE_KEY}")
+        return None
+    try:
+        seed = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        seed = b""
+    if len(seed) != 32:
+        raise MendariError(
+            f"{RELEASE_KEY} must be 32 random bytes in base64 (openssl rand -base64 32), the "
+            "Ed25519 key that signs release tokens"
+        )
+    current = release_format.ed25519_from_seed(seed).public_key()
+    following = None
+    text = os.environ.get(RELEASE_NEXT_KEY, "").strip()
+    if text:
+        try:
+            following = (_introduced(text, current, RELEASE_NEXT_KEY), text)
+        except release_format.ReleaseRefused:
+            raise MendariError(
+                f"{RELEASE_NEXT_KEY} must be the introduction `mendari release-key rotate` "
+                f"printed, signed by the key in {RELEASE_KEY}"
+            ) from None
+    return ReleaseSettings(seed, following, _previous_release_keys(), ttl_s)
+
+
+LOCAL_ISSUER = "mendari"
+
+
+def release_issuer() -> str:
+    """Who signs this deployment's release tokens (`iss`): its public address
+    ($MENDARI_PUBLIC_URL, without a trailing slash), else `mendari`, a deployment no one reaches
+    by an address of its own. The server and `mendari release-key rotate` read the same."""
+    return os.environ.get("MENDARI_PUBLIC_URL", "").strip().rstrip("/") or LOCAL_ISSUER
+
+
+def _previous_release_keys() -> tuple[PreviousReleaseKey, ...]:
+    listed = os.environ.get(RELEASE_PREVIOUS_KEYS, "").strip()
+    if not listed:
+        return ()
+    previous = []
+    try:
+        items = json.loads(listed)
+        if not isinstance(items, list) or len(items) > MAX_PREVIOUS_RELEASE_KEYS:
+            raise ValueError("a list")
+        for item in items:
+            if not isinstance(item, dict) or set(item) != {"jwk", "introduction", "until"}:
+                raise ValueError("an item holds jwk, introduction and until")
+            key = release_format.key_of(item["jwk"])
+            _introduced(item["introduction"], key, RELEASE_PREVIOUS_KEYS)
+            until = date.fromisoformat(item["until"])
+            previous.append(PreviousReleaseKey(key, item["introduction"], until))
+    except (ValueError, TypeError, release_format.ReleaseRefused):
+        raise MendariError(
+            f"{RELEASE_PREVIOUS_KEYS} must be the JSON list `mendari release-key rotate` printed "
+            f"(at most {MAX_PREVIOUS_RELEASE_KEYS}): each a public key, the introduction it "
+            "signed of the key after it, and its last day published"
+        ) from None
+    return tuple(previous)
+
+
+def _introduced(text: Any, signer: PublicKey, setting: str) -> PublicKey:
+    """The key an introduction names, once `signer` signed it for this deployment's issuer
+    (`release_issuer`): a runner follows an introduction only for the issuer it pinned, so one
+    made for another (`mendari release-key rotate` run where MENDARI_PUBLIC_URL is not the
+    server's) would be published and never followed. It stops the server, naming both."""
+    issuer, named = release_issuer(), release_format.introduction_issuer(text)
+    if named != issuer:
+        raise MendariError(
+            f"{setting} holds an introduction made for the issuer {named!r}, and this deployment "
+            f"signs as {issuer!r} (MENDARI_PUBLIC_URL): no runner would follow it. Run `mendari "
+            "release-key rotate` again with MENDARI_PUBLIC_URL set as the server has it"
+        )
+    trusted = release_format.Trusted(issuer, {release_format.key_id(signer): signer})
+    return release_format.introduced(text, trusted)
+
+
+def _release_ttl_s() -> int:
+    raw = os.environ.get(RELEASE_TTL_S, "").strip()
+    if not raw:
+        return release_format.MAX_TTL_S
+    least, most = release_format.MIN_TTL_S, release_format.MAX_TTL_S
+    if not _is_whole(raw) or not least <= int(raw) <= most:
+        raise MendariError(f"{RELEASE_TTL_S} must be a whole number of seconds, {least} to {most}")
+    return int(raw)

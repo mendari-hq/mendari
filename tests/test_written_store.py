@@ -22,7 +22,7 @@ import json
 import os
 import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,7 @@ from mendari import AuditStore, Decision, load_agent
 from mendari.cli import main
 from mendari.core import accounts
 from mendari.core import audit as audit_module
+from mendari.core import written as written_store
 from mendari.core.agent import Agent
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.written import (
@@ -350,6 +351,122 @@ def test_one_grader_an_item_and_a_seeded_share_a_second_different_one(world: Wor
         }
 
     assert pairs(round_id) == pairs(second)
+
+
+def test_a_round_assigned_in_parts_is_assigned_as_in_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`assign` writes `ASSIGN_PART` assignments a session (a round's 4,000 at most would pass
+    one write's parameters): parts of 2 give the same graders the same items as one session,
+    an event each, and count a withdrawn assignment once."""
+    a, b, c = graders(world.store, 3)
+    items = {}
+
+    def pairs(round_id: str) -> list[tuple[str, str]]:
+        items.update({row["id"]: row["item"] for row in rows(world.store, "written_items")})
+        return sorted(
+            (items[row["item_id"]], row["user_id"])
+            for row in rows(world.store, "written_assignments", round_id=round_id)
+            if row["ended_at"] is None
+        )
+
+    def given(round_id: str) -> int:
+        return sum(
+            1 for e in events(world.store, "written.assigned") if e["payload"]["round"] == round_id
+        )
+
+    whole = world.round(10)
+    assert world.rounds.assign(whole, [a, b, c], double=0.5)["assigned"] == 15
+    monkeypatch.setattr(written_store, "ASSIGN_PART", 2)
+    parts = world.round(10)
+    assert world.rounds.assign(parts, [a, b, c], double=0.5)["assigned"] == 15
+    assert pairs(parts) == pairs(whole) and given(parts) == given(whole) == 15
+    third = world.round(10)
+    assert world.rounds.assign(third, [a, b], double=0) == {
+        "round": third,
+        "assigned": 10,
+        "withdrawn": 0,
+        "graders": {a: 5, b: 5} if a < b else {b: 5, a: 5},
+    }
+    world.store.remove_membership(membership_of(world.store, b), org=CLINIC, removed_by="test")
+    moved = world.rounds.assign(third, [a, c], double=0.5)
+    assert moved["withdrawn"] == 5 and moved["assigned"] == 10 and given(third) == 20
+    assert len(pairs(third)) == 15
+
+
+def test_an_assign_refused_partway_keeps_its_parts_and_a_second_run_assigns_the_rest(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`assign` is not all or nothing: a part refused (the database busy, a grader's membership
+    removed between parts) leaves the parts before it committed, each with its events, and
+    `assign` run again continues where it stopped: the round ends assigned as one run would
+    have assigned it (docs/guides/written-output.md, section 4)."""
+    a, b, c = graders(world.store, 3)
+    items: dict[str, str] = {}
+
+    def pairs(round_id: str) -> list[tuple[str, str]]:
+        items.update({row["id"]: row["item"] for row in rows(world.store, "written_items")})
+        return sorted(
+            (items[row["item_id"]], row["user_id"])
+            for row in rows(world.store, "written_assignments", round_id=round_id)
+            if row["ended_at"] is None
+        )
+
+    def given(round_id: str) -> int:
+        return sum(
+            1 for e in events(world.store, "written.assigned") if e["payload"]["round"] == round_id
+        )
+
+    whole = world.round(10)
+    assert world.rounds.assign(whole, [a, b, c], double=0.5)["assigned"] == 15
+    monkeypatch.setattr(written_store, "ASSIGN_PART", 2)
+    part = WrittenStore._assign_part
+
+    def refusing(before: Callable[[], None]) -> Callable[..., Any]:
+        """`_assign_part`, with `before` run ahead of its third part."""
+        calls: list[None] = []
+
+        def wrapped(self: WrittenStore, *args: Any) -> Any:
+            calls.append(None)
+            if len(calls) == 3:
+                before()
+            return part(self, *args)
+
+        return wrapped
+
+    # The database busy at the third part: two parts kept; run again, the round as one run's.
+    busy = world.round(10)
+
+    def busy_once() -> None:
+        monkeypatch.setattr(WrittenStore, "_assign_part", part)
+        raise StoreBusy("lock", "the database is busy")
+
+    monkeypatch.setattr(WrittenStore, "_assign_part", refusing(busy_once))
+    with pytest.raises(StoreBusy):
+        world.rounds.assign(busy, [a, b, c], double=0.5)
+    assert len(pairs(busy)) == given(busy) == 4  # two parts of two, committed
+    again = world.rounds.assign(busy, [a, b, c], double=0.5)
+    assert again["assigned"] == 11 and again["withdrawn"] == 0
+    assert pairs(busy) == pairs(whole) and given(busy) == 15
+
+    # A grader's membership removed between parts: refused, two parts kept; run again with the
+    # graders who remain, the removed grader's assignments are withdrawn and every item given.
+    moved = world.round(10)
+
+    def remove_b() -> None:
+        world.store.remove_membership(membership_of(world.store, b), org=CLINIC, removed_by="t")
+
+    monkeypatch.setattr(WrittenStore, "_assign_part", refusing(remove_b))
+    with pytest.raises(MendariError, match="holds no labeller role"):
+        world.rounds.assign(moved, [a, b, c], double=0.5)
+    monkeypatch.setattr(WrittenStore, "_assign_part", part)
+    assert len(pairs(moved)) == given(moved) == 4
+    held_by_b = sum(1 for _, user in pairs(moved) if user == b)
+    rest = world.rounds.assign(moved, [a, c], double=0.5)
+    assert rest["withdrawn"] == held_by_b and len(pairs(moved)) == 15
+    assert b not in {user for _, user in pairs(moved)}
+    by_item = Counter(item for item, _ in pairs(moved))
+    assert sorted(by_item.values()) == [1] * 5 + [2] * 5  # each item its graders, once
 
 
 def test_who_may_be_assigned(world: World) -> None:

@@ -1,0 +1,692 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Idempotency keys on the engine's routes (ADR-0037, sections 2 and 6).
+
+**The rule is one table,** `ROUTES`: each mutating route (`POST`, `PUT`, `PATCH`, `DELETE`) and
+each `GET` that writes, by its method and template, with its policy and why:
+
+- `keyed`: the request reserves its key before any work (`core/idempotency.py`), its effect
+  commits the key with it, and a resend is answered from the row (a replay rebuilt from the
+  record, `409` while another request holds the key, `422` for another request under it);
+- `in_write`: a route whose only work is its one chained write reserves the key inside that
+  write, as `committed`, one statement more under the lock;
+- `derived`: the CDS hook, whose key, when no header comes, is derived from its `hookInstance`
+  (`standards/cds_hooks.py`), over the call's stable parts only;
+- `natural`: the route keys itself on what the request carries (a signed record's nonce, an
+  archive's digest, one feedback item's card and time, a scheduled job's day);
+- `excluded`: a read, a test post, a session's own setting or ending, OAuth's token endpoint,
+  a browser's redirects;
+- `pending`: keyed by ADR-0037 but not yet given its replay in this tree. Its key is refused
+  (`400`), never silently ignored, so that no caller takes a resend to be safe.
+
+`tests/test_idempotency_routes.py` walks every deployment's routes and the standalone
+registry's, and fails on a mutating route not listed here, a listed route that is not there,
+and a `GET` that writes and is not listed (measured, not listed by hand).
+
+**The middleware** (`Idempotency`) runs inside the guard, which has signed the caller in and
+looked the key up before the model's slot, the rate limit and the daily cap (`look_up_first`:
+a replay, or a request another holds, is let through uncharged). For a keyed route it reads the
+body, works out the key's hash and the request's fingerprint, and then answers as section 2,
+point 6's table says. A request that ran is answered as it was, except where its write found
+its key taken (`fenced`, `raced`): then from the row as it stands (a replay, a `422`, or a
+`409` with `Retry-After` while another request holds it); where nobody holds it any more (its
+row gone, given back or left part way), the request is settled once more as a new one, and a
+second time is a `503` with `Retry-After`, never a `409` without a time to wait. A request that
+committed nothing gives its key back (`released`, its ids kept), or, where nothing upstream was
+asked, deletes it.
+
+The fingerprint reads the headers that change what a route does as the query does
+(`semantic_query`: `X-Mendari-Shadow`, `X-Mendari-After`).
+
+No key, hash or fingerprint is logged, put in a span, a metric or an error: the access line
+says only what became of the key (`OUTCOMES`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import Request
+from starlette.routing import BaseRoute, Match
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from mendari.core import idempotency, telemetry, tenancy
+from mendari.core.idempotency import (
+    Claim,
+    IdempotencyKeys,
+    KeyRefused,
+    KeyRow,
+    KeyScope,
+    Replay,
+    claiming,
+)
+from mendari.errors import MendariError, StoreBusy, Unavailable
+from mendari.server.errors import error_response, identified, log_busy, unavailable_response
+from mendari.server.shared import principal_of
+
+Policy = Literal["keyed", "in_write", "derived", "natural", "excluded", "pending"]
+# What became of a request's key, as the access line and the counter say it.
+OUTCOMES = ("new", "replayed", "conflict", "mismatch", "takeover", "released", "erased")
+HEADER = "idempotency-key"
+# Where the guard leaves what its look-up found (a row, or None) for the middleware.
+LOOKED = "idempotency_found"
+REPLAYED_HEADER = "Idempotent-Replayed"
+MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# The tries a request makes to settle its key against others (reserve, fresh read, takeover).
+SETTLE_TRIES = 4
+
+
+@dataclass(frozen=True)
+class Route:
+    """One route's policy (`ROUTES`): `policy`, why (`reason`: what a replay carries, or why it
+    is excluded), what its key's ids name (`result_kind`), the status its answer has, and
+    whether it is never shed for its key (a hold: a busy look-up is then no key)."""
+
+    policy: Policy
+    reason: str
+    result_kind: str = "record"
+    status: int = 200
+    never_shed: bool = False
+
+
+_DECISION = "a decision, rebuilt from its record (ADR-0037, section 2, point 7)"
+_PENDING = "keyed by ADR-0037; its replay is not built in this tree yet, so its key is refused"
+_STORE_PENDING = _PENDING + " (agent store)"
+_AUTH_PENDING = _PENDING + " (accounts; a secret's replay is `shown_once`)"
+_REGISTRY_PENDING = _PENDING + " (registry, `hub_idempotency`; a token `shown_once`)"
+_SIGNED = (
+    "natural: a signed record carries its own key (its nonce or its id), and the same nonce is "
+    "refused again"
+)
+
+ROUTES: dict[tuple[str, str], Route] = {
+    # Decisions and actions.
+    ("POST", "/api/agents/{namespace}/{name}/decide"): Route("keyed", _DECISION, "decision"),
+    ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): Route("pending", _PENDING),
+    ("POST", "/fhir/$decide"): Route("pending", _PENDING),
+    ("POST", "/api/smart/decide"): Route("pending", _PENDING),
+    ("POST", "/cds-services/{service_id}"): Route("pending", _PENDING),
+    ("POST", "/api/agents/{namespace}/{name}/actions"): Route(
+        "in_write",
+        "the first answer's action id, disposition and reason, from its `action.proposed`",
+        "action",
+    ),
+    ("POST", "/api/actions/{action_id}/start"): Route(
+        "in_write", "the start as first recorded, from its `action.started`", "start"
+    ),
+    ("POST", "/api/actions/{action_id}/receipt"): Route(
+        "in_write", "the receipt as first recorded, from its `action.effected`", "receipt"
+    ),
+    ("POST", "/cds-services/{service_id}/feedback"): Route(
+        "natural", "natural, for each item: its card, outcome and time, as recorded"
+    ),
+    # Holds, reviews, outcomes, feedback, erasure, labelling.
+    ("POST", "/api/holds"): Route(
+        "in_write", "the hold as set", "hold", status=201, never_shed=True
+    ),
+    ("DELETE", "/api/holds/{hold_id}"): Route(
+        "in_write", "the lift as done (a second lift is no longer `404`)", "lift", status=204
+    ),
+    ("POST", "/api/review/{decision_id}"): Route("pending", _PENDING),
+    ("POST", "/api/audit/{decision_id}/outcome"): Route("pending", _PENDING),
+    ("POST", "/api/audit/{decision_id}/feedback"): Route("pending", _PENDING),
+    ("POST", "/api/audit/{decision_id}/erase"): Route("pending", _PENDING),
+    ("POST", "/api/written/labelling/{assignment_id}"): Route("pending", _PENDING),
+    # Governance.
+    ("POST", "/api/governance"): Route("pending", _PENDING),
+    ("DELETE", "/api/governance/{approval_id}"): Route("pending", _PENDING),
+    ("POST", "/api/registry-approvals"): Route("pending", _PENDING),
+    ("DELETE", "/api/registry-approvals/{approval_id}"): Route("pending", _PENDING),
+    ("POST", "/api/notice/acknowledge"): Route(
+        "natural", "natural: one acknowledgement a person and notice version, again answers false"
+    ),
+    # Connections and evaluations.
+    ("PUT", "/api/connections/{namespace}/{name}"): Route("pending", _PENDING),
+    ("DELETE", "/api/connections/{namespace}/{name}"): Route("pending", _PENDING),
+    ("POST", "/api/connections/{namespace}/{name}/check"): Route(
+        "excluded", "a probe of the service: again is a second check, its purpose"
+    ),
+    ("POST", "/api/agents/{namespace}/{name}/evals"): Route("pending", _PENDING),
+    # The agent store.
+    ("POST", "/api/store/agents/{namespace}/{name}/improvement"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/copies"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/datasets"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/jobs"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/jobs/{job_id}/advance"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/keys"): Route("pending", _STORE_PENDING),
+    ("DELETE", "/api/store/keys/{key_id}"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/promotions"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/promotions/{promotion_id}/retire"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/pulls"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/uploads"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/uploads/{upload_id}/complete"): Route("pending", _STORE_PENDING),
+    ("PUT", "/api/store/uploads/{upload_id}/parts/{n}"): Route(
+        "natural", "natural: the same bytes for the same part are answered as the first"
+    ),
+    ("POST", "/api/store/versions"): Route("pending", _STORE_PENDING),
+    ("DELETE", "/api/store/versions/{digest}"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/versions/{digest}/edits"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/versions/{digest}/tests"): Route("pending", _STORE_PENDING),
+    ("POST", "/api/store/versions/{digest}/proposed-tests/{dataset_id}/{case_id}"): Route(
+        "pending", _STORE_PENDING
+    ),
+    # Accounts.
+    ("POST", "/api/auth/access-requests"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/access-requests/{request_id}"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/invitations"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/invitations/accept"): Route("pending", _AUTH_PENDING),
+    ("DELETE", "/api/auth/invitations/{invitation_id}"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/keys"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/keys/{key_id}/rotate"): Route("pending", _AUTH_PENDING),
+    ("DELETE", "/api/auth/keys/{key_id}"): Route("pending", _AUTH_PENDING),
+    ("DELETE", "/api/auth/members/{membership_id}"): Route("pending", _AUTH_PENDING),
+    ("PUT", "/api/auth/members/{membership_id}/roles"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/clients"): Route("pending", _AUTH_PENDING),
+    ("POST", "/api/auth/clients/{client_id}/keys"): Route("pending", _AUTH_PENDING),
+    ("DELETE", "/api/auth/clients/{client_id}"): Route("pending", _AUTH_PENDING),
+    # The registry's people's routes.
+    ("POST", "/api/registry/namespaces"): Route("pending", _REGISTRY_PENDING),
+    ("POST", "/api/registry/namespaces/{namespace}/keys"): Route("pending", _REGISTRY_PENDING),
+    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}"): Route(
+        "pending", _REGISTRY_PENDING
+    ),
+    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}/delete"): Route(
+        "pending", _REGISTRY_PENDING
+    ),
+    ("POST", "/api/registry/review/agents/{namespace}/{name}/{version}/recall"): Route(
+        "pending", _REGISTRY_PENDING
+    ),
+    ("POST", "/api/registry/review/namespaces/{namespace}"): Route("pending", _REGISTRY_PENDING),
+    ("POST", "/api/registry/review/namespaces/{namespace}/publisher-type"): Route(
+        "pending", _REGISTRY_PENDING
+    ),
+    ("POST", "/api/registry/review/sites/{site_id}"): Route("pending", _REGISTRY_PENDING),
+    ("POST", "/api/registry/sites"): Route("pending", _REGISTRY_PENDING),
+    ("POST", "/api/registry/sites/{site_id}/keys"): Route("pending", _REGISTRY_PENDING),
+    ("DELETE", "/api/registry/sites/{site_id}/keys/{key_id}"): Route("pending", _REGISTRY_PENDING),
+    ("POST", "/api/registry/tokens"): Route("pending", _REGISTRY_PENDING),
+    ("DELETE", "/api/registry/tokens/{token_id}"): Route("pending", _REGISTRY_PENDING),
+    # The registry's own API (standalone, or mounted under /registry).
+    ("PUT", "/registry/v1/agents/{namespace}/{name}/{version}"): Route(
+        "natural",
+        "natural: the same archive (its digest) is answered as the first, another is `409`",
+    ),
+    ("POST", "/registry/v1/agents/{namespace}/{name}/{version}/evaluations"): Route(
+        "natural", _SIGNED
+    ),
+    ("POST", "/registry/v1/agents/{namespace}/{name}/{version}/reports"): Route("natural", _SIGNED),
+    ("POST", "/registry/v1/agents/{namespace}/{name}/{version}/yank"): Route("natural", _SIGNED),
+    ("POST", "/registry/v1/namespaces/{namespace}/keys"): Route("natural", _SIGNED),
+    ("POST", "/registry/v1/tickets"): Route("natural", _SIGNED),
+    ("POST", "/registry/v1/tickets/{ticket_id}/withdraw"): Route("natural", _SIGNED),
+    # Scheduled work: keyed by its own design (ADR-0028, point 7).
+    ("POST", "/api/internal/backup"): Route(
+        "natural", "natural: a backup of the day; again writes the same day's"
+    ),
+    ("GET", "/api/internal/checkpoint"): Route("natural", "natural: one checkpoint a date"),
+    ("GET", "/api/internal/retention"): Route(
+        "natural", "natural: retention again purges nothing more"
+    ),
+    ("GET", "/api/internal/monitor"): Route("natural", "natural: the monitor's day claims"),
+    # Reads that record a first sight, found by measuring every GET
+    # (tests/test_idempotency_routes.py): each writes once, keyed by what it records.
+    ("GET", "/api/agents/{namespace}/{name}"): Route(
+        "natural", "natural: an agent's first sight chains its deployment once, by its digest"
+    ),
+    ("GET", "/fhir/metadata"): Route(
+        "natural", "natural: the capability statement's version is kept once a version"
+    ),
+    # Reads, tests, sessions, OAuth, sign-in.
+    ("POST", "/fhir/AuditEvent/_search"): Route("excluded", "a read"),
+    ("POST", "/fhir/CodeSystem/_search"): Route("excluded", "a read"),
+    ("POST", "/fhir/Provenance/_search"): Route("excluded", "a read"),
+    ("POST", "/fhir/Task/_search"): Route("excluded", "a read"),
+    ("POST", "/api/system/audit/verify"): Route("excluded", "a read of the chain"),
+    ("POST", "/api/system/alerts/test"): Route(
+        "excluded", "a test post that records nothing: again is a second test, its purpose"
+    ),
+    ("POST", "/api/system/ehr-check"): Route("excluded", "it reads the EHR and records nothing"),
+    ("POST", "/api/auth/organization"): Route(
+        "excluded", "it sets the caller's own session's organization: again sets the same"
+    ),
+    ("POST", "/auth/logout"): Route("excluded", "it ends the caller's own session"),
+    ("POST", "/api/smart/logout"): Route("excluded", "it ends the caller's own EHR session"),
+    ("POST", "/auth/token"): Route(
+        "excluded", "OAuth's token endpoint (RFC 6749): asking again is the protocol's retry"
+    ),
+    ("GET", "/auth/login"): Route("excluded", "a browser's redirect: single-use state"),
+    ("GET", "/auth/callback"): Route("excluded", "a browser's redirect: single-use state"),
+    ("GET", "/smart/launch"): Route("excluded", "a browser's redirect: single-use state"),
+    ("GET", "/smart/callback"): Route("excluded", "a browser's redirect: single-use state"),
+}
+# The GETs that chain `input.read` for a reader (ADR-0037, Context): reads, whose event is a
+# true record of a second read. Listed so the inventory's measure of writing GETs knows them.
+READS_THAT_CHAIN = frozenset(
+    {
+        "/api/audit/{decision_id}",
+        "/api/review",
+        "/api/feedback",
+        "/api/agents/{namespace}/{name}/feedback/export",
+        "/api/store/comparisons",
+        "/api/store/versions/{digest}/proposed-tests",
+    }
+)
+for _path in READS_THAT_CHAIN:
+    ROUTES[("GET", _path)] = Route(
+        "excluded", "a read: its `input.read` is a true record of a second read"
+    )
+
+
+class KeyConflict(MendariError):
+    """Another request holds this key (`409`)."""
+
+
+class KeyMismatch(MendariError):
+    """This key was used for another request (`422`)."""
+
+
+class KeyGone(MendariError):
+    """The request's content was erased (`410`)."""
+
+
+def _answer(path: str, status: int, error: MendariError, **headers: str) -> Response:
+    found = error_response(path, status, error)
+    found.headers.update(headers)
+    return found
+
+
+def _route_of(routes: Sequence[BaseRoute], scope: Scope) -> tuple[str, dict[str, Any]] | None:
+    """The template a request's path matches, and its path's parameters."""
+    for route in routes:
+        matched, child = route.matches(scope)
+        if matched == Match.FULL:
+            path = getattr(route, "path", None)
+            if isinstance(path, str):
+                return path, dict(child.get("path_params", {}))
+    return None
+
+
+Replayer = Callable[[KeyRow], "Replay | None"]
+
+
+class Idempotency:
+    """The middleware (see the module's docstring). `keys` reads the engine store's key rows;
+    `secret` hashes keys and fingerprints (`idempotency.derived_key`); `replays`, by a row's
+    `result_kind`, rebuilds an answer; `lease_s` is a keyed request's lease, by its template;
+    `ids` draws a keyed request's ids, by its result kind; `routes` are the app's."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        keys: IdempotencyKeys,
+        secret: bytes,
+        replays: Mapping[str, Replayer],
+        lease_s: Callable[[str], float],
+        ids: Callable[[str], tuple[str, ...]],
+        routes: Callable[[], Sequence[BaseRoute]],
+    ) -> None:
+        self.app = app
+        self.keys = keys
+        self.secret = secret
+        self.replays = replays
+        self.lease_s = lease_s
+        self.ids = ids
+        self.routes = routes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in MUTATING:
+            await self.app(scope, receive, send)
+            return
+        raw = Headers(scope=scope).get(HEADER)
+        if raw is None:
+            await self.app(scope, receive, send)
+            return
+        found = _route_of(self.routes(), scope)
+        route = None if found is None else ROUTES.get((scope["method"], found[0]))
+        if found is None or route is None or route.policy in ("natural", "excluded"):
+            await self.app(scope, receive, send)  # the header is not read here (IETF draft)
+            return
+        path = scope["path"]
+        if route.policy == "pending":
+            await _answer(path, 400, KeyRefused(f"this route does not take an {HEADER} yet"))(
+                scope, receive, send
+            )
+            return
+        try:
+            key = idempotency.parse_key(raw)
+        except KeyRefused as refused:
+            await _answer(path, 400, refused)(scope, receive, send)
+            return
+        template, params = found
+        try:
+            body = await _body(receive)
+        except StarletteHTTPException as refused:
+            capped = JSONResponse(identified({"detail": refused.detail}), refused.status_code)
+            await capped(scope, receive, send)
+            return
+        request = Request(scope)
+        principal = principal_of(request)
+        org = principal.org or tenancy.DEFAULT_ORG
+        key_scope = KeyScope(org, principal.id)
+        hashed = idempotency.key_hash(self.secret, org, principal.id, key)
+        method = scope["method"]
+        print_ = idempotency.fingerprint(
+            self.secret, method, template, params, semantic_query(request), body
+        )
+        state = scope.setdefault("state", {})
+        # The guard's look-up, where it made one (`look_up_first`): its row, or none, is not read
+        # again; the reservation's fresh read covers a row that came meanwhile.
+        looked = LOOKED in state
+        first: KeyRow | None = state.pop(LOOKED, None)
+        keyed = _Keyed(self, route, key_scope, hashed, print_, f"{method} {template}", path, state)
+        try:
+            settled = await run_in_threadpool(keyed.settle, first, False, looked)
+        except StoreBusy as busy:  # a hold is never refused for its key: it runs unkeyed
+            await self._busy(route, busy, scope, body, receive, send)
+            return
+        except Unavailable as unavailable:
+            await unavailable_response(path, unavailable)(scope, receive, send)
+            return
+        if isinstance(settled, Response):
+            await settled(scope, receive, send)
+            return
+        held: list[Message] = []
+
+        async def kept(message: Message) -> None:
+            held.append(message)
+
+        for again in (False, True):
+            claim = settled
+            held.clear()
+            try:
+                with claiming(claim):
+                    await self.app(scope, _replayed(body), kept)
+            except BaseException:
+                await run_in_threadpool(keyed.given_back, claim)
+                raise
+            if not (claim.fenced or claim.raced):
+                if not claim.committed:
+                    await run_in_threadpool(keyed.given_back, claim)
+                for message in held:
+                    await send(message)
+                return
+            # Its write found the key taken: answered from the row as it stands now (a replay,
+            # a `409` with `Retry-After` while another holds it, a `422`).
+            try:
+                settled = await run_in_threadpool(keyed.settle, None, True)
+                if isinstance(settled, Claim) and not again:
+                    # Nobody holds the key now (its row gone, past its day, given back or
+                    # left part way): the request is settled once more, as a new one.
+                    settled = await run_in_threadpool(keyed.settle, None)
+            except StoreBusy as busy:
+                await self._busy(route, busy, scope, body, receive, send)
+                return
+            except Unavailable as unavailable:
+                await unavailable_response(path, unavailable)(scope, receive, send)
+                return
+            if isinstance(settled, Response):
+                await settled(scope, receive, send)
+                return
+        # Taken twice from under it: a busy key, never a `409` without a time to wait.
+        changed = StoreBusy("row", "the key's row changed while the request ran")
+        await self._busy(route, changed, scope, body, receive, send)
+
+    async def _busy(
+        self, route: Route, busy: StoreBusy, scope: Scope, body: bytes, receive: Receive, send: Send
+    ) -> None:
+        """A key the store was too busy to settle: `503` with `Retry-After`, but a hold, which
+        is never refused for its key, runs unkeyed."""
+        if route.never_shed:
+            await self.app(scope, _replayed(body), send)
+            return
+        log_busy(busy)
+        await unavailable_response(scope["path"], busy)(scope, receive, send)
+
+
+def semantic_query(request: Request) -> list[tuple[str, str]]:
+    """The query a fingerprint reads (ADR-0037, section 2, point 3): the request's, with the
+    headers that change what a route does as its query does (`X-Mendari-Shadow` as `shadow`,
+    `X-Mendari-After` as `after`), each line split on commas and stripped, as
+    `server/shared.py` reads them. The same key sent with and without one is two requests."""
+    query = list(request.query_params.multi_items())
+    for header, name in (("x-mendari-shadow", "shadow"), ("x-mendari-after", "after")):
+        for line in request.headers.getlist(header):
+            query.extend((name, value.strip()) for value in line.split(","))
+    return query
+
+
+def _replayed(body: bytes) -> Receive:
+    """A receive that gives the body read once, then nothing more."""
+    sent = False
+
+    async def receive() -> Message:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    return receive
+
+
+async def _body(receive: Receive) -> bytes:
+    """A request's whole body, through the body's cap (`BodyCap`)."""
+    parts: list[bytes] = []
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            break
+        parts.append(message.get("body", b""))
+        if not message.get("more_body", False):
+            break
+    return b"".join(parts)
+
+
+class _Keyed:
+    """One keyed request's dealings with its row."""
+
+    def __init__(
+        self,
+        owner: Idempotency,
+        route: Route,
+        scope: KeyScope,
+        hashed: str,
+        fingerprint: str,
+        name: str,
+        path: str,
+        state: dict[str, Any],
+    ) -> None:
+        self.owner, self.route, self.scope = owner, route, scope
+        self.hashed, self.fingerprint, self.name, self.path = hashed, fingerprint, name, path
+        self.state = state
+
+    def _said(self, outcome: str) -> None:
+        """What became of the key: counted, and said on the request's access line."""
+        telemetry.count_idempotency(outcome)
+        self.state["idempotency"] = outcome
+
+    def _claim(self, row: KeyRow | None, *, in_write: bool = False) -> Claim:
+        return Claim(
+            keys=self.owner.keys,
+            scope=self.scope,
+            key_hash=self.hashed,
+            fingerprint=self.fingerprint,
+            route=self.name,
+            result_kind=self.route.result_kind,
+            generation=0 if row is None else row.generation,
+            ids=self.owner.ids(self.route.result_kind) if row is None else row.ids,
+            parts={} if row is None else row.uncommitted_parts(),
+            in_write=in_write,
+            status=self.route.status,
+        )
+
+    def settle(
+        self, found: KeyRow | None, again: bool = False, looked: bool = False
+    ) -> Claim | Response:
+        """What the request does with its key: a claim to work under, or its answer. `found`:
+        its row as the guard found it, or none where it `looked` and found none."""
+        keys = self.owner.keys
+        row = found if found is not None or looked else keys.look_up(self.scope, self.hashed)
+        for _ in range(SETTLE_TRIES):
+            if row is None:
+                if again:
+                    return self._claim(None)
+                if self.route.policy == "in_write":
+                    self._said("new")
+                    return self._claim(None, in_write=True)
+                lease = self.owner.lease_s(self.name)
+                row, ours = keys.reserve(
+                    self.scope,
+                    self.hashed,
+                    fingerprint=self.fingerprint,
+                    route=self.name,
+                    result_kind=self.route.result_kind,
+                    ids=self.owner.ids(self.route.result_kind),
+                    lease_s=lease,
+                )
+                if ours:
+                    self._said("new")
+                    return self._claim(row)
+            if row.fingerprint != self.fingerprint:
+                self._said("mismatch")
+                return _answer(self.path, 422, KeyMismatch("this key was used for another request"))
+            if row.state == "committed":
+                return self._replay(row)
+            if row.live:
+                self._said("conflict")
+                return _answer(
+                    self.path,
+                    409,
+                    KeyConflict("another request with this key is under way"),
+                    **{"Retry-After": str(row.remaining_s)},
+                )
+            if again:
+                return self._claim(row)
+            taken = keys.take_over(self.scope, self.hashed, lease_s=self.owner.lease_s(self.name))
+            if taken is not None:
+                self._said("takeover")
+                return self._claim(taken)
+            row = keys.look_up(self.scope, self.hashed)
+        raise StoreBusy("row", "the key's row did not settle")
+
+    def _replay(self, row: KeyRow) -> Response:
+        replayer = self.owner.replays.get(row.result_kind)
+        replay = None if replayer is None else replayer(row)
+        if replay is None or replay.gone:
+            self._said("erased")
+            return _answer(
+                self.path,
+                410,
+                KeyGone("the request's content was erased, and its answer will not be rebuilt"),
+            )
+        self._said("replayed")
+        status = row.status or self.route.status
+        headers = {REPLAYED_HEADER: "true"}
+        if status == 204:
+            return Response(status_code=204, headers=headers)
+        return JSONResponse(replay.replayed(), status, headers=headers)
+
+    def given_back(self, claim: Claim) -> None:
+        """A claim whose request committed nothing gives its row back: kept with its ids
+        (`released`) where an upstream was asked, deleted where none was. A busy store leaves
+        the lease to run."""
+        if claim.in_write or claim.committed:
+            return
+        try:
+            if claim.upstream:
+                claim.keys.release(claim)
+            else:
+                claim.keys.forget(claim)
+            self._said("released")
+        except StoreBusy:
+            pass
+
+
+def look_up_first(keys: IdempotencyKeys, secret: bytes, request: Request) -> KeyRow | None:
+    """The guard's look-up (ADR-0037, section 2, point 6), after sign-in and before the model's
+    slot, the rate limit and the daily cap: a keyed request's row when it is committed or held
+    by another (a replay, or a `409`), which the guard lets through uncharged. None for anything
+    else. What it found, a row or none, is left for the middleware (`LOOKED`), which does not
+    read the key again: a new key goes straight to its reservation."""
+    if request.method not in MUTATING:
+        return None
+    raw = request.headers.get(HEADER)
+    if raw is None:
+        return None
+    found = _route_of(request.app.router.routes, request.scope)
+    route = None if found is None else ROUTES.get((request.method, found[0]))
+    if route is None or route.policy not in ("keyed", "in_write"):
+        return None
+    try:
+        key = idempotency.parse_key(raw)
+    except KeyRefused:
+        return None
+    principal = principal_of(request)
+    org = principal.org or tenancy.DEFAULT_ORG
+    hashed = idempotency.key_hash(secret, org, principal.id, key)
+    try:
+        row = keys.look_up(KeyScope(org, principal.id), hashed)
+    except StoreBusy:
+        return None
+    request.scope.setdefault("state", {})[LOOKED] = row
+    if row is None or not (row.state == "committed" or row.live):
+        return None
+    return row
+
+
+def decision_replay(store: Any, notice: Mapping[str, Any], *, tokens: bool = False) -> Replayer:
+    """A decision's replay (`/decide`): its record rebuilt, the notice beside it. `tokens`: the
+    deployment signs release tokens, which a replay names as `not_replayed`."""
+
+    def replay(row: KeyRow) -> Replay | None:
+        found: Replay | None = store.replay_decision(row.ids[0], tokens=tokens) if row.ids else None
+        if found is not None and not found.gone:
+            found.body = {**found.body, **notice}
+        return found
+
+    return replay
+
+
+def action_replay(store: Any, notice: Mapping[str, Any], *, tokens: bool = False) -> Replayer:
+    """An action's replay (`/actions`): its first answer, by the action's and the decision's
+    ids its row holds. `tokens`: as `decision_replay`'s."""
+
+    def replay(row: KeyRow) -> Replay | None:
+        if len(row.ids) != 2:
+            return None
+        found: Replay | None = store.replay_action(row.ids[1], row.ids[0], tokens=tokens)
+        if found is not None:
+            found.body = {**found.body, "repeated": True, **notice}
+        return found
+
+    return replay
+
+
+def effect_replay(store: Any, kind: str) -> Replayer:
+    """An online action's start or receipt (`kind`: `action.started`, `action.effected`), as
+    first answered, by the start's or the receipt's id and the decision's its row holds."""
+
+    def replay(row: KeyRow) -> Replay | None:
+        if len(row.ids) != 2:
+            return None
+        found: Replay | None = store.replay_effect(row.ids[1], kind, row.ids[0])
+        if found is not None and kind == "action.effected":
+            found.body = {**found.body, "repeated": True}
+        return found
+
+    return replay
+
+
+def hold_replay(store: Any, *, lifted: bool) -> Replayer:
+    """A hold's replay: the hold as set, or as lifted."""
+
+    def replay(row: KeyRow) -> Replay | None:
+        return store.replay_hold(row.ids[0], lifted=lifted) if row.ids else None
+
+    return replay

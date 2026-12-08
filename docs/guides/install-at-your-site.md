@@ -51,7 +51,7 @@ first time). Name a release's image by digest instead, so that what runs is exac
 published:
 
 ```bash
-./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.3.3@sha256:<digest>
+./mendari-site install --image ghcr.io/mendari-hq/mendari-engine:v0.4.0@sha256:<digest>
 ```
 
 [Verifying a release](../operations/verifying-a-release.md) shows how to find that digest and
@@ -127,10 +127,11 @@ The script ends with a summary of what it made and where. It never prints a secr
 | `tls/` | Your certificate and key, as you put them there (or the self-signed one, with its note). |
 | `backups/` | A database backup every night, kept 14 days, and the backup the last upgrade that migrated the database made, kept until the next such upgrade (going back across it is its restore). **Copy them off the machine**: a backup on the same disk does not survive the disk. |
 
-The six secrets it generated, each from the system's random source: the database's password
+The seven secrets it generated, each from the system's random source: the database's password
 (`POSTGRES_PASSWORD`), the key that seals kept inputs (`MENDARI_PHI_KEY`), the key of each
 input's fingerprint (`MENDARI_INPUT_HASH_KEY`), the key that signs the daily checkpoint
-(`MENDARI_CHECKPOINT_KEY`), the scheduled jobs' secret (`CRON_SECRET`) and the secret that signs
+(`MENDARI_CHECKPOINT_KEY`), the key that signs an action's release token
+(`MENDARI_RELEASE_KEY`), the scheduled jobs' secret (`CRON_SECRET`) and the secret that signs
 alerts (`MENDARI_ALERT_SECRET`).
 
 The defaults it set:
@@ -387,6 +388,7 @@ own settings in full, and many more.
 | `MENDARI_PHI_MODE`, `MENDARI_PHI_KEY`, `MENDARI_INPUT_HASH_KEY`, `MENDARI_RETENTION_DAYS` | Patient data mode (`encrypt` or `hash`), its two keys, and after how many days kept inputs are deleted. |
 | `POSTGRES_PASSWORD` | The database's password. |
 | `MENDARI_CHECKPOINT_KEY` | Signs the audit trail's daily checkpoint. |
+| `MENDARI_RELEASE_KEY` | Signs the token an answer that releases an action carries, for the system that runs it to check (`/.well-known/mendari-release-keys`). `mendari release-key rotate` prints how to change it: `MENDARI_RELEASE_NEXT_KEY` first, then the new key with `MENDARI_RELEASE_PREVIOUS_KEYS` (lines you add to `.env`), with `MENDARI_PUBLIC_URL` as the server has it. `MENDARI_RELEASE_TTL_S` shortens a token's life (60 seconds at most). |
 | `CRON_SECRET` | What the daily jobs show the engine. It is of no use from outside: the front refuses their routes. |
 | `BACKUP_KEEP_DAYS` | How many days a backup is kept in `backups/`: all but the one the last upgrade that migrated the database made, kept until the next such upgrade. |
 | `MENDARI_ALERT_WEBHOOK`, `MENDARI_ALERT_SECRET` | Where alerts go (empty until you set it; treat it as a secret), and the secret that signs them. |

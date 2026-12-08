@@ -171,12 +171,16 @@ def add_guard(
     acknowledged: set[str],
     work: ModelWork,
     threads: int,
+    keyed: Callable[[Request], object | None] | None = None,
 ) -> None:
     """Mount the guard. `origins` checks where a request was started; `limiter` and `cap` are
     the rate limits and the principal's daily cap (None: no cap); `acknowledgement` says whether
     the notice is asked for, and `acknowledged` holds the chain ids found to have acknowledged
     it (`create_app`'s set, which the notice's own routes add to). `work` holds the process's
-    slots for work that calls a model, and `threads` is the thread pool's size."""
+    slots for work that calls a model, and `threads` is the thread pool's size. `keyed` looks
+    a request's idempotency key up (`server/idempotency.py` `look_up_first`): a replay, or a
+    request whose key another holds, is let through without a slot, a rate unit or a cap unit
+    (ADR-0037, section 2, point 6)."""
 
     def notice_refusal(request: Request) -> Response | None:
         """A signed-in person who may decide or review takes data in only once they have
@@ -222,6 +226,9 @@ def add_guard(
         if refused is not None:
             return refused
         kind = model_work(request.method, request.url.path)
+        charged = kind is not None or limiter.on or cap is not None
+        if charged and keyed is not None and keyed(request) is not None:
+            return None  # a replay, or a key another request holds: answered uncharged
         if kind is not None:
             taken = work.take(principal_of(request).org or tenancy.DEFAULT_ORG, kind=kind)
             if not isinstance(taken, Slot):

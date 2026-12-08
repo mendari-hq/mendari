@@ -37,7 +37,7 @@ import httpx
 from mendari.core.registry import resolve_agent
 from mendari.errors import MendariError
 from mendari.evals.behaviour_tests import load_cases
-from mendari.retrying import Retrying
+from mendari.retrying import HEADER, Retrying, new_key
 from mendari.sandbox import DEMO_AGENT
 from mendari.sandbox.fhir_workflow import labelled_cases
 from mendari.server.origin import OWN_REQUEST
@@ -173,7 +173,14 @@ def run(
         inputs = [EMERGENCY] + [record["input"] for record in cases]
         decided = [
             pilot.expect(
-                pilot.call("POST", f"/api/agents/{loaded.id}/decide", worker, json=item),
+                # Keyed (ADR-0037): a decision whose answer was lost is asked again, and the
+                # resend is answered by the first.
+                pilot.call(
+                    "POST",
+                    f"/api/agents/{loaded.id}/decide",
+                    {**worker, HEADER: new_key()},
+                    json=item,
+                ),
                 200,
                 "the worker decides a message",
                 log=False,
@@ -243,7 +250,12 @@ def run(
             )
             case = load_cases(governed)[0]["input"]
             approved = pilot.expect(
-                pilot.call("POST", f"/api/agents/{governed.id}/decide", worker, json=case),
+                pilot.call(
+                    "POST",
+                    f"/api/agents/{governed.id}/decide",
+                    {**worker, HEADER: new_key()},
+                    json=case,
+                ),
                 200,
                 "the worker decides with the approved agent",
             )

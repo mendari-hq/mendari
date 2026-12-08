@@ -49,9 +49,10 @@ there.
 - `upstream.provider.before`, `upstream.provider.after`: around one attempt of a call to a
   provider (`providers/http.py`); `upstream.fhir.*` around one request to a FHIR server or an
   identity provider (`standards/fhir_client.py`); `upstream.alert.*` around one post of an
-  alert (`alerts.py`). Each is inside what places a failure of the call, so an `httpx` error
-  raised there is what the same error from the network is. No site says the address: it can
-  hold a token.
+  alert (`alerts.py`); `upstream.registry.*` around one request to a registry (an attempt of
+  `hub/client.py`'s client, and a read of its recalls or its key, `server/recalls.py`). Each
+  is inside what places a failure of the call, so an `httpx` error raised there is what the
+  same error from the network is. No site says the address: it can hold a token.
 """
 
 from __future__ import annotations
@@ -84,6 +85,8 @@ POINTS = frozenset(
         "upstream.fhir.after",
         "upstream.alert.before",
         "upstream.alert.after",
+        "upstream.registry.before",
+        "upstream.registry.after",
     }
 )
 

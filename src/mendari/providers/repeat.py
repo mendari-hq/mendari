@@ -59,6 +59,7 @@ from mendari.providers.signals import (
     merged,
     proposed_what,
 )
+from mendari.providers.upstream import running
 
 MIN_RUNS, MAX_RUNS = 2, 5
 CANNED_NOTE = "repeat: asked once, canned answers cannot vary, so no agreement is claimed"
@@ -115,7 +116,8 @@ def repeated(
     first_error: ProviderError | None = None
     for attempt in range(runs):
         try:
-            output = ask()
+            with running(attempt):  # each run its own upstream key (ADR-0037, section 3)
+                output = ask()
         except ProviderError as error:
             failed.append(error.code)
             first_error = first_error or error

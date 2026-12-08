@@ -1,0 +1,5 @@
+{"trial": "T9", "case": "generated", "ok": null, "load": "5.9/9.7/8.3", "events": 100000, "kinds": 88, "payload_bytes_max": 12697, "non_ascii_payloads": 0, "escaped_non_ascii_payloads": 86466, "non_ascii_subjects": 17861}
+{"trial": "T9", "case": "sqlite: Python's hash over the rows read back", "ok": true, "load": "5.6/9.5/8.3", "rows": 100000, "mismatched": 0, "equal_to_what_was_hashed": true}
+{"trial": "T9", "case": "straight: every hash, both ways, over the rows read back", "ok": true, "load": "5.5/9.4/8.3", "rows": 100000, "python_mismatched": 0, "equal_to_sqlites": true, "sql_row_hash_mismatched": 0, "sql_chain_rows": 100000, "sql_chain_mismatched": 0}
+{"trial": "T9", "case": "pgbouncer: every hash, both ways, over the rows read back", "ok": true, "load": "5.5/9.4/8.3", "rows": 100000, "python_mismatched": 0, "equal_to_sqlites": true, "sql_row_hash_mismatched": 0, "sql_chain_rows": 100000, "sql_chain_mismatched": 0}
+{"trial": "T9", "case": "all", "ok": true, "load": "5.5/9.4/8.3"}

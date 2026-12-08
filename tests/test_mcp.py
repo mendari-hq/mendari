@@ -501,6 +501,12 @@ def test_decide_then_authorize_is_the_same_gate_and_asking_again_records_nothing
     )
     released = authorize(waiting["id"], "send_acknowledgement", template="received")
     assert (released["disposition"], released["reason"]) == ("released", "confirmed")
+    # The answer the REST route gives (ADR-0037, section 4): a released contact says it is
+    # checked online, and where the store found its release never leaves the process.
+    answered = {"id", "decision_id", "name", "effect", "disposition", "reason"}
+    answered |= {"arguments_hash", "repeated", "check"}
+    assert set(released) == answered and released["check"] == "online"
+    assert set(again) == answered and again["check"] == "offline"
     # Undeclared, and arguments its schema refuses: blocked, as tool results, never errors.
     unknown = authorize(automated["id"], "renew_prescription", days_supply=90)
     assert (unknown["disposition"], unknown["reason"], unknown["name"]) == (

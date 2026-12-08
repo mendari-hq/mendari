@@ -379,6 +379,28 @@ FREE_TEXT_GATE = (
 # Where a decision's review stands: none is needed, one is awaited, or a reviewer confirmed or
 # overrode the recommendation.
 Review = Literal["none", "pending", "confirmed", "overridden"]
+# The effects that cannot be undone (ADR-0037, section 4, point 3): sent to someone, or placed.
+# An action with one is checked online: its runner starts it with Mendari, under the chain's
+# lock, before acting, and reports its receipt. Every other effect is checked offline: within a
+# release token's lifetime, with no call back. A manifest cannot loosen this.
+ONLINE_EFFECTS: frozenset[Effect] = frozenset({Effect.CONTACT, Effect.ORDER})
+# How a released action is checked: a release token's `chk`, and an action's answer's `check`.
+Check = Literal["online", "offline"]
+
+
+def check_of(effect: Effect) -> Check:
+    """How an action with this effect is checked once released: `online` for an effect that
+    cannot be undone (`ONLINE_EFFECTS`), `offline` for any other. Every token's `chk` and every
+    answer's `check` is this, and nothing else decides it."""
+    if effect in ONLINE_EFFECTS:
+        return "online"
+    return "offline"
+
+
+def start_required(check: Check) -> bool:
+    """Whether an action checked so must be started with Mendari before it runs (ADR-0037,
+    section 5): only an `online` one. An offline action's start is refused, never required."""
+    return check == "online"
 
 
 def stricter(one: Gate, other: Gate) -> Gate:

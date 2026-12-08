@@ -18,6 +18,7 @@ from typing import Any
 
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.db import _statements
+from mendari.core.idempotency import ENGINE_TABLES, REGISTRY_TABLES
 from mendari.hub.registry import REGISTRY_SCHEMA
 
 RELEASED = Path(__file__).resolve().parents[1] / "fixtures" / "released"
@@ -30,6 +31,8 @@ RELEASED_SCHEMAS = {
 # table's `writer` column and its rule, and the engine's day of monitoring.
 CHAIN = {"engine": "audit_events", "registry": "hub_events"}
 ADDED_TABLES = {"engine": ("monitor_days",), "registry": ()}
+# ADR-0037's idempotency keys: the tables the engine's `/4` and the registry's `/3` added.
+KEY_TABLES = {"engine": ENGINE_TABLES, "registry": REGISTRY_TABLES}
 BASELINES = {"engine": ENGINE_SCHEMA, "registry": REGISTRY_SCHEMA}
 
 
@@ -88,13 +91,20 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
     """A store this release made turned into the shape an earlier mark had, with what it holds:
     `to=1` is the released `/1` shape (0.1.2 and 0.2.0: the fence and `writer` gone, tables and
     columns added since dropped, mark `/1`); for the engine, `to=2` is the `/2` shape (0.2.1 and
-    0.2.2: the workflow-run index and four columns dropped, `writer` set back to 2 with the mark-2
-    fence and mark `/2`). Its chain verifies as it did (`writer` is no part of an event's hash)."""
+    0.2.2: the workflow-run index and four columns dropped) and `to=3` the `/3` shape (0.3.0 to
+    0.3.3: the idempotency keys' tables dropped, ADR-0037); for the registry, `to=2` is the `/2`
+    shape (its idempotency tables dropped). A mark below this release's has `writer` set back
+    to it, with its fence. Its chain verifies as it did (`writer` is no part of an event's
+    hash)."""
     _, table, key, mark = RELEASED_SCHEMAS[kind]
     chain = CHAIN[kind]
     rule = f"{chain}_writer"
+    current = BASELINES[kind].version
+    # The tables ADR-0037's keys added (engine /4, registry /3), dropped first.
+    drop_keys = [f"DROP TABLE {added}" for added in reversed(KEY_TABLES[kind])]
+    drop_mark_3: list[str] = []
     if kind == "engine":
-        if to not in (1, 2):
+        if to not in (1, 2, 3):
             raise ValueError(f"unsupported downgrade target {kind}/{to}")
         # Drop the partial index before the columns it indexes (SQLite refuses DROP COLUMN on an
         # indexed column).
@@ -105,25 +115,26 @@ def downgrade(target: str, kind: str, to: int = 1) -> None:
             "ALTER TABLE decisions DROP COLUMN agent_digest",
             "ALTER TABLE decisions DROP COLUMN held_from",
         ]
-        if to == 2:
-            execute(
-                target,
-                *drop_mark_3,
-                f"UPDATE {chain} SET writer = 2 WHERE writer = 3",
-                f"UPDATE {table} SET value = 'mendari-engine/2' WHERE {key} = 'schema'",
-            )
-            raise_rule(target, "engine", 2)
-            return
-    elif to != 1:
+    elif to not in (1, 2):
         raise ValueError(f"unsupported downgrade target {kind}/{to}")
-    else:
-        drop_mark_3 = []
+    if to > 1:
+        name = mark.rpartition("/")[0]
+        execute(
+            target,
+            *drop_keys,
+            *(drop_mark_3 if to == 2 else ()),
+            f"UPDATE {chain} SET writer = {to} WHERE writer > {to} AND writer <= {current}",
+            f"UPDATE {table} SET value = '{name}/{to}' WHERE {key} = 'schema'",
+        )
+        raise_rule(target, kind, to)
+        return
     if postgres(target):
         first = [f"DROP TRIGGER {rule} ON {chain}", f"DROP FUNCTION {rule}()"]
     else:
         first = [f"DROP TRIGGER {rule}"]
     execute(
         target,
+        *drop_keys,
         *drop_mark_3,
         *first,
         f"ALTER TABLE {chain} DROP COLUMN writer",

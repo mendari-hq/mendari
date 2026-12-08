@@ -88,6 +88,10 @@ _EVENTS = {
     # decision's reviewer (spec §13.9): authorized and recorded here, run elsewhere.
     "action.proposed": ("C", "Action proposed"),
     "action.resolved": ("U", "Action released or denied by review"),
+    # An online action's one start, by its runner, and what it did (ADR-0037, section 5): the
+    # runner's outcome, or an administrator's `unknown` for a runner that never reported.
+    "action.started": ("E", "Online action started by its runner"),
+    "action.effected": ("U", "Online action's outcome reported"),
     # A text an agent wrote, held for the decision's reviewer, and that reviewer's verdict on
     # it (ADR-0027): kept and recorded here, sent or filed elsewhere.
     "output.held": ("C", "Written output held for review"),
@@ -119,6 +123,9 @@ _DETAILS = {
         "source",
     ),
     "action.resolved": ("action_id", "name", "effect", "disposition", "reason"),
+    # A start and its receipt: ids and an outcome code. No free text, no external reference.
+    "action.started": ("action_id", "start_id"),
+    "action.effected": ("action_id", "start_id", "receipt_id", "outcome"),
     # A held text: the output's name as the manifest declares it, and the reviewer's verdict.
     # The text is a note: never in an export.
     "output.held": ("output",),
@@ -301,6 +308,7 @@ def _actor(event: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, An
     name = (
         payload.get("reviewer")
         or payload.get("reporter")
+        or payload.get("runner")
         or payload.get("reader")
         or payload.get("requested_by")
         or payload.get("erased_by")

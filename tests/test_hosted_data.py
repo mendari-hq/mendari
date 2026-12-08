@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -30,8 +32,9 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari import cli as cli_module
 from mendari.cli import main
+from mendari.core.agent_store import AgentStore
 from mendari.core.phi import PhiMode, PhiPolicy
-from mendari.errors import MendariError, NoteError
+from mendari.errors import MendariError, NoteError, StoreBusy
 from mendari.server.app import create_app, mounted_routes
 from mendari.settings import retention_days
 from mendari.standards import audit_fhir
@@ -424,6 +427,8 @@ def test_no_route_shows_a_stored_case_but_to_a_reader_and_every_read_is_chained(
 
     encrypt_mode(monkeypatch)
     sign_in_env(monkeypatch)
+    # Release tokens on (a key made here): the key set is a read the sweep asks too.
+    monkeypatch.setenv("MENDARI_RELEASE_KEY", base64.b64encode(secrets.token_bytes(32)).decode())
     app = create_app(db_path=db_target)
     # One client, entered once: without `with`, each of the sweep's requests starts an event
     # loop in a thread of its own.
@@ -720,6 +725,35 @@ def test_retention_purges_in_batches_and_chains_a_summary(
     store.close()
 
 
+def test_retention_purges_the_idempotency_keys_past_their_day(
+    db_target: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0037, section 2, point 8: a key lives a day; the purge deletes those past it, in
+    batches, and counts them in its summary; a key still in its day stays."""
+    from mendari.core import idempotency
+    from mendari.core.idempotency import KeyScope
+
+    monkeypatch.setattr(idempotency, "PURGE_BATCH", 2)
+    store = AuditStore(db_target, phi=policy("encrypt"))
+    scope = KeyScope("default", "user:synthetic")
+    for n, ttl in enumerate([-1.0] * 5 + [3600.0]):
+        store.idempotency.reserve(
+            scope,
+            f"{n:064x}",
+            fingerprint="f" * 64,
+            route="POST /api/test",
+            result_kind="decision",
+            ids=(f"id-{n}",),
+            lease_s=1.0,
+            ttl_s=ttl,
+        )
+    summary = store.purge(30, source="command")
+    assert summary["idempotency_keys"] == 5
+    assert store.idempotency.look_up(scope, f"{5:064x}") is not None
+    assert "idempotency_keys" not in store.purge(30, source="command")
+    store.close()
+
+
 def cron_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, secret: str | None = CRON
 ) -> TestClient:
@@ -747,7 +781,13 @@ def test_the_scheduled_purge_runs_with_the_cron_secret_only(
     assert client.get(route, headers=admin).status_code == 401  # a session is not the secret
     ran = client.get(route, headers={"authorization": f"Bearer {CRON}"})
     assert ran.status_code == 200
-    assert ran.json() == {"retention_days": 30, "inputs": 1, "notes": 0, "source": "schedule"}
+    assert ran.json() == {
+        "retention_days": 30,
+        "inputs": 1,
+        "notes": 0,
+        "source": "schedule",
+        "store_files": 0,  # the agent store's files no version names (ADR-0038, point 6)
+    }
     purged, kept = store.get(old.id, reader="Nurse Kim"), store.get(new.id, reader="Nurse Kim")
     assert purged is not None and purged["record"]["input"] is None
     assert kept is not None and kept["record"]["input"] is not None
@@ -756,6 +796,34 @@ def test_the_scheduled_purge_runs_with_the_cron_secret_only(
     assert (health["retention_days"], health["retention_scheduled"]) == (30, True)
     assert health["last_purge"]["source"] == "schedule" and health["last_purge"]["inputs"] == 1
     assert "last_purge" not in client.get("/api/health").json()  # signed out: trimmed
+
+
+def test_a_scheduled_purge_whose_store_files_fail_keeps_its_purge_and_says_so(
+    tmp_path: Path, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The purge of the agent store's unnamed files runs after the kept inputs' purge has
+    committed, and fails apart from it: the answer is that purge's summary with `store_files`
+    `"failed"`, the run is recorded `partial` (`store_files`), never as a failed retention, and
+    the purge's summary is chained."""
+    client = cron_client(tmp_path, monkeypatch)
+    store = AuditStore(tmp_path / "a.db", phi=policy("encrypt"))
+    Decision(triage_agent, store=store)(message(SECRET))
+    with store._db.session(exclusive=True) as db:
+        db.all("UPDATE decision_inputs SET created_at = '2020-01-01T00:00:00+00:00'")
+
+    def busy(self: AgentStore, **_: Any) -> int:
+        raise StoreBusy("row")
+
+    monkeypatch.setattr(AgentStore, "purge", busy)
+    ran = client.get("/api/internal/retention", headers={"authorization": f"Bearer {CRON}"})
+    assert ran.status_code == 200
+    assert ran.json()["inputs"] == 1 and ran.json()["store_files"] == "failed"
+    run = store.runs()["retention"]
+    assert (run["outcome"], run["detail"]) == ("partial", "store_files")
+    with store._db.session(exclusive=False) as db:
+        chained = db.all("SELECT event FROM audit_events WHERE event = 'retention.purged'")
+    assert len(chained) == 1
+    assert store.verify()["ok"] is True
 
 
 def test_without_a_cron_secret_there_is_no_scheduled_purge(

@@ -71,7 +71,7 @@ from typing import Any, Protocol
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from mendari.core import clock
+from mendari.core import clock, failpoints
 from mendari.core.agent import Agent, load_agent
 from mendari.core.https_only import is_https_or_local
 from mendari.core.origin import MARKER, ORIGIN_FORMAT, pulled_record
@@ -257,6 +257,48 @@ def default_registry() -> tuple[str, str | None]:
     return str(url), token
 
 
+class _Watched(httpx.BaseTransport):
+    """`transport` (by default httpx's own), with the fail points of one attempt of a request to
+    a registry around it (`upstream.registry.*`): inside the retries, so a failure planted
+    there is what the same failure from the network is."""
+
+    def __init__(self, transport: httpx.BaseTransport | None = None):
+        self._transport = transport if transport is not None else httpx.HTTPTransport()
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.registry.before")
+            response = self._transport.handle_request(request)
+            if failpoints.ENABLED:
+                failpoints.hit("upstream.registry.after")
+        except httpx.TransportError:
+            request.extensions[LOST] = True  # a try whose answer never came: it may be done
+            raise
+        return response
+
+    def close(self) -> None:
+        self._transport.close()
+
+
+# Set on a request one of whose tries got no answer (`_Watched`): a refusal of a later try may
+# be the registry refusing a write its lost try already did.
+LOST = "mendari.answer_lost"
+# A write not asked again after a lost answer: a ticket's one-time secret comes back in its
+# first answer only, which no resend can give again.
+_ONCE = ("/v1/tickets",)
+
+
+def _registry_write(request: httpx.Request) -> bool:
+    """Whether a write to a registry is given an idempotency key, and so asked again after a
+    lost answer: each of its API's (`/v1/`) but a ticket's (`_ONCE`). The registry's routes key
+    themselves (`server/idempotency.py`, `natural`): it does not replay a resend, it refuses it
+    (a signed record's nonce, seen), so a refusal after a lost answer may mean the write was
+    done (`RegistryClient._json`)."""
+    path = request.url.path
+    return "/v1/" in path and not path.endswith(_ONCE)
+
+
 class RegistryClient:
     def __init__(
         self,
@@ -276,13 +318,18 @@ class RegistryClient:
                 "MENDARI_REGISTRY_URL"
             )
         headers = {"authorization": f"Bearer {token}"} if token else {}
-        # A registry too busy now (ADR-0029: a 503 with a Retry-After) is asked again.
+        # A registry too busy now (ADR-0029: a 503 with a Retry-After) is asked again. Each write
+        # but a ticket's carries an idempotency key (ADR-0037, section 7), so one whose answer
+        # was lost is asked again too: the registry keys each of its writes on what it carries
+        # (a signed record's nonce, an archive's digest), and does not replay a resend yet: it
+        # refuses it, never doing it twice. A refusal after a lost answer therefore says the
+        # write may already be done (`_json`).
         self._http = httpx.Client(
             base_url=self.url,
             headers=headers,
             timeout=timeout,
             follow_redirects=False,
-            transport=Retrying(transport),
+            transport=Retrying(_Watched(transport), keys=_registry_write),
         )
 
     def __enter__(self) -> RegistryClient:
@@ -310,6 +357,11 @@ class RegistryClient:
             detail = body.get("detail") if isinstance(body, dict) else None
             status = response.status_code
             message = f"the registry answered HTTP {status}" + (f": {detail}" if detail else "")
+            if response.request.extensions.get(LOST):
+                message += (
+                    "; an earlier try's answer was lost, so this may already be done: check "
+                    "the registry before trying again"
+                )
             raise HubError(message, status if status in (404, 409, 410) else 422)
         try:
             return response.json()

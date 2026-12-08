@@ -27,6 +27,7 @@ from fastapi import FastAPI, HTTPException, Request
 from mendari.alerts import AlertSettings, check_webhook, deliver, retry_due
 from mendari.core import clock, tenancy
 from mendari.core.agent import Agent
+from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.db import repeatable
 from mendari.errors import MendariError, Unavailable
@@ -69,17 +70,6 @@ def chain_broken_for(
         count. From the scheduled checkpoint, and from an operator's own verification
         (`POST /api/system/audit/verify`)."""
         security_log.event("audit.chain.broken", outcome="error", reason=reason)
-        webhook = alerts
-        if webhook is not None:
-            try:
-                check_webhook(webhook.webhook)
-            except Unavailable:
-                raise
-            except MendariError:
-                monitor_logger.warning("the alert webhook is not usable: no alert is posted")
-                webhook = None
-        if webhook is None:
-            return
         message = (
             "the day's stored checkpoint statement is not one this deployment's key signed for "
             "today: someone with the database changed it; follow the incident runbook"
@@ -87,18 +77,61 @@ def chain_broken_for(
             else "the audit chain does not verify from its last checkpoint: run "
             "`mendari audit verify` and follow the incident runbook"
         )
-        deliver(
-            webhook,
-            event="audit.broken",
-            org=None,
-            alerts=[{"severity": "critical", "kind": "audit_broken", "message": message}],
-            lines=[f"[critical] audit_broken: {message}"],
-            attempts=3,
-            timeout=10,
-            store=store,
-        )
+        _alert(alerts, store, "audit.broken", "audit_broken", message)
 
     return chain_broken
+
+
+def stops_passed(alerts: AlertSettings | None, store: AuditStore, order: list[Any]) -> None:
+    """What the checkpoint's verification found past a stop (`order`, ADR-0037: an automated
+    decision or release past a hold, a registry approval's revocation or a risk approval no
+    longer in force): the security log's line (`audit.order`, the decisions' ids and a count),
+    and, for any finding not `legacy` (written since `mendari-engine/4`, which holds every
+    write to its stops under the lock), one alert to MENDARI_ALERT_WEBHOOK (`audit.order`,
+    recorded). A legacy finding is a race a chain written before can hold: logged, no alert."""
+    current = [finding for finding in order if not finding.get("legacy")]
+    named = list(dict.fromkeys(str(finding.get("decision_id")) for finding in order))
+    security_log.event(
+        "audit.order",
+        outcome="error" if current else "ok",
+        reason="past_stop" if current else "legacy",
+        ids=named,
+        count=len(order),
+    )
+    if current:
+        message = (
+            "the audit chain holds a decision or an action automated past a stop since "
+            "mendari-engine/4: run `mendari audit verify` and follow the incident runbook"
+        )
+        _alert(alerts, store, "audit.order", "audit_order", message)
+
+
+def _alert(
+    alerts: AlertSettings | None, store: AuditStore, event: str, kind: str, message: str
+) -> None:
+    """One critical alert to MENDARI_ALERT_WEBHOOK (`alerts`; None: none), recorded in `store`;
+    a webhook that is not usable is said in the log, and nothing is posted."""
+    webhook = alerts
+    if webhook is not None:
+        try:
+            check_webhook(webhook.webhook)
+        except Unavailable:
+            raise
+        except MendariError:
+            monitor_logger.warning("the alert webhook is not usable: no alert is posted")
+            webhook = None
+    if webhook is None:
+        return
+    deliver(
+        webhook,
+        event=event,
+        org=None,
+        alerts=[{"severity": "critical", "kind": kind, "message": message}],
+        lines=[f"[critical] {kind}: {message}"],
+        attempts=3,
+        timeout=10,
+        store=store,
+    )
 
 
 def add_scheduled_routes(
@@ -163,6 +196,8 @@ def add_scheduled_routes(
         refused = status.get("statement_refused")
         if status["ok"]:
             published["at"] = -math.inf  # read anew on this instance
+        if status.get("order"):
+            stops_passed(alerts, store, status["order"])
         if status["ok"] and refused is None:
             security_log.event("audit.checkpoint", outcome="ok")
             scheduled_run(store, "checkpoint", ok=True, detail="since_checkpoint")
@@ -180,8 +215,14 @@ def add_scheduled_routes(
     def scheduled_retention(request: Request) -> dict[str, Any]:
         """The scheduled purge (Vercel Cron, `vercel.json`): deletes kept inputs and erases
         notes older than MENDARI_RETENTION_DAYS in batches, as `mendari phi purge` does, and
-        chains a summary (`retention.purged`). Only with `Authorization: Bearer $CRON_SECRET`;
-        without CRON_SECRET set it is not found."""
+        chains a summary (`retention.purged`); then removes the agent stores' files no version
+        names at all (`store_files`: what a request refused under the chain's lock, or a
+        process that died, left after its files were kept before it, ADR-0038 point 6), never a
+        withdrawn version's. The two parts fail apart: a purge of the store's files that fails
+        after the kept inputs' purge committed answers that purge's summary with `store_files`
+        `"failed"`, and the run is recorded `partial` (`store_files`), never as a failed
+        retention. Only with `Authorization: Bearer $CRON_SECRET`; without CRON_SECRET set it
+        is not found."""
         require_cron(request, "retention")
         try:
             with repeatable():  # resumed in its batches when sent again (`scheduled_checkpoint`)
@@ -190,6 +231,16 @@ def add_scheduled_routes(
             scheduled_run(store, "retention", ok=False, detail="error")
             raise
         security_log.event("retention.purged", count=summary["inputs"] + summary["notes"])
+        try:
+            with repeatable():
+                summary["store_files"] = AgentStore(store).purge(orphans=True)
+        except Exception as error:  # the next run removes them: nothing kept depends on them
+            summary["store_files"] = "failed"
+            security_log.event(
+                "retention.store_files", outcome="error", reason=type(error).__name__
+            )
+            scheduled_run(store, "retention", ok=True, outcome="partial", detail="store_files")
+            return summary
         scheduled_run(store, "retention", ok=True)
         return summary
 

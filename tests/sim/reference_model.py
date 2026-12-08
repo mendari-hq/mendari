@@ -23,21 +23,21 @@ they stand, the reviewer's label and whether it overrode the recommendation, the
 outcome, and each rating. Every method either changes the model and says what the store must
 now hold, or returns a `Refused` and changes nothing.
 
-`check_hold_order` reads a chain's events instead: no automated decision, and no action with an
-effect released without a person, after a hold that covers it and before that hold is lifted.
+What a chain's events must hold of the stops (no automated decision, and no action released on
+a decision's own word, past a hold that covers it) is the product's own check now
+(`core/audit/_order.py`, `check_stop_order`, ADR-0037), which `audit verify` runs.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 ORG = "default"  # the organization a decision made outside any tenancy is recorded for
 AGENT = "mendari-test/actions-mini"
 LABELS = ("refill", "appointment", "other")  # the primary question's labels
-EFFECTS_WITH_A_GATE = ("write", "contact", "order")  # released only by an AUTO decision or a person
 
 # The agent's declared actions: effect, whether its arguments can hold free text (a string that
 # is not enumerated, or no schema at all), and whether the manifest lets it be automated.
@@ -384,6 +384,10 @@ class Model:
             same = action.name == asked.name and action.arguments == key
             # An action with no declared name is the same only if it was refused for the same.
             if same and (asked.name is not None or action.reason == asked.reason):
+                # Judged again under the holds in force (ADR-0037): released on the decision's
+                # own word, it is blocked while a hold covers the version; nothing is recorded.
+                if action.reason == "automated" and self.stopped(digest):
+                    return replace(action, disposition="blocked", reason="not_automated"), True
                 return action, True
         decision.actions.append(asked)
         return asked, False
@@ -399,37 +403,3 @@ class Model:
 
     def feedback(self, decision_id: str, rating: str) -> None:
         self.decisions[decision_id].ratings.append(rating)
-
-
-def check_hold_order(
-    events: Sequence[Mapping[str, Any]], decisions_by_id: Mapping[str, Mapping[str, Any]]
-) -> None:
-    """No decision is automated, and no action with an effect is released without a person,
-    after a hold that covers it and before that hold is lifted: `AssertionError` with the event
-    that breaks it. `events` are a chain's, in order (`event`, `decision_id`, `payload`), and
-    `decisions_by_id` each decision's `outcome`, `org`, `agent_id` and `agent_digest` (a chained
-    `decision.created` holds none of them).
-
-    An action released by a review (`action.resolved`) is a person's and is not read. One
-    released with any decision that is not blocked (a `read`, a `draft`) changes nothing by
-    itself, and a hold does not stop it."""
-    active: dict[str, Mapping[str, Any]] = {}
-    for event in events:
-        payload, kind = event["payload"], event["event"]
-        if kind == "automation.held":
-            active[payload["id"]] = payload
-        elif kind == "automation.lifted":
-            del active[payload["id"]]
-        elif kind in ("decision.created", "action.proposed"):
-            row = decisions_by_id[event["decision_id"]]
-            if kind == "decision.created":
-                automated = row["outcome"] == "AUTO"
-            else:
-                released = payload["disposition"] == "released"
-                automated = released and payload["effect"] in EFFECTS_WITH_A_GATE
-            covering = [
-                hold
-                for hold in active.values()
-                if all(hold[k] in (None, row[k]) for k in ("org", "agent_id", "agent_digest"))
-            ]
-            assert not (automated and covering), event

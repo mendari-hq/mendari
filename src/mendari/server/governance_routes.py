@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from mendari.core import clock
+from mendari.core import clock, idempotency, ids
 from mendari.core.agent import Agent
 from mendari.core.audit import HOLD_TRIES_S, AuditStore
 from mendari.core.db import retried
@@ -252,6 +252,11 @@ def add_governance_routes(
         elif body.agent_digest is not None:
             raise HTTPException(422, "a hold on a digest names its agent")
         principal = auth.acting(request)
+        # Its id drawn once, outside the tries (ADR-0037): a try that meets the hold an earlier
+        # one committed, its answer lost, answers that hold, so the request makes one.
+        # With an idempotency key, the id its claim holds (ADR-0037, section 2, point 4).
+        claim = idempotency.claimed("hold")
+        hold_id = claim.ids[0] if claim is not None and claim.ids else ids.token_hex(8)
         try:
             hold = retried(
                 lambda: store.hold_automation(
@@ -260,6 +265,7 @@ def add_governance_routes(
                     agent_digest=body.agent_digest,
                     reason=body.reason,
                     set_by=principal.actor,
+                    hold_id=hold_id,
                 ),
                 # A stop ends the tries with its drain: the hold is then a 503 to try again
                 # elsewhere, not a request cut with the server (ADR-0029).

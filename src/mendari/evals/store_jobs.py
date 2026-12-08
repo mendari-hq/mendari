@@ -103,11 +103,16 @@ from mendari.core import clock as engine_clock
 from mendari.core import tenancy
 from mendari.core.agent import Agent
 from mendari.core.agent_store import WITHDRAWN, AgentStore, StoreError
-from mendari.core.audit import AuditStore, Counted, _add_usage, _canonical, _now
+from mendari.core.audit import AuditStore, Counted, _canonical, _now, usage_insert
 from mendari.core.db import (
     CHECK_FLOOR_S,
     FIRST_TRY_S,
     WAIT_ROOM_S,
+    Insert,
+    Read,
+    Session,
+    Update,
+    Write,
     last_step,
     read_back,
     retried,
@@ -139,7 +144,7 @@ from mendari.evals.harness import (
     usage_of,
 )
 from mendari.evals.result import result_from_ledger, result_sha256
-from mendari.providers import deadline
+from mendari.providers import deadline, upstream
 from mendari.providers.base import Metered, measuring
 from mendari.providers.deadline import within_stop
 from mendari.settings import REQUEST_LIMIT_S
@@ -366,25 +371,61 @@ class JobStore:
         config = {"variants": dict(sorted((variants or {}).items()))}
         quota = (limits or {}).get("store_jobs")
         day = engine_clock.today().isoformat()
-        with self.store._db.session(exclusive=True) as db:
-            used = db.one("SELECT jobs FROM store_usage WHERE org = ? AND day = ?", (org, day))
-            if quota is not None and (int(used["jobs"]) if used else 0) >= quota:
+        reads = [
+            _locked(org, job_id),  # none yet: its id is new
+            Read("SELECT jobs FROM store_usage WHERE org = ? AND day = ?", (org, day)),
+        ]
+        # The job's row (locked, `NOWAIT`) and the day's usage in the opening; the day's usage,
+        # the job and its event in one write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            _, used = db.found
+            if quota is not None and (int(used[0]["jobs"]) if used else 0) >= quota:
                 raise StoreError(f"this organization has made its {quota} jobs for today", 429)
-            db.all(
-                "INSERT INTO store_usage (org, day, uploads, bytes, jobs) VALUES (?, ?, 0, 0, 1) "
-                "ON CONFLICT (org, day) DO UPDATE SET jobs = store_usage.jobs + 1",
-                (org, day),
-            )
-            db.all(
-                "INSERT INTO store_jobs (id, org, target, dataset, dataset_sha256, dataset_cases, "
-                "config, state, done, total, lines, created_by, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
-                (job_id, org, _canonical(named), _canonical(dict(dataset)), data.sha256,
-                 len(data.records), _canonical(config), QUEUED, total, "[]", by, now),
-            )  # fmt: skip
             payload = {"job": job_id, **named, "dataset_sha256": data.sha256, "by": by}
             chained = self.store._bound(payload, org)
             self.store._append(db, f"store_job:{job_id}", "store_job.created", chained)
+            columns = (
+                "id",
+                "org",
+                "target",
+                "dataset",
+                "dataset_sha256",
+                "dataset_cases",
+                "config",
+                "state",
+                "done",
+                "total",
+                "lines",
+                "created_by",
+                "created_at",
+            )
+            values = (
+                job_id,
+                org,
+                _canonical(named),
+                _canonical(dict(dataset)),
+                data.sha256,
+                len(data.records),
+                _canonical(config),
+                QUEUED,
+                0,
+                total,
+                "[]",
+                by,
+                now,
+            )
+            db.commit_with(
+                [
+                    Insert(
+                        "store_usage",
+                        ("org", "day", "uploads", "bytes", "jobs"),
+                        ((org, day, 0, 0, 1),),
+                        "ON CONFLICT (org, day) DO UPDATE SET jobs = store_usage.jobs + 1",
+                    ),
+                    Insert("store_jobs", columns, (values,)),
+                ],
+                "",
+            )  # fmt: skip
         return read_back(lambda: self.job(org, job_id))
 
     def advance(
@@ -429,8 +470,8 @@ class JobStore:
         the time for one case adds how long a case may take (`short_s`)."""
         claim, now, claimed = uuid.uuid4().hex, engine_clock.utc_now(), engine_clock.monotonic()
         ends = self.clock() + SLICE_REQUEST_S  # the slice's own time, on the job's clock
-        with self.store._db.session(exclusive=True) as db:
-            row = self._row(db, org, job_id)
+        with self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db:
+            row = _found(db)
             if row["state"] not in (QUEUED, RUNNING):
                 return self._shown(row)
             until = row["claimed_until"]
@@ -443,9 +484,18 @@ class JobStore:
                     if paused is not None:
                         raise paused
                 held = (now + timedelta(seconds=SLICE_REQUEST_S)).isoformat()
-                db.all(
-                    "UPDATE store_jobs SET state = ?, claim = ?, claimed_until = ? WHERE id = ?",
-                    (RUNNING, claim, held, job_id),
+                # Claimed only from the claim it read (a claim's predicate, ADR-0038 point 5).
+                db.commit_with(
+                    [
+                        Update(
+                            "store_jobs",
+                            ("id",),
+                            ("state", "claim", "claimed_until"),
+                            ((job_id, RUNNING, claim, held, row["claim"], until),),
+                            compared=("claim", "claimed_until"),
+                        )
+                    ],
+                    "",
                 )
         if done >= total:
             return self._report(org, job_id, total)
@@ -652,19 +702,27 @@ class JobStore:
         Mendari's own waits held the slice (a machine too loaded to run it). Where `pause` is set
         (the slice dropped a case with paid calls), `claim` is updated to `pause` atomically as
         `claimed_until` is cleared, leaving no window for an unconfirmed caller."""
-        with self.store._db.session(exclusive=True) as db:
-            row = self._row(db, org, job_id)
-            _add_usage(db, org, "evaluation", usage)
+        with self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db:
+            row = _found(db)
+            used = usage_insert(org, "evaluation", usage)
+            # What its calls used, and its cases, sent with its COMMIT in its last round trip.
+            writes: list[Write] = [] if used is None else [used]
             if row["claim"] != claim:
+                db.commit_with(writes, "")
                 return False, self._left_to(row, lost=len(whole.lines))
             kept = json.loads(row["lines"]) + whole.lines
             timing = json.loads(row["latencies"] or "[]") + whole.latencies
-            db.all(
-                "UPDATE store_jobs SET done = ?, lines = ?, latencies = ?, header = ?, "
-                "claim = ?, claimed_until = NULL WHERE id = ?",
-                (done + len(whole.lines), _canonical(kept), _canonical(timing),
-                 row["header"] or _canonical(whole.header), pause, job_id),
+            writes.append(
+                Update(
+                    "store_jobs",
+                    ("id",),
+                    ("done", "lines", "latencies", "header", "claim", "claimed_until"),
+                    ((job_id, done + len(whole.lines), _canonical(kept), _canonical(timing),
+                      row["header"] or _canonical(whole.header), pause, None, claim),),
+                    compared=("claim",),
+                )
             )  # fmt: skip
+            db.commit_with(writes, "")
         return True, {**self._shown(row), "done": done + len(whole.lines)}
 
     def _release(self, org: str, job_id: str, claim: str, *, pause: str | None = None) -> None:
@@ -673,12 +731,28 @@ class JobStore:
         the drain, `db.last_step`); a store too busy for that lets the claim expire instead.
         Where `pause` is set, atomically replaces the active claim with the pause marker while
         clearing `claimed_until`, only if this slice still owns `claim`."""
-        with suppress(Unavailable), last_step(), self.store._db.session(exclusive=True) as db:
-            db.all(
-                "UPDATE store_jobs SET claim = ?, claimed_until = NULL "
-                "WHERE id = ? AND org = ? AND claim = ?",
-                (pause, job_id, org, claim),
-            )
+        read = Read(
+            "SELECT claim FROM store_jobs WHERE id = ? AND org = ?", (job_id, org), lock=True
+        )
+        with (
+            suppress(Unavailable),
+            last_step(),
+            self.store._db.session(exclusive=True, reads=[read]) as db,
+        ):
+            (rows,) = db.found
+            if rows and rows[0]["claim"] == claim:
+                db.commit_with(
+                    [
+                        Update(
+                            "store_jobs",
+                            ("id",),
+                            ("claim", "claimed_until"),
+                            ((job_id, pause, None, claim),),
+                            compared=("claim",),
+                        )
+                    ],
+                    "",
+                )
 
     def _slice(
         self, org: str, row: Mapping[str, Any], done: int, total: int, ends: float
@@ -773,7 +847,10 @@ class JobStore:
                     break
                 if results and not fits_a_case():
                     break
-                result = decision.decide(record["input"])
+                # Its upstream keys are the case's, the same when a later slice decides it
+                # again (ADR-0037, section 3): a service that deduplicates does it once.
+                with upstream.scoped(upstream.case_scope(str(row["id"]), done + len(results))):
+                    result = decision.decide(record["input"])
                 if run.cut is not None or _drained():
                     under_way = result  # cut as it was decided: not among its cases
                     break
@@ -864,17 +941,23 @@ class JobStore:
             "job": job_id,
         }
         report = {**found, "run": run, "result_sha256": result_sha256(found)}
-        with tenancy.acting_for(org), self.store._db.session(exclusive=True) as db:
-            row = self._row(db, org, job_id)
+        # The job's row, locked (`NOWAIT`), in the opening; the report, its event and the job
+        # done in one write sent with its COMMIT (ADR-0038), and the job answered as that write
+        # left it.
+        with (
+            tenancy.acting_for(org),
+            self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db,
+        ):
+            row = _found(db)
             if row["state"] != RUNNING or row["report_id"] is not None:
                 return self._shown(row)
             recorded = self.store.report_record(report, org)
-            self.store._insert_report(db, report, run, recorded, org, joined.dumps(), None)
-            (done,) = db.all(
-                "UPDATE store_jobs SET state = ?, report_id = ?, finished_at = ?, lines = ?, "
-                "claim = NULL, claimed_until = NULL WHERE id = ? RETURNING *",
-                (DONE, run["id"], _now(), "[]", job_id),
-            )
+            writes = self.store._insert_report(db, report, run, recorded, org, joined.dumps(), None)
+            done = {**row, "state": DONE, "report_id": run["id"], "finished_at": _now(),
+                    "lines": "[]", "claim": None, "claimed_until": None}  # fmt: skip
+            changed = ("state", "report_id", "finished_at", "lines", "claim", "claimed_until")
+            ended = Update("store_jobs", ("id",), changed, ((job_id, *(done[c] for c in changed)),))
+            db.commit_with([*writes, ended], "")
         return self._shown(done)
 
     def _fail(self, org: str, job_id: str, claim: str | None, why: str) -> dict[str, Any]:
@@ -887,8 +970,11 @@ class JobStore:
         another call's work. A last step (`db.last_step`), as a claim given back is: a slice
         that fails as a stop's drain ends still writes it, where it was given a millisecond and
         the claim held the slice for its whole time."""
-        with last_step(), self.store._db.session(exclusive=True) as db:
-            row = self._row(db, org, job_id)
+        with (
+            last_step(),
+            self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db,
+        ):
+            row = _found(db)
             if claim is None:
                 its_step = int(row["done"]) >= int(row["total"])
             else:
@@ -897,11 +983,28 @@ class JobStore:
                 # A slice that took the job's step and decided no case: never "did nothing",
                 # said only from a first look (re-check 7, n1). The report's step took no slice.
                 return self._left_to(row, lost=None if claim is None else 0)
-            (failed,) = db.all(
-                "UPDATE store_jobs SET state = ?, error = ?, finished_at = ?, claim = NULL, "
-                "claimed_until = NULL WHERE id = ? RETURNING *",
-                (FAILED, why[:300], _now(), job_id),
+            failed = {
+                **row,
+                "state": FAILED,
+                "error": why[:300],
+                "finished_at": _now(),
+                "claim": None,
+                "claimed_until": None,
+            }
+            changed = ("state", "error", "finished_at", "claim", "claimed_until")
+            db.commit_with(
+                [
+                    Update(
+                        "store_jobs",
+                        ("id",),
+                        changed,
+                        ((job_id, *(failed[name] for name in changed), row["claim"]),),
+                        compared=("claim",),
+                    )
+                ],
+                "",
             )
+        # The row as its write left it: what every later read of the job answers.
         return self._shown(failed)
 
     # -- reads -------------------------------------------------------------------------------
@@ -966,6 +1069,24 @@ class JobStore:
                 "SELECT * FROM store_jobs WHERE org = ? ORDER BY created_at DESC, id", (org,)
             )
         return [self._shown(row) for row in rows]
+
+
+def _locked(org: str, job_id: str) -> Read:
+    """A job's row, read in its session's opening and locked there (ADR-0038, point 5, release
+    N): under the chain's lock `FOR UPDATE NOWAIT`, so a row another transaction holds ends the
+    session at once (`StoreBusy("row")`) and never makes it wait while it holds the chain's
+    lock. Its writes are then the session's last step, sent with its `COMMIT`, each but the
+    report's conditioned on the claim it read (a claim's predicate): the unchained session's
+    shape, which batch 3b's release takes out of the chain's lock."""
+    return Read("SELECT * FROM store_jobs WHERE id = ? AND org = ?", (job_id, org), lock=True)
+
+
+def _found(db: Session) -> Any:
+    """The job's row its session's opening read (`_locked`): `StoreError` (404) without one."""
+    (rows,) = db.found
+    if not rows:
+        raise StoreError("no such job in this organization", 404)
+    return rows[0]
 
 
 def _pause(refused: Unavailable) -> str:

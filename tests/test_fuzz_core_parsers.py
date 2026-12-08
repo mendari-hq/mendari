@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Hostile input into the core's parsers of untrusted input (ADR-0031, section 2): an agent's
 files, a decision's input and how deep it nests, patterns and templates, the ids of a workflow
-run, sealed values, a signed checkpoint, a proposed action.
+run, sealed values, a signed checkpoint, a proposed action, a release token and the key set it
+is checked against.
 
 Each target is one parser, the input its boundary can receive, and the errors it documents
 (`tests/support/parser_cases.py` `fuzz`): it returns or raises one of those, within a bound of
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import contextlib
 import datetime
 import json
 import shutil
@@ -23,10 +25,12 @@ import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from hypothesis import strategies as st
 
+from mendari import release_format
 from mendari.core import (
     actions,
     agent,
     checkpoint,
+    idempotency,
     nesting,
     origin,
     patterns,
@@ -462,6 +466,140 @@ def test_trace_context(case: tuple[str, str]) -> None:
     if found is not None:
         assert set(passed) == {"traceparent"}
         assert passed["traceparent"].split("-") == ["00", *sent.strip(" \t").split("-")[1:4]]
+
+
+# -- an idempotency key ---------------------------------------------------------------------------
+
+
+@fuzz(
+    st.tuples(header_text | wild_text, json_bytes),
+    idempotency.KeyRefused,
+    examples=(('"a\\"b"', b"{}"), ('"', b""), ("x" * 256, b"\x00"), (LONE, b"[1, 2"), ("", b"")),
+)
+def test_idempotency_key(case: tuple[str, bytes]) -> None:
+    """An `Idempotency-Key` header as a caller sends it, and a keyed request's body: a key of
+    1 to 255 printable ASCII characters or `KeyRefused`, and a fingerprint either way."""
+    sent, body = case
+    key = idempotency.parse_key(sent)
+    assert 1 <= len(key) <= idempotency.MOST_KEY_CHARS
+    assert all(" " <= char <= "~" for char in key)
+    assert len(idempotency.fingerprint(b"", "POST", "/x", {}, [], body)) == 64
+
+
+# -- a release token and its key set (ADR-0037, section 4) -------------------------------------
+
+RELEASER = Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33)))
+NEXT_RELEASER = Ed25519PrivateKey.from_private_bytes(bytes(range(2, 34)))
+RELEASE_ISSUER = "https://mendari.test"
+RELEASE_TRUSTED = release_format.Trusted(
+    RELEASE_ISSUER, {release_format.key_id(RELEASER.public_key()): RELEASER.public_key()}
+)
+RELEASE_NOW = 1_800_000_000
+RELEASE_SALT = bytes(16)
+RELEASE_CLAIMS = {
+    "fmt": release_format.FORMAT,
+    "iss": RELEASE_ISSUER,
+    "aud": "key k-1",
+    "org": "default",
+    "sub": "a-1",
+    "dec": "d-1",
+    "act": "send_template",
+    "eff": "contact",
+    "args": release_format.args_hash(RELEASE_SALT, "send_template", {"template": "received"}),
+    "salt": base64.urlsafe_b64encode(RELEASE_SALT).rstrip(b"=").decode(),
+    "rel": {"seq": 7, "hash": "a" * 64},
+    "gov": None,
+    "chk": "online",
+    "iat": RELEASE_NOW,
+    "exp": RELEASE_NOW + 60,
+    "jti": f"a-1:{RELEASE_NOW}",
+}
+RELEASE_TOKEN = release_format.sign(RELEASE_CLAIMS, [RELEASER])
+INTRODUCTION = release_format.introduce(
+    NEXT_RELEASER.public_key(), [RELEASER], issuer=RELEASE_ISSUER, iat=RELEASE_NOW
+)
+KEY_SET = release_format.key_set(
+    RELEASE_ISSUER,
+    [(NEXT_RELEASER.public_key(), INTRODUCTION)],
+    previous=[(RELEASER.public_key(), None)],
+)
+token_like = (
+    wild_text
+    | anything
+    | shaped(json.loads(RELEASE_TOKEN)).map(json.dumps)
+    | keyed("payload", "signatures").map(json.dumps)
+    | st.just(RELEASE_TOKEN).map(lambda token: token[:-8] + "AAAAAAAA")
+)
+RELEASE_FORMS: tuple[Any, ...] = (
+    RELEASE_TOKEN,
+    INTRODUCTION,
+    "",
+    "{}",
+    '{"payload": "", "signatures": []}',
+    RELEASE_TOKEN.encode(),
+    b"\xff",
+    LONE,
+    "x" * (release_format.MAX_TOKEN_BYTES + 1),
+    *JSON_FORMS,
+)
+
+
+@fuzz(token_like, release_format.ReleaseRefused, examples=RELEASE_FORMS)
+def test_release_token(token: Any) -> None:
+    """A release token as a runner sends it back to start an action: its claims, checked, or
+    `ReleaseRefused` with one word of why."""
+    found = release_format.verify(
+        token, RELEASE_TRUSTED, audience="key k-1", now=RELEASE_NOW, elapsed_s=1.0
+    )
+    assert found["iss"] == RELEASE_ISSUER and found["aud"] == "key k-1"
+    assert isinstance(release_format.arguments_match(found, "send_template", {}), bool)
+
+
+@fuzz(token_like, release_format.ReleaseRefused, examples=RELEASE_FORMS)
+def test_release_introduction(introduction: Any) -> None:
+    """An introduction as a key set publishes it: the key it names, once the key before
+    signed it, or `ReleaseRefused`; and the issuer it names, read before it is verified."""
+    with contextlib.suppress(release_format.ReleaseRefused):
+        assert isinstance(release_format.introduction_issuer(introduction), str)
+    named = release_format.introduced(introduction, RELEASE_TRUSTED)
+    assert release_format.key_id(named) == release_format.key_id(NEXT_RELEASER.public_key())
+
+
+jwk_like = (
+    anything
+    | shaped(release_format.jwk_of(RELEASER.public_key()))
+    | keyed("kty", "crv", "alg", "kid", "x", "pub")
+)
+key_set_like = (
+    anything
+    | shaped(KEY_SET)
+    | st.tuples(
+        st.sampled_from(["current", "next", "previous"]),
+        st.lists(st.fixed_dictionaries({"jwk": jwk_like, "introduction": token_like}), max_size=3),
+    ).map(
+        lambda part: {
+            **KEY_SET,
+            "issuers": {RELEASE_ISSUER: {**KEY_SET["issuers"][RELEASE_ISSUER], part[0]: part[1]}},
+        }
+    )
+)
+
+
+@fuzz(key_set_like, release_format.ReleaseRefused, examples=(KEY_SET, *JSON_FORMS))
+def test_release_key_set(published: Any) -> None:
+    """A published key set as a runner fetches it: the issuer's current entry, reached from
+    the pinned key through introductions, or `ReleaseRefused` (pin it again by hand)."""
+    if not isinstance(published, dict):
+        published = {"format": release_format.KEYS_FORMAT, "issuers": published}
+    followed = release_format.follow(RELEASE_TRUSTED, published)
+    assert followed.issuer == RELEASE_ISSUER and followed.keys
+
+
+@fuzz(jwk_like, release_format.ReleaseRefused, examples=JSON_FORMS)
+def test_release_key(jwk: Any) -> None:
+    """A key as a key set lists it: a public key under its own key id, or `ReleaseRefused`."""
+    key = release_format.key_of(jwk)
+    assert jwk["kid"] == release_format.key_id(key)
 
 
 # -- the inventory --------------------------------------------------------------------------------

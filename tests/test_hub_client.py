@@ -884,3 +884,43 @@ def test_an_answer_that_is_not_the_registrys_json_is_a_clear_error(
             hub.search(q="inbox")
         with pytest.raises(HubError, match=expected):
             hub.archive("site-a", "inbox", "1.0.0") if status >= 400 else hub.health()
+
+
+def test_a_write_refused_after_its_answer_was_lost_says_it_may_be_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The registry does not replay a resent write yet: it refuses the resend (a signed record's
+    nonce, seen). A write whose first answer was lost and whose resend is refused may have been
+    done, and the error says so; a ticket, whose one-time secret only its first answer carries,
+    is never sent again."""
+    from mendari import retrying
+
+    monkeypatch.setattr(retrying, "_pause", lambda _s: None)
+    tries: list[str] = []
+
+    def lost_then_refused(request: httpx.Request) -> httpx.Response:
+        tries.append(request.url.path)
+        if len(tries) == 1:
+            raise httpx.ReadTimeout("the answer was lost", request=request)
+        return httpx.Response(409, json={"detail": "this record's nonce was seen"})
+
+    with RegistryClient(
+        "https://registry.example", transport=httpx.MockTransport(lost_then_refused)
+    ) as hub:
+        with pytest.raises(HubError, match="may already be done") as refused:
+            hub.add_key("site-a", b"a public key")
+        assert refused.value.status == 409 and len(tries) == 2
+        tries.clear()
+        with pytest.raises(httpx.ReadTimeout):
+            hub.request_ticket({"agent": "site-a/inbox"})
+        assert tries == ["/v1/tickets"]
+
+    def refused_at_once(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"detail": "this record's nonce was seen"})
+
+    with RegistryClient(
+        "https://registry.example", transport=httpx.MockTransport(refused_at_once)
+    ) as hub:
+        with pytest.raises(HubError) as plain:
+            hub.add_key("site-a", b"a public key")
+        assert "may already be done" not in str(plain.value)

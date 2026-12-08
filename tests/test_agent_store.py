@@ -5,6 +5,7 @@ once per file and loaded from the database alone; `audit verify` holds after eve
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from collections.abc import Iterator
@@ -18,8 +19,9 @@ import yaml
 
 from mendari.cli import main
 from mendari.core.agent import agent_digest, load_agent
-from mendari.core.agent_store import AgentStore, StoreError
+from mendari.core.agent_store import PURGE_BATCH, AgentStore, StoreError
 from mendari.core.audit import AuditStore
+from mendari.core.db import Delete
 from mendari.core.decision import Decision
 from mendari.core.origin import ORIGIN_LABELS, deployment_config
 from mendari.core.spec import Outcome
@@ -262,8 +264,8 @@ def test_a_purge_while_the_store_is_verified_is_no_crash(
     purged: list[int] = []
 
     @contextmanager
-    def session(*, exclusive: bool, long: bool = False) -> Iterator[Any]:
-        with opened(exclusive=exclusive, long=long) as db:
+    def session(*, exclusive: bool, **given: Any) -> Iterator[Any]:
+        with opened(exclusive=exclusive, **given) as db:
             if exclusive:
                 yield db
                 return
@@ -298,6 +300,63 @@ def test_a_purge_while_the_store_is_verified_is_no_crash(
         "problems": [],
         "nul_bytes": NONE_HELD,
     }
+
+
+def test_seventy_thousand_orphans_are_purged_whole_a_part_at_a_time(
+    agents: AgentStore, store: AuditStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Files kept before the lock by requests that never made their version (ADR-0038, point
+    6): 70,000 of them are purged whole by one `purge(orphans=True)`, each part a session that
+    removes `PURGE_BATCH` files at most, in one write; a version's own files stay."""
+    stored = agents.put(ORG_A, files_of(renamed(tmp_path)), by="user-1", source="upload")
+    orphans = [f"orphan {n}".encode() for n in range(70_000)]
+    for start in range(0, len(orphans), 5_000):
+        agents._keep_files(
+            {hashlib.sha256(data).hexdigest(): data for data in orphans[start : start + 5_000]}
+        )
+    parts: list[int] = []
+    with store._db.session(exclusive=False) as db:
+        kind = type(db)  # the backend's own session, whose `commit_with` sends a write
+    original = kind.commit_with
+
+    def counted(self: Any, writes: Any, returning: str) -> Any:
+        parts.extend(len(write.keys) for write in writes if isinstance(write, Delete))
+        return original(self, writes, returning)
+
+    monkeypatch.setattr(kind, "commit_with", counted)
+    assert agents.purge(orphans=True) == 70_000
+    monkeypatch.undo()
+    assert len(parts) == 70 and max(parts) == PURGE_BATCH
+    found = agents.verify()
+    assert found["ok"] is True and found["versions"] == 1
+    assert found["files"] == len(agents.version(ORG_A, stored.digest)["files"])
+    assert agents.purge(orphans=True) == 0
+
+
+def test_a_version_made_after_the_purge_read_its_candidates_keeps_its_files(
+    agents: AgentStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A purge reads its candidates before the lock: a version made between that read and the
+    part's session (its files kept before the lock, orphans when the purge read them) is named
+    by its event past the purge's `seq`, read in the part's opening, and keeps its files."""
+    files = files_of(renamed(tmp_path))
+    agents._keep_files({hashlib.sha256(data).hexdigest(): data for data in files.values()})
+    candidates = agents._purge_candidates
+    made: list[str] = []
+
+    def then_a_version(cutoff: str, orphans: bool) -> tuple[list[str], int]:
+        found = candidates(cutoff, orphans)
+        made.append(agents.put(ORG_A, files, by="user-1", source="upload").digest)
+        return found
+
+    monkeypatch.setattr(agents, "_purge_candidates", then_a_version)
+    removed = agents.purge(orphans=True)
+    monkeypatch.undo()
+    listed = {item["sha256"] for item in agents.version(ORG_A, made[0])["files"]}
+    kept = {hashlib.sha256(data).hexdigest() for data in files.values()}
+    assert listed <= kept and removed == len(kept - listed)  # what no version holds
+    assert agents.verify()["ok"] is True
+    assert agents.load(ORG_A, made[0]).digest == made[0]
 
 
 def test_an_organization_over_its_bytes_or_its_daily_uploads_is_refused(

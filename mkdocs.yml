@@ -90,6 +90,7 @@ nav:
       - Architecture: architecture.md
   - Security:
       - Threat model: security/threat-model.md
+      - What reaches outside: security/effects.md
       - External review packet: security/review-packet.md
   - Decisions:
       - "ADR-0001: Questions as the core abstraction": decisions/ADR-0001-questions-as-the-core-abstraction.md
@@ -126,6 +127,9 @@ nav:
       - "ADR-0033: Fewer round trips under the chain's lock": decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md
       - "ADR-0034: An agent digest names one set of files": decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md
       - "ADR-0035: Signatures ready for a post-quantum algorithm": decisions/ADR-0035-signatures-ready-for-a-post-quantum-algorithm.md
+      - "ADR-0036: Unchained writes do not borrow readers": decisions/ADR-0036-unchained-writes-do-not-borrow-readers.md
+      - "ADR-0037: The retry contract": decisions/ADR-0037-the-retry-contract.md
+      - "ADR-0038: One statement under the chain's lock, everywhere": decisions/ADR-0038-one-statement-under-the-chains-lock.md
   - Project:
       - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md

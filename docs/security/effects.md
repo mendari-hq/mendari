@@ -1,0 +1,47 @@
+# What reaches outside, and what records it
+
+_ADR-0037, section 5 (2026-12-08). Every call Mendari's own code makes to another system, and
+what keeps a trace of it. A test (`tests/test_effect_receipts.py`) walks the package's syntax
+trees for every construction of an httpx client or request (`Client`, `AsyncClient`, `request`,
+`get`, `post`, `stream`) and every `urlopen`, and fails on a module that is in neither table
+below, or one listed here that no longer makes such a call._
+
+Mendari authorizes an action and records it; it runs none. What a runner does with a released
+action is the runner's effect, and Mendari records what it is told of it:
+
+- **An online action** (a `contact` or an `order`: an effect that cannot be undone, `check:
+  online`) is started here right before it runs (`POST /api/actions/{action_id}/start`,
+  chained as `action.started`, once for each action, its holds and approvals read under the
+  chain's lock), and its runner reports what it did (`POST /api/actions/{action_id}/receipt`,
+  `action.effected`: `done`, `failed` or `unknown`). A start with no outcome after an hour, and
+  an online action released an hour ago and never started, are listed in the System view (`Online
+  actions`), never invented.
+- **An offline action** (`read`, `draft`, `write`: `check: offline`) has no start and no
+  receipt by design: it runs within its release token's lifetime, and the runner's own system
+  deduplicates it by the action's id.
+
+## Mendari's own calls
+
+| Module | What it calls | What records it |
+|---|---|---|
+| `providers/http.py` | An agent's service, a model gateway or a judge model, one attempt of a decision's call (`providers/agent.py`, `llm.py` and `judge.py` go through it) | The usage ledger, and the decision's record |
+| `providers/reach.py` | The same calls, where an address must be public (the client that connects only to public addresses) | As `providers/http.py` |
+| `alerts.py` | A post to the alert webhook | `alert_deliveries`, which a receiver deduplicates by its `Mendari-Delivery` id (HMAC-signed) |
+| `standards/fhir_client.py` | A FHIR server's read, or an identity provider's token | None: a read |
+| `hub/client.py` | A registry: a pull, a search, a push or a key's registration (`mendari pull`, the console's Agents view) | The agent store's version, for a pull; the registry's own records, for what is pushed |
+| `server/recalls.py` | A registry's recalls (`GET /v1/yanks`) and whether it signs (`GET /v1/registry-key`), RecallWatch's reads | None: a read; what it learnt is the served agents' state |
+
+## Excluded, and why
+
+| Module | Why it is not one of Mendari's effects |
+|---|---|
+| `install.py` | The one-machine installer's check that the address it was given answers, once, on the operator's machine, before anything is deployed |
+| `client/_client.py` | The runner's client (`mendari.client`, ADR-0037, section 7): it calls this engine on a runner's behalf, in the runner's process, and runs no effect of its own; the effect is the runner's callable, which the action's start and receipt record |
+| `sandbox/cds_client.py` | A synthetic CDS client, a test harness that calls this engine, never a patient's system |
+| `sandbox/fhir_workflow.py` | The sandbox's worker, which reads and writes the local synthetic HAPI FHIR server |
+| `sandbox/pilot_check.py` | A pilot's checks against a deployment, run by an operator from the command line |
+| `sandbox/smart_launch.py` | A simulated EHR launch against the sandbox's own servers |
+
+The fail points around each listed call (`upstream.provider.*`, `upstream.fhir.*`,
+`upstream.alert.*`, `upstream.registry.*`, `core/failpoints.py`) let a test cut it where the
+network would.

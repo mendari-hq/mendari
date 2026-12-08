@@ -407,7 +407,10 @@ no authorization endpoint (no user or patient launch) and no `patient/` or `user
   holds stop at once, and a token issued against the old keys while the replacement ran is
   refused too. There is no overlap: to switch without a gap, replace with the old and new keys,
   move the client to the new one, then replace with the new one alone. A revoked client is a
-  `409`; another organization's, a `404`. Its daily cap and rate limits carry across.
+  `409`; another organization's, a `404`. Its daily cap and rate limits carry across. A
+  revocation or a replacement that meets one of the client's tokens another request is writing
+  at that moment (its token being issued) is refused at once, `503` with a `Retry-After`
+  (`store.busy`, `row`), and nothing changed: send it again.
 - `GET /api/auth/clients/{client_id}/history` (and `GET /api/auth/keys/{key_id}/history` for an
   API key) reads its audit chain: registered, each replacement, revoked, with who did each.
 - The dashboard's Access view does all of this for an administrator who signed in (the
@@ -562,6 +565,29 @@ rotate it, set the new one and run the checkpoint: it signs the day's statement 
 statements the current key signed are published, so keep the old public key published too, for
 the statements it signed.
 
+**Release tokens.** Set `MENDARI_RELEASE_KEY` (32 random bytes in base64, `openssl rand -base64
+32`, another Ed25519 seed, not the checkpoint's) and an answer that releases an action the agent
+declares carries a signed token (`release`, `mendari.release/1`), addressed to the caller who
+asked, naming the action, a hash of its arguments and the place on the audit chain that released
+it, and good for `MENDARI_RELEASE_TTL_S` seconds (60 at most) with 5 s of skew. A runner checks
+it before acting, against the keys published at `GET /.well-known/mendari-release-keys`, and
+asks again for a fresh one: a replay never carries one. An action that cannot be undone (a
+`contact` or an `order`: `check: online`) is also started with
+`POST /api/actions/{action_id}/start` right before it runs, which reads the holds and approvals
+under the chain's lock and is taken once, and its outcome is reported with
+`POST /api/actions/{action_id}/receipt`; the System view lists starts with no outcome after an
+hour and online actions released more than an hour ago and never started
+([what reaches outside](security/effects.md)).
+Unset, no token is made and the System view says so; online actions are still started here.
+A malformed key, next key or previous keys stop the server, and so does an introduction made
+for another issuer than this deployment's (`MENDARI_PUBLIC_URL`), which no runner would follow.
+To rotate it, run `mendari release-key rotate` with the current key set, and with
+`MENDARI_PUBLIC_URL` set as the server has it: it prints the issuer it signed for, the new
+key, the introduction to set as `MENDARI_RELEASE_NEXT_KEY` on every instance first, and after
+ten minutes the new `MENDARI_RELEASE_KEY` with the list for `MENDARI_RELEASE_PREVIOUS_KEYS` (the
+old key stays published 30 days, and checks tokens no longer). Keep the key, and that output,
+as a secret.
+
 On Vercel the schedule is in `vercel.json` (`crons`, each daily in an hour of its own: the purge
 at 08:00 UTC, 4 am Eastern in summer and 3 am in winter, the monitor at 09:00, 09:10 and 09:20,
 each run going on where the last stopped, and the checkpoint at 10:00). Set `CRON_SECRET` (at least 16 random characters) for Production: Vercel Cron sends it
@@ -625,7 +651,11 @@ never a key); decisions and the chain itself are never touched. In this order:
    mendari phi rotate --db "$DATABASE_URL" --to <phi_keys.current>
    ```
 
-   An interrupted run is run again the same way: what is done stays done. A value no key opens
+   An interrupted run is run again the same way: what is done stays done. A run that meets a
+   value another transaction is changing at that moment (a note being edited, an input being
+   erased) stops at once with `store.busy` (`row`) rather than wait for it under the chain's lock,
+   and nothing retries it for you: the parts written before it stay written, so run it again the
+   same way. A value no key opens
    is left as it is and listed (exit 1): add the key it names to `MENDARI_PHI_READ_KEYS`, or
    erase it (`mendari phi erase`), and run again.
 5. **Check.** `mendari phi rotate --db "$DATABASE_URL" --check` opens every value with the new
@@ -649,7 +679,10 @@ epochs never match, and nothing in Mendari compares them. `mendari phi rotate --
 epochs (key id, first and last decision, how many). The old key may be destroyed once nothing
 needs to recompute an old hash (nothing in Mendari does). If a key leaks, whoever also holds the
 database can attack the hashes made under it: switch at once, and treat those hashes as no
-better than plain SHA-256.
+better than plain SHA-256. Idempotency keys are stored under a key derived from it, and no
+previous one is kept, so a rotation forgets them: a request resent across it, or to an instance
+that still holds the other key during a rolling deploy, is a new request. Rotate with every
+instance at once, when keyed traffic is quiet ([the incident runbook](operations/incident-runbook.md#rotating-a-key)).
 
 *API keys.* `POST /api/auth/keys/{id}/rotate` (a signed-in admin) makes a new key with the same
 name, role and scope, shown once, and lets the old one work for `overlap_hours` (24 unless asked,
@@ -868,8 +901,8 @@ and scripts, and the one-machine install's daily jobs (five, 3 s apart: busybox'
 refusal). An integration of yours should too ([Using the API](guides/api.md#when-to-try-again)
 says when not to).
 The security log says which: `store.busy` (with the wait that ran out: `lock`, `statement`,
-`idle` or `connection`), `decide.shed` (no room for work that calls a model: `slots`, or
-`org_share`) or `decide.unrecorded` (below).
+`idle`, `connection` or `row`, a row another transaction held, refused at once), `decide.shed`
+(no room for work that calls a model: `slots`, or `org_share`) or `decide.unrecorded` (below).
 
 | Setting | Default | Off | What it bounds |
 |---|---|---|---|
@@ -878,7 +911,9 @@ The security log says which: `store.busy` (with the wait that ran out: `lock`, `
 | `MENDARI_DB_IDLE_S` | 15 s | 0 | A transaction idle between two statements. Past it the database ends the session and frees what it held: an instance frozen with the chain's lock holds it this long at most |
 | `MENDARI_DB_POOL` | 4 | | The connections a process keeps for reads, for each store |
 | `MENDARI_DB_WRITERS` | 2 | | The connections a process keeps for writes to the audit chain, for each store, so a writer waiting for the chain's lock never holds one a read needs |
-| `MENDARI_DB_CONNECT_WAIT_S` | 30 s | 0 | A wait for one of those connections |
+| `MENDARI_DB_COUNTERS` | 2 | | The connections a process keeps for counters (a daily budget, a quota, a rate limit), for each store, so a counter waiting for a row another transaction holds never holds one a read or the chain needs ([ADR-0036](decisions/ADR-0036-unchained-writes-do-not-borrow-readers.md)) |
+| `MENDARI_DB_UNCHAINED` | 2 | | The connections a process keeps, for each store, for writes that chain nothing and must commit together (an upload's parts, a job's slice and its usage), opened only while in use, so none of them holds a connection a read, a counter or the chain needs ([ADR-0038](decisions/ADR-0038-one-statement-under-the-chains-lock.md)) |
+| `MENDARI_DB_CONNECT_WAIT_S` | 30 s | 0 | A wait for one of those connections; a counter's waits the lock's bound at most, as long as it would wait for its row |
 | `MENDARI_THREADS` | 40 | | The server's thread pool, which runs every route and the checks before it |
 | `MENDARI_MAX_DECISIONS` | 32, never more than the threads less 8 | 0 | The work that calls a model in a process at once: a decision at every entry point, an evaluation and a job's slice, a draft's tests, a connection's check. Four of them are kept for CDS Hooks. One more is refused at once, before it is counted against its rate limit or its daily cap |
 | `MENDARI_MAX_DECISIONS_PER_ORG` | half of them; none where the work at once is off, unless set | 0 | Where more than one organization asks for work, the most one holds at once. Never more than the work at once (or, with that off, than it may be): such a share could never be reached, and stops the server at startup |
@@ -901,8 +936,15 @@ How to choose them:
   so the bounds only ever end a holder that has stopped (a frozen instance, a connection half
   open). Keep the idle bound well above the lock's.
 - **The pools.** Each store a process opens keeps up to `MENDARI_DB_POOL` plus
-  `MENDARI_DB_WRITERS` connections: 6, and 12 where the registry is served by the same engine.
-  Times the instances, that is what the database (or its pooler) must accept. Two writers were
+  `MENDARI_DB_WRITERS` plus `MENDARI_DB_COUNTERS` plus `MENDARI_DB_UNCHAINED` connections:
+  4+2+2+2 = 10, and 20 where the registry is served by the same engine (the unchained pool's
+  are opened only while in use). Times the instances, that is what the database (or its pooler) must
+  accept. A counter stalled on a held row (an instance frozen mid-write) holds a counter's
+  connection for the lock's bound at most, never a reader's or a writer's: reads, readiness, signing in, a
+  token and holds answer meanwhile (sign-in's and a token's rate limits are counted on a
+  reader's connection), and another counter (a decision's budget or rate limit, say) waits the
+  lock's bound for a connection, then is `store.busy` with `connection` as it would be with
+  `lock`. Two writers were
   measured to cost nothing against one; one costs a quarter of the rate of writes. A wait for a
   connection (`MENDARI_DB_CONNECT_WAIT_S`) is a queue, not a stall: 32 decisions reaching their
   record together in each of three processes, the database 5 ms away, were all recorded, the
@@ -1329,8 +1371,14 @@ the process's before the server starts, as your SDK's documentation says
   the wait); `mendari.db.lock_held_ms` (how long each exclusive session of the audit store held
   the audit chain's lock, by the database's kind: the server's own times where a decision's
   record gives them, and nothing for a session the lock refused or whose write's answer was
-  cut, [ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md)); and
-  `mendari.decide.shed` (work that calls a model refused for want of a slot). Each access line
+  cut, [ADR-0033](decisions/ADR-0033-fewer-round-trips-under-the-chains-lock.md));
+  `mendari.decide.shed` (work that calls a model refused for want of a slot);
+  `mendari.decision.rebuilt` (a decision rebuilt because a hold, its registry approval or its
+  risk approval changed while it was made, by the database's kind,
+  [ADR-0037](decisions/ADR-0037-the-retry-contract.md)); and `mendari.lock.bytes_over` (a
+  list of writes sent under the audit chain's lock past its bound in bytes, by the database's
+  kind: an invariant broken, which the engine's log names by its site and should never count).
+  Each access line
   of the security log also says what its request waited for that lock and held it
   (`lock_wait_ms`, `lock_held_ms`), which needs no SDK.
 - **What they carry** is two allow-lists of attribute names, and values from Mendari's own
@@ -1388,6 +1436,10 @@ startup, so a typo never runs with a weaker setting.
 | `CRON_SECRET` | unset: no scheduled purge, checkpoint or monitor | At least 16 random characters, no spaces around them: Vercel Cron's bearer token for `/api/internal/retention`, `/api/internal/checkpoint` and `/api/internal/monitor` (otherwise unused, with a warning: they stay off) | 3 |
 | `MENDARI_MIGRATE` | `off`, for `mendari serve` and the hosted entry point alike | `on`: the server brings its database's stores up to this release's schema when it starts (on Vercel, set it for Production and Preview, which each have a database of their own, never for Development); `off`: only `mendari migrate` (or the one-machine install's `migrate`) does, and a server on an older database reads it, writes nothing and says `not_migrated` on readiness until it is restarted ([Upgrades and going back](operations/upgrades.md)). A migration waits for a table another transaction holds as long as `MENDARI_DB_LOCK_WAIT_S` at most (5 s), then changes nothing and refuses. Anything else stops the server | 1 |
 | `MENDARI_CHECKPOINT_KEY` | unset: nothing signed or published | 32 random bytes in base64, the Ed25519 key that signs the daily checkpoint (`GET /api/audit/checkpoint`); a malformed one stops the server | 3 |
+| `MENDARI_RELEASE_KEY` | unset: no release token is made, and the System view says so | 32 random bytes in base64, the Ed25519 key that signs an action's release token (`mendari.release/1`), published at `GET /.well-known/mendari-release-keys`; a malformed one stops the server | 3 |
+| `MENDARI_RELEASE_NEXT_KEY` | unset | During a rotation's first step: the introduction of the next key that `mendari release-key rotate` printed, signed by `MENDARI_RELEASE_KEY` for this deployment's issuer (`MENDARI_PUBLIC_URL`), published and not yet signed with; anything else stops the server | 3 |
+| `MENDARI_RELEASE_PREVIOUS_KEYS` | unset | After a rotation: the JSON list `mendari release-key rotate` printed (at most 8), each old key with the introduction it signed and its last day published (30 days on); tokens it signed are still checked until then, and not after, even while it stays listed | 3 |
+| `MENDARI_RELEASE_TTL_S` | 60 (10 to 60 seconds) | How long a release token lives; never above 60. Anything else stops the server | 3 |
 | `MENDARI_MAX_BODY_BYTES` | 4 MiB (64 KiB at least) | The largest request body; a `413` above it | 1 |
 | `MENDARI_REGISTRY_URL` | unset: the console offers no registry | The agent registry the console's Agents view searches and adds from, and the one `mendari pull` reads: https (plain http to this machine only), with no user or password in it; anything else stops the server, naming the setting and never its value. Adding a version from it also needs `MENDARI_AGENT_STORE=on` ([Adopting an agent](guides/adopting-an-agent.md)) | 5 |
 | `MENDARI_AGENT_CONNECTIONS` | `on` | `off`: no organization sets its agents' connections in the console; what was set before is neither shown nor called, and every agent answers through the deployment's own `MENDARI_AGENT_URL`, or from its canned examples. Anything but `on` or `off` stops the server ([ADR-0021](decisions/ADR-0021-an-agents-connection-set-in-the-console.md)) | 5 |
@@ -1396,7 +1448,7 @@ startup, so a typo never runs with a weaker setting.
 | `MENDARI_DECISION_DEADLINE_S` | 120 (10 to 270, whole seconds) | How long one decision's remote calls may take together; past it they fail with `timeout` and a person decides, while local providers still answer | 4 |
 | `MENDARI_RATE_LIMITS` | `on` with sign-in, `off` without | `on`, `log` or `off`, then overrides (`decide=1200/min:200`) | 4 |
 | `MENDARI_DB_LOCK_WAIT_S`, `MENDARI_DB_STATEMENT_S`, `MENDARI_DB_IDLE_S` | 5, 30 and 15 s (0: off) | How long a transaction may wait for a lock, run one statement and sit idle; past one, a `503` with `Retry-After` ([ADR-0029](decisions/ADR-0029-every-wait-is-bounded.md)) | 4 |
-| `MENDARI_DB_POOL`, `MENDARI_DB_WRITERS`, `MENDARI_DB_CONNECT_WAIT_S` | 4, 2 and 30 s (0: off) | The connections a process keeps for each store, for reads and for writes to the chain, and how long it waits for one | 4 |
+| `MENDARI_DB_POOL`, `MENDARI_DB_WRITERS`, `MENDARI_DB_COUNTERS`, `MENDARI_DB_UNCHAINED`, `MENDARI_DB_CONNECT_WAIT_S` | 4, 2, 2, 2 and 30 s (0: off) | The connections a process keeps for each store, for reads, for writes to the chain, for counters and for unchained writes kept together, and how long it waits for one (a counter: the lock's bound at most) | 4 |
 | `MENDARI_THREADS`, `MENDARI_MAX_DECISIONS`, `MENDARI_MAX_DECISIONS_PER_ORG` | 40, 32 (at most the threads less 8; 0: off) and half of it (0: off; with the work at once off, none unless set) | The thread pool, the work that calls a model at once (four slots kept for CDS Hooks), and one organization's share where there are several; one more is refused at once with a `503` | 4 |
 | `MENDARI_DRAIN_S` | 30 s (0: as long as it takes) | A stop: the server takes no new connection and each decision in flight ends by then; at least the longest call an agent here may make and the longest wait on the database, which `mendari serve` checks; give the container ten seconds more | 4 |
 | `MENDARI_NOTICE_ACKNOWLEDGEMENT` | `required` | `required`: a signed-in person who may decide or review acknowledges the notice (research preview, synthetic data only) once per version when the dashboard opens, chained as `notice.acknowledged`; until then deciding, reviewing, feedback and minting an API key or client are refused (`403`, header `Mendari-Notice-Required`); `off`: a site whose own agreements replace it. Keys, clients, EHR launches and open mode are never asked | 4 |

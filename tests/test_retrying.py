@@ -6,7 +6,10 @@ and when to ask again (1 to 3 s). `Retrying` (`src/mendari/retrying.py`), the tr
 every HTTP client the repository builds against a server of its own (the registry's client and
 the sandbox's commands), asks again after those seconds, three tries in all. Nothing else is
 asked again: not a `503` without a `Retry-After`, not another status, not a request whose
-answer never came (it may have been done), not a body read once as it was sent.
+answer never came (it may have been done), not a body read once as it was sent. A request that
+carries an idempotency key is asked again after a lost answer too, until its deadline
+(ADR-0037, section 7; `tests/test_client_contract.py`): the registry's client gives each of its
+writes one.
 """
 
 from __future__ import annotations
@@ -98,8 +101,8 @@ def test_nothing_else_is_asked_again(waited: list[float], refused: httpx.Respons
 
 
 def test_a_request_whose_answer_never_came_is_not_asked_again(waited: list[float]) -> None:
-    """It may have been done: until a request carries a key that makes asking twice safe, a
-    decision asked again could be a second one."""
+    """It may have been done: without a key that makes asking twice safe, a decision asked
+    again could be a second one."""
     sent: list[httpx.Request] = []
 
     def cut(request: httpx.Request) -> httpx.Response:
@@ -187,4 +190,31 @@ def test_the_rule_is_read_where_it_is_documented() -> None:
     """The callers' guide says when to ask again, and when not, as these callers do."""
     guide = (ROOT / "docs" / "guides" / "api.md").read_text()
     assert "Retry-After" in guide and "503" in guide and "idempotency" in guide.lower()
-    assert Path(retrying.__file__).read_text().count("wave E4") == 1
+    text = Path(retrying.__file__).read_text()
+    assert "ADR-0037" in text and "A request with a key" in text
+
+
+def test_the_registry_client_gives_each_write_a_key_and_asks_a_lost_answer_again(
+    waited: list[float],
+) -> None:
+    """Each write to a registry's API but a ticket's carries an idempotency key, kept across its
+    tries: one whose answer was lost is asked again, and the registry, which keys its writes on
+    what they carry, does it once. A read carries none, and a ticket, whose one-time secret only
+    its first answer carries, none either: it is not asked again."""
+    sent: list[tuple[str, str | None]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, request.headers.get("idempotency-key")))
+        if request.method == "POST" and len(sent) == 2:
+            raise httpx.ReadTimeout("the answer was lost", request=request)
+        return httpx.Response(200, json={"key_id": "k-1", "ticket": "t-1", "status": "ok"})
+
+    with RegistryClient("https://registry.test", transport=httpx.MockTransport(answer)) as hub:
+        assert hub.health()["status"] == "ok"
+        assert hub.add_key("site-a", b"a public key") == "k-1"
+        assert hub.request_ticket({"synthetic": True})["ticket"] == "t-1"
+    assert sent[0] == ("GET", None)
+    writes = [key for method, key in sent if method == "POST"]
+    assert len(writes) == 3 and writes[0] is not None and writes[0] == writes[1]
+    assert writes[2] is None  # the ticket's
+    assert len(waited) == 1  # one backoff, then the resend

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +26,8 @@ import yaml
 
 from mendari import AuditStore, Decision, GovernanceOverride, load_agent
 from mendari.cli import main
-from mendari.core import actions
-from mendari.core.decision import DecisionResult
+from mendari.core import actions, clock
+from mendari.core.decision import ApprovedOverride, DecisionResult
 from mendari.core.spec import Outcome
 from mendari.errors import AgentValidationError
 from mendari.providers.agent import ENDPOINT_ENV, validate_response
@@ -640,3 +642,233 @@ def test_a_store_keys_the_arguments_hash_and_the_record_holds_no_actions() -> No
         kept = store.get(result.id)
         assert kept is not None and "actions" not in kept["record"]
         assert [a["name"] for a in kept["actions"]] == ["draft_reply", "send_template"]
+
+
+# -- a repeated ask, judged under the stops as they stand (ADR-0037, section 1, point 6) ----------
+
+
+def stopping(store: AuditStore, agent: Any) -> Decision:
+    """`agent` on `store`, reading its holds and its registry approval as a server does."""
+
+    def held(served: Any) -> str | None:
+        hold = store.hold_for(served.id, served.digest, "default")
+        return None if hold is None else f"hold {hold['id']}"
+
+    def approved(served: Any) -> bool:
+        return store.registry_approval(served.id, served.digest) is not None
+
+    return Decision(agent, store=store, hold_source=held, origin_approval=approved)
+
+
+def asked_again(decision: Decision, result: DecisionResult, position: int) -> tuple[Any, ...]:
+    proposed = (result.actions or ())[position]
+    found = decision.authorize_action(result.id, proposed.name, dict(proposed.arguments))
+    assert found["id"] == proposed.id  # the same action, nothing new chained
+    return found["disposition"], found["reason"], found["repeated"]
+
+
+def test_a_repeat_after_a_hold_is_blocked_and_after_its_lift_released_again(
+    db_target: str,
+) -> None:
+    with AuditStore(db_target) as store:
+        decision = stopping(store, load_agent(MINI))
+        result = decision(message("Could you refill my lisinopril?"))
+        assert asked_again(decision, result, 1) == ("released", "automated", True)
+        hold = store.hold_automation(
+            org=None, agent_id=None, agent_digest=None, reason="a synthetic drill", set_by="t"
+        )
+        assert asked_again(decision, result, 1) == ("blocked", "not_automated", True)
+        # A draft released with the decision is a person's to read: a hold does not stop it.
+        assert asked_again(decision, result, 0) == ("released", "with_decision", True)
+        assert store.lift_hold(hold["id"], lifted_by="t", org=None)
+        assert asked_again(decision, result, 1) == ("released", "automated", True)
+
+
+def test_a_repeat_judges_the_hold_under_the_lock_not_the_read_before_it(db_target: str) -> None:
+    """The hold is read under the lock of the ask's own session: one committed after the
+    Decision's own read (`decision.authorize.after_hold_read`) still stops the release."""
+    from mendari.core import failpoints
+
+    with AuditStore(db_target) as store:
+        decision = stopping(store, load_agent(MINI))
+        result = decision(message("Could you refill my lisinopril?"))
+        made: list[bool] = []
+
+        def hold(name: str, context: Any) -> None:
+            if not made:
+                made.append(True)
+                store.hold_automation(
+                    org=None, agent_id=None, agent_digest=None, reason="a drill", set_by="t"
+                )
+
+        with failpoints.install({"decision.authorize.after_hold_read": hold}):
+            repeated = asked_again(decision, result, 1)
+        assert repeated == ("blocked", "not_automated", True)
+        # A new action asked for the same way is judged likewise, and chained so.
+        fresh = decision.authorize_action(result.id, "assign_queue", {"queue": "refill"})
+        assert (fresh["disposition"], fresh["reason"], fresh["repeated"]) == (
+            "blocked",
+            "not_automated",
+            False,
+        )
+
+
+def test_a_repeat_released_with_the_decision_is_judged_again_once_its_approval_is_revoked(
+    tmp_path: Path, db_target: str
+) -> None:
+    folder = copy_of(tmp_path, manifest=unblocked, mock=one_question)
+    pulled = load_agent(folder, origin="hub")
+    with AuditStore(db_target) as store:
+        approval = store.approve_registry_agent(
+            agent_id=pulled.id,
+            agent_digest=pulled.digest,
+            registry="https://registry.test",
+            approver="CMIO",
+            reference="committee-1",
+        )
+        decision = stopping(store, pulled)
+        result = decision(message("Could you refill my lisinopril?"))
+        assert result.outcome is Outcome.AUTO
+        assert asked_again(decision, result, 0) == ("released", "with_decision", True)
+        assert store.revoke_registry_approval(approval["id"], revoked_by="CMIO")
+        # Nobody vouches for it now: its draft (free text) is a person's, its contact stopped.
+        assert asked_again(decision, result, 0) == ("blocked", "no_reviewer", True)
+        assert asked_again(decision, result, 1) == ("blocked", "not_automated", True)
+
+
+def test_a_reviewers_release_is_answered_as_it_stands_under_a_hold(db_target: str) -> None:
+    """A person released it, and a hold stops automation, not a person."""
+    with AuditStore(db_target) as store:
+        decision = stopping(store, load_agent(MINI))
+        result = decision(message("I need to move my appointment."))
+        assert result.outcome is Outcome.HUMAN_REVIEW
+        held = [a for a in result.actions or () if a.disposition == "held"]
+        assert held
+        store.resolve_review(
+            result.id,
+            final_label=result.recommendation or "appointment",
+            reviewer="a reviewer",
+            release_actions=[a.id for a in held],
+        )
+        store.hold_automation(
+            org=None, agent_id=None, agent_digest=None, reason="a synthetic drill", set_by="t"
+        )
+        position = list(result.actions or ()).index(held[0])
+        assert asked_again(decision, result, position) == ("released", "confirmed", True)
+
+
+# -- a risk approval, read with the ask under the lock (ADR-0037, section 1, points 1 and 5) -----
+
+
+def level_two(raw: dict[str, Any]) -> None:
+    raw["risk"]["level"] = 2
+
+
+def approving(store: AuditStore, agent: Any) -> Decision:
+    """`agent` on `store`, its risk approval read as a server does: the approval in force, with
+    its id, which an ask reads again under the lock."""
+
+    def governance(served: Any) -> ApprovedOverride | None:
+        found = store.active_approval(served.id, served.digest)
+        if found is None:
+            return None
+        override = GovernanceOverride(approved_by=found["approver"], reference=found["reference"])
+        return ApprovedOverride(override=override, approval_id=str(found["id"]))
+
+    return Decision(agent, store=store, governance_source=governance)
+
+
+def approve(store: AuditStore, agent: Any, approver: str, reference: str, expires: str) -> Any:
+    return store.approve_automation(
+        agent_id=agent.id,
+        agent_digest=agent.digest,
+        risk_level=2,
+        approver=approver,
+        reference=reference,
+        expires_at=expires,
+    )
+
+
+def hence(hours: float) -> str:
+    return (clock.utc_now() + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+def order_of(store: AuditStore, decision_id: str) -> list[Any]:
+    verified = store.verify()
+    assert verified["ok"] is True
+    return [f for f in verified.get("order", []) if f["decision_id"] == decision_id]
+
+
+def test_an_action_asked_for_after_an_approvals_renewal_is_released_and_never_flagged(
+    tmp_path: Path, db_target: str
+) -> None:
+    """A decision made under approval A (approver X); A revoked and B (approver Y) approved in
+    its place, a normal renewal. An action asked for then is released `automated` under B,
+    the approval in force under the lock, and the order check reads it the same way: no
+    finding, now or once events carry `mendari-engine/4`."""
+    agent = load_agent(copy_of(tmp_path, manifest=level_two))
+    with AuditStore(db_target) as store:
+        first = approve(store, agent, "X", "R1", hence(24 * 30))
+        decision = approving(store, agent)
+        result = decision(message("Could you refill my lisinopril?"))
+        assert result.outcome is Outcome.AUTO
+        assert result.governance is not None and result.governance["reference"] == "R1"
+        assert store.revoke_approval(first["id"], revoked_by="X")
+        approve(store, agent, "Y", "R2", hence(24 * 60))
+        assert asked_again(decision, result, 1) == ("released", "automated", True)
+        fresh = decision.authorize_action(result.id, "assign_queue", {"queue": "refill"})
+        assert (fresh["disposition"], fresh["reason"], fresh["repeated"]) == (
+            "released",
+            "automated",
+            False,
+        )
+        assert order_of(store, result.id) == []
+
+
+def test_an_action_asked_for_with_no_approval_in_force_is_blocked(
+    tmp_path: Path, db_target: str
+) -> None:
+    agent = load_agent(copy_of(tmp_path, manifest=level_two))
+    with AuditStore(db_target) as store:
+        only = approve(store, agent, "X", "R1", hence(24 * 30))
+        decision = approving(store, agent)
+        result = decision(message("Could you refill my lisinopril?"))
+        assert result.outcome is Outcome.AUTO
+        assert store.revoke_approval(only["id"], revoked_by="X")
+        assert asked_again(decision, result, 1) == ("blocked", "not_automated", True)
+        fresh = decision.authorize_action(result.id, "assign_queue", {"queue": "refill"})
+        assert (fresh["disposition"], fresh["reason"]) == ("blocked", "not_automated")
+        assert order_of(store, result.id) == []
+
+
+def test_an_asks_approval_expiry_is_compared_with_the_time_its_event_chains(
+    tmp_path: Path, db_target: str
+) -> None:
+    """The chain's head is later than the engine's clock and the database's (an event chained
+    on a clock ahead of them), so the ask's event is stamped with the head's time
+    (`clock.chain_timestamp`). An approval that expires between the two is in force by the
+    clock and not by the chain: the action is blocked, as the order check would judge it,
+    and its event is chained at the very time it was judged against."""
+    agent = load_agent(copy_of(tmp_path, manifest=level_two))
+    with AuditStore(db_target) as store:
+        approve(store, agent, "X", "R1", hence(1))
+        decision = approving(store, agent)
+        result = decision(message("Could you refill my lisinopril?"))
+        assert result.outcome is Outcome.AUTO
+        ahead = clock.utc_now() + timedelta(hours=2)
+        with clock.override(utc=lambda: ahead, monotonic=time.monotonic, chain_uses_clock=True):
+            store.hold_automation(  # chained two hours ahead; it covers another agent
+                org=None, agent_id="mendari-test/another", agent_digest=None, reason="r", set_by="t"
+            )
+        assert asked_again(decision, result, 1) == ("blocked", "not_automated", True)
+        fresh = decision.authorize_action(result.id, "assign_queue", {"queue": "refill"})
+        assert (fresh["disposition"], fresh["reason"]) == ("blocked", "not_automated")
+        with store._db.session(exclusive=False) as db:
+            last = db.one("SELECT event, created_at FROM audit_events ORDER BY seq DESC LIMIT 1")
+            held = db.one(
+                "SELECT created_at FROM audit_events WHERE event = 'automation.held' "
+                "ORDER BY seq DESC LIMIT 1"
+            )
+        assert last is not None and held is not None and last["event"] == "action.proposed"
+        assert last["created_at"] == held["created_at"]  # stamped with the head's time
+        assert order_of(store, result.id) == []

@@ -48,6 +48,7 @@ from urllib.parse import urlsplit
 
 from mendari.core import accounts
 from mendari.core.audit import _now
+from mendari.core.db import Insert, Read, Update
 from mendari.core.spec import is_agent_id
 from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.providers import reach
@@ -219,6 +220,23 @@ def _actor(by: str) -> str:
     return by
 
 
+# A connection's row, as `set` writes it whole.
+_COLUMNS = (
+    "id",
+    "org",
+    "agent_id",
+    "endpoint",
+    "token",
+    "token_set_by",
+    "token_set_at",
+    "changed_by",
+    "changed_at",
+    "allowed_origin",
+    "allowed_by",
+    "allowed_at",
+)
+
+
 def _shown(row: Mapping[str, Any]) -> dict[str, Any]:
     """A connection as every read shows it: where it leads, who set it and when, and whether it
     carries a token (and who set that, and when). Never the token."""
@@ -324,10 +342,17 @@ class ConnectionStore:
                     "with MENDARI_PHI_KEY (docs/deploying-with-phi.md)",
                     409,
                 )
-        with self.store._db.session(exclusive=True) as db:
-            row = db.one(
-                "SELECT * FROM agent_connections WHERE org = ? AND agent_id = ?", (org, agent_id)
-            )
+        reads = [
+            Read("SELECT * FROM agent_connections WHERE org = ? AND agent_id = ?", (org, agent_id))
+        ]
+        sealing = token is not KEEP and token is not None
+        if sealing:  # whether a rotation retired the key it would be sealed under
+            reads.extend(self.store._note_reads())
+        # The connection, and what may seal a token, keyed, in the opening; the connection's
+        # row and its events in one write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            rows = db.found[0]
+            row = rows[0] if rows else None
             connection_id = str(uuid.uuid4()) if row is None else str(row["id"])
             before = None if row is None else row["endpoint"]
             sealed = None if row is None else row["token"]
@@ -341,7 +366,7 @@ class ConnectionStore:
                 sealed = set_by = set_at = None
             else:
                 try:
-                    self.store._refuse_retired(db)  # a retired key seals nothing more
+                    self.store._sealing_refused(db.found[1:])  # a retired key seals nothing more
                 except Unavailable:
                     raise
                 except MendariError as error:
@@ -371,28 +396,14 @@ class ConnectionStore:
             if unchanged:
                 assert row is not None
                 return _shown(row)
-            db.all(
-                "INSERT INTO agent_connections (id, org, agent_id, endpoint, token, token_set_by, "
-                "token_set_at, changed_by, changed_at, allowed_origin, allowed_by, allowed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT (org, agent_id) DO UPDATE SET endpoint = excluded.endpoint, "
-                "token = excluded.token, token_set_by = excluded.token_set_by, "
-                "token_set_at = excluded.token_set_at, changed_by = excluded.changed_by, "
-                "changed_at = excluded.changed_at, allowed_origin = excluded.allowed_origin, "
-                "allowed_by = excluded.allowed_by, allowed_at = excluded.allowed_at",
-                (
-                    connection_id,
-                    org,
-                    agent_id,
-                    endpoint,
-                    sealed,
-                    set_by,
-                    set_at,
-                    by,
-                    now,
-                    *allowance,
-                ),
-            )
+            made = dict(
+                zip(
+                    _COLUMNS,
+                    (connection_id, org, agent_id, endpoint, sealed, set_by, set_at, by, now,
+                     *allowance),
+                    strict=True,
+                )
+            )  # fmt: skip
             if how == ALLOWED and not kept:
                 granted = {"agent_id": agent_id, "origin": origin, "allowed_by": by}
                 self.store._append(
@@ -411,8 +422,22 @@ class ConnectionStore:
             self.store._append(
                 db, f"agent_connection:{connection_id}", "agent_connection.set", chained
             )
-            made = db.one("SELECT * FROM agent_connections WHERE id = ?", (connection_id,))
-        assert made is not None
+            db.commit_with(
+                [
+                    Insert(
+                        "agent_connections",
+                        _COLUMNS,
+                        (tuple(made.values()),),
+                        "ON CONFLICT (org, agent_id) DO UPDATE SET endpoint = excluded.endpoint, "
+                        "token = excluded.token, token_set_by = excluded.token_set_by, "
+                        "token_set_at = excluded.token_set_at, changed_by = excluded.changed_by, "
+                        "changed_at = excluded.changed_at, "
+                        "allowed_origin = excluded.allowed_origin, "
+                        "allowed_by = excluded.allowed_by, allowed_at = excluded.allowed_at",
+                    )
+                ],
+                "",
+            )
         return _shown(made)
 
     def clear(self, org: str, agent_id: str, *, by: str) -> None:
@@ -421,23 +446,30 @@ class ConnectionStore:
         agent answers as it did before one was set. Chained `agent_connection.cleared`. A
         `ConnectionRefused` (404) when there is none."""
         org, agent_id, by = _org(org), _agent(agent_id), _actor(by)
-        with self.store._db.session(exclusive=True) as db:
-            row = db.one(
-                "SELECT id, endpoint FROM agent_connections WHERE org = ? AND agent_id = ?",
-                (org, agent_id),
-            )
-            if row is None or row["endpoint"] is None:
+        held = Read(
+            "SELECT id, endpoint FROM agent_connections WHERE org = ? AND agent_id = ?",
+            (org, agent_id),
+        )
+        # The connection in the opening; its row cleared and its event in one write sent with
+        # its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=[held]) as db:
+            (rows,) = db.found
+            if not rows or rows[0]["endpoint"] is None:
                 raise ConnectionRefused("this agent has no connection set here", 404)
-            db.all(
-                "UPDATE agent_connections SET endpoint = NULL, token = NULL, token_set_by = NULL, "
-                "token_set_at = NULL, allowed_origin = NULL, allowed_by = NULL, "
-                "allowed_at = NULL, changed_by = ?, changed_at = ? WHERE id = ?",
-                (by, _now(), row["id"]),
-            )
+            row = rows[0]
+            now = _now()
             chained = self.store._bound({"agent_id": agent_id, "changed_by": by}, org)
             self.store._append(
                 db, f"agent_connection:{row['id']}", "agent_connection.cleared", chained
             )
+            cleared = Update(
+                "agent_connections",
+                ("id",),
+                ("endpoint", "token", "token_set_by", "token_set_at", "allowed_origin",
+                 "allowed_by", "allowed_at", "changed_by", "changed_at"),
+                ((row["id"], None, None, None, None, None, None, None, by, now),),
+            )  # fmt: skip
+            db.commit_with([cleared], "")
 
     def resolve(self, org: str, agent_id: str) -> Connection | None:
         """What a live call of `org`'s for an agent uses: its endpoint and its token, opened;

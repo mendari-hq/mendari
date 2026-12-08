@@ -14,7 +14,8 @@
 #   jobs.sh drop DB                drop a database a restore made
 #
 # The jobs, in order:
-#   1. retention: delete kept inputs and notes past their retention.
+#   1. retention: delete kept inputs and notes past their retention, and the agent store's
+#      files no version names (what a refused upload or a crash left).
 #   2. checkpoint: verify the audit trail from its last checkpoint and record the next one.
 #   3. monitor: check each organization's agents for drift, and send the alerts still waiting.
 #      The engine keeps the day: each call goes on where the last stopped, and a finished day
@@ -124,11 +125,21 @@ wait_for_engine() {
 }
 
 retention() {
-    if call GET /api/internal/retention >/dev/null; then
-        say "retention: kept inputs and notes past their retention were deleted"
-    else
+    # Two parts: the kept inputs and notes, then the store's unnamed files, which fail apart
+    # (the engine answers "store_files":"failed" when only the second did).
+    if ! body=$(call GET /api/internal/retention); then
         problem "retention: kept inputs past their retention were not deleted"
+        return
     fi
+    case $body in
+    *'"store_files":"failed"'*)
+        say "retention: kept inputs and notes past their retention were deleted"
+        problem "retention: the agent store's unnamed files were not deleted (the next run tries again)"
+        ;;
+    *)
+        say "retention: kept inputs and notes past their retention, and unnamed store files, were deleted"
+        ;;
+    esac
 }
 
 checkpoint() {

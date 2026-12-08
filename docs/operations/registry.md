@@ -22,7 +22,14 @@ one on port 8100.
 export MENDARI_REGISTRY_SIGNING_KEY=$(openssl rand -base64 32)
 mendari registry serve --db var/registry.db --port 8100     # a SQLite path or a postgresql:// URL
 mendari registry verify --db var/registry.db                # read-only; exit 1 when broken
+mendari registry purge-archives --db var/registry.db --dry-run   # archives no live version needs
 ```
+
+A publish writes its archive before the registry's lock, once every check that can refuse it
+passed on a reader; refused under the lock after all (its key revoked meanwhile, the version
+published by another), its own session removes the archive where no version that is not
+deleted needs it. What a publish that died between leaves, `registry purge-archives` lists
+(`--dry-run`) and removes, by the same rule, under the registry's lock.
 
 `registry verify` also lists each version whose archive holds a NUL byte in a file the agent
 digest covers ([ADR-0034](../decisions/ADR-0034-an-agent-digest-names-one-set-of-files.md)): a

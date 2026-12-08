@@ -18,9 +18,9 @@ from mendari.core.audit._schema import (
     HASH_EPOCH,
     KEYS_CHAIN,
 )
+from mendari.core.db import Insert, Read, Write, keep_head
 from mendari.core.db import Session as _Session
 from mendari.core.db import chain_head as read_chain_head
-from mendari.core.db import keep_head
 from mendari.core.phi import key_id
 
 
@@ -40,25 +40,38 @@ class _Chain(_Base):
         `tests/test_shipped.py`)."""
         return kind, payload
 
-    def _mark_hash_epoch(self, db: _Session) -> str | None:
-        """A new input hash key starts an epoch: the first record hashed under a key id this
-        database has not seen chains `input_hash.epoch` (the key id), once per key, whichever
-        deployments share the database. Old hashes stay as they were, under the key id each
-        names; hashes of two epochs never match, and nothing here tries. The key id, for the
-        caller to remember once its transaction commits (None: already remembered). A
-        decision's record decides the same from the read its lock carries
+    def _epoch_reads(self) -> list[Read]:
+        """What a site that hashes under the input hash key reads in its opening (ADR-0038):
+        whether this database marked the key's epoch. A new input hash key starts an epoch: the
+        first record hashed under a key id this database has not seen chains `input_hash.epoch`
+        (the key id), once per key, whichever deployments share the database. Old hashes stay
+        as they were, under the key id each names; hashes of two epochs never match, and
+        nothing here tries. Nothing to read where this process remembered it, or hashes under
+        no key. A decision's record decides the same from the read its lock carries
         (`_Decisions._write`)."""
+        if not self.phi.hash_key:
+            return []
         current = key_id(self.phi.hash_key)
         if self._hash_epoch == current:
-            return None
-        added = db.all(
-            "INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO NOTHING "
-            "RETURNING name",
-            (HASH_EPOCH + current, _now()),
-        )
-        if added:
-            self._append(db, KEYS_CHAIN, "input_hash.epoch", {"key_id": current})
-        return current
+            return []
+        return [Read("SELECT name FROM settings WHERE name = ?", (HASH_EPOCH + current,))]
+
+    def _epoch_marked(
+        self, db: _Session, found: Sequence[Sequence[Mapping[str, Any]]]
+    ) -> tuple[str | None, list[Write]]:
+        """The epoch's mark, from what `_epoch_reads` read (`found`, its rows, or none): the
+        key id for the caller to remember once it commits (None: already remembered), and the
+        mark's write, with `input_hash.epoch` chained where the epoch is new. Under the lock
+        nothing else writes the mark, so a conflict is an error that rolls the write back."""
+        if not self.phi.hash_key:
+            return None, []
+        current = key_id(self.phi.hash_key)
+        if not found:
+            return None, []
+        if found[0]:
+            return current, []
+        self._append(db, KEYS_CHAIN, "input_hash.epoch", {"key_id": current})
+        return current, [Insert("settings", ("name", "value"), ((HASH_EPOCH + current, _now()),))]
 
     def _append(self, db: _Session, decision_id: str, event: str, payload: Any) -> None:
         self._append_many(db, event, [(decision_id, payload)])
@@ -83,8 +96,24 @@ class _Chain(_Base):
         self._checked(db, listed)
         head, created_at = read_chain_head(db, "audit_events")
         rows = _linked(listed, head, created_at)
-        chained = []
+        chained: list[dict[str, Any]] = []
         writer = ENGINE_SCHEMA.version
+        if db.converted:  # laid out, and written last by the session's write (ADR-0038)
+            chained = [
+                {
+                    "seq": None,  # the write's, once it runs (`Session.stage`)
+                    "decision_id": decision_id,
+                    "event": kind,
+                    "payload": json.loads(body),
+                    "created_at": created,
+                    "prev_hash": before,
+                    "hash": digest,
+                }
+                for decision_id, kind, body, created, before, digest in rows
+            ]
+            db.stage("audit_events", _EVENT_COLUMNS, [(*row, writer) for row in rows], chained)
+            keep_head(db, "audit_events", rows[-1][5], rows[-1][3])
+            return chained
         for start in range(0, len(rows), _APPEND_BATCH):
             batch = rows[start : start + _APPEND_BATCH]
             marks = ", ".join("(?, ?, ?, ?, ?, ?, ?)" for _ in batch)
@@ -117,6 +146,11 @@ class _Chain(_Base):
         (`_held`)."""
         _chainable(entries)
         _held(db)
+
+
+# The columns of a chained row of `audit_events`, in the order `_linked` lays them out, and its
+# writer.
+_EVENT_COLUMNS = ("decision_id", "event", "payload", "created_at", "prev_hash", "hash", "writer")
 
 
 def _chainable(entries: Sequence[tuple[str, str, Any]]) -> None:

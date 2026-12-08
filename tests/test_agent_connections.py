@@ -40,7 +40,7 @@ from mendari.core.connections import (
 from mendari.core.connections import PUBLIC as PUBLIC_ONLY
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.errors import MendariError, ProviderError
-from mendari.providers import reach
+from mendari.providers import reach, upstream
 from mendari.providers.agent import ENDPOINT_ENV, TOKEN_ENV, Connection, Live
 from mendari.providers.http import ALLOWED_ORIGINS_ENV
 from mendari.server import connection_routes
@@ -1045,6 +1045,23 @@ def test_where_a_decisions_call_goes_for_each_organization(
 
     assert lite.client.delete(AT, headers=lite.as_(ORG_A, "admin")).status_code == 204
     assert decide(lite)["outcome"] == "AUTO" and len(service.seen) == 3  # the deployment's again
+
+
+def test_a_check_sends_its_own_scope_s_upstream_key(
+    lite: Store, outside: Outside, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection's check is scoped `check:<id>` (ADR-0037, section 3): the key it sends is
+    derived from the check's id, and another check, with another id, sends another key."""
+    admin = lite.as_(ORG_A, "admin")
+    assert put(lite, token=TOKEN).status_code == 200
+    drawn = iter(["check-one", "check-two"])
+    monkeypatch.setattr(connection_routes, "check_id", lambda: next(drawn))
+    for _ in range(2):
+        assert lite.client.post(f"{AT}/check", headers=admin).json()["ok"] is True
+    assert [request.headers["idempotency-key"] for request in outside.seen] == [
+        upstream.derive(upstream.check_scope(name), "reader", "answer", 0, 0)
+        for name in ("check-one", "check-two")
+    ]
 
 
 def test_the_check_sends_the_agents_own_example_and_says_what_came_back_in_fixed_words(

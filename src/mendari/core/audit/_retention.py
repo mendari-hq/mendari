@@ -9,12 +9,14 @@ import json
 from datetime import timedelta
 from typing import Any, Literal
 
-from mendari.core import clock
+from mendari.core import clock, idempotency
 from mendari.core.audit._base import _now, _scope
 from mendari.core.audit._chain import _Chain
-from mendari.core.audit._decisions import _decision, _held_input
+from mendari.core.audit._decisions import _decision_found, _decision_read, _held_input
 from mendari.core.audit._schema import ERASE_REASONS, PURGE_BATCH, RETENTION_CHAIN, SYSTEM_ID
+from mendari.core.db import Delete, Read, Update, Write
 from mendari.core.db import Session as _Session
+from mendari.core.idempotency import IdempotencyKeys
 from mendari.errors import NoteError
 
 
@@ -29,6 +31,10 @@ def _last_purge(db: _Session) -> dict[str, Any] | None:
     return None if row is None else {"at": row["created_at"], **json.loads(row["payload"])}
 
 
+# What erasing a note sets on its row (`notes`), in order after its id.
+_ERASED = ("sealed", "erased_at", "erased_by")
+
+
 class _Retention(_Chain):
     def erase_note(self, note_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
         """Erase a note (`mendari notes erase`): its row keeps its id, decision and when, and
@@ -41,22 +47,23 @@ class _Retention(_Chain):
         if not SYSTEM_ID.fullmatch(erased_by):
             raise NoteError("who erases is an identifier, such as an email address")
         scope, scoped = _scope()
-        with self._db.session(exclusive=True) as db:
-            row = db.one(
-                "SELECT n.decision_id, n.sealed, d.org FROM notes n "
-                f"LEFT JOIN decisions d ON d.id = n.decision_id WHERE n.id = ? AND {scope}",
-                (note_id, *scoped),
-            )
+        read = Read(
+            "SELECT n.decision_id, n.sealed, d.org FROM notes n "
+            f"LEFT JOIN decisions d ON d.id = n.decision_id WHERE n.id = ? AND {scope}",
+            (note_id, *scoped),
+        )
+        # The note in the opening; its erasure and its event in one write sent with its COMMIT
+        # (ADR-0038).
+        with self._db.session(exclusive=True, reads=[read]) as db:
+            row = db.found[0][0] if db.found[0] else None
             if row is None or row["sealed"] is None:
                 raise NoteError(f"no note {note_id} to erase")
             erased_at = _now()
-            db.all(
-                "UPDATE notes SET sealed = NULL, erased_at = ?, erased_by = ? WHERE id = ?",
-                (erased_at, erased_by, note_id),
-            )
+            erased = Update("notes", ("id",), _ERASED, ((note_id, None, erased_at, erased_by),))
             payload = {"note_id": note_id, "reason": reason, "erased_by": erased_by}
             chained = self._bound(payload, row["org"])
             self._append(db, row["decision_id"], "note.erased", chained)
+            db.commit_with([erased], "")
         return {**payload, "decision_id": row["decision_id"], "erased_at": erased_at}
 
     def purge_notes(self, older_than_days: int) -> int:
@@ -66,22 +73,22 @@ class _Retention(_Chain):
         retention = {"reason": "retention", "retention_days": older_than_days}
         total = 0
         while True:
-            with self._db.session(exclusive=True) as db:
-                doomed = db.all(
-                    "SELECT n.id, n.decision_id, d.org FROM notes n "
-                    "LEFT JOIN decisions d ON d.id = n.decision_id "
-                    "WHERE n.created_at < ? AND n.sealed IS NOT NULL "
-                    "ORDER BY n.created_at, n.id LIMIT ?",
-                    (cutoff, PURGE_BATCH),
-                )
+            read = Read(
+                "SELECT n.id, n.decision_id, d.org FROM notes n "
+                "LEFT JOIN decisions d ON d.id = n.decision_id "
+                "WHERE n.created_at < ? AND n.sealed IS NOT NULL "
+                "ORDER BY n.created_at, n.id LIMIT ?",
+                (cutoff, PURGE_BATCH),
+            )
+            # A batch in the opening; its erasure and its events in one write sent with its
+            # COMMIT (ADR-0038).
+            with self._db.session(exclusive=True, reads=[read]) as db:
+                doomed = db.found[0]
                 if not doomed:
                     return total
-                marks = ", ".join("?" for _ in doomed)
-                db.all(
-                    "UPDATE notes SET sealed = NULL, erased_at = ?, erased_by = 'retention' "
-                    f"WHERE id IN ({marks})",
-                    (_now(), *(row["id"] for row in doomed)),
-                )
+                at = _now()
+                rows = tuple((row["id"], None, at, "retention") for row in doomed)
+                gone = Update("notes", ("id",), _ERASED, rows)
                 erased = [
                     (
                         row["decision_id"],
@@ -90,6 +97,7 @@ class _Retention(_Chain):
                     for row in doomed
                 ]
                 self._append_many(db, "note.erased", erased)
+                db.commit_with([gone], "")
             total += len(doomed)
 
     def erase_input(self, decision_id: str, *, erased_by: str, reason: str) -> dict[str, Any]:
@@ -105,22 +113,25 @@ class _Retention(_Chain):
             raise NoteError(f"the reason is one of {ERASE_REASONS}")
         if not erased_by.strip() or len(erased_by) > 200 or not erased_by.isprintable():
             raise NoteError("who erases is a name or identifier of at most 200 characters")
-        with self._db.session(exclusive=True) as db:
-            item = _decision(db, decision_id)
+        reads = [
+            _decision_read(self._db.kind, decision_id),
+            Read("SELECT decision_id FROM decision_inputs WHERE decision_id = ?", (decision_id,)),
+            Read(
+                "SELECT id FROM notes WHERE decision_id = ? AND sealed IS NOT NULL "
+                "ORDER BY created_at, id",
+                (decision_id,),
+            ),
+        ]
+        # The decision, its sealed input and its notes in the opening; the input's deletion,
+        # the notes' erasure and their events in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=reads) as db:
+            found, inputs, noted = db.found
+            item = _decision_found(db, found)
             if item is None:
                 raise NoteError(f"no decision {decision_id}")
             in_chain = _held_input(item)
-            kept = db.one(
-                "SELECT decision_id FROM decision_inputs WHERE decision_id = ?", (decision_id,)
-            )
-            notes = [
-                row["id"]
-                for row in db.all(
-                    "SELECT id FROM notes WHERE decision_id = ? AND sealed IS NOT NULL "
-                    "ORDER BY created_at, id",
-                    (decision_id,),
-                )
-            ]
+            kept = inputs[0] if inputs else None
+            notes = [row["id"] for row in noted]
             if kept is None and not notes:
                 if in_chain:
                     raise NoteError(
@@ -130,12 +141,12 @@ class _Retention(_Chain):
                     )
                 raise NoteError(f"decision {decision_id} keeps no input or note to erase")
             erased_at = _now()
-            db.all("DELETE FROM decision_inputs WHERE decision_id = ?", (decision_id,))
-            db.all(
-                "UPDATE notes SET sealed = NULL, erased_at = ?, erased_by = ? "
-                "WHERE decision_id = ? AND sealed IS NOT NULL",
-                (erased_at, erased_by, decision_id),
-            )
+            writes: list[Write] = []
+            if kept is not None:
+                writes.append(Delete("decision_inputs", ("decision_id",), ((decision_id,),)))
+            if notes:
+                rows = tuple((note, None, erased_at, erased_by) for note in notes)
+                writes.append(Update("notes", ("id",), _ERASED, rows))
             who = {"reason": reason, "erased_by": erased_by}
             org = item["org"]
             self._append_many(
@@ -145,6 +156,7 @@ class _Retention(_Chain):
             )
             if kept is not None:
                 self._append(db, decision_id, "input.erased", self._bound(who, org))
+            db.commit_with(writes, "")
         return {
             "decision_id": decision_id,
             "input": kept is not None,
@@ -162,17 +174,31 @@ class _Retention(_Chain):
         (`retention.purged`, under `RETENTION_CHAIN`), which `last_purge` reads back."""
         inputs, notes = self.purge_inputs(older_than_days), self.purge_notes(older_than_days)
         written = self.purge_written(older_than_days)
+        keys = self.purge_keys()
         summary = {
             "retention_days": older_than_days,
             "inputs": inputs,
             "notes": notes,
             # Written outputs kept to grade (`purge_written`), counted only where there were any.
             **({"written": written} if written else {}),
+            # Idempotency keys past their day (`purge_keys`), likewise.
+            **({"idempotency_keys": keys} if keys else {}),
             "source": source,
         }
-        with self._db.session(exclusive=True) as db:
+        with self._db.session(exclusive=True, reads=[]) as db:  # its event, its one write
             self._append(db, RETENTION_CHAIN, "retention.purged", summary)
         return summary
+
+    def purge_keys(self) -> int:
+        """Delete the idempotency keys past their day (ADR-0037, section 2, point 8), in batches
+        (`core/idempotency.py` `PURGE_BATCH`), each its own short transaction, never under the
+        chain's lock: how many went."""
+        keys, gone = IdempotencyKeys(self._db), 0
+        while True:
+            batch = keys.purge(batch=idempotency.PURGE_BATCH)
+            gone += batch
+            if batch < idempotency.PURGE_BATCH:
+                return gone
 
     def last_purge(self) -> dict[str, Any] | None:
         """The last purge's summary (`purge`), with when it ran; None if none ever did."""
@@ -189,19 +215,20 @@ class _Retention(_Chain):
         cutoff = (clock.utc_now() - timedelta(days=older_than_days)).isoformat()
         total = 0
         while True:
-            with self._db.session(exclusive=True) as db:
-                doomed = db.all(
-                    "SELECT id, round_id, org FROM written_items WHERE created_at < ? "
-                    "AND body IS NOT NULL ORDER BY round_id, id LIMIT ?",
-                    (cutoff, PURGE_BATCH),
-                )
+            read = Read(
+                "SELECT id, round_id, org FROM written_items WHERE created_at < ? "
+                "AND body IS NOT NULL ORDER BY round_id, id LIMIT ?",
+                (cutoff, PURGE_BATCH),
+            )
+            # A batch in the opening; its erasure and its events in one write sent with its
+            # COMMIT (ADR-0038).
+            with self._db.session(exclusive=True, reads=[read]) as db:
+                doomed = db.found[0]
                 if not doomed:
                     return total
-                marks = ", ".join("?" for _ in doomed)
-                db.all(
-                    f"UPDATE written_items SET body = NULL, erased_at = ? WHERE id IN ({marks})",
-                    (_now(), *(row["id"] for row in doomed)),
-                )
+                at = _now()
+                rows = tuple((row["id"], None, at) for row in doomed)
+                gone = Update("written_items", ("id",), ("body", "erased_at"), rows)
                 by_round: dict[str, tuple[str, int]] = {}
                 for row in doomed:
                     org, count = by_round.get(str(row["round_id"]), (str(row["org"]), 0))
@@ -222,6 +249,7 @@ class _Retention(_Chain):
                     for round_id, (org, count) in sorted(by_round.items())
                 ]
                 self._append_many(db, "written.erased", erased)
+                db.commit_with([gone], "")
             total += len(doomed)
 
     def purge_inputs(self, older_than_days: int) -> int:
@@ -232,18 +260,20 @@ class _Retention(_Chain):
         purged = {"retention_days": older_than_days}
         total = 0
         while True:
-            with self._db.session(exclusive=True) as db:
-                rows = db.all(
-                    "SELECT i.decision_id, d.org FROM decision_inputs i "
-                    "LEFT JOIN decisions d ON d.id = i.decision_id WHERE i.created_at < ? "
-                    "ORDER BY i.created_at, i.decision_id LIMIT ?",
-                    (cutoff, PURGE_BATCH),
-                )
+            read = Read(
+                "SELECT i.decision_id, d.org FROM decision_inputs i "
+                "LEFT JOIN decisions d ON d.id = i.decision_id WHERE i.created_at < ? "
+                "ORDER BY i.created_at, i.decision_id LIMIT ?",
+                (cutoff, PURGE_BATCH),
+            )
+            # A batch in the opening; its deletion and its events in one write sent with its
+            # COMMIT (ADR-0038).
+            with self._db.session(exclusive=True, reads=[read]) as db:
+                rows = db.found[0]
                 doomed = [row["decision_id"] for row in rows]
                 if not doomed:
                     return total
-                marks = ", ".join("?" for _ in doomed)
-                db.all(f"DELETE FROM decision_inputs WHERE decision_id IN ({marks})", doomed)
+                gone = Delete("decision_inputs", ("decision_id",), tuple((d,) for d in doomed))
                 self._append_many(
                     db,
                     "input.purged",
@@ -255,4 +285,5 @@ class _Retention(_Chain):
                         for row in rows
                     ],
                 )
+                db.commit_with([gone], "")
             total += len(doomed)

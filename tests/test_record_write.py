@@ -77,7 +77,14 @@ from mendari.core.audit._schema import (
     RETIRED,
     USAGE_PURPOSES,
 )
-from mendari.core.db import Insert, PostgresBackend, PostgresSession, Session, SqliteSession
+from mendari.core.db import (
+    BYTES_OVER,
+    Insert,
+    PostgresBackend,
+    PostgresSession,
+    Session,
+    SqliteSession,
+)
 from mendari.core.decision import DecisionResult, kept_as_json
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.spec import Effect, Outcome
@@ -656,11 +663,20 @@ def test_a_chained_row_in_a_sibling_statement_is_caught(
     """Planted fault PF-8 (`tests/sim/planted.py`): the write's first chained row, the input
     hash key's epoch, sent in a statement of its own beside the others. Postgres runs it after
     the main statement, so its `seq` follows theirs: property 1 sees the chain's order, and
-    `verify` too. Unchanged, the same decision is written as main's path writes it."""
+    `verify` too. Unchanged, the same decision is written as main's path writes it. Since
+    ADR-0038 the list itself refuses a chained row outside its last insert (`_chain_last`),
+    and a second insert of one table (`_same_table`), before anything is sent; with both rules
+    lifted, the property still catches the fault."""
     if not POSTGRES_URL:
         pytest.skip("set MENDARI_TEST_DATABASE_URL to run the Postgres backend tests")
     assert written_alike("postgres", SEVERAL, base, tmp_path) == []
     WRITE_FAULTS["PF-8"](monkeypatch)
+    with pytest.raises(ValueError, match="a chain's rows are written by one insert"):
+        written_alike("postgres", SEVERAL, base, tmp_path)
+    monkeypatch.setattr(db_module, "_chain_last", lambda writes: None)
+    with pytest.raises(ValueError, match="one insert of a list writes audit_events"):
+        written_alike("postgres", SEVERAL, base, tmp_path)
+    monkeypatch.setattr(db_module, "_same_table", lambda writes: None)
     problems = written_alike("postgres", SEVERAL, base, tmp_path)
     assert "verify" in problems
     assert any(problem.startswith("seq order is not hash order") for problem in problems)
@@ -1263,6 +1279,9 @@ def test_at_db_commit_sent_a_write_larger_than_a_socket_takes_has_left_whole(
             db.commit_with([Insert("settings", ("name", "value"), (("large", large),))], "")
         with store._db.session(exclusive=False) as db:
             found = db.one("SELECT length(value) AS n FROM settings WHERE name = 'large'")
+    # Past `LOCK_WRITE_BYTES` on purpose, and counted as such (`_bytes_held`): forgiven here.
+    assert sum(BYTES_OVER.values()) == 1
+    BYTES_OVER.clear()
     assert statuses == ["committed"]
     assert found is not None and found["n"] == len(large)
 

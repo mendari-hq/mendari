@@ -51,6 +51,7 @@ from pydantic import Field
 
 from mendari.core import actions as proposals
 from mendari.errors import ProviderError, ProviderErrorCode
+from mendari.providers import upstream
 from mendari.providers.base import ProviderOutput
 from mendari.providers.composite import CompositeConfig, CompositeProvider
 from mendari.providers.signals import (
@@ -83,7 +84,8 @@ class CheckProvider(CompositeProvider):
         outputs: dict[str, ProviderOutput] = {first: self.ask(first, inputs)}
         failed: dict[str, ProviderErrorCode] = {}
         try:
-            outputs[second] = self.ask(second, inputs)
+            with upstream.checking():  # the second signal's own upstream key (ADR-0037, section 3)
+                outputs[second] = self.ask(second, inputs)
         except ProviderError as error:
             failed[second] = error.code
         answered, checking = outputs[first], outputs.get(second)

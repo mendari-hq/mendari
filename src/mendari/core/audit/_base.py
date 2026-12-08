@@ -206,9 +206,16 @@ class _Base(RateBuckets):
         )
 
     def _refuse_plaintext(self, db: _Session) -> None:
+        """`refuse_plaintext` in the caller's transaction: the database's mark read there, never
+        written (under `off` nothing marks it), so a session under the chain's lock writes no
+        `settings` row of the open's (`PROTECTED`, `KNOWN`)."""
         if self.phi.mode != "off":
             return
-        self._refuse_marked(self._protected_on(db) if self.protected is None else None)
+        if self.protected is None:
+            found = db.one("SELECT value FROM settings WHERE name = ?", (PROTECTED,))
+            self._refuse_marked(None if found is None else str(found["value"]))
+        else:
+            self._refuse_marked(None)
 
     def _refuse_marked(self, protected: str | None) -> None:
         """`_refuse_plaintext` with the database's mark already read in the caller's transaction

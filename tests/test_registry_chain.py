@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from mendari.cli import main
 from mendari.core.agent import load_agent
 from mendari.errors import HubError
-from mendari.hub.registry import RegistryStore, ReviewRequest, token_id
+from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore, ReviewRequest, token_id
 from tests.conftest import (
     FIXTURE_NAMESPACE,
     TRIAGE_DIR,
@@ -294,8 +294,8 @@ def test_the_registry_refuses_a_second_event_after_the_same_head(
         _write(
             db_target,
             "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, "
-            "writer) VALUES ('x', 'namespace.created', '{}', '2026-01-01', ?, ?, 2)",
-            ("0" * 64, "e" * 64),
+            "writer) VALUES ('x', 'namespace.created', '{}', '2026-01-01', ?, ?, ?)",
+            ("0" * 64, "e" * 64, REGISTRY_SCHEMA.version),
         )
 
 

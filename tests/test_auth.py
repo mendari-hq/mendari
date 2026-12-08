@@ -188,6 +188,7 @@ def test_signing_in_starts_a_session_with_the_mapped_role(app: TestClient, idp: 
     assert "path=/" in cookie and "domain" not in cookie
     assert "max-age" not in cookie and "expires" not in cookie  # ends with the browser too
     me = app.get("/api/auth/me").json()
+    assert me["principal"].pop("id").startswith("user:")  # opaque: release tokens' audience
     assert me["principal"] == {
         "kind": "user",
         "name": "Nurse Kim",
@@ -457,6 +458,9 @@ PUBLIC = {
     # bounded database read per instance whoever asks.
     ("GET", "/api/health/ready"),
     ("HEAD", "/api/health/ready"),
+    # The release key set (ADR-0037, section 4): public keys, which a runner fetches to check
+    # a release token, with no credential of its own.
+    ("GET", "/.well-known/mendari-release-keys"),
     ("GET", "/api/auth/me"),
     ("GET", "/favicon.ico"),
     ("GET", "/auth/login"),
@@ -626,6 +630,9 @@ ROUTE_SCOPE = {
     ("POST", "/api/agents/{namespace}/{name}/decide"): DECIDE,
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): DECIDE,
     ("POST", "/api/agents/{namespace}/{name}/actions"): DECIDE,  # authorizing an action
+    # An online action's start and its receipt (ADR-0037, section 5): its runner's, who decided.
+    ("POST", "/api/actions/{action_id}/start"): DECIDE,
+    ("POST", "/api/actions/{action_id}/receipt"): DECIDE,
     ("POST", "/cds-services/{service_id}"): DECIDE,
     ("POST", "/cds-services/{service_id}/feedback"): DECIDE,  # a card's feedback (LP-23f)
     ("POST", "/fhir/$decide"): DECIDE,

@@ -38,7 +38,11 @@ FUZZED: dict[str, str] = {
     "core/actions.py": CORE,
     "core/session_seal.py": CORE,
     "core/decision.py": CORE,
+    # An `Idempotency-Key` header, and a keyed request's body as its fingerprint reads it.
+    "core/idempotency.py": CORE,
     "core/telemetry.py": CORE,  # a request's `traceparent` header, and its method
+    # A release token a runner sends back, and the key set and introductions it is checked by.
+    "release_format.py": CORE,
     # What a FHIR, CDS Hooks, SMART or OpenID Connect party sends.
     "standards/fhir_structure.py": STANDARDS,
     "standards/fhir.py": STANDARDS,
@@ -110,6 +114,9 @@ AFTER: dict[str, str] = {
     "core/card.py": "core/agent.py",  # an agent's files, through the agent's own readers
     "providers/judge.py": "providers/llm.py",  # a model judge's answer is a model's
     "server/guard.py": "server/auth.py",  # a caller's credentials and scopes
+    "server/idempotency.py": "core/idempotency.py",  # a caller's key and a keyed body
+    "core/releases.py": "release_format.py",  # a release token's claims, once verified
+    "client/_releases.py": "release_format.py",  # a deployment's key set and its tokens
     "hub/sites.py": "hub/site_signing.py",  # a site's signed records
     "hub/site_evidence.py": "hub/site_reports.py",  # what is computed from its reports
     "hub/regression.py": "hub/evaluations.py",  # and from evaluation records
@@ -120,6 +127,7 @@ AFTER: dict[str, str] = {
 # every documented operation for what is there, for what is not, and with a value of its own in
 # each place a caller's can go (`tests/test_openapi_contract.py`).
 OVER_HTTP: tuple[str, ...] = (
+    "server/action_routes.py",
     "server/agent_routes.py",
     "server/app.py",
     "server/connection_routes.py",
@@ -173,6 +181,11 @@ OWN: tuple[str, ...] = (
     "core/audit/_machines.py",
     "core/audit/_notes.py",
     "core/audit/_operations.py",
+    # the stops' order (ADR-0037): the chain's own events and records (`_payload`,
+    # `_record_of`, `_instant` read their stored payloads, records and times)
+    "core/audit/_order.py",
+    # a replay (ADR-0037): the store's own record, events and notes, rebuilt as first answered
+    "core/audit/_replay.py",
     "core/audit/_reports.py",
     "core/audit/_retention.py",
     "core/audit/_review.py",
@@ -199,6 +212,7 @@ OWN: tuple[str, ...] = (
     "server/system.py",
     "server/vercel.py",
     "hub/client.py",  # a registry's answers: each archive and record through the parsers above
+    "client/_client.py",  # the deployment a runner names: its answers; tokens as AFTER says
     # An evaluation the operator runs, on datasets the operator names.
     "evals/__init__.py",
     "evals/behaviour_tests.py",
@@ -248,10 +262,12 @@ OWN: tuple[str, ...] = (
 # It takes nothing from outside the process: it computes on values already checked, renders
 # what the engine holds, or holds constants, errors and wiring.
 NO_INPUT: tuple[str, ...] = (
+    "providers/upstream.py",  # an upstream key, derived from a decision's ids and a counter
     "__init__.py",
     "errors.py",
     "parallel.py",
     "retrying.py",
+    "client/__init__.py",
     "core/__init__.py",
     "core/clock.py",
     "core/failpoints.py",

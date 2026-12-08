@@ -9,10 +9,10 @@ import base64
 import binascii
 import json
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
-from mendari.core.audit._base import _mark, _now, _record
+from mendari.core.audit._base import _now, _record
 from mendari.core.audit._chain import _Chain
 from mendari.core.audit._notes import _commitment
 from mendari.core.audit._schema import (
@@ -22,9 +22,83 @@ from mendari.core.audit._schema import (
     ROTATE_BATCH,
     ROTATION_TARGET,
 )
+from mendari.core.db import (
+    LOCK_WRITE_BYTES,
+    RESEAL_SPARE_BYTES,
+    Insert,
+    Read,
+    Update,
+    Write,
+    param_bytes,
+)
 from mendari.core.db import Session as _Session
 from mendari.core.phi import key_id, token_key
 from mendari.errors import MendariError, Unavailable
+
+# A value to re-seal: its row as read, its new values (its sealed columns', in order) and the
+# key ids its old values were opened with.
+_Change = tuple[Mapping[str, Any], tuple[Any, ...], Sequence[str]]
+# What a part's write may send beside its values: its chained event and its keys' marks.
+_PART_SPARE_BYTES = RESEAL_SPARE_BYTES
+
+
+def _parts(changes: Sequence[_Change], key: str) -> Iterator[list[_Change]]:
+    """A page of re-sealed values in parts each one write may send (`LOCK_WRITE_BYTES`, with
+    `_PART_SPARE_BYTES` for its event and marks), in order, one value at least: a value over
+    the bound alone is a part of its own, rotated alone rather than stalling the rotation
+    (notes/plans/e3-completion.md, section 2.8; its site is listed in `LOCK_EXEMPTIONS` where a
+    value can pass the bound). A change is sized as its write sends it: the row's `key` and its
+    new values, not the old values it was read with."""
+    part: list[_Change] = []
+    held = 0
+    for change in changes:
+        row, values, _ = change
+        size = param_bytes(row[key]) + sum(param_bytes(value) for value in values)
+        if part and held + size > LOCK_WRITE_BYTES - _PART_SPARE_BYTES:
+            yield part
+            part, held = [], 0
+        part.append(change)
+        held += size
+    if part:
+        yield part
+
+
+def _reseal_reads(
+    table: str, key: str, columns: tuple[str, ...], part: Sequence[_Change], to: str
+) -> list[Read]:
+    """A part's opening (ADR-0038, section 2.3): its rows' sealed columns, locked (`NOWAIT`),
+    and the marks of the keys its values were opened with, other than `to`, where any."""
+    ids = tuple(row[key] for row, _, _ in part)
+    reads = [
+        Read(
+            f"SELECT {key}, {', '.join(columns)} FROM {table} "
+            f"WHERE {key} IN ({', '.join('?' for _ in ids)})",
+            ids,
+            lock=True,
+        )
+    ]
+    keys = tuple(sorted({RETIRED + by for _, _, froms in part for by in froms if by != to}))
+    if keys:
+        marks = ", ".join("?" for _ in keys)
+        reads.append(Read(f"SELECT name FROM settings WHERE name IN ({marks})", keys))
+    return reads
+
+
+def _still(
+    db: _Session, key: str, columns: tuple[str, ...], part: Sequence[_Change], *, keys: bool
+) -> tuple[list[_Change], set[str]]:
+    """The values of a part whose rows the opening found as they were read (the rows locked
+    from then to its commit, so the write needs no compare-and-set), and the marks it found
+    (`keys`: it read some)."""
+    found = {row[key]: row for row in db.found[0]}
+    still = [
+        change
+        for change in part
+        if change[0][key] in found
+        and all(found[change[0][key]][column] == change[0][column] for column in columns)
+    ]
+    marked = {str(row["name"]) for row in db.found[1]} if keys else set()
+    return still, marked
 
 
 class _Rotation(_Chain):
@@ -32,19 +106,22 @@ class _Rotation(_Chain):
     # The PHI key: `rotate_phi` re-seals under the current key what is sealed under another
     # (kept inputs, their details, notes); `phi_check` proves, read-only, that everything opens
     # with the current key alone before the read keys are dropped. Chained records are never
-    # touched. The input hash key needs no rotation: each hash names its key (`_mark_hash_epoch`).
+    # touched. The input hash key needs no rotation: each hash names its key (`_epoch_marked`).
 
     def rotate_phi(self, *, to: str, batch: int = ROTATE_BATCH) -> dict[str, Any]:
         """Re-seal under the current PHI key every kept input, its details and every note sealed
         under another key (`mendari phi rotate`). `to` is the current key's id, as the operator
         read it off `/api/health` (`phi_keys.current`): a run whose key is another refuses, and so
         does one to a key an earlier rotation retired. Values are read in pages by
-        id, opened with the ring and re-sealed outside the chain lock, then written in a short
-        exclusive session that changes a value only if it is still what was read
-        (compare-and-set) and chains one `phi.rotated` with what it changed; the keys values moved
-        off are marked retired in that session, so nothing seals with them here again. An
-        interrupted run is run again: what is done stays done. A value no key opens is left as
-        it is and listed in `unopenable` (a missing read key, or a value to erase)."""
+        id, opened with the ring and re-sealed outside the chain lock, then written in parts
+        (`_parts`), each a short exclusive session whose opening locks its rows (`NOWAIT`,
+        ADR-0038) and compares them with what was read: only a value still as read is changed,
+        in one write sent with its COMMIT that chains one `phi.rotated` with what it changed; the
+        keys values moved off are marked retired in that write, so nothing seals with them here
+        again. A row another transaction holds ends the run at once with `StoreBusy` (`row`),
+        never waited for, and nothing retries it here. An interrupted or refused run is run
+        again: what is done stays done. A value no key opens is left as it is and listed in
+        `unopenable` (a missing read key, or a value to erase)."""
         if self.phi.mode != "encrypt":
             raise MendariError("a PHI key rotation runs under MENDARI_PHI_MODE=encrypt")
         if batch < 1:
@@ -57,16 +134,30 @@ class _Rotation(_Chain):
             )
         if not self.protected:
             raise MendariError("this database was never kept under PHI mode hash or encrypt")
-        with self._db.session(exclusive=True) as db:
-            if db.one("SELECT name FROM settings WHERE name = ?", (RETIRED + to,)):
+        # Whether the key was retired, and the target's row, locked (ADR-0038, point 5,
+        # release N: `NOWAIT` under the chain's lock), in the opening; the target set as the
+        # session's last step, sent with its COMMIT.
+        reads = [
+            Read("SELECT name FROM settings WHERE name = ?", (RETIRED + to,)),
+            Read("SELECT value FROM settings WHERE name = ?", (ROTATION_TARGET,), lock=True),
+        ]
+        with self._db.session(exclusive=True, reads=reads) as db:
+            retired, _target = db.found
+            if retired:
                 raise MendariError(
                     f"key {to} was retired by an earlier rotation: make a new key and rotate to "
                     "it (docs/deploying-with-phi.md, Rotating the keys)"
                 )
-            db.all(
-                "INSERT INTO settings (name, value) VALUES (?, ?) "
-                "ON CONFLICT (name) DO UPDATE SET value = excluded.value",
-                (ROTATION_TARGET, to),
+            db.commit_with(
+                [
+                    Insert(
+                        "settings",
+                        ("name", "value"),
+                        ((ROTATION_TARGET, to),),
+                        "ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                    )
+                ],
+                "",
             )
         summary: dict[str, Any] = {
             "to": to,
@@ -99,7 +190,7 @@ class _Rotation(_Chain):
             if not rows:
                 return
             after = rows[-1]["decision_id"]
-            changes = []
+            changes: list[Any] = []
             for row in rows:
                 decision_id = row["decision_id"]
                 try:
@@ -123,27 +214,34 @@ class _Rotation(_Chain):
                 self._apply_inputs(changes, summary)
 
     def _apply_inputs(self, changes: list[Any], summary: dict[str, Any]) -> None:
-        moved: Counter[str] = Counter()
-        inputs = details = 0
-        with self._db.session(exclusive=True) as db:
-            for row, cipher, sealed_details, froms in changes:
-                same = "details IS NULL" if row["details"] is None else "details = ?"
-                old = () if row["details"] is None else (row["details"],)
-                done = db.all(
-                    "UPDATE decision_inputs SET ciphertext = ?, details = ? "
-                    f"WHERE decision_id = ? AND ciphertext = ? AND {same} RETURNING decision_id",
-                    (cipher, sealed_details, row["decision_id"], row["ciphertext"], *old),
+        """A page of re-sealed inputs, a part at a time (`_parts`): each part's rows locked in its
+        opening (`NOWAIT`), compared there with what was read, and the new values of those still
+        as read written with the part's `phi.rotated` in one write sent with its COMMIT
+        (ADR-0038)."""
+        columns = ("ciphertext", "details")
+        to = summary["to"]
+        for part in _parts(
+            [(row, (cipher, details), froms) for row, cipher, details, froms in changes],
+            "decision_id",
+        ):
+            reads = _reseal_reads("decision_inputs", "decision_id", columns, part, to)
+            with self._db.session(exclusive=True, reads=reads) as db:
+                # Neither erased, purged nor re-sealed since it was read.
+                still, marked = _still(db, "decision_id", columns, part, keys=len(reads) > 1)
+                if not still:
+                    continue
+                inputs = len(still)
+                details = sum(values[1] is not None for _, values, _ in still)
+                rows = tuple((row["decision_id"], *values) for row, values, _ in still)
+                written = Update("decision_inputs", ("decision_id",), columns, rows)
+                moved, marks = self._chain_rotation(
+                    db, still, to, marked, inputs=inputs, details=details
                 )
-                if done:  # still what was read: neither erased, purged nor re-sealed since
-                    inputs += 1
-                    details += sealed_details is not None
-                    moved.update(froms)
-            if inputs:
-                self._chain_rotation(db, moved, summary["to"], inputs=inputs, details=details)
-        summary["inputs"] += inputs
-        summary["details"] += details
-        summary["from"].update(moved)
-        summary["batches"] += bool(inputs)
+                db.commit_with([written, *marks], "")
+            summary["inputs"] += inputs
+            summary["details"] += details
+            summary["from"].update(moved)
+            summary["batches"] += 1
 
     def _rotate_notes(self, prefix: str, batch: int, summary: dict[str, Any]) -> None:
         after = ""
@@ -158,7 +256,7 @@ class _Rotation(_Chain):
             if not rows:
                 return
             after = rows[-1]["id"]
-            changes = []
+            changes: list[_Change] = []
             for row in rows:
                 try:
                     body, opened = self.phi.open(
@@ -172,25 +270,24 @@ class _Rotation(_Chain):
                     )
                     continue
                 sealed = self.phi.seal("note", body, row["id"], row["decision_id"])
-                changes.append((row, sealed, opened))
+                changes.append((row, (sealed,), (opened,)))
             if not changes:
                 continue
-            moved: Counter[str] = Counter()
-            notes = 0
-            with self._db.session(exclusive=True) as db:
-                for row, sealed, opened in changes:
-                    done = db.all(
-                        "UPDATE notes SET sealed = ? WHERE id = ? AND sealed = ? RETURNING id",
-                        (sealed, row["id"], row["sealed"]),
-                    )
-                    if done:  # neither erased nor re-sealed since it was read
-                        notes += 1
-                        moved[opened] += 1
-                if notes:
-                    self._chain_rotation(db, moved, summary["to"], notes=notes)
-            summary["notes"] += notes
-            summary["from"].update(moved)
-            summary["batches"] += bool(notes)
+            to = summary["to"]
+            for part in _parts(changes, "id"):
+                reads = _reseal_reads("notes", "id", ("sealed",), part, to)
+                with self._db.session(exclusive=True, reads=reads) as db:
+                    # Neither erased nor re-sealed since it was read.
+                    still, marked = _still(db, "id", ("sealed",), part, keys=len(reads) > 1)
+                    if not still:
+                        continue
+                    rows = tuple((row["id"], *values) for row, values, _ in still)
+                    written = Update("notes", ("id",), ("sealed",), rows)
+                    moved, marks = self._chain_rotation(db, still, to, marked, notes=len(still))
+                    db.commit_with([written, *marks], "")
+                summary["notes"] += len(still)
+                summary["from"].update(moved)
+                summary["batches"] += 1
 
     def _rotate_datasets(self, prefix: str, batch: int, summary: dict[str, Any]) -> None:
         """An agent store's datasets sealed under another key (LP-20g), re-sealed as notes are."""
@@ -205,7 +302,7 @@ class _Rotation(_Chain):
             if not rows:
                 return
             after = rows[-1]["id"]
-            changes = []
+            changes: list[_Change] = []
             for row in rows:
                 try:
                     text, opened = self.phi.open("dataset", row["data"], row["id"])
@@ -216,24 +313,23 @@ class _Rotation(_Chain):
                         {"kind": "dataset", "id": row["id"], "key": token_key(row["data"])}
                     )
                     continue
-                changes.append((row, self.phi.seal("dataset", text, row["id"]), opened))
+                changes.append((row, (self.phi.seal("dataset", text, row["id"]),), (opened,)))
             if not changes:
                 continue
-            moved: Counter[str] = Counter()
-            datasets = 0
-            with self._db.session(exclusive=True) as db:
-                for row, sealed, opened in changes:
-                    if db.all(
-                        "UPDATE store_datasets SET data = ? WHERE id = ? AND data = ? RETURNING id",
-                        (sealed, row["id"], row["data"]),
-                    ):
-                        datasets += 1
-                        moved[opened] += 1
-                if datasets:
-                    self._chain_rotation(db, moved, summary["to"], datasets=datasets)
-            summary["datasets"] = summary.get("datasets", 0) + datasets
-            summary["from"].update(moved)
-            summary["batches"] += bool(datasets)
+            to = summary["to"]
+            for part in _parts(changes, "id"):
+                reads = _reseal_reads("store_datasets", "id", ("data",), part, to)
+                with self._db.session(exclusive=True, reads=reads) as db:
+                    still, marked = _still(db, "id", ("data",), part, keys=len(reads) > 1)
+                    if not still:
+                        continue
+                    rows = tuple((row["id"], *values) for row, values, _ in still)
+                    written = Update("store_datasets", ("id",), ("data",), rows)
+                    moved, marks = self._chain_rotation(db, still, to, marked, datasets=len(still))
+                    db.commit_with([written, *marks], "")
+                summary["datasets"] = summary.get("datasets", 0) + len(still)
+                summary["from"].update(moved)
+                summary["batches"] += 1
 
     def _rotate_connections(self, prefix: str, batch: int, summary: dict[str, Any]) -> None:
         """Agents' connection tokens sealed under another key (ADR-0021), re-sealed as notes
@@ -249,7 +345,7 @@ class _Rotation(_Chain):
             if not rows:
                 return
             after = rows[-1]["id"]
-            changes = []
+            changes: list[_Change] = []
             for row in rows:
                 ids = (str(row["id"]), str(row["org"]), str(row["agent_id"]))
                 try:
@@ -261,25 +357,26 @@ class _Rotation(_Chain):
                         {"kind": "connection", "id": row["id"], "key": token_key(row["token"])}
                     )
                     continue
-                changes.append((row, self.phi.seal("connection", token, *ids), opened))
+                changes.append((row, (self.phi.seal("connection", token, *ids),), (opened,)))
             if not changes:
                 continue
-            moved: Counter[str] = Counter()
-            connections = 0
-            with self._db.session(exclusive=True) as db:
-                for row, sealed, opened in changes:
-                    if db.all(
-                        "UPDATE agent_connections SET token = ? WHERE id = ? AND token = ? "
-                        "RETURNING id",
-                        (sealed, row["id"], row["token"]),
-                    ):  # neither replaced nor cleared since it was read
-                        connections += 1
-                        moved[opened] += 1
-                if connections:
-                    self._chain_rotation(db, moved, summary["to"], connections=connections)
-            summary["connections"] = summary.get("connections", 0) + connections
-            summary["from"].update(moved)
-            summary["batches"] += bool(connections)
+            to = summary["to"]
+            for part in _parts(changes, "id"):
+                reads = _reseal_reads("agent_connections", "id", ("token",), part, to)
+                with self._db.session(exclusive=True, reads=reads) as db:
+                    # Neither replaced nor cleared since it was read.
+                    still, marked = _still(db, "id", ("token",), part, keys=len(reads) > 1)
+                    if not still:
+                        continue
+                    rows = tuple((row["id"], *values) for row, values, _ in still)
+                    written = Update("agent_connections", ("id",), ("token",), rows)
+                    moved, marks = self._chain_rotation(
+                        db, still, to, marked, connections=len(still)
+                    )
+                    db.commit_with([written, *marks], "")
+                summary["connections"] = summary.get("connections", 0) + len(still)
+                summary["from"].update(moved)
+                summary["batches"] += 1
 
     def _rotate_written(self, prefix: str, batch: int, summary: dict[str, Any]) -> None:
         """Written outputs a grading round keeps, sealed under another key (ADR-0025), re-sealed
@@ -295,7 +392,7 @@ class _Rotation(_Chain):
             if not rows:
                 return
             after = rows[-1]["id"]
-            changes = []
+            changes: list[_Change] = []
             for row in rows:
                 try:
                     body, opened = self.phi.open("written", row["body"], row["id"])
@@ -306,30 +403,31 @@ class _Rotation(_Chain):
                         {"kind": "written", "id": row["id"], "key": token_key(row["body"])}
                     )
                     continue
-                changes.append((row, self.phi.seal("written", body, row["id"]), opened))
+                changes.append((row, (self.phi.seal("written", body, row["id"]),), (opened,)))
             if not changes:
                 continue
-            moved: Counter[str] = Counter()
-            written = 0
-            with self._db.session(exclusive=True) as db:
-                for row, sealed, opened in changes:
-                    if db.all(
-                        "UPDATE written_items SET body = ? WHERE id = ? AND body = ? RETURNING id",
-                        (sealed, row["id"], row["body"]),
-                    ):  # neither erased nor re-sealed since it was read
-                        written += 1
-                        moved[opened] += 1
-                if written:
-                    self._chain_rotation(db, moved, summary["to"], written=written)
-            summary["written"] = summary.get("written", 0) + written
-            summary["from"].update(moved)
-            summary["batches"] += bool(written)
+            to = summary["to"]
+            for part in _parts(changes, "id"):
+                reads = _reseal_reads("written_items", "id", ("body",), part, to)
+                with self._db.session(exclusive=True, reads=reads) as db:
+                    # Neither erased nor re-sealed since it was read.
+                    still, marked = _still(db, "id", ("body",), part, keys=len(reads) > 1)
+                    if not still:
+                        continue
+                    rows = tuple((row["id"], *values) for row, values, _ in still)
+                    resealed = Update("written_items", ("id",), ("body",), rows)
+                    moved, marks = self._chain_rotation(db, still, to, marked, written=len(still))
+                    db.commit_with([resealed, *marks], "")
+                summary["written"] = summary.get("written", 0) + len(still)
+                summary["from"].update(moved)
+                summary["batches"] += 1
 
     def _chain_rotation(
         self,
         db: _Session,
-        moved: Counter[str],
+        still: Sequence[_Change],
         to: str,
+        marked: set[str],
         *,
         inputs: int = 0,
         details: int = 0,
@@ -337,12 +435,15 @@ class _Rotation(_Chain):
         datasets: int = 0,
         connections: int = 0,
         written: int = 0,
-    ) -> None:
-        """One batch's chained event (`phi.rotated`: key ids and counts, never a key), and the
-        keys it moved values off marked retired."""
-        for retired in moved:
-            if retired != to:
-                _mark(db, RETIRED + retired, _now())
+    ) -> tuple[Counter[str], list[Write]]:
+        """One part's chained event (`phi.rotated`: key ids and counts, never a key), from the
+        values re-sealed (`still`); the keys it moved values off, and the marks of those retired
+        that the opening did not find marked (`marked`), each a `settings` row whose first value
+        stays, written with the part."""
+        moved: Counter[str] = Counter(by for _, _, froms in still for by in froms)
+        retired = [(RETIRED + key, _now()) for key in moved if key != to]
+        fresh = tuple(row for row in retired if row[0] not in marked)
+        marks: list[Write] = [Insert("settings", ("name", "value"), fresh)] if fresh else []
         payload = {
             "to": to,
             "from": dict(sorted(moved.items())),
@@ -354,6 +455,7 @@ class _Rotation(_Chain):
             **({"written": written} if written else {}),
         }
         self._append(db, KEYS_CHAIN, "phi.rotated", payload)
+        return moved, marks
 
     def phi_check(self, *, batch: int = 500) -> dict[str, Any]:
         """Reads only (`mendari phi rotate --check`, on a store opened with `marks=False`): whether

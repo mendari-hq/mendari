@@ -126,8 +126,10 @@ def test_every_deployment_gives_a_stop_its_wait_its_drain_and_ten_seconds_more()
 
 
 def bounded_settings() -> dict[str, str]:
-    """ADR-0029's ten settings and the default of each, from the code that reads them: a wait in
-    seconds, a size, a count; the share of the work at once is half of it."""
+    """ADR-0029's ten settings, ADR-0036's pool of counters and ADR-0038's unchained pool, and the
+    default of each, from the
+    code that reads them: a wait in seconds, a size, a count; the share of the work at once is
+    half of it."""
     bounds = Bounds()
     return {
         "MENDARI_DB_LOCK_WAIT_S": f"{bounds.lock_s:g}",
@@ -136,6 +138,8 @@ def bounded_settings() -> dict[str, str]:
         "MENDARI_DB_CONNECT_WAIT_S": f"{bounds.connect_s:g}",
         "MENDARI_DB_POOL": str(bounds.readers),
         "MENDARI_DB_WRITERS": str(bounds.writers),
+        "MENDARI_DB_COUNTERS": str(bounds.counters),
+        "MENDARI_DB_UNCHAINED": str(bounds.unchained),
         "MENDARI_THREADS": str(settings.DEFAULT_THREADS),
         "MENDARI_MAX_DECISIONS": str(settings.DEFAULT_MAX_DECISIONS),
         "MENDARI_MAX_DECISIONS_PER_ORG": str(settings.DEFAULT_MAX_DECISIONS // 2),
@@ -817,6 +821,23 @@ def test_the_daily_jobs_ask_a_busy_engine_again_then_say_it_failed(tmp_path: Pat
     ran = other.run("once")
     assert ran.returncode == 1 and other.asked().count("GET /api/internal/monitor ok") == 1
     assert other.sleeps() == []
+
+
+@posix
+def test_a_retention_whose_store_files_failed_says_which_part_failed(tmp_path: Path) -> None:
+    """The engine's retention answers `store_files` `"failed"` when the kept inputs were purged
+    and the agent store's unnamed files were not (`server/scheduled_routes.py`): the jobs say the
+    inputs were deleted and name the store's files as what failed."""
+    jobs = Jobs(tmp_path)
+    (jobs.answers / "_api_internal_retention").write_text(
+        '{"inputs":1,"notes":0,"store_files":"failed"}'
+    )
+    ran = jobs.run("once")
+    assert ran.returncode == 1 and jobs.status() == "failed"
+    assert "retention: kept inputs and notes past their retention were deleted" in ran.stdout
+    assert "the agent store's unnamed files were not deleted" in ran.stderr
+    assert "kept inputs past their retention were not deleted" not in ran.stderr
+    assert jobs.asked() == EVERY_JOB  # the other jobs ran
 
 
 @posix
@@ -1889,3 +1910,22 @@ def test_a_rollback_names_the_noted_backup_when_the_newer_version_was_built_agai
     site.write_settings(rebuilt, before)
     other = site.run("rollback")
     assert "<the backup the upgrade made>" in other.stderr and KEPT not in other.stderr
+
+
+def test_the_release_keys_settings_are_in_both_settings_tables() -> None:
+    """The four settings of the release key (ADR-0037, section 4, point 5; read by
+    `settings.release_settings`) each have their row in the operations guide's settings table,
+    and the install guide's row for the key names the other three."""
+    names = (
+        settings.RELEASE_KEY,
+        settings.RELEASE_NEXT_KEY,
+        settings.RELEASE_PREVIOUS_KEYS,
+        settings.RELEASE_TTL_S,
+    )
+    guide = (ROOT / "docs" / "deploying-with-phi.md").read_text()
+    rows = set(re.findall(r"(?m)^\| `(MENDARI_RELEASE_[A-Z_]+)` \|", guide))
+    assert rows == set(names)
+    install = (ROOT / "docs" / "guides" / "install-at-your-site.md").read_text()
+    first = f"| `{settings.RELEASE_KEY}`"
+    (row,) = [line for line in install.splitlines() if line.startswith(first)]
+    assert all(f"`{name}`" in row for name in names)

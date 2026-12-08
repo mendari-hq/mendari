@@ -431,6 +431,9 @@ CONSTANTS: dict[str, Any] = {
         "since its arguments can hold free text."
     ),
     "mendari.core.policy.Review": Literal["none", "pending", "confirmed", "overridden"],
+    # The effects checked online (ADR-0037, section 4, point 3): sent to someone, or placed.
+    "mendari.core.policy.ONLINE_EFFECTS": frozenset({Effect.CONTACT, Effect.ORDER}),
+    "mendari.core.policy.Check": Literal["online", "offline"],
     "mendari.core.workflow_runs.MAX_AFTER": 16,
     "mendari.core.workflow_runs.MAX_RUN": 200,
     "mendari.core.workflow_runs.MAX_SAID": 3,

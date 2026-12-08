@@ -713,6 +713,10 @@ EXPECTED_CLASSES = {
     ("POST", "/api/agents/{namespace}/{name}/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/fhir/decide"): "decide",
     ("POST", "/api/agents/{namespace}/{name}/actions"): "decide",  # authorizing an action
+    # An online action's start and its receipt (ADR-0037, section 5): its runner's, at the pace
+    # of what it decides.
+    ("POST", "/api/actions/{action_id}/start"): "decide",
+    ("POST", "/api/actions/{action_id}/receipt"): "decide",
     ("POST", "/cds-services/{service_id}"): "decide",
     ("POST", "/cds-services/{service_id}/feedback"): "decide",  # a card's feedback (LP-23f)
     ("POST", "/fhir/$decide"): "decide",
@@ -1445,6 +1449,9 @@ def test_only_what_decides_counts_against_the_cap(
         ("POST", "/api/notice/acknowledge"),
         # Authorizing an action for a decision already made and counted: no new decision.
         ("POST", "/api/agents/{namespace}/{name}/actions"),
+        # Starting an action released for it, and reporting what it did (ADR-0037): likewise.
+        ("POST", "/api/actions/{action_id}/start"),
+        ("POST", "/api/actions/{action_id}/receipt"),
         ("POST", "/cds-services/{service_id}/feedback"),
     }
     counted = {r for r in deciding if DailyCap.counts(r[0], re.sub(r"\{[^}]+\}", "x", r[1]))}

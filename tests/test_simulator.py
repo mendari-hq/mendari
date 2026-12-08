@@ -8,12 +8,13 @@
 - **A seed is a run.** The same seed gives the same hand-overs, the same operations and
   answers, the same chain to the byte and the same latencies, twice on SQLite, twice on
   Postgres, and on one as on the other (`tests/sim/seeds.json`, `replay`).
-- **The three live hold faults of 0.3.0** (ADR-0031), each found from a committed seed, on both
-  databases, by `check_hold_order` on the run's chain: a decision automated past a hold set
-  while it was being made; an action released on a decision's own word past such a hold; a
-  decision automated on one instance within the seconds it keeps what it read, past a hold
-  set on another. Wave E4 closes them: each of these tests then finds nothing, and is turned
-  to say so.
+- **The hold faults of 0.3.0** (ADR-0031), each made from a committed seed, on both
+  databases: a decision automated past a hold set while it was being made; an action released
+  on a decision's own word past such a hold; a decision automated on one instance within the
+  seconds it keeps what it read, past a hold set on another; and one begun on the instance
+  that set the hold before it forgot. Wave E4's phase 1 closed them (ADR-0037): each seed
+  still makes its race, and finds nothing (`check_stop_order`, the product's, passes the
+  chain).
 - **What a run can meet**: a crash, which ends every operation of its instance and keeps what
   had committed; a commit that ran out of time, tried again on the run's clock; a commit that
   failed, which keeps nothing.
@@ -32,17 +33,18 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore
+from mendari.core.audit._order import check_stop_order
 from mendari.server.serving import HOLD_SECONDS
 from tests.conftest import ROOT
-from tests.sim.reference_model import check_hold_order
 from tests.sim.review_machine import versions
 from tests.sim.scheduler import BEGAN_S, EPOCH, Scheduler, Stuck
-from tests.sim.simulator import PLANS, Plan, Reader, Run, run_on, simulate
+from tests.sim.simulator import PLANS, Op, Plan, Reader, Run, run_on, simulate
 
 SEEDS = json.loads((ROOT / "tests" / "sim" / "seeds.json").read_text())
 BACKENDS = ["sqlite", "postgres"]
-# What no run of unchanged code finds: only a hold passed is live in 0.3.0.
-NEVER = ("verify", "kept", "model", "error", "stuck")
+# What no run of unchanged code finds. A hold passed was live in 0.3.0, until ADR-0037's
+# phase 1 closed it: no run finds one either now.
+NEVER = ("verify", "kept", "model", "error", "stuck", "hold passed", "hold order")
 
 
 class Boom(Exception):
@@ -287,87 +289,74 @@ def test_the_replayed_runs_meet_what_a_deployment_meets(
     assert any(op.crashed and op.committed is not None for op in ops)  # an answer dropped
     assert {op.instance for op in ops} == {"i0", "i1"}
     assert {op.kind for op in ops} >= {"decide", "decide_after", "ask", "hold", "lift", "review"}
-    assert any(run.found("hold passed") for run in runs)
+    assert not any(run.found("hold passed", "hold order") for run in runs)  # closed (E4)
 
 
-# -- the three live hold faults of 0.3.0 ---------------------------------------------------------
+# -- the hold faults of 0.3.0, closed (ADR-0037, phase 1) ---------------------------------------
 
 
-def passed(run: Run) -> Any:
-    """The first hold the run's chain shows passed: `check_hold_order` raises there."""
-    with pytest.raises(AssertionError) as raised:
-        check_hold_order(run.events, run.rows)
-    first = run.passages()[0]
-    assert raised.value.args[0]["seq"] == first.seq
-    assert first.op is not None and first.hold is not None
-    assert run.found("hold order") and run.found("hold passed") and run.found(*NEVER) == []
-    return first
+def in_flight(op: Op, hold: Op) -> bool:
+    """`op` read the holds before `hold` was committed, and was committed after it."""
+    return (
+        op.began is not None
+        and hold.committed is not None
+        and op.committed is not None
+        and op.began <= hold.committed < op.committed
+    )
 
 
-@pytest.mark.parametrize("kind", BACKENDS)
-def test_a_decision_is_automated_past_a_hold_set_while_it_was_made(
-    kind: str, folders: list[Path], tmp_path: Path
-) -> None:
-    """`Decision.decide` reads whether automation is held before its record takes the chain's
-    lock: a hold committed in between is passed. One instance, which keeps nothing it read."""
-    run = ran(kind, tmp_path, folders, SEEDS["hold_faults"]["decide"])
-    first = passed(run)
-    assert first.what == "decision" and first.in_flight and not first.across
-    assert not run.plan.served and run.plan.instances == 1
-    # It began before the hold was committed, and was recorded, automated, after it.
-    assert first.op.began <= first.hold.committed < first.op.committed
-    assert run.rows[first.op.ids["decision"]]["outcome"] == "AUTO"
-
-
-@pytest.mark.parametrize("kind", BACKENDS)
-def test_an_action_is_released_past_a_hold_set_while_it_was_asked_for(
-    kind: str, folders: list[Path], tmp_path: Path
-) -> None:
-    """`Decision.authorize_action` reads whether automation is stopped before its session
-    takes the chain's lock: an automated decision's action is released on the decision's own
-    word after a hold was committed."""
-    run = ran(kind, tmp_path, folders, SEEDS["hold_faults"]["authorize"])
-    first = passed(run)
-    assert first.what == "action" and first.in_flight and not first.across
-    assert first.op.kind == "ask_released" and not run.plan.served
-    assert first.op.began <= first.hold.committed < first.op.committed
-    assert first.op.answer["disposition"] == "released" and first.op.answer["reason"] == "automated"
-
-
-@pytest.mark.parametrize("kind", BACKENDS)
-def test_a_decision_is_automated_past_a_hold_set_on_another_instance(
-    kind: str, folders: list[Path], tmp_path: Path
-) -> None:
-    """A served instance keeps what it read of the holds for `HOLD_SECONDS`: a decision it
-    begins after another instance committed a hold is automated all the same."""
-    run = ran(kind, tmp_path, folders, SEEDS["hold_faults"]["cache"])
-    first = passed(run)
-    assert first.what == "decision" and first.across and not first.in_flight
-    assert run.plan.served and run.plan.instances == 2
-    # No read of its own can explain it: the hold was committed before it began, and less
-    # long before than an instance keeps what it read.
-    assert 0 < first.op.began - first.hold.committed < HOLD_SECONDS * 1000
-    # With one worker an instance, a hold an instance set itself is never passed there.
-    assert all(passage.across or passage.in_flight for passage in run.passages())
+def raced(run: Run, fault: str) -> list[tuple[Op, Op]]:
+    """Each (operation, hold) of the run in the window `fault` names: what the seed made
+    happen, and what was passed in 0.3.0. `decide` and `authorize`: begun before the hold was
+    committed, committed after it (a decision, or an action asked of an automated one).
+    `cache`: begun on the other instance within `HOLD_SECONDS` after the hold was committed.
+    `forgetting`: begun on the hold's own instance after it was committed and before the
+    operation that set it was done."""
+    holds = [op for op in run.ops if op.kind == "hold" and op.committed is not None]
+    found = []
+    for op in run.ops:
+        if op.committed is None or op.kind not in ("decide", "ask_released"):
+            continue
+        for hold in holds:
+            began, committed = op.began, hold.committed
+            assert committed is not None
+            if began is None or op.committed <= committed:
+                continue
+            if fault in ("decide", "authorize"):
+                kind = "decide" if fault == "decide" else "ask_released"
+                hit = op.kind == kind and in_flight(op, hold)
+            elif fault == "cache":
+                hit = op.instance != hold.instance and 0 < began - committed < HOLD_SECONDS * 1000
+            else:
+                hit = (
+                    op.instance == hold.instance
+                    and hold.ended is not None
+                    and committed < began <= hold.ended
+                )
+            if hit:
+                found.append((op, hold))
+    return found
 
 
 @pytest.mark.parametrize("kind", BACKENDS)
-def test_a_decision_is_automated_past_a_hold_its_own_instance_has_not_yet_forgotten(
-    kind: str, folders: list[Path], tmp_path: Path
+@pytest.mark.parametrize("fault", ["decide", "authorize", "cache", "forgetting"])
+def test_each_hold_fault_of_0_3_0_now_finds_nothing(
+    kind: str, fault: str, folders: list[Path], tmp_path: Path
 ) -> None:
-    """What building the simulator found beside the three (ADR-0031): the route that sets a
-    hold commits it and only then has its instance forget what it kept of the holds. A
-    decision another request begins on that same instance in between is automated past the
-    hold: the same kept look-up, where "a hold set here takes effect at once" was said."""
-    run = ran(kind, tmp_path, folders, SEEDS["hold_faults"]["forgetting"])
-    first = passed(run)
-    assert first.what == "decision" and not first.across and not first.in_flight
-    assert run.plan.served and run.plan.workers > run.plan.instances
-    # It began after the hold was committed and before the operation that set it was done:
-    # once that instance has forgotten, a hold it set is seen there.
-    assert first.hold.committed < first.op.began <= first.hold.ended
-    assert first.unforgotten
-    assert all(found.across or found.in_flight or found.unforgotten for found in run.passages())
+    """The four windows of 0.3.0 (ADR-0031; ADR-0037, Context): a decision automated past a
+    hold set while it was made (`decide`); an action released on a decision's own word past
+    such a hold (`authorize`); a decision automated on one instance within the seconds it keeps
+    what it read, past a hold set on another (`cache`); and one begun on the instance that set
+    the hold before it forgot what it kept (`forgetting`). Each committed seed still makes its
+    race, and now finds nothing: the stops are read under the chain's lock, so whatever a
+    decision read before, its write is capped where a hold covers it (`check_stop_order`
+    passes the chain, and every operation in the window went to a person)."""
+    run = ran(kind, tmp_path, folders, SEEDS["hold_faults"][fault])
+    assert run.findings == [], run.findings
+    assert check_stop_order(run.events, run.rows) == []
+    assert run.passages() == []
+    assert raced(run, fault), f"the seed no longer makes the {fault} race"
+    assert run.plan.served is (fault in ("cache", "forgetting"))
 
 
 # -- what a run can meet -------------------------------------------------------------------------

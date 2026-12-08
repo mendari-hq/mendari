@@ -467,7 +467,7 @@ def test_a_decision_recorded_at_mark_2_joins_a_workflow_run_once_migrated(
         store.record(first, message("refill please"))
     downgrade(db_target, "engine", to=2)
     with AuditStore(db_target, migrate=True) as migrated:
-        assert migrated.migrated == (2, 3)
+        assert migrated.migrated == (2, 4)
         stored_first = migrated.get(first.id)
         assert stored_first is not None
         assert stored_first["agent_digest"] is None

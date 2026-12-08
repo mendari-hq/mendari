@@ -43,6 +43,7 @@ passed on."""
 from __future__ import annotations
 
 import os
+import secrets
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -61,6 +62,7 @@ from mendari.core.connections import (
 from mendari.core.spec import is_agent_id
 from mendari.errors import MendariError, ProviderError, Unavailable
 from mendari.evals.behaviour_tests import load_cases
+from mendari.providers import upstream
 from mendari.providers.agent import ENDPOINT_ENV, AgentProvider
 from mendari.providers.base import measuring
 from mendari.providers.deadline import decision_deadline
@@ -412,7 +414,9 @@ def add_connection_routes(
         # connection or the allow-list, a stop, a daily count, its connections or its host, its
         # egress, its own account or keys: ADR-0029, point 4) says nothing of the service: the
         # check is refused with what to do (`Unavailable`), never "it could not answer".
-        with measuring() as run:
+        # The check's own upstream scope (ADR-0037, section 3): a retry of one of its calls
+        # sends the key it sent; another check is another, its purpose.
+        with measuring() as run, upstream.scoped(upstream.check_scope(check_id())):
             checked = [_checked(leaf, inputs) for leaf in leaves]
         cut = run.cut_short()
         if cut is not None:
@@ -426,6 +430,11 @@ def add_connection_routes(
             ids=[agent_id],
         )
         return {"agent_id": agent_id, "ok": passed, "example": case, "checked": checked}
+
+
+def check_id() -> str:
+    """A connection check's id, drawn for each check: its upstream scope's."""
+    return secrets.token_hex(16)
 
 
 def _example(agent: Agent) -> tuple[str, dict[str, Any]] | None:

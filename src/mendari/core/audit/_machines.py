@@ -24,6 +24,7 @@ from mendari.core.audit._schema import (
     MACHINE_ROLES,
     SUBJECT_TABLES,
 )
+from mendari.core.db import Delete, Insert, Read, Update, Write
 from mendari.core.db import Session as _Session
 from mendari.errors import AuthError
 
@@ -50,8 +51,8 @@ class _Machines(_Chain):
         caller has checked them, server/scopes.py) narrow the role; None keeps the role's.
         `preset` labels the integration path it was made for (server/presets.py, checked by the
         caller); a label only: never read when the key is used."""
-        with self._db.session(exclusive=True) as db:
-            return self._insert_key(
+        with self._db.session(exclusive=True, reads=[]) as db:
+            key, made = self._insert_key(
                 db,
                 name=name,
                 role=role,
@@ -61,6 +62,8 @@ class _Machines(_Chain):
                 days=days,
                 preset=preset,
             )
+            db.commit_with([made], "")
+        return key
 
     def _insert_key(
         self,
@@ -74,9 +77,10 @@ class _Machines(_Chain):
         days: int,
         replaces: str | None = None,
         preset: str | None = None,
-    ) -> dict[str, Any]:
-        """Store a new key (hashed) and chain `key.created` (with `replaces` for a rotation's,
-        `preset` for one made from a preset); the key with its secret, which is nowhere else."""
+    ) -> tuple[dict[str, Any], Insert]:
+        """A new key (hashed) and its `key.created`, chained in `db`, a converted session (with
+        `replaces` for a rotation's, `preset` for one made from a preset): the key with its
+        secret, which is nowhere else, and its row's write, for the session's list."""
         if role not in MACHINE_ROLES:
             raise ValueError(f"a key's role is one of {MACHINE_ROLES}")
         if not 1 <= days <= KEY_MAX_DAYS:
@@ -94,24 +98,20 @@ class _Machines(_Chain):
             **({"replaces": replaces} if replaces else {}),
             **({"preset": preset} if preset else {}),
         }
-        db.all(
-            "INSERT INTO api_keys (id, key_sha256, name, role, org, created_by, created_at, "
-            "scopes, expires_at, preset) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                key["id"],
-                _key(secret),
-                name,
-                role,
-                org,
-                created_by,
-                key["created_at"],
-                scopes,
-                key["expires_at"],
-                preset,
-            ),
+        row = (
+            key["id"],
+            _key(secret),
+            name,
+            role,
+            org,
+            created_by,
+            key["created_at"],
+            scopes,
+            key["expires_at"],
+            preset,
         )
         self._append(db, f"key:{key['id']}", "key.created", key)
-        return {**key, "key": secret}
+        return {**key, "key": secret}, Insert("api_keys", KEY_COLUMNS, (row,))
 
     def rotate_api_key(
         self,
@@ -140,12 +140,15 @@ class _Machines(_Chain):
         if overlap_hours > days * 24:
             raise ValueError("the overlap is longer than the new key lives")
         now = _now()
-        with self._db.session(exclusive=True) as db:
-            row = db.one(
-                "SELECT id, name, role, org, scopes, expires_at, revoked_at, replaced_by, preset "
-                "FROM api_keys WHERE id = ?",
-                (key_id,),
-            )
+        # The key, and whether its replacement (if any) was revoked, in the opening.
+        found = Read(
+            "SELECT k.id, k.name, k.role, k.org, k.scopes, k.expires_at, k.revoked_at, "
+            "k.replaced_by, k.preset, r.id AS replacement, r.revoked_at AS replacement_revoked "
+            "FROM api_keys k LEFT JOIN api_keys r ON r.id = k.replaced_by WHERE k.id = ?",
+            (key_id,),
+        )
+        with self._db.session(exclusive=True, reads=[found]) as db:
+            row = db.found[0][0] if db.found[0] else None
             if row is None or (org is not None and row["org"] != org):
                 raise AuthError("no such key", 404)
             if row["revoked_at"] is not None:
@@ -157,14 +160,12 @@ class _Machines(_Chain):
                     f"this key's role, {row['role']}, is not one a key holds now: create a new one",
                     409,
                 )
-            if row["replaced_by"]:
-                replacement = db.one(
-                    "SELECT revoked_at FROM api_keys WHERE id = ?", (row["replaced_by"],)
-                )
-                if replacement is None or replacement["revoked_at"] is None:
-                    raise AuthError(f"this key was already replaced by {row['replaced_by']}", 409)
+            if row["replaced_by"] and (
+                row["replacement"] is None or row["replacement_revoked"] is None
+            ):
+                raise AuthError(f"this key was already replaced by {row['replaced_by']}", 409)
             scope = check_scope(row["scopes"], row["role"])
-            new = self._insert_key(
+            new, made = self._insert_key(
                 db,
                 name=row["name"],
                 role=row["role"],
@@ -176,9 +177,8 @@ class _Machines(_Chain):
                 preset=row["preset"],  # its label, and its stored scope: never the table's now
             )
             until = min(str(row["expires_at"]), _later(timedelta(hours=overlap_hours)))
-            db.all(
-                "UPDATE api_keys SET expires_at = ?, replaced_by = ? WHERE id = ?",
-                (until, new["id"], key_id),
+            replaced = Update(
+                "api_keys", ("id",), ("expires_at", "replaced_by"), ((key_id, until, new["id"]),)
             )
             rotated = {
                 "id": key_id,
@@ -190,6 +190,7 @@ class _Machines(_Chain):
             }
             chained = self._bound(rotated, row["org"])
             self._append(db, f"key:{key_id}", "key.rotated", chained)
+            db.commit_with([made, replaced], "")
         return {**new, "replaces": {"id": key_id, "expires_at": until}}
 
     def api_keys(self, org: str | None = None) -> list[dict[str, Any]]:
@@ -223,19 +224,18 @@ class _Machines(_Chain):
         """Revoke a key of `org` (any, if None); False for an unknown or already revoked one.
         The break-glass (`mendari access revoke`) chains why too (`reason`)."""
         why = None if reason is None else break_glass_reason(reason)
-        with self._db.session(exclusive=True) as db:
-            row = db.one("SELECT org FROM api_keys WHERE id = ? AND revoked_at IS NULL", (key_id,))
+        live = Read("SELECT org FROM api_keys WHERE id = ? AND revoked_at IS NULL", (key_id,))
+        with self._db.session(exclusive=True, reads=[live]) as db:
+            row = db.found[0][0] if db.found[0] else None
             if row is None or (org is not None and row["org"] != org):
                 return False
             revoked = {"id": key_id, "revoked_by": revoked_by, "revoked_at": _now()}
             if why is not None:
                 revoked["reason"] = why
-            db.all(
-                "UPDATE api_keys SET revoked_at = ?, revoked_by = ? WHERE id = ?",
-                (revoked["revoked_at"], revoked_by, key_id),
-            )
             chained = self._bound(revoked, row["org"])
             self._append(db, f"key:{key_id}", "key.revoked", chained)
+            ended = ((key_id, revoked["revoked_at"], revoked_by),)
+            db.commit_with([Update("api_keys", ("id",), ("revoked_at", "revoked_by"), ended)], "")
         return True
 
     # -- SMART Backend Services: clients and access tokens (ADR-0004) -------------------------
@@ -273,22 +273,20 @@ class _Machines(_Chain):
             "created_by": created_by,
             "created_at": _now(),
         }
-        with self._db.session(exclusive=True) as db:
-            db.all(
-                "INSERT INTO oauth_clients (client_id, name, org, role, scopes, jwks, created_by, "
-                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    client["client_id"],
-                    name,
-                    org,
-                    role,
-                    scopes,
-                    _canonical({"keys": list(jwks)}),
-                    created_by,
-                    client["created_at"],
-                ),
-            )
+        row = (
+            client["client_id"],
+            name,
+            org,
+            role,
+            scopes,
+            _canonical({"keys": list(jwks)}),
+            created_by,
+            client["created_at"],
+        )
+        columns = ("client_id", "name", "org", "role", "scopes", "jwks", "created_by")
+        with self._db.session(exclusive=True, reads=[]) as db:
             self._append(db, f"client:{client['client_id']}", "client.registered", client)
+            db.commit_with([Insert("oauth_clients", (*columns, "created_at"), (row,))], "")
         return client
 
     def clients(self, org: str | None = None) -> list[dict[str, Any]]:
@@ -333,23 +331,22 @@ class _Machines(_Chain):
         already revoked one. Its tokens stop working at once either way (`access_token`). The
         break-glass (`mendari access revoke`) chains why too (`reason`)."""
         why = None if reason is None else break_glass_reason(reason)
-        with self._db.session(exclusive=True) as db:
-            row = db.one(
-                "SELECT org FROM oauth_clients WHERE client_id = ? AND revoked_at IS NULL",
-                (client_id,),
-            )
+        live = Read(
+            "SELECT org FROM oauth_clients WHERE client_id = ? AND revoked_at IS NULL", (client_id,)
+        )
+        with self._db.session(exclusive=True, reads=[live, _tokens_of(client_id)]) as db:
+            row = db.found[0][0] if db.found[0] else None
             if row is None or (org is not None and row["org"] != org):
                 return False
             revoked = {"client_id": client_id, "revoked_by": revoked_by, "revoked_at": _now()}
             if why is not None:
                 revoked["reason"] = why
-            db.all(
-                "UPDATE oauth_clients SET revoked_at = ?, revoked_by = ? WHERE client_id = ?",
-                (revoked["revoked_at"], revoked_by, client_id),
-            )
-            db.all("DELETE FROM oauth_tokens WHERE client_id = ?", (client_id,))
             chained = self._bound(revoked, row["org"])
             self._append(db, f"client:{client_id}", "client.revoked", chained)
+            ended = ((client_id, revoked["revoked_at"], revoked_by),)
+            columns = ("revoked_at", "revoked_by")
+            writes: list[Write] = [Update("oauth_clients", ("client_id",), columns, ended)]
+            db.commit_with([*writes, *_tokens_dropped(db.found[1])], "")
         return True
 
     def replace_client_keys(
@@ -371,25 +368,31 @@ class _Machines(_Chain):
         if not jwks:
             raise ValueError("a client keeps at least one key")
         now = _now()
-        with self._db.session(exclusive=True) as db:
-            row = db.one(
-                "SELECT org, revoked_at, jwks FROM oauth_clients WHERE client_id = ?",
-                (client_id,),
-            )
+        found = Read(
+            "SELECT org, revoked_at, jwks, keys_version FROM oauth_clients WHERE client_id = ?",
+            (client_id,),
+        )
+        with self._db.session(exclusive=True, reads=[found, _tokens_of(client_id)]) as db:
+            row = db.found[0][0] if db.found[0] else None
             if row is None or (org is not None and row["org"] != org):
                 raise AuthError("no such client", 404)
             if row["revoked_at"] is not None:
                 raise AuthError("this client is revoked: register a new one", 409)
-            db.all(
-                "UPDATE oauth_clients SET jwks = ?, "
-                "keys_version = COALESCE(keys_version, 0) + 1, keys_replaced_at = ? "
-                "WHERE client_id = ?",
-                (_canonical({"keys": list(jwks)}), now, client_id),
+            dropped = db.found[1]
+            version = row["keys_version"]
+            keys = (
+                client_id,
+                _canonical({"keys": list(jwks)}),
+                (version or 0) + 1,
+                now,
+                version,
             )
-            dropped = db.all(
-                "DELETE FROM oauth_tokens WHERE client_id = ? RETURNING token_sha256",
-                (client_id,),
-            )
+            columns = ("jwks", "keys_version", "keys_replaced_at")
+            writes: list[Write] = [
+                Update(
+                    "oauth_clients", ("client_id",), columns, (keys,), compared=("keys_version",)
+                )
+            ]
             replaced = {
                 "client_id": client_id,
                 "org": row["org"],  # always, in both modes (conflict 3)
@@ -400,6 +403,7 @@ class _Machines(_Chain):
                 "tokens_dropped": len(dropped),
             }
             self._append(db, f"client:{client_id}", "client.keys_replaced", replaced)
+            db.commit_with([*writes, *_tokens_dropped(dropped)], "")
         return replaced
 
     def issue_token(
@@ -501,3 +505,33 @@ def _thumbprint(jwk: Mapping[str, Any]) -> str:
     body = json.dumps({m: jwk[m] for m in members}, separators=(",", ":"), sort_keys=True)
     digest = hashlib.sha256(body.encode()).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+# A key's row (`api_keys`), its columns in the order `_insert_key` gives them.
+KEY_COLUMNS = (
+    "id",
+    "key_sha256",
+    "name",
+    "role",
+    "org",
+    "created_by",
+    "created_at",
+    "scopes",
+    "expires_at",
+    "preset",
+)
+
+
+def _tokens_of(client_id: str) -> Read:
+    """A client's access tokens, locked in the opening (W's (b), ADR-0038): one an issue holds
+    outside the lock (its purge of expired tokens) is `StoreBusy("row")` at once, never waited
+    for under it."""
+    return Read(
+        "SELECT token_sha256 FROM oauth_tokens WHERE client_id = ?", (client_id,), lock=True
+    )
+
+
+def _tokens_dropped(found: Sequence[Mapping[str, Any]]) -> list[Write]:
+    """The delete, by key, of the tokens `_tokens_of` read: none for none."""
+    keys = tuple((row["token_sha256"],) for row in found)
+    return [Delete("oauth_tokens", ("token_sha256",), keys)] if keys else []

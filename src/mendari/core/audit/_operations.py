@@ -19,7 +19,7 @@ from mendari.core.audit._schema import (
     RUN_JOBS,
     RUN_OUTCOMES,
 )
-from mendari.core.db import repeatable
+from mendari.core.db import Insert, Read, repeatable
 
 
 class _Operations(_Chain):
@@ -261,21 +261,22 @@ class _Operations(_Chain):
             "providers": _canonical(dict(providers)),
             "started_at": _now(),
         }
-        with repeatable(), self._db.session(exclusive=True) as db:
-            last = db.one(
-                "SELECT release, agent_digest, providers FROM deployments "
-                "WHERE environment = ? AND agent_id = ? ORDER BY started_at DESC LIMIT 1",
-                (environment, agent_id),
-            )
+        # The environment's latest record in the opening; the new one with its event in one
+        # write sent with its COMMIT (ADR-0038).
+        latest = Read(
+            "SELECT release, agent_digest, providers FROM deployments "
+            "WHERE environment = ? AND agent_id = ? ORDER BY started_at DESC LIMIT 1",
+            (environment, agent_id),
+        )
+        with repeatable(), self._db.session(exclusive=True, reads=[latest]) as db:
+            last = db.found[0][0] if db.found[0] else None
             unchanged = ("release", "agent_digest", "providers")
             if last is not None and all(last[k] == deployment[k] for k in unchanged):
                 return None
-            db.all(
-                "INSERT INTO deployments (id, environment, release, agent_id, agent_version, "
-                "agent_digest, providers, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                tuple(deployment.values()),
-            )
             self._append(db, f"deployment:{deployment['id']}", "deployment.recorded", deployment)
+            db.commit_with(
+                [Insert("deployments", tuple(deployment), (tuple(deployment.values()),))], ""
+            )
         return {**deployment, "providers": dict(providers)}
 
     def capability_since(self, environment: str, version: str) -> str:
@@ -299,16 +300,18 @@ class _Operations(_Chain):
         with repeatable(), self._db.session(exclusive=False) as db:
             last = db.one(latest, (environment,))
         if last is None or last["version"] != version:
-            with repeatable(), self._db.session(exclusive=True) as db:
-                last = db.one(latest, (environment,))
+            # Still exclusive (batch 4): read again in the opening, under the chain's lock, so
+            # that two instances switching one environment's version at once never record a
+            # time that goes back; the new row sent with its COMMIT.
+            reads = [Read(latest, (environment,))]
+            with repeatable(), self._db.session(exclusive=True, reads=reads) as db:
+                last = db.found[0][0] if db.found[0] else None
                 if last is None or last["version"] != version:
                     now = _now() if last is None else max(_now(), _just_after(last["since"]))
                     last = {"version": version, "since": now}
-                    db.all(
-                        "INSERT INTO capability_versions (environment, version, since) "
-                        "VALUES (?, ?, ?)",
-                        (environment, version, last["since"]),
-                    )
+                    row = ((environment, version, now),)
+                    columns = ("environment", "version", "since")
+                    db.commit_with([Insert("capability_versions", columns, row)], "")
         since = str(last["since"])
         self._capability_since[environment] = (version, since)
         return since

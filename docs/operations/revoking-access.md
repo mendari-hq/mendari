@@ -65,7 +65,11 @@ mendari access end-sessions --kind people --reason "incident 7" --db "$DATABASE_
 `keys` and `clients` only read (never a secret or its hash); without `--org` they list every
 organization's. `revoke key` and `revoke client` say so and exit 1 for an id that is unknown or
 already revoked, as `revoke all` does for an organization with nothing left in force; running
-one again changes nothing.
+one again changes nothing. `revoke client`, `revoke all` and `end-sessions` never wait under the
+chain's lock for a row another transaction holds (a client's token being issued, a session being
+signed in): they stop at once with `store.busy` (`row`), and nothing retries them for you. The
+client or the sessions they met are left as they were (what `revoke all` revoked before stays
+revoked): run the command again the same way.
 
 An organization's administrators see these revocations in their administrative events
 (`/api/audit/administrative`), as they see their own; `sessions.ended` is the deployment's, read

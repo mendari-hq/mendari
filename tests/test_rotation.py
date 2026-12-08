@@ -29,6 +29,8 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
+from mendari.core import ids as mendari_ids
+from mendari.core.audit import _rotation
 from mendari.core.phi import PhiPolicy, key_id, phi_policy, token_key
 from mendari.errors import AuthError, MendariError
 from mendari.server.app import create_app, mounted_routes
@@ -179,7 +181,10 @@ def test_a_thousand_values_rotate_in_batches_and_everything_still_opens(
 ) -> None:
     before = AuditStore(db_target, phi=ring(OLD))
     ids = keep_inputs(before, 1000)
-    noted = reviewed(before, triage_agent, 5)
+    # Decision ids drawn from a seed: where the five real decisions fall among the kept inputs
+    # (by id) is what each part of the rotation holds, and so what the lock's ratchet measures.
+    with mendari_ids.seeded(20261208):
+        noted = reviewed(before, triage_agent, 5)
     before.close()
     store = AuditStore(db_target, phi=ring(NEW, OLD))  # the swap: new seals, old opens
     assert not store.phi_check()["ready"]  # sealed under the old key: not yet
@@ -213,11 +218,11 @@ def test_an_interrupted_rotation_resumes(db_target: str, monkeypatch: pytest.Mon
     store = AuditStore(db_target, phi=ring(NEW, OLD))
     original, calls = AuditStore._chain_rotation, {"n": 0}
 
-    def fails_on_the_third(self: AuditStore, *args: Any, **kwargs: Any) -> None:
+    def fails_on_the_third(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
         calls["n"] += 1
         if calls["n"] == 3:
             raise RuntimeError("the function timed out")
-        original(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
 
     monkeypatch.setattr(AuditStore, "_chain_rotation", fails_on_the_third)
     with pytest.raises(RuntimeError):
@@ -227,6 +232,44 @@ def test_an_interrupted_rotation_resumes(db_target: str, monkeypatch: pytest.Mon
     resumed = store.rotate_phi(to=key_id(NEW), batch=50)
     assert resumed["inputs"] == 200
     assert sum(e["inputs"] for e in chained(store, "phi.rotated")) == 300
+    assert store.phi_check()["ready"] and store.verify()["ok"]
+    store.close()
+
+
+def test_a_page_past_the_byte_bound_is_rotated_in_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rotation's write sends at most `LOCK_WRITE_BYTES` (notes/plans/e3-completion.md,
+    section 2.8): a page whose new values pass it is written in parts, each its own session and
+    `phi.rotated`, and a value over the bound alone is a part of its own, never stalled."""
+    store = AuditStore(tmp_path / "a.db", phi=ring(OLD))
+    keep_inputs(store, 6)
+    store = AuditStore(tmp_path / "a.db", phi=ring(NEW, OLD))
+    with store._db.session(exclusive=False) as db:
+        sizes = [
+            len(row["decision_id"]) + len(row["ciphertext"]) + len(row["details"] or "")
+            for row in db.all("SELECT decision_id, ciphertext, details FROM decision_inputs")
+        ]
+    # Room for two values a part at least: a value is sized as its write sends it (its key and
+    # its new values, as long as the old), so a part holds two or more and six values take at
+    # most three parts. Sized as its row as read as well (about twice it), each would be alone.
+    bound = _rotation._PART_SPARE_BYTES + 2 * max(sizes)
+    monkeypatch.setattr(_rotation, "LOCK_WRITE_BYTES", bound)
+    first = store.rotate_phi(to=key_id(NEW), batch=6)
+    events = chained(store, "phi.rotated")
+    assert first["inputs"] == 6 and first["batches"] == len(events)
+    assert 1 < len(events) <= 3
+    assert all(e["inputs"] >= 2 for e in events[:-1])
+    assert sum(e["inputs"] for e in events) == 6
+    store.close()
+
+    store = AuditStore(tmp_path / "b.db", phi=ring(OLD))
+    keep_inputs(store, 3)
+    store = AuditStore(tmp_path / "b.db", phi=ring(NEW, OLD))
+    monkeypatch.setattr(_rotation, "LOCK_WRITE_BYTES", _rotation._PART_SPARE_BYTES + 1)
+    alone = store.rotate_phi(to=key_id(NEW), batch=3)
+    assert alone["inputs"] == 3 and alone["batches"] == 3  # each value over it, rotated alone
+    assert [e["inputs"] for e in chained(store, "phi.rotated")] == [1, 1, 1]
     assert store.phi_check()["ready"] and store.verify()["ok"]
     store.close()
 

@@ -23,8 +23,10 @@ from mendari.core import actions, tenancy
 from mendari.core.agent import Agent
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Decision
+from mendari.core.releases import Releases
 from mendari.errors import AgentNotFoundError, AuthError, StoreBusy, Unavailable, WritesRefused
 from mendari.server import security_log
+from mendari.server.action_routes import asked_with_token, decided_with_tokens
 from mendari.server.auth import Principal
 from mendari.server.cds_clients import CdsRegistry, fhir_server_allowed
 from mendari.server.errors import log_busy
@@ -68,9 +70,12 @@ def add_decide_routes(
     *,
     agent_or_404: Callable[[str], Agent],
     decision_for: Callable[[str], Decision],
+    store: AuditStore | None = None,
+    releases: Releases | None = None,
 ) -> None:
     """Mount an agent's decide routes. `agent_or_404` and `decision_for` are
-    `server/serving.py`'s: a served agent, and its Decision."""
+    `server/serving.py`'s: a served agent, and its Decision. `releases` signs a released
+    action's token (ADR-0037, section 4; None: tokens are off), from where `store` chained it."""
 
     @app.post(
         "/api/agents/{namespace}/{name}/decide",
@@ -121,7 +126,9 @@ def add_decide_routes(
             payload, shadow=is_shadow, after=after_ids
         )
         drafts = decided.drafts()
-        return {**decided.to_dict(), **({"outputs": drafts} if drafts else {}), **NOTICE}
+        answer = decided.to_dict()
+        decided_with_tokens(releases, request, store, answer, gov=decided.approval_id)
+        return {**answer, **({"outputs": drafts} if drafts else {}), **NOTICE}
 
     @app.post(
         "/api/agents/{namespace}/{name}/fhir/decide",
@@ -170,7 +177,9 @@ def add_decide_routes(
         tags=["Decisions"],
         summary="Authorize an action",
     )
-    def authorize_action(namespace: str, name: str, body: ActionRequest) -> dict[str, Any]:
+    def authorize_action(
+        request: Request, namespace: str, name: str, body: ActionRequest
+    ) -> dict[str, Any]:
         """Ask whether one action the agent declares may be run, with these arguments, for a
         decision already recorded. Mendari authorizes and records; it runs nothing: run the
         action yourself, and only when `disposition` is `released`.
@@ -197,14 +206,23 @@ def add_decide_routes(
         waits for review is held, and its review releases it only by naming it
         (`release_actions`): the reviewer may have read the decision before you asked.
 
+        A declared action says how it is checked once released (`check`): `online` (a `contact`
+        or an `order`, which cannot be undone) is started with `POST /api/actions/{id}/start`
+        right before it runs, and its outcome reported; `offline` runs with no call back. Where
+        this deployment signs release tokens, a released action carries its token (`release`,
+        `mendari.release/1`, for you only, live a minute at most): asking again makes a fresh
+        one, judged against the stops as they stand then.
+
         A decision that is unknown, another organization's or another agent's is a `404`."""
         agent_id = f"{namespace}/{name}"
         agent_or_404(agent_id)
         problem = actions.shape_problem(body.name, body.arguments)
         if problem is not None:
             raise HTTPException(422, problem)
-        found = decision_for(agent_id).authorize_action(body.decision_id, body.name, body.arguments)
-        return {**found, **NOTICE}
+        found, place = decision_for(agent_id).ask_action(
+            body.decision_id, body.name, body.arguments
+        )
+        return {**asked_with_token(releases, request, found, place, body.arguments), **NOTICE}
 
 
 def add_cds_routes(

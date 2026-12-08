@@ -81,7 +81,8 @@ def headers_of(start: dict[str, Any]) -> dict[str, str]:
 
 def test_the_engines_middleware_is_plain_asgi_in_its_order(tmp_path: Path) -> None:
     """Outermost first: the request log, the security headers, CORS, the guard, the FHIR media
-    types and the body's limits. None of them is Starlette's per-task middleware."""
+    types, the body's limits and the idempotency keys (ADR-0037). None of them is Starlette's
+    per-task middleware."""
     app = create_app(db_path=tmp_path / "a.db", agents_paths=[TRIAGE_DIR])
     stack = [
         f"Handled:{getattr(entry.kwargs['handle'], '__name__', '')}"
@@ -96,6 +97,7 @@ def test_the_engines_middleware_is_plain_asgi_in_its_order(tmp_path: Path) -> No
         "Handled:_guard",
         "Handled:_fhir_media_types",
         "BodyCap",
+        "Idempotency",
     ]
     assert not any(entry.cls is BaseHTTPMiddleware for entry in app.user_middleware)
 

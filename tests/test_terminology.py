@@ -44,6 +44,21 @@ NAME = re.compile(r"^[A-Z][A-Za-z0-9_]{0,254}$")
 # its version is released). 0.1.0 is released: its fixed resources never change, and a change
 # needs a new version.
 PINNED = {
+    # E3 and E4 (ADR-0038, ADR-0037): `audit-event` gains `action.started` and `action.effected`
+    # (ADR-0037, section 5); each other resource carries the version, so each content is new.
+    "0.4.0": {
+        "CodeSystem/decision-outcome": "52256de10d505d8d",
+        "CodeSystem/audit-event": "5b1207c4f0b9b95c",
+        "CodeSystem/audit-administrative-event": "46f295aac33ce1b2",
+        "CodeSystem/card-override-reasons": "44173baf804dffa5",
+        "NamingSystem/decision-id": "a3ac1c38e9476b4f",
+        "NamingSystem/workflow-run-id": "0580e3d20efbfba6",
+        "NamingSystem/input-hash": "fb7c0678a0c9fdbf",
+        "NamingSystem/audit-subject": "5804d858d1fb1240",
+        "NamingSystem/agent-version": "1448a6d6492ce83f",
+        "CodeSystem/sandbox": "7bb81463b11bdb95",
+        "CodeSystem/message-channel": "0967650cb6550f85",
+    },
     # ADR-0034's second part: no definition changed (each hashes to 0.3.2's with that version);
     # each carries the version, so each content that does is new.
     "0.3.3": {

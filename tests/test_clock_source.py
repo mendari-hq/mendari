@@ -34,9 +34,18 @@ BANNED = {
     "time.ctime",
     "time.asctime",
 }
-# The two exemptions (ADR-0031), each by file, name, function and count: a read anywhere else in
-# the file fails, and so does one more in a function listed here.
+# The exemptions (ADR-0031), each by file, name, function and count: a read anywhere else in the
+# file fails, and so does one more in a function listed here.
 EXEMPT = {
+    # Outside the engine (ADR-0037, section 7): the runner's client and the agent kit run in a
+    # runner's or an agent service's process, on that process's clock, and import nothing of the
+    # engine (the import contracts), so `core.clock` is out of their reach: a keyed call's
+    # deadline, a token's age on the runner's monotonic and wall clocks, and how long a key is kept.
+    ("retrying.py", "time.monotonic"): {"_now": 1},
+    ("client/_client.py", "time.monotonic"): {"_monotonic": 1},
+    ("client/_releases.py", "time.monotonic"): {"_monotonic": 1},
+    ("client/_releases.py", "time.time"): {"_wall": 1},
+    ("agent_kit.py", "time.monotonic"): {"Deduplicated.once": 1},
     # The watchdog cancels a stuck socket on the OS clock: a virtual one would cut live sockets.
     ("core/db.py", "time.monotonic"): {"_Watchdog.arm": 1, "_Watchdog._run": 1},
     # A bounded agent's patterns are metered in this thread's CPU time, which is not a clock.

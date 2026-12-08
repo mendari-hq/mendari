@@ -213,7 +213,8 @@ class DecidedBy(BaseModel):
 class DecisionAnswer(BaseModel):
     """What a decision's answer always holds (`DecisionResult.to_dict`). Beside these: `notice`,
     and what its agent and its state add (`actions`, `outputs`, `written`, `workflow_run`,
-    `held_from`, `promotion`, `shadow`)."""
+    `held_from`, `promotion`, `shadow`), and, on a replay of a keyed request (ADR-0037), `replay`:
+    `complete`, and what it leaves out, by field, with why (`unavailable`)."""
 
     model_config = ConfigDict(extra="allow")
 

@@ -606,10 +606,7 @@ def test_an_agent_that_did_not_load_is_asked_for_again(site: Site) -> None:
 def test_names_and_addresses_render_as_text(site: Site) -> None:
     """A person's name (their identity provider's claim), an organization's name and an address
     can hold markup: shown as text everywhere, in a browser that would run it (no CSP)."""
-    with site.store._db.session(exclusive=True) as db:
-        site.store._insert_organization(
-            db, org="clinic-a", name=f"Clinic {MARKUP}", created_by="test"
-        )
+    site.store._organization(org="clinic-a", name=f"Clinic {MARKUP}", created_by="test")
     admin = site.window(lead(site), bypass_csp=True)
     person(site, sub=f"Bo {MARKUP}", email="bo@example.org", org="clinic-a", roles=["viewer"])
     person(site, sub=f"Dee {MARKUP}", email="dee@example.org")

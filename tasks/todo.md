@@ -22,6 +22,22 @@ The loop, and where the platform stands:
 
 ## Plan: the engine to the state of the art in engineering (2026-11-28, owner request), the current work
 
+**Execution resumed 2026-12-08.** The owner authorized completion of the engineering
+program and its pending enhancements, with delegated implementation and independent
+reviews. Baseline: `a26be3cb`, matching remote `main`; no open pull requests or issues at
+inspection. E0 and E1 are complete. E2's instruments merged in #428 (`3298ddc8`), followed
+by coverage floors in #432; its provider enhancements remain pending. E3's first trial
+merged in #436 (`48845e4b`), with CI benchmark and lock-ratchet follow-ups in #441 and
+#442. This does not close E3: other exclusive sessions, counter isolation, overload and
+tenant interference still need their acceptance evidence. The historical detail below
+records the work as it happened; the unchecked E2 review entry predates its merge.
+
+Order: finish E3, then E4, E5, E6 and E7, and the provider enhancements reserved for
+ADR-0032. ADR-0035 applies when one of these changes moves a signed format; group commit
+still waits for ADR-0033's measured trigger. The parked trust-core methods program remains
+separate. A wave is complete only with its implementation, independent reviews, required
+checks and deployment evidence; a merged ancestor alone is not evidence of a live check.
+
 **Objective.** The owner asked for state-of-the-art engineering, "nothing less": how the engine
 behaves under load, failure, retries and upgrades, and how it is tested and run. The program is
 `notes/engineering.md`: what three reviews found (each fact checked again), what was measured,

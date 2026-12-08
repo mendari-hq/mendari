@@ -19,6 +19,7 @@ from mendari.core.audit._schema import (
     SESSION_PURGE_BATCH,
     SESSIONS_CHAIN,
 )
+from mendari.core.db import Delete, Read
 from mendari.core.session_seal import SealError, seal, unseal
 
 
@@ -156,11 +157,18 @@ class _Sessions(_Chain):
         chosen = SESSION_GROUPS.values() if group == "all" else [SESSION_GROUPS[group]]
         kinds = sorted({kind for kinds in chosen for kind in kinds})
         marks = ", ".join("?" for _ in kinds)
-        with self._db.session(exclusive=True) as db:
-            gone = db.all(
-                f"DELETE FROM smart_sessions WHERE kind IN ({marks}) RETURNING expires_at",
+        # The kinds' rows, locked in the opening (W's (b), ADR-0038): one a sign-in or a launch
+        # holds outside the lock is `StoreBusy("row")` at once, never waited for under it. Then
+        # deleted by key with the chained event, in one write sent with its COMMIT.
+        reads = [
+            Read(
+                f"SELECT key_sha256, expires_at FROM smart_sessions WHERE kind IN ({marks})",
                 tuple(kinds),
+                lock=True,
             )
+        ]
+        with self._db.session(exclusive=True, reads=reads) as db:
+            gone = db.found[0]
             now = int(clock.epoch_s())
             ended = {
                 "kinds": kinds,
@@ -170,6 +178,8 @@ class _Sessions(_Chain):
                 "reason": why,
             }
             self._append(db, SESSIONS_CHAIN, "sessions.ended", ended)
+            keys = tuple((row["key_sha256"],) for row in gone)
+            db.commit_with([Delete("smart_sessions", ("key_sha256",), keys)] if keys else [], "")
         return ended
 
     def smart_claim(self, kind: str, value: str, expires_at: int) -> bool:

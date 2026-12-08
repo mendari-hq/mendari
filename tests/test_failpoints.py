@@ -388,11 +388,14 @@ def test_an_exclusive_session_reaches_its_points_in_order(store: AuditStore) -> 
 
     with failpoints.install({"db.session.open": open_seen}, every=noted(reached)):
         hold(store)
-    # Its three statements (the hold's row, the chain's head, the event), then its commit.
+    # One statement under the lock (ADR-0038): the hold's opening, then its write (the hold's
+    # row and its event) sent with its commit, whose point comes before it; on Postgres the
+    # commit's send is a point of its own.
     assert reached == [
         "db.session.open",
-        *["db.statement.before", "db.statement.after"] * 3,
+        "db.statement.before",
         "db.commit.before",
+        *(["db.commit.sent"] if store._db.kind == "postgres" else []),
         "db.commit.after",
     ]
     assert opened == [{"backend": store._db, "lock": True}]
@@ -497,8 +500,12 @@ def test_a_statement_that_ran_is_followed_by_its_point(store: AuditStore) -> Non
         ran.append(context["sql"].split()[0])
 
     with failpoints.install({"db.statement.after": after}):
-        hold(store)
-    assert ran == ["INSERT", "SELECT", "INSERT"]
+        with store._db.session(exclusive=True) as db:
+            db.all("SELECT 1 AS one")
+            db.all("SELECT 2 AS two")
+        assert ran == ["SELECT", "SELECT"]
+        hold(store)  # a write sent with its commit: its point is the commit's, not a statement's
+    assert ran == ["SELECT", "SELECT"]
 
 
 # -- a busy store, tried again on the engine's clock ---------------------------------------------

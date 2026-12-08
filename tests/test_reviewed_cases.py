@@ -7,6 +7,9 @@ triage fixture's."""
 from __future__ import annotations
 
 import json
+import time
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -14,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent, AuditStore, Decision, load_agent
 from mendari.cli import main
-from mendari.core import tenancy
+from mendari.core import clock, tenancy
 from mendari.evals import load_dataset
 from mendari.evals.feedback import reviewed_dataset
 from mendari.evals.harness import evaluate, record_problems
@@ -148,9 +151,21 @@ def test_a_case_says_it_was_exported(triage_agent: Agent, store: AuditStore) -> 
 
 
 def test_only_the_agents_own_cases_and_the_newest_first(store: AuditStore) -> None:
+    """Newest first: the second decision is made a second after the first, on the engine's
+    clock, so the two never share an instant (under load they could, and two decisions made at
+    one instant are equally the newest)."""
     triage = Decision.from_path(TRIAGE_DIR, store=store)
-    first = triage(message(CALL_BACK))
-    second = triage(message(REFILL))
+    made = []
+
+    def at_second(second_of: int) -> datetime:
+        return datetime(2026, 12, 8, 12, 0, second_of, tzinfo=UTC)
+
+    for second_of, text in ((0, CALL_BACK), (1, REFILL)):
+        with clock.override(
+            utc=partial(at_second, second_of), monotonic=time.monotonic, chain_uses_clock=True
+        ):
+            made.append(triage(message(text)))
+    first, second = made
     for result in (first, second):
         store.resolve_review(result.id, final_label="nurse", reviewer="rn-1")
     records, _ = reviewed_dataset(store, agent_id=triage.agent.id, limit=1)

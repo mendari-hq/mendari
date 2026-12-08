@@ -8,11 +8,16 @@
   An exclusive session takes the chain's lock in that statement, a snapshot is `REPEATABLE
   READ, READ ONLY` in it, and a named long read (a verification, an export) takes the longer
   bound. Each has an off value, 0. SQLite keeps its busy timeout, read from the lock's setting.
-- **Readers never wait behind writers:** a store has two pools, `MENDARI_DB_POOL` (4)
-  connections for reads and `MENDARI_DB_WRITERS` (2) for exclusive sessions, and taking one
-  waits `MENDARI_DB_CONNECT_WAIT_S` (30 s) at most.
+- **Readers never wait behind writers:** a store has four pools, `MENDARI_DB_POOL` (4)
+  connections for reads, `MENDARI_DB_WRITERS` (2) for exclusive sessions,
+  `MENDARI_DB_COUNTERS` (2) for counters' unchained writes (ADR-0036,
+  `tests/test_counter_isolation.py`) and `MENDARI_DB_UNCHAINED` (2) for unchained writes kept
+  together (ADR-0038, `tests/test_counter_isolation.py`), and taking one waits
+  `MENDARI_DB_CONNECT_WAIT_S` (30 s) at most, a counter's the lock's bound at most. A counter
+  stalled on a held row holds a counter's connection, never a reader's.
 - **A wait that runs out is one error, `StoreBusy`,** naming the wait: `lock`, `statement`,
-  `idle` or `connection`. Nothing of the work was committed.
+  `idle`, `connection` or `row` (a row another transaction held, refused at once). Nothing of
+  the work was committed.
 
 The bounds here are the test's (a fraction of a second), set as a deployment sets them, in the
 environment, before the store opens. The figures timed are wall-clock: another engineer's run
@@ -89,20 +94,52 @@ def in_thread(work: Callable[[], Any]) -> tuple[threading.Thread, list[Any]]:
 
 
 def test_each_bound_has_its_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("LOCK_WAIT_S", "STATEMENT_S", "IDLE_S", "CONNECT_WAIT_S", "POOL", "WRITERS"):
+    for name in (
+        "LOCK_WAIT_S",
+        "STATEMENT_S",
+        "IDLE_S",
+        "CONNECT_WAIT_S",
+        "POOL",
+        "WRITERS",
+        "COUNTERS",
+        "UNCHAINED",
+    ):
         monkeypatch.delenv(f"MENDARI_DB_{name}", raising=False)
     assert settings.database_bounds() == Bounds(
-        lock_s=5.0, statement_s=30.0, idle_s=15.0, connect_s=30.0, readers=4, writers=2
+        lock_s=5.0,
+        statement_s=30.0,
+        idle_s=15.0,
+        connect_s=30.0,
+        readers=4,
+        writers=2,
+        counters=2,
+        unchained=2,
     )
+    assert Bounds().connections == 10  # 4+2+2+2 a store: 20 with the registry's
 
 
 def test_each_wait_has_an_off_value_and_takes_a_fraction(monkeypatch: pytest.MonkeyPatch) -> None:
     bounded(monkeypatch, lock_wait_s="0", statement_s="0", idle_s="0", connect_wait_s="0")
     off = settings.database_bounds()
     assert (off.lock_s, off.statement_s, off.idle_s, off.connect_s) == (0, 0, 0, 0)
-    bounded(monkeypatch, lock_wait_s="0.25", statement_s="12", pool="8", writers="3")
+    bounded(
+        monkeypatch,
+        lock_wait_s="0.25",
+        statement_s="12",
+        pool="8",
+        writers="3",
+        counters="5",
+        unchained="7",
+    )
     taken = settings.database_bounds()
-    assert (taken.lock_s, taken.statement_s, taken.readers, taken.writers) == (0.25, 12, 8, 3)
+    assert (
+        taken.lock_s,
+        taken.statement_s,
+        taken.readers,
+        taken.writers,
+        taken.counters,
+        taken.unchained,
+    ) == (0.25, 12, 8, 3, 5, 7)
 
 
 @pytest.mark.parametrize(
@@ -115,6 +152,10 @@ def test_each_wait_has_an_off_value_and_takes_a_fraction(monkeypatch: pytest.Mon
         ("POOL", "0"),
         ("WRITERS", "two"),
         ("POOL", "101"),
+        ("COUNTERS", "0"),
+        ("COUNTERS", "101"),
+        ("UNCHAINED", "0"),
+        ("UNCHAINED", "101"),
     ],
 )
 def test_a_bound_that_is_not_one_stops_startup_naming_itself(
@@ -125,7 +166,7 @@ def test_a_bound_that_is_not_one_stops_startup_naming_itself(
         settings.database_bounds()
     assert str(refused.value) == (
         f"MENDARI_DB_{name} is a whole number, 1 to 100"
-        if name in ("POOL", "WRITERS")
+        if name in ("POOL", "WRITERS", "COUNTERS", "UNCHAINED")
         else f"MENDARI_DB_{name} is a number of seconds, 0 (no bound) to 3600"
     )
 
@@ -225,7 +266,9 @@ def test_off_sends_no_bound_and_waits_for_a_connection_without_end() -> None:
     off = Bounds(lock_s=0, statement_s=0, idle_s=0, connect_s=0)
     assert off.begin("READ COMMITTED") == "BEGIN ISOLATION LEVEL READ COMMITTED"
     assert off.begin("READ COMMITTED", long=True) == "BEGIN ISOLATION LEVEL READ COMMITTED"
-    assert off.connect_wait_s == threading.TIMEOUT_MAX
+    assert db_module._connection_wait(off.connect_s) == threading.TIMEOUT_MAX
+    assert db_module._connection_wait(off.counter_connect_s) == threading.TIMEOUT_MAX
+    assert db_module._connection_wait(2.5) == 2.5
     assert off.sqlite_busy_s == db_module.SQLITE_LONGEST_WAIT_S
     on = Bounds()
     assert on.begin("READ COMMITTED", lock_key=7) == (
@@ -295,10 +338,13 @@ def test_a_session_begins_in_one_round_trip(
 
 
 @contextmanager
-def budget_row_held(store: AuditStore, db_target: str, provider: str = "llm") -> Iterator[None]:
+def budget_row_held(
+    store: AuditStore, db_target: str, provider: str = "llm"
+) -> Iterator[int | None]:
     """Another writer holds today's row of a provider type's budget (`llm`) and stalls, its
-    transaction open: a serverless instance frozen mid-write, a connection half open. (On
-    SQLite it holds the database's write lock.)"""
+    transaction open: a serverless instance frozen mid-write, a connection half open; on
+    Postgres, the server's id of its backend (`waiting_behind`). (On SQLite it holds the
+    database's write lock.)"""
     store.consume(provider, daily_limit=None)  # the row exists
     if postgres(db_target):
         import psycopg
@@ -308,8 +354,9 @@ def budget_row_held(store: AuditStore, db_target: str, provider: str = "llm") ->
             holder.execute(
                 "UPDATE provider_usage SET calls = calls WHERE provider = %s", (provider,)
             )
+            pid = holder.execute("SELECT pg_backend_pid()").fetchone()
             try:
-                yield
+                yield None if pid is None else int(pid[0])
             finally:
                 holder.execute("ROLLBACK")
         return
@@ -319,7 +366,7 @@ def budget_row_held(store: AuditStore, db_target: str, provider: str = "llm") ->
     try:
         local.execute("BEGIN IMMEDIATE")
         local.execute("UPDATE provider_usage SET calls = calls WHERE provider = ?", (provider,))
-        yield
+        yield None
         local.execute("ROLLBACK")
     finally:
         local.close()
@@ -463,33 +510,52 @@ def test_a_frozen_lock_holder_delays_a_writer_no_longer_than_the_lock_bound(
         store.close()
 
 
-def test_a_writer_stalled_on_a_budget_row_holds_each_connection_the_lock_bound_at_most(
+def test_a_writer_stalled_on_a_budget_row_holds_no_reader_and_each_counter_the_lock_bound(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The design review's reproduction (ADR-0029): with one writer stalled on a budget's row,
     four `consume` calls waited with no end and held all four connections; a read then waited
-    until the stalled writer was ended, and readiness failed. Now each of the four ends at the
-    lock's bound, so a read waits that long at most, and readiness answers. (Under a steady
-    load the waiters still take the readers' connections in turn until the database ends the
-    holder at the idle bound: ADR-0029, "What building it found", has what that measured.)"""
+    until the stalled writer was ended, and readiness failed. ADR-0029 bounded each wait at the
+    lock's bound, but the four still held every reader meanwhile, and under a steady load in
+    turn until the database ended the holder. Now (ADR-0036) a counter takes a connection of
+    the counters' pool: with all four of them waiting for the row (the server says so), a read
+    and readiness answer at once, and each counter still ends at the lock's bound."""
     if not postgres(db_target):
         pytest.skip("Postgres's pool")
-    bounded(monkeypatch, lock_wait_s="0.8", pool="4")
+    bounded(monkeypatch, lock_wait_s="2", pool="4", counters="4")
     store = AuditStore(db_target)
     try:
-        with budget_row_held(store, db_target):
+        with budget_row_held(store, db_target) as holder:
+            assert holder is not None
             waiting = [in_thread(lambda: store.consume("llm", daily_limit=None)) for _ in range(4)]
-            time.sleep(0.2)  # the four hold the four readers' connections
+            until_four_wait = time.monotonic() + time_bound(10.0)
+            while waiting_behind(db_target, holder) < 4:
+                assert time.monotonic() < until_four_wait, waiting_behind(db_target, holder)
+                time.sleep(0.02)
             with timed() as took:
                 assert store.usage("llm") == 1
                 store.ping(2.0)
-            assert took() < 0.8 + MARGIN_S, took()
+            assert took() < time_bound(1.0), took()  # not the lock's bound the four wait
+            assert waiting_behind(db_target, holder) == 4
             for thread, outcome in waiting:
-                thread.join(5)
+                thread.join(10.0)  # a number: a thread's join refuses inf
                 assert len(outcome) == 1 and isinstance(outcome[0], StoreBusy)
                 assert outcome[0].wait == "lock"
     finally:
         store.close()
+
+
+def waiting_behind(target: str, pid: int) -> int:
+    """How many backends wait for the one `pid` (a lock it holds), as the server itself says
+    (`pg_blocking_pids`)."""
+    import psycopg
+
+    with psycopg.connect(target, autocommit=True) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))", (pid,)
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
 
 
 def test_readers_never_wait_behind_writers(db_target: str, monkeypatch: pytest.MonkeyPatch) -> None:

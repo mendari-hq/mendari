@@ -1,0 +1,527 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Invariant W (notes/plans/e3-completion.md, section 2.7; ADR-0038): once the chain's lock is
+granted, no statement of the session waits for a lock that a session without the chain's lock
+holds. Each table the inventory (`tests/test_lock_tables.py`) lists as written both ways has its
+case here, on Postgres, synchronized on the server's own word (`pg_locks`,
+`pg_blocking_pids`) and on a process stopped where its write was sent, never on a sleep:
+
+- **(d), sent with its COMMIT.** A process writing the table outside the lock is stopped
+  (`SIGSTOP`) at the fail point after its write left: `usage_ledger` through `add_usage` (an
+  unrecorded decision's calls, D3), `store_files` through a version's files kept before the lock
+  and `hub_archives` through a publish's archive kept before the registry's lock, and
+  `idempotency_keys` through a request's reservation of its key (batch 4). The server
+  commits the write without the stopped client, and organization B's chained write and A's next
+  decision's record finish within one statement's bound. Before batch 3, `add_usage` sent its
+  `COMMIT` in a round trip of its own: the stopped process held A's row uncommitted, and A's
+  record waited under the chain's lock for the lock's bound, with B's write behind it (seen
+  failing on 6b326afe, the batch's base: the child run on that tree's source).
+- **(b), locked `NOWAIT` in the opening** (release N's row locks, section 2.5): a row another
+  transaction holds ends the session at once (`StoreBusy("row")`), never after the lock's bound,
+  and another organization's chained write runs as it does with nothing held: a job's row
+  (`store_jobs`) and an upload's (`store_uploads`), each held from a transaction outside, and
+  a SMART session's (`smart_sessions`), which the break-glass locks, and a client's access
+  token (`oauth_tokens`), which a revocation locks (batch 4); a job's report locks its job's
+  row too (batch 5).
+
+A table listed `known` in the inventory waits for the batch it names (4), and has no case yet.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from mendari import Agent, AuditStore, Decision
+from mendari.core import tenancy
+from mendari.core.agent_store import AgentStore
+from mendari.core.decision import DecisionResult
+from mendari.core.idempotency import Claim, KeyRaced, KeyScope, claiming
+from mendari.core.phi import key_id
+from mendari.core.registry import resolve_agent
+from mendari.errors import StoreBusy
+from mendari.hub import archive
+from mendari.hub.registry import RegistryStore
+from mendari.providers.base import Metered
+from tests.conftest import ROOT, postgres_target
+from tests.support.timing import time_bound
+from tests.test_bounds import waiting_behind
+from tests.test_job_steps import Counted, refused_once
+from tests.test_lock_tables import BOTH_WAYS
+from tests.test_record_write import TEXT, message
+from tests.test_rotation import NEW, OLD, keep_inputs, ring
+from tests.test_store_jobs import _author, _copy, _dataset, _job, _run
+from tests.test_store_uploads import ORG_A as JOB_ORG
+from tests.test_store_uploads import Store, store_world
+
+pytestmark = pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="SIGSTOP stops a process")
+
+# The source a stopped writer runs: this tree's. The look on the batch's base ran it on that
+# tree's `src` (the module's docstring).
+CHILD_SRC = ROOT / "src"
+WRITER = ROOT / "tests" / "support" / "stopped_writer.py"
+# The lock's bound in these tests: a wait for it is plain beside what a statement takes.
+LOCK_WAIT_S = 4
+# What one statement and its round trip may take here, on a loaded machine.
+STATEMENT_S = time_bound(1.5)
+ORG_A, ORG_B = "org-a", "org-b"
+CALLS = Metered(calls=1, priced=1, input_tokens=7, output_tokens=3, cost_usd=0.0013)
+
+# Each table the inventory lists as written both ways, and the test that holds W for it.
+CASES = {
+    "usage_ledger": "test_a_stopped_unrecorded_decisions_usage_holds_no_row_a_record_waits_for",
+    "store_files": "test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock",
+    "hub_archives": "test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock",
+    "idempotency_keys": "test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for",
+    "smart_sessions": "test_a_held_session_row_refuses_the_break_glass_at_once",
+    "oauth_tokens": "test_a_held_token_refuses_its_client_s_revocation_at_once",
+    "users": "test_a_stopped_sign_in_holds_no_person_a_write_under_the_lock_waits_for",
+    "settings": "test_a_stopped_open_holds_no_mark_a_write_under_the_lock_waits_for",
+}
+
+
+@contextmanager
+def stopped_writer(target: str, table: str, data: bytes = b"") -> Iterator[subprocess.Popen[str]]:
+    """A process that writes `table` outside the lock (`tests/support/stopped_writer.py`, on
+    `CHILD_SRC`), stopped (`SIGSTOP`) at the fail point after its write's statement left
+    (`db.statement.after`: a statement of its own) or after its write and its `COMMIT` left
+    together (`db.commit.sent`). Ended and reaped after."""
+    env = {**os.environ, "MENDARI_DB_LOCK_WAIT_S": str(LOCK_WAIT_S)}
+    child = subprocess.Popen(
+        # -P: its own folder is not put on its path, where a module would shadow a library's.
+        [sys.executable, "-P", str(WRITER), str(CHILD_SRC), target, table, data.hex()],
+        stdout=subprocess.PIPE,
+        env=env,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        line = child.stdout.readline().strip()
+        assert line == "stopping", (line, child.poll())
+        yield child
+    finally:
+        if child.poll() is None:
+            os.kill(child.pid, signal.SIGCONT)
+            child.kill()
+        child.wait(10)
+        if child.stdout is not None:
+            child.stdout.close()
+
+
+def timed(work: Callable[[], Any]) -> float:
+    started = time.monotonic()
+    work()
+    return time.monotonic() - started
+
+
+def b_writes(store: AuditStore) -> float:
+    """Organization B's chained write, timed."""
+    return timed(
+        lambda: store.hold_automation(
+            org=ORG_B, agent_id=None, agent_digest=None, reason="b's own", set_by="t"
+        )
+    )
+
+
+@pytest.fixture
+def pg_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", str(LOCK_WAIT_S))
+    with postgres_target() as url:
+        yield url
+
+
+@pytest.fixture(scope="module")
+def made(triage_agent: Agent) -> DecisionResult:
+    return Decision(triage_agent)(message(TEXT))
+
+
+def test_every_table_written_both_ways_has_its_case() -> None:
+    """Since batch 4, W holds for every table written both ways: none is `known` any more, and
+    each has the case that shows it."""
+    assert not [table for table, (how, _, _) in BOTH_WAYS.items() if how == "known"]
+    assert set(BOTH_WAYS) == set(CASES)
+    assert all(BOTH_WAYS[table][0] in ("a", "b", "d") for table in CASES)
+    assert all(name in globals() for name in CASES.values())
+
+
+def test_a_stopped_unrecorded_decisions_usage_holds_no_row_a_record_waits_for(
+    pg_url: str, made: DecisionResult
+) -> None:
+    """D3: an unrecorded decision's calls (`add_usage`, A's row of today's ledger for the
+    `agent` provider type and `decision`) written by a process stopped as soon as its write
+    left. A's next decision, which upserts that row under the chain's lock, and B's chained
+    write each finish within a statement's bound, not the lock's; the row holds both counts."""
+    with AuditStore(pg_url) as store:
+        store.hold_automation(org=ORG_B, agent_id=None, agent_digest=None, reason="o", set_by="t")
+        with stopped_writer(pg_url, "usage_ledger") as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+            result = replace(made, usage={"agent": CALLS})
+            with tenancy.acting_for(ORG_A):
+                took = timed(lambda: store.record(result, message(TEXT)))
+            assert took < STATEMENT_S, took
+            assert b_writes(store) < STATEMENT_S
+        (row,) = [r for r in store.usage_ledger(ORG_A) if r["provider_type"] == "agent"]
+        assert row["calls"] == 2 and row["purpose"] == "decision", row
+        assert store.verify()["ok"] is True
+
+
+@pytest.mark.parametrize("table", ["store_files", "hub_archives"])
+def test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock(
+    pg_url: str, table: str
+) -> None:
+    """Section 2.6's bytes before the lock, under (d): a file or an archive kept outside the
+    lock by a process stopped once its insert and its `COMMIT` left together. The server
+    committed it without the client, and the deletes under the lock that order against it (an
+    orphan's purge, `purge_archives`) run within a statement's bound, as does B's chained
+    write; the removed blob is the stopped process's own."""
+    data = b"synthetic bytes kept before the lock"
+    if table == "hub_archives":  # an archive, as a publish keeps one once it has verified it
+        data = archive.build(resolve_agent("mendari-test/triage"), Ed25519PrivateKey.generate())
+    sha = hashlib.sha256(data).hexdigest()
+    if table == "store_files":
+        audit = AuditStore(pg_url)
+        purge: Callable[[], Any] = lambda: AgentStore(audit).purge(orphans=True)  # noqa: E731
+        registry = None
+    else:
+        audit = AuditStore(pg_url)
+        registry = RegistryStore(pg_url)
+        purge = lambda: registry.purge_archives()  # noqa: E731
+    key = "sha256" if table == "store_files" else "archive_sha256"
+    try:
+        with stopped_writer(pg_url, table, data) as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+            with psycopg.connect(pg_url, autocommit=True) as connection:
+                row = connection.execute(
+                    f"SELECT count(*) FROM {table} WHERE {key} = %s", (sha,)
+                ).fetchone()
+            assert row == (1,)  # committed by the server, its client stopped
+            assert timed(purge) < STATEMENT_S
+            assert b_writes(audit) < STATEMENT_S
+        with psycopg.connect(pg_url, autocommit=True) as connection:
+            row = connection.execute(
+                f"SELECT count(*) FROM {table} WHERE {key} = %s", (sha,)
+            ).fetchone()
+        assert row == (0,)  # named by no version: removed
+    finally:
+        audit.close()
+        if registry is not None:
+            registry.close()
+
+
+def test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for(pg_url: str) -> None:
+    """Batch 4, W's (d) for the keys: a request's reservation of its key (`reserve`, outside
+    the lock) by a process stopped once its insert and its `COMMIT` left together. The server
+    committed the row without the client: a keyed hold with the same key, whose one chained
+    write reserves the key under the lock (its guard, `reservation`), meets the committed row
+    and is raced within a statement's bound, never the lock's; B's chained write runs as ever.
+    Before the batch, the reservation's `COMMIT` went in a round trip of its own: the stopped
+    process held the row's uncommitted insert, and the keyed write waited under the chain's
+    lock for it."""
+    scope = KeyScope(ORG_A, "principal-a")
+    with AuditStore(pg_url) as store:
+        store.hold_automation(org=ORG_B, agent_id=None, agent_digest=None, reason="o", set_by="t")
+        with stopped_writer(pg_url, "idempotency_keys") as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+            claim = Claim(
+                keys=store.idempotency,
+                scope=scope,
+                key_hash="k" * 64,
+                fingerprint="f" * 64,
+                route="POST /api/holds",
+                result_kind="hold",
+                in_write=True,
+            )
+
+            def keyed() -> None:
+                with claiming(claim), pytest.raises(KeyRaced):
+                    store.hold_automation(
+                        org=ORG_A, agent_id=None, agent_digest=None, reason="k", set_by="t"
+                    )
+
+            assert timed(keyed) < STATEMENT_S
+            assert b_writes(store) < STATEMENT_S
+        found = store.idempotency.look_up(scope, "k" * 64)
+        assert found is not None and found.state == "reserved", found
+        assert store.verify()["ok"] is True
+
+
+# -- (b): release N's row locks, `NOWAIT` under the chain's lock ---------------------------------
+
+
+@contextmanager
+def held_row(url: str, sql: str, params: tuple[Any, ...]) -> Iterator[int]:
+    """A row locked `FOR UPDATE` by a transaction outside the chain's lock, held open for the
+    block; its backend's id."""
+    with psycopg.connect(url) as connection:
+        connection.execute(sql + " FOR UPDATE", params).fetchall()
+        pid = connection.info.backend_pid
+        yield pid
+        connection.rollback()
+
+
+def refused_at_once(work: Callable[[], Any]) -> float:
+    started = time.monotonic()
+    with pytest.raises(StoreBusy) as busy:
+        work()
+    took = time.monotonic() - started
+    assert busy.value.wait == "row", busy.value.wait
+    return took
+
+
+def test_an_uploads_held_row_refuses_its_part_at_once_and_b_writes_as_ever(pg_url: str) -> None:
+    """`add_part` locks its upload's row in its opening `NOWAIT`: held outside, the part is
+    refused at once, never after the lock's bound, and B's chained write runs as with nothing
+    held; let go, the part is kept."""
+    with AuditStore(pg_url) as audit:
+        store = AgentStore(audit)
+        data = b"part"
+        upload = store.begin_upload(
+            ORG_A, by="user:a", size=len(data), sha256=hashlib.sha256(data).hexdigest()
+        )["upload"]
+        with held_row(pg_url, "SELECT id FROM store_uploads WHERE id = %s", (upload,)) as pid:
+            took = refused_at_once(lambda: store.add_part(ORG_A, upload, 0, data))
+            assert took < min(STATEMENT_S, LOCK_WAIT_S), took
+            assert waiting_behind(pg_url, pid) == 0
+            assert b_writes(audit) < STATEMENT_S
+        assert store.add_part(ORG_A, upload, 0, data)["received"] == len(data)
+
+
+def test_a_held_session_row_refuses_the_break_glass_at_once(pg_url: str) -> None:
+    """Batch 4, (b): `end_sessions` locks its kinds' rows in its opening `NOWAIT`. A session's
+    row held by a transaction outside (a sign-in replacing it) refuses the break-glass at once,
+    never after the lock's bound, and B's chained write runs as with nothing held; let go, the
+    kind's rows are deleted and the event chained."""
+    with AuditStore(pg_url) as store:
+        store.smart_put("k1", "session", {"n": 1}, 2**31 - 1)
+        store.smart_put("k2", "session", {"n": 2}, 2**31 - 1)
+        with held_row(
+            pg_url, "SELECT key_sha256 FROM smart_sessions WHERE kind = %s LIMIT 1", ("session",)
+        ) as pid:
+            ending = lambda: store.end_sessions("launches", ended_by="t", reason="a test")  # noqa: E731
+            took = refused_at_once(ending)
+            assert took < min(STATEMENT_S, LOCK_WAIT_S), took
+            assert waiting_behind(pg_url, pid) == 0
+            assert b_writes(store) < STATEMENT_S
+        assert store.end_sessions("launches", ended_by="t", reason="a test")["ended"] == 2
+        assert store.smart_read("k1", "session") is None
+        assert store.verify()["ok"] is True
+
+
+def test_a_stopped_sign_in_holds_no_person_a_write_under_the_lock_waits_for(
+    pg_url: str,
+) -> None:
+    """Batch 4, (a) for `users`: under the chain's lock a person's row is only ever inserted
+    (a first record), and a sign-in keeps a recorded one current outside it. A sign-in stopped
+    holding the person's row (its update left, its `COMMIT` not) holds nothing an invitation's
+    acceptance by that person waits for under the lock, and B's chained write runs as ever."""
+    person = {"issuer": "https://idp.example.org", "subject": "p", "email": "p@example.org"}
+    with AuditStore(pg_url) as store:
+        recorded = store.record_user(**person, name="P")
+        store._organization(org=ORG_A, name="A", created_by="t")
+        made = store.create_invitation(
+            org=ORG_A, email="p@example.org", roles=["viewer"], created_by="t"
+        )
+        with stopped_writer(pg_url, "users") as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+            accepting = lambda: store.accept_invitation(  # noqa: E731
+                made["token"],
+                user_id=recorded["id"],
+                verified_email="p@example.org",
+                asker={**person, "name": "P"},
+            )
+            took = timed(accepting)
+            assert took < STATEMENT_S, took
+            assert b_writes(store) < STATEMENT_S
+        assert store.membership_in_force(recorded["id"], ORG_A) is not None
+        assert store.verify()["ok"] is True
+
+
+def test_a_stopped_open_holds_no_mark_a_write_under_the_lock_waits_for(pg_url: str) -> None:
+    """Batch 4, (a) for `settings`: the names written under the chain's lock (an epoch's, a
+    retired key's, the rotation's target, the first administrator's) are apart from those
+    written outside it (the database's protection, a known key, the monitor's days), as
+    `tests/test_lock_tables.py` holds. An open under `encrypt` stopped holding its uncommitted
+    mark of the database holds nothing the first administrator's mark, written under the lock,
+    waits for, and B's chained write runs as ever."""
+    with AuditStore(pg_url) as store:
+        with stopped_writer(pg_url, "settings") as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+            making = lambda: store.first_administrator(  # noqa: E731
+                issuer="https://idp.example.org",
+                subject="p",
+                email="p@example.org",
+                name="P",
+                org=ORG_A,
+                org_name="A",
+            )
+            took = timed(making)
+            assert took < STATEMENT_S, took
+            assert b_writes(store) < STATEMENT_S
+        assert store.first_admin() is not None
+        assert store.verify()["ok"] is True
+
+
+def test_a_held_input_refuses_its_rotation_at_once(pg_url: str) -> None:
+    """Batch 4 (section 2.3): a rotation's part locks its rows in its opening `NOWAIT`, so its
+    write sends the new values alone. A kept input held by a transaction outside refuses the
+    part at once, never after the lock's bound, and B's chained write runs as ever; let go, the
+    rotation runs again and re-seals every input."""
+    with AuditStore(pg_url, phi=ring(OLD)) as store:
+        keep_inputs(store, 2)
+    with AuditStore(pg_url, phi=ring(NEW, OLD)) as store:
+        held = "SELECT decision_id FROM decision_inputs WHERE decision_id = %s"
+        with held_row(pg_url, held, ("d-00001",)) as pid:
+            took = refused_at_once(lambda: store.rotate_phi(to=key_id(NEW)))
+            assert took < min(STATEMENT_S, LOCK_WAIT_S), took
+            assert waiting_behind(pg_url, pid) == 0
+            assert b_writes(store) < STATEMENT_S
+        assert store.rotate_phi(to=key_id(NEW))["inputs"] == 2
+        assert store.phi_check()["ready"] and store.verify()["ok"]
+
+
+def test_a_held_token_refuses_its_client_s_revocation_at_once(pg_url: str) -> None:
+    """Batch 4, (b): `revoke_client` (and `replace_client_keys`) lock the client's tokens in
+    the opening `NOWAIT`. A token held by a transaction outside (an issue purging expired
+    ones) refuses the revocation at once, and B's chained write runs as ever; let go, the
+    client is revoked and its tokens dropped."""
+    jwk = {"kty": "EC", "crv": "P-256", "kid": "k1", "x": "x", "y": "y"}
+    with AuditStore(pg_url) as store:
+        client = store.register_client(
+            name="ehr",
+            role="service",
+            org=ORG_A,
+            created_by="t",
+            scopes="system/*.read",
+            jwks=[jwk],
+        )["client_id"]
+        store.issue_token(client, "system/*.read", 300)
+        held = "SELECT token_sha256 FROM oauth_tokens WHERE client_id = %s"
+        with held_row(pg_url, held, (client,)) as pid:
+            revoking = lambda: store.revoke_client(client, ORG_A, revoked_by="t")  # noqa: E731
+            took = refused_at_once(revoking)
+            assert took < min(STATEMENT_S, LOCK_WAIT_S), took
+            assert waiting_behind(pg_url, pid) == 0
+            assert b_writes(store) < STATEMENT_S
+        assert store.revoke_client(client, ORG_A, revoked_by="t") is True
+        with psycopg.connect(pg_url, autocommit=True) as connection:
+            left = connection.execute(held.replace("token_sha256", "count(*)"), (client,))
+            assert left.fetchone() == (0,)
+        assert store.verify()["ok"] is True
+
+
+@pytest.fixture
+def world(pg_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+    yield from store_world(pg_url, tmp_path, monkeypatch)
+
+
+def test_a_jobs_held_row_refuses_its_slice_at_once_and_b_writes_as_ever(
+    pg_url: str, world: Store
+) -> None:
+    """`store_jobs` (`advance`, `_keep`, `_release`, `_fail`) locks a job's row in its opening
+    `NOWAIT`: held outside, a slice is refused at once (`StoreBusy("row")`, answered 503) and
+    B's chained write runs as with nothing held; let go, the job advances to its end."""
+    digest = _copy(world)
+    dataset = _dataset(world, digest).json()
+    job = _job(world, version=digest, dataset={"id": dataset["id"]})
+    advance = f"/api/store/jobs/{job['id']}/advance"
+    with held_row(pg_url, "SELECT id FROM store_jobs WHERE id = %s", (job["id"],)) as pid:
+        started = time.monotonic()
+        answer = world.client.post(advance, headers=_author(world))
+        took = time.monotonic() - started
+        assert answer.status_code == 503, answer.text  # StoreBusy("row"): ask again
+        assert took < min(STATEMENT_S, LOCK_WAIT_S), took
+        assert waiting_behind(pg_url, pid) == 0
+        assert b_writes(world.db) < STATEMENT_S
+    assert _run(world, job["id"])["state"] == "done"
+
+
+def test_a_jobs_held_row_refuses_its_report_at_once_and_b_writes_as_ever(
+    pg_url: str, world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job's report (`_finish`, batch 5) locks the job's row in its opening `NOWAIT` too:
+    with every case kept and the row held outside, the report is refused at once and B's
+    chained write runs as with nothing held; let go, the report is written and the job done."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    refused_once(monkeypatch, AuditStore, "_insert_report")
+    made.advance(job_id)
+    with pytest.raises(StoreBusy):
+        made.advance(job_id)  # every case kept, and the report not written
+    row = made.row(job_id)
+    assert row["state"] == "running" and row["report_id"] is None
+    with tenancy.acting_for(JOB_ORG):
+        order = list(made.jobs._agent(JOB_ORG, row).manifest.questions)
+    finish = lambda: made.jobs._finish(JOB_ORG, row, order)  # noqa: E731
+    with held_row(pg_url, "SELECT id FROM store_jobs WHERE id = %s", (job_id,)) as pid:
+        took = refused_at_once(finish)
+        assert took < min(STATEMENT_S, LOCK_WAIT_S), took
+        assert waiting_behind(pg_url, pid) == 0
+        assert b_writes(world.db) < STATEMENT_S
+    assert made.reports() == 0
+    done = finish()
+    assert done["state"] == "done" and done["report_id"] and made.reports() == 1
+
+
+def test_two_threads_adding_parts_to_one_upload_never_pass_its_declared_size(
+    db_target: str,
+) -> None:
+    """`add_part`'s size predicate: two parts of one upload whose sum passes its declared size,
+    sent at once from two threads, many times: one is kept and the other refused (413), and the
+    parts kept never pass the size, on either database."""
+    with AuditStore(db_target) as audit:
+        store = AgentStore(audit)
+        for attempt in range(8):
+            whole = bytes([attempt]) * 10
+            upload = store.begin_upload(
+                ORG_A, by="user:a", size=len(whole), sha256=hashlib.sha256(whole).hexdigest()
+            )["upload"]
+            outcomes: list[Any] = []
+            together = threading.Barrier(2)
+
+            def send(
+                n: int,
+                upload: str = upload,
+                outcomes: list[Any] = outcomes,
+                together: threading.Barrier = together,
+            ) -> None:
+                together.wait(5)
+                for _ in range(20):
+                    try:
+                        outcomes.append(store.add_part(ORG_A, upload, n, b"x" * 6))
+                        return
+                    except StoreBusy:
+                        time.sleep(0.01)  # the other holds the row: sent again, as a client does
+                    except Exception as error:  # the refusal past the size
+                        outcomes.append(error)
+                        return
+
+            threads = [threading.Thread(target=send, args=(n,)) for n in (0, 1)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+            kept = [o for o in outcomes if isinstance(o, dict)]
+            refused = [o for o in outcomes if not isinstance(o, dict)]
+            assert len(kept) == 1 and len(refused) == 1, outcomes
+            assert getattr(refused[0], "status", None) == 413, refused
+            with audit._db.session(exclusive=False) as db:
+                row = db.one(
+                    "SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM store_upload_parts "
+                    "WHERE upload_id = ?",
+                    (upload,),
+                )
+            assert row is not None and int(row["n"]) == 6 <= len(whole)
+            store.finish_upload(ORG_A, upload)

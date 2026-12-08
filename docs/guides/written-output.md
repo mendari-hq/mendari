@@ -217,10 +217,17 @@ mendari written round create my-clinic/my-agent --rubric reply_quality --dataset
 mendari written round assign <round> --grader user:... --grader user:... --db "$DATABASE_URL"
 ```
 
+A round keeps at most 2,000 texts, each with a context of at most 64 KiB (as JSON), and at most
+16 MiB of texts, contexts and ledger in all, as stored (sealed under `encrypt`): a larger round
+is refused when it is made, and a smaller `--sample` fits.
+
 Graders hold the `labeller` role, and whoever administers the organization is never assigned.
 Each sampled text goes to one grader, and one in four also to a second (`--double`). The
 round's seed (`round create --seed`, 0 unless given) fixes the sample, the assignments and the
-report's bootstrap. A grader
+report's bootstrap. Assignments are written 500 a transaction: an `assign` refused partway
+(the database busy, a grader's membership changed, the round closing) keeps the assignments it
+made before, and running it again (without a grader no longer a labeller) assigns the rest,
+continuing where it stopped. A grader
 opens **Written output** in the console and grades one text at a time. They see the text, the
 context the rubric names and the rubric's words. They never see the judge's grade or another
 grader's, and nobody is told which texts are graded twice. `mendari written round progress`

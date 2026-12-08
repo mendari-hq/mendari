@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The ratchet over the suite's exclusive sessions (`tests/lock_ratchet.py`): what it merges,
-how it judges a run against a baseline, the file it keeps, and, on Postgres, a run of it under
-pytest-xdist from start to end."""
+"""The ratchet over the suite's exclusive sessions (`tests/lock_ratchet.py`): what it records of
+each statement under the lock (its verb and tables, its parameters and their bytes, the rows it
+returned; `tests/support/round_trips.py`), what it merges, how it judges a run against its
+baselines and `LOCK_EXEMPTIONS`, the files it keeps, a store's open told apart by whether it
+changed the schema, and, on Postgres, a run of it under pytest-xdist from start to end."""
 
 from __future__ import annotations
 
@@ -9,62 +11,292 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
+from mendari.core.audit import AuditStore
+from mendari.core.db import LOCK_EXEMPTIONS, Insert, LockExemption
 from tests import lock_ratchet
 from tests.conftest import POSTGRES_URL, ROOT
 from tests.lock_ratchet import (
     BASELINE,
     BASELINE_ENV,
+    BYTES_FORMAT,
+    BYTES_NAME,
     DIR_ENV,
     ENV,
     FORMAT,
     PRODUCT,
+    ROWS_FORMAT,
+    ROWS_NAME,
+    SHAPES_FORMAT,
+    SHAPES_NAME,
+    Baselines,
+    Site,
+    bytes_allowed,
     distribution,
     judge,
     merge,
     read_baseline,
+    read_baselines,
     report,
+    same_tables,
     write_baseline,
 )
+from tests.support import round_trips
+from tests.support.round_trips import (
+    OPEN_SCHEMA_SUFFIX,
+    OPEN_SUFFIX,
+    SCHEMA,
+    RoundTrips,
+    parameters_of,
+    shape,
+    value_bytes,
+)
 
-# Three of the product's sites, as the baseline names them.
+# Three of the product's sites, as the baselines name them.
 RECORD = "mendari.core.audit._decisions:_Decisions.record"
 HOLD = "mendari.core.audit._governance:_Governance.hold_automation"
-OPEN = "mendari.core.audit._base:_Base.__init__ [open]"
+OPEN = "mendari.core.audit._base:_Base.__init__ [open: schema]"
+
+
+def a_site(statements: int, test: str = "t", **figures: Any) -> Site:
+    """A site's record as a run saw it: `statements`, and its other figures (0 unless given)."""
+    return Site(
+        statements=(statements, test),
+        bytes=(figures.get("bytes", 0), test),
+        parameters=(figures.get("parameters", 0), test),
+        rows=(figures.get("rows", 0), test),
+        shapes=dict(figures.get("shapes", {})),
+        read_ms=float(figures.get("read_ms", 0.0)),
+    )
+
+
+def held(statements: dict[str, int], **figures: dict[str, int]) -> Baselines:
+    """Baselines whose statements are `statements` and every other figure 0 unless given."""
+    return Baselines(
+        statements=dict(statements),
+        bytes={site: figures.get("bytes", {}).get(site, 0) for site in statements},
+        parameters={site: figures.get("parameters", {}).get(site, 0) for site in statements},
+        rows={site: figures.get("rows", {}).get(site, 0) for site in statements},
+    )
+
+
+# -- what a statement is ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT sha256, size FROM store_files", "SELECT store_files"),
+        (
+            "SELECT a.x FROM written_items a JOIN written_assignments b ON a.id = b.item",
+            "SELECT written_items,written_assignments",
+        ),
+        (
+            "SELECT seq FROM store_jobs WHERE id = %s FOR UPDATE NOWAIT",
+            "SELECT FOR UPDATE store_jobs",
+        ),
+        (
+            "SELECT extract(epoch FROM clock_timestamp())::float8 AS ended, x FROM unnest(%s) u",
+            "SELECT",
+        ),
+        ("INSERT INTO api_keys (id, name) VALUES (%s, %s)", "INSERT api_keys"),
+        (
+            "INSERT INTO usage_ledger (day) VALUES (%s) ON CONFLICT (day) DO UPDATE SET "
+            "calls = usage_ledger.calls + excluded.calls",
+            "UPSERT usage_ledger",
+        ),
+        ("UPDATE store_jobs SET state = %s WHERE id = %s", "UPDATE store_jobs"),
+        ("UPDATE ONLY store_jobs SET state = %s", "UPDATE store_jobs"),
+        ("UPDATE store_jobs AS j SET state = %s WHERE j.id = %s", "UPDATE store_jobs"),
+        ("UPDATE ONLY store_jobs j SET state = %s", "UPDATE store_jobs"),
+        ("DELETE FROM ONLY store_files WHERE sha256 = %s", "DELETE store_files"),
+        ("DELETE FROM store_files WHERE sha256 IN (SELECT sha FROM x)", "DELETE store_files"),
+        (
+            "WITH w0 AS (INSERT INTO decisions (id) VALUES (%s) RETURNING 1), w1 AS (INSERT "
+            "INTO audit_events (seq) VALUES (%s) RETURNING 1) SELECT (SELECT count(*) FROM w1)",
+            "WRITE decisions,audit_events",
+        ),
+        ("WITH r AS (SELECT 1 FROM settings) SELECT * FROM r", "SELECT settings,r"),
+        ("CREATE TABLE IF NOT EXISTS t (x INT); CREATE INDEX i ON t (x)", SCHEMA),
+        ("SET LOCAL statement_timeout = '60s'; ALTER TABLE t ADD COLUMN y INT", SCHEMA),
+        ("SET LOCAL lock_timeout = '5s'; SELECT value FROM settings", "SELECT settings"),
+        ("SHOW server_version", "SHOW"),
+    ],
+)
+def test_a_statement_s_shape_is_its_verb_and_its_tables(sql: str, expected: str) -> None:
+    assert shape(sql) == expected
+
+
+def test_a_parameter_s_bytes_are_its_own_size() -> None:
+    assert value_bytes(None) == 0 and value_bytes(True) == 1
+    assert value_bytes(b"\x00" * 10) == 10 and value_bytes(memoryview(b"abc")) == 3
+    assert value_bytes("é") == 2 and value_bytes(12345) == 5 and value_bytes(1.5) == 3
+    assert value_bytes(["ab", b"c", None]) == 3
+    assert value_bytes(Jsonb({"a": 1})) == len(json.dumps({"a": 1}))
+    assert parameters_of(None) == (0, 0)
+    assert parameters_of(("ab", 7, None)) == (3, 3)
+    assert parameters_of({"a": "xyz"}) == (1, 3)
+
+
+# -- a run, merged and judged ---------------------------------------------------------------
 
 
 def test_the_most_any_process_saw_is_kept(tmp_path: Path) -> None:
-    one = {"sites": {RECORD: [9, "tests/test_a.py::test_one"], HOLD: [3, "t"]}, "other": 2}
-    two = {"sites": {RECORD: [15, "tests/test_b.py::test_two"], OPEN: [40, ""]}, "other": 5}
-    for name, wrote in (("sites-1-a.json", one), ("sites-2-b.json", two)):
+    one = {
+        RECORD: a_site(9, "tests/test_a.py::one", bytes=900, rows=3, shapes={"SELECT x": 2}),
+        HOLD: a_site(3, bytes=10, parameters=4, read_ms=0.5),
+    }
+    two = {
+        RECORD: a_site(15, "tests/test_b.py::two", bytes=100, rows=7, shapes={"SELECT x": 1}),
+        OPEN: a_site(40, "", shapes={SCHEMA: 2}),
+    }
+    for name, sites, other in (("sites-1-a.json", one, 2), ("sites-2-b.json", two, 5)):
+        wrote = {"sites": {s: r.as_json() for s, r in sites.items()}, "other": other}
         (tmp_path / name).write_text(json.dumps(wrote), encoding="utf-8")
     seen, other = merge(sorted(tmp_path.glob("sites-*.json")))
-    assert seen == {RECORD: (15, "tests/test_b.py::test_two"), HOLD: (3, "t"), OPEN: (40, "")}
-    assert other == 7
+    assert other == 7 and set(seen) == {RECORD, HOLD, OPEN}
+    # Each figure is the most either saw, with the test that drove it there.
+    record = seen[RECORD]
+    assert record.statements == (15, "tests/test_b.py::two")
+    assert record.bytes == (900, "tests/test_a.py::one")
+    assert record.rows == (7, "tests/test_b.py::two")
+    assert record.shapes == {"SELECT x": 2}
+    assert seen[HOLD].parameters == (4, "t") and seen[HOLD].read_ms == 0.5
     assert merge([]) == ({}, 0)
 
 
 def test_a_site_over_its_baseline_or_without_one_fails_and_is_named() -> None:
-    baseline = {RECORD: 15, HOLD: 3, OPEN: 40}
-    same = {RECORD: (15, "t"), HOLD: (3, "t"), OPEN: (40, "")}
-    assert not judge(same, baseline).failed and judge(same, baseline).under == []
-    verdict = judge({RECORD: (16, "tests/test_a.py::test_one"), "mendari.new:f": (1, "")}, baseline)
+    baselines = held({RECORD: 15, HOLD: 3, OPEN: 40})
+    same = {RECORD: a_site(15), HOLD: a_site(3), OPEN: a_site(40)}
+    assert not judge(same, baselines).failed and judge(same, baselines).under == []
+    ran = {RECORD: a_site(16, "tests/test_a.py::test_one"), "mendari.new:f": a_site(1, "")}
+    verdict = judge(ran, baselines)
     assert verdict.failed
     assert (verdict.over, verdict.new) == ([RECORD], ["mendari.new:f"])
     assert verdict.unseen == sorted([HOLD, OPEN])
-    said = report({RECORD: (16, "tests/test_a.py::test_one"), "mendari.new:f": (1, "")}, baseline)
-    assert f"OVER  {RECORD}: 16 statements under the lock, baseline 15" in "\n".join(said)
-    assert "(tests/test_a.py::test_one)" in "\n".join(said)
-    assert "NEW   mendari.new:f: 1 statements under the lock and no baseline" in "\n".join(said)
-    assert "tests/baselines/lock_ratchet.json" in "\n".join(said)
+    said = "\n".join(report(ran, baselines))
+    assert f"OVER  {RECORD}: 16 statements under the lock, baseline 15" in said
+    assert "(tests/test_a.py::test_one)" in said
+    assert "NEW   mendari.new:f: 1 statements under the lock and no baseline" in said
+    assert "tests/baselines" in said
     # Fewer than the baseline, or not run: said, and no failure (one file runs few sites).
-    fewer = judge({RECORD: (12, "t")}, baseline)
+    fewer = judge({RECORD: a_site(12)}, baselines)
     assert not fewer.failed and fewer.under == [RECORD] and fewer.unseen == sorted([HOLD, OPEN])
-    assert f"lower them with {ENV}=update" in report({RECORD: (12, "t")}, baseline)[-1]
+    assert f"lower them with {ENV}=update" in report({RECORD: a_site(12)}, baselines)[-1]
+
+
+def test_bytes_rows_and_parameters_are_held_each_to_its_own_baseline() -> None:
+    baselines = held({RECORD: 1}, bytes={RECORD: 10_000}, parameters={RECORD: 14}, rows={RECORD: 2})
+    assert bytes_allowed(10_000) == 10_100 and bytes_allowed(100) == 164
+    within = a_site(1, bytes=10_100, parameters=14, rows=2)
+    assert not judge({RECORD: within}, baselines).failed
+    over = {
+        "bytes": a_site(1, "tests/t.py::big", bytes=10_101),
+        "parameters": a_site(1, "tests/t.py::many", parameters=15),
+        "rows": a_site(1, "tests/t.py::read", rows=3),
+    }
+    for figure, site in over.items():
+        verdict = judge({RECORD: site}, baselines)
+        assert verdict.failed and verdict.over == [], figure
+        assert getattr(verdict, f"over_{figure}") == [RECORD], figure
+    said = "\n".join(report({RECORD: over["bytes"]}, baselines))
+    assert f"BYTES {RECORD}: 10101 bytes under the lock, baseline 10000 (passes to 10100)" in said
+    assert "(tests/t.py::big)" in said
+    said = "\n".join(report({RECORD: over["rows"]}, baselines))
+    assert f"ROWS  {RECORD}: 3 rows returned under the lock, baseline 2" in said
+    said = "\n".join(report({RECORD: over["parameters"]}, baselines))
+    assert f"PARAMETERS {RECORD}: 15 in one statement, baseline 14" in said
+    # A site of the statements' baseline missing from the bytes' fails there too.
+    assert judge({RECORD: within}, Baselines(statements={RECORD: 1})).over_bytes == [RECORD]
+
+
+def test_a_shape_new_or_more_is_said_and_never_fails() -> None:
+    baselines = held({RECORD: 3})
+    baselines.shapes = {RECORD: {"SELECT settings": 1, "WRITE decisions,audit_events": 1}}
+    ran = {RECORD: a_site(2, shapes={"SELECT settings": 2})}
+    verdict = judge(ran, baselines)
+    assert not verdict.failed
+    assert verdict.shapes == [f"{RECORD}: SELECT settings 1 -> 2"]
+    assert f"shape {RECORD}: SELECT settings 1 -> 2 (kept in {SHAPES_NAME}, not held)" in report(
+        ran, baselines
+    )
+
+
+def test_a_site_that_writes_a_table_with_two_verbs_is_listed() -> None:
+    """The same-table case of the plan's section 2.2, read from a site's shapes: reported on
+    every run, never failing it."""
+    shapes = {
+        "SELECT written_assignments": 1,
+        "UPDATE written_assignments": 1,
+        "INSERT written_assignments": 1,
+        "WRITE decisions,audit_events": 1,
+        "UPSERT usage_ledger": 2,
+    }
+    assert same_tables(shapes) == {"written_assignments": ["INSERT", "UPDATE"]}
+    assert same_tables({"UPSERT usage_ledger": 1, "WRITE usage_ledger,audit_events": 1}) == {
+        "usage_ledger": ["UPSERT", "WRITE"]
+    }
+    ran = {RECORD: a_site(3, shapes=shapes), OPEN: a_site(1, shapes={"INSERT settings": 1})}
+    lines = report(ran, held({RECORD: 3, OPEN: 1}))
+    assert "1 sites write a table with two verbs or more (section 2.2, reported)" in lines
+    assert f"  {RECORD}: written_assignments: INSERT, UPDATE" in lines
+
+
+def test_an_over_line_names_the_bound_it_was_held_to() -> None:
+    baselines = held({RECORD: 3})
+    over = report({RECORD: a_site(2)}, baselines, held_to_one=True)
+    assert any(
+        line.startswith(
+            f"OVER  {RECORD}: 2 statements under the lock, held to 1 (HELD_TO_ONE; baseline 3)"
+        )
+        for line in over
+    ), over
+    plain = report({RECORD: a_site(4)}, baselines)
+    assert any(
+        line.startswith(f"OVER  {RECORD}: 4 statements under the lock, baseline 3")
+        for line in plain
+    )
+
+
+def test_a_site_of_lock_exemptions_is_held_to_its_own_bounds() -> None:
+    """`LOCK_EXEMPTIONS` (`core/db.py`) is read by the check: a listed site over its bound in
+    statements or bytes fails even within its baseline; and once every site is held to one
+    statement (`HELD_TO_ONE`, the plan's batch 7), only a listed site may run more."""
+    exempt = {OPEN: LockExemption(statements=4, bytes=1_000, reason="a schema's DDL")}
+    baselines = held({OPEN: 8, RECORD: 3}, bytes={OPEN: 5_000, RECORD: 50})
+    within = {OPEN: a_site(4, bytes=1_000), RECORD: a_site(3, bytes=50)}
+    assert not judge(within, baselines, exempt).failed
+    for over in (a_site(5, bytes=10), a_site(2, bytes=1_001)):
+        verdict = judge({OPEN: over}, baselines, exempt)
+        assert verdict.exempt_over == [OPEN] and verdict.failed
+    unbounded = {OPEN: LockExemption(statements=4, bytes=None, reason="r")}
+    assert not judge({OPEN: a_site(4, bytes=5_000)}, baselines, unbounded).failed
+    # A bound computed from a setting is read as the check runs; a site not converted yet
+    # (statements None) is held to its baseline's statements alone, and to one with the rest.
+    computed = {OPEN: LockExemption(statements=None, bytes=lambda: 1_000, reason="r")}
+    assert not judge({OPEN: a_site(8, bytes=1_000)}, baselines, computed).failed
+    assert judge({OPEN: a_site(8, bytes=1_001)}, baselines, computed).exempt_over == [OPEN]
+    assert judge({OPEN: a_site(8, bytes=10)}, baselines, computed, held_to_one=True).over == [OPEN]
+    one = judge(within, baselines, exempt, held_to_one=True)
+    assert one.over == [RECORD] and one.exempt_over == []
+    assert not lock_ratchet.HELD_TO_ONE, "set by the batch that holds every site to one"
+
+
+def test_every_exemption_names_a_site_of_the_baseline_with_its_reason() -> None:
+    sites = read_baseline(BASELINE)
+    for site, exemption in LOCK_EXEMPTIONS.items():
+        assert site in sites, f"LOCK_EXEMPTIONS names {site}, which no run reaches"
+        assert exemption.statements is None or exemption.statements >= 1, site
+        assert exemption.reason.strip(), site
+        bound = exemption.bound()
+        assert bound is None or bound > 0, site
 
 
 def test_the_distribution_names_the_worst() -> None:
@@ -75,29 +307,59 @@ def test_the_distribution_names_the_worst() -> None:
     assert distribution({}) == ["no site opened an exclusive session"]
 
 
-def test_a_baseline_is_written_a_site_a_line_and_read_back(tmp_path: Path) -> None:
+def test_the_baselines_are_written_a_site_a_line_and_read_back(tmp_path: Path) -> None:
     path = tmp_path / "baseline.json"
-    assert read_baseline(path) == {}  # none yet: every site is new
-    write_baseline(path, {RECORD: (15, "t"), HOLD: (3, "t"), OPEN: (40, "")})
+    assert read_baseline(path) == {} and read_baselines(path) == Baselines()  # none yet
+    seen = {
+        RECORD: a_site(15, bytes=9_000, parameters=60, rows=1, shapes={"WRITE a,b": 1}),
+        HOLD: a_site(3, bytes=12, parameters=3, rows=2, shapes={"SELECT c": 2, "INSERT d": 1}),
+        OPEN: a_site(40, shapes={SCHEMA: 2}),
+    }
+    write_baseline(path, seen)
     assert read_baseline(path) == {RECORD: 15, HOLD: 3, OPEN: 40}
+    kept = read_baselines(path)
+    assert kept.bytes == {RECORD: 9_000, HOLD: 12, OPEN: 0}
+    assert kept.parameters == {RECORD: 60, HOLD: 3, OPEN: 0}
+    assert kept.rows == {RECORD: 1, HOLD: 2, OPEN: 0}
+    assert kept.shapes[HOLD] == {"INSERT d": 1, "SELECT c": 2}
     lines = path.read_text(encoding="utf-8").splitlines()
     # By name: the last site has no comma after it.
     assert lines[-4:-2] == [f'    "{RECORD}": 15,', f'    "{HOLD}": 3']
+    for name, form in (
+        (BYTES_NAME, BYTES_FORMAT),
+        (ROWS_NAME, ROWS_FORMAT),
+        (SHAPES_NAME, SHAPES_FORMAT),
+    ):
+        assert json.loads((tmp_path / name).read_text(encoding="utf-8"))["format"] == form
     assert json.loads(path.read_text(encoding="utf-8"))["format"] == FORMAT
     path.write_text('{"format": "something-else/1", "sites": {}}', encoding="utf-8")
     with pytest.raises(pytest.UsageError, match="mendari-lock-ratchet/1"):
         read_baseline(path)
+    (tmp_path / ROWS_NAME).write_text('{"format": "x/1", "sites": {}}', encoding="utf-8")
+    with pytest.raises(pytest.UsageError, match=ROWS_FORMAT):
+        read_baselines(tmp_path / "missing.json")
 
 
-def test_the_repositorys_baseline_is_the_products_sites_by_name() -> None:
+def test_the_repository_s_baselines_are_the_product_s_sites_by_name() -> None:
     sites = read_baseline(BASELINE)
-    assert sites, "write it: MENDARI_LOCK_RATCHET=update on a run of the whole suite on Postgres"
+    assert sites, "write them: MENDARI_LOCK_RATCHET=update on a run of the whole suite on Postgres"
     assert list(sites) == sorted(sites)
     assert {RECORD, HOLD, OPEN} <= set(sites)  # the examples above are real sites
     for site, statements in sites.items():
         assert site.startswith(PRODUCT) and ":" in site, site
         assert type(statements) is int and statements >= 0, site
     assert len(distribution(sites)) == min(len(sites), lock_ratchet.WORST) + 1
+    # The others name the same sites, and a schema's change is an open's of its own.
+    kept = read_baselines(BASELINE)
+    assert set(kept.bytes) == set(kept.parameters) == set(kept.rows) == set(sites)
+    assert set(kept.shapes) == set(sites)
+    for site in sites:
+        assert type(kept.bytes[site]) is int and kept.bytes[site] >= 0, site
+        assert sum(kept.shapes[site].values()) >= sites[site], site
+    opens = [site for site in sites if "[open" in site]
+    assert all(site.endswith((OPEN_SUFFIX, OPEN_SCHEMA_SUFFIX)) for site in opens)
+    assert all((SCHEMA in kept.shapes[site]) == site.endswith(OPEN_SCHEMA_SUFFIX) for site in opens)
+    assert any(site.endswith(OPEN_SUFFIX) for site in opens), "a current schema's open"
 
 
 class _Plugins:
@@ -124,9 +386,81 @@ def test_it_is_off_unless_asked(monkeypatch: pytest.MonkeyPatch) -> None:
         lock_ratchet.pytest_configure(_Config())  # type: ignore[arg-type]
 
 
+# -- on Postgres -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def schema_url() -> Any:
+    if not POSTGRES_URL:
+        pytest.skip("set MENDARI_TEST_DATABASE_URL: the ratchet counts on Postgres")
+    schema = f"ratchet_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(POSTGRES_URL, autocommit=True) as connection:
+        connection.execute(f'CREATE SCHEMA "{schema}"')
+    separator = "&" if "?" in POSTGRES_URL else "?"
+    try:
+        yield f"{POSTGRES_URL}{separator}options=-csearch_path%3D{schema}"
+    finally:
+        with psycopg.connect(POSTGRES_URL, autocommit=True) as connection:
+            connection.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+@pytest.fixture
+def trips() -> Any:
+    counter = round_trips.install()
+    try:
+        yield counter
+    finally:
+        round_trips.uninstall()
+
+
+def test_each_statement_under_the_lock_is_recorded_with_its_bytes_and_rows(
+    schema_url: str, trips: RoundTrips
+) -> None:
+    """What an exclusive session ran under the lock, statement by statement: its verb and
+    tables, its parameters and their bytes, the rows it returned and its opening read's; what
+    ran before the lock or as its commit is none of it."""
+    with (
+        AuditStore(schema_url) as store,
+        trips.measure() as measured,
+        store._db.session(exclusive=True, reads="SELECT 1 AS one") as db,
+    ):
+        db.all("SELECT name, value FROM settings WHERE name LIKE ?", ("%",))
+        db.all("SELECT name FROM settings WHERE name = ?", ("nothing-here",))
+        written = Insert("settings", ("name", "value"), (("ratchet", "x" * 1000),))
+        db.commit_with([written], "name")
+    (session,) = measured.exclusive
+    assert session.statements == 3
+    assert dict(session.shapes) == {"SELECT settings": 2, "WRITE settings": 1}
+    # The two reads' parameters and the write's: "%", "nothing-here", then the row's two.
+    assert session.parameters == 4 and session.most_parameters == 2
+    assert session.param_bytes == 1 + len("nothing-here") + len("ratchet") + 1000
+    # The first read returned every setting, the second none, the write its one row back.
+    assert session.rows >= 2 and session.opening_rows == 1
+    assert session.rows_under_lock == session.rows + 1
+    assert session.opening_read_s is not None and session.opening_read_s >= 0
+    assert {"granted", "arrived"} <= set(session.stamps)
+
+
+def test_a_store_s_open_is_told_apart_by_whether_it_changed_the_schema(
+    schema_url: str, trips: RoundTrips
+) -> None:
+    """The first open of an empty database makes the schema: `[open: schema]`; the next only
+    reads it: `[open]`, the key a cold start of a current schema is held under."""
+    with trips.measure() as first, AuditStore(schema_url):
+        pass
+    with trips.measure() as again, AuditStore(schema_url):
+        pass
+    made = next(s for s in first.sessions if s.kind == round_trips.OPEN)
+    read = next(s for s in again.sessions if s.kind == round_trips.OPEN)
+    assert made.schema and made.key.endswith(OPEN_SCHEMA_SUFFIX) and SCHEMA in made.shapes
+    assert not read.schema and read.key.endswith(OPEN_SUFFIX) and SCHEMA not in read.shapes
+    assert made.site == read.site and read.statements < made.statements
+
+
 # A test file of its own for a pytest started here: a function of a module named as the
 # product's are, which opens one exclusive session and runs as many statements in it as it is
-# told. Two tests, so that under two workers each sees one.
+# told, each with a parameter of PROBE_BYTES bytes. Two tests, so that under two workers each
+# sees one.
 PROBE = """
 import os, uuid
 import psycopg, pytest
@@ -135,10 +469,10 @@ from mendari.core.audit import AuditStore
 URL = os.environ["MENDARI_TEST_DATABASE_URL"]
 PRODUCT = {"__name__": "mendari.ratchet_probe"}
 exec(
-    "def write(backend, statements):\\n"
+    "def write(backend, statements, size):\\n"
     "    with backend.session(exclusive=True) as db:\\n"
     "        for _ in range(statements):\\n"
-    "            db.all('SELECT 1')\\n",
+    "            db.all('SELECT ? AS x', ('x' * size,))\\n",
     PRODUCT,
 )
 
@@ -159,14 +493,16 @@ def store():
 
 @pytest.mark.parametrize("statements", [1, int(os.environ["PROBE_STATEMENTS"])])
 def test_writes(store, statements):
-    PRODUCT["write"](store._db, statements)
+    PRODUCT["write"](store._db, statements, int(os.environ["PROBE_BYTES"]))
     with store._db.session(exclusive=True) as db:  # the test's own: counted, never held
         db.all("SELECT 1")
 """
 PROBE_SITE = "mendari.ratchet_probe:write"
 
 
-def _run(test_file: Path, baseline: Path, mode: str, statements: int) -> tuple[int, str]:
+def _run(
+    test_file: Path, baseline: Path, mode: str, statements: int, size: int = 100
+) -> tuple[int, str]:
     env = {
         **os.environ,
         "MENDARI_TEST_DATABASE_URL": POSTGRES_URL,
@@ -174,6 +510,7 @@ def _run(test_file: Path, baseline: Path, mode: str, statements: int) -> tuple[i
         ENV: mode,
         BASELINE_ENV: str(baseline),
         "PROBE_STATEMENTS": str(statements),
+        "PROBE_BYTES": str(size),
     }
     env.pop(DIR_ENV, None)  # a run of its own, also when this suite runs under the ratchet
     command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q"]
@@ -182,7 +519,7 @@ def _run(test_file: Path, baseline: Path, mode: str, statements: int) -> tuple[i
     return ran.returncode, ran.stdout + ran.stderr
 
 
-def test_a_run_under_xdist_is_merged_and_held_to_its_baseline(tmp_path: Path) -> None:
+def test_a_run_under_xdist_is_merged_and_held_to_its_baselines(tmp_path: Path) -> None:
     if not POSTGRES_URL:
         pytest.skip("set MENDARI_TEST_DATABASE_URL: the ratchet counts on Postgres")
     test_file, baseline = tmp_path / "test_probe.py", tmp_path / "baseline.json"
@@ -190,8 +527,13 @@ def test_a_run_under_xdist_is_merged_and_held_to_its_baseline(tmp_path: Path) ->
     code, said = _run(test_file, baseline, "update", 4)
     assert code == 0, said
     sites = read_baseline(baseline)
-    # The most either worker saw; the store's own open is a site too; the test's own is not.
-    assert sites[PROBE_SITE] == 4 and len(sites) == 2 and "[open]" in " ".join(sites)
+    # The most either worker saw; the store's open (a new schema) is a site too; the test's own
+    # is not.
+    assert sites[PROBE_SITE] == 4 and len(sites) == 2 and OPEN_SCHEMA_SUFFIX in " ".join(sites)
+    kept = read_baselines(baseline)
+    assert kept.bytes[PROBE_SITE] == 400 and kept.parameters[PROBE_SITE] == 1
+    assert kept.rows[PROBE_SITE] == 4 and kept.shapes[PROBE_SITE] == {"SELECT": 4}
+    assert (tmp_path / SHAPES_NAME).is_file()
     assert "(2 exclusive sessions of the tests' own code are not held)" in said
     code, said = _run(test_file, baseline, "check", 4)
     assert code == 0, said
@@ -201,8 +543,13 @@ def test_a_run_under_xdist_is_merged_and_held_to_its_baseline(tmp_path: Path) ->
     assert code == 1, said
     assert f"OVER  {PROBE_SITE}: 5 statements under the lock, baseline 4" in said
     assert "test_probe.py::test_writes[5]" in said and "2 passed" in said
+    # As many statements with more bytes each: the bytes' baseline fails it.
+    code, said = _run(test_file, baseline, "check", 4, size=200)
+    assert code == 1, said
+    assert f"BYTES {PROBE_SITE}: 800 bytes under the lock, baseline 400" in said
     # A site the baseline does not know fails it too.
-    write_baseline(baseline, {site: (n, "") for site, n in sites.items() if site != PROBE_SITE})
+    statements_only = {site: a_site(n) for site, n in sites.items() if site != PROBE_SITE}
+    write_baseline(baseline, statements_only)
     code, said = _run(test_file, baseline, "check", 4)
     assert code == 1, said
     assert f"NEW   {PROBE_SITE}: 4 statements under the lock and no baseline" in said

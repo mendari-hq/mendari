@@ -30,7 +30,7 @@ from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.connections import ConnectionStore
 from mendari.core.db import Bounds
-from mendari.core.decision import CallBudget, Decision
+from mendari.core.decision import ApprovedOverride, CallBudget, Decision
 from mendari.core.origin import NOT_OWNED_CAPS
 from mendari.core.phi import PhiPolicy
 from mendari.core.policy import GovernanceOverride
@@ -577,12 +577,16 @@ def start_serving(
         """Whether the caller's organization approved exactly this pulled agent (LP-18d)."""
         return store.registry_approval(agent.id, agent.digest) is not None
 
-    def approved_override(agent: Agent) -> GovernanceOverride | None:
-        """The organization's approval in force for exactly this agent, as the runtime override."""
+    def approved_override(agent: Agent) -> ApprovedOverride | None:
+        """The organization's approval in force for exactly this agent, as the runtime override,
+        with the approval's id, which a decision's write reads again under the lock (ADR-0037)."""
         approval = store.active_approval(agent.id, agent.digest)
         if approval is None:
             return None
-        return GovernanceOverride(approved_by=approval["approver"], reference=approval["reference"])
+        override = GovernanceOverride(
+            approved_by=approval["approver"], reference=approval["reference"]
+        )
+        return ApprovedOverride(override=override, approval_id=str(approval["id"]))
 
     # Start-up builds every served agent, so /api/health reads what it found and builds nothing.
     # An agent whose providers cannot be built is listed there with the agents that did not load;

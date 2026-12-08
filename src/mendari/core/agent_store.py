@@ -63,9 +63,18 @@ from mendari.core.agent import (
     without_folder,
 )
 from mendari.core.audit import _canonical, _now, store_version_sha256
-from mendari.core.db import read_back, repeatable
+from mendari.core.db import (
+    Delete,
+    Insert,
+    Read,
+    Session,
+    Update,
+    Write,
+    read_back,
+    repeatable,
+)
 from mendari.core.origin import Origin
-from mendari.errors import HubError, MendariError, Unavailable
+from mendari.errors import HubError, MendariError, StoreBusy, Unavailable
 
 if TYPE_CHECKING:
     from mendari.core.audit import AuditStore
@@ -82,12 +91,14 @@ RECALL_SEVERITIES = ("low", "medium", "high", "critical")
 MAX_FILES = 2000
 MAX_FILE_BYTES = 50 * 1024 * 1024
 PURGE_AFTER_DAYS = 30  # a withdrawn version's files are freed after this (owner decision 14)
+PURGE_BATCH = 1000  # the files one session of `purge` removes, at most (ADR-0038, batch 5)
 # The versions `load` keeps built in one process, and the bytes their files take on its disk.
 CACHE_VERSIONS = 32
 CACHE_BYTES = 256 * 1024 * 1024
 MAX_REASON_CHARS = 500
 MAX_KEYS = 20  # an organization's authors' keys that are not revoked
 MAX_PENDING_UPLOADS = 3  # an organization's archives under way in parts at once
+STALE_BATCH = 100  # uploads left a day that one new upload removes, at most
 MAX_PARTS = 64
 # Namespaces no agent in a store may take, whatever an organization is called.
 STORE_RESERVED = ("mendari", "openhealth")
@@ -517,21 +528,15 @@ class AgentStore:
         (`store_uploads` versions, `store_datasets` datasets; `MENDARI_ORG_DAILY_LIMITS`, none
         unset); read in `db` when given. Checked before the costly load and checks, and again
         in the write's transaction, where parallel writes count too."""
-        from mendari import settings
-
-        quota = settings.org_daily_limits().get(metric)
-        if quota is None:
+        read = _quota_read(org, metric)
+        if read is None:
             return
-        column, what = _DAILY[metric]
-        query = f"SELECT {column} AS n FROM store_usage WHERE org = ? AND day = ?"
-        params = (org, clock.today().isoformat())
         if db is None:
             with self.store._db.session(exclusive=False) as session:
-                used = session.one(query, params)
+                used = session.all(read.sql, read.params)
         else:
-            used = db.one(query, params)
-        if used is not None and int(used["n"] or 0) >= quota:
-            raise StoreError(f"this organization has added its {quota} {what} for today", 429)
+            used = db.all(read.sql, read.params)
+        _refused_quota(used, metric)
 
     def refuse_over_dataset_quota(self, org: str, adding: int = 0) -> None:
         """Refused (`StoreError`) before a dataset is read, parsed or built: 429 when `org` has
@@ -584,87 +589,163 @@ class AgentStore:
         pulled: Mapping[str, Any] | None = None,
     ) -> Stored:
         by_sha = {item["sha256"]: kept[item["path"]] for item in listed}
-        day = clock.today().isoformat()
-        with self.store._db.session(exclusive=True) as db:
-            if db.one(
-                "SELECT id FROM store_versions WHERE org = ? AND digest = ?", (org, agent.digest)
-            ):
-                raise StoreError(
-                    f"this organization's store holds {agent.digest} already: a version never "
-                    "changes",
-                    409,
-                )
-            if parent is not None:
-                above = db.one(
-                    "SELECT state FROM store_versions WHERE org = ? AND digest = ?", (org, parent)
-                )
-                if above is None:
-                    raise StoreError("no such version in this organization's store", 404)
-                if above["state"] == WITHDRAWN:
-                    raise StoreError(f"version {parent} is {above['state']}: nothing builds on it")
+        # Every check that can refuse it, on a reader, before any byte is written: a request
+        # refused by one leaves nothing, however often it is sent (ADR-0038, point 6).
+        with self.store._db.session(exclusive=False) as db:
+            self._refuse_existing(db, org, agent.digest, parent)
             self._refuse_over_quota(org, "store_uploads", db)
             held = self._org_shas(db, org)
             new = {sha: len(data) for sha, data in by_sha.items() if sha not in held}
             self._refuse_over_bytes(db, org, sum(new.values()), held)
-            # Every file in one statement: one round trip under the chain's lock, however many
-            # files (at most MAX_FILES, three parameters each).
-            db.all(
-                "INSERT INTO store_files (sha256, size, data) VALUES "
-                + ", ".join("(?, ?, ?)" for _ in by_sha)
-                + " ON CONFLICT (sha256) DO NOTHING",
-                [value for sha, data in by_sha.items() for value in (sha, len(data), data)],
+            present = _present(db, by_sha)
+        # The files, content-addressed, before the chain's lock, in a transaction of their own;
+        # the version's session finds them there, and writes again those a purge took
+        # meanwhile. A purge removes its files in parts, each its own session, and a file is in
+        # one part only, so one purge can take the version's files between several of its
+        # sessions but each file once: the session is tried again while each try finds missing
+        # only files no earlier try did (`lost`), and a file lost twice is `StoreBusy`.
+        self._keep_files({sha: data for sha, data in by_sha.items() if sha not in present})
+        # The version's row and its event, under the chain's lock: the checks that can change
+        # meanwhile made again (its digest, its parent, the day's upload quota: each keyed), and
+        # its files found by their keys, `_FilesGone` (rolled back) for one a purge removed. The
+        # byte quota is the reader's, above: exact up to the organization's own uploads in
+        # flight at once (docs/operations/agent-store.md).
+        new_bytes = sum(new.values())
+        lost: set[str] = set()
+        for _ in range(len(by_sha) + 1):
+            try:
+                day = clock.today().isoformat()
+                quota = _quota_read(org, "store_uploads")
+                reads = [
+                    *_existing_reads(org, agent.digest, parent),
+                    *([] if quota is None else [quota]),
+                    _present_read(by_sha),
+                ]
+                # Its digest, its parent, the day's upload quota and its files, each keyed, in
+                # the opening; the version, the day's usage and its event in one write sent with
+                # its COMMIT (ADR-0038).
+                with self.store._db.session(exclusive=True, reads=reads) as db:
+                    found = db.found
+                    _refused_existing(found, agent.digest, parent)
+                    if quota is not None:
+                        _refused_quota(found[-2], "store_uploads")
+                    gone = set(by_sha) - {str(row["sha256"]) for row in found[-1]}
+                    if gone:
+                        raise _FilesGone(gone)
+                    now, version_id = _now(), str(uuid.uuid4())
+                    row = {
+                        "id": version_id,
+                        "org": org,
+                        "digest": agent.digest,
+                        "agent_id": agent.id,
+                        "version": agent.version,
+                        "files": _canonical(listed),
+                        "parent_digest": parent,
+                        "source": source,
+                        "copied_from": None
+                        if copied_from is None
+                        else _canonical(dict(copied_from)),
+                        "validation": _canonical(validation),
+                        "checks": None if checks is None else _canonical(dict(checks)),
+                        "created_by": by,
+                        "created_at": now,
+                    }
+                    if (
+                        pulled is not None
+                    ):  # a version from a registry: where it came from, hashed too
+                        row["pulled"] = _canonical(dict(pulled))
+                    state = DRAFT
+                    payload: dict[str, Any] = {
+                        "digest": agent.digest,
+                        "agent": agent.id,
+                        "version": agent.version,
+                        "source": source,
+                        "parent": parent,
+                        "by": by,
+                        "valid": not validation,
+                        "version_sha256": store_version_sha256(row),
+                    }
+                    if (
+                        pulled is not None
+                    ):  # which registry, signing key and archive it was verified as
+                        payload["pulled"] = {
+                            name: pulled.get(name)
+                            for name in (
+                                "registry",
+                                "namespace",
+                                "key_id",
+                                "archive_sha256",
+                                "accepted",
+                            )
+                        }
+                    chained = self.store._bound(payload, org)
+                    self.store._append(
+                        db, f"store_version:{version_id}", "store_version.created", chained
+                    )
+                    db.commit_with(
+                        [
+                            Insert(
+                                "store_versions",
+                                (*row, "state", "state_at"),
+                                ((*row.values(), state, now),),
+                            ),
+                            Insert(
+                                "store_usage",
+                                ("org", "day", "uploads", "bytes"),
+                                ((org, day, 1, new_bytes),),
+                                "ON CONFLICT (org, day) DO UPDATE SET "
+                                "uploads = store_usage.uploads + 1, "
+                                "bytes = store_usage.bytes + excluded.bytes",
+                            ),
+                        ],
+                        "",
+                    )
+                kept = _row({**row, "state": state, "state_at": now})
+                return Stored(
+                    version_id,
+                    org,
+                    agent.digest,
+                    agent.id,
+                    agent.version,
+                    state,
+                    not validation,
+                    kept,
+                )
+            except _FilesGone as gone:
+                if gone.shas & lost:
+                    raise StoreBusy(
+                        "lock",
+                        "the database is busy: the version's files were removed twice as it was "
+                        "kept (a purge ran meanwhile)",
+                    ) from None
+                lost |= gone.shas
+                self._keep_files({sha: by_sha[sha] for sha in gone.shas})
+        # Each try past the first lost a file no earlier one did, so by the last every file was.
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _keep_files(self, files: Mapping[str, bytes]) -> None:
+        """Keep `files` (by SHA-256) in `store_files`, each once, before the chain's lock: an
+        unchained transaction of its own (ADR-0038, point 6), its one insert sent with its
+        `COMMIT` in one round trip (invariant W's (d): no client holds a file's row), a file kept
+        already left as it is (its count not held: another upload may have kept it)."""
+        if not files:
+            return
+        rows = tuple((sha, len(data), data) for sha, data in files.items())
+        with repeatable(), self.store._db.unchained() as db:
+            insert = Insert(
+                "store_files",
+                ("sha256", "size", "data"),
+                rows,
+                "ON CONFLICT (sha256) DO NOTHING",
+                guard=True,
             )
-            now, version_id = _now(), str(uuid.uuid4())
-            row = {
-                "id": version_id,
-                "org": org,
-                "digest": agent.digest,
-                "agent_id": agent.id,
-                "version": agent.version,
-                "files": _canonical(listed),
-                "parent_digest": parent,
-                "source": source,
-                "copied_from": None if copied_from is None else _canonical(dict(copied_from)),
-                "validation": _canonical(validation),
-                "checks": None if checks is None else _canonical(dict(checks)),
-                "created_by": by,
-                "created_at": now,
-            }
-            if pulled is not None:  # a version from a registry: where it came from, hashed too
-                row["pulled"] = _canonical(dict(pulled))
-            state = DRAFT
-            db.all(
-                f"INSERT INTO store_versions ({', '.join(row)}, state, state_at) "
-                f"VALUES ({', '.join('?' for _ in row)}, ?, ?)",
-                (*row.values(), state, now),
-            )
-            db.all(
-                "INSERT INTO store_usage (org, day, uploads, bytes) VALUES (?, ?, 1, ?) "
-                "ON CONFLICT (org, day) DO UPDATE SET uploads = store_usage.uploads + 1, "
-                "bytes = store_usage.bytes + excluded.bytes",
-                (org, day, sum(new.values())),
-            )
-            payload: dict[str, Any] = {
-                "digest": agent.digest,
-                "agent": agent.id,
-                "version": agent.version,
-                "source": source,
-                "parent": parent,
-                "by": by,
-                "valid": not validation,
-                "version_sha256": store_version_sha256(row),
-            }
-            if pulled is not None:  # which registry, signing key and archive it was verified as
-                payload["pulled"] = {
-                    name: pulled.get(name)
-                    for name in ("registry", "namespace", "key_id", "archive_sha256", "accepted")
-                }
-            chained = self.store._bound(payload, org)
-            self.store._append(db, f"store_version:{version_id}", "store_version.created", chained)
-        kept = _row({**row, "state": state, "state_at": now})
-        return Stored(
-            version_id, org, agent.digest, agent.id, agent.version, state, not validation, kept
-        )
+            db.commit_with([insert], "")
+
+    def _refuse_existing(self, db: Any, org: str, digest: str, parent: str | None) -> None:
+        """A `StoreError` when `org` holds `digest` already (409), or `parent` is not a version
+        of `org`'s that one may build on; read in `db`."""
+        reads = _existing_reads(org, digest, parent)
+        _refused_existing([db.all(read.sql, read.params) for read in reads], digest, parent)
 
     def _org_shas(self, db: Any, org: str) -> set[str]:
         held: set[str] = set()
@@ -682,19 +763,19 @@ class AgentStore:
             reason = " ".join(reason.split())
             if not reason or len(reason) > MAX_REASON_CHARS:
                 raise StoreError(f"a reason is one line of 1 to {MAX_REASON_CHARS} characters")
-        with self.store._db.session(exclusive=True) as db:
-            found = db.one(
-                "SELECT id, state FROM store_versions WHERE org = ? AND digest = ?", (org, digest)
-            )
-            if found is None:
+        version = Read(
+            "SELECT id, state FROM store_versions WHERE org = ? AND digest = ?", (org, digest)
+        )
+        # The version in the opening; its state and its event in one write sent with its
+        # COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=[version]) as db:
+            (rows,) = db.found
+            if not rows:
                 raise StoreError("no such version in this organization's store", 404)
+            found = rows[0]
             if found["state"] != DRAFT:
                 raise StoreError(f"version {digest} is {found['state']}", 409)
             now = _now()
-            db.all(
-                "UPDATE store_versions SET state = ?, state_at = ? WHERE id = ?",
-                (WITHDRAWN, now, found["id"]),
-            )
             payload: dict[str, Any] = {"digest": digest, "by": by}
             if reason is not None:
                 payload["reason"] = reason
@@ -702,27 +783,67 @@ class AgentStore:
             self.store._append(
                 db, f"store_version:{found['id']}", "store_version.withdrawn", chained
             )
+            db.commit_with([_states(((found["id"], WITHDRAWN, now),))], "")
         self._forget(digest)
         return {"org": org, "digest": digest, "state": WITHDRAWN, "state_at": now}
 
-    def purge(self, *, now: datetime | None = None) -> int:
+    def purge(self, *, now: datetime | None = None, orphans: bool = False) -> int:
         """Remove each kept file that no version holds but one withdrawn more than
-        `PURGE_AFTER_DAYS` ago; how many were removed. The rows and events stay."""
+        `PURGE_AFTER_DAYS` ago; how many were removed. The rows and events stay. With `orphans`,
+        only the files no version names at all (the scheduled retention job's part, ADR-0038
+        point 6: what a request refused under the chain's lock, or a process that died, left
+        after its files were kept before the lock), never a withdrawn version's, whose
+        `PURGE_AFTER_DAYS` stays the operator's (`mendari store purge`). Each part is exclusive:
+        a version's session runs whole before or after it, and finds a file it took missing
+        (`_insert`, which keeps it again; a file is in one part, so taken once a purge).
+
+        Its candidates are read outside the chain's lock, on a reader, in one snapshot with the
+        chain's last `seq` (`_purge_candidates`: a scan of every version and file, which grows
+        with the deployment's data). They are removed `PURGE_BATCH` at a time, each part in a
+        session whose opening confirms it by keys (ADR-0038, batch 5): which of its files are
+        still kept, and the files of every version made since the scan (each version chains
+        `store_version.created`, so they are the versions those events past that `seq` name); a
+        file one of them holds stays. Each part is one write sent with its COMMIT."""
         cutoff = ((now or clock.utc_now()) - timedelta(days=PURGE_AFTER_DAYS)).isoformat()
-        with self.store._db.session(exclusive=True) as db:
+        candidates, seen = self._purge_candidates(cutoff, orphans)
+        removed = 0
+        for start in range(0, len(candidates), PURGE_BATCH):
+            part = candidates[start : start + PURGE_BATCH]
+            reads = [
+                _present_read(part),
+                Read(
+                    "SELECT v.files FROM audit_events e JOIN store_versions v "
+                    "ON v.id = substr(e.decision_id, 15) WHERE e.seq > ? AND e.event = ?",
+                    (seen, "store_version.created"),
+                ),
+            ]
+            with self.store._db.session(exclusive=True, reads=reads) as db:
+                present, made = db.found
+                needed = {item["sha256"] for row in made for item in json.loads(row["files"])}
+                gone = sorted({str(row["sha256"]) for row in present} - needed)
+                if gone:
+                    keys = tuple((sha,) for sha in gone)
+                    db.commit_with([Delete("store_files", ("sha256",), keys)], "")
+            removed += len(gone)
+        return removed
+
+    def _purge_candidates(self, cutoff: str, orphans: bool) -> tuple[list[str], int]:
+        """The files `purge` would remove, read on a reader in one snapshot, sorted, with the
+        chain's last `seq` in that snapshot: a version made after it chains its event past that
+        `seq` (the chain's lock orders them), which each part's opening reads."""
+        with self.store._db.snapshot(long=True) as db:
+            seen = db.one("SELECT COALESCE(MAX(seq), 0) AS seq FROM audit_events")
             needed: set[str] = set()
             for row in db.all("SELECT files, state, state_at FROM store_versions"):
-                if row["state"] == WITHDRAWN and str(row["state_at"]) < cutoff:
+                if not orphans and row["state"] == WITHDRAWN and str(row["state_at"]) < cutoff:
                     continue
                 needed.update(item["sha256"] for item in json.loads(row["files"]))
-            gone = [
+            gone = sorted(
                 str(row["sha256"])
                 for row in db.all("SELECT sha256 FROM store_files")
                 if str(row["sha256"]) not in needed
-            ]
-            for sha in gone:
-                db.all("DELETE FROM store_files WHERE sha256 = ?", (sha,))
-        return len(gone)
+            )
+        return gone, int(seen["seq"]) if seen else 0
 
     # -- reads ----------------------------------------------------------------------------------
 
@@ -860,44 +981,48 @@ class AgentStore:
             raise StoreError("not an Ed25519 public key in PEM") from None
         key_id = archive.key_id(key)
         pem = archive.public_pem(key).decode()
-        with self.store._db.session(exclusive=True) as db:
-            if db.one("SELECT id FROM store_keys WHERE org = ? AND key_id = ?", (org, key_id)):
+        reads = [
+            Read("SELECT id FROM store_keys WHERE org = ? AND key_id = ?", (org, key_id)),
+            Read(
+                "SELECT COUNT(*) AS n FROM store_keys WHERE org = ? AND revoked_at IS NULL",
+                (org,),
+            ),
+        ]
+        # The key and the organization's count of keys in force in the opening; the key and its
+        # event in one write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            held, live = db.found
+            if held:
                 raise StoreError(f"key {key_id} is registered already", 409)
-            if (
-                db.one(
-                    "SELECT COUNT(*) AS n FROM store_keys WHERE org = ? AND revoked_at IS NULL",
-                    (org,),
-                )["n"]
-                >= MAX_KEYS
-            ):
+            if int(live[0]["n"]) >= MAX_KEYS:
                 raise StoreError(f"an organization's store has {MAX_KEYS} keys at most", 409)
             row_id, now = str(uuid.uuid4()), _now()
-            db.all(
-                "INSERT INTO store_keys (id, org, key_id, public_pem, added_by, added_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (row_id, org, key_id, pem, by, now),
-            )
             chained = self.store._bound({"key_id": key_id, "by": by}, org)
             self.store._append(db, f"store_key:{row_id}", "store_key.added", chained)
+            columns = ("id", "org", "key_id", "public_pem", "added_by", "added_at")
+            added = Insert("store_keys", columns, ((row_id, org, key_id, pem, by, now),))
+            db.commit_with([added], "")
         return {"key_id": key_id, "added_by": by, "added_at": now, "revoked_at": None}
 
     def revoke_key(self, org: str, key_id: str, *, by: str) -> dict[str, Any]:
         """Revoke one of `org`'s author keys: no upload signed by it is taken from now on (the
         versions it signed stay). Chained `store_key.revoked`."""
         org, by = _org(org), _actor(by)
-        with self.store._db.session(exclusive=True) as db:
-            found = db.one(
-                "SELECT id, revoked_at FROM store_keys WHERE org = ? AND key_id = ?",
-                (org, key_id),
-            )
-            if found is None:
+        key = Read(
+            "SELECT id, revoked_at FROM store_keys WHERE org = ? AND key_id = ?", (org, key_id)
+        )
+        with self.store._db.session(exclusive=True, reads=[key]) as db:
+            (rows,) = db.found
+            if not rows:
                 raise StoreError("no such key in this organization's store", 404)
+            found = rows[0]
             if found["revoked_at"] is not None:
                 raise StoreError(f"key {key_id} is revoked already", 409)
             now = _now()
-            db.all("UPDATE store_keys SET revoked_at = ? WHERE id = ?", (now, found["id"]))
             chained = self.store._bound({"key_id": key_id, "by": by}, org)
             self.store._append(db, f"store_key:{found['id']}", "store_key.revoked", chained)
+            revoked = Update("store_keys", ("id",), ("revoked_at",), ((found["id"], now),))
+            db.commit_with([revoked], "")
         return {"key_id": key_id, "revoked_at": now}
 
     def keys(self, org: str) -> list[dict[str, Any]]:
@@ -943,21 +1068,40 @@ class AgentStore:
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise StoreError("sha256 is 64 lower-case hexadecimal digits")
         stale = (clock.utc_now() - timedelta(days=1)).isoformat()
-        with self.store._db.session(exclusive=True) as db:
-            for row in db.all("SELECT id FROM store_uploads WHERE created_at < ?", (stale,)):
-                db.all("DELETE FROM store_upload_parts WHERE upload_id = ?", (row["id"],))
-                db.all("DELETE FROM store_uploads WHERE id = ?", (row["id"],))
-            pending = db.one("SELECT COUNT(*) AS n FROM store_uploads WHERE org = ?", (org,))
-            if int(pending["n"]) >= MAX_PENDING_UPLOADS:
+        # The uploads left a day (at most `STALE_BATCH` a call), their parts, and the
+        # organization's uploads under way, in the opening, the rows it removes locked there
+        # (ADR-0038, point 5, release N); its writes its last step, sent with its COMMIT.
+        left = f"SELECT id FROM store_uploads WHERE created_at < ? ORDER BY id LIMIT {STALE_BATCH}"
+        reads = [
+            Read(left, (stale,), lock=True),
+            Read(
+                f"SELECT upload_id, n FROM store_upload_parts WHERE upload_id IN ({left})",
+                (stale,),
+                lock=True,
+            ),
+            Read(
+                "SELECT COUNT(*) AS n FROM store_uploads WHERE org = ? AND created_at >= ?",
+                (org, stale),
+            ),
+        ]
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            dropped, parts, pending = db.found
+            if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
                 raise StoreError(
                     f"this organization has {MAX_PENDING_UPLOADS} uploads under way: finish one",
                     429,
                 )
             upload_id, now = str(uuid.uuid4()), _now()
-            db.all(
-                "INSERT INTO store_uploads (id, org, created_by, size, sha256, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (upload_id, org, by, size, sha256, now),
+            db.commit_with(
+                [
+                    *_dropped(dropped, parts),
+                    Insert(
+                        "store_uploads",
+                        ("id", "org", "created_by", "size", "sha256", "created_at"),
+                        ((upload_id, org, by, size, sha256, now),),
+                    ),
+                ],
+                "",
             )
         return {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
 
@@ -977,20 +1121,39 @@ class AgentStore:
             raise StoreError(f"a part's number is 0 to {MAX_PARTS - 1}")
         if not data:
             raise StoreError("a part holds at least one byte")
-        with self.store._db.session(exclusive=True) as db:
-            found = self._upload(db, org, upload_id)
-            others = db.one(
+        # The upload's row locked first (the parent, then its parts: one order), so the parts'
+        # size read after it is the size its write adds to: no other part of it is written
+        # meanwhile (ADR-0038, point 5, release N: under the chain's lock, `NOWAIT`).
+        reads = [
+            Read(
+                "SELECT id, size, sha256 FROM store_uploads WHERE id = ? AND org = ?",
+                (upload_id, org),
+                lock=True,
+            ),
+            Read(
                 "SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM store_upload_parts "
                 "WHERE upload_id = ? AND n <> ?",
                 (upload_id, n),
-            )
-            received = int(others["n"]) + len(data)
-            if received > int(found["size"]):
+            ),
+        ]
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            found, others = db.found
+            if not found:
+                raise StoreError("no such upload under way in this organization", 404)
+            received = int(others[0]["n"]) + len(data)
+            if received > int(found[0]["size"]):
                 raise StoreError("the parts are larger than the archive's declared size", 413)
-            db.all("DELETE FROM store_upload_parts WHERE upload_id = ? AND n = ?", (upload_id, n))
-            db.all(
-                "INSERT INTO store_upload_parts (upload_id, n, data) VALUES (?, ?, ?)",
-                (upload_id, n, data),
+            # A part sent again replaces it: one upsert of its key.
+            db.commit_with(
+                [
+                    Insert(
+                        "store_upload_parts",
+                        ("upload_id", "n", "data"),
+                        ((upload_id, n, data),),
+                        "ON CONFLICT (upload_id, n) DO UPDATE SET data = excluded.data",
+                    )
+                ],
+                "",
             )
         return {"upload": upload_id, "part": n, "received": received}
 
@@ -1016,13 +1179,19 @@ class AgentStore:
         """An upload and its parts removed, once its archive was checked, whatever the check
         found: kept as a version, or refused."""
         org = _org(org)
-        with self.store._db.session(exclusive=True) as db:
-            db.all(
-                "DELETE FROM store_upload_parts WHERE upload_id IN "
-                "(SELECT id FROM store_uploads WHERE id = ? AND org = ?)",
+        upload = "SELECT id FROM store_uploads WHERE id = ? AND org = ?"
+        reads = [
+            Read(upload, (upload_id, org), lock=True),
+            Read(
+                f"SELECT upload_id, n FROM store_upload_parts WHERE upload_id IN ({upload})",
                 (upload_id, org),
-            )
-            db.all("DELETE FROM store_uploads WHERE id = ? AND org = ?", (upload_id, org))
+                lock=True,
+            ),
+        ]
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            found, parts = db.found
+            if found:
+                db.commit_with(_dropped(found, parts), "")
 
     # -- datasets (LP-20g) ------------------------------------------------------------------
 
@@ -1090,32 +1259,58 @@ class AgentStore:
             else text
         )
         size = len(kept.encode("utf-8"))
-        with self.store._db.session(exclusive=True) as db:
-            if self.store.phi.mode == "off":
-                self.store._refuse_plaintext(db)
-            if self.store.phi.mode == "encrypt":
-                self.store._refuse_retired(db)
-            self._refuse_over_quota(org, "store_datasets", db)
+        # The byte quota with the size as kept, on a reader before the lock: its read scans the
+        # organization's versions and every file (section 2.6), exact up to the organization's
+        # own uploads and datasets in flight at once (docs/operations/agent-store.md).
+        with self.store._db.session(exclusive=False) as db:
             self._refuse_over_bytes(db, org, size, self._org_shas(db, org))
-            db.all(
-                "INSERT INTO store_datasets (id, org, name, agent_id, digest, sha256, cases, "
-                "data, sealed, report, created_by, created_at, state, kind, size) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (dataset_id, org, name, agent.id, digest, data.sha256, len(data.records), kept,
-                 int(self.store.phi.mode == "encrypt"), _canonical(report.data), by, now, state,
-                 kind, size),
-            )  # fmt: skip
-            db.all(
-                "INSERT INTO store_usage (org, day, uploads, bytes, datasets) "
-                "VALUES (?, ?, 0, ?, 1) ON CONFLICT (org, day) DO UPDATE SET "
-                "datasets = COALESCE(store_usage.datasets, 0) + 1, "
-                "bytes = store_usage.bytes + excluded.bytes",
-                (org, clock.today().isoformat(), size),
-            )
+        quota = _quota_read(org, "store_datasets")
+        reads = [*self.store._note_reads(), *([] if quota is None else [quota])]
+        # What the store may keep (a protected database under `off`, a retired key under
+        # `encrypt`) and the day's dataset quota, keyed, in the opening; the dataset, the day's
+        # usage and its event in one write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            self.store._sealing_refused(db.found[:2])
+            if quota is not None:
+                _refused_quota(db.found[2], "store_datasets")
             payload = {"dataset": dataset_id, "sha256": data.sha256, "kind": kind,
                        "cases": len(data.records), "by": by}  # fmt: skip
             chained = self.store._bound(payload, org)
             self.store._append(db, f"store_dataset:{dataset_id}", "store_dataset.created", chained)
+            columns = (
+                "id",
+                "org",
+                "name",
+                "agent_id",
+                "digest",
+                "sha256",
+                "cases",
+                "data",
+                "sealed",
+                "report",
+                "created_by",
+                "created_at",
+                "state",
+                "kind",
+                "size",
+            )
+            values = (dataset_id, org, name, agent.id, digest, data.sha256, len(data.records),
+                      kept, int(self.store.phi.mode == "encrypt"), _canonical(report.data), by,
+                      now, state, kind, size)  # fmt: skip
+            db.commit_with(
+                [
+                    Insert("store_datasets", columns, (values,)),
+                    Insert(
+                        "store_usage",
+                        ("org", "day", "uploads", "bytes", "datasets"),
+                        ((org, clock.today().isoformat(), 0, size, 1),),
+                        "ON CONFLICT (org, day) DO UPDATE SET "
+                        "datasets = COALESCE(store_usage.datasets, 0) + 1, "
+                        "bytes = store_usage.bytes + excluded.bytes",
+                    ),
+                ],
+                "",
+            )
         return read_back(lambda: self.dataset(org, dataset_id))
 
     def _dataset_row(self, org: str, dataset_id: str) -> Any:
@@ -1226,54 +1421,75 @@ class AgentStore:
         agent = self.load(org, digest)
         if automate and int(agent.manifest.risk.level) >= 4:
             raise StoreError("an agent of risk level 4 or above never automates (ADR-0002)")
-        with self.store._db.session(exclusive=True) as db:
+        named = sorted(set(reports))
+        marks = ", ".join("?" for _ in named)
+        reads = [
+            Read(
+                f"SELECT id, report FROM eval_reports WHERE org = ? AND id IN ({marks})",
+                (org, *named),
+            ),
+            Read("SELECT state FROM store_versions WHERE id = ?", (row["id"],)),
+            Read(
+                "SELECT id, version_id, digest FROM store_promotions WHERE org = ? "
+                "AND agent_id = ? AND retired_at IS NULL",
+                (org, row["agent_id"]),
+            ),
+        ]
+        # The reports it names, its state now and the promotion in force for its agent, keyed,
+        # in the opening; the promotion, the one it replaces, both versions' states and the
+        # events in one write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            evaluated, states, held = db.found
+            of = {str(found["id"]): json.loads(found["report"]) for found in evaluated}
             for at, report_id in enumerate(reports):
-                found = db.one(
-                    "SELECT report FROM eval_reports WHERE id = ? AND org = ?", (report_id, org)
-                )
-                named = None if found is None else json.loads(found["report"]).get("agent", {})
-                if named is None or named.get("digest") != digest:
+                agent_named = of[report_id].get("agent", {}) if report_id in of else None
+                if agent_named is None or agent_named.get("digest") != digest:
                     raise StoreError(
                         f"reports[{at}] is not this organization's evaluation of this version",
                         422,
                     )
-            current = db.one("SELECT state FROM store_versions WHERE id = ?", (row["id"],))
-            if current is None or current["state"] not in (DRAFT, RETIRED):
+            if not states or states[0]["state"] not in (DRAFT, RETIRED):
                 raise StoreError(f"version {digest} is no longer a draft", 409)
             now, promotion_id = _now(), str(uuid.uuid4())
-            before = db.one(
-                "SELECT id, version_id, digest FROM store_promotions WHERE org = ? AND agent_id = "
-                "? "
-                "AND retired_at IS NULL",
-                (org, row["agent_id"]),
-            )
+            before = held[0] if held else None
+            writes: list[Write] = []
+            moved: tuple[tuple[Any, ...], ...] = ()
             if before is not None:
-                db.all(
-                    "UPDATE store_promotions SET retired_at = ?, retired_by = ? WHERE id = ?",
-                    (now, approver, before["id"]),
+                writes.append(
+                    Update(
+                        "store_promotions",
+                        ("id",),
+                        ("retired_at", "retired_by"),
+                        ((before["id"], now, approver),),
+                    )
                 )
-                db.all(
-                    "UPDATE store_versions SET state = ?, state_at = ? WHERE id = ?",
-                    (RETIRED, now, before["version_id"]),
-                )
+                moved = ((before["version_id"], RETIRED, now),)
                 payload = {"digest": before["digest"], "by": approver, "promotion": before["id"],
                            "replaced_by": promotion_id}  # fmt: skip
                 chained = self.store._bound(payload, org)
                 self.store._append(
                     db, f"store_version:{before['version_id']}", "store_version.retired", chained
                 )
-            db.all(
-                "INSERT INTO store_promotions (id, org, agent_id, digest, version, version_id, "
-                "authors, approver, reports, reference, note, automate, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (promotion_id, org, row["agent_id"], digest, row["version"], row["id"],
-                 _canonical(authors), approver, _canonical(sorted(set(reports))), reference,
-                 note, int(automate), now),
-            )  # fmt: skip
-            db.all(
-                "UPDATE store_versions SET state = ?, state_at = ? WHERE id = ?",
-                (PROMOTED, now, row["id"]),
+            columns = (
+                "id",
+                "org",
+                "agent_id",
+                "digest",
+                "version",
+                "version_id",
+                "authors",
+                "approver",
+                "reports",
+                "reference",
+                "note",
+                "automate",
+                "created_at",
             )
+            values = (promotion_id, org, row["agent_id"], digest, row["version"], row["id"],
+                      _canonical(authors), approver, _canonical(named), reference, note,
+                      int(automate), now)  # fmt: skip
+            writes.append(Insert("store_promotions", columns, (values,)))
+            writes.append(_states((*moved, (row["id"], PROMOTED, now))))
             payload = {
                 "digest": digest,
                 "promotion": promotion_id,
@@ -1284,6 +1500,7 @@ class AgentStore:
             }
             chained = self.store._bound(payload, org)
             self.store._append(db, f"store_version:{row['id']}", "store_version.promoted", chained)
+            db.commit_with(writes, "")
         if before is not None:
             self._forget(str(before["digest"]))
         return read_back(lambda: self.promotion(org, promotion_id))
@@ -1292,30 +1509,31 @@ class AgentStore:
         """Withdraw a promotion: its version is `retired`, and the organization serves no version
         of that agent until another is promoted. Chained `store_version.retired`."""
         org, by = _org(org), _actor(by)
-        with self.store._db.session(exclusive=True) as db:
-            found = db.one(
-                "SELECT id, version_id, digest, retired_at FROM store_promotions WHERE id = ? "
-                "AND org = ?",
-                (promotion_id, org),
-            )
-            if found is None:
+        promotion = Read(
+            "SELECT id, version_id, digest, retired_at FROM store_promotions WHERE id = ? "
+            "AND org = ?",
+            (promotion_id, org),
+        )
+        with self.store._db.session(exclusive=True, reads=[promotion]) as db:
+            (rows,) = db.found
+            if not rows:
                 raise StoreError("no such promotion in this organization", 404)
+            found = rows[0]
             if found["retired_at"] is not None:
                 raise StoreError("this promotion is retired already", 409)
             now = _now()
-            db.all(
-                "UPDATE store_promotions SET retired_at = ?, retired_by = ? WHERE id = ?",
-                (now, by, promotion_id),
-            )
-            db.all(
-                "UPDATE store_versions SET state = ?, state_at = ? WHERE id = ?",
-                (RETIRED, now, found["version_id"]),
-            )
             payload = {"digest": found["digest"], "by": by, "promotion": promotion_id}
             chained = self.store._bound(payload, org)
             self.store._append(
                 db, f"store_version:{found['version_id']}", "store_version.retired", chained
             )
+            retired = Update(
+                "store_promotions",
+                ("id",),
+                ("retired_at", "retired_by"),
+                ((promotion_id, now, by),),
+            )
+            db.commit_with([retired, _states(((found["version_id"], RETIRED, now),))], "")
         self._forget(str(found["digest"]))
         return read_back(lambda: self.promotion(org, promotion_id))
 
@@ -1384,15 +1602,18 @@ class AgentStore:
         if case_id not in {str(r.get("id")) for r in self.dataset_records(org, dataset_id)}:
             raise StoreError("no such case in that dataset", 404)
         state, now = ("accepted" if accept else "dismissed"), _now()
-        with self.store._db.session(exclusive=True) as db:
-            db.all(
-                "INSERT INTO store_proposals (id, org, digest, dataset_id, case_id, state, "
-                "decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        # Nothing to read: the decision, one upsert of its key, and its event in one write sent
+        # with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=[]) as db:
+            decided = Insert(
+                "store_proposals",
+                ("id", "org", "digest", "dataset_id", "case_id", "state", "decided_by",
+                 "decided_at"),
+                ((str(uuid.uuid4()), org, digest, dataset_id, case_id, state, by, now),),
                 "ON CONFLICT (org, digest, dataset_id, case_id) DO UPDATE SET "
                 "state = excluded.state, decided_by = excluded.decided_by, "
                 "decided_at = excluded.decided_at",
-                (str(uuid.uuid4()), org, digest, dataset_id, case_id, state, by, now),
-            )
+            )  # fmt: skip
             payload = {"dataset": dataset_id, "case": case_id, "digest": digest, "by": by}
             chained = self.store._bound(payload, org)
             if accept:
@@ -1403,6 +1624,7 @@ class AgentStore:
                 self.store._append(
                     db, f"store_dataset:{dataset_id}", "store_dataset.proposal_dismissed", chained
                 )
+            db.commit_with([decided], "")
         return {"dataset": dataset_id, "case": case_id, "digest": digest, "state": state}
 
     # -- the operator's check -------------------------------------------------------------------
@@ -1534,15 +1756,124 @@ class OrgPins:
         if not changed:
             return
         now = _now()
-        with repeatable(), self.store._db.session(exclusive=True) as db:
-            for registry, name, value in changed:
-                db.all(
-                    "INSERT INTO store_pins (org, registry, name, value, pinned_by, pinned_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (org, registry, name) DO UPDATE SET "
-                    "value = excluded.value, pinned_by = excluded.pinned_by, "
-                    "pinned_at = excluded.pinned_at",
-                    (self.org, registry, name, value, self.by, now),
-                )
+        # The organization's pins locked in the opening (ADR-0038, point 5, release N), and
+        # what changed written as one upsert, sent with the session's COMMIT.
+        held_rows = Read(
+            "SELECT registry, name FROM store_pins WHERE org = ?", (self.org,), lock=True
+        )
+        with repeatable(), self.store._db.session(exclusive=True, reads=[held_rows]) as db:
+            db.commit_with(
+                [
+                    Insert(
+                        "store_pins",
+                        ("org", "registry", "name", "value", "pinned_by", "pinned_at"),
+                        tuple(
+                            (self.org, registry, name, value, self.by, now)
+                            for registry, name, value in changed
+                        ),
+                        "ON CONFLICT (org, registry, name) DO UPDATE SET "
+                        "value = excluded.value, pinned_by = excluded.pinned_by, "
+                        "pinned_at = excluded.pinned_at",
+                    )
+                ],
+                "",
+            )
+
+
+class _FilesGone(Exception):
+    """A version's session found files it keeps by SHA-256 missing (a purge took them after
+    they were kept, before its lock): rolled back, and those files kept again, each once
+    (`_insert`)."""
+
+    def __init__(self, shas: set[str]) -> None:
+        super().__init__(f"{len(shas)} file(s) gone")
+        self.shas = shas
+
+
+def _states(rows: tuple[tuple[Any, ...], ...]) -> Update:
+    """Versions' states moved (`rows`: each its id, its new state and when), by their keys: the
+    rows the session's opening read, under the chain's lock, which every write of a version's
+    state holds."""
+    return Update("store_versions", ("id",), ("state", "state_at"), rows)
+
+
+def _present_read(files: Iterable[str]) -> Read:
+    """Which of `files` (SHA-256s, at least one) `store_files` holds: a read by their keys."""
+    shas = tuple(files)
+    marks = ", ".join("?" for _ in shas)
+    return Read(f"SELECT sha256 FROM store_files WHERE sha256 IN ({marks})", shas)
+
+
+def _present(db: Session, files: Mapping[str, bytes]) -> set[str]:
+    """Which of `files` (by SHA-256) `store_files` holds, read by their keys in `db`."""
+    if not files:
+        return set()
+    read = _present_read(files)
+    return {str(row["sha256"]) for row in db.all(read.sql, read.params)}
+
+
+def _existing_reads(org: str, digest: str, parent: str | None) -> list[Read]:
+    """What `_refused_existing` decides on, each keyed: whether `org` holds `digest`, and the
+    state of `parent`, if one is named."""
+    reads = [Read("SELECT id FROM store_versions WHERE org = ? AND digest = ?", (org, digest))]
+    if parent is not None:
+        reads.append(
+            Read("SELECT state FROM store_versions WHERE org = ? AND digest = ?", (org, parent))
+        )
+    return reads
+
+
+def _refused_existing(found: list[list[dict[str, Any]]], digest: str, parent: str | None) -> None:
+    """A `StoreError` when `org` holds `digest` already (409), or `parent` is not a version of
+    `org`'s that one may build on, from `_existing_reads`' rows (`found`, first)."""
+    if found[0]:
+        raise StoreError(
+            f"this organization's store holds {digest} already: a version never changes", 409
+        )
+    if parent is not None:
+        if not found[1]:
+            raise StoreError("no such version in this organization's store", 404)
+        state = found[1][0]["state"]
+        if state == WITHDRAWN:
+            raise StoreError(f"version {parent} is {state}: nothing builds on it")
+
+
+def _quota_read(org: str, metric: str) -> Read | None:
+    """What `org` has added today of a daily store quota (`metric`, `_DAILY`), keyed by the
+    organization and the day; None when the quota is unset (`MENDARI_ORG_DAILY_LIMITS`)."""
+    from mendari import settings
+
+    if settings.org_daily_limits().get(metric) is None:
+        return None
+    column, _ = _DAILY[metric]
+    return Read(
+        f"SELECT {column} AS n FROM store_usage WHERE org = ? AND day = ?",
+        (org, clock.today().isoformat()),
+    )
+
+
+def _refused_quota(used: list[dict[str, Any]], metric: str) -> None:
+    """A `StoreError` (429) when what `_quota_read` read (`used`) reached `metric`'s quota."""
+    from mendari import settings
+
+    quota = settings.org_daily_limits().get(metric)
+    if quota is None:
+        return
+    _, what = _DAILY[metric]
+    if used and int(used[0]["n"] or 0) >= quota:
+        raise StoreError(f"this organization has added its {quota} {what} for today", 429)
+
+
+def _dropped(uploads: list[dict[str, Any]], parts: list[dict[str, Any]]) -> list[Delete]:
+    """The deletes of uploads (`id`) and their parts (`upload_id`, `n`), as the opening read and
+    locked them: the parts', then the uploads'."""
+    writes = []
+    if parts:
+        keys = tuple((str(part["upload_id"]), int(part["n"])) for part in parts)
+        writes.append(Delete("store_upload_parts", ("upload_id", "n"), keys))
+    if uploads:
+        writes.append(Delete("store_uploads", ("id",), tuple((row["id"],) for row in uploads)))
+    return writes
 
 
 def prerequisites(mode: str) -> list[str]:

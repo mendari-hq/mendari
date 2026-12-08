@@ -317,6 +317,10 @@ _RULES: list[tuple[str, re.Pattern[str], str]] = [
         # CDS Hooks card feedback (LP-23f): what a clinician did with a card the caller asked for.
         ("POST", r"^/cds-services/[^/]+/feedback\Z", "decide"),
         ("POST", r"^/fhir/\$decide\Z", "decide"),
+        # An online action's start and receipt (ADR-0037, section 5): who may ask for the action.
+        ("POST", r"^/api/actions/[^/]+/(start|receipt)\Z", "decide"),
+        # The keys that sign release tokens, for a runner to check them with (section 4).
+        ("GET", r"^/\.well-known/mendari-release-keys\Z", "public"),
         # How to talk to this FHIR base: public, so clients can discover it. The SMART
         # configuration is mounted only when Backend Services is on (server/backend_services.py).
         ("GET", r"^/fhir/(metadata|OperationDefinition/[^/]+)\Z", "public"),
@@ -528,8 +532,11 @@ class Principal:
     def to_dict(self, *, review_org: str | None = None) -> dict[str, Any]:
         """As `/api/auth/me` shows a principal. `review_org` (the agent registry's review
         organization, LP-19e): a person acting for it is told so (`registry_review_org`), so
-        its administrators are offered the reviewer role, which is refused anywhere else."""
+        its administrators are offered the reviewer role, which is refused anywhere else.
+        `id` is the principal's stable opaque id: the audience its release tokens name
+        (ADR-0037, section 4), which `mendari.client` checks them for."""
         shown: dict[str, Any] = {
+            "id": self.id,
             "kind": self.kind,
             "name": self.name,
             "roles": sorted(self.roles),

@@ -7,15 +7,20 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from mendari.core import ids, tenancy
 from mendari.core.audit._base import SALT_BYTES, _canonical, _now
 from mendari.core.audit._chain import _Chain
+from mendari.core.audit._schema import PROTECTED, RETIRED
+from mendari.core.db import Insert, Read, Write
 from mendari.core.db import Session as _Session
-from mendari.core.phi import NOTE_AAD
+from mendari.core.phi import NOTE_AAD, key_id
 from mendari.errors import NoteError
+
+# A note's row (`notes`), its columns in the order `_made_note` gives them.
+NOTE_COLUMNS = ("id", "decision_id", "event", "org", "created_at", "sealed")
 
 
 class _Notes(_Chain):
@@ -59,6 +64,46 @@ class _Notes(_Chain):
             row,
         )
         return note_ref
+
+    def _note_reads(self) -> list[Read]:
+        """What a converted site that keeps a note reads in its opening (ADR-0038), the facts
+        `_keep_note` reads in its session: the database's protection, then whether a rotation
+        retired this deployment's key (under `encrypt`). Their rows go to `_note_kept`."""
+        current = key_id(self.phi.key) if self.phi.mode == "encrypt" and self.phi.key else ""
+        return [
+            Read("SELECT value FROM settings WHERE name = ?", (PROTECTED,)),
+            Read("SELECT name FROM settings WHERE name = ?", (RETIRED + current,)),
+        ]
+
+    def _note_kept(
+        self,
+        found: Sequence[Sequence[Mapping[str, Any]]],
+        decision_id: str,
+        event: str,
+        text: str | None,
+        *,
+        note_id: str | None = None,
+    ) -> tuple[dict[str, str] | None, list[Write]]:
+        """`_keep_note` in a converted session: refused as it refuses, from what the opening
+        read (`found`, `_note_reads`' rows); the note's `note_ref` and its row's write."""
+        if text is None:
+            return None, []
+        self._sealing_refused(found)
+        row, note_ref = self._made_note(decision_id, event, text, note_id=note_id)
+        return note_ref, [Insert("notes", NOTE_COLUMNS, (row,))]
+
+    def _sealing_refused(self, found: Sequence[Sequence[Mapping[str, Any]]]) -> None:
+        """What `_refuse_plaintext` and `_refuse_retired` refuse, from what a converted
+        session's opening read of them (`found`, `_note_reads`' rows): under `off`, a protected
+        database (nothing is kept as it is in one); under `encrypt`, a key a rotation retired
+        (nothing more is sealed under it). For any site that keeps what is sealed under the PHI
+        key, or kept as it is under `off`: a note, a dataset, a round's texts, a token."""
+        protected, retired = found
+        if self.phi.mode == "off":  # under `off` a text is kept as it is, if the store may
+            mark = str(protected[0]["value"]) if protected else None
+            self._refuse_marked(mark if self.protected is None else None)
+        if self.phi.mode == "encrypt" and retired:
+            raise self._retired()
 
     def _made_note(
         self, decision_id: str, event: str, text: str, *, note_id: str | None = None

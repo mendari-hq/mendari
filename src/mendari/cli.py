@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from mendari import __version__
 from mendari.core import clock, tenancy
+from mendari.core import ids as engine_ids
 from mendari.core.db import CHECK_FLOOR_S, FIRST_TRY_S
 from mendari.errors import AgentValidationError, HubError, MendariError, StoreBusy, Unavailable
 from mendari.sandbox import DEMO_AGENT, example_datasets_dir
@@ -1713,6 +1714,9 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
     target = _given_target(args.db)
     shown = _shown(target)
     refused: list[StoreBusy] = []
+    # Its id drawn once, outside the tries (ADR-0037): a try that meets the hold an earlier one
+    # committed, its answer lost, answers that hold, so the command makes one.
+    hold_id = engine_ids.token_hex(8)
 
     def held() -> dict[str, Any]:
         # Read, opened and held in each try: a read of what the database holds (`_probe`) or an
@@ -1739,6 +1743,7 @@ def cmd_automation_hold(args: argparse.Namespace) -> int:
                     agent_digest=args.digest,
                     reason=args.reason,
                     set_by=_command_line_actor(),
+                    hold_id=hold_id,
                 )
         except StoreBusy as busy:
             if not refused:
@@ -2341,6 +2346,48 @@ def cmd_keys_generate(args: argparse.Namespace) -> int:
     (out / f"{args.name}.pub").write_bytes(public)
     key_id = archive.key_id(archive.load_public_key(public))
     print(f"{key_id}\n  private: {key_file} (keep it secret)\n  public:  {out / args.name}.pub")
+    return 0
+
+
+def cmd_release_key_rotate(args: argparse.Namespace) -> int:
+    """A new release key, and what to set at each of rotation's three steps (ADR-0037, section
+    4, point 5). It reads the current key from this environment's settings, as the server
+    does; it changes nothing itself."""
+    from mendari.core.releases import PREVIOUS_KEPT_DAYS, rotate
+    from mendari.settings import (
+        RELEASE_KEY,
+        RELEASE_NEXT_KEY,
+        RELEASE_PREVIOUS_KEYS,
+        release_issuer,
+        release_settings,
+    )
+
+    current = release_settings()
+    if current is None:
+        raise MendariError(
+            f"{RELEASE_KEY} is not set here: rotation starts from the key in force (set it "
+            "as the server has it, then run this again)"
+        )
+    if current.following is not None:
+        raise MendariError(
+            f"{RELEASE_NEXT_KEY} is set already: finish that rotation (its step 2) first"
+        )
+    issuer = release_issuer()
+    made = rotate(current, issuer=issuer, now=clock.utc_now())
+    print(
+        f"New release key {made.key_id}. Keep this output secret: it holds the new key.\n\n"
+        f"Introduced for the issuer {issuer!r} (MENDARI_PUBLIC_URL here): a server whose "
+        "MENDARI_PUBLIC_URL differs refuses it at step 1, as no runner would follow it.\n\n"
+        "Step 1, now: set on every instance, and restart. Each publishes the next key and none "
+        f"signs with it yet.\n  {RELEASE_NEXT_KEY}={made.following}\n\n"
+        "Step 2, at least 10 minutes later (a token's lifetime, the skew and the key set's "
+        "cache, with room for a rolling deploy): set on every instance, remove "
+        f"{RELEASE_NEXT_KEY}, and restart.\n  {RELEASE_KEY}={made.seed}\n"
+        f"  {RELEASE_PREVIOUS_KEYS}={made.previous}\n\n"
+        f"Step 3: the old key stays published {PREVIOUS_KEPT_DAYS} days, so a runner that "
+        "polls rarely can follow the introduction; after that it is no longer published, and "
+        "may be dropped from the list at the next rotation."
+    )
     return 0
 
 
@@ -3031,6 +3078,19 @@ def cmd_registry_delete(args: argparse.Namespace) -> int:
             by=_command_line_actor(),
         )
     _print_json({"id": deleted["id"], "version": version, "deleted": deleted["deleted"]})
+    return 0
+
+
+def cmd_registry_purge_archives(args: argparse.Namespace) -> int:
+    """Remove the archives no version that is not deleted needs (ADR-0038, point 6): what a
+    publish whose process died between its archive's write and its version's session left.
+    With --dry-run, list them only. Chains nothing: an archive no version names was never part
+    of the chain."""
+    from mendari.hub.registry import RegistryStore
+
+    with RegistryStore(_existing_registry(args.db)) as store:
+        found = store.purge_archives(dry_run=args.dry_run)
+    _print_json(found)
     return 0
 
 
@@ -4019,7 +4079,7 @@ GROUPS = (
         (),
         (
             *("monitor", "alerts", "usage", "system", "audit", "automation", "access"),
-            *("phi", "notes", "store", "registry", "packet"),
+            *("phi", "notes", "store", "registry", "packet", "release-key"),
         ),
     ),
     Group("Standards", (), ("smart", "bulk", "sandbox")),
@@ -4933,6 +4993,15 @@ def build_parser() -> argparse.ArgumentParser:
     register_key.add_argument("--public-key", required=True, help="PEM file")
     register_key.add_argument("--registry", help="registry URL (default: the one logged into)")
     register_key.set_defaults(handler=cmd_keys_register)
+    release_key = sub.add_parser(
+        "release-key", help="the key that signs release tokens (ADR-0037)"
+    ).add_subparsers(dest="release_key_command", required=True)
+    release_key.add_parser(
+        "rotate",
+        help="make the next release key and print what to set at each step",
+        description="Make a new release key, introduced by the one in MENDARI_RELEASE_KEY, and "
+        "print what to set at each of rotation's three steps. Nothing is changed here.",
+    ).set_defaults(handler=cmd_release_key_rotate)
     login_cmd = sub.add_parser("login", help="remember a registry (and a publisher token)")
     login_cmd.add_argument("--registry", required=True, help="registry URL")
     login_cmd.add_argument("--token", help="publisher token (omit for read-only)")
@@ -5277,6 +5346,13 @@ def build_parser() -> argparse.ArgumentParser:
     delete_version.add_argument("--db", default="var/registry.db", help=registry_db)
     delete_version.add_argument("--reason", required=True, help="why (chained and kept; one line)")
     delete_version.set_defaults(handler=cmd_registry_delete)
+    purge_archives = registry_cmd.add_parser(
+        "purge-archives",
+        help="remove the archives no live version needs (left by a publish that died midway)",
+    )
+    purge_archives.add_argument("--db", default="var/registry.db", help=registry_db)
+    purge_archives.add_argument("--dry-run", action="store_true", help="list them; remove nothing")
+    purge_archives.set_defaults(handler=cmd_registry_purge_archives)
     revoke_key = registry_cmd.add_parser(
         "revoke-key",
         help="revoke a namespace's publisher key: it signs nothing more, and its published "

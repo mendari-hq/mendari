@@ -26,6 +26,7 @@ import math
 import os
 import threading
 from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -37,17 +38,19 @@ from starlette.middleware import Middleware
 
 from mendari import __version__, notices, settings
 from mendari.alerts import AlertSettings, alert_settings, check_webhook, deliver
-from mendari.core import accounts, actions, clock
+from mendari.core import accounts, actions, clock, idempotency
+from mendari.core import ids as engine_ids
 from mendari.core.agent import Agent
 from mendari.core.agent_store import AgentStore
 from mendari.core.audit import AuditStore
 from mendari.core.checkpoint import checkpoint_key
 from mendari.core.connections import ConnectionStore
 from mendari.core.connections import enabled as connections_enabled
-from mendari.core.db import WAIT_ROOM_S, time_left
-from mendari.core.decision import CallBudget, Decision, QuotaReached
+from mendari.core.db import CLIENT_MARGIN_S, READ_BACK_S, WAIT_ROOM_S, time_left
+from mendari.core.decision import RECORD_FIRST_S, CallBudget, Decision, QuotaReached
 from mendari.core.phi import phi_policy, require_protection
 from mendari.core.registry import SearchPath
+from mendari.core.releases import Releases
 from mendari.core.spec import MAX_OUTPUTS
 from mendari.core.telemetry import FASTAPI_ARGUMENTS
 from mendari.core.written import WrittenStore
@@ -55,6 +58,7 @@ from mendari.errors import MendariError, NotMigrated, Unavailable, WriterFenced
 from mendari.providers import http as provider_http
 from mendari.providers import provider_allow_list
 from mendari.server import api_docs, security_log, sessions
+from mendari.server.action_routes import add_action_routes
 from mendari.server.agent_routes import (
     add_agent_report_routes,
     add_agent_routes,
@@ -83,6 +87,14 @@ from mendari.server.headers import (
 )
 from mendari.server.health_routes import add_health_routes, health_details_for
 from mendari.server.hub_routes import add_hub_routes
+from mendari.server.idempotency import (
+    Idempotency,
+    action_replay,
+    decision_replay,
+    effect_replay,
+    hold_replay,
+    look_up_first,
+)
 from mendari.server.limits import DailyCap, Limiter, client_ip, limit_settings
 from mendari.server.origin import OriginCheck, trusted_origins
 from mendari.server.pages import (
@@ -105,6 +117,7 @@ from mendari.server.serving import (
 )
 from mendari.server.shared import (
     DEMO_AGENT,
+    NOTICE,
     REGISTRY_PREFIX,
     AgentFilter,
     PendingByAgent,
@@ -333,6 +346,11 @@ def create_app(
         )
     alerts = alert_settings()  # likewise: its format and signing secret
     checkpoint_signer = checkpoint_key()  # likewise: a malformed MENDARI_CHECKPOINT_KEY stops it
+    # Likewise a malformed MENDARI_RELEASE_KEY (or its next or previous keys): ADR-0037, section 4.
+    release_keys = settings.release_settings()
+    releases = (
+        None if release_keys is None else Releases(release_keys, issuer=settings.release_issuer())
+    )
     if org_limits and alerts is not None:
         check_webhook(alerts.webhook)  # likewise: a quota's alert must be able to leave
     memberships = sign_in is not None and sign_in.accounts == "memberships"
@@ -604,7 +622,14 @@ def create_app(
         acknowledgement=acknowledgement,
         acknowledged=acknowledged,
     )
-    add_decide_routes(app, agent_or_404=agent_or_404, decision_for=decision_for)
+    add_decide_routes(
+        app,
+        agent_or_404=agent_or_404,
+        decision_for=decision_for,
+        store=store,
+        releases=releases,
+    )
+    add_action_routes(app, store, decision_for=decision_for, releases=releases)
     add_agent_report_routes(
         app,
         auth,
@@ -782,6 +807,30 @@ def create_app(
     reference = versioned_page("docs/reference.html")
     reference_csp = content_security_policy(reference, inline_styles=False)
 
+    # Idempotency keys (ADR-0037, section 2): innermost of all, inside the body's cap (whose
+    # limits its read of a keyed request's body meets) and inside the guard (which has signed the
+    # caller in, and looked the key up before the model's slot and the limits).
+    keys = store.idempotency
+    key_secret = idempotency.derived_key(phi.hash_key)
+    # A decision's lease: its deadline, its record's first try, its read back and the client's
+    # margin (ADR-0037, section 2, point 5); any other keyed route's is a minute.
+    decision_lease_s = deadline_s + RECORD_FIRST_S + READ_BACK_S + CLIENT_MARGIN_S
+    app.add_middleware(
+        Idempotency,
+        keys=keys,
+        secret=key_secret,
+        replays={
+            "decision": decision_replay(store, NOTICE, tokens=releases is not None),
+            "action": action_replay(store, NOTICE, tokens=releases is not None),
+            "hold": hold_replay(store, lifted=False),
+            "lift": hold_replay(store, lifted=True),
+            "start": effect_replay(store, actions.STARTED),
+            "receipt": effect_replay(store, actions.EFFECTED),
+        },
+        lease_s=lambda name: decision_lease_s if name.endswith("/decide") else 60.0,
+        ids=lambda kind: (str(engine_ids.uuid4()),) if kind == "decision" else (),
+        routes=lambda: app.router.routes,
+    )
     # Innermost, so the route reads through it directly: Starlette's `@app.middleware("http")`
     # would wrap the 413 it raises mid-body in an exception group, which FastAPI answers with a
     # 400. The engine's own middleware is plain ASGI (`server/asgi.py`); the registry's is not.
@@ -800,6 +849,7 @@ def create_app(
         acknowledged=acknowledged,
         work=model_work,
         threads=threads,
+        keyed=partial(look_up_first, keys, key_secret),
     )
 
     # Outside the guard, so a registered origin's preflight is answered before it and its
@@ -964,6 +1014,7 @@ def create_app(
     system_deployment = system_deployment_for(
         auth,
         store,
+        release_key=None if releases is None else releases.key_id,
         health_details=health_details,
         readiness=serving.readiness,
         newest_signed=newest_signed,

@@ -42,6 +42,8 @@ x-engine: &engine
     #   MENDARI_DB_CONNECT_WAIT_S=30      a free connection of the pools below
     #   MENDARI_DB_POOL=4                 connections for reads, for each store
     #   MENDARI_DB_WRITERS=2              connections for the audit chain's writes, for each store
+    #   MENDARI_DB_COUNTERS=2             connections for counters (budgets, rate limits), each store
+    #   MENDARI_DB_UNCHAINED=2            connections for unchained writes kept together, each store
     #   MENDARI_THREADS=40                the engine's thread pool
     #   MENDARI_MAX_DECISIONS=32          work that calls a model at once (at most threads less 8)
     #   MENDARI_MAX_DECISIONS_PER_ORG=16  one organization's share of it (half, unless set)

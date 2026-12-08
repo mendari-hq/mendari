@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Six planted faults, each caught by the simulator (ADR-0031, wave E2).
+"""Seven planted faults, each caught by the simulator (ADR-0031, wave E2; PF-9, ADR-0037).
 
 Each fault is planted from this file's side (`tests/sim/planted.py`: a patch of the engine a
 test makes and undoes), never by a branch of the engine. For each, on a committed seed
@@ -38,6 +38,9 @@ FOUND_AS: dict[str, tuple[tuple[str, ...], str]] = {
     "PF-4": (("model",), "('denied', 'reviewer_denied')"),
     "PF-5": (("model",), "the model says HUMAN_REVIEW"),
     "PF-6": (("kept",), "that no commit kept"),
+    # A decision's write no longer held to its stops under the lock: a hold set while it was
+    # made is passed, as the chain and the model both show.
+    "PF-9": (("hold passed", "hold order"), "automated with a hold in force"),
 }
 # The runs of unchanged code, kept for the faults that share a seed: (database, plan, seed).
 UNCHANGED: dict[tuple[str, str, int], Run] = {}
@@ -83,7 +86,7 @@ def test_a_chain_with_no_lock_is_caught_on_postgres(
 
 
 @pytest.mark.parametrize("kind", BACKENDS)
-@pytest.mark.parametrize("fault", ["PF-2", "PF-3", "PF-4", "PF-5", "PF-6"])
+@pytest.mark.parametrize("fault", ["PF-2", "PF-3", "PF-4", "PF-5", "PF-6", "PF-9"])
 def test_a_planted_fault_is_caught(
     fault: str, kind: str, folders: list[Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -91,7 +94,7 @@ def test_a_planted_fault_is_caught(
 
 
 def test_every_planted_fault_has_a_seed_and_is_run() -> None:
-    assert set(PLANTED) == set(SEEDS) == set(FOUND_AS) == {f"PF-{n}" for n in range(1, 7)}
+    assert set(PLANTED) == set(SEEDS) == set(FOUND_AS) == {f"PF-{n}" for n in (*range(1, 7), 9)}
 
 
 def test_no_fault_is_planted_from_the_package() -> None:

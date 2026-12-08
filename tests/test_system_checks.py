@@ -94,6 +94,8 @@ def healthy(**changes: Any) -> Deployment:
         registry=Registry("https://registry.example.org", True, ago(minutes=1)),
         any_decision=True,
         demo_only=False,
+        release_key="ed25519:0123456789abcdef",
+        effects={"started": [], "unstarted": []},
     )
     return replace(deployment, **changes)
 
@@ -120,6 +122,8 @@ KEYS = [
     "ehr",
     "registry",
     "agents",
+    "release_tokens",
+    "effects",
     "version",
 ]
 
@@ -547,6 +551,17 @@ CASES: list[Case] = [
         "attention",
         "1 served version was recalled by its registry and no longer automates",
     ),
+    # Release tokens and online actions (ADR-0037, sections 4 and 5).
+    ("release_tokens", {}, "ok", "Release tokens are signed"),
+    ("release_tokens", {"release_key": None}, "attention", "Release tokens: off"),
+    ("effects", {}, "ok", "every one released more than an hour ago was started"),
+    (
+        "effects",
+        {"effects": {"started": [], "unstarted": [{"decision_id": "d", "action_id": "a-9"}]}},
+        "attention",
+        "1 released more than an hour ago and never started: a-9",
+    ),
+    ("effects", {"effects": None}, "not_applicable", "Not read here"),
     # The engine.
     ("version", {}, "ok", "Mendari 9.9.9"),
 ]
@@ -615,6 +630,8 @@ def test_every_state_of_every_check_is_covered() -> None:
         "ehr": {"ok", "attention", "not_set"},
         "registry": {"ok", "attention", "not_set"},
         "agents": {"ok", "attention", "not_set"},
+        "release_tokens": {"ok", "attention"},
+        "effects": {"ok", "attention", "not_applicable"},
         "version": {"ok"},
     }
     assert set(covered) == set(KEYS)
@@ -642,7 +659,7 @@ def test_the_answer_counts_the_states_and_says_whether_setting_up_is_finished() 
     answered = system.answer(healthy(), version="9.9.9")
     assert answered.format == "mendari.system-checks/1" and answered.version == "9.9.9"
     assert answered.checked_at == "2026-11-23T12:00:00+00:00"
-    assert answered.summary == {"ok": 17, "attention": 0, "not_set": 1, "not_applicable": 0}
+    assert answered.summary == {"ok": 19, "attention": 0, "not_set": 1, "not_applicable": 0}
     assert sum(answered.summary.values()) == len(KEYS)
     # In use (a decision made, an agent adopted): not a fresh install, whatever is unset.
     assert answered.setup.fresh is False and answered.setup.finished is False
@@ -736,3 +753,21 @@ def test_a_slow_registry_never_holds_the_checks_for_long() -> None:
         assert (datetime.now(UTC) - waited).total_seconds() < time_bound(1)
     finally:
         release.set()
+
+
+def test_release_tokens_off_and_online_actions_with_no_outcome_need_attention() -> None:
+    """ADR-0037, sections 4 and 5: tokens off says so; a start with no outcome after an hour,
+    and an online action released and never started, are listed by id, never invented."""
+    off = found(healthy(release_key=None))["release_tokens"]
+    assert off.state == "attention" and "MENDARI_RELEASE_KEY" in (off.action or "")
+    assert "off" in off.detail
+    on = found(healthy())["release_tokens"]
+    assert on.state == "ok" and "ed25519:0123456789abcdef" in on.detail
+    listed = {
+        "started": [{"decision_id": "d-1", "action_id": "a-1", "start_id": "s-1"}],
+        "unstarted": [{"decision_id": "d-2", "action_id": f"a-{n}"} for n in range(2, 14)],
+    }
+    shown = found(healthy(effects=listed))["effects"]
+    assert shown.state == "attention"
+    assert "a-1" in shown.detail and "a-2" in shown.detail and "and 2 more" in shown.detail
+    assert found(healthy(effects=None))["effects"].state == "not_applicable"

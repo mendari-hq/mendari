@@ -36,15 +36,18 @@ from mendari.core.policy import (
     FREE_TEXT_GATE,
     GATE_TEXT,
     GATES,
+    ONLINE_EFFECTS,
     Gate,
     GovernanceOverride,
     Review,
     action_stops,
     apply_policy,
+    check_of,
     disposition,
     gate_of,
     gate_words,
     risk_permits_auto,
+    start_required,
     stricter,
 )
 from mendari.core.spec import ActionSpec, AgentManifest, Effect, Outcome, RiskLevel
@@ -976,3 +979,24 @@ def test_state_reads_only_a_note_that_is_a_kept_proposal() -> None:
     for note in ("not json", "[1, 2]", json.dumps({"name": "x"}), json.dumps({"arguments": 5})):
         (item,) = actions.state([event("action.proposed", payload, note_status="open", note=note)])
         assert item["arguments"] is None and item["arguments_status"] == "open"
+
+
+# -- how a released action is checked (ADR-0037, section 4, point 3) ----------------------------
+
+
+def test_only_an_effect_that_cannot_be_undone_is_checked_online() -> None:
+    """A contact (sent to someone) and an order (placed) are checked online, and must be started
+    with Mendari before they run; a read, a draft and a write (correctable) are offline, and
+    never take a start."""
+    assert {effect: check_of(effect) for effect in Effect} == {
+        Effect.READ: "offline",
+        Effect.DRAFT: "offline",
+        Effect.WRITE: "offline",
+        Effect.CONTACT: "online",
+        Effect.ORDER: "online",
+    }
+    assert {Effect.CONTACT, Effect.ORDER} == ONLINE_EFFECTS
+    assert start_required("online") is True
+    assert start_required("offline") is False
+    # Only the gate code's own words: anything else is no check, and requires no start.
+    assert start_required("Online") is False  # type: ignore[arg-type]

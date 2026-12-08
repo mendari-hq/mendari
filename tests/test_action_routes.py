@@ -107,7 +107,9 @@ def test_a_decision_lists_each_proposed_action_with_its_disposition(client: Test
     for action in decided["actions"]:
         assert set(action) == {
             "id", "name", "effect", "disposition", "reason", "arguments", "arguments_hash",
+            "check",
         }  # fmt: skip
+        assert action["check"] == ("online" if action["effect"] == "contact" else "offline")
     assert decided["actions"][1]["arguments"] == {"note": "Asked to move a visit."}
     # An agent that declares no actions answers with no `actions` key at all.
     plain = client.post(f"/api/agents/{PLAIN}/decide", json=message("Crushing chest pain"))
@@ -300,7 +302,7 @@ def test_a_blocked_action_is_a_200_and_every_disposition_is_answered(client: Tes
         assert found["decision_id"] == decision_id and found["name"] == name
         assert set(found) == {
             "id", "decision_id", "name", "effect", "disposition", "reason", "arguments_hash",
-            "repeated", "notice",
+            "repeated", "notice", "check",
         }  # fmt: skip
         assert found["repeated"] is False and "arguments" not in found
     assert client.get("/api/audit/verify").json()["ok"]

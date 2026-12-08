@@ -50,14 +50,18 @@ data:
   # MENDARI_REGISTRY_REVIEW_ORG: registry-review
   # Every wait is bounded (ADR-0029). Unset, each of these has the default shown
   # (docs/deploying-with-phi.md, "Limits and quotas", says how to choose each; 0 turns a wait's
-  # bound off). Each pod opens MENDARI_DB_POOL plus MENDARI_DB_WRITERS connections a store: count
-  # them, times the replicas, against what your database or its pooler accepts.
+  # bound off). Each pod opens MENDARI_DB_POOL plus MENDARI_DB_WRITERS plus MENDARI_DB_COUNTERS
+  # plus MENDARI_DB_UNCHAINED connections a store (10; 20 with the registry): count them, times
+  # the replicas, against what your database or its pooler accepts.
   # MENDARI_DB_LOCK_WAIT_S: "5"          # a lock another transaction holds
   # MENDARI_DB_STATEMENT_S: "30"         # one statement (a verification or an export: 10 minutes)
   # MENDARI_DB_IDLE_S: "15"              # a transaction idle between two statements
   # MENDARI_DB_CONNECT_WAIT_S: "30"      # a free connection of the pools below
   # MENDARI_DB_POOL: "4"                 # connections for reads, for each store
   # MENDARI_DB_WRITERS: "2"              # connections for the audit chain's writes, each store
+  # MENDARI_DB_COUNTERS: "2"             # connections for budgets and rate limits, each store
+  # MENDARI_DB_UNCHAINED: "2"            # connections for unchained writes kept together, each
+  #                                      # store, opened only while in use
   # MENDARI_THREADS: "40"                # the engine's thread pool
   # MENDARI_MAX_DECISIONS: "32"          # work that calls a model at once (threads less 8 at most)
   # MENDARI_MAX_DECISIONS_PER_ORG: "16"  # one organization's share of it (half, unless set)

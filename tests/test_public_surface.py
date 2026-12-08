@@ -43,9 +43,11 @@ def sessions(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     opened: list[bool] = []
     for backend in (db_module.SqliteBackend, db_module.PostgresBackend):
 
-        def spy(self: Any, *, exclusive: bool, _original: Any = backend.session) -> Any:
+        def spy(
+            self: Any, *, exclusive: bool, _original: Any = backend.session, **kwargs: Any
+        ) -> Any:
             opened.append(exclusive)
-            return _original(self, exclusive=exclusive)
+            return _original(self, exclusive=exclusive, **kwargs)
 
         monkeypatch.setattr(backend, "session", spy)
     return opened

@@ -38,7 +38,12 @@ template, status class); `mendari.decisions` (agent, outcome or `error`, priorit
 workflow-linked) and `mendari.decision.duration_ms` (agent, outcome); `mendari.provider.calls`
 (agent, slot, variant, outcome); `mendari.db.sessions`, every session, exclusive or not (kind,
 exclusive, outcome); `mendari.store.busy`, each wait on the database that ran out (the wait,
-the kind); and `mendari.decide.shed`, work that calls a model refused for want of a slot (why).
+the kind); `mendari.decide.shed`, work that calls a model refused for want of a slot (why);
+`mendari.decision.rebuilt`, each decision rebuilt because a stop moved while it was made
+(the kind, ADR-0037); `mendari.lock.bytes_over`, each list of writes sent under the chain's
+lock past its bound in bytes (the kind, ADR-0038: an invariant broken, which the log line names
+by its site); and `mendari.idempotency.requests`, each request sent with an idempotency key, by
+what became of the key (ADR-0037, never the key).
 No metric names an organization. A metric names an agent by its id for the first
 `MAX_METRIC_AGENTS` agents a listener hears of; any after is `other`, its slot and variant with
 it, so the series a deployment keeps are bounded whatever it is asked to decide with.
@@ -150,6 +155,7 @@ PROVIDER_VARIANT: Final = "mendari.provider.variant"
 PROVIDER_OUTCOME: Final = "mendari.provider.outcome"
 STORE_WAIT: Final = "mendari.store.wait"
 SHED_REASON: Final = "mendari.shed.reason"
+IDEMPOTENCY_STATE: Final = "mendari.idempotency.state"
 ERROR_TYPE: Final = "mendari.error.type"
 
 # Every name a span's attribute may have.
@@ -193,6 +199,7 @@ METRIC_ATTRIBUTES: Final = frozenset(
         DB_OUTCOME,
         STORE_WAIT,
         SHED_REASON,
+        IDEMPOTENCY_STATE,
     }
 )
 
@@ -241,6 +248,9 @@ DB_SESSIONS: Final = "mendari.db.sessions"
 STORE_BUSY: Final = "mendari.store.busy"
 DECIDE_SHED: Final = "mendari.decide.shed"
 DB_LOCK_HELD: Final = "mendari.db.lock_held_ms"
+DECISION_REBUILT: Final = "mendari.decision.rebuilt"
+LOCK_BYTES_OVER: Final = "mendari.lock.bytes_over"
+IDEMPOTENCY_REQUESTS: Final = "mendari.idempotency.requests"
 _OF_A_REQUEST: Final = frozenset({HTTP_METHOD, HTTP_ROUTE, HTTP_STATUS_CLASS})
 METRICS: Final = (
     Metric(HTTP_REQUESTS, "counter", "{request}", "Requests answered.", _OF_A_REQUEST),
@@ -296,6 +306,29 @@ METRICS: Final = (
         "How long an exclusive session held the audit chain's lock: the server's own times "
         "where its write gives them, else the client's (ADR-0033).",
         frozenset({DB_KIND}),
+    ),
+    Metric(
+        DECISION_REBUILT,
+        "counter",
+        "{decision}",
+        "Decisions rebuilt because a stop moved while they were made (ADR-0037).",
+        frozenset({DB_KIND}),
+    ),
+    Metric(
+        LOCK_BYTES_OVER,
+        "counter",
+        "{write}",
+        "Lists of writes sent under the audit chain's lock past their bound in bytes: an "
+        "invariant broken (ADR-0038).",
+        frozenset({DB_KIND}),
+    ),
+    Metric(
+        IDEMPOTENCY_REQUESTS,
+        "counter",
+        "{request}",
+        "Requests sent with an idempotency key, by what became of the key (ADR-0037): `new`, "
+        "`replayed`, `conflict`, `mismatch`, `takeover`, `released` or `erased`. Never the key.",
+        frozenset({IDEMPOTENCY_STATE}),
     ),
 )
 # How a session ended: committed; refused as busy (a wait ran out); its work's own time ran out
@@ -885,6 +918,30 @@ def lock_held(kind: str, held_ms: float) -> None:
     meters = _heard()[1]
     if meters is not None:
         meters.record(DB_LOCK_HELD, held_ms, {DB_KIND: kind})
+
+
+def count_rebuilt(kind: str) -> None:
+    """A decision was rebuilt because its write found, under the chain's lock, a stop it was
+    not decided under (`Decision._record`, ADR-0037), on a `kind` database."""
+    meters = _heard()[1]
+    if meters is not None:
+        meters.count(DECISION_REBUILT, {DB_KIND: kind})
+
+
+def count_bytes_over(kind: str) -> None:
+    """A list of writes was sent under the chain's lock past its bound in bytes, on a `kind`
+    database (`core/db.py` `_bytes_held`, ADR-0038): an invariant broken."""
+    meters = _heard()[1]
+    if meters is not None:
+        meters.count(LOCK_BYTES_OVER, {DB_KIND: kind})
+
+
+def count_idempotency(state: str) -> None:
+    """A request sent with an idempotency key, by what became of the key (ADR-0037): one of
+    `server/idempotency.py`'s `OUTCOMES`. Never the key or its hash."""
+    meters = _heard()[1]
+    if meters is not None:
+        meters.count(IDEMPOTENCY_REQUESTS, {IDEMPOTENCY_STATE: state})
 
 
 def count_shed(reason: str) -> None:
