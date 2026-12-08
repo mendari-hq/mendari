@@ -1,7 +1,7 @@
 # ADR-0035: Signatures ready for a post-quantum algorithm
 
 ## Status
-Proposed (2026-12-07). Nothing is built. The owner decides it. It is built alongside a change
+Accepted (by the owner on 2026-12-07). Nothing is built. It is built alongside a change
 that already moves a format it touches, or when an organization's security review asks for
 post-quantum signatures (Decision, point 6).
 
