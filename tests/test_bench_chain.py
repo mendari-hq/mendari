@@ -387,8 +387,6 @@ def test_the_repositorys_baselines_hold_every_setting_with_its_spread(path: Path
     }
     for kept in held["rows"]:
         callers = {str(n) for n in bench.callers_of(kept["processes"], kept["delay_ms"])}
-        if path == CI_BASELINE:  # the install's shape (ADR-0033): the runner's next baseline's,
-            callers.discard(str(bench.INSTALL_CALLERS))  # merged from its runs of stage 1
         assert set(kept["callers"]) == callers
         assert kept["round_trip_ms"] > kept["delay_ms"]  # the real round trip, never the nominal
         for got in kept["callers"].values():
