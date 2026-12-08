@@ -599,7 +599,9 @@ def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
     """The hold route tries a hold that meets a busy store again for a minute: at a stop, its
     tries end when the drain does, answered `503` before the server is cut (re-check, R6). They
     went on for the minute, past the stop."""
-    monkeypatch.setattr(governance_routes, "HOLD_TRIES_S", 4.0)  # the test's, not 60 s
+    # The test's tries, not 60 s: far enough past the drain's end and the bound below that a
+    # route that tried for all of them is told from one the drain ended.
+    monkeypatch.setattr(governance_routes, "HOLD_TRIES_S", 8.0)
     monkeypatch.setenv("MENDARI_DB_LOCK_WAIT_S", "0.3")
     monkeypatch.setenv("MENDARI_DRAIN_S", "0.8")
     app = create_app(db_path=db_target, agents_paths=[TRIAGE_DIR])
@@ -611,4 +613,6 @@ def test_a_hold_tried_when_the_server_is_told_to_stop_ends_with_the_drain(
         refused = client.post("/api/holds", json={"reason": "a recall in the news"})
         took = time.monotonic() - started
     assert refused.status_code == 503, refused.text
-    assert took < time_bound(0.8 + 1.0), took
+    # The drain and 2.5 s for the rest: under a second here, 2.02 s once on a runner of the
+    # release's suite, one process (2026-12-07), where 1.8 s was the bound.
+    assert took < time_bound(0.8 + 2.5), took

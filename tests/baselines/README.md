@@ -64,15 +64,15 @@ machine is not read as the code's.
   apart), and one caller is reported only (`REPORTED_ONLY`: it follows the machine's load).
   Main's before it: five runs taken apart over 26 minutes at a load of 2 to 7 (fix 10, merged
   again by fix 11).
-- **CI** (`bench_chain_ci.json`: nine runs of the `round-trips` job on this branch's code, merged
-  with `--floor 0.13`). At 5 ms every figure passes a fall of 13%: its nine runs agree within 4%
-  to 8%, but a day's twenty measurements of the job, every branch's, spread up to 12.1% at 5 ms,
-  since each run is a different runner. At 1 ms no figure is held: on four processors its runs
-  spread 17% to 28% (up to 55% over the twenty), and are reported. So CI catches a change that
-  slows the chain's lock by more than 13% at 5 ms; this machine's check, the smaller ones and
-  those at 1 ms. Its round trips are ADR-0033's stage 1's: a decision's are the same on any
+- **CI** (`bench_chain_ci.json`: ADR-0033's stage 1, the `round-trips` job's own measurements
+  of it, six of three runs each, 18 runs on six runners from #436's merge to 0.3.3's
+  (2026-12-06 and 07), merged with `--floor 0.13`, with the install's shape at 0 ms as this
+  machine's). At 5 ms every figure passes a fall of 13%: its 18 runs agree within 5.1% to 8.4%,
+  but a day's twenty measurements of the job, every branch's, spread up to 12.1% at 5 ms, since
+  each run is a different runner. At 1 ms no figure is held: on four processors its runs spread
+  17% to 42%, and are reported. So CI catches a change that slows the chain's lock by more than
+  13% at 5 ms; this machine's check, the smaller ones and those at 1 ms. Stage 1 on a runner, at
+  5 ms with eight callers: 43.8 decisions a second straight and 43.5 through PgBouncer, where
+  main's before it measured 15.8 and 15.6. A decision's round trips are the same on any
   machine, so the two files hold the same counts, row by row (`tests/test_bench_chain.py`), and
-  CI fails a round trip that comes back; they were tightened by hand to this machine's, as a
-  ceiling is. Its decisions a second are still main's before stage 1, without the install's
-  shape, until the job's own runs of stage 1 are merged into it: until then CI lets stage 1's
-  rate fall back as far as main's, and only this machine's check holds it.
+  CI fails a round trip that comes back.
