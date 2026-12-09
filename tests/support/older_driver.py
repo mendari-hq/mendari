@@ -71,6 +71,15 @@ of N+1 and N+2; `begin_upload` above is the other site of batch 3c:
   just before its insert of the day's row leaves (the fail point `db.statement.before`), the
   chain's lock and the day's name held meanwhile.
 
+And, for the side-by-side case of 0.4.1 and this tree forgetting a site's old nonces (E3 batch
+6: 0.4.1 deletes every old nonce in a site record's session, under the chain's lock; this tree
+after it, outside the lock):
+
+- `withdraw_ticket` (`target`, `ticket_id`, `record`: the signed withdrawal, and `hold_s`, 0
+  unless given): the ticket withdrawn by 0.4.1's registry on `target` (its status), or how a
+  busy store refused it. With `hold_s`, held as `job_keep`'s: its delete of the old nonces done
+  and their rows and the chain's lock held meanwhile.
+
 Standard output carries nothing but these lines: whatever the release prints goes to standard
 error."""
 
@@ -100,6 +109,7 @@ class Driver:
         self.store: Any = None
         self.decision: Any = None
         self.agents: Any = None
+        self.registry: Any = None
 
     def open(self, target: str) -> dict[str, Any]:
         from mendari import AuditStore, Decision
@@ -280,7 +290,22 @@ class Driver:
         with failpoints.install({"db.statement.before": hold}):
             return _timed(keep)
 
+    # -- release N+1's site records under the chain's lock (0.4.1) -------------------------------
+
+    def withdraw_ticket(
+        self, target: str, ticket_id: str, record: Any, hold_s: float = 0.0
+    ) -> dict[str, Any]:
+        from mendari.hub.registry import RegistryStore
+
+        if self.registry is None:
+            self.registry = RegistryStore(target)
+        registry = self.registry
+        return _held(lambda: registry.withdraw_ticket(ticket_id, record)["status"], hold_s)
+
     def close(self) -> None:
+        if self.registry is not None:
+            self.registry.close()
+            self.registry = None
         if self.store is not None:
             self.store.close()
             self.store = self.decision = self.agents = None
@@ -391,6 +416,7 @@ def main() -> int:
         "job_keep": driver.job_keep,
         "job_release": driver.job_release,
         "record_checkpoint": driver.record_checkpoint,
+        "withdraw_ticket": driver.withdraw_ticket,
     }
     for line in sys.stdin:
         if not line.strip():

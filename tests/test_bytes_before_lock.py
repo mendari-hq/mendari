@@ -37,7 +37,8 @@ from mendari.core.audit import AuditStore
 from mendari.core.registry import resolve_agent
 from mendari.errors import HubError
 from mendari.hub import archive
-from mendari.hub.registry import RegistryStore, _drop_refused_archive
+from mendari.hub.opening import found_in
+from mendari.hub.registry import RegistryStore, _drop_refused_archive, _publish_reads
 from tests.conftest import Registry
 from tests.test_agent_store import ORG_A, a_dataset, files_of, renamed
 
@@ -288,12 +289,11 @@ def _publish_past_reader(
     the version again and refuses it."""
     sha = hashlib.sha256(data).hexdigest()
     store._keep_archive(sha, data)
-    with store._db.session(exclusive=True) as db:
-        if db.one(
-            "SELECT version FROM hub_versions WHERE namespace = ? AND name = ? AND version = ?",
-            (namespace, name, version),
-        ):
-            _drop_refused_archive(db, namespace, name, version, sha)
+    opening = _publish_reads(None, namespace, name, version, "", sha)
+    with store._db.session(exclusive=True, reads=opening.reads) as db:
+        found = found_in(db, opening)
+        if found.rows("version"):
+            _drop_refused_archive(db, found, namespace, name, version, sha)
             raise HubError(f"{namespace}/{name}@{version} is published; versions are immutable")
 
 
@@ -309,8 +309,9 @@ def test_a_refused_publishs_removal_and_a_publish_of_the_same_archive_in_either_
     sha = hashlib.sha256(data).hexdigest()
 
     def refused_session_removes() -> None:
-        with registry.operator._db.session(exclusive=True) as db:
-            _drop_refused_archive(db, namespace, name, version, sha)
+        opening = _publish_reads(None, namespace, name, version, "", sha)
+        with registry.operator._db.session(exclusive=True, reads=opening.reads) as db:
+            _drop_refused_archive(db, found_in(db, opening), namespace, name, version, sha)
 
     if first == "refused":
 

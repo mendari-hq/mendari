@@ -2,8 +2,10 @@
 """A process that writes one table outside the chain's lock and stops itself (`SIGSTOP`) at the
 fail point after its write left: after its statement (`db.statement.after`, a statement of its
 own whose `COMMIT` follows in another round trip) or after its write and its `COMMIT` left
-together (`db.commit.sent`). `job_keep` is `usage_ledger` written by a job's slice
-(`JobStore._keep`: its cases and its usage in its last round trip, with its `COMMIT`).
+together (`db.commit.sent`); `hub_site_nonces_opened` before them, once its opening was read
+(`db.statement.before` of its delete: nothing of the delete sent). `job_keep` is
+`usage_ledger` written by a job's slice (`JobStore._keep`: its cases and its usage in its last
+round trip, with its `COMMIT`).
 `tests/test_no_wait_under_lock.py` runs it, and reads `stopping` on its output before it looks
 at what the stopped process holds.
 
@@ -29,9 +31,13 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
 
     # What the stopped statement says: its table, or for a table other statements of an open
     # name too, its write's own words.
-    needle = {"settings": "INTO settings", "users": "UPDATE users", "job_keep": "usage_ledger"}.get(
-        table, table
-    )
+    needle = {
+        "settings": "INTO settings",
+        "users": "UPDATE users",
+        "job_keep": "usage_ledger",
+        "hub_site_nonces": "DELETE FROM hub_site_nonces",
+        "hub_site_nonces_opened": "DELETE FROM hub_site_nonces",
+    }.get(table, table)
 
     def stop(name: str, context: Any) -> None:
         sent = context.get("sql") or getattr(context.get("session"), "last_sql", "") or ""
@@ -41,7 +47,9 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
 
     data = bytes.fromhex(hexed)
     sha = hashlib.sha256(data).hexdigest()
-    with failpoints.install({"db.statement.after": stop, "db.commit.sent": stop}):
+    after = {"db.statement.after": stop, "db.commit.sent": stop}
+    opened = {"db.statement.before": stop}  # its opening read, nothing of its write sent
+    with failpoints.install(opened if table == "hub_site_nonces_opened" else after):
         if table == "usage_ledger":
             from mendari.core.audit import AuditStore
             from mendari.providers.base import Metered
@@ -90,6 +98,11 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
 
             with RegistryStore(target) as registry:
                 registry._keep_archive(sha, data)
+        elif table in ("hub_site_nonces", "hub_site_nonces_opened"):  # `_forget_nonces`
+            from mendari.hub.registry import RegistryStore
+
+            with RegistryStore(target) as registry:
+                registry._forget_nonces()
         elif table == "users":  # a sign-in keeping a recorded person current
             from mendari.core.audit import AuditStore
 

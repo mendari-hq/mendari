@@ -45,6 +45,10 @@ ADR-0037, and 0.4.1):
   same name waiting, outside the chain's lock. Beginning uploads for one organization at once,
   held each way and raced, they never pass its bound of uploads under way; signing one new day
   at once, neither waits with the chain's lock held and neither says the chain broke.
+- **A site's old nonces, 0.4.1 beside this tree** (E3 batch 6; Postgres): 0.4.1 deletes every
+  old nonce in a site record's session, under the chain's lock; this tree forgets them after
+  its record's session, outside it. Its forgetting stopped after its opening holds nothing
+  0.4.1's withdrawal waits for, and 0.4.1's held delete is passed over, never waited for.
 
 The database is moved forward by `tests/support/older.py`'s `step`: this tree's own way
 (`bring_to_current`), or, with `MENDARI_OLDER_STEP=mark`, the marks raised by hand, as the
@@ -80,7 +84,8 @@ from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.spec import Outcome
 from mendari.evals import store_jobs
 from mendari.evals.store_jobs import JobStore
-from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, message, releasing
+from mendari.hub import site_signing
+from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, Registry, message, releasing
 from tests.support.older import (
     DEMO_AGENT,
     RELEASES,
@@ -105,6 +110,7 @@ from tests.support.older import (
 )
 from tests.support.timing import time_bound
 from tests.test_held_texts import LETTER, held, writing
+from tests.test_site_tickets import _post, _request, _site
 from tests.test_unchained_sites import THIS_DATABASE, chain_waiters, waiters
 
 pytestmark = pytest.mark.older
@@ -1284,3 +1290,117 @@ def test_release_n_plus_1_and_n_plus_2_share_the_names_of_the_two_sites(
         and theirs.ok
         and theirs.result["ok"] is True
     ), f"{RELEASE_N_PLUS_1} (release N+1) beside this tree (N+2):\n{evidence}"
+
+
+# An old nonce's time: far past twice the skew, so either release forgets it.
+OLD_NONCE_AT = "2026-01-01T00:00:00.000+00:00"
+
+
+def plant_old_nonces(url: str, site: str, count: int) -> None:
+    with psycopg.connect(url, autocommit=True) as connection:
+        for _ in range(count):
+            connection.execute(
+                "INSERT INTO hub_site_nonces (site, nonce, created_at) VALUES (%s, %s, %s)",
+                (site, uuid.uuid4().hex, OLD_NONCE_AT),
+            )
+
+
+def old_nonces(url: str, *, free: bool = False) -> int:
+    """The old nonces the database holds; `free`: those no transaction holds a lock of."""
+    locked = " FOR UPDATE SKIP LOCKED" if free else ""
+    with psycopg.connect(url) as connection:
+        rows = connection.execute(
+            f"SELECT nonce FROM hub_site_nonces WHERE created_at = %s{locked}", (OLD_NONCE_AT,)
+        ).fetchall()
+        connection.rollback()
+    return len(rows)
+
+
+def test_release_n_plus_1_and_this_tree_forget_a_sites_old_nonces_side_by_side(
+    db_target: str, registry: Registry, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Batch 6's side-by-side case, on Postgres: 0.4.1 deletes every old nonce in a site
+    record's session, under the chain's lock (`DELETE FROM hub_site_nonces WHERE created_at <
+    ?`); this tree forgets them after its record's session, outside the lock
+    (`SiteStore._forget_nonces`). This tree's forgetting stopped after its opening (its delete
+    and `COMMIT` not yet sent) holds no row: 0.4.1's withdrawal, which deletes the same rows,
+    runs as with nothing held (seen failing with the opening's `FOR UPDATE SKIP LOCKED`: 0.4.1
+    waited under the chain's lock). 0.4.1's withdrawal held with its delete done (the rows and
+    the chain's lock held): this tree's forgetting passes over them at once, never waiting,
+    and fails nothing. The registry's chain verifies after both."""
+    if not db_target.startswith("postgres"):
+        pytest.skip("row locks held across releases are Postgres's (SQLite: one writer)")
+    release = installed(RELEASE_N_PLUS_1)
+    evidence = Evidence()
+    assert registry.publish().status_code == 201
+    site = _site(registry, tmp_path)
+    first = _post(registry, _request(site))
+    second = _post(registry, _request(site, commitment=site.commitment(b"another set")))
+    assert first.status_code == second.status_code == 201, (first.text, second.text)
+    tickets = [first.json()["ticket"]["id"], second.json()["ticket"]["id"]]
+
+    def withdrawal(ticket: str) -> dict[str, Any]:
+        return site.sign(site_signing.TICKET_WITHDRAWAL, {"ticket": ticket})
+
+    with older_engine(release, tmp_path / "n1") as n1:
+        # This tree's forgetting stopped after its opening: 0.4.1's withdrawal deletes the same
+        # old nonces under the chain's lock, and waits for nothing.
+        plant_old_nonces(db_target, site.id, 3)
+        with paused_at_commit(registry.operator._forget_nonces) as ours_ended:
+            theirs, theirs_s = timed_step(
+                n1,
+                "withdraw_ticket",
+                target=db_target,
+                ticket_id=tickets[0],
+                record=withdrawal(tickets[0]),
+            )
+        evidence.add(
+            "0.4.1's withdrawal beside this tree's stopped forgetting: "
+            f"{theirs.result or theirs.error} in {theirs_s:.2f} s; this tree's forgetting "
+            f"ended {ours_ended}; old nonces left {old_nonces(db_target)}"
+        )
+        beside_stopped = (
+            theirs.ok
+            and theirs.result.get("answer") == "withdrawn"
+            and theirs.result["took"] < LOCK_S / 2
+            and ours_ended == [None]
+            and old_nonces(db_target) == 0
+        )
+        # 0.4.1's withdrawal held with its delete done: this tree's forgetting passes over the
+        # rows it holds, at once.
+        plant_old_nonces(db_target, site.id, 3)
+        thread, held_ended = on_a_thread(
+            lambda: n1.step(
+                "withdraw_ticket",
+                target=db_target,
+                ticket_id=tickets[1],
+                record=withdrawal(tickets[1]),
+                hold_s=N_HOLD_S,
+            )
+        )
+        held = until(lambda: old_nonces(db_target, free=True) == 0)
+        started = time.monotonic()
+        registry.operator._forget_nonces()
+        ours_s = time.monotonic() - started
+        left_meanwhile = old_nonces(db_target)
+        thread.join(STEP_SECONDS)
+        evidence.add(
+            f"this tree's forgetting beside 0.4.1's held delete (held: {held}): {ours_s:.2f} s, "
+            f"{left_meanwhile} old nonces left meanwhile; 0.4.1's withdrawal "
+            f"{[getattr(reply, 'result', None) or reply for reply in held_ended]}"
+        )
+        beside_held = (
+            held
+            and ours_s < N_HOLD_S / 2
+            and left_meanwhile == 3  # 0.4.1's, uncommitted then: passed over, never waited for
+            and len(held_ended) == 1
+            and held_ended[0].ok
+            and held_ended[0].result.get("answer") == "withdrawn"
+            and old_nonces(db_target) == 0
+        )
+    not_forgotten = [r.getMessage() for r in caplog.records if "not forgotten" in r.getMessage()]
+    verified = registry.operator.verify()
+    evidence.add(f"forgettings that failed: {not_forgotten}; the registry's chain: {verified}")
+    assert beside_stopped and beside_held and not not_forgotten and verified["ok"] is True, (
+        f"{RELEASE_N_PLUS_1} beside this tree, a site's old nonces:\n{evidence}"
+    )

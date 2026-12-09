@@ -57,6 +57,7 @@ from tests.support.round_trips import (
     parameters_of,
     shape,
     value_bytes,
+    written,
 )
 
 # Three of the product's sites, as the baselines name them.
@@ -74,6 +75,7 @@ def a_site(statements: int, test: str = "t", **figures: Any) -> Site:
         rows=(figures.get("rows", 0), test),
         shapes=dict(figures.get("shapes", {})),
         read_ms=float(figures.get("read_ms", 0.0)),
+        writes=set(figures.get("writes", ())),
     )
 
 
@@ -247,6 +249,39 @@ def test_a_site_that_writes_a_table_with_two_verbs_is_listed() -> None:
     lines = report(ran, held({RECORD: 3, OPEN: 1}))
     assert "1 sites write a table with two verbs or more (section 2.2, reported)" in lines
     assert f"  {RECORD}: written_assignments: INSERT, UPDATE" in lines
+
+
+def test_a_write_list_that_inserts_and_updates_one_table_is_listed() -> None:
+    """A converted session's one `commit_with` is a data-modifying `WITH`, whose shape names
+    only its tables (`WRITE t1,t2`): the verbs each of its writes carries (`written`) stand in
+    for it in the same-table report, so a table it inserts and updates (`publish_evaluation`'s
+    `hub_evaluations`) is listed, and one it only inserts is not."""
+    sql = (
+        "WITH w0 AS (INSERT INTO hub_evaluations (id) VALUES ($1) RETURNING 1), "
+        "w1 AS (UPDATE hub_evaluations SET status = v.column2 FROM (VALUES ($2, $3)) AS v "
+        "WHERE hub_evaluations.id = v.column1 RETURNING 1), "
+        "w2 AS (INSERT INTO hub_events (seq) VALUES ($4) ON CONFLICT DO NOTHING RETURNING 1), "
+        "w3 AS (DELETE FROM hub_site_nonces WHERE nonce = $5 RETURNING 1) "
+        "SELECT (SELECT count(*) FROM w0)"
+    )
+    assert shape(sql) == "WRITE hub_evaluations,hub_events,hub_site_nonces"
+    assert written(sql) == (
+        "INSERT hub_evaluations",
+        "UPDATE hub_evaluations",
+        "UPSERT hub_events",
+        "DELETE hub_site_nonces",
+    )
+    assert written("INSERT INTO hub_events (seq) VALUES ($1)") == ()
+    shapes = {"WRITE hub_evaluations,hub_events,hub_site_nonces": 1}
+    assert same_tables(shapes) == {}
+    assert same_tables(shapes, written(sql)) == {"hub_evaluations": ["INSERT", "UPDATE"]}
+    site = "mendari.hub.evaluations:EvaluationStore.publish_evaluation"
+    ran = {site: a_site(1, shapes=shapes, writes=written(sql))}
+    lines = report(ran, held({site: 1}))
+    assert "1 sites write a table with two verbs or more (section 2.2, reported)" in lines
+    assert f"  {site}: hub_evaluations: INSERT, UPDATE" in lines
+    merged = Site.from_json(ran[site].as_json())
+    assert merged.writes == set(written(sql))
 
 
 def test_an_over_line_names_the_bound_it_was_held_to() -> None:

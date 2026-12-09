@@ -2207,7 +2207,8 @@ class Session(ABC):
     # The head each chain this session appended to now has, by table (`keep_head`): read once a
     # transaction, then kept (ADR-0033). Set by each session's own `__init__` (`_fresh`), with:
     heads: dict[str, tuple[str, str]]
-    # the rows of each read of a converted session's opening, in their order (`Read`);
+    # the reads of its opening (`Read`), in their order, and the rows each found, in theirs;
+    reads: tuple[Read, ...]
     found: list[list[dict[str, Any]]]
     # the head row of its chain its opening read (`head_read`), by table, for `chain_head`;
     head_rows: dict[str, dict[str, Any]]
@@ -2217,6 +2218,7 @@ class Session(ABC):
 
     def _fresh(self) -> None:
         self.heads, self.found, self.head_rows, self.staged = {}, [], {}, {}
+        self.reads = ()
 
     def stage(
         self,
@@ -2607,7 +2609,9 @@ def _sqlite(
 
 
 def _read_into(connection: sqlite3.Connection, db: Session, reads: Sequence[Read]) -> None:
-    """Each of an opening's `reads`, in its order, on SQLite: its rows the session's `found`."""
+    """Each of an opening's `reads`, in its order, on SQLite: the session's `reads`, and their
+    rows its `found`."""
+    db.reads = tuple(reads)
     for read in reads:
         cursor = connection.execute(read.statement("sqlite"), read.params)
         db.found.append([dict(row) for row in cursor.fetchall()])
@@ -3794,6 +3798,7 @@ class PostgresBackend(Backend):
                         took = True
                         if statements:
                             session.converted = lock_key is not None
+                            session.reads = reads if isinstance(reads, tuple) else ()
                             stamps: dict[str, Any] = {}
                             for (role, _, _), rows in zip(statements, found, strict=True):
                                 if role in ("arrived", "granted", "read_at") and rows:
