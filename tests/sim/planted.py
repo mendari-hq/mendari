@@ -87,8 +87,9 @@ def no_chain_lock(monkeypatch: pytest.MonkeyPatch) -> None:
         long: bool = False,
         lock_key: int | None = None,
         left: float | None = None,
+        waits: int = 1,
     ) -> str:
-        return begin(self, level, long=long, lock_key=None, left=left)
+        return begin(self, level, long=long, lock_key=None, left=left, waits=waits)
 
     monkeypatch.setattr(Bounds, "begin", without_the_lock)
 
@@ -234,7 +235,7 @@ WRITE_FAULTS: dict[str, Callable[[pytest.MonkeyPatch], None]] = {
 
 
 def a_count_the_opening_got_wrong(monkeypatch: pytest.MonkeyPatch) -> None:
-    def one_row_short(self: Read, kind: str) -> str:
+    def one_row_short(self: Read, kind: str, *, nowait: bool = True) -> str:
         every = "-1" if kind == "sqlite" else "ALL"
         return f"{self.sql} LIMIT {every} OFFSET 1"  # the fault: the opening's read misses a row
 

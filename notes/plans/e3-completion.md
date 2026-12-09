@@ -1093,6 +1093,86 @@ it is next edited. No code in `src/`.
   batch 3, now without the chain's lock; the ten gone from the ratchet; on SQLite each runs in
   one `BEGIN IMMEDIATE` (a crash between `add_part`'s delete and insert, planted, leaves the
   part as it was).
+- **As built (2026-12-08):** (1) An unchained session's locked reads are `FOR UPDATE`, waited
+  for the lock's bound (`Read.statement(nowait=...)`, chosen in `_opening_statements` by whether
+  the chain's head is read); a row still held then is `StoreBusy("row")`. (2) `begin_upload`'s
+  count (as-built point 4 of batch 3) is held by an advisory lock of two keys on the
+  organization's name (`Backend.unchained(alone=...)`, `_alone_keys`), not by its usage row:
+  `store_usage` has no row before the day's first write, and locking it from outside the lock
+  would make `_insert`'s and `create`'s chained upserts of it wait behind an unchained
+  transaction (W). Beside release N, whose `begin_upload` takes it not, the bound of uploads
+  under way could be passed by one: closed by batch 3c, which keeps `begin_upload` under the
+  chain's lock in this release. (3) `add_part` is one upsert since batch 3, not a delete and an insert: the
+  planted crash is between its write and its `COMMIT` (`db.commit.before`), on SQLite
+  (`tests/test_unchained_sites.py`). (4) The side-by-side case runs the released 0.4.0 (added
+  to the older releases) beside this tree, its sites stepped by `older_driver.py`
+  (`add_part`, `job_keep`, `job_release`), N+1's sessions held at `db.commit.before`
+  (`tests/test_older_releases.py`); on 0.4.0's tree it fails (N's `add_part` waits for the
+  chain's lock 5 s, another organization's decision 55 s). (5) `store_jobs` becomes a table
+  written both ways, W's (b) (`_finish` and `create` under the lock); `_keep`'s usage is
+  written outside it with its `COMMIT` ((d)); the rotation's target moves to the names written
+  outside the lock. `add_part`'s and `_keep`'s exemptions (`PART_KEY_BYTES`, `JOB_BYTES`) are
+  gone with them. (6) The review's findings, fixed: `record_checkpoint` takes the shape
+  this plan gives it (section 2.5), not its opening's read of the day's row (which locks nothing
+  where the day has none): `INSERT ... ON CONFLICT (day) DO NOTHING`, then the row read
+  `FOR UPDATE`, then replaced where another key signed it; two signers of a new day at once (a
+  key rotated while the cron and `mendari checkpoint` run) both sign, the second's kept, and
+  neither says the chain was broken (`tests/test_unchained_sites.py`, failing on the opening's
+  read). `OrgPins.write` is a compare-and-set: alone with the organization's pins (`alone`), it
+  refuses (`StoreBusy("row")`, the pull sent again) a pin another writer changed since its
+  caller read them, never overwriting another pull's accepted key, nor merging a first-use pin
+  that a serial order would have refused. An unchained session's locks share what its work has
+  left (`within`, a stop's drain) equally (`_wait_left`; `unchained(after=...)` for the waits
+  after its opening): `_keep` counts its `usage_ledger` upsert's (with batch 3c, the only
+  user of `after`; `begin_upload` and `record_checkpoint` run under the chain's lock in 0.4.1,
+  where nothing waits, and take this accounting in N+2). `tests/test_no_wait_under_lock.py` has `_keep`'s case of
+  section 2.7, item 3 (a process stopped in its last trip; A's report upserting that
+  organization's `usage_ledger` row under the chain's lock finishes as with nothing held; seen
+  failing with `_keep`'s usage sent in a trip of its own), and the side-by-side case the other
+  order at once (N's `_keep` holding the job's row, N+1's `_release` waiting for it). On SQLite
+  the two-thread cases, the planted crash and the side-by-side race loop guard the invariant,
+  not the switch (one writer), as their docstrings say. (7) `lock_bytes.json`: the batch's
+  rewrite moved `publish_evaluation` from 4,521 to 4,522 bytes, a digit of a test's data (not
+  one of the ten, inside `BYTES_ROOM`); main's 4,521 is kept.
+
+### Batch 3c: two of the ten keep the lock in N+1, and leave it in N+2
+
+- **Why (the owner's decision, 2026-12-08):** two of batch 3b's sites are not safe beside
+  release N (0.4.0) out of the chain's lock, and the gap is closed rather than documented.
+  `AgentStore.begin_upload` counts an organization's uploads under way over rows no row lock
+  holds: N+1 alone with the organization's name and N under the chain's lock exclude nothing
+  from each other, and one begun by each at once passes the bound by one.
+  `_Verification.record_checkpoint`, insert-then-lock, holds an uncommitted day's row across
+  round trips outside the lock, and N's `record_checkpoint` waits for it holding the chain's
+  lock (an older release kept waiting with the chain's lock held, which the upgrade notes say
+  never happens).
+- **Release N+1 (0.4.1), the plan's own two-release pattern:** each of the two runs in an
+  exclusive session (the chain's lock, as in N) and is alone with its name inside it
+  (`Backend.session(alone=...)`, a converted session's opening tries
+  `pg_try_advisory_xact_lock` of the name's two keys after the chain's head: held elsewhere,
+  `StoreBusy("row")` at once, tried again by `retried`, never waited for under the chain's
+  lock). `begin_upload`: `store_uploads:<org>`; its stale uploads locked `SKIP LOCKED` in
+  its opening (one a client still sends parts to is passed over, never a refusal of every
+  organization's upload: the batch 3b round's review, nit 4) and their parts locked `NOWAIT`
+  after it, keyed on exactly the ids it locked.
+  `record_checkpoint`: `checkpoint_statements:<day>`; its shape stays insert, read `FOR UPDATE
+  NOWAIT`, update. Nothing they wait for under the lock: N and N+1 both serialise them on the
+  chain's lock, and the names are held outside it only by N+2.
+- **Release N+2 (the release after 0.4.1): both leave the lock,** each in an unchained
+  transaction alone with the same name (`unchained(alone=...)`, waited for; `record_checkpoint`
+  takes the day's name before its insert, so that N+1's try sees it), the locked reads waited
+  for (`FOR UPDATE`) and counted (`after`). N+2 runs beside N+1 only, which takes the chain's
+  lock and tries the names: no 0.4.0 may serve beside N+2 (its upgrade note says so).
+- **Held by:** the ratchet (both sites back in `tests/baselines/lock_*.json` with their N+1
+  shapes, from a whole run on Postgres); `tests/test_unchained_sites.py`
+  (`test_none_of_the_eight_takes_the_chains_lock`,
+  `test_begin_upload_and_record_checkpoint_keep_the_chains_lock`,
+  `test_a_name_held_outside_the_chains_lock_never_stalls_it`, seen failing with the name's lock
+  waited for: `StoreBusy("lock")` after the lock's bound); W's inventory lists `store_uploads`
+  and `store_upload_parts` under (b) (`tests/test_no_wait_under_lock.py`,
+  `test_a_stale_uploads_held_rows_never_hold_a_new_upload_up_nor_b_writes`); the side-by-side
+  case begins uploads for one organization from 0.4.0 and this tree at once, held each way and
+  raced, never past the bound (seen failing with `begin_upload` unchained: 4 under way of 3).
 
 ### Batch 2b: the decision's record in one statement (designed, reviewed, parked behind a trigger)
 

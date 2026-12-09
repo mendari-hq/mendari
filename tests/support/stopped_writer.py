@@ -2,14 +2,17 @@
 """A process that writes one table outside the chain's lock and stops itself (`SIGSTOP`) at the
 fail point after its write left: after its statement (`db.statement.after`, a statement of its
 own whose `COMMIT` follows in another round trip) or after its write and its `COMMIT` left
-together (`db.commit.sent`). `tests/test_no_wait_under_lock.py` runs it, and reads `stopping` on
-its output before it looks at what the stopped process holds.
+together (`db.commit.sent`). `job_keep` is `usage_ledger` written by a job's slice
+(`JobStore._keep`: its cases and its usage in its last round trip, with its `COMMIT`).
+`tests/test_no_wait_under_lock.py` runs it, and reads `stopping` on its output before it looks
+at what the stopped process holds.
 
     python tests/support/stopped_writer.py SRC TARGET TABLE [HEX]
 
 `SRC` is the `src` folder whose `mendari` it imports (this tree's, or another release's), so it
 imports nothing of it before that folder is first on its path. `HEX`: the bytes a blob's write
-keeps, in hexadecimal. It prints `done` if it is let go and its write ends."""
+keeps, in hexadecimal; for `job_keep`, the id of the job (organization `org-a`, claimed `c`).
+It prints `done` if it is let go and its write ends."""
 
 from __future__ import annotations
 
@@ -26,7 +29,9 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
 
     # What the stopped statement says: its table, or for a table other statements of an open
     # name too, its write's own words.
-    needle = {"settings": "INTO settings", "users": "UPDATE users"}.get(table, table)
+    needle = {"settings": "INTO settings", "users": "UPDATE users", "job_keep": "usage_ledger"}.get(
+        table, table
+    )
 
     def stop(name: str, context: Any) -> None:
         sent = context.get("sql") or getattr(context.get("session"), "last_sql", "") or ""
@@ -44,6 +49,22 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
             calls = Metered(calls=1, priced=1, input_tokens=7, output_tokens=3, cost_usd=0.0013)
             with AuditStore(target) as store, tenancy.acting_for("org-a"):
                 store.add_usage("decision", {"agent": calls})
+        elif table == "job_keep":  # a slice's cases and what its calls used (`_keep`)
+            from mendari.core.agent_store import AgentStore
+            from mendari.core.audit import AuditStore
+            from mendari.evals import store_jobs
+            from mendari.providers.base import Metered
+
+            calls = Metered(calls=1, priced=1, input_tokens=7, output_tokens=3, cost_usd=0.0013)
+            line = {"case_sha256": "1" * 64, "outcome": "AUTO"}
+            whole = store_jobs._Whole([line], {"ledger": 1}, [1], ["case"])
+            with AuditStore(target) as store:
+                jobs = store_jobs.JobStore(
+                    AgentStore(store),
+                    served=dict,
+                    decision_for=lambda *_: None,  # type: ignore[arg-type]
+                )
+                jobs._keep("org-a", data.decode(), "c", 0, whole, {"agent": calls})
         elif table == "idempotency_keys":  # a request's reservation of its key (ADR-0037)
             from mendari.core.audit import AuditStore
             from mendari.core.idempotency import KeyScope

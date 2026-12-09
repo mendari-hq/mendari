@@ -7,9 +7,8 @@ and held to its own bound as it is sent (`_bytes_held`)."""
 
 from __future__ import annotations
 
-import hashlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -19,13 +18,13 @@ import pytest
 from mendari import Agent, AuditStore, Decision, load_agent, settings
 from mendari.core import db as db_module
 from mendari.core import written as written_store
-from mendari.core.agent_store import MAX_PARTS, AgentStore
+from mendari.core.agent_store import AgentStore
 from mendari.core.db import SqliteSession
 from mendari.core.phi import PhiPolicy, key_id
 from mendari.core.spec import MAX_OUTPUT_CHARS, MAX_OUTPUTS, Outcome
 from mendari.core.written import MAX_CONTEXT_BYTES, MAX_ITEMS, MAX_ROUND_BYTES, WrittenStore
 from mendari.errors import MendariError
-from mendari.evals import resolve_dataset, store_jobs
+from mendari.evals import resolve_dataset
 from mendari.evals import written as written_eval
 from mendari.providers.judge import Judge
 from tests.conftest import INPUT_HASH_KEY
@@ -39,14 +38,10 @@ from tests.test_record_bytes import (
     text_of,
 )
 from tests.test_rotation import NEW, OLD, chained
-from tests.test_store_jobs import _author, _copy, _dataset, _job
-from tests.test_store_uploads import Store, store_world
 
 RECORD = "mendari.core.audit._decisions:_Decisions.record"
 DATASET = "mendari.core.agent_store:AgentStore.add_dataset"
 ROUND = "mendari.core.written:WrittenStore.create_round"
-PART = "mendari.core.agent_store:AgentStore.add_part"
-KEEP = "mendari.evals.store_jobs:JobStore._keep"
 INPUTS = "mendari.core.audit._rotation:_Rotation._apply_inputs"
 DATASETS = "mendari.core.audit._rotation:_Rotation._rotate_datasets"
 
@@ -228,89 +223,6 @@ def test_a_context_past_its_bound_is_refused(tmp_path: Path) -> None:
                 "clinic-a", agent, "reply_quality", run, sample=len(run.items), created_by="ops"
             )
         assert rounds.rounds("clinic-a") == []
-
-
-def test_an_upload_part_of_the_largest_body_is_within_its_bound(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A part as large as the body the limit admits, with the largest number a part takes:
-    the part and its key (`PART_KEY_BYTES`)."""
-    limit = settings.max_body_bytes()
-    part = b"\xff" * limit
-    with AuditStore(str(tmp_path / "part.db")) as store:
-        agents = AgentStore(store)
-        upload = agents.begin_upload(
-            ORG_A, by="user-1", size=len(part), sha256=hashlib.sha256(part).hexdigest()
-        )["upload"]
-        (sent,) = sent_by(lambda: agents.add_part(ORG_A, upload, MAX_PARTS - 1, part), monkeypatch)
-    bound = bound_of(PART)
-    print(f"part: {sent:,} bytes, its bound {bound:,}")
-    assert bound == limit + db_module.PART_KEY_BYTES and sent > db_module.LOCK_WRITE_BYTES
-    assert sent <= bound, (sent, bound)
-    assert not db_module.BYTES_OVER
-
-
-def compact(value: Any) -> str:
-    """As the job keeps it: canonical JSON, no spaces."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
-
-
-@pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
-    """On SQLite, as each case of this file: a test's largest input is not a figure of the lock's
-    ratchet, which holds what the suite's ordinary jobs send (`tests/baselines/`)."""
-    yield from store_world(str(tmp_path / "jobs.db"), tmp_path, monkeypatch)
-
-
-def test_a_job_of_the_most_cases_kept_by_its_last_slice_is_within_its_bound(
-    world: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`JobStore._keep` sends a job's whole ledger again with each slice: a job of `MAX_CASES`
-    cases, each the largest line a fixture job wrote and a latency of the longest a decision may
-    take, kept by its last slice, is past `LOCK_WRITE_BYTES` and within `_keep`'s own bound, and
-    nothing is counted in `BYTES_OVER`. The fixture's line is at most a quarter of
-    `JOB_CASE_BYTES` (the room the bound keeps for a ledger of more questions and labels)."""
-    assert store_jobs.MAX_CASES == db_module.JOB_CASES
-    monkeypatch.setattr(store_jobs, "SLICE_SECONDS", 0.0)
-    digest = _copy(world)
-    dataset = _dataset(world, digest).json()
-    ran = _job(world, version=digest, dataset={"id": dataset["id"]})
-    for _ in range(4):  # a case a slice: its lines kept with the job until it is done
-        advanced = world.client.post(f"/api/store/jobs/{ran['id']}/advance", headers=_author(world))
-        assert advanced.status_code == 200, advanced.text
-    job = _job(world, version=digest, dataset={"id": dataset["id"]})
-    with world.db._db.session(exclusive=False) as db:
-        row = db.one("SELECT lines, header FROM store_jobs WHERE id = ?", (ran["id"],))
-    assert row is not None
-    lines = json.loads(row["lines"])
-    line = max(lines, key=lambda each: len(compact(each)))
-    print(f"a fixture job's line: {len(compact(line)):,} bytes")
-    assert len(compact(line)) * 4 <= db_module.JOB_CASE_BYTES
-    latency = 270_000  # a decision's longest, in milliseconds
-    before = store_jobs.MAX_CASES - 1
-    with world.db._db.session(exclusive=True) as db:
-        db.all(
-            "UPDATE store_jobs SET claim = ?, lines = ?, latencies = ?, done = ? WHERE id = ?",
-            ("the-claim", json.dumps([line] * before), json.dumps([latency] * before), before,
-             job["id"]),
-        )  # fmt: skip
-    sent: list[int] = []
-    held = db_module._bytes_held
-
-    def caught(writes: Any, kind: str) -> None:
-        sent.append(writes.bytes)
-        held(writes, kind)
-
-    monkeypatch.setattr(db_module, "_bytes_held", caught)
-    agents = world.client.app.state.agent_store  # type: ignore[attr-defined]
-    jobs = store_jobs.JobStore(agents, served=dict, decision_for=lambda *_: None)  # type: ignore[arg-type]
-    whole = store_jobs._Whole([line], json.loads(row["header"]), [latency], ["case"])
-    kept, _ = jobs._keep(ORG_A, job["id"], "the-claim", before, whole, {})
-    assert kept
-    bound = bound_of(KEEP)
-    print(f"job: {max(sent):,} bytes for {store_jobs.MAX_CASES:,} cases, its bound {bound:,}")
-    assert db_module.LOCK_WRITE_BYTES < max(sent) <= bound, (sent, bound)
-    assert not db_module.BYTES_OVER
 
 
 def test_a_rotation_re_seals_a_value_past_the_write_bound_alone_within_its_bound(
