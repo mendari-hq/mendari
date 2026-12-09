@@ -31,7 +31,9 @@ under the chain's lock, or in one snapshot when read-only. Each is counted in th
 
 An open has no context manager of the backend's to mark its parts, so they are read from its
 shape: its statements start with `check_baseline`, the first thing an open runs once it has its
-transaction (and, writing, the lock), and its last round trip is its `COMMIT` (or `ROLLBACK`):
+transaction (and, writing, the lock: on Postgres its opening, which also read the mark and the
+catalog, so an open of a current schema runs none), and its last round trip is its `COMMIT` (or
+`ROLLBACK`):
 nothing runs on its connection after the transaction, and the pool it then starts connects on
 threads of its own. That holds whatever else the open runs, or is told, in between.
 
@@ -246,8 +248,10 @@ class SessionTrips:
     opening: int = 0
     statements: int = 0
     closing: int = 0
-    # Of those, the ones a pipeline sent in a round trip that another of its statements counts.
+    # Of those, the ones a pipeline sent in a round trip that another of its statements counts,
+    # and of these, the ones after its opening (its statements' and its closing's).
     shared: int = 0
+    held_shared: int = 0
     # Its statements could run: it had its connection, its transaction and, exclusive, the lock.
     entered: bool = False
     asked: float = 0.0  # perf_counter() readings from here on
@@ -280,8 +284,8 @@ class SessionTrips:
     @property
     def held_trips(self) -> int:
         """The round trips an exclusive session holds the chain's lock for: its statements and
-        its commit, less what a pipeline sent together."""
-        return self.statements + self.closing - self.shared
+        its commit, less what a pipeline sent together (an opening's pipeline is none of it)."""
+        return self.statements + self.closing - self.held_shared
 
     @property
     def key(self) -> str:
@@ -514,6 +518,7 @@ class RoundTrips:
         else:
             session.statements += ran
             session.closing += ends
+            session.held_shared += ran + ends - 1
         session.shared += ran + ends - 1
         if ends:
             session.released = answered
@@ -758,12 +763,13 @@ def _wrap_backend(counter: RoundTrips) -> None:
         finally:
             counter._done(counted)
 
-    def counted_check(db: Any, baseline: Any) -> Any:
-        """The open's statements start here."""
+    def counted_check(db: Any, baseline: Any, read: Any = None) -> Any:
+        """The open's statements start here: on Postgres its opening has read the mark and the
+        catalog (`read`), so an open of a current schema runs none."""
         opening = getattr(counter._local, "opening", None)
         if opening is not None and opening.kind == OPEN and opening._phase == _OPENING:
             counter._enter(opening)
-        return check_baseline(db, baseline)  # and anyone else's call, SQLite's open's too
+        return check_baseline(db, baseline, read)  # and anyone else's call, SQLite's open's too
 
     _replace(PostgresBackend, "session", counted_session)
     _replace(PostgresBackend, "snapshot", counted_snapshot)
