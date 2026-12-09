@@ -1,37 +1,39 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Batch 3b (notes/plans/e3-completion.md, section 2.5, release N+1): the sites that chain
-nothing leave the chain's lock. `AgentStore.add_part` and `finish_upload`, `OrgPins.write`,
-`JobStore.advance`, `_keep`, `_release` and `_fail`, and `rotate_phi`'s target each run in one
-unchained transaction (`Backend.unchained`): on SQLite one `BEGIN IMMEDIATE`, on Postgres one
-transaction on the unchained pool that takes no lock of the chain's, its rows locked in its
-opening and waited for. Batch 3c: `begin_upload` and `record_checkpoint` keep the chain's lock
-in this release (0.4.1), so that no 0.4.0 beside it counts an organization's uploads at once or
-waits, holding the chain's lock, for a day's row this one holds; each is alone with its name
-(`session`'s `alone`), tried under the chain's lock and never waited for, and leaves the lock
-in the release after it.
+"""Batch 3b (notes/plans/e3-completion.md, section 2.5, release N+1) and batch 3c (release N+2):
+the ten sites that chain nothing leave the chain's lock. `AgentStore.begin_upload`, `add_part`
+and `finish_upload`, `OrgPins.write`, `JobStore.advance`, `_keep`, `_release` and `_fail`,
+`rotate_phi`'s target and `record_checkpoint`'s day each run in one unchained transaction
+(`Backend.unchained`): on SQLite one `BEGIN IMMEDIATE`, on Postgres one transaction on the
+unchained pool that takes no lock of the chain's, its rows locked in its opening and waited for.
+`begin_upload` and `record_checkpoint` kept the chain's lock in 0.4.1, alone with a name they
+only tried there, so that no 0.4.0 beside them counted an organization's uploads at once or
+waited, holding the chain's lock, for a day's row; in this release (N+2, which runs beside 0.4.1
+only) each is alone with the same name outside the chain's lock, waited for (`unchained`'s
+`alone`): `store_uploads:<org>`, `checkpoint_statements:<day>`.
 
-- **No lock of the chain's.** Each of the eight opens no exclusive session, and an unchained
-  one; the two of batch 3c each open one exclusive session, and no unchained one.
+- **No lock of the chain's.** Each of the ten opens no exclusive session, and an unchained one.
 - **Their predicates hold**, on both databases: two slices of one job at once (one keeping its
   cases, one giving its claim back), whichever holds the row first, never keep a slice after
   its claim was given back; two uploads begun at once by one organization never pass its bound
-  of uploads under way. On Postgres the second waits, as the server says (`pg_locks`), for the
-  first to commit. Two parts of one upload at once are `tests/test_no_wait_under_lock.py`'s.
-- **A name held outside the chain's lock never stalls it**: `begin_upload` and
-  `record_checkpoint`, their name held by another session (the release after 0.4.1's
-  unchained one), end at once (`StoreBusy("row")`), never after the lock's bound.
+  of uploads under way; two signers of a new day both sign it. On Postgres the second waits, as
+  the server says (`pg_locks`), for the first's row or name, never the chain's lock. Two parts
+  of one upload at once are `tests/test_no_wait_under_lock.py`'s.
+- **A name held outside the chain's lock is waited for, outside it**: `begin_upload` and
+  `record_checkpoint`, their name held by another session (0.4.1's, under the chain's lock, or
+  another of this release's), wait for it within the lock's bound, holding no lock of the
+  chain's, while another organization's chained write runs as with nothing held.
 - **One transaction on SQLite.** A part sent again that dies between its write and its
   `COMMIT` leaves the part as it was.
 
 What each case guards: on SQLite, which has one writer, the two-thread cases and the planted
-crash pass whether or not the eight took the chain's lock (an exclusive session there is one
+crash pass whether or not the ten took the chain's lock (an exclusive session there is one
 `BEGIN IMMEDIATE` too): they guard the invariant, not the switch. On SQLite only
-`test_none_of_the_eight_takes_the_chains_lock` shows the switch; on Postgres the two-thread cases
+`test_none_of_the_ten_takes_the_chains_lock` shows the switch; on Postgres the two-thread cases
 show it as well (the server's word that the second waits for a row or a name, not the chain's
 lock).
 
-The side-by-side case, release N (0.4.0) beside this tree on one Postgres database, is
-`tests/test_older_releases.py`'s (`-m older`)."""
+The side-by-side cases, 0.4.0 beside this tree's eight sites of batch 3b and 0.4.1 beside its
+two of batch 3c, on one Postgres database, are `tests/test_older_releases.py`'s (`-m older`)."""
 
 from __future__ import annotations
 
@@ -50,8 +52,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from mendari import AuditStore
+from mendari.core import clock, failpoints
 from mendari.core import db as db_module
-from mendari.core import failpoints
 from mendari.core.agent_store import MAX_PENDING_UPLOADS, AgentStore, OrgPins, StoreError
 from mendari.core.phi import key_id
 from mendari.errors import StoreBusy
@@ -122,14 +124,16 @@ def sessions_opened(store: AuditStore) -> Iterator[dict[str, int]]:
         del backend.session, backend.unchained  # the class's own again
 
 
-def test_none_of_the_eight_takes_the_chains_lock(db_target: str) -> None:
-    """Each of the eight opens an unchained transaction and no exclusive session."""
+def test_none_of_the_ten_takes_the_chains_lock(db_target: str) -> None:
+    """Each of the ten opens an unchained transaction and no exclusive session: in 0.4.1
+    `begin_upload` and `record_checkpoint`'s day each opened an exclusive one (batch 3c)."""
     seen: dict[str, dict[str, int]] = {}
 
-    def run(name: str, store: AuditStore, work: Callable[[], Any]) -> None:
+    def run(name: str, store: AuditStore, work: Callable[[], Any]) -> Any:
         with sessions_opened(store) as counted:
-            work()
+            answer = work()
         seen[name] = counted
+        return answer
 
     # Under `encrypt`, with a read key: what `rotate_phi` needs; nothing sealed under the old
     # key, so its parts (chained `phi.rotated`, under the lock, as before) have nothing to do.
@@ -138,7 +142,11 @@ def test_none_of_the_eight_takes_the_chains_lock(db_target: str) -> None:
         agents, jobs = AgentStore(store), jobs_of(store)
         data = b"part"
         sha = hashlib.sha256(data).hexdigest()
-        made = agents.begin_upload(ORG, by="user:a", size=len(data), sha256=sha)
+        made = run(
+            "begin_upload",
+            store,
+            lambda: agents.begin_upload(ORG, by="user:a", size=len(data), sha256=sha),
+        )
         run("add_part", store, lambda: agents.add_part(ORG, made["upload"], 0, data))
         run("finish_upload", store, lambda: agents.finish_upload(ORG, made["upload"]))
         pins = OrgPins(store, ORG, "user:a")
@@ -150,28 +158,16 @@ def test_none_of_the_eight_takes_the_chains_lock(db_target: str) -> None:
         run("_keep", store, lambda: jobs._keep(ORG, job, "c", 0, ONE, {}))
         run("_release", store, lambda: jobs._release(ORG, job, "c"))
         run("rotate_phi", store, lambda: store.rotate_phi(to=key_id(NEW)))
-    assert len(seen) == 8
+        store.record_checkpoint()  # the verification's own sessions, before the day's
+        signed = run(
+            "record_checkpoint",
+            store,
+            lambda: store.record_checkpoint(signer=Ed25519PrivateKey.generate()),
+        )
+    assert signed["signed"] is not None, signed
+    assert len(seen) == 10
     assert {name: c["exclusive"] for name, c in seen.items()} == dict.fromkeys(seen, 0), seen
     assert all(c["unchained"] == 1 for c in seen.values()), seen
-
-
-def test_begin_upload_and_record_checkpoint_keep_the_chains_lock(db_target: str) -> None:
-    """Batch 3c: in 0.4.1 `begin_upload` and `record_checkpoint`'s day each open one exclusive
-    session (the chain's lock, as in 0.4.0) and no unchained one: they leave the lock in the
-    release after it."""
-    seen: dict[str, dict[str, int]] = {}
-    with AuditStore(db_target) as store:
-        store.hold_automation(org=ORG, agent_id=None, agent_digest=None, reason="r", set_by="t")
-        agents = AgentStore(store)
-        with sessions_opened(store) as counted:
-            agents.begin_upload(ORG, by="user:a", size=4, sha256="a" * 64)
-        seen["begin_upload"] = counted
-        store.record_checkpoint()  # the verification's own sessions, before the day's
-        with sessions_opened(store) as counted:
-            signed = store.record_checkpoint(signer=Ed25519PrivateKey.generate())
-        seen["record_checkpoint"] = counted
-    assert signed["signed"] is not None, signed
-    assert seen == {site: {"exclusive": 1, "unchained": 0} for site in seen}, seen
 
 
 def waiters(url: str, table: str) -> int:
@@ -201,8 +197,9 @@ def chain_waiters(url: str, lock_key: int) -> int:
 
 @contextmanager
 def name_held(url: str, lock_key: int, name: str) -> Iterator[None]:
-    """The advisory lock of `name` (`_alone_keys`) held by a session of its own, as the release
-    after 0.4.1's unchained transaction holds it, without the chain's lock."""
+    """The advisory lock of `name` (`_alone_keys`) held by a session of its own, as 0.4.1's
+    session holds it beside this release (under the chain's lock there, which this one never
+    takes), or another of this release's unchained transactions."""
     first, second = db_module._alone_keys(lock_key, name)
     with psycopg.connect(url, autocommit=True) as connection:
         connection.execute("SELECT pg_advisory_lock(%s, %s)", (first, second))
@@ -321,10 +318,11 @@ def test_a_slice_kept_and_its_claim_given_back_at_once_keep_nothing_after_the_cl
 
 def test_two_uploads_begun_at_once_never_pass_the_organizations_bound(db_target: str) -> None:
     """With one upload short of `MAX_PENDING_UPLOADS` under way, two begun at once: the first
-    holds the chain's lock (and the organization's name) to its commit and the second waits for
-    it (on Postgres, as the server says), then counts the first's upload and is refused (429).
-    Without a lock both hold the second would count the uploads as they were, and both would
-    begin. On SQLite it guards the invariant only (one writer)."""
+    holds the organization's name to its commit, outside the chain's lock, and the second waits
+    for it (on Postgres, as the server says: the name's advisory lock, not the chain's), then
+    counts the first's upload and is refused (429). Without a lock both hold the second would
+    count the uploads as they were, and both would begin. On SQLite it guards the invariant
+    only (one writer)."""
     with AuditStore(db_target) as store:
         agents = AgentStore(store)
         org = f"{ORG}-{uuid.uuid4().hex[:8]}"  # its own name: advisory locks are database-wide
@@ -334,9 +332,10 @@ def test_two_uploads_begun_at_once_never_pass_the_organizations_bound(db_target:
 
         for _ in range(MAX_PENDING_UPLOADS - 1):
             begin()
+        name = f"store_uploads:{org}"
 
         def blocked() -> bool:
-            return chain_waiters(db_target, store._db.lock_key) > 0  # type: ignore[attr-defined]
+            return advisory_waiters(db_target, store._db.lock_key, name) > 0  # type: ignore[attr-defined]
 
         with held_at_commit(begin) as first:
             thread, second = started_behind(begin, blocked if postgres(db_target) else None)
@@ -390,11 +389,11 @@ def test_a_part_that_dies_between_its_write_and_its_commit_leaves_the_part_as_it
 def test_two_keys_keeping_a_new_days_statement_at_once_both_sign_it(db_target: str) -> None:
     """Two `record_checkpoint`s with different keys on a day with no row yet (a checkpoint key
     rotated while the cron and `mendari checkpoint` run at once): the first held at its insert,
-    under the chain's lock (batch 3c), the second waits for that lock (on Postgres, as the
-    server says), then finds the first's row, locks it, and replaces it with its own key's
-    statement (section 2.5: insert, read locked, update where the key differs). Neither is
-    refused, so neither says the chain was broken, and the row is signed by the one that ran
-    second."""
+    alone with the day outside the chain's lock (batch 3c, N+2), the second waits for the day's
+    name (on Postgres, as the server says), then finds the first's row, locks it, and replaces
+    it with its own key's statement (section 2.5: insert, read locked, update where the key
+    differs). Neither is refused, so neither says the chain was broken, and the row is signed
+    by the one that ran second."""
     with AuditStore(db_target) as store:
         store.hold_automation(org=ORG, agent_id=None, agent_digest=None, reason="r", set_by="t")
         first, second = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
@@ -415,9 +414,10 @@ def test_two_keys_keeping_a_new_days_statement_at_once_both_sign_it(db_target: s
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
+        name = f"checkpoint_statements:{clock.today().isoformat()}"
 
         def blocked() -> bool:
-            return chain_waiters(db_target, store._db.lock_key) > 0  # type: ignore[attr-defined]
+            return advisory_waiters(db_target, store._db.lock_key, name) > 0  # type: ignore[attr-defined]
 
         try:
             assert reached.wait(HOLD_S), ended
@@ -439,16 +439,15 @@ def test_two_keys_keeping_a_new_days_statement_at_once_both_sign_it(db_target: s
         assert row["statement"] == theirs["signed"], (row, theirs)
 
 
-def test_a_name_held_outside_the_chains_lock_never_stalls_it(db_target: str) -> None:
-    """Batch 3c: `begin_upload` and `record_checkpoint` take the chain's lock in 0.4.1 and
-    only try their name's (`pg_try_advisory_xact_lock`). With the name held by a session
-    outside the chain's lock (the release after 0.4.1's unchained transaction, which takes it
-    waiting), each try ends at once, `StoreBusy("row")`, and is tried again (`retried_alone`)
-    for half the lock's bound: held throughout, each is refused within the lock's bound, never
-    a wait with the chain's lock held, and another organization's chained write runs meanwhile
-    as with nothing held; held a moment only (as the chain's lock is let go before the name's
-    when the transaction that held both ends), each runs. Waited for instead, each would end
-    `StoreBusy("lock")` after `lock_timeout`, every chained write behind it."""
+def test_a_name_held_elsewhere_is_waited_for_outside_the_chains_lock(db_target: str) -> None:
+    """Batch 3c, N+2: `begin_upload` and `record_checkpoint` take their name's lock waiting,
+    outside the chain's lock (`unchained`'s `alone`). With the name held by another session
+    (0.4.1's under the chain's lock, or another of this release's), each waits for it, as the
+    server says, holding no lock of the chain's: another organization's chained write runs
+    meanwhile as with nothing held, and, let go, the work runs. Held past the lock's bound, the
+    work is refused then (`StoreBusy("lock")`), never a wait with the chain's lock held. In
+    0.4.1 each took the chain's lock and only tried the name: refused at once
+    (`StoreBusy("row")`), never seen waiting for it."""
     if not postgres(db_target):
         pytest.skip("an advisory lock: Postgres")
     with AuditStore(db_target) as store:
@@ -458,6 +457,7 @@ def test_a_name_held_outside_the_chains_lock_never_stalls_it(db_target: str) -> 
         day = store.record_checkpoint(signer=signer)["signed"]["date"]
         org = f"{ORG}-{uuid.uuid4().hex[:8]}"
         lock_key: int = store._db.lock_key  # type: ignore[attr-defined]
+        lock_s = store._db.bounds.lock_s
         works: dict[str, tuple[str, Callable[[], Any]]] = {
             "begin_upload": (
                 f"store_uploads:{org}",
@@ -468,40 +468,39 @@ def test_a_name_held_outside_the_chains_lock_never_stalls_it(db_target: str) -> 
                 lambda: store.record_checkpoint(signer=signer),
             ),
         }
+
+        def other_org() -> float:
+            started = time.monotonic()
+            store.hold_automation(
+                org="org-other", agent_id=None, agent_digest=None, reason="r", set_by="t"
+            )
+            return time.monotonic() - started
+
         for site, (name, work) in works.items():
+
+            def waiting(name: str = name) -> bool:
+                return advisory_waiters(db_target, lock_key, name) > 0
+
+            # Held a while, then let go: the work waits for it, and runs.
+            with name_held(db_target, lock_key, name):
+                thread, ended = started_behind(work, waiting)
+                assert chain_waiters(db_target, lock_key) == 0, site
+                assert other_org() < lock_s / 2, site
+                assert not ended, (site, ended)  # still waiting for the name
+            thread.join(HOLD_S)
+            (answer,) = ended
+            assert isinstance(answer, dict), (site, answer)
+            # Held throughout: refused once the lock's bound has passed, never before.
             with name_held(db_target, lock_key, name):
                 started = time.monotonic()
                 with pytest.raises(StoreBusy) as refused:
                     work()
                 took = time.monotonic() - started
-                store.hold_automation(
-                    org="org-other", agent_id=None, agent_digest=None, reason="r", set_by="t"
-                )
-            assert refused.value.wait == "row", (site, refused.value)
-            assert took < store._db.bounds.lock_s, (site, took)
-            work()  # the name let go: it runs
-            # Held a moment only: a later try finds it free, and the work runs.
-            holding, let_go = threading.Event(), threading.Event()
-
-            def moment(
-                name: str = name,
-                holding: threading.Event = holding,
-                let_go: threading.Event = let_go,
-            ) -> None:
-                with name_held(db_target, lock_key, name):
-                    holding.set()
-                    let_go.wait(HOLD_S)
-                    time.sleep(0.2)
-
-            holder = threading.Thread(target=moment, daemon=True)
-            holder.start()
-            assert holding.wait(HOLD_S)
-            let_go.set()
-            work()
-            holder.join(HOLD_S)
+            assert refused.value.wait == "lock", (site, refused.value)
+            assert lock_s * 0.9 <= took < lock_s + HOLD_S, (site, took)
         with store._db.session(exclusive=False) as db:
             row = db.one("SELECT COUNT(*) AS n FROM store_uploads WHERE org = ?", (org,))
-        assert row is not None and int(row["n"]) == 2  # after the name was let go, and the moment
+        assert row is not None and int(row["n"]) == 1  # once let go; never while held throughout
 
 
 def test_two_pulls_accepting_new_keys_at_once_lose_neither(db_target: str) -> None:
@@ -546,7 +545,10 @@ def test_an_unchained_sessions_waits_together_end_by_its_instant(
     """An unchained session may wait for several locks one after another: `finish_upload` for
     its upload and its parts; `OrgPins.write` for the organization's name and its pins; `_keep`
     for the job's row and, in its COMMIT trip, the organization's `usage_ledger` rows (`after`:
-    one a provider type its calls used, an upsert behind another writer of it). Each is given
+    one a provider type its calls used, an upsert behind another writer of it); `begin_upload`
+    (batch 3c, N+2) for the organization's name, its stale uploads and, after its opening,
+    their parts (`after`); `record_checkpoint` for the day's name and, after its opening, its
+    insert's and its read's row (`after`). Each is given
     its share of what its work has left (`within`, a stop's drain), so that all of them run to
     their bound still end by then, never each with the whole of it: `lock_timeout` times the
     waits is at most what was left."""
@@ -590,7 +592,14 @@ def test_an_unchained_sessions_waits_together_end_by_its_instant(
         # Two provider types made calls: two `usage_ledger` rows its COMMIT trip may wait for.
         two = {"anthropic": Metered(calls=1), "openai": Metered(calls=2)}
         kept = shares(lambda: jobs_of(store)._keep(ORG, job, "c", 0, ONE, two), after=2)
-    named = {"finish": finished, "pins": pinned, "keep": kept}
+        begun = shares(
+            lambda: agents.begin_upload(ORG, by="user:a", size=4, sha256="a" * 64), after=1
+        )
+        store.record_checkpoint()  # the verification's own sessions, before the day's
+        signer = Ed25519PrivateKey.generate()
+        day = shares(lambda: store.record_checkpoint(signer=signer), after=2)
+    named = {"finish": finished, "pins": pinned, "keep": kept, "begin": begun, "day": day}
     for name, (timeout, waits) in named.items():
         assert waits >= 2, (name, waits)
         assert timeout * waits <= left_s * 1000, (name, timeout, waits)
+    assert named["begin"][1] == named["day"][1] == 3, named

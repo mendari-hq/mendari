@@ -6,6 +6,22 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## Unreleased
+
+- **An upload's start and the day's signed checkpoint leave the chain's lock** (E3 batch 3c,
+  the release after 0.4.1, notes/plans/e3-completion.md): each runs in one unchained
+  transaction alone with a name (an organization's uploads under way; the day), whose lock it
+  waits for (the lock's bound at most, `MENDARI_DB_LOCK_WAIT_S`), never the chain's lock, so
+  neither holds every organization's chained writes behind it. 0.4.1 beside it takes the chain's
+  lock for them and only tries the same names, refused at once and tried again: an
+  organization's bound of uploads under way is never passed, two signers of a day both sign it,
+  and neither release waits for the other holding the chain's lock. No mark rises. **This
+  release runs beside 0.4.1 only: no 0.4.0 may serve beside it** (0.4.0 takes neither name, so
+  with both serving an organization could pass its bound of uploads by one, and 0.4.0 could wait
+  holding the chain's lock for a day's row this release holds). Roll out from 0.4.1, or stop
+  every engine first ([Upgrades](docs/operations/upgrades.md), "Across the release that adds
+  the row locks").
+
 ## 0.4.1
 
 - **The writes that chain nothing leave the chain's lock** (E3 batch 3b, release N+1 of
