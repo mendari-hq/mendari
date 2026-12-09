@@ -29,7 +29,9 @@ WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 # Triggers that run in the base repository's context (its secrets, a write token) with code or
 # text a fork controls. None is used, and a new one needs a deliberate change here.
 UNSAFE_TRIGGERS = {"pull_request_target", "workflow_run", "issue_comment", "pull_request_review"}
-ALLOWED_TRIGGERS = {"push", "pull_request", "workflow_dispatch", "schedule"}
+# `workflow_call`: a workflow another of these calls runs in its caller's context, with its
+# caller's trigger and token (ci.yml's job `load` calls load.yml, which a person may also start).
+ALLOWED_TRIGGERS = {"push", "pull_request", "workflow_dispatch", "schedule", "workflow_call"}
 # A schedule runs the default branch's own workflow and code, no one's input: only the weekly scan
 # of every ref, the sweep of Neon preview branches no pull request needs, the weekly Inferno
 # conformance run and the weekly HL7 validator run with a terminology server use one.

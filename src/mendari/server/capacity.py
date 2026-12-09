@@ -12,8 +12,16 @@ draft's tests and the proposed results, and the connection check.
 
 - **One more is refused at once** (`Overloaded`: a `503` with a `Retry-After`), before the
   rate limit and the daily cap, so that a refusal spends none of the caller's rate or of its
-  day's allowance (`server/guard.py`). It is not queued: a queue hides overload from the caller
-  and holds what the caller would retry elsewhere. The security log says `decide.shed`, and a
+  day's allowance (`server/guard.py`). Work sent with an API key the process has seen sign in
+  (`Seen`) reserves its slot before sign-in (`reserve`), on the event loop, and claims it for
+  its organization once sign-in says which (`claim`), so that one refused for want of a slot
+  waits for no thread and no reader's connection for its credential's look-up, which the work
+  in the slots keeps busy: at twice the capacity such a refusal took 90 ms at the median behind
+  them (the load job, E3's batch 8). A replay (an idempotency key's, ADR-0037) gives its
+  reservation back after sign-in and is answered uncharged. Any other credential takes its slot
+  after sign-in (`take`): one that signs in as nobody holds none meanwhile.
+  It is not queued: a queue hides overload from the caller and holds what the caller would
+  retry elsewhere. The security log says `decide.shed`, and a
   deployment that listens for metrics counts it (`mendari.decide.shed`, `core/telemetry.py`).
 - **CDS Hooks keep slots of their own** (`CDS_SLOTS`, four; a quarter of the slots where there
   are fewer than sixteen): an EHR does not retry a hook. The other routes share the rest, and a
@@ -34,6 +42,7 @@ draft's tests and the proposed results, and the connection check.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 from dataclasses import dataclass
@@ -43,6 +52,8 @@ from mendari.core.telemetry import count_shed
 
 # The slots CDS Hooks keep for themselves, at most.
 CDS_SLOTS = 4
+# The credentials whose last organization a process keeps (`Seen`) before it forgets them all.
+SEEN_MOST = 4096
 # The remote calls an evaluation makes at once (`server/agent_routes.py`, its decisions on as
 # many threads): the most of any piece of work. Every other makes one at a time (a job's slice,
 # a hook's orders, a check's variants and a composite's members are asked in turn).
@@ -92,6 +103,14 @@ def most_calls(total: int, threads: int) -> int:
 
 
 @dataclass(frozen=True)
+class Reserved:
+    """A slot taken before sign-in says whose work it is (`ModelWork.reserve`)."""
+
+    kept: bool  # one of the slots CDS Hooks keep
+    likely: str | None = None  # the organization it counts against until claimed (`Seen`)
+
+
+@dataclass(frozen=True)
 class Slot:
     """One piece of work's place, given back when it ends (`ModelWork.release`)."""
 
@@ -112,6 +131,7 @@ class ModelWork:
         self._shared = 0  # held in the slots every route shares
         self._hooks = 0  # held in the slots CDS Hooks keep
         self._by_org: dict[str, int] = {}
+        self._pending: dict[str, int] = {}  # reservations, by the organization each counts against
         self._several = several
         self._first: str | None = None  # the one organization that has asked, until a second
 
@@ -146,6 +166,88 @@ class ModelWork:
             self._by_org[org] = held + 1
             return Slot(org, kept)
 
+    def reserve(self, kind: Kind, likely: str | None = None) -> Reserved | Shed:
+        """One of the slots `kind` may take, for work whose organization sign-in has not said
+        yet, or `slots` when every one is taken: at once, never waited for, counted where a
+        deployment listens as `take`'s refusals are. The guard reserves before sign-in
+        (`server/guard.py`), so that work refused for want of a slot waits for no credential's
+        look-up; `claim` then holds the reservation for its organization, or `cancel` gives it
+        back. The guard reserves only for an API key it has seen sign in, so that every
+        reservation it makes counts against an organization's share (an unknown credential
+        holds none while it is looked up). `likely`: the organization that key signed in as
+        (`Seen`), whose
+        share, if it holds it with its reservations, refuses the work here (`org_share`), so
+        that one organization's work beyond its share holds none of the slots the others need
+        while it signs in; the reservation counts against it until claimed. It only ever
+        refuses: `claim` holds the organization sign-in names to its share all the same."""
+        with self._lock:
+            if likely is not None and self._full(likely, self._pending.get(likely, 0)):
+                reserved: Reserved | Shed = "org_share"
+            elif self.total == 0:
+                reserved = Reserved(kept=False, likely=likely)
+            elif kind == "cds" and self._hooks < self.kept:
+                self._hooks += 1
+                reserved = Reserved(kept=True, likely=likely)
+            elif self._shared < self.total - self.kept:
+                self._shared += 1
+                reserved = Reserved(kept=False, likely=likely)
+            else:
+                reserved = "slots"
+            if isinstance(reserved, Reserved) and likely is not None:
+                self._pending[likely] = self._pending.get(likely, 0) + 1
+        if not isinstance(reserved, Reserved):
+            count_shed(reserved)
+        return reserved
+
+    def claim(self, reserved: Reserved, org: str) -> Slot | Shed:
+        """A reservation held as `org`'s slot, or `org_share` when that organization holds its
+        share (the reservation given back), as `take` decides it."""
+        with self._lock:
+            if not self._several:
+                if self._first is None:
+                    self._first = org
+                elif self._first != org:
+                    self._several = True
+            self._unpend(reserved)
+            if self._full(org):
+                self._unreserve(reserved)
+                shed: Shed | None = "org_share"
+            else:
+                self._by_org[org] = self._by_org.get(org, 0) + 1
+                shed = None
+        if shed is not None:
+            count_shed(shed)
+            return shed
+        return Slot(org, reserved.kept)
+
+    def cancel(self, reserved: Reserved) -> None:
+        """A reservation no work claimed (sign-in refused it, or it was answered first) given
+        back."""
+        with self._lock:
+            self._unpend(reserved)
+            self._unreserve(reserved)
+
+    def _full(self, org: str, pending: int = 0) -> bool:
+        """Whether `org` holds its share, with `pending` reservations counted against it (the
+        lock held)."""
+        held = self._by_org.get(org, 0) + pending
+        return self.per_org is not None and self._several and held >= self.per_org
+
+    def _unpend(self, reserved: Reserved) -> None:
+        if reserved.likely is None:
+            return
+        left = self._pending[reserved.likely] - 1
+        if left:
+            self._pending[reserved.likely] = left
+        else:
+            del self._pending[reserved.likely]
+
+    def _unreserve(self, reserved: Reserved) -> None:
+        if self.total and reserved.kept:
+            self._hooks -= 1
+        elif self.total:
+            self._shared -= 1
+
     def release(self, slot: Slot) -> None:
         with self._lock:
             if self.total and slot.kept:
@@ -162,3 +264,36 @@ class ModelWork:
         """The slots held now."""
         with self._lock:
             return sum(self._by_org.values())
+
+
+class Seen:
+    """The organization each API key signed in as, for `ModelWork.reserve`: a hint that may
+    only refuse, keyed by a digest of the key (never the key), and forgotten whole past
+    `SEEN_MOST` keys. The guard keeps only keys (`server/guard.py`, `credential_of`), whose
+    organization is fixed when the key is made, so the hint never goes stale: a session's
+    organization changes with its person's choice, and the hint, which refuses before sign-in,
+    would never learn the new one. A key revoked since is still signed in, and refused there."""
+
+    def __init__(self, most: int = SEEN_MOST) -> None:
+        self.most = most
+        self._lock = threading.Lock()
+        self._orgs: dict[bytes, str] = {}
+
+    @staticmethod
+    def key(credential: str) -> bytes:
+        return hashlib.blake2b(credential.encode(), digest_size=16).digest()
+
+    def of(self, credential: str | None) -> str | None:
+        if not credential:
+            return None
+        with self._lock:
+            return self._orgs.get(self.key(credential))
+
+    def saw(self, credential: str | None, org: str) -> None:
+        if not credential:
+            return
+        key = self.key(credential)
+        with self._lock:
+            if key not in self._orgs and len(self._orgs) >= self.most:
+                self._orgs.clear()
+            self._orgs[key] = org

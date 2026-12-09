@@ -265,6 +265,18 @@ jobs:
           path: retries-*.json
           if-no-files-found: ignore
 
+  load:
+    # Statement 5 of the engineering standard under load (E3's batch 8): the load job, a
+    # workflow of its own (.github/workflows/load.yml, which says what it holds) at the
+    # install's shape, straight to Postgres. Its slower shapes (the database 1 or 5 ms away,
+    # two processes) and PgBouncer are a run of that workflow by hand, which runs nothing else.
+    # Not a required check.
+    uses: ./.github/workflows/load.yml
+    with:
+      shape: install
+      pooler: false
+    secrets: inherit
+
   browser:
     # The dashboard in a real browser (tests/browser, skipped by the default pytest run).
     runs-on: ubuntu-latest
