@@ -1580,9 +1580,9 @@ reach, and `verify` passing.
   (7) The review round (two independent reviews): `found_in` refuses, in a converted session, an
   opening that is not the one the session read (`Session.reads`; a helper's own `Opening`, as
   `_site_row`'s, would have found the session's first read's rows). `delete` reads the version
-  that can need its archive by its key, the one the archive names (`_named_by`, on a reader
-  before the lock, as `purge_archives` keys it), no longer every version on `archive_sha256`,
-  which no index holds. The opening reads that stay unbounded, each the same query the
+  that can need its archive by its key, the version being deleted (an archive names its
+  agent and version, checked by the publish that kept it, as `purge_archives` keys it), no
+  longer every version on `archive_sha256`, which no index holds. The opening reads that stay unbounded, each the same query the
   session ran under the lock before the batch: `review`'s next ordinal (`MAX(ordinal)` over
   `hub_reviews`: a review is an operator's act, a few a version), `mint_token`'s tokens of the
   organization (bounded by its cap of live tokens, with the revoked ones it keeps),
