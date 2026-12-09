@@ -28,8 +28,10 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import re
 import secrets
+import sqlite3
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -41,7 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from mendari.core import clock
 from mendari.core.db import Delete, Insert, Read, Update, Write, read_back, repeatable
 from mendari.core.origin import COMPOSITE_PROVIDER_TYPES, LOCAL_PROVIDER_TYPES
-from mendari.errors import HubError
+from mendari.errors import HubError, MendariError
 from mendari.evals.share import MIN_DATASET, Name, SharedAgent
 from mendari.hub import archive, site_signing
 from mendari.hub.opening import Found, Opening, found_in, laid
@@ -163,6 +165,7 @@ def _keys(db: Session, site_id: str) -> list[dict[str, Any]]:
     return [{**row, "compromised": bool(row["compromised"])} for row in rows]
 
 
+_logger = logging.getLogger("mendari.hub")
 # The nonces past their use one transaction forgets at most (`SiteStore._forget_nonces`): the
 # rest are forgotten after the next record.
 FORGET_BATCH = 1_000
@@ -703,21 +706,57 @@ class SiteStore:
         """Nonces older than twice the skew can never be sent again (their record's time is
         refused), so they are forgotten (the adversarial review of LP-22e): after a record's
         session committed, outside the chain's lock, in a transaction of its own (notes/plans/
-        e3-completion.md, section 2.5), each nonce by its key, `FORGET_BATCH` at most a time,
-        passing over one another such transaction is forgetting, its delete sent with its
-        `COMMIT` (invariant W's (d))."""
+        e3-completion.md, section 2.5), `FORGET_BATCH` at most a time.
+
+        Its opening reads the old keys and locks none; its one delete, sent with its `COMMIT`,
+        takes each by its key where it is still old, on Postgres only those it locks at once
+        (`FOR UPDATE SKIP LOCKED` inside the statement: one another transaction holds, a second
+        forgetting or 0.4.1's delete under the chain's lock, is passed over, never waited for).
+        So no row lock of it outlives a statement the server runs alone: a process stopped
+        anywhere holds nothing 0.4.1's delete, or a nonce spent under the lock, waits for
+        (invariant W's (d)). Its count is the guard's, returned: a key passed over or gone
+        meanwhile is not an error.
+
+        Best effort: the record it follows is kept and answered whatever becomes of this, so a
+        failure (a busy store, a lost connection) is logged and left to the next record's
+        forgetting, never the request's answer."""
         forget = _iso(clock.utc_now() - timedelta(seconds=2 * site_signing.MAX_SKEW_S))
         old = Read(
             "SELECT site, nonce FROM hub_site_nonces WHERE created_at < ? "
             f"ORDER BY site, nonce LIMIT {FORGET_BATCH}",
             (forget,),
-            lock=True,
-            skip=True,
         )
-        with repeatable(), self._db.unchained([old]) as db:
-            keys = tuple((str(row["site"]), str(row["nonce"])) for row in db.found[0])
-            if keys:
-                db.commit_with([Delete("hub_site_nonces", ("site", "nonce"), keys)], "")
+        try:
+            with repeatable(), self._db.unchained([old]) as db:
+                keys = tuple((str(row["site"]), str(row["nonce"])) for row in db.found[0])
+                if keys:
+                    db.commit_with([self._forgotten(keys, forget)], "")
+        except Exception as error:
+            import psycopg
+
+            if not isinstance(error, (MendariError, sqlite3.Error, psycopg.Error)):
+                raise
+            _logger.warning(
+                "site nonces not forgotten (left to the next record's forgetting): %s: %s",
+                type(error).__name__,
+                error,
+            )
+
+    def _forgotten(self, keys: tuple[tuple[str, str], ...], forget: str) -> Delete:
+        """The delete of the old nonces `keys` (the opening's, in key order) where each is
+        still older than `forget`; on Postgres only those the statement locks at once, among
+        the old keys up to the last read (`FOR UPDATE SKIP LOCKED`: bounded, never a wait). The
+        guard's: its count is returned, never held."""
+        where = "created_at < ?"
+        params: tuple[str, ...] = (forget,)
+        if self._db.kind == "postgres":
+            where += (
+                " AND (site, nonce) IN (SELECT site, nonce FROM hub_site_nonces "
+                "WHERE created_at < ? AND (site, nonce) <= (?, ?) FOR UPDATE SKIP LOCKED)"
+            )
+            params += (forget, *keys[-1])
+        key = ("site", "nonce")
+        return Delete("hub_site_nonces", key, keys, where=where, where_params=params, guard=True)
 
     def site_signer(self, record: Any, format: str) -> str:
         """The key id of a site record signed with a live key of a verified site, within the

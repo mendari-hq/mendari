@@ -9,20 +9,31 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
+import sqlite3
 import stat
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
 from mendari.cli import _site_configuration, main
+from mendari.core import clock
 from mendari.core.agent import load_agent
-from mendari.errors import MendariError
+from mendari.core.db import Insert, Read
+from mendari.errors import MendariError, StoreBusy
 from mendari.hub import site_signing, sites
+from mendari.hub.opening import Opening, found_in
 from mendari.hub.registry import create_registry_app
 from mendari.hub.site_signing import Site, init_site
 from tests.conftest import FIXTURE_NAMESPACE, TRIAGE_DIR, Registry
+from tests.support.timing import time_bound
 
 # The agent `Registry.publish()` publishes; a site's own labelled cases for it (here its test
 # set's file), and how many.
@@ -385,3 +396,138 @@ def test_an_expired_ticket_is_not_withdrawn_and_a_withdrawal_is_one_field(
     padded = site.sign(site_signing.TICKET_WITHDRAWAL, {"ticket": ticket["id"], "note": "x"})
     answer = published.client.post(f"/v1/tickets/{ticket['id']}/withdraw", json={"record": padded})
     assert answer.status_code == 422
+
+
+# -- a site record's old nonces, forgotten after its session (E3 batch 6) ---------------------
+
+# A fixed now, its cutoff (`_forget_nonces`: twice the skew before it), and a time well before.
+NOW = datetime(2026, 12, 9, 9, 0, tzinfo=UTC)
+CUTOFF = sites._iso(NOW - timedelta(seconds=2 * site_signing.MAX_SKEW_S))
+LONG_AGO = "2026-01-01T00:00:00.000+00:00"
+# What one statement and its round trip may take here, on a loaded machine.
+STATEMENT_S = time_bound(1.5)
+
+
+def _plant_nonces(registry: Registry, rows: list[tuple[str, str, str]]) -> None:
+    with registry.operator._db.unchained() as db:
+        db.commit_with(
+            [Insert("hub_site_nonces", ("site", "nonce", "created_at"), tuple(rows))], ""
+        )
+
+
+def _nonces(registry: Registry) -> list[str]:
+    with registry.operator._db.session(exclusive=False) as db:
+        rows = db.all("SELECT nonce FROM hub_site_nonces ORDER BY nonce")
+    return [str(row["nonce"]) for row in rows]
+
+
+@pytest.mark.parametrize("failure", ["busy", "driver"])
+def test_a_forgetting_of_nonces_that_fails_changes_no_answer(
+    published: Registry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    """The old nonces are forgotten after a record's session committed, in a transaction of
+    their own (`_forget_nonces`): one that fails (a busy store, a lost connection) is logged and
+    left to the next record's, and the request is answered as what it kept, never as busy or
+    partly done (the ticket issued, then withdrawn)."""
+    site = _site(published, tmp_path)
+    backend = type(published.operator._db)
+    unchained = backend.unchained
+
+    def failing(self: Any, reads: Any = (), **options: Any) -> Any:
+        if any("hub_site_nonces" in read.sql for read in reads):
+            if failure == "busy":
+                raise StoreBusy("connection")
+            lost = psycopg.OperationalError if self.kind == "postgres" else sqlite3.OperationalError
+            raise lost("the connection was lost")
+        return unchained(self, reads, **options)
+
+    monkeypatch.setattr(backend, "unchained", failing)
+    with caplog.at_level(logging.WARNING, logger="mendari.hub"):
+        issued = _post(published, _request(site))
+        assert issued.status_code == 201, issued.text
+        ticket = issued.json()["ticket"]["id"]
+        withdrawal = site.sign(site_signing.TICKET_WITHDRAWAL, {"ticket": ticket})
+        withdrawn = published.client.post(
+            f"/v1/tickets/{ticket}/withdraw", json={"record": withdrawal}
+        )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["status"] == "withdrawn"
+    failed = [r.getMessage() for r in caplog.records if "not forgotten" in r.getMessage()]
+    assert len(failed) == 2, failed  # one after each record's session
+    assert len(_nonces(published)) == 2  # both records' nonces spent, kept
+    assert published.operator.verify()["ok"] is True
+
+
+def test_old_nonces_are_forgotten_a_batch_at_a_time_and_one_at_the_cutoff_is_kept(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`FORGET_BATCH` old nonces at most a forgetting, the next forgotten by the next; one
+    stamped exactly at the cutoff (`created_at < cutoff` forgets it not) and a new one stay."""
+    monkeypatch.setattr(clock, "utc_now", lambda: NOW)
+    monkeypatch.setattr(sites, "FORGET_BATCH", 2)
+    old = [("site-1", f"old-{n}", LONG_AGO) for n in range(5)]
+    _plant_nonces(
+        registry, [*old, ("site-1", "at-cutoff", CUTOFF), ("site-1", "new", sites._iso(NOW))]
+    )
+    left = []
+    for _ in range(4):
+        registry.operator._forget_nonces()
+        left.append(len(_nonces(registry)))
+    assert left == [5, 3, 2, 2]
+    assert _nonces(registry) == ["at-cutoff", "new"]
+
+
+@contextmanager
+def _held_nonce(url: str, nonce: str) -> Iterator[None]:
+    """Another transaction holding one nonce's row (`FOR UPDATE`) for the block."""
+    with psycopg.connect(url) as connection:
+        held = connection.execute(
+            "SELECT nonce FROM hub_site_nonces WHERE nonce = %s FOR UPDATE", (nonce,)
+        ).fetchall()
+        assert held == [(nonce,)]
+        try:
+            yield
+        finally:
+            connection.rollback()
+
+
+def test_a_forgetting_passes_over_a_nonce_another_transaction_holds_at_once(
+    db_target: str, registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Postgres a forgetting deletes, in its one statement, only the old nonces it locks at
+    once (`FOR UPDATE SKIP LOCKED`): one another transaction holds (a second forgetting's
+    statement, 0.4.1's delete under the chain's lock) is passed over, never waited for, the
+    rest of its batch forgotten; the next forgetting, once it is free, forgets it."""
+    if not db_target.startswith("postgres"):
+        pytest.skip("SQLite's one writer holds the whole database: no row is held apart")
+    monkeypatch.setattr(clock, "utc_now", lambda: NOW)
+    monkeypatch.setattr(sites, "FORGET_BATCH", 2)
+    _plant_nonces(registry, [("site-1", f"old-{n}", LONG_AGO) for n in range(3)])
+    with _held_nonce(db_target, "old-0"):
+        started = time.monotonic()
+        registry.operator._forget_nonces()
+        took = time.monotonic() - started
+        assert _nonces(registry) == ["old-0", "old-2"]  # old-1 forgotten, old-0 passed over
+    assert took < STATEMENT_S
+    registry.operator._forget_nonces()
+    assert _nonces(registry) == []
+
+
+def test_a_converted_session_is_asked_only_what_its_own_opening_read(registry: Registry) -> None:
+    """`found_in` places each read by its position in its opening: in a converted session, an
+    opening that is not the session's own (a helper's `_site_row`, with a read of its own at
+    the same place) is refused, never answered with the session's rows."""
+    opening = Opening().read(
+        "namespaces", "SELECT * FROM hub_namespaces WHERE name = ?", ("mendari",)
+    )
+    store = registry.operator
+    with store._db.session(exclusive=True, reads=opening.reads) as db:
+        assert found_in(db, opening).row("namespaces") is not None
+        with pytest.raises(RuntimeError, match="its own opening"):
+            sites._site_row(db, "0123456789abcdef")
+        with pytest.raises(RuntimeError, match="its own opening"):
+            found_in(db, Opening([*opening.reads, Read("SELECT 1 AS one")]))

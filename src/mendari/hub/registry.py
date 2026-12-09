@@ -2018,12 +2018,17 @@ class RegistryStore(
         opening = Opening().read(
             "deleted", f"SELECT version FROM hub_deletions WHERE {where[0]}", where[1]
         )
-        opening.read(  # the versions not deleted that need its archive
+        # The version that can need its archive, by its key: the one the archive names (as
+        # `purge_archives` keys it, `_UNNEEDED`), read on a reader before the lock; its bytes
+        # gone or naming none, this version's own (no scan of `hub_versions` under the lock).
+        named = self._named_by(sha) or (namespace, name, version)
+        opening.read(  # that version, if it is not deleted and needs its archive
             "needed",
             "SELECT v.namespace, v.name, v.version FROM hub_versions v LEFT JOIN hub_deletions d "
             "ON d.namespace = v.namespace AND d.name = v.name AND d.version = v.version "
-            "WHERE v.archive_sha256 = ? AND d.version IS NULL",
-            (sha,),
+            "WHERE v.namespace = ? AND v.name = ? AND v.version = ? AND v.archive_sha256 = ? "
+            "AND d.version IS NULL",
+            (*named, sha),
         )
         _archive_read(opening, sha)
         # Its tombstone, what needs its archive and whether it is kept in the opening; the
@@ -2062,6 +2067,21 @@ class RegistryStore(
             db.commit_with(writes, "")
         # Answered from what its transaction wrote: the version as read before, deleted.
         return {**found, "deleted": {"reason": reason, "at": deleted_at}}
+
+    def _named_by(self, sha256: str) -> tuple[str, str, str] | None:
+        """The namespace, name and version the archive `sha256` names (`archive.named`), read
+        on a reader: None where the registry no longer holds it, or its bytes name no agent
+        (never kept by a publish, which verifies an archive before it keeps it)."""
+        with self._db.session(exclusive=False) as db:
+            row = db.one("SELECT data FROM hub_archives WHERE archive_sha256 = ?", (sha256,))
+        if row is None:
+            return None
+        try:
+            agent_id, version = archive.named(bytes(row["data"]))
+        except HubError:
+            return None
+        namespace, _, name = agent_id.partition("/")
+        return namespace, name, version
 
     def purge_archives(self, *, dry_run: bool = False) -> dict[str, list[str]]:
         """The archives no version that is not deleted needs (`mendari registry

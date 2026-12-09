@@ -161,6 +161,12 @@ serving, an organization could begin one upload past its bound, and 0.4.0 could 
 day's row with the chain's lock held, every chained write behind it. Roll out from 0.4.1; to
 upgrade from 0.4.0 or older, stop every engine before the new release starts.
 
+The release after 0.4.1 also forgets a registry site's spent nonces (those too old to be sent
+again) outside the chain's lock, after the site record that spent one, where 0.4.1 deletes them
+inside that record's session, under the chain's lock. It locks them only inside its one delete,
+passing over any that 0.4.1's delete holds, so neither waits for the other with the chain's lock
+held, and a process of it stopped at any point holds none of them.
+
 ## An engine fenced while it runs
 
 When a newer release migrates the database under a running engine of this release, the engine

@@ -122,10 +122,12 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "a site record's nonce is spent under the registry's lock (`accept_submission`, "
         "`request_ticket`, `withdraw_ticket`: an insert of a new key, read in the opening); the "
         "nonces past twice the clock skew are forgotten outside it after such a session "
-        "committed (`_forget_nonces`, section 2.5), each by its key in one delete sent with its "
-        "COMMIT in one round trip, its rows taken `FOR UPDATE SKIP LOCKED` so two such "
-        "transactions pass over each other: a spent nonce's insert under the lock meets a "
-        "forgotten one's key only once that delete is in flight, and waits at most for it",
+        "committed (`_forget_nonces`, section 2.5): their keys read in its opening, which locks "
+        "none, then each deleted by its key in one statement sent with its COMMIT in one round "
+        "trip, its rows taken `FOR UPDATE SKIP LOCKED` inside that statement, so two such "
+        "transactions, or 0.4.1's delete under the lock, pass over each other: a write under "
+        "the lock meets a forgotten one's key only while that one statement runs, and waits at "
+        "most for it, never for a stopped process",
     ),
     "settings": (
         "a",

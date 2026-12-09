@@ -131,6 +131,9 @@ class Site:
     rows: Most = (0, "")
     shapes: dict[str, int] = field(default_factory=dict)
     read_ms: float = 0.0  # the longest opening read once the lock was granted (reported)
+    # Each write its data-modifying `WITH`s carried, `VERB table` (`round_trips.written`):
+    # reported with its shapes, never held.
+    writes: set[str] = field(default_factory=set)
 
     def add(self, other: Site) -> None:
         """Another process's, or another session's, as the most of both."""
@@ -141,6 +144,7 @@ class Site:
         for name, count in other.shapes.items():
             self.shapes[name] = max(self.shapes.get(name, 0), count)
         self.read_ms = max(self.read_ms, other.read_ms)
+        self.writes |= other.writes
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -150,6 +154,7 @@ class Site:
             "rows": list(self.rows),
             "shapes": dict(sorted(self.shapes.items())),
             "read_ms": self.read_ms,
+            "writes": sorted(self.writes),
         }
 
     @classmethod
@@ -165,6 +170,7 @@ class Site:
             rows=most("rows"),
             shapes={str(name): int(count) for name, count in wrote["shapes"].items()},
             read_ms=float(wrote["read_ms"]),
+            writes={str(write) for write in wrote["writes"]},
         )
 
     @classmethod
@@ -178,6 +184,7 @@ class Site:
             rows=(session.rows_under_lock, test),
             shapes=dict(session.shapes),
             read_ms=0.0 if read_s is None else round(read_s * 1000, 3),
+            writes=set(session.writes),
         )
 
 
@@ -393,22 +400,28 @@ def figures(seen: Mapping[str, Site]) -> list[str]:
 WRITE_VERBS = ("INSERT", "UPSERT", "UPDATE", "DELETE", "WRITE")
 
 
-def same_tables(shapes: Mapping[str, int]) -> dict[str, list[str]]:
+def same_tables(shapes: Mapping[str, int], writes: Iterable[str] = ()) -> dict[str, list[str]]:
     """The tables a site's shapes write with more than one verb (`UPSERT` and `UPDATE` of one
-    table, say), with those verbs: the same-table case of the plan's section 2.2."""
+    table, say), with those verbs: the same-table case of the plan's section 2.2. `writes`: the
+    writes its data-modifying `WITH`s carried (`VERB table`), each verb in place of the `WRITE`
+    their shapes say; without them, a `WITH` says `WRITE` of each of its tables."""
     verbs: dict[str, set[str]] = {}
+    writes = list(writes)
     for shape in shapes:
         verb, _, tables = shape.partition(" ")
-        if verb not in WRITE_VERBS:
+        if verb not in WRITE_VERBS or (verb == "WRITE" and writes):
             continue
         for table in filter(None, tables.split(",")):
             verbs.setdefault(table, set()).add(verb)
+    for write in writes:
+        verb, _, table = write.partition(" ")
+        verbs.setdefault(table, set()).add(verb)
     return {table: sorted(v) for table, v in sorted(verbs.items()) if len(v) > 1}
 
 
 def same_table(seen: Mapping[str, Site]) -> list[str]:
     """Every site that writes a table with two verbs or more, and how (reported only)."""
-    found = {site: same_tables(record.shapes) for site, record in seen.items()}
+    found = {site: same_tables(record.shapes, record.writes) for site, record in seen.items()}
     found = {site: tables for site, tables in found.items() if tables}
     lines = [f"{len(found)} sites write a table with two verbs or more (section 2.2, reported)"]
     for site in sorted(found):

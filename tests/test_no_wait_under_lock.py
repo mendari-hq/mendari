@@ -51,7 +51,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mendari import Agent, AuditStore, Decision
 from mendari.core import tenancy
 from mendari.core.agent_store import AgentStore
-from mendari.core.db import Insert, Read
+from mendari.core.db import Delete, Insert, Read
 from mendari.core.decision import DecisionResult
 from mendari.core.idempotency import Claim, KeyRaced, KeyScope, claiming
 from mendari.core.phi import key_id
@@ -290,6 +290,46 @@ def test_a_stopped_forgetting_of_nonces_holds_no_key_a_spent_nonce_waits_for(pg_
         with psycopg.connect(pg_url, autocommit=True) as connection:
             rows = connection.execute("SELECT created_at FROM hub_site_nonces").fetchall()
         assert rows == [("2026-12-09T09:00:00.000Z",)]  # the old one forgotten, the new kept
+        assert registry.verify()["ok"] is True
+
+
+def test_a_forgetting_of_nonces_stopped_after_its_opening_holds_no_row_a_delete_waits_for(
+    pg_url: str,
+) -> None:
+    """Batch 6, W's (d) for a site record's nonces, the other place a forgetting process stops:
+    once its opening read the old keys, before its delete left. The opening locks no row (its
+    delete takes them `SKIP LOCKED` in the one statement sent with its `COMMIT`), so a session
+    under the registry's lock that deletes the same old nonce, as 0.4.1's site record does in
+    its session, finishes within a statement's bound, never the lock's, and B's chained write
+    runs as ever (seen failing with the opening's `FOR UPDATE SKIP LOCKED`: the delete under
+    the lock waited for the stopped process)."""
+    old = "2026-01-01T00:00:00.000Z"
+    with psycopg.connect(pg_url, autocommit=True) as connection:
+        RegistryStore(pg_url).close()  # the registry's tables
+        connection.execute(
+            "INSERT INTO hub_site_nonces (site, nonce, created_at) VALUES (%s, %s, %s)",
+            ("site-1", "n" * 32, old),
+        )
+    with AuditStore(pg_url) as audit, RegistryStore(pg_url) as registry:
+        audit.hold_automation(org=ORG_B, agent_id=None, agent_digest=None, reason="o", set_by="t")
+        with stopped_writer(pg_url, "hub_site_nonces_opened") as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+
+            def forgotten_under_the_lock() -> None:
+                with registry._db.session(exclusive=True, reads=[Read("SELECT 1 AS one")]) as db:
+                    gone = Delete(
+                        "hub_site_nonces",
+                        where="created_at < ?",
+                        where_params=(old + "1",),
+                        expected=1,
+                    )
+                    db.commit_with([gone], "")
+
+            assert timed(forgotten_under_the_lock) < STATEMENT_S
+            assert b_writes(audit) < STATEMENT_S
+        with psycopg.connect(pg_url, autocommit=True) as connection:
+            rows = connection.execute("SELECT created_at FROM hub_site_nonces").fetchall()
+        assert rows == []
         assert registry.verify()["ok"] is True
 
 

@@ -21,6 +21,16 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   holding the chain's lock for a day's row this release holds). Roll out from 0.4.1, or stop
   every engine first ([Upgrades](docs/operations/upgrades.md), "Across the release that adds
   the row locks").
+- **The registry and the Hub hold the chain's lock for one statement** (E3 batch 6,
+  notes/plans/e3-completion.md): every exclusive session of the registry, its sites, their
+  reports and publisher evaluations reads what it decides on in its opening and sends its writes
+  with its `COMMIT`, the same rows, events, chain hashes and signatures as before. A site
+  record's spent nonces too old to be sent again are forgotten after its session, outside the
+  chain's lock, at most 1,000 a time (the next record forgets the rest); a forgetting that fails
+  is logged and changes no answer. Beside 0.4.1, which deletes them under the chain's lock, it
+  passes over any 0.4.1 holds, so neither waits for the other with the chain's lock held
+  ([Upgrades](docs/operations/upgrades.md), "Across the release that adds the row locks"). No
+  mark rises.
 
 ## 0.4.1
 

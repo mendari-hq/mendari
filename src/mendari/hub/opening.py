@@ -40,7 +40,11 @@ class Opening:
 
 def found_in(db: Session, opening: Opening) -> Found:
     """What `opening`'s reads found in `db`: a converted session's opening read them already; in
-    any other session each runs when it is first asked for."""
+    any other session each runs when it is first asked for. A converted session is asked only
+    with the opening it read (`RuntimeError` for any other): another's read, at the same place
+    in its list, would find this one's rows."""
+    if db.converted and tuple(opening.reads) != db.reads:
+        raise RuntimeError("a converted session is asked only what its own opening read")
     return Found(opening, db)
 
 
