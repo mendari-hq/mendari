@@ -51,6 +51,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mendari import Agent, AuditStore, Decision
 from mendari.core import tenancy
 from mendari.core.agent_store import AgentStore
+from mendari.core.db import Insert, Read
 from mendari.core.decision import DecisionResult
 from mendari.core.idempotency import Claim, KeyRaced, KeyScope, claiming
 from mendari.core.phi import key_id
@@ -97,6 +98,7 @@ CASES = {
     "users": "test_a_stopped_sign_in_holds_no_person_a_write_under_the_lock_waits_for",
     "settings": "test_a_stopped_open_holds_no_mark_a_write_under_the_lock_waits_for",
     "store_jobs": "test_a_jobs_held_row_refuses_its_report_at_once_and_b_writes_as_ever",
+    "hub_site_nonces": "test_a_stopped_forgetting_of_nonces_holds_no_key_a_spent_nonce_waits_for",
 }
 
 
@@ -255,6 +257,40 @@ def test_a_write_stopped_after_its_commit_left_holds_nothing_under_the_lock(
         audit.close()
         if registry is not None:
             registry.close()
+
+
+def test_a_stopped_forgetting_of_nonces_holds_no_key_a_spent_nonce_waits_for(pg_url: str) -> None:
+    """Batch 6, W's (d) for a site record's nonces: the old ones forgotten outside the
+    registry's lock (`_forget_nonces`) by a process stopped once its keyed delete and its
+    `COMMIT` left together. The server committed the delete without the client: a session
+    under the lock that spends the same key (as `accept_submission`, `request_ticket` and
+    `withdraw_ticket` insert a nonce in their one write) finishes within a statement's bound,
+    never the lock's, and B's chained write runs as ever."""
+    old = "2026-01-01T00:00:00.000Z"
+    with psycopg.connect(pg_url, autocommit=True) as connection:
+        RegistryStore(pg_url).close()  # the registry's tables
+        connection.execute(
+            "INSERT INTO hub_site_nonces (site, nonce, created_at) VALUES (%s, %s, %s)",
+            ("site-1", "n" * 32, old),
+        )
+    with AuditStore(pg_url) as audit, RegistryStore(pg_url) as registry:
+        audit.hold_automation(org=ORG_B, agent_id=None, agent_digest=None, reason="o", set_by="t")
+        with stopped_writer(pg_url, "hub_site_nonces") as child:
+            assert waiting_behind(pg_url, child.pid) == 0
+
+            def spent() -> None:
+                now = "2026-12-09T09:00:00.000Z"
+                with registry._db.session(exclusive=True, reads=[Read("SELECT 1 AS one")]) as db:
+                    columns = ("site", "nonce", "created_at")
+                    insert = Insert("hub_site_nonces", columns, (("site-1", "n" * 32, now),))
+                    db.commit_with([insert], "")
+
+            assert timed(spent) < STATEMENT_S
+            assert b_writes(audit) < STATEMENT_S
+        with psycopg.connect(pg_url, autocommit=True) as connection:
+            rows = connection.execute("SELECT created_at FROM hub_site_nonces").fetchall()
+        assert rows == [("2026-12-09T09:00:00.000Z",)]  # the old one forgotten, the new kept
+        assert registry.verify()["ok"] is True
 
 
 def test_a_stopped_reservation_holds_no_key_row_a_keyed_write_waits_for(pg_url: str) -> None:

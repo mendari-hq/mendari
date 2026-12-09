@@ -279,6 +279,7 @@ NO_INPUT: tuple[str, ...] = (
     "core/tenancy.py",
     "hub/__init__.py",
     "hub/badge.py",
+    "hub/opening.py",  # a registry session's reads of its own rows, and the rows it lays out
     "providers/batch.py",
     "providers/calibration.py",
     "providers/check.py",

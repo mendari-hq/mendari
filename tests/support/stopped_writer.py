@@ -29,9 +29,12 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
 
     # What the stopped statement says: its table, or for a table other statements of an open
     # name too, its write's own words.
-    needle = {"settings": "INTO settings", "users": "UPDATE users", "job_keep": "usage_ledger"}.get(
-        table, table
-    )
+    needle = {
+        "settings": "INTO settings",
+        "users": "UPDATE users",
+        "job_keep": "usage_ledger",
+        "hub_site_nonces": "DELETE FROM hub_site_nonces",
+    }.get(table, table)
 
     def stop(name: str, context: Any) -> None:
         sent = context.get("sql") or getattr(context.get("session"), "last_sql", "") or ""
@@ -90,6 +93,11 @@ def main(src: str, target: str, table: str, hexed: str = "") -> None:
 
             with RegistryStore(target) as registry:
                 registry._keep_archive(sha, data)
+        elif table == "hub_site_nonces":  # a site record's old nonces forgotten (`_forget_nonces`)
+            from mendari.hub.registry import RegistryStore
+
+            with RegistryStore(target) as registry:
+                registry._forget_nonces()
         elif table == "users":  # a sign-in keeping a recorded person current
             from mendari.core.audit import AuditStore
 
