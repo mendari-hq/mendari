@@ -45,6 +45,8 @@ from tests.support.released import (
 )
 
 KINDS = ("engine", "registry")
+# The engine mark a newer release would write: one above this release's.
+NEWER = f"{ENGINE_SCHEMA.name}/{ENGINE_SCHEMA.version + 1}"
 # Each store's chained insert as an older release made it: the columns it names (no `writer`).
 OLDER_INSERT = {
     "engine": "INSERT INTO audit_events (decision_id, event, payload, created_at, prev_hash, "
@@ -301,7 +303,7 @@ def test_a_server_fenced_under_it_answers_503_to_a_write_and_is_not_ready(
     client = server(db_target, monkeypatch)
     assert client.get("/api/health/ready").json()["checks"]["database"] == "ok"
     assert client.post(AGENT_ROUTE, json=message("refill please")).status_code == 200
-    raise_rule(db_target, "engine", 4)
+    raise_rule(db_target, "engine", ENGINE_SCHEMA.version + 1)
     before = contents(db_target)
     refused = client.post(AGENT_ROUTE, json=message("refill please"))
     assert refused.status_code == 503, refused.text
@@ -326,8 +328,8 @@ def test_readiness_finds_a_newer_mark_before_any_write(
     """A newer release's migration raises the mark with the rule: readiness reads the mark, so an
     instance says `fenced` before it meets the rule on a write."""
     client = server(db_target, monkeypatch)
-    raise_rule(db_target, "engine", 4)
-    execute(db_target, "UPDATE settings SET value = 'mendari-engine/4' WHERE name = 'schema'")
+    raise_rule(db_target, "engine", ENGINE_SCHEMA.version + 1)
+    execute(db_target, f"UPDATE settings SET value = '{NEWER}' WHERE name = 'schema'")
     ready = client.get("/api/health/ready")
     assert ready.status_code == 503
     assert ready.json()["checks"]["database"] == "fenced"
@@ -354,8 +356,8 @@ def moved_under_it(target: str, how: str) -> str:
     a newer release migrated it (the rule and the mark raised), or a backup of an older release
     was put back under it (the mark older than this release's)."""
     if how == "newer":
-        raise_rule(target, "engine", 4)
-        execute(target, "UPDATE settings SET value = 'mendari-engine/4' WHERE name = 'schema'")
+        raise_rule(target, "engine", ENGINE_SCHEMA.version + 1)
+        execute(target, f"UPDATE settings SET value = '{NEWER}' WHERE name = 'schema'")
         return "WriterFenced"
     execute(target, "UPDATE settings SET value = 'mendari-engine/2' WHERE name = 'schema'")
     return "NotMigrated"

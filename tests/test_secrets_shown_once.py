@@ -68,10 +68,13 @@ MADE: dict[tuple[str, str], str] = {
     ("server/sessions.py", "bind"): "a sign-in's or a launch's binding cookie: lost, likewise",
     ("standards/smart.py", "begin"): "a launch's state and nonce: lost, the launch starts again",
     ("standards/oidc.py", "pkce"): "a sign-in's PKCE verifier, kept with its state",
-    ("core/audit/_accounts.py", "_insert_membership"): "an id",
+    ("core/audit/_accounts.py", "_membership_made"): "an id",
     ("core/audit/_accounts.py", "request_access"): "an id",
     ("core/audit/_governance.py", "approve_automation"): "an id",
     ("core/audit/_governance.py", "hold_automation"): "an id",
+    # a hold's id drawn once by a caller that tries it again (ADR-0037): one request, one hold
+    ("cli.py", "cmd_automation_hold"): "an id",
+    ("server/governance_routes.py", "hold_automation"): "an id",
     ("core/audit/_governance.py", "approve_registry_agent"): "an id",
     ("core/audit/_machines.py", "register_client"): "an id",
     ("core/audit/_operations.py", "record_deployment"): "an id",
@@ -88,6 +91,19 @@ MADE: dict[tuple[str, str], str] = {
     ("install.py", "_key"): "the install's secrets, written to its `.env`",
     ("install.py", ""): "the install's secrets, written to its `.env`",
     ("core/ids.py", "token_bytes"): "the engine's own draw, for the places below that take it",
+    # ADR-0037: no secret, and never seeded, so a simulation's records keep their draws.
+    ("core/idempotency.py", "ids_claim"): "an idempotency key's claim: a reservation's own id",
+    ("server/connection_routes.py", "check_id"): (
+        "a connection check's id: its upstream keys' scope, never stored or shown"
+    ),
+    ("providers/upstream.py", "upstream_key"): (
+        "a call's upstream key outside any decision: a scope of its own"
+    ),
+    # ADR-0037, section 4: from `secrets` itself, which no seed reaches.
+    ("core/releases.py", "token"): "a release token's salt: no secret, its arguments hashed",
+    ("core/releases.py", "rotate"): (
+        "a new release key, printed once by `mendari release-key rotate` for its operator"
+    ),
 }
 # What a place that draws through `core/ids.py` may be making: under a seed (a simulation's, a
 # test's) its bytes are the same every run, so it is never a secret.

@@ -86,7 +86,12 @@ def test_installing_twice_generates_each_secret_once_and_writes_the_same_setting
     assert stat.S_IMODE(path.stat().st_mode) == 0o600  # its owner's alone
     secrets = {name: first.values[name] for name in install.GENERATED}
     assert len(set(secrets.values())) == len(secrets)  # each its own
-    for name in ("MENDARI_PHI_KEY", "MENDARI_INPUT_HASH_KEY", "MENDARI_CHECKPOINT_KEY"):
+    for name in (
+        "MENDARI_PHI_KEY",
+        "MENDARI_INPUT_HASH_KEY",
+        "MENDARI_CHECKPOINT_KEY",
+        "MENDARI_RELEASE_KEY",
+    ):
         assert len(base64.b64decode(secrets[name], validate=True)) == 32, name
     assert len(secrets["POSTGRES_PASSWORD"]) == 48 and len(secrets["CRON_SECRET"]) >= 32
     assert len(secrets["MENDARI_ALERT_SECRET"]) >= 32
@@ -842,7 +847,7 @@ def test_the_commands(
     again[again.index(str(answers))] = "-"
     assert install.main(again) == 0
     assert capsys.readouterr().out.strip() == (
-        "The settings are written: /opt/mendari/.env. No secret was generated: the 6 this "
+        "The settings are written: /opt/mendari/.env. No secret was generated: the 7 this "
         "deployment has are kept as they were."
     )
     assert settings_file(site) == written

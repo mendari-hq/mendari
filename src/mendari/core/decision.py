@@ -10,17 +10,27 @@ import re
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Concatenate, Literal, ParamSpec
+from typing import TYPE_CHECKING, Any, Concatenate, Literal, NoReturn, ParamSpec
 
 from jsonschema import ValidationError
 
-from mendari.core import actions, clock, failpoints, input_schema, tenancy, workflow_runs
+from mendari.core import (
+    actions,
+    clock,
+    failpoints,
+    idempotency,
+    input_schema,
+    telemetry,
+    tenancy,
+    workflow_runs,
+)
 from mendari.core import ids as engine_ids
 from mendari.core.actions import ActionResult, Asked, Checked, Proposed
 from mendari.core.agent import Agent, load_agent
-from mendari.core.audit import Counted
+from mendari.core.audit import Counted, Stops, StopsMoved
 from mendari.core.canonical import canonical
 from mendari.core.db import FIRST_TRY_S, retried, within
 from mendari.core.nesting import TOO_DEEP, too_deep
@@ -38,15 +48,17 @@ from mendari.core.policy import (
     PolicyResult,
     Review,
     action_stops,
+    check_of,
     disposition,
     gate_of,
     limitation,
     lowered,
     risk_permits_auto,
+    start_required,
 )
 from mendari.core.registry import origin_of, resolve_agent
 from mendari.core.site_codes import SiteCodeMap, SiteCodeMaps
-from mendari.core.spec import AgentManifest, Outcome, Priority
+from mendari.core.spec import AgentManifest, Effect, Outcome, Priority
 from mendari.core.telemetry import deciding, provider_call
 from mendari.core.text import well_formed
 from mendari.core.workflow_runs import RunLink
@@ -54,14 +66,16 @@ from mendari.errors import (
     AgentNotFoundError,
     AgentValidationError,
     DecisionUnrecorded,
+    EffectRefused,
     FhirStructureError,
     HubError,
     InputRefused,
     MendariError,
     ProviderError,
     StoreBusy,
+    StoreWait,
 )
-from mendari.providers import Answer, Provider, ProviderInfo, build_provider, deadline
+from mendari.providers import Answer, Provider, ProviderInfo, build_provider, deadline, upstream
 from mendari.providers.agent import AgentProvider, ConnectionSource
 from mendari.providers.base import (
     METER,
@@ -157,6 +171,9 @@ class DecisionResult:
     # another automation threshold (`evals/operating_point.py`). None when no policy ran: an
     # input refused, or a record that could not be read. In memory only, like `rejected`.
     policy_inputs: PolicyInputs | None = field(default=None, compare=False, repr=False)
+    # The stored risk approval the decision was recorded under (ADR-0037), for its release
+    # tokens' `gov`. In memory only, like `rejected`: None where none, or a fixed override.
+    approval_id: str | None = field(default=None, compare=False)
     # The actions the agent proposed with its answers, each with what may be done with it (spec
     # 0.4, `core/actions.py`), in the order proposed. None for an agent that declares no action
     # and proposed none: its result is then an answer alone. In the caller's answer (`to_dict`)
@@ -430,6 +447,25 @@ def _observed(
     return observed
 
 
+@dataclass(frozen=True)
+class ApprovedOverride:
+    """A risk approval's override as a `governance_source` gives it from a stored approval
+    (`server/serving.py`): the override, and the approval's id, which a decision's write reads
+    again under the chain's lock (ADR-0037). An override fixed in configuration names none."""
+
+    override: GovernanceOverride
+    approval_id: str
+
+
+# The most times a decision is rebuilt because a stop moved while it was made (ADR-0037). Each
+# rebuild comes from a stop committed after the last read: a hold, a revocation, or a risk
+# approval replaced (another approval made or revoked, which a rebuilt decision that still
+# automates reads again, under its new id). Two in one decision's few milliseconds under the
+# lock are already rare; a third move is answered as a busy store would be: the decision's
+# usage is kept and `DecisionUnrecorded` (a 503) asks the caller to send it again.
+MAX_REBUILDS = 2
+
+
 class Decision:
     """A loaded agent bound to concrete providers. Call it with an agent input."""
 
@@ -439,7 +475,8 @@ class Decision:
         *,
         providers: Mapping[str, str] | None = None,
         governance: GovernanceOverride | None = None,
-        governance_source: Callable[[Agent], GovernanceOverride | None] | None = None,
+        governance_source: Callable[[Agent], GovernanceOverride | ApprovedOverride | None]
+        | None = None,
         hold_source: Callable[[Agent], str | None] | None = None,
         origin_approval: Callable[[Agent], bool] | None = None,
         recall_source: Callable[[Agent], str | None] | None = None,
@@ -454,7 +491,9 @@ class Decision:
         connection_source: ConnectionSource | None = None,
     ):
         """`governance` fixes an override for every decision; `governance_source` looks one up
-        for each decision instead (a deployment's recorded approvals, per organization).
+        for each decision instead (a deployment's recorded approvals, per organization), as an
+        `ApprovedOverride` where it names the stored approval, which the decision's write then
+        reads again under the chain's lock (ADR-0037).
         `site_codes` are the deployment's site code maps (`MENDARI_SITE_CODES`, LP-23i): a FHIR
         decision reads its record with its own organization's, and never automates through one
         of its translations.
@@ -554,31 +593,47 @@ class Decision:
         on hold, or its risk level needs an approval that is not in force. What an action asked
         for after an AUTO decision is held to (`authorize_action`): a hold or a revoked approval
         stops new releases, though the decision itself was automated."""
+        return self._stopped(self._governance()[0])
+
+    def _stopped(self, governance: GovernanceOverride | None) -> str | None:
+        """`automation_stopped`, under the risk approval's override `governance`."""
         held = self._origin_holds()
         if held:
             return "; ".join(held)
         hold = self.hold_source(self.agent) if self.hold_source is not None else None
         if hold:
             return f"automation is on hold: {hold}"
-        governance = self.governance
-        if governance is None and self.governance_source is not None:
-            governance = self.governance_source(self.agent)
         level = self.agent.manifest.risk.level
         if not risk_permits_auto(level, governance):
             return f"risk level {int(level)} requires human review"
         return None
 
+    def _governance(self) -> tuple[GovernanceOverride | None, str | None]:
+        """The risk approval's override this decision is made under, and the stored approval's
+        id where its source names one (`ApprovedOverride`; None: fixed, or none)."""
+        if self.governance is not None or self.governance_source is None:
+            return self.governance, None
+        found = self.governance_source(self.agent)
+        if isinstance(found, ApprovedOverride):
+            return found.override, found.approval_id
+        return found, None
+
     def _acted(
-        self, checked: Sequence[Checked], policy: PolicyResult, vouched: bool
+        self,
+        checked: Sequence[Checked],
+        policy: PolicyResult,
+        vouched: bool,
+        ids: Sequence[str] | None = None,
     ) -> tuple[ActionResult, ...]:
         """Each checked proposal with what may be done with it, under the decision's final
         policy result: a refused one is blocked for what it is; any other by its gate and the
         decision's state (`policy.disposition`). A decision that goes to a person awaits its
-        review; one that was automated or blocked has none."""
+        review; one that was automated or blocked has none. `ids` are the actions' ids where
+        they were drawn already (a decision rebuilt, ADR-0037), in order; None: drawn here."""
         hash_of = actions.plain_hash if self.store is None else self.store.phi.arguments_hash
         review: Review = "pending" if policy.outcome in _REVIEWED else "none"
         acted = []
-        for item in checked:
+        for n, item in enumerate(checked):
             spec = item.spec
             if item.refusal is not None or spec is None:
                 found: tuple[actions.Disposition, actions.Reason] = (
@@ -600,7 +655,7 @@ class Decision:
                 )
             acted.append(
                 ActionResult(
-                    id=actions.new_id(),
+                    id=actions.new_id() if ids is None else ids[n],
                     name=item.proposed.name,
                     effect=None if spec is None else spec.effect,
                     declared=spec is not None,
@@ -619,6 +674,13 @@ class Decision:
     def authorize_action(
         self, decision_id: str, name: str, arguments: Mapping[str, Any]
     ) -> dict[str, Any]:
+        """Whether one action may be run for a decision this agent made: the answer every caller
+        gets (the REST route, the MCP tool), `ask_action`'s without where it was released."""
+        return self.ask_action(decision_id, name, arguments)[0]
+
+    def ask_action(
+        self, decision_id: str, name: str, arguments: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Whether one action with these arguments may be run for a decision this agent made
         and its store recorded (spec section 13.8): the action's id, its declared name and
         effect, its disposition and the reason, as the same gate that judged the proposals made
@@ -633,7 +695,11 @@ class Decision:
 
         A decision that is unknown, another organization's or another agent's raises
         `AgentNotFoundError`, one answer for all three. There is no authorization without a
-        recorded decision."""
+        recorded decision.
+
+        Apart from the answer (`_answered`): where a released action was released (`seq`,
+        `hash`, `at`, and `gov`, the risk approval of a release by automation), for its token;
+        None for one not released."""
         if self.store is None:
             raise MendariError("an action is authorized for a decision an audit store recorded")
         problem = actions.shape_problem(name, arguments)
@@ -642,12 +708,26 @@ class Decision:
         manifest = self.agent.manifest
         checked = actions.check(manifest, self._action_checkers, Proposed(name, dict(arguments)))
         spec = checked.spec
-        # Read before the store's own session opens: a hold or an approval is a read of it.
+        # Read before the store's own session opens: a hold or an approval is a read of it. Each
+        # is read again with the decision, under the chain's lock (ADR-0037, `stops`), and the
+        # stricter word is the one judged by.
         vouched = self.vouched()
-        automating = self.automation_stopped() is None
+        governance, approval_id = self._governance()
+        automating = self._stopped(governance) is None
         if failpoints.ENABLED:
             failpoints.hit("decision.authorize.after_hold_read")
         digest = self.agent.digest
+        stops = self._stops(
+            hold=automating,
+            registry=vouched,
+            approval_id=approval_id if automating else None,
+        )
+
+        def now(row: Mapping[str, Any]) -> tuple[bool, bool]:
+            """Whether the agent is vouched for, and may automate, as the stops read with the
+            decision's row say, under the lock."""
+            vouched_now = vouched and (stops is None or _vouched_in(row, stops))
+            return vouched_now, automating and vouched_now and _automating_in(row, stops)
 
         def ask(row: Mapping[str, Any], events: Sequence[Mapping[str, Any]]) -> Asked:
             record = row["record"]
@@ -666,29 +746,140 @@ class Decision:
                 and event["payload"].get("reason") in actions.REFUSALS
                 for event in events
             )
+            vouched_now, automating_now = now(row)
             found = disposition(
                 gate_of(
                     spec.effect,
                     allow_auto=spec.allow_auto,
-                    vouched=vouched,
+                    vouched=vouched_now,
                     free_text=spec.free_text,
                 ),
                 outcome=Outcome(row["outcome"]),
                 recommendation=row["recommendation"],
                 review=_review_of(row),
-                automating=automating,
+                automating=automating_now,
                 refused_before=refused_before,
             )
             return Asked(name, spec.effect.value, found[0], found[1], free_text=spec.free_text)
 
+        def again(row: Mapping[str, Any], action: Mapping[str, Any]) -> tuple[str, str] | None:
+            """A repeat judged again under the stops as they stand (ADR-0037, section 1, point
+            6): released on the decision's own word, it is blocked while automation is stopped;
+            released with the decision, it is judged by its gate again once nobody vouches for
+            the agent. A person's release stands, and so does anything not released."""
+            if action.get("disposition") != "released" or spec is None:
+                return None
+            vouched_now, automating_now = now(row)
+            if action.get("reason") == "automated" and not automating_now:
+                return "blocked", "not_automated"
+            if action.get("reason") == "with_decision" and not vouched_now:
+                return disposition(
+                    gate_of(
+                        spec.effect,
+                        allow_auto=spec.allow_auto,
+                        vouched=False,
+                        free_text=spec.free_text,
+                    ),
+                    outcome=Outcome(row["outcome"]),
+                    recommendation=row["recommendation"],
+                    review=_review_of(row),
+                    automating=automating_now,
+                )
+            return None
+
         keep = manifest.audit.store_input == "full"
-        return self.store.propose_action(
+        found = self.store.propose_action(
             decision_id,
             agent_id=self.agent.id,
             arguments_hash=self.store.phi.arguments_hash(arguments),
             kept=actions.canonical({"name": name, "arguments": arguments}) if keep else None,
             ask=ask,
+            stops=stops,
+            again=again,
+            action_id=_drawn_id("action", actions.new_id),  # drawn once for the request
         )
+        return _answered(found, approval_id if automating else None)
+
+    def start_action(
+        self, decision_id: str, action_id: str, *, digest: str, runner: str, start_id: str
+    ) -> dict[str, Any]:
+        """Take the one start of an online action of a decision this agent made (ADR-0037,
+        section 5), its stops read under the chain's lock (`AuditStore.start_action`): an
+        action checked offline takes none (`offline`), one that is not released none
+        (`not_released`), and one released by automation none while a stop covers it
+        (`not_automated`: a hold, the agent's registry approval revoked, its risk approval no
+        longer in force), nor while another version of the agent serves than the one that
+        decided (`agent_changed`, as an ask). A person's release stands: a stop stops
+        automation, not a person. A second start is `started`, whatever the stops now.
+        `digest` is the decision's agent digest, whose stops are read."""
+        if self.store is None:
+            raise MendariError("an action is started for a decision an audit store recorded")
+        vouched = self.vouched()
+        governance, approval_id = self._governance()
+        automating = self._stopped(governance) is None
+        stops = self._stops(
+            hold=True,
+            registry=vouched,
+            approval_id=approval_id if automating else None,
+            digest=digest,
+        )
+
+        def may_start(row: Mapping[str, Any], action: Mapping[str, Any]) -> EffectRefused | None:
+            effect = str(action.get("effect"))
+            declared = action.get("name") is not None and effect in tuple(Effect)
+            if not declared or not start_required(check_of(Effect(effect))):
+                return EffectRefused("this action is checked offline: it takes no start", "offline")
+            if action.get("disposition") != "released":
+                return EffectRefused("this action is not released", "not_released")
+            by_automation = action.get("reason") in ("automated", "with_decision")
+            if by_automation and row.get("agent_digest") != self.agent.digest:
+                # As an ask is (`authorize_action`): the vouching and the risk approval read
+                # here are this version's, not those of the version that decided.
+                return EffectRefused(
+                    "another version of this agent made the decision: an action automation "
+                    "released for it is not started by this one",
+                    "agent_changed",
+                )
+            if by_automation and _start_stopped(row, stops, automating=automating, vouched=vouched):
+                return EffectRefused(
+                    "automation is stopped for this agent: an action automation released is "
+                    "not started while a hold or a revocation covers it",
+                    "not_automated",
+                )
+            return None
+
+        return self.store.start_action(
+            decision_id,
+            action_id,
+            agent_id=self.agent.id,
+            stops=stops,
+            may_start=may_start,
+            runner=runner,
+            start_id=start_id,
+        )
+
+    def _stops(
+        self, *, hold: bool, registry: bool, approval_id: str | None, digest: str | None = None
+    ) -> Stops | None:
+        """What a write of this agent reads of its stops under the chain's lock (ADR-0037),
+        each where it can change what is written and where this Decision reads it at all: a
+        hold (`hold`, with a source of holds), its registry approval (`registry`: an agent from
+        a registry it checks, that was vouched for), and the stored risk approval it was decided
+        under (`approval_id`, for an agent whose risk level needs one). None: nothing to read."""
+        level = int(self.agent.manifest.risk.level)
+        stops = Stops(
+            org=tenancy.current() or tenancy.DEFAULT_ORG,
+            agent_id=self.agent.id,
+            agent_digest=self.agent.digest if digest is None else digest,
+            hold=hold and self.hold_source is not None,
+            registry=registry
+            and self.origin_cap
+            and self.agent.origin == "hub"
+            and self.origin_approval is not None,
+            approval=approval_id is not None and level in (2, 3),
+            approval_id=approval_id,
+        )
+        return stops if stops.read else None
 
     def site_map(self) -> SiteCodeMap | None:
         """The site code map of the organization this decision acts for (`tenancy.current()`;
@@ -847,6 +1038,11 @@ class Decision:
         decides"). `after` links this decision into the workflow run of those earlier decisions
         (ADR-0030), checked before the organization's quota or any provider runs."""
         refuse_too_deep(inputs)  # before anything reads it: nothing of it is decided or kept
+        # Its id, drawn once for the request (ADR-0037): a decision rebuilt keeps it. A request
+        # with an idempotency key takes the one its key's row holds, so a takeover makes the same
+        # decision, and asks the agent's service with the same upstream keys.
+        claim = idempotency.claimed("decision")
+        decision_id = claim.ids[0] if claim is not None and claim.ids else str(engine_ids.uuid4())
         ids = workflow_runs.named(after)
         if ids and self.store is None:
             raise MendariError(
@@ -889,9 +1085,14 @@ class Decision:
         signals = Signals()  # what its providers found that can only lower automation
         meter = Meter()  # its remote calls, as they are made
 
-        governance = self.governance
-        if governance is None and self.governance_source is not None:
-            governance = self.governance_source(self.agent)
+        # The risk approval's override, and the stored approval's id where it names one, which
+        # its write reads again under the lock (ADR-0037).
+        governance, approval_id = self._governance()
+        # What a decision is rebuilt from when a stop moved while it was made (`rebuild`): the
+        # policy's own inputs and how they make its result (`policed`). None: no policy ran.
+        policed: Policed | None = None
+        hold_read: str | None = None
+        origin_holds: list[str] = []
         over_quota: ProviderError | None = None
         stopped: ProviderError | None = None  # a bounded agent's schema check used the budget
         if self.budget is not None:
@@ -971,7 +1172,13 @@ class Decision:
                     # fail with `timeout`, and local providers still answer.
                     if due_at is None:
                         due_at = record_until = due(self.deadline_s)
-                    with deadline_until(due_at), batching(self.providers.values()):
+                    if claim is not None:
+                        claim.upstream = True  # its row is given back, never forgotten
+                    with (
+                        deadline_until(due_at),
+                        batching(self.providers.values()),
+                        upstream.scoped(decision_id, inner=True),  # an eval case's, if any
+                    ):
                         for slot, provider in self.providers.items():
                             try:
                                 with provider_call(self.agent.id, slot, provider.info.variant):
@@ -1006,105 +1213,164 @@ class Decision:
                 expected_scores(manifest, answers)
                 variants = {slot: info.variant for slot, info in self.provider_info.items()}
                 try:
-                    hold = self.hold_source(self.agent) if self.hold_source is not None else None
+                    hold_read = (
+                        self.hold_source(self.agent) if self.hold_source is not None else None
+                    )
                 except StoreBusy:
-                    hold = HOLD_UNREAD
+                    hold_read = HOLD_UNREAD
                 if failpoints.ENABLED:
                     failpoints.hit("decision.hold.after_read")
                 try:
                     origin_holds = self._origin_holds()
                 except StoreBusy:
                     origin_holds = [APPROVAL_UNREAD]
-                shadow_note = "shadow mode: held for clinician comparison" if shadow else None
-                hold_without_shadow = "; ".join(filter(None, [*origin_holds, hold])) or None
-                hold = "; ".join(filter(None, [*origin_holds, hold, shadow_note])) or None
-                if over_quota is not None:
-                    quota_note = "this organization's daily decisions quota is used up"
-                    hold_without_shadow = "; ".join(filter(None, [quota_note, hold_without_shadow]))
-                    hold = "; ".join(filter(None, [quota_note, hold]))
                 # Each proposal against what the manifest declares (`core/actions.py`): one
                 # that could not be released with AUTO lowers the decision, no more.
                 checked = [
                     actions.check(manifest, self._action_checkers, proposal)
                     for proposal in actions.distinct(proposed)
                 ]
-                vouched = not origin_holds
-                policy_inputs = PolicyInputs(
-                    answers,
-                    failures,
-                    governance,
-                    variants,
-                    hold=hold,
-                    blocks_to_person="; ".join(origin_holds) or None,
-                    site_code=tuple(translated),
-                    not_offered=tuple(not_offered),
-                    canned=canned if self.canned_cap else None,
-                    actions=action_stops(checked, vouched=vouched),
-                    caps=signals.reasons(),
-                    workflow_run=run_caps,
+                policed = partial(
+                    _policed,
+                    manifest,
+                    PolicyInputs(
+                        answers,
+                        failures,
+                        None,
+                        variants,
+                        site_code=tuple(translated),
+                        not_offered=tuple(not_offered),
+                        canned=canned if self.canned_cap else None,
+                        caps=signals.reasons(),
+                        workflow_run=run_caps,
+                    ),
+                    checked,
+                    shadow=shadow,
+                    over_quota=over_quota is not None,
                 )
-                policy = policy_inputs.apply(manifest)
-                if shadow:
-                    held_from = (
-                        replace(policy_inputs, hold=hold_without_shadow).apply(manifest).outcome
-                    )
+                vouched = not origin_holds
+                policy, policy_inputs, held_from = policed(hold_read, origin_holds, governance)
 
-        # What may be done with each proposed action, under the policy's final word. None for
-        # an agent that declares none and proposed none.
-        acted: tuple[ActionResult, ...] | None = None
-        if manifest.actions or checked:
-            acted = self._acted(checked, policy, vouched)
         # An input refused for NaN or an infinity (`validate`) is kept as JSON holds it from here:
         # its hash, its record and its sealed copy agree, and any JSON reader reads them.
         inputs = kept_as_json(inputs)
         # Keyed under the deployment's input hash key when it has one (`core/phi.py`).
         hashed = input_hash(inputs) if self.store is None else self.store.phi.input_hash(inputs)
-        result = DecisionResult(
-            id=str(engine_ids.uuid4()),
-            created_at=clock.utc_iso(),
-            agent_id=self.agent.id,
-            agent_version=self.agent.version,
-            agent_digest=self.agent.digest,
-            primary=manifest.policy.primary,
-            outcome=policy.outcome,
-            recommendation=policy.recommendation,
-            priority=policy.priority,
-            answers=answers,
-            reasons=policy.reasons,
-            fallback=manifest.policy.fallback if policy.outcome in _FALLBACK else None,
-            errors=failures,
-            rule=policy.rule,
-            latency_ms=max(0.0, deadline.now() - started - (deadline.own_s() - own_before)) * 1000,
-            cost_usd=cost,
-            input_tokens=tokens_in,
-            output_tokens=tokens_out,
-            input_hash=hashed,
-            governance=governance.to_dict() if governance else None,
-            input_issues=tuple(dict(issue) for issue in input_issues),
-            data_coverage=None if data_coverage is None else dict(data_coverage),
-            site_codes=None if site_codes is None else dict(site_codes),
-            ehr_declaration=None if ehr_declaration is None else dict(ehr_declaration),
-            rejected=bool(problems),
-            schema_problems=tuple(schema_problems),
-            labels=dict(labels or {}),
-            usage=meter.totals(),
-            unreadable=unread,
-            limitations=tuple(dict.fromkeys(not_offered)),
-            promotion=self.promotion,
-            workflow_run=found,
-            held_from=held_from,
-            policy_inputs=policy_inputs,
-            actions=acted,
-            signals=signals,
-            outputs=written,
+        created_at = clock.utc_iso()
+        latency_ms = max(0.0, deadline.now() - started - (deadline.own_s() - own_before)) * 1000
+
+        def made(
+            policy: PolicyResult,
+            policy_inputs: PolicyInputs | None,
+            held_from: Outcome | None,
+            governance: GovernanceOverride | None,
+            vouched: bool,
+            action_ids: Sequence[str] | None = None,
+        ) -> DecisionResult:
+            """The result of the policy's final word: what may be done with each proposed
+            action (None for an agent that declares none and proposed none), and the decision.
+            Its id, its time, its latency and its answers are the request's, rebuilt or not."""
+            acted: tuple[ActionResult, ...] | None = None
+            if manifest.actions or checked:
+                acted = self._acted(checked, policy, vouched, action_ids)
+            return DecisionResult(
+                id=decision_id,
+                created_at=created_at,
+                agent_id=self.agent.id,
+                agent_version=self.agent.version,
+                agent_digest=self.agent.digest,
+                primary=manifest.policy.primary,
+                outcome=policy.outcome,
+                recommendation=policy.recommendation,
+                priority=policy.priority,
+                answers=answers,
+                reasons=policy.reasons,
+                fallback=manifest.policy.fallback if policy.outcome in _FALLBACK else None,
+                errors=failures,
+                rule=policy.rule,
+                latency_ms=latency_ms,
+                cost_usd=cost,
+                input_tokens=tokens_in,
+                output_tokens=tokens_out,
+                input_hash=hashed,
+                governance=governance.to_dict() if governance else None,
+                input_issues=tuple(dict(issue) for issue in input_issues),
+                data_coverage=None if data_coverage is None else dict(data_coverage),
+                site_codes=None if site_codes is None else dict(site_codes),
+                ehr_declaration=None if ehr_declaration is None else dict(ehr_declaration),
+                rejected=bool(problems),
+                schema_problems=tuple(schema_problems),
+                labels=dict(labels or {}),
+                usage=meter.totals(),
+                unreadable=unread,
+                limitations=tuple(dict.fromkeys(not_offered)),
+                promotion=self.promotion,
+                workflow_run=found,
+                held_from=held_from,
+                policy_inputs=policy_inputs,
+                actions=acted,
+                signals=signals,
+                outputs=written,
+            )
+
+        result = made(policy, policy_inputs, held_from, governance, vouched)
+        if self.store is None:
+            return result
+        store = self.store
+        # What it was decided under, kept to rebuild it from (ADR-0037).
+        basis = Basis(hold_read, origin_holds, governance, approval_id)
+
+        def rebuild(
+            before: DecisionResult, moved: StopsMoved
+        ) -> tuple[DecisionResult, Stops | None]:
+            """The decision made under the stops its write found moved, from the start: each by
+            what it changes (a hold: the hold; a registry approval no longer in force: nobody
+            vouches for the agent; a risk approval no longer the one in force: the override of
+            the one that is, or none), with the same id, time, answers and actions' ids."""
+            assert policed is not None
+            basis.moved(moved, store)
+            policy, inputs_now, held = policed(basis.hold, basis.origin_holds, basis.governance)
+            ids = None if before.actions is None else [a.id for a in before.actions]
+            vouched_now = not basis.origin_holds
+            again = made(policy, inputs_now, held, basis.governance, vouched_now, ids)
+            return again, self._decided_stops(again, vouched_now, basis.approval_id)
+
+        if failpoints.ENABLED:
+            failpoints.hit("decision.record.before")
+        result = self._record(
+            result,
+            inputs,
+            store_input=manifest.audit.store_input,
+            until=record_until,
+            stops=None if policed is None else self._decided_stops(result, vouched, approval_id),
+            rebuild=None if policed is None else rebuild,
         )
-        if self.store is not None:
-            if failpoints.ENABLED:
-                failpoints.hit("decision.record.before")
-            self._record(result, inputs, store_input=manifest.audit.store_input, until=record_until)
-            if failpoints.ENABLED:
-                failpoints.hit("decision.record.after")
-        return result
+        if failpoints.ENABLED:
+            failpoints.hit("decision.record.after")
+        # The risk approval it was recorded under, for its release tokens (in memory only).
+        return replace(result, approval_id=basis.approval_id)
+
+    def _decided_stops(
+        self, result: DecisionResult, vouched: bool, approval_id: str | None
+    ) -> Stops | None:
+        """What a decision's write reads again of its stops under the chain's lock (ADR-0037),
+        each where it changes what is written: a hold and its risk approval where the write
+        automates (an AUTO outcome, an action released on its own word, or a shadow decision
+        that would have been AUTO); its registry approval where the agent was vouched for and
+        the write automates, releases any action, or blocks by the agent's own rule."""
+        made = result.actions or ()
+        automates = (
+            result.outcome is Outcome.AUTO
+            or result.held_from is Outcome.AUTO
+            or any(a.disposition == "released" and a.reason == "automated" for a in made)
+        )
+        releases = any(a.disposition == "released" for a in made)
+        rule_block = result.outcome is Outcome.BLOCK and result.rule is not None
+        return self._stops(
+            hold=automates,
+            registry=vouched and (automates or releases or rule_block),
+            approval_id=approval_id if automates else None,
+        )
 
     def _record(
         self,
@@ -1113,7 +1379,10 @@ class Decision:
         *,
         store_input: Literal["full", "hash"],
         until: float | None,
-    ) -> None:
+        stops: Stops | None = None,
+        rebuild: Callable[[DecisionResult, StopsMoved], tuple[DecisionResult, Stops | None]]
+        | None = None,
+    ) -> DecisionResult:
         """Record a decision that was made (ADR-0029): its result is in memory and its model
         calls are paid for, so a record that meets a busy store is tried again, after a wait
         drawn at random, until the decision's deadline (`until`; the process's stop, when that
@@ -1121,27 +1390,55 @@ class Decision:
         then too (`db.retried`). Still refused: what it used is written to the usage ledger in a
         session of its own, and `DecisionUnrecorded` is raised (the route answers `503`). The
         first try, and that write, have `RECORD_FIRST_S` at least: a decision whose remote call
-        was cut at its deadline reaches its record then."""
+        was cut at its deadline reaches its record then.
+
+        Its write reads `stops` again under the chain's lock (ADR-0037): one that moved is
+        `StopsMoved`, and the decision is rebuilt under it (`rebuild`, counted as
+        `mendari.decision.rebuilt`) and recorded so, `MAX_REBUILDS` times at most; a third move
+        keeps its usage and is `DecisionUnrecorded`, as a busy store's last refusal is. The
+        decision recorded is returned: the one made, or the one rebuilt."""
         store = self.store
         assert store is not None
         instant = None if until is None else partial(within_stop, until)
-        try:
-            retried(
-                lambda: store.record(result, inputs, store_input=store_input),
-                until=instant,
-                first_s=RECORD_FIRST_S,
-            )
-        except DecisionUnrecorded:
-            raise
-        except StoreBusy as busy:
-            unkept = 0
+        for rebuilt in range(MAX_REBUILDS + 1):
             try:
-                least = clock.monotonic() + RECORD_FIRST_S
-                with within(None if instant is None else max(instant(), least)):
-                    store.add_usage("decision", result.usage)
-            except StoreBusy:
-                unkept = sum(metered.calls for metered in result.usage.values())
-            raise DecisionUnrecorded(result.id, busy.wait, calls_unkept=unkept) from None
+                retried(
+                    partial(store.record, result, inputs, store_input=store_input, stops=stops),
+                    until=instant,
+                    first_s=RECORD_FIRST_S,
+                )
+                return result
+            except StopsMoved as moved:
+                if rebuild is None or rebuilt == MAX_REBUILDS:
+                    # Stops kept moving under it (a risk approval replaced again and again):
+                    # nothing is recorded, what it used is kept, and the caller asks again.
+                    self._unrecorded(store, result, "lock", instant)
+                telemetry.count_rebuilt(store._db.kind)
+                result, stops = rebuild(result, moved)
+            except DecisionUnrecorded:
+                raise
+            except StoreBusy as busy:
+                self._unrecorded(store, result, busy.wait, instant)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _unrecorded(
+        self,
+        store: AuditStore,
+        result: DecisionResult,
+        wait: StoreWait,
+        instant: Callable[[], float] | None,
+    ) -> NoReturn:
+        """A decision whose record stayed refused (`wait`: what it waited for): what it used is
+        written to the usage ledger in a session of its own, and `DecisionUnrecorded` is
+        raised."""
+        unkept = 0
+        try:
+            least = clock.monotonic() + RECORD_FIRST_S
+            with within(None if instant is None else max(instant(), least)):
+                store.add_usage("decision", result.usage)
+        except StoreBusy:
+            unkept = sum(metered.calls for metered in result.usage.values())
+        raise DecisionUnrecorded(result.id, wait, calls_unkept=unkept) from None
 
     def decide_fhir(
         self,
@@ -1317,6 +1614,83 @@ class Decision:
         return result, adapter.to_task(result, indexed)
 
 
+# How a decision's policy inputs and proposals make its result under a hold read, the reasons
+# nobody vouches for its agent, and a risk approval's override (`_policed`, bound in `decide`).
+Policed = Callable[
+    [str | None, Sequence[str], GovernanceOverride | None],
+    tuple[PolicyResult, PolicyInputs, Outcome | None],
+]
+SHADOW_NOTE = "shadow mode: held for clinician comparison"
+QUOTA_NOTE = "this organization's daily decisions quota is used up"
+
+
+def _policed(
+    manifest: AgentManifest,
+    base: PolicyInputs,
+    checked: Sequence[Checked],
+    hold_read: str | None,
+    origin_holds: Sequence[str],
+    governance: GovernanceOverride | None,
+    *,
+    shadow: bool,
+    over_quota: bool,
+) -> tuple[PolicyResult, PolicyInputs, Outcome | None]:
+    """The policy's word on a decision from what it read of its stops: the hold read
+    (`hold_read`), why nobody vouches for its agent (`origin_holds`: held, and a rule's BLOCK
+    goes to a person), and the risk approval's override (`governance`), over the rest of its
+    inputs (`base`) and its proposals (`checked`). With the policy's inputs, and, for a shadow
+    decision, what it would have been without shadow mode's hold (`held_from`). The same
+    function makes a decision and rebuilds it under a stop that moved (ADR-0037)."""
+    shadow_note = SHADOW_NOTE if shadow else None
+    hold_without_shadow = "; ".join(filter(None, [*origin_holds, hold_read])) or None
+    hold = "; ".join(filter(None, [*origin_holds, hold_read, shadow_note])) or None
+    if over_quota:
+        hold_without_shadow = "; ".join(filter(None, [QUOTA_NOTE, hold_without_shadow]))
+        hold = "; ".join(filter(None, [QUOTA_NOTE, hold]))
+    policy_inputs = replace(
+        base,
+        governance=governance,
+        hold=hold,
+        blocks_to_person="; ".join(origin_holds) or None,
+        actions=action_stops(checked, vouched=not origin_holds),
+    )
+    policy = policy_inputs.apply(manifest)
+    held_from = None
+    if shadow:
+        held_from = replace(policy_inputs, hold=hold_without_shadow).apply(manifest).outcome
+    return policy, policy_inputs, held_from
+
+
+@dataclass
+class Basis:
+    """What a decision was decided under, of what can move while it is made (ADR-0037): the
+    hold it read, why nobody vouches for its agent, and its risk approval's override and the
+    stored approval's id. `moved` takes in what a write found moved."""
+
+    hold: str | None
+    origin_holds: list[str]
+    governance: GovernanceOverride | None
+    approval_id: str | None
+
+    def moved(self, moved: StopsMoved, store: AuditStore) -> None:
+        named = None if moved.hold is None else f"hold {moved.hold}"
+        if named is not None and named not in (self.hold or "").split("; "):
+            self.hold = "; ".join(filter(None, [self.hold, named]))
+        if moved.unvouched and UNAPPROVED not in self.origin_holds:
+            self.origin_holds = [*self.origin_holds, UNAPPROVED]
+        if moved.approval_moved:
+            found = (
+                None if moved.approval_id is None else store.governance_approval(moved.approval_id)
+            )
+            if found is None:
+                self.governance, self.approval_id = None, None
+            else:
+                self.governance = GovernanceOverride(
+                    approved_by=found["approver"], reference=found["reference"]
+                )
+                self.approval_id = str(found["id"])
+
+
 def _check_not_offered(
     mapping: FhirMapping,
     templates: Mapping[str, str],
@@ -1354,6 +1728,79 @@ def expected_scores(manifest: AgentManifest, answers: MutableMapping[str, Answer
 
 _FALLBACK = (Outcome.ABSTAIN, Outcome.BLOCK)
 _REVIEWED = (Outcome.HUMAN_REVIEW, Outcome.ABSTAIN)  # the outcomes that await a review
+
+
+def _drawn_id(result_kind: str, draw: Callable[[], str]) -> str:
+    """An effect's id, drawn once for the request: the one its idempotency key's claim holds
+    (ADR-0037, section 2, point 4), else `draw()`."""
+    claim = idempotency.claimed(result_kind)
+    return claim.ids[0] if claim is not None and claim.ids else draw()
+
+
+def _vouched_in(row: Mapping[str, Any], stops: Stops) -> bool:
+    """Whether the registry approval read with a decision's row is in force, where it was read."""
+    return not stops.registry or bool(row.get("stop_registry"))
+
+
+def _automating_in(row: Mapping[str, Any], stops: Stops | None) -> bool:
+    """Whether the stops read with a decision's row let it automate: no hold in force, and the
+    risk approval, where one was read, in force at the time the session's event chains
+    (`stop_chained_at`, read with the row: ADR-0037, section 1, point 1, as a decision's write
+    and the order check compare it). Any approval in force for the agent will do: an action
+    asked for later is judged under the risk approval in force now, which need not be the one
+    its decision was made under (a renewal), and the order check reads it the same way."""
+    if stops is None:
+        return True
+    if stops.hold and row.get("stop_hold") is not None:
+        return False
+    if stops.approval:
+        expires, chained_at = row.get("stop_approval_expires"), row.get("stop_chained_at")
+        if row.get("stop_approval") is None or not isinstance(expires, str):
+            return False
+        if not isinstance(chained_at, str):
+            return False
+        try:
+            return _utc(datetime.fromisoformat(expires)) > _utc(datetime.fromisoformat(chained_at))
+        except ValueError:
+            return False
+    return True
+
+
+def _answered(
+    found: dict[str, Any], approval_id: str | None
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """An action's answer as its caller gets it, and apart, where it was released, for its
+    token (ADR-0037, section 4): a declared action says how it is checked once released
+    (`check`); the store's place of its release (`_release`) never leaves this process. The
+    place names the risk approval in force (`gov`) only where automation released the action:
+    one a person, or the decision with a person to read it, released is under none."""
+    place = found.pop("_release", None)
+    effect = found.get("effect")
+    if found.get("name") is not None and effect in tuple(Effect):
+        found["check"] = check_of(Effect(effect))
+    if not isinstance(place, dict):
+        return found, None
+    return found, {**place, "gov": release_gov(found.get("reason"), approval_id)}
+
+
+def release_gov(reason: Any, approval_id: str | None) -> str | None:
+    """The risk approval a released action's token names (`gov`), by one rule for every route:
+    the approval in force where automation released it (`automated`), else none."""
+    return approval_id if reason == "automated" else None
+
+
+def _start_stopped(
+    row: Mapping[str, Any], stops: Stops | None, *, automating: bool, vouched: bool
+) -> bool:
+    """Whether a stop read with a decision's row, under the chain's lock, covers the start of
+    an action automation released (ADR-0037, section 5): a hold, its registry approval revoked,
+    or no risk approval in force (`automating`: the Decision's own read found one)."""
+    vouched_now = vouched and (stops is None or _vouched_in(row, stops))
+    return not (automating and vouched_now and _automating_in(row, stops))
+
+
+def _utc(instant: datetime) -> datetime:
+    return instant if instant.utcoffset() is not None else instant.replace(tzinfo=UTC)
 
 
 def _review_of(row: Mapping[str, Any]) -> Review:

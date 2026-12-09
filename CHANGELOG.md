@@ -6,6 +6,154 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## 0.4.0
+
+The engineering program's waves E3 and E4 so far: the chain's lock held for one statement
+across the engine, the agent store and the registry
+([ADR-0038](docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md), batches 0 to 5),
+unchained writes on a pool of their own ([ADR-0036](docs/decisions/ADR-0036-unchained-writes-do-not-borrow-readers.md)), and the retry
+contract ([ADR-0037](docs/decisions/ADR-0037-the-retry-contract.md), phases 0 to 4). **The
+marks rise** to `mendari-engine/4` and `mendari-registry/3`: stop every engine of an earlier
+release, back up, and migrate (`mendari migrate`, or `MENDARI_MIGRATE=on` on the hosted
+service); 0.3.3 and earlier are fenced afterwards ([Upgrades](docs/operations/upgrades.md)).
+
+- **`mendari.client`: a runner's client on the retry contract**
+  ([ADR-0037](docs/decisions/ADR-0037-the-retry-contract.md), phase 4; ships with phases 2 and
+  3). `Client(url, token=...)` decides, asks for an action, starts and reports one, and holds and
+  lifts automation, each call under an `Idempotency-Key` kept across its tries; a keyed call is
+  sent again after a lost answer, a `503`, a `429` or a `409` for a key in progress until its
+  deadline (300 s, longer than any key's lease), never after another `4xx`. A replay is data
+  (`replayed`, `unavailable`). It checks release tokens against the deployment's published keys,
+  pinned on first use and followed only through introductions, on the runner's monotonic clock as
+  well as its wall clock; once it has seen a token it refuses a released answer without one, and
+  follows a replay's `not_replayed` token with a fresh ask. `run_action` asks, checks, takes an
+  online action's start, calls the runner's own `effect(effect_key=<action id>)` and sends the
+  receipt: Mendari's server still runs no action. It imports only `mendari.retrying` and
+  `mendari.release_format`, which import nothing else of Mendari (import contracts).
+  `mendari.retrying.Retrying` asks a keyed request again until a deadline, not three times; the
+  registry's client gives each of its writes a key, and the pilot check its decisions. The
+  routes that replay where they answered `409` or `404` before, under a key: a resent start
+  (`409` `started`), receipt, hold and lift (a second lift was `404`). The CDS hook's derived
+  key is not built yet: the hook still refuses a key (`400`). CDS feedback is keyed naturally,
+  by each item's card, outcome and time: it takes the header and does not read it.
+- **The agent kit answers an upstream key once** (`create_app`, and the starters, which carry
+  it): a call resent under the same `Idempotency-Key` is answered from the first, one still
+  running is waited for, and another body under the key is `422`.
+- **`GET /api/auth/me` names the principal's opaque id** (`principal.id`), the audience release
+  tokens are addressed to.
+- **A new keyed request reads its key once** before it reserves it: the guard's look-up is what
+  the reservation starts from: a keyed decision makes one session and four round trips fewer
+  (26 to 22 open, 30 to 26 signed in, `tests/baselines/round_trips.json`).
+- **CI's job `retries`**: 10,000 requests on SQLite and 2,000 on Postgres through the client,
+  answers dropped and an instance killed between a decision's reservation and its record, the
+  Postgres run with release tokens on and checked; it fails on an online action's effect done
+  twice, a decision recorded beyond those asked for, an action started twice, anything chained
+  past a stop, or a kill asked for that never happened, and reports the time a killed key takes
+  to recover. `tests/test_retries_job.py` runs it in small.
+- **The agent store, connections, written rounds and evaluation jobs hold the chain's lock for
+  one statement** (E3 batch 5,
+  [ADR-0038](docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md)). A version, a
+  dataset, a key, a promotion, a proposal's decision, a connection, a round and its grades, and a
+  job's making and its report each read what they depend on with the lock and send their rows
+  and events with its `COMMIT`. `mendari store purge` and the retention job's orphan part read
+  what they would remove before the lock and remove it 1,000 files a session, each confirmed in
+  its opening (a version made meanwhile keeps its files; one whose files two parts took between
+  its sessions keeps them again and is stored). `mendari written round assign` writes 500
+  assignments a session: one refused partway keeps what it assigned, and running it again assigns
+  the rest. A dataset's byte quota (`MENDARI_STORE_ORG_BYTES`) is checked before the lock, as a
+  version's is: datasets of one organization added at once can pass it by about one request's
+  body each ([the agent store](docs/operations/agent-store.md)). A written round keeps at most
+  16 MiB of texts, contexts and ledger, and a context of at most 64 KiB: a larger one is refused
+  when it is made ([written output](docs/guides/written-output.md#4-have-clinicians-grade)). A job whose
+  row another transaction holds is refused its report at once (`store.busy`, `row`), as its
+  slices are. No mark changes.
+- **Release tokens and receipts** ([ADR-0037](docs/decisions/ADR-0037-the-retry-contract.md),
+  phase 3; ships with phases 2 and 4). With `MENDARI_RELEASE_KEY` set (the installer makes one),
+  every released action in an answer carries a release token (`release`, `mendari.release/1`: a
+  JWS signed with Ed25519; the format takes ML-DSA-65 beside it, ADR-0035), for the caller who
+  asked, its action, its arguments and the point of the chain that released it, live for at most
+  60 seconds; its public keys are at `GET /.well-known/mendari-release-keys`, each new one
+  introduced by the one before (`mendari release-key rotate` prints the three steps). A replayed
+  answer carries none, and says so. Every released action says how it is checked (`check`):
+  a `contact` or an `order` is `online`, started with `POST /api/actions/{id}/start` right
+  before it runs (once; refused while a hold, a revoked approval or a lapsed risk approval covers
+  what automation released, or another version of the agent serves) and reported with
+  `POST /api/actions/{id}/receipt` (`done`, `failed` or `unknown`); both name the action's
+  decision, are chained (`action.started`, `action.effected`), keyed and in the FHIR export.
+  `audit verify` finds a start past a stop. The System view names the starts with no receipt
+  and the online releases with no start, each after an hour, and whether tokens are on. An
+  introduction made for another issuer than the deployment's (`MENDARI_PUBLIC_URL`) stops the
+  server, and a previous key checks tokens only until its last day. Every
+  outbound call is listed in [What reaches outside](docs/security/effects.md). The unreleased
+  `mendari-engine/4` mark takes the two kinds: no mark changes.
+- **The audit store's own writes hold the chain's lock for one statement** (E3 batch 4,
+  [ADR-0038](docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md)). People,
+  organizations, memberships and invitations, holds and approvals, keys and clients, feedback,
+  reviews, actions and outcomes, erasure and retention, a break-glass, a deployment's record, a
+  report and a key rotation each read what they depend on with the lock and send their rows and
+  events with its `COMMIT`. A rotation, a client's revocation or key change and the break-glass
+  (`mendari access revoke`, `end-sessions`) that meet a row another transaction holds stop at
+  once with `store.busy` (`row`), never waiting for it; nothing retries them: a route answers
+  `503` with a `Retry-After`, and a command is run again (what it finished stays done). A
+  rotation writes each part at most 1 MiB of new values, counted as sent (a value past it alone,
+  within its site's bound in `LOCK_EXEMPTIONS`), and sends the new values only. A run over a
+  dataset's cases chains its reads 500 decisions at a time. No mark changes.
+- **Out of the write's waits, and the bytes before the lock** (E3 batch 3,
+  [ADR-0038](docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md)). A row a write
+  under the chain's lock needs and another transaction holds is refused at once (`store.busy`
+  with `row`, tried again), never waited for. The usage of a decision left unrecorded is sent
+  with its `COMMIT` in one round trip and, when that trip is cut, looked up by its transaction,
+  never sent twice. A store version's files and a publish's archive are written before the lock,
+  after every check that can refuse them, so a refused upload or publish leaves no bytes; the
+  scheduled retention job removes the files of a version that was never written, and
+  `mendari registry purge-archives [--dry-run]` the archives no live version needs. An
+  organization's own uploads at once can pass `MENDARI_STORE_ORG_BYTES` by at most (k − 1) ×
+  the archive limit ([agent store](docs/operations/agent-store.md#limits)). A list of writes
+  under the chain's lock past 1 MiB, outside the sites with bounds of their own, is logged and
+  counted (`mendari.lock.bytes_over`). **Do not skip this release while the engine serves**
+  ([upgrades](docs/operations/upgrades.md)). No mark changes.
+- **Idempotency keys** ([ADR-0037](docs/decisions/ADR-0037-the-retry-contract.md), phase 2;
+  ships with phases 3 and 4). `POST /api/agents/{id}/decide`, `POST .../actions`,
+  `POST /api/holds` and `DELETE /api/holds/{id}` take an `Idempotency-Key` header (1 to 255
+  printable ASCII characters, a quoted string or a bare token). The same key and request, sent
+  again within a day, answers the first result, rebuilt from the record, with
+  `Idempotent-Replayed: true` and a `replay` object that names what it could not rebuild and
+  why (`sealed`, `not_kept`, `reviewed`, `erased`); the same key with another request (the
+  `X-Mendari-Shadow` and `X-Mendari-After` headers count as the query's `shadow` and `after`)
+  is `422`; one another request holds is `409` with `Retry-After`; one whose content was erased
+  is `410`. A key past its day is a new request, on every route, whether or not the purge has
+  run.
+  A replay takes no model slot, rate unit or cap unit. The routes not keyed yet refuse a key
+  with `400` rather than ignore it. Each call to an agent's service now sends a key derived from
+  the decision (a stored evaluation job's case: the job and the case; a connection's check: the
+  check), its slot, its run and its draw (`mendari-up1-...`), the same on every retry and when
+  a job decides a case again, where it sent a new UUID. Keys are stored only as a keyed hash; a new input hash key forgets
+  them. The scheduled purge deletes those past their day.
+- **The marks rise: `mendari-engine/4` and `mendari-registry/3`** (new tables, nothing
+  altered). Run `mendari migrate` (or the site's `migrate`); every release before this one,
+  0.3.3 included, is fenced afterwards, and going back is a restore (ADR-0028).
+
+- **A fourth pool, for writes that chain nothing and commit together** (Postgres,
+  [ADR-0038](docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md), E3 batch 2):
+  `MENDARI_DB_UNCHAINED` (2 for each store, 1 to 100), opened only while in use. In this release
+  it writes a store version's files, a registry publish's archive, and the idempotency keys'
+  purge; an upload's parts and a job's slice move to it in a later release.
+  Each store a process writes to may now keep up to 10 connections, where it kept 8 (20 where
+  the registry is served by the same engine, where it was 16): count them against what your
+  database or its pooler accepts. A locked read another transaction holds the row of is
+  `store.busy` with `row`. SQLite is unchanged.
+- **A counter waiting for a held row no longer holds a reader's connection** (Postgres,
+  [ADR-0036](docs/decisions/ADR-0036-unchained-writes-do-not-borrow-readers.md)). Daily budgets,
+  quotas, principals' caps, the usage ledger written outside a record, rate buckets and a
+  registry token's day of use take a third pool of their own, `MENDARI_DB_COUNTERS` (2 for each
+  store), with no lock of the chain's: with every one of them waiting for a row another
+  transaction holds, reads, readiness, signing in, a token and holds answer (sign-in's and a
+  token's rate limits stay on a reader's connection). A counter waits the lock's bound
+  (`MENDARI_DB_LOCK_WAIT_S`, 5 s) at most for a connection, then is `store.busy` with
+  `connection`. Each store a process writes to now keeps up to 8 connections, where it kept 6
+  (16 where the registry is served by the same engine, where it was 12): count them against
+  what your database or its pooler accepts. SQLite is unchanged.
+
 ## 0.3.3
 
 ADR-0034's second step, now that 0.3.2 lists on every database the versions this step

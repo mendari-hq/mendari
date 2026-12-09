@@ -333,6 +333,25 @@ def files_in(archive: bytes) -> dict[str, bytes]:
     }
 
 
+def named(archive: bytes) -> tuple[str, str]:
+    """The agent id and version an archive's manifest names, read as `verify` reads it, within
+    the same limits, without checking its signature: what `RegistryStore.purge_archives` keys
+    an archive it holds already by (the one version row that can name it, `verify` tying the
+    archive to that id and version). A `HubError` for bytes that are no archive, or a manifest
+    that names no agent and version."""
+    manifest_bytes = _read(archive).get(MANIFEST)
+    try:
+        manifest = None if manifest_bytes is None else json.loads(manifest_bytes)
+    except (ValueError, RecursionError):
+        manifest = None
+    if not isinstance(manifest, dict):
+        raise HubError("the archive has no manifest")
+    agent_id, version = manifest.get("id"), manifest.get("version")
+    if not isinstance(agent_id, str) or not isinstance(version, str):
+        raise HubError("the archive's manifest names no agent and version")
+    return agent_id, version
+
+
 def _read(archive: bytes) -> dict[str, bytes]:
     limit = min(MAX_UNPACKED_BYTES, max(EXPANSION_FLOOR, MAX_EXPANSION * len(archive)))
     members: dict[str, bytes] = {}

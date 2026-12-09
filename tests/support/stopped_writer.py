@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A process that writes one table outside the chain's lock and stops itself (`SIGSTOP`) at the
+fail point after its write left: after its statement (`db.statement.after`, a statement of its
+own whose `COMMIT` follows in another round trip) or after its write and its `COMMIT` left
+together (`db.commit.sent`). `tests/test_no_wait_under_lock.py` runs it, and reads `stopping` on
+its output before it looks at what the stopped process holds.
+
+    python tests/support/stopped_writer.py SRC TARGET TABLE [HEX]
+
+`SRC` is the `src` folder whose `mendari` it imports (this tree's, or another release's), so it
+imports nothing of it before that folder is first on its path. `HEX`: the bytes a blob's write
+keeps, in hexadecimal. It prints `done` if it is let go and its write ends."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import signal
+import sys
+from typing import Any
+
+
+def main(src: str, target: str, table: str, hexed: str = "") -> None:
+    sys.path.insert(0, src)
+    from mendari.core import failpoints, tenancy
+
+    # What the stopped statement says: its table, or for a table other statements of an open
+    # name too, its write's own words.
+    needle = {"settings": "INTO settings", "users": "UPDATE users"}.get(table, table)
+
+    def stop(name: str, context: Any) -> None:
+        sent = context.get("sql") or getattr(context.get("session"), "last_sql", "") or ""
+        if needle in str(sent):
+            print("stopping", flush=True)
+            os.kill(os.getpid(), signal.SIGSTOP)
+
+    data = bytes.fromhex(hexed)
+    sha = hashlib.sha256(data).hexdigest()
+    with failpoints.install({"db.statement.after": stop, "db.commit.sent": stop}):
+        if table == "usage_ledger":
+            from mendari.core.audit import AuditStore
+            from mendari.providers.base import Metered
+
+            calls = Metered(calls=1, priced=1, input_tokens=7, output_tokens=3, cost_usd=0.0013)
+            with AuditStore(target) as store, tenancy.acting_for("org-a"):
+                store.add_usage("decision", {"agent": calls})
+        elif table == "idempotency_keys":  # a request's reservation of its key (ADR-0037)
+            from mendari.core.audit import AuditStore
+            from mendari.core.idempotency import KeyScope
+
+            with AuditStore(target) as store:
+                store.idempotency.reserve(
+                    KeyScope("org-a", "principal-a"),
+                    "k" * 64,
+                    fingerprint="f" * 64,
+                    route="POST /api/holds",
+                    result_kind="hold",
+                    ids=("h0000001",),
+                    lease_s=30.0,
+                )
+        elif table == "store_files":
+            from mendari.core.agent_store import AgentStore
+            from mendari.core.audit import AuditStore
+
+            with AuditStore(target) as store:
+                AgentStore(store)._keep_files({sha: data})
+        elif table == "hub_archives":
+            from mendari.hub.registry import RegistryStore
+
+            with RegistryStore(target) as registry:
+                registry._keep_archive(sha, data)
+        elif table == "users":  # a sign-in keeping a recorded person current
+            from mendari.core.audit import AuditStore
+
+            with AuditStore(target) as store:
+                store.record_user(
+                    issuer="https://idp.example.org", subject="p", email="p@example.org", name="P"
+                )
+        elif table == "settings":  # an open under `encrypt` marking the database and its keys
+            from mendari.core.audit import AuditStore
+            from mendari.core.phi import PhiPolicy
+
+            keys = PhiPolicy(mode="encrypt", key=os.urandom(32), hash_key=os.urandom(32))
+            AuditStore(target, phi=keys).close()
+        else:
+            raise SystemExit(f"no writer of {table}")
+    print("done", flush=True)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

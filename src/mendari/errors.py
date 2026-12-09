@@ -76,6 +76,29 @@ class ReviewError(MendariError):
     """A human-review action is not allowed (unknown item, already resolved, bad label)."""
 
 
+class EffectRefused(MendariError):
+    """An action's start or receipt refused (ADR-0037, section 5), with a fixed `reason`:
+    `offline` (a start is never required for it), `not_released`, `not_automated` (a stop covers
+    what automation released), `agent_changed` (what automation released for a decision another
+    version of the agent made), `started` (`start_id`: the one start taken), or
+    `receipt_given` (another outcome after a runner's `done` or `failed`). A `409`."""
+
+    def __init__(self, message: str, reason: str, *, start_id: str | None = None):
+        self.reason = reason
+        self.start_id = start_id
+        super().__init__(message)
+
+
+class TokenRefused(MendariError):
+    """A release token a start was sent that this deployment did not sign for this caller and
+    action, live now (ADR-0037, section 4): `reason` is the verifier's code (`expired`,
+    `signature`, ...), or `missing`, `other_action`. A `422`; another principal's is a `403`."""
+
+    def __init__(self, message: str, reason: str):
+        self.reason = reason
+        super().__init__(message)
+
+
 class WorkflowRunConflict(MendariError):
     """A decision cannot join the workflow run named: `after` names decisions of two workflow
     runs, or a live decision follows a shadow decision or the reverse (a `409`)."""
@@ -238,10 +261,13 @@ class ClientError(MendariError):
     symmetric key, a weak or unsupported key, or one Mendari cannot verify with (a `422`)."""
 
 
-# Which wait on the store's database ran out (`StoreBusy`, ADR-0029).
-StoreWait = Literal["lock", "statement", "idle", "connection"]
+# Which wait on the store's database ran out (`StoreBusy`, ADR-0029). `row`: a row an exclusive
+# session's opening locks (`FOR UPDATE NOWAIT`, ADR-0038) was held by another transaction, and
+# was refused at once rather than waited for under the chain's lock.
+StoreWait = Literal["lock", "statement", "idle", "connection", "row"]
 _WAITED = {
     "lock": "a lock another transaction held",
+    "row": "a row another transaction held",
     "statement": "a statement that ran past its bound",
     "idle": "a transaction left idle past its bound, which the database ended",
     "connection": "a free connection to it",
@@ -1271,6 +1297,29 @@ class ChainHeadUnreadable(Unavailable):
             "be chained after it: nothing was written. Only an altered database holds such a "
             "row: verify the chain, and restore the row or the database from a backup."
         )
+
+
+class ChainWriteDiverged(RuntimeError):
+    """A write sent as the last step of a session (`core/db.py` `Session.commit_with`, ADR-0038)
+    wrote other row counts than the ones its session expected from what it read, and was
+    rolled back before `COMMIT`: an invariant broken elsewhere (a read under the chain's lock
+    that missed a row, a row changed by a transaction the locks did not exclude). A bug, so a
+    `500`, never retried. It names the writes' tables and their counts, never a value."""
+
+    def __init__(self, counts: str):
+        self.counts = counts
+        super().__init__(f"a write's row counts were not the ones expected: {counts}")
+
+
+class ChainWriteRefused(RuntimeError):
+    """A write conditioned on a refusal's predicate (`core/db.py` `Refusal`, ADR-0038 point 2)
+    found it false: every write conditioned on it wrote nothing, and the write was rolled back
+    before `COMMIT`, nothing kept. `fact` names the predicate (`stop`, `phi`, `epoch`,
+    `head_time`), which the caller answers as its own refusal."""
+
+    def __init__(self, fact: str):
+        self.fact = fact
+        super().__init__(f"the write was refused by its predicate {fact!r}: nothing was kept")
 
 
 class WritesRefused(Unavailable):

@@ -21,6 +21,13 @@ sides of that contract for the agent's author, so a handler only has to answer:
 with any ASGI server (`uvicorn module:app`). The handler gets a parsed, checked `Case` and
 returns what `respond` builds; it may be a plain or an `async` function.
 
+Mendari sends each call an `Idempotency-Key` derived from the decision, its slot and its run
+(ADR-0037, section 3): the same call asked again (a retry, the record's, another instance taking
+over a crashed one's decision) carries the same key. `/decide` answers a key it has answered
+before from that first answer, and a key whose first call is still running once that one ends,
+so the handler runs once for it in this process (`Deduplicated`: the last `KEPT_KEYS` keys, for
+`KEPT_S`). A service run as several processes deduplicates across them with a store of its own.
+
 An agent whose manifest declares actions (spec §13) gets them in `case.actions` and may propose
 some with its answers: `respond(case, answers, actions=[("assign_queue", {"queue": "refill"})])`.
 Proposing is asking: Mendari answers each with `released`, `held` or `blocked`, and runs none.
@@ -37,15 +44,19 @@ It depends only on the standard library and FastAPI, so a starter can carry a co
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import hmac
 import inspect
 import json
 import math
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -86,6 +97,11 @@ ACTION_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
 # Written outputs (spec section 15.2; the engine's `core/spec.py`).
 MAX_OUTPUTS = 8
 MAX_OUTPUT_CHARS = 8_000
+# The upstream keys `/decide` answers again from their first answer (ADR-0037, section 3): how
+# many, and for how long, in seconds (longer than Mendari's longest lease, 287 s).
+KEPT_KEYS = 1024
+KEPT_S = 900.0
+MAX_KEY_CHARS = 255
 # Where `authorize` asks, and with what key: the Mendari that made the decision.
 URL_ENV = "MENDARI_URL"
 KEY_ENV = "MENDARI_KEY"
@@ -373,6 +389,57 @@ def authorize(
 Handler = Callable[[Case], dict[str, Any] | Awaitable[dict[str, Any]]]
 
 
+class Deduplicated:
+    """The answers `/decide` gave, by the call's `Idempotency-Key`: at most `size` keys, each for
+    `kept_s` seconds. A key is held with a digest of its body, so another body under a key that
+    was answered is refused (`422`) rather than answered with another call's answer. Only
+    successes are kept: a call that failed is run again when it is asked again."""
+
+    def __init__(self, size: int = KEPT_KEYS, kept_s: float = KEPT_S) -> None:
+        self.size, self.kept_s = size, kept_s
+        self._kept: OrderedDict[str, tuple[str, float, asyncio.Future[dict[str, Any]]]]
+        self._kept = OrderedDict()
+
+    def _forget_old(self, now: float) -> None:
+        """The oldest keys forgotten, past their time or past `size`: never one still running."""
+        for key, (_, until, future) in list(self._kept.items()):
+            if until > now and len(self._kept) <= self.size:
+                return
+            if future.done():
+                del self._kept[key]
+
+    async def once(
+        self, key: str, body: bytes, run: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> dict[str, Any]:
+        """The answer for `key`: its first one, awaited if it is still running, or `run()`'s.
+        An `AgentError(422)` when the key came with another body."""
+        digest = hashlib.sha256(body).hexdigest()
+        now = time.monotonic()
+        self._forget_old(now)
+        found = self._kept.get(key)
+        if found is not None:
+            if found[0] != digest:
+                raise AgentError(422, "this idempotency key was used for another request")
+            try:
+                return await asyncio.shield(found[2])
+            except Exception:  # the first failed: this one runs, under the same key
+                if self._kept.get(key) is found:
+                    self._kept.pop(key)
+                return await self.once(key, body, run)
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._kept[key] = (digest, now + self.kept_s, future)
+        try:
+            result = await run()
+        except BaseException as error:
+            if self._kept.get(key, (None, None, None))[2] is future:
+                self._kept.pop(key)
+            future.set_exception(error if isinstance(error, Exception) else AgentError(502, ""))
+            future.exception()  # read here: nobody else may wait for it
+            raise
+        future.set_result(result)
+        return result
+
+
 def create_app(
     handler: Handler,
     *,
@@ -395,9 +462,22 @@ def create_app(
         type(handler).__call__
     )
 
+    answered = Deduplicated()
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {"status": "ok", "service_version": service_version}
+
+    async def run(case: Case) -> dict[str, Any]:
+        if is_async:
+            result: Any = await handler(case)  # type: ignore[misc]
+        else:
+            result = await run_in_threadpool(handler, case)
+            if inspect.isawaitable(result):
+                result = await result
+        if not isinstance(result, dict):
+            raise AgentError(502, "the agent returned no answer")
+        return result
 
     @app.post("/decide")
     async def decide(request: Request) -> JSONResponse:
@@ -412,15 +492,10 @@ def create_app(
             return _error(400, "the request is not JSON")
         try:
             case = Case.parse(body)
-            if is_async:
-                result: Any = await handler(case)  # type: ignore[misc]
-            else:
-                result = await run_in_threadpool(handler, case)
-                if inspect.isawaitable(result):
-                    result = await result
-            if not isinstance(result, dict):
-                raise AgentError(502, "the agent returned no answer")
-            return JSONResponse(result)
+            key = request.headers.get("idempotency-key", "").strip()
+            if key and len(key) <= MAX_KEY_CHARS and key.isascii() and key.isprintable():
+                return JSONResponse(await answered.once(key, raw, lambda: run(case)))
+            return JSONResponse(await run(case))
         except AgentError as error:
             return _error(error.status, error.message)
         except Exception as error:  # its message may hold case text or a credential

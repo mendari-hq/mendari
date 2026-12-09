@@ -393,6 +393,7 @@ def system_deployment_for(
     first_admin: str | None,
     cron_secret: str,
     alerts: AlertSettings | None,
+    release_key: str | None = None,
 ) -> Callable[[Request, Principal], system.Deployment]:
     """`system_deployment`, the `deployment` the System routes read. `health_details` is
     signed-in health's own answer (`server/health_routes.py`) and `readiness` readiness's;
@@ -401,7 +402,8 @@ def system_deployment_for(
     of its promoted store versions that did not load (read with those served, as
     `serving.left_out_of` keeps them), and what a registry recalled;
     `kept_store` the agent store (None: none here); the rest is what `create_app` read of the
-    deployment's settings at start-up."""
+    deployment's settings at start-up (`release_key`: the release key's id, None where tokens
+    are off)."""
     registry_probe = system.RegistryProbe(os.environ.get("MENDARI_REGISTRY_URL"))
     first_admin_used = [False]  # once the database is marked, it stays marked: read until then
 
@@ -478,6 +480,8 @@ def system_deployment_for(
             ],
             ehr_checked=runs.get("ehr.check"),
             monitoring=monitoring_summary(),
+            release_key=release_key,
+            effects=store.unresolved_effects(now=clock.utc_now()),
         )
 
     return system_deployment

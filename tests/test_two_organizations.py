@@ -149,6 +149,9 @@ DEPLOYMENT_WIDE: dict[Route, str] = {
     ("GET", "/fhir/metadata"): "conformance; capability_versions is deployment-wide, unchained",
     ("GET", "/fhir/OperationDefinition/{resource_id}"): "conformance",
     ("GET", "/fhir/.well-known/smart-configuration"): "the endpoints' configuration",
+    ("GET", "/.well-known/mendari-release-keys"): "the deployment's release keys: public keys, "
+    "the same for everyone, and none here (release tokens are off, so it answers 404). Not "
+    "called: tests/test_hosted_data.py, tests/test_release_tokens.py",
     ("GET", "/fhir/CodeSystem"): "terminology built in memory from the agents",
     ("POST", "/fhir/CodeSystem/_search"): "terminology built in memory from the agents",
     ("GET", "/fhir/CodeSystem/{resource_id}"): "terminology built in memory from the agents",
@@ -1374,6 +1377,24 @@ def refusals(world: World, x: Org, o: Org) -> None:
         404,
         json={"decision_id": o.one("hooked"), "name": "send_reply", "arguments": {}},
     )
+    # Starting an action of their decision, and reporting one (ADR-0037, section 5): the answer
+    # an unknown decision gets, and nothing is chained.
+    refused(
+        service,
+        ("POST", "/api/actions/{action_id}/start"),
+        "/api/actions/a-unknown/start",
+        o.one("hooked"),
+        404,
+        json={"decision_id": o.one("hooked")},
+    )
+    refused(
+        service,
+        ("POST", "/api/actions/{action_id}/receipt"),
+        "/api/actions/a-unknown/receipt",
+        o.one("hooked"),
+        404,
+        json={"decision_id": o.one("hooked"), "start_id": "s-unknown", "outcome": "done"},
+    )
     # Feedback on their card (its uuid is their decision's id): the one answer an unknown card
     # gets, and nothing chained (LP-23f).
     refused(
@@ -1885,6 +1906,24 @@ def served(world: World, x: Org) -> None:
         expect=200,
     ).json()
     assert (asked["disposition"], asked["reason"]) == ("blocked", "undeclared")
+    # Its start: refused, as an action not released is (ADR-0037, section 5); and a receipt for
+    # a start never taken is unknown. Neither is chained.
+    world.call(
+        x,
+        service,
+        ("POST", "/api/actions/{action_id}/start"),
+        f"/api/actions/{asked['id']}/start",
+        json={"decision_id": x.one("hooked")},
+        expect=409,
+    )
+    world.call(
+        x,
+        service,
+        ("POST", "/api/actions/{action_id}/receipt"),
+        f"/api/actions/{asked['id']}/receipt",
+        json={"decision_id": x.one("hooked"), "start_id": "s-unknown", "outcome": "done"},
+        expect=404,
+    )
     world.call(
         x,
         service,

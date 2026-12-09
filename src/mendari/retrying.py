@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How the repository's own callers answer a server that cannot do the work now (ADR-0029).
+"""How Mendari's own callers answer a server that cannot do the work now (ADR-0029), and ask
+again a request that carries an idempotency key (ADR-0037, section 7).
 
 A Mendari server that cannot take a request now answers `503` with a `Retry-After`: its
 database was too busy (`StoreBusy`), it runs as much work that calls a model as it may
@@ -11,10 +12,11 @@ decision's included, so asking again is safe, and the server's own
 together) says when. The server holds that to be true: it records what each request's work
 commits, and a request that kept something is never answered so (`core/db.py` `kept`,
 `server/errors.py` `answered`). `Retrying`, the transport each of Mendari's own HTTP clients is
-built on (the registry's client, `hub/client.py`, and the sandbox's commands against an
-engine), asks again after those seconds, `TRIES` times in all at most.
+built on (the registry's client, `hub/client.py`, the sandbox's commands against an engine, and
+`mendari.client`), asks again after those seconds.
 
-Not asked again:
+**A request without a key** is asked again `TRIES` times in all at most, and only after a `503`
+with a `Retry-After`. Not asked again:
 
 - **a `503` with no `Retry-After`**: it is not about load (a provider that is not set up, an
   instance whose store writes nothing), and asking again soon would change nothing; or the
@@ -23,25 +25,73 @@ Not asked again:
 - **a `Retry-After` longer than `LONGEST_WAIT_S`**, or one that is a date: waiting it out is
   the caller's choice, not a client's;
 - **a request whose answer never came** (a connection cut, a client's timeout): it may have
-  been done, and until requests carry a key that makes asking twice safe (wave E4), asking
-  again could make a second decision;
+  been done, and asked again without a key it could make a second decision;
 - **a body that cannot be sent twice** (a stream read as it is sent).
+
+**A request with a key** (`Idempotency-Key`, `HEADER`) is one the server does once whatever
+the number of times it is sent: a resend is answered from the first (a replay, `Idempotent-
+Replayed: true`), or `409` with a `Retry-After` while another request holds the key (ADR-0037,
+section 2). So it is asked again, until its deadline (`deadline_s`, `DEADLINE_S` by default:
+longer than the longest lease a route gives a key, so a crashed claimant's key is taken over
+before the caller gives up), and not `TRIES` times:
+
+- after **a connection error or a timeout** (its answer never came), with jittered exponential
+  backoff (`BACKOFF_FIRST_S` doubling to `LONGEST_WAIT_S`, each drawn from its upper half);
+- after **a `503`, a `429` or a `409` with a `Retry-After`** of whole seconds, after those
+  seconds (at most `LONGEST_WAIT_S` at a time: a longer one is asked again sooner, which a key
+  makes harmless);
+- never after any other answer: a `409` without a `Retry-After` (another request under the key,
+  or a conflict of the route's own), a `422` (the key used for another request), a `410`.
+
+The key is the caller's, kept across every try (the request is sent again as it is). `keys`
+gives a fresh one (`new_key`) to each mutating request a client sends without one, where the
+route takes one (`mendari.client` sends its own; the registry's client gives each of its writes
+one).
 """
 
 from __future__ import annotations
 
+import random
 import time
+import uuid
+from collections.abc import Callable
 
 import httpx
 
-# Tries in all, the first included.
+# Tries in all for a request without a key, the first included.
 TRIES = 3
-# The longest `Retry-After` waited out, in seconds: Mendari's are 1 to 3 s.
+# The longest `Retry-After` waited out at a time, in seconds: Mendari's `503`s say 1 to 3 s, and
+# a `409` for a key in progress at most 30.
 LONGEST_WAIT_S = 30.0
+# A keyed request's deadline: above the longest lease a route gives a key (a decision's at the
+# longest deadline, 287 s; ADR-0037, section 2, point 5).
+DEADLINE_S = 300.0
+# The first pause after a keyed request's answer never came; each next one doubles.
+BACKOFF_FIRST_S = 0.5
+HEADER = "Idempotency-Key"
+MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# What a keyed request is asked again after, with a `Retry-After` (ADR-0037, section 7).
+_KEYED_STATUSES = frozenset({409, 429, 503})
 
 
 def _pause(seconds: float) -> None:
     time.sleep(seconds)
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def new_key() -> str:
+    """A fresh idempotency key: a random UUID, one for each logical call."""
+    return str(uuid.uuid4())
+
+
+def _seconds(response: httpx.Response) -> float | None:
+    raw = response.headers.get("retry-after", "").strip()
+    if not raw.isascii() or not raw.isdigit():
+        return None
+    return float(raw)
 
 
 def retry_after_s(response: httpx.Response) -> float | None:
@@ -50,26 +100,62 @@ def retry_after_s(response: httpx.Response) -> float | None:
     or longer than `LONGEST_WAIT_S`."""
     if response.status_code != 503:
         return None
-    raw = response.headers.get("retry-after", "").strip()
-    if not raw.isascii() or not raw.isdigit():
+    seconds = _seconds(response)
+    return seconds if seconds is not None and seconds <= LONGEST_WAIT_S else None
+
+
+def keyed_wait_s(response: httpx.Response) -> float | None:
+    """The seconds to wait before a keyed request is sent again after `response`: a `503`, a
+    `429` or a `409` with a `Retry-After` of whole seconds, at most `LONGEST_WAIT_S`. None for
+    any other answer: it is the caller's as it came."""
+    if response.status_code not in _KEYED_STATUSES:
         return None
-    seconds = float(raw)
-    return seconds if seconds <= LONGEST_WAIT_S else None
+    seconds = _seconds(response)
+    return None if seconds is None else min(seconds, LONGEST_WAIT_S)
+
+
+def backoff_s(attempt: int) -> float:
+    """The pause before try `attempt + 2` of a keyed request whose answer never came: jittered
+    exponential backoff, from `BACKOFF_FIRST_S` doubling to `LONGEST_WAIT_S`, drawn from the
+    upper half of each so that callers cut together do not come back together."""
+    ceiling = min(LONGEST_WAIT_S, BACKOFF_FIRST_S * 2 ** min(attempt, 16))
+    return random.uniform(ceiling / 2, ceiling)
 
 
 class Retrying(httpx.BaseTransport):
-    """`transport` (by default httpx's own), asking again a request answered `503` with a
-    `Retry-After`, after those seconds, `tries` times in all at most. Every other answer, and
+    """`transport` (by default httpx's own), asking a request again as the module says: a
+    request without a key after a `503` with a `Retry-After`, `tries` times in all at most; a
+    request with a key (`HEADER`) until `deadline_s` has passed. `keys`, given a mutating
+    request sent without a key, says whether to give it one (`new_key`). Every other answer, and
     the last, is the caller's as it came."""
 
-    def __init__(self, transport: httpx.BaseTransport | None = None, *, tries: int = TRIES):
+    def __init__(
+        self,
+        transport: httpx.BaseTransport | None = None,
+        *,
+        tries: int = TRIES,
+        deadline_s: float = DEADLINE_S,
+        keys: Callable[[httpx.Request], bool] | None = None,
+    ):
         self._transport = transport if transport is not None else httpx.HTTPTransport()
         self._tries = tries
+        self._deadline_s = deadline_s
+        self._keys = keys
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         # A body held whole can be sent again; one read from a stream as it goes cannot (asked
         # before the first send, which a stream's reader may turn into one held whole).
         sendable = isinstance(request.stream, httpx.ByteStream)
+        if (
+            self._keys is not None
+            and sendable
+            and request.method in MUTATING
+            and HEADER not in request.headers
+            and self._keys(request)
+        ):
+            request.headers[HEADER] = new_key()
+        if sendable and HEADER in request.headers:
+            return self._keyed(request)
         tried = 1
         while True:
             response = self._transport.handle_request(request)
@@ -79,6 +165,26 @@ class Retrying(httpx.BaseTransport):
             response.close()  # its connection back to the pool, its body unread
             _pause(wait)
             tried += 1
+
+    def _keyed(self, request: httpx.Request) -> httpx.Response:
+        """A request with a key, asked again until its deadline."""
+        until = _now() + self._deadline_s
+        attempt = 0
+        while True:
+            try:
+                response = self._transport.handle_request(request)
+            except httpx.TransportError:  # its answer never came: the key makes asking safe
+                wait = backoff_s(attempt)
+                attempt += 1
+                if _now() + wait > until:
+                    raise
+                _pause(wait)
+                continue
+            wait_s = keyed_wait_s(response)
+            if wait_s is None or _now() + wait_s > until:
+                return response
+            response.close()
+            _pause(wait_s)
 
     def close(self) -> None:
         self._transport.close()

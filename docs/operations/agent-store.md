@@ -160,6 +160,24 @@ archive or the dataset is loaded and checked, and again as it is written); past 
 version's files are freed 30 days after it was withdrawn (`mendari store purge`); its row and
 events stay.
 
+**`MENDARI_STORE_ORG_BYTES` can be passed by an organization's own uploads and datasets at
+once.** A version's files are written before the chain's lock, once the quotas, the version's
+existence and the PHI detector passed on a reader, so a refused upload leaves no bytes
+([ADR-0038](../decisions/ADR-0038-one-statement-under-the-chains-lock.md)). The byte quota is
+read there, not under the lock, and so is a dataset's (with its size as kept): uploads and
+datasets of one organization in flight together each pass it on the bytes kept before them.
+The store can pass the quota by the sizes of the other k − 1 in flight, where k is that
+organization's uploads and datasets between the check and their commit at once: at most
+`MENDARI_STORE_MAX_ARCHIVE_BYTES` for a version, and for a dataset the request's body limit
+(`MENDARI_MAX_BODY_BYTES`) times the sealing's expansion under `encrypt`. Only the server's
+concurrency bounds k (`MENDARI_THREADS`, 40 a process, times the processes or instances),
+narrowed to `MAX_PENDING_UPLOADS` (3) for archives sent in parts and by `store_uploads` and
+`store_datasets` where `MENDARI_ORG_DAILY_LIMITS` sets them: at the install's defaults, 40
+uploads of 32 MiB at one instant pass it by about 1.2 GiB. Set `store_uploads` and
+`store_datasets` where that matters. The files of an upload refused under the lock, or of a
+process that died between, are removed by the scheduled retention job (`purge`'s orphan part:
+files no version names, never a withdrawn version's).
+
 ## The operator's commands
 
 | Task | Command |

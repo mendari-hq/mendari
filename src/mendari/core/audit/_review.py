@@ -5,23 +5,38 @@ held actions; an action asked about after the decision; and a downstream outcome
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime, timedelta
 from typing import Any
 
 from mendari.core import actions, tenancy
 from mendari.core.audit._base import _now, _record, _scope
 from mendari.core.audit._decisions import (
-    _decision,
+    _decision_found,
+    _decision_read,
     _Decisions,
+    _events_found,
     _events_of,
+    _events_read,
     _followed_by,
     _row,
     _texts,
     _with_actions,
     _with_outputs,
 )
+from mendari.core.audit._order import _legacy
+from mendari.core.audit._replay import effect_answer
 from mendari.core.audit._schema import SYSTEM_ID, TEXT_HELD, TEXT_RESOLVED, VERDICTS, QuestionLabels
-from mendari.errors import AgentNotFoundError, ReviewError
+from mendari.core.audit._write import Stops
+from mendari.core.db import GUARD, Read, Update, When, Write
+from mendari.errors import AgentNotFoundError, AuthError, EffectRefused, ReviewError
+
+# A start with no receipt this long after it is listed as unresolved (ADR-0037, section 5), and
+# how many of the most recent events of each kind the list reads.
+UNRESOLVED_AFTER = timedelta(hours=1)
+UNRESOLVED_READ = 500
 
 
 class _Review(_Decisions):
@@ -66,20 +81,25 @@ class _Review(_Decisions):
             raise ReviewError("a reviewer identity is required")
         note = self._may_keep(note)
         denied, named = set(deny_actions), set(release_actions)
-        with self._db.session(exclusive=True) as db:
-            scope, scoped = _scope()
-            row = db.one(
-                f"SELECT * FROM decisions d WHERE id = ? AND {scope}", (decision_id, *scoped)
-            )
-            if row is None:
+        reads = [
+            _decision_read(self._db.kind, decision_id),
+            _events_read([decision_id]),
+            *self._note_reads(),
+        ]
+        # The decision, its events and the facts a note needs, in the opening; its resolution,
+        # the note and every event of the review in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=reads) as db:
+            found, events_found, *noted = db.found
+            if not found:
                 raise ReviewError(f"unknown decision {decision_id}")
+            row = _row(found[0])
             if row["review_status"] != "pending":
                 raise ReviewError(f"decision {decision_id} is not awaiting review")
-            _check_label(row["agent_id"], _record(row["record"]), final_label, labels)
+            _check_label(row["agent_id"], row["record"], final_label, labels)
             # Overriding means disagreeing with a recommendation; an abstention made none.
             recommendation = row["recommendation"]
             override = None if recommendation is None else recommendation != final_label
-            events = _events_of(db, [decision_id])[decision_id]
+            events = _events_found(events_found, [decision_id])[decision_id]
             verdicts = _verdicts(decision_id, [text["name"] for text in _texts(events)], texts)
             held = actions.held(actions.state(events))
             holds = {action["id"] for action in held}
@@ -90,23 +110,24 @@ class _Review(_Decisions):
             if named & denied:
                 raise ReviewError("an action is named in both release_actions and deny_actions")
             resolved_at = _now()
-            db.all(
-                "UPDATE decisions SET review_status = 'resolved', final_label = ?, "
-                "human_override = ?, reviewer = ?, resolved_at = ? WHERE id = ?",
+            resolution = (
                 (
+                    decision_id,
+                    "resolved",
                     final_label,
                     None if override is None else int(override),
                     reviewer,
                     resolved_at,
-                    decision_id,
                 ),
             )
+            settled = Update("decisions", ("id",), _RESOLVED, resolution)
+            note_ref, kept = self._note_kept(noted, decision_id, "review.resolved", note)
             payload = {
                 "final_label": final_label,
                 "human_override": override,
                 "reviewer": reviewer,
                 "note": None,
-                "note_ref": self._keep_note(db, decision_id, "review.resolved", note),
+                "note_ref": note_ref,
             }
             chained = self._bound(payload, row["org"])
             self._append(db, decision_id, "review.resolved", chained)
@@ -148,6 +169,7 @@ class _Review(_Decisions):
                 "action.resolved",
                 [(decision_id, self._bound(item, row["org"])) for item in resolved],
             )
+            db.commit_with([settled, *kept], "")
         answer = {"id": decision_id, "resolved_at": resolved_at, **payload, "note": note}
         if verdicts:
             answer["outputs"] = [
@@ -171,6 +193,10 @@ class _Review(_Decisions):
         arguments_hash: str,
         kept: str | None,
         ask: Callable[[Mapping[str, Any], Sequence[Mapping[str, Any]]], actions.Asked],
+        stops: Stops | None = None,
+        again: Callable[[Mapping[str, Any], Mapping[str, Any]], tuple[str, str] | None]
+        | None = None,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Record that a caller asked whether one action may be run for a decision of agent
         `agent_id` (`Decision.authorize_action`, spec section 13.8), and answer how the action
@@ -183,20 +209,57 @@ class _Review(_Decisions):
         under PHI mode `hash`; `kept` is None for an agent that keeps only hashes).
 
         A decision that is unknown, another organization's or another agent's is
-        `AgentNotFoundError`, one answer for all three."""
-        with self._db.session(exclusive=True) as db:
-            item = _decision(db, decision_id)
+        `AgentNotFoundError`, one answer for all three.
+
+        The stops (`stops`, ADR-0037) are read with the decision's row, under the chain's lock,
+        and `ask` judges from them: a hold or an approval committed after the caller's own read
+        is never passed. A repeat is judged again under them (`again`: the disposition and
+        reason it has now, or None for as it stands), and answered so, still with nothing
+        chained. `action_id` is a new action's id, drawn once by the caller (None: here)."""
+        claim = self.keyed("action")
+        keep = kept is not None and self.phi.mode != "hash"
+        reads = [
+            _decision_read(self._db.kind, decision_id, stops=stops),
+            _events_read([decision_id]),
+            *self._epoch_reads(),
+            *(self._note_reads() if keep else ()),
+            *self.key_reads(claim),
+        ]
+        epochs = len(reads) - 2 - (2 if keep else 0) - (1 if claim is not None else 0)
+        # The decision with its stops, its events, the epoch's mark and the facts a note needs,
+        # in the opening; the action's event, its note, the mark and its key (ADR-0037) in one
+        # write sent with its COMMIT (ADR-0038). A repeat writes its key alone.
+        with self._db.session(exclusive=True, reads=reads) as db:
+            item = _decision_found(db, db.found[0], stops=stops)
             if item is None or item["agent_id"] != agent_id:
                 raise AgentNotFoundError(f"no such decision of {agent_id}")
-            events = _events_of(db, [decision_id])[decision_id]
+            events = _events_found(db.found[1], [decision_id])[decision_id]
+            marked = db.found[2 : 2 + epochs]
+            noted = db.found[2 + epochs : 4 + epochs] if keep else []
             asked = ask(item, events)
             for action in actions.state(events):
                 same = action["name"] == asked.name and action["arguments_hash"] == arguments_hash
                 if same and (asked.name is not None or action["reason"] == asked.reason):
-                    return {**_asked(decision_id, action), "repeated": True}
-            epoch = self._mark_hash_epoch(db) if self.phi.hash_key else None
+                    answer = {**_asked(decision_id, action), "repeated": True}
+                    judged = None if again is None else again(item, action)
+                    if judged is not None:
+                        answer["disposition"], answer["reason"] = judged
+                    # Its key, if sent (ADR-0037): a repeat chains nothing, and its key's row
+                    # names the action it answered.
+                    answered = (str(action["id"]), decision_id)
+                    if claim is not None:
+                        db.commit_with(self.key_written(db, claim, answered), "")
+                        self.key_settled(db, claim, answered)
+                    if answer["disposition"] == "released":
+                        # Where it was released, for its token: the stops were read now, under
+                        # the lock, after that event (ADR-0037, section 4, point 4).
+                        answer["_release"] = _releasing(events, str(action["id"]), _now())
+                    return answer
+            epoch, mark = self._epoch_marked(db, marked)
+            action_id = action_id or actions.new_id()
+            answered = (action_id, decision_id)  # its key (ADR-0037)
             payload: dict[str, Any] = {
-                "action_id": actions.new_id(),
+                "action_id": action_id,
                 "name": asked.name,
                 "effect": asked.effect,
                 "disposition": asked.disposition,
@@ -210,20 +273,263 @@ class _Review(_Decisions):
             requester = tenancy.requester()
             if requester is not None:
                 payload["requested_by"] = requester
-            keep = kept is not None and self.phi.mode != "hash"
-            payload["note_ref"] = (
-                self._keep_note(db, decision_id, "action.proposed", kept) if keep else None
+            note_ref, note = (
+                self._note_kept(noted, decision_id, "action.proposed", kept) if keep else (None, [])
             )
-            self._append(
-                db,
-                decision_id,
-                "action.proposed",
-                self._bound(payload, item["org"]),
+            payload["note_ref"] = note_ref
+            (chained,) = self._append_many(
+                db, "action.proposed", [(decision_id, self._bound(payload, item["org"]))]
             )
+            when = None if claim is None else GUARD
+            others = [_guarded(write, when) for write in (*mark, *note)]
+            db.commit_with([*self.key_written(db, claim, answered), *others], "")
+            self.key_settled(db, claim, answered)
         if epoch is not None:  # committed: this process need not look again
             self._hash_epoch = epoch
         shown = {**payload, "id": payload["action_id"]}
-        return {**_asked(decision_id, shown), "repeated": False}
+        answer = {**_asked(decision_id, shown), "repeated": False}
+        if asked.disposition == "released":  # its releasing event, for its token
+            answer["_release"] = _place(chained, chained["created_at"])
+        return answer
+
+    def decision_agent(self, decision_id: str) -> tuple[str, str] | None:
+        """The agent and the digest a decision this request's organization may see was made
+        by; None for one that is unknown or another organization's."""
+        scope, scoped = _scope()
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                f"SELECT d.agent_id, d.agent_digest FROM decisions d WHERE d.id = ? AND {scope}",
+                (decision_id, *scoped),
+            )
+        return None if row is None else (str(row["agent_id"]), str(row["agent_digest"]))
+
+    def release_points(self, decision_id: str) -> dict[str, dict[str, Any]]:
+        """Where each action of a decision was proposed on the chain, by its id (`seq`, `hash`,
+        `at`): what a first answer's release tokens name (ADR-0037, section 4, point 4). Read
+        once its record committed, on the readers' pool."""
+        with self._db.session(exclusive=False) as db:
+            rows = db.all(
+                "SELECT seq, hash, created_at, payload FROM audit_events "
+                "WHERE decision_id = ? AND event = ? ORDER BY seq",
+                (decision_id, actions.PROPOSED),
+            )
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            action_id = json.loads(row["payload"]).get("action_id")
+            if isinstance(action_id, str):
+                found[action_id] = _place(row, row["created_at"])
+        return found
+
+    def start_action(
+        self,
+        decision_id: str,
+        action_id: str,
+        *,
+        agent_id: str,
+        stops: Stops | None,
+        may_start: Callable[[Mapping[str, Any], Mapping[str, Any]], EffectRefused | None],
+        runner: str,
+        start_id: str,
+    ) -> dict[str, Any]:
+        """Take the one start of an online action (ADR-0037, section 5), in one exclusive
+        session: its opening reads the decision with the stops (`stops`) as scalar subqueries
+        and the action's chained state, and `may_start` judges it under them (an
+        `EffectRefused`, or None); then `action.started` is chained (`runner`, the caller's
+        `Principal.id`, and who asked, bound to the decision's organization) with its key in
+        one write sent with its `COMMIT` (ADR-0038). A second start is
+        `EffectRefused` naming the first, before `may_start` judges it: a runner that retries
+        learns its first start was taken, whatever stop came after it. A decision that is
+        unknown, another organization's or another agent's, or an action it does not have, is
+        `AgentNotFoundError`."""
+        claim = self.keyed("start")
+        reads = [
+            _decision_read(self._db.kind, decision_id, stops=stops),
+            _events_read([decision_id]),
+            *self.key_reads(claim),
+        ]
+        # The decision with its stops and its events in the opening; the start's event and its
+        # key (ADR-0037) in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=reads) as db:
+            item = _decision_found(db, db.found[0], stops=stops)
+            if item is None or item["agent_id"] != agent_id:
+                raise AgentNotFoundError(f"no such action of {agent_id}")
+            events = _events_found(db.found[1], [decision_id])[decision_id]
+            action = next((a for a in actions.state(events) if a["id"] == action_id), None)
+            if action is None:
+                raise AgentNotFoundError(f"no such action of {agent_id}")
+            if action.get("start") is not None:  # whatever the stops say now: it was taken
+                first = str(action["start"]["start_id"])
+                raise EffectRefused("this action was started already", "started", start_id=first)
+            refused = may_start(item, action)
+            if refused is not None:
+                raise refused
+            answered = (start_id, decision_id)  # its key, if sent
+            payload: dict[str, Any] = {
+                "action_id": action_id,
+                "start_id": start_id,
+                "runner": runner,
+            }
+            requester = tenancy.requester()
+            if requester is not None:
+                payload["requested_by"] = requester
+            (chained,) = self._append_many(
+                db, "action.started", [(decision_id, self._bound(payload, item["org"]))]
+            )
+            db.commit_with(self.key_written(db, claim, answered), "")
+            self.key_settled(db, claim, answered)
+        return effect_answer(decision_id, actions.STARTED, payload, chained["created_at"])
+
+    def record_receipt(
+        self,
+        decision_id: str,
+        action_id: str,
+        *,
+        start_id: str,
+        outcome: str,
+        reporter: str,
+        administrator: bool,
+        receipt_id: str,
+    ) -> dict[str, Any]:
+        """Record what a started action did (ADR-0037, section 5): `done`, `failed` or
+        `unknown`, chained as `action.effected`, in one exclusive session. Its runner reports it
+        (`reporter`, the caller's `Principal.id`, is the start's `runner`); an administrator of
+        the decision's organization may record `unknown` for a start whose runner never did.
+        The same receipt again is answered as the first (`repeated`). After a runner's `done` or
+        `failed`, another outcome is `EffectRefused` (`receipt_given`); after an `unknown`, the
+        runner's `done` or `failed` is still taken: the truth replaces the guess. A start that
+        is unknown, another organization's or another action's is `AgentNotFoundError`; a
+        caller who may not report it, `AuthError` (403)."""
+        if outcome not in actions.EFFECT_OUTCOMES:
+            raise ValueError("an outcome is done, failed or unknown")
+        claim = self.keyed("receipt")
+        scope, scoped = _scope()
+        reads = [
+            Read(
+                f"SELECT d.org FROM decisions d WHERE d.id = ? AND {scope}", (decision_id, *scoped)
+            ),
+            _events_read([decision_id], kinds=(actions.STARTED, actions.EFFECTED)),
+            *self.key_reads(claim),
+        ]
+        # The decision's organization and its starts and receipts in the opening; the receipt's
+        # event and its key (ADR-0037) in one write sent with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=reads) as db:
+            if not db.found[0]:
+                raise AgentNotFoundError("no such start")
+            row = db.found[0][0]
+            events = _events_found(db.found[1], [decision_id])[decision_id]
+            start = next(
+                (
+                    e
+                    for e in events
+                    if e["event"] == actions.STARTED
+                    and e["payload"].get("start_id") == start_id
+                    and e["payload"].get("action_id") == action_id
+                ),
+                None,
+            )
+            if start is None:
+                raise AgentNotFoundError("no such start")
+            runner = start["payload"].get("runner")
+            if reporter != runner and not (administrator and outcome == "unknown"):
+                raise AuthError(
+                    "only the start's runner reports its receipt, or an administrator its "
+                    "outcome unknown",
+                    403,
+                )
+            receipts = [
+                e
+                for e in events
+                if e["event"] == actions.EFFECTED and e["payload"].get("start_id") == start_id
+            ]
+            final = next(
+                (e for e in receipts if e["payload"].get("outcome") in actions.FINAL_OUTCOMES),
+                None,
+            )
+            same = next((e for e in receipts if e["payload"].get("outcome") == outcome), None)
+            if final is not None and final is not same:
+                raise EffectRefused("this start's outcome was reported already", "receipt_given")
+            if same is not None:
+                answer = effect_answer(
+                    decision_id, actions.EFFECTED, same["payload"], same["created_at"]
+                )
+                return {**answer, "repeated": True}
+            answered = (receipt_id, decision_id)  # its key, if sent
+            payload: dict[str, Any] = {
+                "action_id": action_id,
+                "start_id": start_id,
+                "receipt_id": receipt_id,
+                "outcome": outcome,
+                "reporter": reporter,
+            }
+            requester = tenancy.requester()
+            if requester is not None:
+                payload["recorded_by"] = requester
+            (chained,) = self._append_many(
+                db, "action.effected", [(decision_id, self._bound(payload, row["org"]))]
+            )
+            db.commit_with(self.key_written(db, claim, answered), "")
+            self.key_settled(db, claim, answered)
+        answer = effect_answer(decision_id, actions.EFFECTED, payload, chained["created_at"])
+        return {**answer, "repeated": False}
+
+    def unresolved_effects(self, *, now: datetime, limit: int = UNRESOLVED_READ) -> dict[str, Any]:
+        """What has no receipt (ADR-0037, section 5), among this organization's most recent
+        `limit` events of each kind: the starts older than `UNRESOLVED_AFTER` with no receipt,
+        and the online actions released more than `UNRESOLVED_AFTER` ago with no start (a
+        runner starts one right before it runs it, within its token's minute where tokens are
+        on). A release chained before starts existed (its event's `writer` before
+        `mendari-engine/4`, as the order check reads it) is never listed: nothing then asked
+        for a start. Ids and times only, never invented: a runner that never reports leaves
+        its start here, and a release nobody ran stays listed until it leaves the events read
+        (nothing records that a runner chose not to run an action)."""
+        from mendari.core.policy import ONLINE_EFFECTS  # here: the store loads no provider
+
+        scope, scoped = _scope()
+        kinds = (actions.PROPOSED, actions.RESOLVED, actions.STARTED, actions.EFFECTED)
+        found: list[dict[str, Any]] = []
+        with self._db.session(exclusive=False) as db:
+            for kind in kinds:
+                found.extend(
+                    db.all(
+                        "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.writer "
+                        "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+                        f"WHERE e.event = ? AND {scope} ORDER BY e.seq DESC LIMIT ?",
+                        (kind, *scoped, limit),
+                    )
+                )
+        found.sort(key=lambda event: int(event["seq"]))
+        by_decision: dict[str, list[dict[str, Any]]] = {}
+        for event in found:
+            parsed = {**event, "payload": json.loads(event["payload"])}
+            by_decision.setdefault(str(event["decision_id"]), []).append(parsed)
+        older = (now - UNRESOLVED_AFTER).isoformat()
+        started, unstarted = [], []
+        for decision_id, events in by_decision.items():
+            releases = _releases(events)
+            for action in actions.state(events):
+                online = action.get("effect") in ONLINE_EFFECTS
+                if action.get("state") == "started" and str(action["start"]["started_at"]) < older:
+                    started.append(
+                        {
+                            "decision_id": decision_id,
+                            "action_id": action["id"],
+                            "start_id": action["start"]["start_id"],
+                            "started_at": action["start"]["started_at"],
+                        }
+                    )
+                elif online and action.get("disposition") == "released" and "start" not in action:
+                    release = releases.get(str(action["id"]))
+                    if release is None or _legacy(release["writer"]):
+                        continue
+                    if str(release["created_at"]) < older:
+                        unstarted.append(
+                            {
+                                "decision_id": decision_id,
+                                "action_id": action["id"],
+                                "released_at": release["created_at"],
+                            }
+                        )
+        return {"started": started, "unstarted": unstarted}
 
     def record_outcome(
         self,
@@ -249,24 +555,28 @@ class _Review(_Decisions):
             raise ReviewError("the source must be a system identifier, such as 'ehr'")
         if not recorded_by.strip():
             raise ReviewError("who records an outcome is required")
-        with self._db.session(exclusive=True) as db:
-            scope, scoped = _scope()
-            row = db.one(
-                f"SELECT review_status, agent_id, record, org FROM decisions d "
-                f"WHERE id = ? AND {scope}",
-                (decision_id, *scoped),
-            )
-            if row is None:
+        scope, scoped = _scope()
+        read = Read(
+            f"SELECT review_status, agent_id, record, org FROM decisions d "
+            f"WHERE id = ? AND {scope}",
+            (decision_id, *scoped),
+        )
+        # The decision in the opening; its outcome and the event in one write sent with its
+        # COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=[read]) as db:
+            if not db.found[0]:
                 raise ReviewError(f"unknown decision {decision_id}")
+            row = db.found[0][0]
             if row["review_status"] == "pending":
                 raise ReviewError("resolve the pending review instead of recording an outcome")
             _check_label(row["agent_id"], _record(row["record"]), final_label, labels)
-            db.all(
-                "UPDATE decisions SET observed_label = ? WHERE id = ?", (final_label, decision_id)
+            observed = Update(
+                "decisions", ("id",), ("observed_label",), ((decision_id, final_label),)
             )
             payload = {"final_label": final_label, "source": source, "recorded_by": recorded_by}
             chained = self._bound(payload, row["org"])
             self._append(db, decision_id, "outcome.recorded", chained)
+            db.commit_with([observed], "")
 
     def pending_reviews(
         self,
@@ -336,6 +646,15 @@ class _Review(_Decisions):
         return items
 
 
+# What a review's resolution sets on its decision (`decisions`), in order after its id.
+_RESOLVED = ("review_status", "final_label", "human_override", "reviewer", "resolved_at")
+
+
+def _guarded(write: Write, when: When) -> Write:
+    """A write of a keyed site's list, conditioned on its guard (`when`; None: no key)."""
+    return write if when is None else replace(write, when=when)
+
+
 def _verdicts(decision_id: str, held: Sequence[str], texts: Any) -> dict[str, str]:
     """The verdict a review gives each held text (`released` or `withheld`), by the output's
     name, in the order held. `ReviewError` unless `texts` names exactly the held texts, each
@@ -386,6 +705,44 @@ def _asked(decision_id: str, action: Mapping[str, Any]) -> dict[str, Any]:
             for key in ("name", "effect", "disposition", "reason", "arguments_hash")
         },
     }
+
+
+def _place(event: Mapping[str, Any], at: Any) -> dict[str, Any]:
+    """An event's place on the chain as a release token names it (`rel`), and its time."""
+    return {"seq": int(event["seq"]), "hash": str(event["hash"]), "at": str(at)}
+
+
+def _releases(events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """The event that released each action of a decision (its proposal, or the review that
+    released it), by the action's id: the last one, as `_releasing` reads it."""
+    found: dict[str, Mapping[str, Any]] = {}
+    for event in events:
+        payload = event.get("payload")
+        if not isinstance(payload, Mapping) or event.get("event") not in (
+            actions.PROPOSED,
+            actions.RESOLVED,
+        ):
+            continue
+        if payload.get("disposition") == "released" and isinstance(payload.get("action_id"), str):
+            found[payload["action_id"]] = event
+    return found
+
+
+def _releasing(events: Sequence[Mapping[str, Any]], action_id: str, now: str) -> dict[str, Any]:
+    """The event that released an action (its proposal, or the review that released it), at
+    `now`: a repeated ask's token is made from the time its stops were read under the lock."""
+    found = None
+    for event in events:
+        payload = event.get("payload")
+        if not isinstance(payload, Mapping) or payload.get("action_id") != action_id:
+            continue
+        kind = event.get("event")
+        if kind in (actions.PROPOSED, actions.RESOLVED) and payload.get("disposition") == (
+            "released"
+        ):
+            found = event
+    assert found is not None, "a released action has the event that released it"
+    return _place(found, now)
 
 
 _REVEALED_AT_ONCE = 500  # the decisions `labelled` opens the inputs of in one statement

@@ -45,9 +45,26 @@ carried it, or, before the session has its connection, the one that thread is op
 connection is known by the thread that holds it, since the pool can hand it to another thread
 the moment it is back, before the session that returned it has ended.
 
+**What runs under the lock** is recorded statement by statement (`Statement`), from the text
+and the parameters psycopg is given (`Cursor.execute`, inside a pipeline or not) and the rows it
+hands back (`fetchall`, `fetchone`, `fetchmany`): each statement's **shape**, its verb and its
+tables (`shape`: `SELECT store_files`, `UPSERT usage_ledger`, `WRITE decisions,audit_events`
+for a data-modifying `WITH`, `SCHEMA` for a script that makes or changes the schema), how many
+parameters it carried and their bytes (`value_bytes`: a value's own size, not its encoding on
+the wire), and how many rows it returned. An exclusive session sums them (`parameters`,
+`param_bytes`, `rows`), keeps the most parameters one statement carried (`most_parameters`),
+and counts its shapes (`shapes`). The rows its opening returned are kept apart
+(`opening_rows`): they too come back after the lock is granted. These are rows returned, not
+data read: the opening returns its stamps row even when its read finds nothing, and a
+`commit_with` returns its count. A store's open that made or changed its schema is told apart
+from one that only read it (`schema`): its key ends with `[open: schema]`, not `[open]`.
+
 Times are `time.perf_counter()` readings taken in this process: `queued_s` is the wait for a
 connection of the pool, `lock_wait_s` the round trip that took the lock, `held_s` from that
-answer to the commit's.
+answer to the commit's. `opening_read_s` is the time the opening's read took once the lock was
+granted: as the server stamped it, where the opening stamps `read`; otherwise the opening's
+round trip less the server's wait for the lock (`granted - arrived`), which bounds it from
+above (the read and the trip's network).
 
 `install()` puts the counter in place for the process and `uninstall()` takes it away; the
 ratchet (`tests/lock_ratchet.py`), a test's own window (`RoundTrips.measure`) and the
@@ -56,12 +73,17 @@ benchmark's server (`scripts/bench_chain.py`) share the one installed.
 
 from __future__ import annotations
 
+import json
+import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+import weakref
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from decimal import Decimal
 from types import FrameType
 from typing import Any
 
@@ -72,9 +94,14 @@ from mendari.core import db as db_module
 from mendari.core.db import PostgresBackend
 
 EXCLUSIVE, SHARED, SNAPSHOT, PING, OPEN = "exclusive", "shared", "snapshot", "ping", "open"
+UNCHAINED = "unchained"  # `Backend.unchained` (ADR-0038): no lock of the chain's
 # What a site's key ends with when the session is a store's open: the same function may also
-# open sessions of its own.
+# open sessions of its own. An open that made or changed the schema (a new database, a
+# migration) has a key of its own: a cold start of a current schema is held apart from it.
 OPEN_SUFFIX = " [open]"
+OPEN_SCHEMA_SUFFIX = " [open: schema]"
+# A statement's shape when it makes or changes the schema (`shape`).
+SCHEMA = "SCHEMA"
 _OPENING, _STATEMENTS, _CLOSING = 0, 1, 2
 # Frames that are the machinery between the function that opened a session and the backend:
 # this module, `contextlib`, the database layer, and the suite's own wrapper of the backend's
@@ -82,11 +109,111 @@ _OPENING, _STATEMENTS, _CLOSING = 0, 1, 2
 _NOT_A_SITE = {__name__, "contextlib", "mendari.core.db", "tests.conftest"}
 
 
+_SCHEMA_VERBS = frozenset(
+    {"CREATE", "ALTER", "DROP", "TRUNCATE", "GRANT", "REVOKE", "COMMENT", "DO"}
+)
+# What a statement carries before its own text: a transaction's start, and the bounds sent with
+# a statement in its round trip (`PostgresSession.carry`, `Bounds.changing`).
+_CARRIED = ("SET ", "BEGIN", "START TRANSACTION")
+_NAME = r"([A-Za-z_][A-Za-z0-9_$.]*)\b"
+# A table read: a name after FROM or JOIN that is not a function's (`clock_timestamp()`).
+_READ = re.compile(rf"\b(?:FROM|JOIN)\s+{_NAME}(?!\s*\()", re.IGNORECASE)
+# A table written: `INSERT INTO t`, `UPDATE [ONLY] t [[AS] alias] SET`, `DELETE FROM [ONLY] t`.
+_ALIAS = r"(?:\s+(?:AS\s+)?(?!SET\b)[A-Za-z_][A-Za-z0-9_]*)?"
+_WRITTEN = re.compile(
+    rf"\b(?:INSERT\s+INTO\s+{_NAME}|UPDATE\s+(?:ONLY\s+)?{_NAME}{_ALIAS}\s+SET\b"
+    rf"|DELETE\s+FROM\s+(?:ONLY\s+)?{_NAME})",
+    re.IGNORECASE,
+)
+
+
+def _unique(names: list[str]) -> list[str]:
+    seen: list[str] = []
+    for name in names:
+        if name.lower() not in seen:
+            seen.append(name.lower())
+    return seen
+
+
+def shape(sql: str) -> str:
+    """A statement's verb and tables, as the ratchet keeps them: `SELECT t1,t2`, `SELECT FOR
+    UPDATE t` (a read that locks its rows), `INSERT t`, `UPSERT t` (an insert with `ON
+    CONFLICT`), `UPDATE t`, `DELETE t`, `WRITE t1,t2` (a data-modifying `WITH`: the tables it
+    writes, in order), `SCHEMA` (a script that makes or changes the schema), or else its first
+    word. The bounds a statement carries before its own text (`SET`, `BEGIN`) are not its
+    shape."""
+    text = " ".join(sql.split())
+    parts = [part.strip() for part in text.split(";") if part.strip()]
+    own = [part for part in parts if not part.upper().startswith(_CARRIED)] or parts or [""]
+    first = own[0]
+    verb = first.split(" ", 1)[0].upper()
+    if verb in _SCHEMA_VERBS:
+        return SCHEMA
+    upper = f" {first.upper()} "
+    written = _unique([next(name for name in found if name) for found in _WRITTEN.findall(first)])
+    if verb == "WITH" and written:
+        return f"WRITE {','.join(written)}"
+    if verb in ("INSERT", "UPDATE", "DELETE"):
+        kind = "UPSERT" if verb == "INSERT" and " ON CONFLICT " in upper else verb
+        return f"{kind} {','.join(written[:1])}".strip()
+    if verb in ("SELECT", "WITH", "VALUES", "TABLE"):
+        locks = any(f" FOR {how} " in upper for how in ("UPDATE", "NO KEY UPDATE", "SHARE"))
+        locks = locks or any(upper.rstrip().endswith(f" FOR {how}") for how in ("UPDATE", "SHARE"))
+        tables = ",".join(_unique(_READ.findall(first)))
+        return f"SELECT{' FOR UPDATE' if locks else ''} {tables}".strip()
+    return verb
+
+
+def value_bytes(value: Any) -> int:
+    """A parameter's own size: bytes as they are, text in UTF-8, a number as it is written, an
+    array its elements', JSON as it is written (psycopg's `Json` and `Jsonb`), nothing for NULL:
+    what a statement carries of the data, not its encoding on the wire."""
+    if value is None:
+        return 0
+    if isinstance(value, bytes | bytearray):
+        return len(value)
+    if isinstance(value, memoryview):
+        return value.nbytes
+    if isinstance(value, str):
+        return len(value.encode("utf-8", "surrogatepass"))
+    if isinstance(value, bool):
+        return 1
+    if isinstance(value, int | float | Decimal):
+        return len(str(value))
+    if isinstance(value, list | tuple):
+        return sum(value_bytes(item) for item in value)
+    wrapped = getattr(value, "obj", None)  # psycopg's Json and Jsonb
+    if wrapped is not None:
+        return len(json.dumps(wrapped, default=str).encode())
+    return len(str(value).encode())
+
+
+def parameters_of(params: Any) -> tuple[int, int]:
+    """How many parameters a statement carried, and their bytes (`value_bytes`)."""
+    if params is None:
+        return 0, 0
+    values = list(params.values()) if isinstance(params, Mapping) else list(params)
+    return len(values), sum(value_bytes(value) for value in values)
+
+
+@dataclass
+class Statement:
+    """One statement a session sent, as the counter saw it: its shape, its parameters and their
+    bytes, whether it ran between the opening and the commit, and the rows the caller fetched
+    of it."""
+
+    shape: str
+    parameters: int
+    param_bytes: int
+    under_lock: bool
+    rows: int = 0
+
+
 @dataclass
 class SessionTrips:
     """One session of the backend, as it went to the database."""
 
-    kind: str  # EXCLUSIVE, SHARED, SNAPSHOT, PING or OPEN
+    kind: str  # EXCLUSIVE, SHARED, SNAPSHOT, UNCHAINED, PING or OPEN
     site: str  # the function that opened it: "module:qualified name"
     exclusive: bool  # serialised with every other exclusive session: it took the chain's lock
     opening: int = 0
@@ -102,6 +229,17 @@ class SessionTrips:
     lock_answered: float = 0.0  # and answered: the lock is held from here
     released: float = 0.0  # the commit (or rollback) answered: the lock is free
     done: float = 0.0
+    # What ran between the opening and the commit (`Statement`), summed.
+    shapes: Counter[str] = field(default_factory=Counter)
+    parameters: int = 0
+    most_parameters: int = 0  # the most one statement carried
+    param_bytes: int = 0
+    rows: int = 0
+    opening_rows: int = 0  # the rows the opening returned (its stamps row too), after the grant
+    # Whether a store's open made or changed the schema (a statement of shape `SCHEMA`).
+    schema: bool = False
+    # The server's stamps of the opening (`granted`, `arrived`, and `read` where it gives one).
+    stamps: dict[str, float] = field(default_factory=dict)
     _last_answered: float = field(default=0.0, repr=False)
     _phase: int = field(default=_OPENING, repr=False)
     _outer: SessionTrips | None = field(default=None, repr=False)
@@ -119,8 +257,43 @@ class SessionTrips:
 
     @property
     def key(self) -> str:
-        """What the ratchet's baseline names it by."""
-        return self.site + (OPEN_SUFFIX if self.kind == OPEN else "")
+        """What the ratchet's baselines name it by: a store's open apart, and an open that made
+        or changed the schema apart from one that only read it."""
+        if self.kind != OPEN:
+            return self.site
+        return self.site + (OPEN_SCHEMA_SUFFIX if self.schema else OPEN_SUFFIX)
+
+    @property
+    def rows_under_lock(self) -> int:
+        """The rows its statements returned while it held the lock, its opening's and its
+        statements': rows returned, not data read (the opening returns its stamps row even when
+        its read finds nothing, and a `commit_with` its count)."""
+        return self.opening_rows + self.rows
+
+    @property
+    def opening_read_s(self) -> float | None:
+        """How long the opening's read took once the lock was granted: the server's `read -
+        granted` where the opening stamps `read`; else, for an opening that read, its round trip
+        less the server's wait for the lock (`granted - arrived`), which bounds it from above;
+        None for a session with no opening read."""
+        granted, arrived = self.stamps.get("granted"), self.stamps.get("arrived")
+        if granted is None or not (self.exclusive and self.entered):
+            return None
+        read = self.stamps.get("read")
+        if read is not None:
+            return max(0.0, read - granted)
+        if arrived is None:
+            return None
+        return max(0.0, (self.lock_answered - self.lock_sent) - (granted - arrived))
+
+    def ran(self, statement: Statement) -> None:
+        """A statement it sent between its opening and its commit."""
+        self.shapes[statement.shape] += 1
+        self.parameters += statement.parameters
+        self.most_parameters = max(self.most_parameters, statement.parameters)
+        self.param_bytes += statement.param_bytes
+        if statement.shape == SCHEMA:
+            self.schema = True
 
     @property
     def queued_s(self) -> float:
@@ -187,6 +360,10 @@ class RoundTrips:
         self.sites: dict[str, int] = {}
         # The statements queued in each pipeline under way: (thread, connection) -> statements.
         self._pipelines: dict[tuple[int, int], list[str]] = {}
+        # The statement each cursor last ran, and its session: the rows it returns are its.
+        self._cursors: weakref.WeakKeyDictionary[Any, tuple[SessionTrips, Statement]] = (
+            weakref.WeakKeyDictionary()
+        )
 
     @contextmanager
     def measure(self) -> Iterator[Measured]:
@@ -317,6 +494,41 @@ class RoundTrips:
         with self._guard:
             self.connections += 1
 
+    def _session_of(self, connection: Any) -> SessionTrips | None:
+        """The session the statement this thread sends on `connection` belongs to (`_trip`)."""
+        session = self._by_connection.get((threading.get_ident(), id(connection)))
+        if session is None:
+            session = getattr(self._local, "opening", None)
+        return session
+
+    def _executed(self, connection: Any, cursor: Any, sql: str, params: Any) -> None:
+        """A statement given to psycopg on `connection` through `cursor`: what it is, recorded
+        for its session if it ran between the opening and the commit, and kept by its cursor so
+        that the rows it returns are counted where they belong (the opening's read, or the
+        statements). A `COMMIT` or `ROLLBACK` is neither."""
+        session = self._session_of(connection)
+        if session is None or _ends(sql) or session._phase == _CLOSING:
+            return
+        count, size = parameters_of(params)
+        under_lock = session._phase == _STATEMENTS
+        statement = Statement(shape(sql), count, size, under_lock)
+        if under_lock:
+            session.ran(statement)
+        with self._guard:
+            self._cursors[cursor] = (session, statement)
+
+    def _fetched(self, cursor: Any, rows: int) -> None:
+        with self._guard:
+            found = self._cursors.get(cursor)
+        if found is None or not rows:
+            return
+        session, statement = found
+        statement.rows += rows
+        if statement.under_lock:
+            session.rows += rows
+        else:
+            session.opening_rows += rows
+
 
 def _ends(statement: str) -> bool:
     """Whether a statement ends its transaction: `COMMIT` or `ROLLBACK`."""
@@ -428,18 +640,35 @@ def _wrap_wire(counter: RoundTrips) -> None:
     execute = vars(psycopg.Cursor)["execute"]
 
     def counted_execute(self: Any, query: Any, *args: Any, **kwargs: Any) -> Any:
+        text = query.decode() if isinstance(query, bytes) else str(query)
         if self._conn._pipeline is not None:
-            text = query.decode() if isinstance(query, bytes) else str(query)
             counter._pipelined(self._conn.pgconn, text)
+        params = args[0] if args else kwargs.get("params")
+        counter._executed(self._conn.pgconn, self, text, params)
         return execute(self, query, *args, **kwargs)
+
+    def fetched(name: str, rows_of: Callable[[Any], int]) -> None:
+        """The rows a cursor hands back, added to the statement it ran (`_fetched`)."""
+        fetch = vars(psycopg.Cursor)[name]
+
+        def counted_fetch(self: Any, *args: Any, **kwargs: Any) -> Any:
+            got = fetch(self, *args, **kwargs)
+            counter._fetched(self, rows_of(got))
+            return got
+
+        _replace(psycopg.Cursor, name, counted_fetch)
 
     _replace(psycopg.Connection, "pipeline", counted_pipeline)
     _replace(psycopg.Cursor, "execute", counted_execute)
+    fetched("fetchall", len)
+    fetched("fetchmany", len)
+    fetched("fetchone", lambda row: 0 if row is None else 1)
 
 
 def _wrap_backend(counter: RoundTrips) -> None:
     session = PostgresBackend.session
     snapshot = PostgresBackend.snapshot
+    unchained = PostgresBackend.unchained
     ping = PostgresBackend.ping
     open_backend = PostgresBackend.__init__
     check_baseline = db_module.check_baseline
@@ -449,9 +678,21 @@ def _wrap_backend(counter: RoundTrips) -> None:
         counted = counter._ask(kind, exclusive=exclusive)
         try:
             with opened() as db:
+                stamps = getattr(db, "opened", None) or {}
+                counted.stamps = {
+                    name: float(stamps[name])
+                    for name in ("granted", "arrived", "read")
+                    if stamps.get(name) is not None
+                }
                 counter._enter(counted, db.connection.pgconn)
                 try:
                     yield db
+                    # What a converted session laid out and did not write is written as its
+                    # block ends (`Session._flushed`): a statement under the lock, counted as
+                    # the caller's, not as the session's closing.
+                    flushed = getattr(db, "_flushed", None)
+                    if flushed is not None:
+                        flushed()
                 finally:
                     counter._leave(counted)
         finally:
@@ -466,6 +707,10 @@ def _wrap_backend(counter: RoundTrips) -> None:
     @contextmanager
     def counted_snapshot(self: PostgresBackend, **kwargs: Any) -> Iterator[Any]:
         yield from in_session(SNAPSHOT, False, lambda: snapshot(self, **kwargs))
+
+    @contextmanager
+    def counted_unchained(self: PostgresBackend, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        yield from in_session(UNCHAINED, False, lambda: unchained(self, *args, **kwargs))
 
     def counted_ping(self: PostgresBackend, *args: Any, **kwargs: Any) -> Any:
         counted = counter._ask(PING, exclusive=False)
@@ -493,6 +738,7 @@ def _wrap_backend(counter: RoundTrips) -> None:
 
     _replace(PostgresBackend, "session", counted_session)
     _replace(PostgresBackend, "snapshot", counted_snapshot)
+    _replace(PostgresBackend, "unchained", counted_unchained)
     _replace(PostgresBackend, "ping", counted_ping)
     _replace(PostgresBackend, "__init__", counted_open)
     _replace(db_module, "check_baseline", counted_check)

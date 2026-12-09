@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from mendari.core import actions, clock, tenancy
+from mendari.core import actions, clock, idempotency, tenancy
 from mendari.core.audit._base import _canonical, _now, _record, _scope, _sha_of_canonical
 from mendari.core.audit._chain import _chainable, _hashed, _held
-from mendari.core.audit._notes import _Notes
+from mendari.core.audit._replay import _Replays
 from mendari.core.audit._schema import (
+    _APPEND_BATCH,
     _PRIORITY_ORDER,
     _REVIEWABLE,
     ENGINE_SCHEMA,
@@ -24,9 +27,28 @@ from mendari.core.audit._schema import (
     TEXT_RESOLVED,
 )
 from mendari.core.audit._usage import usage_rows
-from mendari.core.audit._write import Prepared, Written, inserts, opening_read
+from mendari.core.audit._write import (
+    Prepared,
+    Stops,
+    StopsMoved,
+    Written,
+    inserts,
+    opening_read,
+    stop_reads,
+)
+from mendari.core.db import (
+    GUARD,
+    Read,
+    Write,
+    chain_head,
+    head_of,
+    keep_head,
+    read_back,
+    repeatable,
+    unique_violation,
+    wrote,
+)
 from mendari.core.db import Session as _Session
-from mendari.core.db import head_of, keep_head, read_back, repeatable, unique_violation, wrote
 from mendari.core.nesting import NOT_SHOWN, TOO_DEEP, shown, too_deep
 from mendari.core.phi import key_id
 from mendari.core.query import Atom, Page, Query, Within
@@ -36,7 +58,7 @@ if TYPE_CHECKING:
     from mendari.core.decision import DecisionResult
 
 
-class _Decisions(_Notes):
+class _Decisions(_Replays):
     def chain_input_reads(self, org: str, decision_ids: Sequence[str], *, reader: str) -> int:
         """One `input.read` by `reader` for each of `org`'s decisions whose input a run of a
         sealed copy opened: a version decided over the improvement dataset (LP-20i), whose cases
@@ -47,21 +69,23 @@ class _Decisions(_Notes):
         ids = list(dict.fromkeys(str(decision_id) for decision_id in decision_ids))
         if not ids:
             return 0
-        marks = ", ".join("?" for _ in ids)
-        with self._db.session(exclusive=True) as db:
-            kept = {
-                row["id"]
-                for row in db.all(
-                    f"SELECT id FROM decisions WHERE org = ? AND id IN ({marks})", [org, *ids]
-                )
-            }
-            entries = [
-                (decision_id, self._bound({"reader": reader}, org))
-                for decision_id in ids
-                if decision_id in kept
-            ]
-            self._append_many(db, "input.read", entries)
-        return len(entries)
+        chained = 0
+        # A part at a time (`_APPEND_BATCH`): which are kept, in the opening; their reads in one
+        # write sent with its COMMIT (ADR-0038).
+        for start in range(0, len(ids), _APPEND_BATCH):
+            part = ids[start : start + _APPEND_BATCH]
+            marks = ", ".join("?" for _ in part)
+            read = Read(f"SELECT id FROM decisions WHERE org = ? AND id IN ({marks})", (org, *part))
+            with self._db.session(exclusive=True, reads=[read]) as db:
+                kept = {row["id"] for row in db.found[0]}
+                entries = [
+                    (decision_id, self._bound({"reader": reader}, org))
+                    for decision_id in part
+                    if decision_id in kept
+                ]
+                self._append_many(db, "input.read", entries)
+            chained += len(entries)
+        return chained
 
     # -- writes ---------------------------------------------------------------------------
 
@@ -71,6 +95,7 @@ class _Decisions(_Notes):
         inputs: Mapping[str, Any],
         *,
         store_input: Literal["full", "hash"] = "full",
+        stops: Stops | None = None,
     ) -> None:
         """Keep a decision and chain its digest. The input, and each answer's evidence (which can
         quote it: a lab value and its date), stay in the record only under PHI mode `off` with an
@@ -93,14 +118,25 @@ class _Decisions(_Notes):
         `COMMIT` (`_write`), so the lock is held for that round trip. A try that meets the
         decision an earlier try recorded (a unique key's refusal of its `decisions` row, the
         stored record the same) is answered as recorded (`_recorded_already`); any other
-        refusal, or one whose record cannot be read back, is raised as it is."""
+        refusal, or one whose record cannot be read back, is raised as it is.
+
+        `stops` (ADR-0037, section 1) are what the decision was decided under that its write
+        reads again under the lock, each where it can change what is written (`Stops`): one
+        found moved writes nothing and raises `StopsMoved`, for the decision to be rebuilt
+        under it, unless this try meets its own earlier commit first (a cut `COMMIT` that
+        committed): then it is answered as recorded, as it was decided before the stop."""
         prepared = self._prepared(result, inputs, store_input=store_input)
         epoch = self._unremembered_epoch()
         marking = self._marking(epoch)
-        reads = self._opening_read([prepared], epoch)
+        reads = self._opening_read([prepared], epoch, stops)
         try:
             with self._db.session(exclusive=True, reads=reads) as db:
-                written = self._write(db, [prepared], epoch=epoch, marking=marking)
+                written = self._write(db, [prepared], epoch=epoch, marking=marking, stops=stops)
+        except StopsMoved:
+            if not self._recorded_already(prepared):
+                raise
+            wrote()  # its own earlier commit, found first: it was recorded before the stop
+            return
         except Exception as error:
             if not (unique_violation(error, "decisions") and self._recorded_already(prepared)):
                 raise
@@ -224,7 +260,7 @@ class _Decisions(_Notes):
 
     def _unremembered_epoch(self) -> str | None:
         """The input hash key's id, while this process has not seen its epoch marked
-        (`_mark_hash_epoch`); None without a key, or once it has."""
+        (`_epoch_marked`); None without a key, or once it has."""
         if not self.phi.hash_key:
             return None
         current = key_id(self.phi.hash_key)
@@ -241,14 +277,18 @@ class _Decisions(_Notes):
         _chainable([(KEYS_CHAIN, kind, payload)])
         return kind, _canonical(payload)
 
-    def _opening_read(self, prepared: Sequence[Prepared], epoch: str | None) -> str:
+    def _opening_read(
+        self, prepared: Sequence[Prepared], epoch: str | None, stops: Stops | None = None
+    ) -> str:
         """The read the lock of a write of `prepared` carries (`_write`, ADR-0033): the chain's
-        head, and each fact the write depends on, only where today's record reads it."""
+        head, and each fact the write depends on, only where today's record reads it, its
+        stops among them (ADR-0037)."""
         return opening_read(
             self._db.kind,
             protected=self.protected is None and any(p.plaintext for p in prepared),
             retired=key_id(self.phi.key) if any(p.sealing for p in prepared) else None,
             epoch=epoch,
+            stops=stops if stops is not None and stops.read else None,
         )
 
     def _write(
@@ -258,6 +298,7 @@ class _Decisions(_Notes):
         *,
         epoch: str | None,
         marking: tuple[str, str] | None,
+        stops: Stops | None = None,
     ) -> Written:
         """Write `prepared` as the session's last step (ADR-0033), from what its opening read
         found (`_opening_read`), with no other round trip: a fact that refuses the write raises
@@ -266,7 +307,9 @@ class _Decisions(_Notes):
         every event is hashed in order after the head, from the canonical payloads made before
         the lock; and one statement writes every row, the chained ones in one list in chain
         order, sent with `COMMIT` (`Session.commit_with`). A list of one for now: a later form
-        changes how it is sent and how many it takes, never what it writes."""
+        changes how it is sent and how many it takes, never what it writes. A stop the opening
+        read found moved (`_stops_moved`, compared with the time the write chains) raises
+        `StopsMoved` before anything is sent."""
         opened = db.opened
         if opened is None:
             raise RuntimeError("a record is written in a session whose lock carried its read")
@@ -275,10 +318,14 @@ class _Decisions(_Notes):
         if any(p.sealing for p in prepared) and opened.get("retired"):
             raise self._retired()
         head, created_at = head_of(opened, "audit_events")
+        if stops is not None and stops.read:
+            moved = _stops_moved(opened, stops, created_at)
+            if moved is not None:
+                raise moved
         listed: list[tuple[str, str, Any]] = []
         settings: list[tuple[str, str]] = []
         if epoch is not None and marking is not None and not opened.get("epoch_marked"):
-            # Under the lock nothing else writes this row (`_mark_hash_epoch` alone does): a
+            # Under the lock nothing else writes this row (`_epoch_marked` alone does): a
             # plain insert, whose conflict would be an error that rolls the record back.
             settings.append((HASH_EPOCH + epoch, _now()))
             listed.append((KEYS_CHAIN, *marking))
@@ -286,12 +333,29 @@ class _Decisions(_Notes):
             listed.extend((each.id, kind, body) for kind, body in each.events)
         _held(db)
         chained = _hashed(listed, head, created_at)
-        # The usage's day, read under the lock as `_add_usage` reads it.
+        # The usage's day, read under the lock as `usage_insert` reads it.
         day = clock.today().isoformat()
-        written = inserts(
+        written: tuple[Write, ...] = inserts(
             prepared, chained, day=day, settings=settings, writer=ENGINE_SCHEMA.version
         )
+        # A decision made under an idempotency key commits its key with it (ADR-0037, section
+        # 2, point 5): the key's row, set `committed` where this claimant's generation still
+        # holds, is the list's guard, and every row but the usage is conditioned on it. A
+        # claimant taken over writes nothing but what it used, and is answered as the key's row
+        # stands (`ClaimFenced`).
+        claim = idempotency.claimed("decision") if len(prepared) == 1 else None
+        if claim is not None and not claim.in_write:
+            guarded = tuple(
+                write if write.table == "usage_ledger" else replace(write, when=GUARD)
+                for write in written
+            )
+            written = (*claim.guard(), *guarded)
         db.commit_with(written, "")
+        if claim is not None and not claim.in_write:
+            if db.fenced:
+                claim.fenced = True
+                raise idempotency.ClaimFenced("this request's key was taken over")
+            claim.committed = True
         keep_head(db, "audit_events", chained[-1][5], created_at)
         return Written(inserts=written, epoch=epoch)
 
@@ -446,26 +510,29 @@ class _Decisions(_Notes):
             for decision_id in held:
                 reads.setdefault(decision_id, [])
         chained: list[dict[str, Any]] = []
-        if reads:
-            marks = ", ".join("?" for _ in reads)
-            with repeatable(), self._db.session(exclusive=True) as db:
-                orgs = {
-                    row["id"]: row["org"]
-                    for row in db.all(
-                        f"SELECT id, org FROM decisions WHERE id IN ({marks})", list(reads)
-                    )
-                }
+        listed = list(reads)
+        # A part at a time (`_APPEND_BATCH`): their organizations in the opening; the reads in
+        # one write sent with its COMMIT (ADR-0038).
+        for start in range(0, len(listed), _APPEND_BATCH):
+            part = listed[start : start + _APPEND_BATCH]
+            marks = ", ".join("?" for _ in part)
+            read = Read(f"SELECT id, org FROM decisions WHERE id IN ({marks})", tuple(part))
+            with repeatable(), self._db.session(exclusive=True, reads=[read]) as db:
+                orgs = {row["id"]: row["org"] for row in db.found[0]}
                 entries = [
                     (
                         decision_id,
                         self._bound(
-                            {"reader": reader, **({"notes": named} if named else {})},
+                            {
+                                "reader": reader,
+                                **({"notes": reads[decision_id]} if reads[decision_id] else {}),
+                            },
                             orgs.get(decision_id),
                         ),
                     )
-                    for decision_id, named in reads.items()
+                    for decision_id in part
                 ]
-                chained = self._append_many(db, "input.read", entries)
+                chained += self._append_many(db, "input.read", entries)
         for item in items:
             decision_id = str(item[id_key])
             if decision_id in reads:  # shown to a reader, and chained (`input.read`)
@@ -653,11 +720,83 @@ class _Decisions(_Notes):
             after = page[-1]["seq"]
 
 
+def _stops_moved(opened: Mapping[str, Any], stops: Stops, created_at: str) -> StopsMoved | None:
+    """What the opening read found of `stops` that the decision was not decided under, or None
+    (ADR-0037, section 1): a hold in force that covers it; its registry approval no longer in
+    force; its risk approval no longer the one in force (revoked, replaced, or expired by
+    `created_at`, the very time the write chains, `clock.chain_timestamp`, not the
+    database's)."""
+    hold = opened.get("stop_hold") if stops.hold else None
+    unvouched = stops.registry and not opened.get("stop_registry")
+    approval_moved, approval_id = False, None
+    if stops.approval:
+        found, expires = opened.get("stop_approval"), opened.get("stop_approval_expires")
+        if found is not None and _instant(str(expires)) <= _instant(created_at):
+            found = None  # the one that expires last has: none is in force when it chains
+        approval_id = None if found is None else str(found)
+        approval_moved = approval_id != stops.approval_id
+    if hold is None and not unvouched and not approval_moved:
+        return None
+    return StopsMoved(
+        hold=None if hold is None else str(hold),
+        unvouched=unvouched,
+        approval_moved=approval_moved,
+        approval_id=approval_id,
+    )
+
+
+def _instant(stored: str) -> datetime:
+    """A stored time as an instant; one with no offset is UTC (an approval's expiry as given)."""
+    instant = datetime.fromisoformat(stored)
+    return instant if instant.utcoffset() is not None else instant.replace(tzinfo=UTC)
+
+
 def _decision(db: _Session, decision_id: str) -> dict[str, Any] | None:
-    """One decision row (parsed), if this request's organization may see it."""
+    """One decision row (parsed), if this request's organization may see it, read in `db`."""
+    read = _decision_read(db.kind, decision_id)
+    return _decision_found(db, db.all(read.sql, read.params))
+
+
+def _decision_read(kind: str, decision_id: str, *, stops: Stops | None = None) -> Read:
+    """One decision's read, scoped to this request's organization, as a converted session's
+    opening carries it (ADR-0038), on a database of `kind`: the row, with the stops in force
+    where asked for; the chain's head is the opening's own. Its rows go to `_decision_found`."""
     scope, scoped = _scope()
-    row = db.one(f"SELECT * FROM decisions d WHERE id = ? AND {scope}", (decision_id, *scoped))
-    return None if row is None else _row(row)
+    reads = stop_reads(stops, kind) if stops is not None else []
+    facts = "".join(f", {read}" for read in reads)
+    return Read(
+        f"SELECT d.*{facts} FROM decisions d WHERE d.id = ? AND {scope}", (decision_id, *scoped)
+    )
+
+
+def _decision_found(
+    db: _Session, rows: Sequence[Mapping[str, Any]], *, stops: Stops | None = None
+) -> dict[str, Any] | None:
+    """The decision `_decision_read` read (`rows`), parsed (`_row`); None where this request's
+    organization may not see it. Where a risk approval is read, its expiry is judged against
+    the very time the session's next event chains (ADR-0037, section 1, point 1:
+    `stop_chained_at`), from the head its opening read (`chain_head`), not the engine's
+    clock."""
+    if not rows:
+        return None
+    item = _row(rows[0])
+    if stops is not None and stops.approval:
+        item["stop_chained_at"] = chain_head(db, "audit_events")[1]
+    return item
+
+
+def _events_read(decision_ids: Sequence[str], *, kinds: Sequence[str] | None = None) -> Read:
+    """`_events_of`'s read, for an opening to carry (ADR-0038); its rows go to
+    `_events_found`."""
+    scope, scoped = _scope()
+    marks = ", ".join("?" for _ in decision_ids)
+    only = f" AND e.event IN ({', '.join('?' for _ in kinds)})" if kinds else ""
+    return Read(
+        "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.prev_hash, e.hash "
+        "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
+        f"WHERE e.decision_id IN ({marks}){only} AND {scope} ORDER BY e.seq",
+        (*decision_ids, *(kinds or ()), *scoped),
+    )
 
 
 def _events_of(
@@ -665,15 +804,14 @@ def _events_of(
 ) -> dict[str, list[dict[str, Any]]]:
     """The events of these decisions, by decision, in chain order; scoped through the decision,
     so another organization's decisions come back empty. With `kinds`, only events of those."""
-    scope, scoped = _scope()
-    marks = ", ".join("?" for _ in decision_ids)
-    only = f" AND e.event IN ({', '.join('?' for _ in kinds)})" if kinds else ""
-    rows = db.all(
-        "SELECT e.seq, e.decision_id, e.event, e.payload, e.created_at, e.prev_hash, e.hash "
-        "FROM audit_events e JOIN decisions d ON d.id = e.decision_id "
-        f"WHERE e.decision_id IN ({marks}){only} AND {scope} ORDER BY e.seq",
-        (*decision_ids, *(kinds or ()), *scoped),
-    )
+    read = _events_read(decision_ids, kinds=kinds)
+    return _events_found(db.all(read.sql, read.params), decision_ids)
+
+
+def _events_found(
+    rows: Sequence[Mapping[str, Any]], decision_ids: Sequence[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The events `_events_read` read (`rows`), by decision, in chain order."""
     found: dict[str, list[dict[str, Any]]] = {decision_id: [] for decision_id in decision_ids}
     for row in rows:
         event = {k: v for k, v in row.items() if k != "decision_id"}

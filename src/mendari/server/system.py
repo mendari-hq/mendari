@@ -188,6 +188,14 @@ class Deployment:
     # stands (`today`: listed, done, claimed) and how the last day before it ended (`ended`:
     # its day, listed, done). None: not read (a command line's schedule, an older store).
     monitoring: Mapping[str, Any] | None = None
+    # The id of the key that signs release tokens (`MENDARI_RELEASE_KEY`, ADR-0037, section 4;
+    # never the key), or None: tokens are off.
+    release_key: str | None = None
+    # The online actions with no receipt (`AuditStore.unresolved_effects`): the starts older
+    # than an hour with no receipt (`started`), and those released more than an hour ago with
+    # no start (`unstarted`).
+    # None: not read.
+    effects: Mapping[str, Sequence[Mapping[str, Any]]] | None = None
 
 
 def answer(deployment: Deployment, *, version: str) -> SystemChecks:
@@ -228,6 +236,8 @@ def checks(deployment: Deployment) -> list[SystemCheck]:
         _ehr(deployment),
         _registry(deployment),
         _agents(deployment),
+        _release_tokens(deployment),
+        _effects(deployment),
         _version(deployment),
     ]
 
@@ -1213,6 +1223,79 @@ def _version(d: Deployment) -> SystemCheck:
 # -- helpers --------------------------------------------------------------------------------------
 
 
+def _release_tokens(d: Deployment) -> SystemCheck:
+    label = "Release tokens"
+    if d.release_key is None:
+        return _check(
+            "release_tokens",
+            CONNECTIONS,
+            label,
+            "attention",
+            "Release tokens: off. An answer that releases an action carries no signed token, so "
+            "a runner cannot prove the release it acts on. An online action (a contact, an "
+            "order) is still started here first, so a hold still stops it.",
+            "Set MENDARI_RELEASE_KEY (the one-machine install generates it) and restart.",
+        )
+    return _check(
+        "release_tokens",
+        CONNECTIONS,
+        label,
+        "ok",
+        f"Release tokens are signed (key id {d.release_key}), and their keys are published at "
+        "/.well-known/mendari-release-keys.",
+    )
+
+
+def _effects(d: Deployment) -> SystemCheck:
+    label = "Online actions"
+    if d.effects is None:
+        return _check(
+            "effects",
+            CONNECTIONS,
+            label,
+            "not_applicable",
+            "Not read here.",
+        )
+    started = list(d.effects.get("started") or ())
+    unstarted = list(d.effects.get("unstarted") or ())
+    if not started and not unstarted:
+        return _check(
+            "effects",
+            CONNECTIONS,
+            label,
+            "ok",
+            "Every online action started more than an hour ago has its outcome, and every one "
+            "released more than an hour ago was started.",
+        )
+    said: list[str] = []
+    remedies = ["Ask the runner what became of each."]
+    if started:
+        listed = _first([str(item["action_id"]) for item in started])
+        said.append(
+            f"{len(started)} started more than an hour ago with no outcome reported: {listed}."
+        )
+        remedies.append(
+            "For a start, an administrator may record its outcome as unknown (POST "
+            "/api/actions/{id}/receipt); the runner's own report still replaces it."
+        )
+    if unstarted:
+        listed = _first([str(item["action_id"]) for item in unstarted])
+        said.append(f"{len(unstarted)} released more than an hour ago and never started: {listed}.")
+        remedies.append(
+            "A release never started takes no receipt: it stays listed until newer actions "
+            "push it out of the last 500 read, as nothing records that a runner chose not to "
+            "run it."
+        )
+    return _check(
+        "effects",
+        CONNECTIONS,
+        label,
+        "attention",
+        " ".join(said),
+        " ".join(remedies),
+    )
+
+
 def _check(
     key: str,
     area: str,
@@ -1248,6 +1331,12 @@ def _newest(*runs: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     """The most recent of some recorded runs; None for none."""
     found = [run for run in runs if run is not None]
     return max(found, key=lambda run: str(run["ran_at"]), default=None)
+
+
+def _first(ids: Sequence[str], shown: int = 10) -> str:
+    """The first `shown` ids, and how many more."""
+    more = len(ids) - shown
+    return _listed(ids[:shown]) + (f" and {more} more" if more > 0 else "")
 
 
 def _listed(items: Any) -> str:

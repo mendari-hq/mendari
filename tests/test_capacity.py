@@ -236,6 +236,7 @@ MODEL_WORK = {
 
 # The modules of routes, none of which runs an agent or calls an agent's service.
 CALLS_NO_MODEL_MODULES = {
+    "action_routes",  # the release key set, an online action's start and its receipt
     "app",  # the review queue
     "audit_routes",
     "auth",

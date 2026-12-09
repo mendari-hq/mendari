@@ -34,10 +34,12 @@ The listener is `tests/support/otel_capture.py`. Everything is synthetic.
 from __future__ import annotations
 
 import ast
+import base64
 import json
 import logging
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import subprocess
@@ -156,6 +158,7 @@ METRIC_ATTRIBUTES = {
     "mendari.db.outcome",
     "mendari.store.wait",
     "mendari.shed.reason",
+    "mendari.idempotency.state",
 }
 # Each instrument the record names, with its kind.
 INSTRUMENTS = {
@@ -168,6 +171,9 @@ INSTRUMENTS = {
     "mendari.store.busy": "counter",
     "mendari.decide.shed": "counter",
     "mendari.db.lock_held_ms": "histogram",
+    "mendari.decision.rebuilt": "counter",
+    "mendari.lock.bytes_over": "counter",
+    "mendari.idempotency.requests": "counter",
 }
 
 
@@ -179,7 +185,12 @@ def test_the_allow_lists_are_the_records_and_each_signal_declares_only_names_on_
     assert set().union(*(metric.attributes for metric in telemetry.METRICS)) == METRIC_ATTRIBUTES
     assert {metric.name: metric.kind for metric in telemetry.METRICS} == INSTRUMENTS
     # What a metric carries of a span's is the same name: one vocabulary, a subset for metrics.
-    only_metrics = {"http.response.status_class", "mendari.store.wait", "mendari.shed.reason"}
+    only_metrics = {
+        "http.response.status_class",
+        "mendari.store.wait",
+        "mendari.shed.reason",
+        "mendari.idempotency.state",
+    }
     assert only_metrics == METRIC_ATTRIBUTES - SPAN_ATTRIBUTES
     # No organization on a metric: one a deployment would keep a series for each of.
     assert "mendari.org" not in METRIC_ATTRIBUTES
@@ -298,6 +309,8 @@ def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_thos
                     telemetry.lock_held("sqlite", 1.0)  # as an exclusive session ends
             seen.decided("AUTO", "routine")
         telemetry.count_shed("slots")
+        telemetry.count_rebuilt("sqlite")
+        telemetry.count_bytes_over("sqlite")
 
     spans_only, measurements_only = Capture(), Capture()
     with telemetry.override(tracer_provider=spans_only.tracer_provider):
@@ -313,7 +326,7 @@ def test_a_listener_for_spans_alone_or_for_measurements_alone_is_given_only_thos
     assert spans_only.measurements == [] and spans_only.instruments == []
     assert measurements_only.spans == []
     assert sorted({one.name for one in measurements_only.measurements}) == sorted(
-        set(INSTRUMENTS) - {"mendari.store.busy"}
+        set(INSTRUMENTS) - {"mendari.store.busy", "mendari.idempotency.requests"}  # no key sent
     )
 
 
@@ -1329,6 +1342,9 @@ def canary_app(
     the canary into all it writes, and the triage fixture, whose hook reads its record from an
     EHR that holds the canary; what the service and the EHR were sent."""
     phi_mode(monkeypatch, request.param)
+    # Release tokens on, with a key made for this test alone (ADR-0037, section 4): neither the
+    # key nor a token it signs is ever said.
+    monkeypatch.setenv("MENDARI_RELEASE_KEY", base64.b64encode(secrets.token_bytes(32)).decode())
     _, asked = agent_service(monkeypatch, drafting)
     sender = {**cds_messages.patient(), "name": [{"family": CANARY}]}
     said = cds_messages.communication(1, f"Please refill my lisinopril. {CANARY}")
@@ -1404,6 +1420,21 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     outcome = {"final_label": "refill", "source": CANARY}
     assert ask("POST", f"/api/audit/{did}/outcome", json=outcome).status_code == 200
     noted(f"/api/audit/{did}/feedback", {"rating": "down", "reporter": CANARY, "note": CANARY})
+    # The reviewer released the contact: asked for again, it carries its release token, which
+    # starts it (an online action), and its runner reports it done.
+    contact = {
+        "decision_id": did,
+        "name": "send_acknowledgement",
+        "arguments": {"template": "received"},
+    }
+    released = ask("POST", f"/api/agents/{DEMO}/actions", json=contact).json()
+    assert (released["disposition"], released["check"]) == ("released", "online"), released
+    token = released["release"]
+    begun = ask("POST", f"/api/actions/{released['id']}/start", json={"token": token})
+    assert begun.status_code == 200, begun.text
+    report = {"decision_id": did, "start_id": begun.json()["start_id"], "outcome": "done"}
+    reported = ask("POST", f"/api/actions/{released['id']}/receipt", json=report)
+    assert reported.status_code == 200, reported.text
     for name, arguments in (("assign_queue", {"queue": CANARY}), (CANARY, {"note": CANARY})):
         asked_for = {"decision_id": did, "name": name, "arguments": arguments}
         assert ask("POST", f"/api/agents/{DEMO}/actions", json=asked_for).status_code == 200
@@ -1451,6 +1482,18 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
         ("POST", DEMO_DECIDE, {"content": b'{"message": "' + CANARY.encode() + b'"'}),
         ("POST", f"/api/review/{did}", {"json": {**review, "final_label": CANARY}}),
         ("POST", "/api/holds", {"json": {"agent_id": CANARY, "reason": CANARY, KEY: CANARY}}),
+        # An idempotency key is never said: not when new, replayed, nor refused (ADR-0037).
+        ("POST", DEMO_DECIDE, {"json": said, "headers": {"idempotency-key": CANARY}}),
+        ("POST", DEMO_DECIDE, {"json": said, "headers": {"idempotency-key": CANARY}}),
+        ("POST", DEMO_DECIDE, {"json": said, "headers": {"idempotency-key": CANARY * 20}}),
+        # A release token, a start and a receipt of the caller's own words: each refused.
+        ("POST", f"/api/actions/{PATH_ID}/start", {"json": {"token": CANARY}}),
+        ("POST", f"/api/actions/{PATH_ID}/start", {"json": {"token": token[:-8] + CANARY}}),
+        (
+            "POST",
+            f"/api/actions/{PATH_ID}/receipt",
+            {"json": {"decision_id": CANARY, "start_id": CANARY, "outcome": CANARY}},
+        ),
         ("GET", f"/no/such/{PATH_ID}", {"params": {CANARY: CANARY}}),
         (CANARY.upper(), "/api/audit", {}),
     ):
@@ -1507,9 +1550,14 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
     assert {one.name for one in heard.measurements} >= set(INSTRUMENTS) - {
         "mendari.store.busy",
         "mendari.decide.shed",
+        "mendari.decision.rebuilt",  # only when a stop moves while a decision is made
+        "mendari.lock.bytes_over",  # only when an invariant is broken
     }
     upstream_trace = json.dumps([trace_headers(sent) for sent in [*asked, *ehr.requests]])
-    nothing_leaked(heard, logged(capsys, caplog), refused(answers), upstream_trace)
+    logs = logged(capsys, caplog)
+    nothing_leaked(heard, logs, refused(answers), upstream_trace)
+    for secret in (os.environ["MENDARI_RELEASE_KEY"], token, json.loads(token)["payload"]):
+        assert secret not in heard.text() and secret not in logs and secret not in upstream_trace
     # What went upstream as a trace is this listener's own spans, never the caller's header.
     assert all("traceparent" in sent.headers for sent in [*asked, *ehr.requests])
     assert all("tracestate" not in sent.headers for sent in [*asked, *ehr.requests])
@@ -1518,7 +1566,7 @@ def test_the_canary_is_in_no_span_metric_log_line_or_error(
 # What the fourth way of running adds to the first three: sign-in with memberships, the agent
 # registry mounted under the engine, and an organization's agent store: every route there is.
 EVERYTHING = "memberships, registry and store"
-DOCUMENTED = {"off": 89, "hash": 89, "encrypt": 89, EVERYTHING: 177}
+DOCUMENTED = {"off": 92, "hash": 92, "encrypt": 92, EVERYTHING: 180}
 
 
 @pytest.mark.parametrize("mode", list(DOCUMENTED))

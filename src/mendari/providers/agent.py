@@ -32,7 +32,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, TypeGuard
@@ -77,6 +76,7 @@ from mendari.providers.http import (
     sendable,
 )
 from mendari.providers.repeat import MAX_RUNS, MIN_RUNS, repeated
+from mendari.providers.upstream import upstream_key
 from mendari.standards.fhir_client import origin_of
 
 ENDPOINT_ENV = "MENDARI_AGENT_URL"
@@ -422,7 +422,9 @@ class AgentProvider(Provider):
         self.charge()
         deadline.refuse_if_past()
         with self.sending():
-            headers = {"idempotency-key": str(uuid.uuid4())}
+            # Derived from the decision, the slot and the run (ADR-0037, section 3): the same call
+            # asked again (a retry here, the record's, a takeover's) sends the same key.
+            headers = {"idempotency-key": upstream_key(self.info.slot)}
             if live.token:
                 token = live.token
                 if live.source == "deployment":

@@ -1,6 +1,6 @@
 [project]
 name = "mendari"
-version = "0.3.3"
+version = "0.4.0"
 description = "Open-source governance and evaluation for healthcare AI agents: policy, human review, audit and published evaluations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -110,8 +110,8 @@ packages = ["src/mendari"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Browser tests (tests/browser) need Chromium and a live server: run them with `-m browser`.
-# The older releases' tests install 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1 and 0.3.2 from PyPI:
-# run them with `-m older`.
+# The older releases' tests install 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2 and 0.3.3 from
+# PyPI: run them with `-m older`.
 # With `-n`, pytest-xdist hands each worker an even share and lets an idle worker take tests
 # still waiting on a busy one (`worksteal`): no module's tests wait behind another's on one
 # worker, as with `loadscope`, whose last module ran minutes after the others. A module's
@@ -121,7 +121,7 @@ markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
     "core: the edit loop, about half a minute: manifest loading, decisions, policy (uv run pytest -m core -n 2; the list is CORE in tests/conftest.py)",
-    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1 and 0.3.2, from PyPI, against this tree (uv run pytest -m older)",
+    "older: the released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2 and 0.3.3, from PyPI, against this tree (uv run pytest -m older)",
 ]
 filterwarnings = [
     "error",
@@ -239,8 +239,9 @@ layers = [
     _governance | _operations | _machines | _accounts | _administrative_events | _statistics | \
     _workflow_runs""",
     "_decisions",
+    "_replay",
     "_write",
-    "_notes | _usage",
+    "_notes | _usage | _order",
     "_chain",
     "_base",
     "_schema",
@@ -272,15 +273,71 @@ ignore_imports = [
     "mendari.core.audit.* -> mendari.core.audit.*",
 ]
 
-# The direction between Mendari's parts. `errors`, `parallel` and the agent kit stand alone, and
-# no module imports an entry point (but the command line, which runs the MCP server).
+# The release token's format and verifier (ADR-0037, section 4): one module, which the engine
+# signs with and a runner's client checks with, so the two cannot drift. It stands alone, on the
+# standard library and pyca/cryptography (`tests/test_release_tokens.py` holds the rest).
 [[tool.importlinter.contracts]]
-name = "Errors, the thread pools and the agent kit import nothing else of Mendari"
+name = "The release token's format imports nothing of Mendari"
 type = "forbidden"
-source_modules = ["mendari.errors", "mendari.parallel", "mendari.agent_kit"]
+source_modules = ["mendari.release_format"]
+forbidden_modules = [
+    "mendari.agent_kit",
+    "mendari.alerts",
+    "mendari.cli",
+    "mendari.client",
+    "mendari.core",
+    "mendari.errors",
+    "mendari.evals",
+    "mendari.hub",
+    "mendari.install",
+    "mendari.mcp",
+    "mendari.notices",
+    "mendari.parallel",
+    "mendari.providers",
+    "mendari.retrying",
+    "mendari.sandbox",
+    "mendari.server",
+    "mendari.settings",
+    "mendari.standards",
+]
+
+# A runner's client (ADR-0037, section 7) stands on the retry policy and the release format
+# alone, which import nothing of Mendari themselves: a runner installs Mendari for it and reaches
+# no store, server or setting through it.
+[[tool.importlinter.contracts]]
+name = "The client imports only the retry policy and the release format"
+type = "forbidden"
+source_modules = ["mendari.client"]
+forbidden_modules = [
+    "mendari.agent_kit",
+    "mendari.alerts",
+    "mendari.cli",
+    "mendari.core",
+    "mendari.errors",
+    "mendari.evals",
+    "mendari.hub",
+    "mendari.install",
+    "mendari.mcp",
+    "mendari.notices",
+    "mendari.parallel",
+    "mendari.providers",
+    "mendari.sandbox",
+    "mendari.server",
+    "mendari.settings",
+    "mendari.standards",
+]
+
+# The direction between Mendari's parts. `errors`, `parallel`, the agent kit and the retry
+# policy stand alone, and no module imports an entry point (but the command line, which runs the
+# MCP server).
+[[tool.importlinter.contracts]]
+name = "Errors, the thread pools, the agent kit and the retry policy import nothing else of Mendari"
+type = "forbidden"
+source_modules = ["mendari.errors", "mendari.parallel", "mendari.agent_kit", "mendari.retrying"]
 forbidden_modules = [
     "mendari.alerts",
     "mendari.cli",
+    "mendari.client",
     "mendari.core",
     "mendari.evals",
     "mendari.hub",
@@ -300,6 +357,7 @@ type = "forbidden"
 source_modules = [
     "mendari.agent_kit",
     "mendari.alerts",
+    "mendari.client",
     "mendari.core",
     "mendari.errors",
     "mendari.evals",

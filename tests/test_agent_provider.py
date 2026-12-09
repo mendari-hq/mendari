@@ -28,6 +28,7 @@ from mendari.providers import (
     ProviderInfo,
     build_provider,
     provider_allow_list,
+    upstream,
 )
 from mendari.providers.agent import (
     CANNED,
@@ -834,3 +835,86 @@ def test_a_server_with_sign_in_never_automates_on_canned_answers(
     assert record["outcome"] == "HUMAN_REVIEW" and record["review_status"] == "pending"
     assert record["record"]["reasons"][-1] == CANNED_REASON
     assert record["events"][0]["event"] == "decision.created"
+
+
+# -- upstream keys (ADR-0037, section 3) ---------------------------------------------------------
+
+
+def test_the_key_sent_to_a_service_is_derived_from_the_decision_slot_run_and_draw(
+    http_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENDPOINT_ENV, AGENT_URL)
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["idempotency-key"])
+        return httpx.Response(200, json=agent_response())
+
+    provider = make_agent_provider(http_agent, handler)
+    asked = message("refill my pills")
+    with upstream.scoped("decision-1"):
+        provider.answer(asked)
+        provider.answer(asked)  # a second ask of the slot: its own draw
+        with upstream.running(1):
+            provider.answer(asked)
+        with upstream.checking():
+            provider.answer(asked)
+    with upstream.scoped("decision-1"):  # the decision asked again: the same keys, in order
+        provider.answer(asked)
+    with upstream.scoped("decision-2"):
+        provider.answer(asked)
+    provider.answer(asked)  # outside any decision: a key of its own
+    provider.answer(asked)
+    assert all(re.fullmatch(r"mendari-up1-[A-Za-z0-9_-]{43}", key) for key in sent)
+    assert sent[0] == upstream.derive("decision-1", "reader", "answer", 0, 0)
+    assert sent[1] == upstream.derive("decision-1", "reader", "answer", 0, 1)
+    assert sent[2] == upstream.derive("decision-1", "reader", "answer", 1, 0)
+    assert sent[3] == upstream.derive("decision-1", "reader", "check", 0, 0)
+    assert sent[4] == sent[0]
+    assert len(set(sent[:4]) | {sent[5], sent[6], sent[7]}) == 7
+
+
+def test_a_retried_call_sends_the_same_key(
+    http_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ENDPOINT_ENV, AGENT_URL)
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["idempotency-key"])
+        if len(sent) == 1:
+            return httpx.Response(429, json={"error": "busy"}, headers={"retry-after": "0"})
+        return httpx.Response(200, json=agent_response())
+
+    provider = make_agent_provider(http_agent, handler)
+    with upstream.scoped("decision-3"):
+        provider.answer(message("refill my pills"))
+    assert len(sent) == 2 and sent[0] == sent[1]
+
+
+def test_a_decision_made_for_an_evaluation_case_keeps_the_case_s_key(
+    http_agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An evaluation job's case is scoped `eval:<job id>:<case>` (ADR-0037, section 3): decided
+    again (a slice that dropped it part way, then a later one), each decision has its own id, and
+    the case's key is the same; outside a case, each decision sends its own."""
+    monkeypatch.setenv(ENDPOINT_ENV, AGENT_URL)
+    sent: list[str] = []
+
+    def handler(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["idempotency-key"])
+        return httpx.Response(200, json=agent_response())
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handler)
+    decision = Decision(http_agent)
+    asked = message("Refill my metformin.")
+    case = upstream.case_scope("job-1", 3)
+    with upstream.scoped(case):
+        first = decision.decide(asked)
+    with upstream.scoped(case):
+        again = decision.decide(asked)
+    assert first.id != again.id
+    assert sent == [upstream.derive(case, "reader", "answer", 0, 0)] * 2
+    decision.decide(asked)
+    decision.decide(asked)
+    assert len(set(sent[2:])) == 2 and not set(sent[2:]) & set(sent[:2])

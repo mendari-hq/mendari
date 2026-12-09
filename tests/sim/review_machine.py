@@ -7,7 +7,7 @@ alone or after earlier decisions), reviews confirm or override with an answer of
 each text and each held action, callers ask for actions after the decision in whatever state it
 is, outcomes and ratings are recorded. After every step the decisions the step touched are read
 back and must be what `tests/sim/reference_model.py` says; at the end of a sequence every
-decision is, the chain verifies, and no hold was passed (`check_hold_order`).
+decision is, the chain verifies, and no stop was passed (`check_stop_order`).
 
 What must be refused is tried too, and must change nothing: a review of a decision that awaits
 none (reviewed already, automated, blocked), a review whose verdicts or named actions are not
@@ -60,6 +60,7 @@ from hypothesis.stateful import (
 )
 
 from mendari import AuditStore, Decision, load_agent
+from mendari.core.audit._order import check_stop_order
 from mendari.errors import ReviewError, WorkflowRunConflict
 from tests.conftest import message
 from tests.sim.reference_model import (
@@ -72,7 +73,6 @@ from tests.sim.reference_model import (
     Hold,
     Model,
     Refused,
-    check_hold_order,
 )
 from tests.test_action_audit import REFILL
 from tests.test_held_texts import LETTER, RUDE, VAGUE, writing
@@ -217,7 +217,7 @@ class Steps:
         try:
             self.check(self.ids)
             rows = {ident: self.read(ident) for ident in self.ids}
-            check_hold_order(self.chain(), rows)
+            assert check_stop_order(self.chain(), rows) == []
             if self.closes:
                 assert self.store.verify()["ok"] is True
         finally:

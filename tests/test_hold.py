@@ -14,9 +14,11 @@ from fastapi.testclient import TestClient
 
 from mendari import Agent
 from mendari.cli import main
+from mendari.core import failpoints
 from mendari.core.audit import AuditStore
 from mendari.core.decision import Outcome
 from mendari.core.policy import apply_policy
+from mendari.errors import ReviewError, StoreBusy
 from mendari.providers import Answer, ProviderInfo
 from mendari.server import serving
 from mendari.server.app import create_app
@@ -430,3 +432,52 @@ def test_mendari_decide_with_a_database_honours_its_holds(tmp_path: Path) -> Non
     with AuditStore(db) as store, store._db.session(exclusive=False) as session:
         rows = session.all("SELECT outcome FROM decisions ORDER BY created_at")
     assert [r["outcome"] for r in rows] == ["AUTO", "HUMAN_REVIEW"]
+
+
+def test_a_hold_whose_cut_commit_committed_is_one_hold(tmp_path: Path) -> None:
+    """ADR-0037, section 1: a hold's id is drawn once, by the route, outside its tries. Its
+    commit is kept and its answer lost (`db.commit.after`, `StoreBusy`), and the route tries it
+    again: the try meets the hold its earlier try committed, and answers that one. One hold,
+    so lifting it lets automation run again."""
+    client = TestClient(create_app(db_path=tmp_path / "once.db", providers=SCREENED))
+    assert client.post(DECIDE, json=message(REFILL)).json()["outcome"] == "AUTO"
+    armed: list[bool] = []
+    cut: list[bool] = []
+
+    def inserting(name: str, context: Any) -> None:
+        # The hold's one write (ADR-0038), named by its last, the chain's insert: the route
+        # chains nothing else.
+        if "INSERT INTO audit_events" in str(context.get("sql", "")):
+            armed.append(True)
+
+    def lost_once(name: str, context: Any) -> None:
+        if armed and not cut:  # the hold's own commit, its first
+            cut.append(True)
+            raise StoreBusy("statement")
+
+    with failpoints.install({"db.statement.before": inserting, "db.commit.after": lost_once}):
+        hold = client.post("/api/holds", json={"agent_id": INBOX, "reason": "a synthetic drill"})
+    assert cut and hold.status_code == 201, hold.text
+    listed = client.get("/api/holds").json()
+    assert [found["id"] for found in listed] == [hold.json()["id"]]
+    assert client.delete(f"/api/holds/{hold.json()['id']}").status_code == 204
+    assert client.post(DECIDE, json=message(REFILL)).json()["outcome"] == "AUTO"
+
+
+def test_a_hold_tried_again_with_its_id_is_answered_with_the_hold_it_made(
+    db_target: str,
+) -> None:
+    with AuditStore(db_target) as store:
+        given: dict[str, Any] = {
+            "org": "a",
+            "agent_id": INBOX,
+            "agent_digest": None,
+            "reason": "r",
+            "set_by": "o",
+        }
+        first = store.hold_automation(**given, hold_id="0123456789abcdef")
+        again = store.hold_automation(**given, hold_id="0123456789abcdef")
+        assert again == first and [h["id"] for h in store.holds("a")] == [first["id"]]
+        with pytest.raises(ReviewError, match="another hold"):  # the same id, another hold
+            store.hold_automation(**{**given, "reason": "another"}, hold_id="0123456789abcdef")
+        assert store.verify()["ok"] is True

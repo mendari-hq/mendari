@@ -218,6 +218,8 @@ class World:
         # What the scheduled jobs, the signed checkpoint and the alerts need to be on at all.
         monkeypatch.setenv("CRON_SECRET", CRON)
         monkeypatch.setenv(checkpoint.KEY_ENV, base64.b64encode(bytes(range(32))).decode())
+        # Release tokens (ADR-0037, section 4): a key made for the contract alone.
+        monkeypatch.setenv("MENDARI_RELEASE_KEY", base64.b64encode(bytes(range(1, 33))).decode())
         monkeypatch.setenv("MENDARI_ALERT_WEBHOOK", "https://alerts.example.test/hook")
         # An EHR that launches the chart fixture and is registered to the world's organization.
         monkeypatch.setenv("MENDARI_SMART_CLIENT_ID", CLIENT)
@@ -764,6 +766,40 @@ def _action(world: World) -> dict[str, Any]:
         "arguments": {"template": "received"},
     }
     return {"path": named(WRITER), "json": body}
+
+
+def _released_contact(world: World) -> tuple[str, dict[str, Any]]:
+    """A fresh automated decision's contact, released with it and checked online: its
+    decision's id and the action as the answer gave it, its release token with it."""
+    made = world.decision("automated")
+    (contact,) = [a for a in made["actions"] if a.get("check") == "online"]
+    assert contact["disposition"] == "released" and contact["release"], contact
+    return str(made["id"]), contact
+
+
+@recipe("POST /api/actions/{action_id}/start")
+def _start(world: World) -> dict[str, Any]:
+    """Starting it with its token, as the caller the token is for: who decided."""
+    _, contact = _released_contact(world)
+    return {
+        "path": {"action_id": contact["id"]},
+        "json": {"token": contact["release"]},
+        "headers": world.caller("reviewer"),
+    }
+
+
+@recipe("POST /api/actions/{action_id}/receipt")
+def _receipt(world: World) -> dict[str, Any]:
+    """Its runner's receipt, once it started it."""
+    decision_id, contact = _released_contact(world)
+    url = f"/api/actions/{contact['id']}/start"
+    begun = world.ask("reviewer", "POST", url, json={"token": contact["release"]})
+    body = {"decision_id": decision_id, "start_id": begun["start_id"], "outcome": "done"}
+    return {
+        "path": {"action_id": contact["id"]},
+        "json": body,
+        "headers": world.caller("reviewer"),
+    }
 
 
 @recipe("POST /api/agents/{namespace}/{name}/evals")

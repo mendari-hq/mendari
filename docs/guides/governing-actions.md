@@ -357,8 +357,14 @@ point, so the reviewer reads what would be sent. Because a verdict and a release
 taken back, the console waits five seconds, with Undo, before it sends a review that gives
 either, and only those five seconds passing send it, with the page in front of the reviewer:
 leaving the queue, closing the page or hiding it (another tab, a locked screen) before then
-sends nothing, and the decision still waits. A release is final: a hold set afterwards stops
-new releases, not one already given.
+sends nothing, and the decision still waits. A person's release is final: a hold set
+afterwards does not take back what a reviewer released. An action released automatically
+(reason `automated`) is not: asked for again, it is judged under the stops in force then, so
+while a hold, a revoked registry approval or a risk approval no longer in force covers it, the
+answer is `blocked`, `not_automated`, and once the stop is lifted it is `released` again. A
+read or draft released with an AUTO decision (reason `with_decision`) stands under a hold, but
+is judged by its gate again once nobody vouches for an agent from a registry. So ask again
+right before you run an action, and run it only on a `released` answer (ADR-0037).
 
 If you show reviews on a screen of your own, do the same two things: show such characters, and
 send no release the reviewer did not see through.

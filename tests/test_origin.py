@@ -83,6 +83,7 @@ NAVIGABLE = {
     "/fhir/metadata",
     "/fhir/OperationDefinition/{resource_id}",
     "/fhir/.well-known/smart-configuration",
+    "/.well-known/mendari-release-keys",  # the release key set: public keys (ADR-0037)
     # The scheduled purge: public to the guard, its own bearer secret to the route, which a
     # request another site starts cannot carry (it is answered 401, or 404 without the secret).
     "/api/internal/retention",

@@ -84,12 +84,15 @@ the agent's id and who acted; never its address or its token; a refusal's reason
 organization, so nobody may allow an origin); `origin_allowed` is an operator allowing an origin
 the deployment's list does not name), `auth.first_admin.granted|ignored` (the first-administrator
 setting, ADR-0022: it made its administrator, once, with the membership's id; or its address
-signed in to a database that no longer takes it), `system.audit.verified`,
+signed in to a database that no longer takes it), `system.audit.verified`, `audit.order`
+(the scheduled checkpoint's verification found a decision or a release past a stop, ADR-0037:
+the decisions' ids and a count; `error` for one since `mendari-engine/4`, else `legacy`),
 `system.alert.tested` and `system.ehr.checked` (an operator's actions, `server/system_routes.py`:
 who acted and whether it passed), `system.run.unrecorded` (a scheduled job's run could not be
 recorded: the error's type), `store.busy` (a wait on the database ran out, ADR-0029: the wait,
-`lock`, `statement`, `idle` or `connection`), `decide.shed` (work that calls a model refused for
-want of a slot, `slots`, or its organization's share, `org_share`), `decide.unrecorded` (a
+`lock`, `statement`, `idle`, `connection` or `row`, a row another transaction held, refused at
+once), `decide.shed` (work that calls a model refused for want of a slot, `slots`, or its
+organization's share, `org_share`), `decide.unrecorded` (a
 decision made and not recorded: its id, the wait, and as `count` the remote calls whose usage the
 ledger could not keep either), `eval.unrecorded` (an evaluation, or a job's slice, run and not kept:
 a busy store stopped one of its remote calls, or its report could not be saved, with the wait; or
@@ -154,6 +157,7 @@ FIELDS = (
     "latency_ms",
     "lock_wait_ms",
     "lock_held_ms",
+    "idempotency",
     "error",
     "frames",
 )
@@ -231,6 +235,7 @@ def event(
     latency_ms: int | None = None,
     lock_wait_ms: float | None = None,
     lock_held_ms: float | None = None,
+    idempotency: str | None = None,
     error: str | None = None,
     frames: list[str] | None = None,
 ) -> None:
@@ -250,6 +255,7 @@ def event(
         "latency_ms": latency_ms,
         "lock_wait_ms": lock_wait_ms,
         "lock_held_ms": lock_held_ms,
+        "idempotency": idempotency,
         "error": _text(error),
         "frames": frames,
     }
@@ -435,6 +441,9 @@ class RequestLog:
                     latency_ms=round((clock.perf_counter() - started) * 1000),
                     lock_wait_ms=round(lock.wait_ms, 3) if took else None,
                     lock_held_ms=round(lock.held_ms, 3) if took else None,
+                    # What became of an idempotency key the request sent (ADR-0037): a word of
+                    # `server/idempotency.py`'s `OUTCOMES`, never the key.
+                    idempotency=scope.get("state", {}).get("idempotency"),
                 )
             _request.reset(token)
 

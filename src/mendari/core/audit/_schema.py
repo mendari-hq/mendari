@@ -11,6 +11,8 @@ from typing import Literal
 
 from mendari.core.db import Baseline
 from mendari.core.db import Session as _Session
+from mendari.core.idempotency import ENGINE_TABLES as IDEMPOTENCY_TABLES
+from mendari.core.idempotency import schema as idempotency_schema
 from mendari.core.spec import Outcome
 
 Rating = Literal["up", "down"]
@@ -106,6 +108,10 @@ DECISION_KINDS = frozenset(
         # arguments, nor a name the manifest does not declare.
         "action.proposed",
         "action.resolved",
+        # An online action's one start and its receipt (ADR-0037, section 5): ids, who ran it,
+        # and an outcome code (`done`, `failed`, `unknown`). No free text, no external reference.
+        "action.started",
+        "action.effected",
         # A text an agent wrote, held for the person who reviews its decision, and that
         # reviewer's verdict on it (spec §15, ADR-0027): the output's name as the manifest
         # declares it, a commitment to the text (`note_ref`) and the verdict. Never the text.
@@ -247,7 +253,7 @@ DEPLOYMENT_KINDS = frozenset(
     }
 )
 
-# The engine's schema at its mark, `mendari-engine/3` (`core/db.py`): the first release's, the
+# The engine's schema at its mark, `mendari-engine/4` (`core/db.py`): the first release's, the
 # baseline, with its migrations (`_migrate`). Refused at open when made by a pre-release
 # Mendari. One chain runs through `audit_events` (`_append_many` reads its head over every
 # row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
@@ -785,8 +791,8 @@ CREATE TABLE IF NOT EXISTS monitor_days (
     claimed_by  TEXT,
     done_at     TEXT,
     PRIMARY KEY (day, org)
-)
-"""
+);
+""" + idempotency_schema(*IDEMPOTENCY_TABLES)
 # Some columns, by table. `decisions`: `org`, the organization it was made for; `refused`, 1
 # when the input was refused before any provider ran (a FHIR Task `failed`, `task_fhir`);
 # `provider_errors`, how many of its questions have a provider error recorded (`errors`: a
@@ -849,10 +855,15 @@ CREATE TABLE IF NOT EXISTS monitor_days (
 # older than a run's time. A day with no row left undone is finished: a further run does
 # nothing. Days older than a week are deleted by the first run of a day.
 
+# `idempotency_keys` and `idempotency_parts` (ADR-0037, section 2, `core/idempotency.py`): a
+# request's idempotency key, by its scope and keyed hash, with its fingerprint, state, generation,
+# lease and the ids its effects take, outside the chain; a part a row for a request with several
+# effects. No answer is stored. Expired rows are purged by the retention job, in batches.
+
 # How the engine's schema is marked and recognised at every open (`core/db.py`).
 ENGINE_SCHEMA = Baseline(
     name="mendari-engine",
-    version=3,
+    version=4,
     anchor="audit_events",
     table="settings",
     key="name",
@@ -902,7 +913,9 @@ def _migrate(db: _Session, found: int) -> None:
     it.
     2 to 3: a decision's workflow run (ADR-0030): `workflow_run_id`, `after_ids`,
     `agent_digest` and `held_from` on `decisions`. `decisions_workflow_run` is new: the schema
-    makes it."""
+    makes it.
+    3 to 4: idempotency keys (ADR-0037): `idempotency_keys` and `idempotency_parts` are new, and
+    the schema makes them; nothing is altered. The raise fences every release before it."""
     if found < 2:
         db.all("ALTER TABLE audit_events ADD COLUMN writer INTEGER")
     if found < 3:

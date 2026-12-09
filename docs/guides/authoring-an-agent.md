@@ -170,7 +170,27 @@ A slot answers 1 to 64 questions.
 ## 6. The agent's HTTP contract
 
 For each decision Mendari sends one `POST` with a JSON body, an `idempotency-key` header and,
-when `MENDARI_AGENT_TOKEN` is set, `authorization: Bearer <token>`:
+when `MENDARI_AGENT_TOKEN` is set, `authorization: Bearer <token>`. The key (`mendari-up1-`
+and 43 characters) is derived from the decision, the slot, the run of a repeated slot and the
+ask, so a retry of the call, of the decision's record or of the request that made it sends the
+same key: a service that does its work once a key may answer a retry from what it did
+(ADR-0037, section 3). A stored evaluation job's case keeps its key when the job decides the case
+again; a run of `mendari eval` cut short is started over, with new keys, and each connection
+check is a new check.
+
+**Do the work once a key.** Mendari keeps its own promise of one decision per request, but only
+your service can keep "one model call per decision": a decision taken over from an instance that
+died calls you again with the same key. The agent kit (`mendari.agent_kit.create_app`, and the
+starters, which carry it) answers a key it answered from that first answer, waits for a first
+call still running under it, refuses another body under it (`422`), and runs a call that failed
+again; it keeps the last 1,024 keys for 15 minutes, in its process. A service run as several
+processes keeps its keys in a store of its own. A model provider called directly is not
+deduplicated: the call is paid twice.
+
+The code that runs your agent's actions is yours too: it asks Mendari right before it runs one,
+and runs only what was released. In Python, `mendari.client`'s `run_action` does the whole of it
+under keys, an online action under its start and with its receipt, and calls only the effect
+you give it ([the API guide](api.md), "Running actions from Python").
 
 ```json
 {

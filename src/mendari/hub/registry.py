@@ -107,12 +107,14 @@ from pydantic_core import from_json, to_json
 from starlette.concurrency import run_in_threadpool
 
 from mendari import __version__
-from mendari.core import clock
+from mendari.core import clock, idempotency
 from mendari.core.agent import Agent, nul_byte_files, nul_byte_problem, without_folder
 from mendari.core.audit import GENESIS, _canonical, _chain_hash
 from mendari.core.db import (
     Backend,
     Baseline,
+    Delete,
+    Insert,
     Session,
     connect,
     keep_head,
@@ -167,10 +169,11 @@ VERSION_FORMAT = "mendari.registry-version/1"
 # The card the registry renders, at most (a shipped one is about 30 KB): it is stored with the
 # version and sent with every read of the agent.
 MAX_CARD_BYTES = 1_000_000
+PURGE_BATCH = 1_000  # archives `purge_archives` removes in one session under the lock, at most
 _LOCK = 0x0E4_4B0B  # the registry's Postgres advisory lock (the audit store has its own)
 
-# The registry's schema at its mark, `mendari-registry/2` in `hub_meta` (`core/db.py`): the
-# first release's, the baseline, with one migration (`_migrate`). Refused at open when made by
+# The registry's schema at its mark, `mendari-registry/3` in `hub_meta` (`core/db.py`): the
+# first release's, the baseline, with its migrations (`_migrate`). Refused at open when made by
 # a pre-release Mendari. It may share its database with the engine's: each checks only its own
 # anchor and mark. One chain runs through `hub_events` (`record_event` reads its head over every
 # row), so each event follows a different one: no two rows share a `prev_hash`, the first row's
@@ -181,7 +184,7 @@ _LOCK = 0x0E4_4B0B  # the registry's Postgres advisory lock (the audit store has
 # `audit_events` (core/audit/).
 REGISTRY_SCHEMA = Baseline(
     name="mendari-registry",
-    version=2,
+    version=3,
     anchor="hub_events",
     table="hub_meta",
     key="key",
@@ -297,6 +300,8 @@ CREATE TABLE IF NOT EXISTS hub_acceptances (
     + site_report_store.SCHEMA
     + publisher_evaluations.SCHEMA
     + RATE_SCHEMA
+    + ";"
+    + idempotency.schema(*idempotency.REGISTRY_TABLES)
 )
 
 
@@ -334,6 +339,58 @@ def _owned(db: Session, token: str) -> dict[str, str] | None:
     if datetime.fromisoformat(row["expires_at"]) <= datetime.fromisoformat(_now()):
         return None
     return {key: str(row[key]) for key in ("id", "namespace", "org", "owner")}
+
+
+class _ArchiveGone(Exception):
+    """A publish's session found the archive it kept before the lock missing (removed by
+    `purge-archives`, or by a refused publish of the same archive, after it was kept): rolled
+    back, and the archive kept again once (`RegistryStore.publish`)."""
+
+
+def _archive_present(db: Session, sha256: str) -> bool:
+    """Whether `hub_archives` holds the archive `sha256`, read by its key in `db`."""
+    return bool(
+        db.one("SELECT archive_sha256 FROM hub_archives WHERE archive_sha256 = ?", (sha256,))
+    )
+
+
+# An archive no version that is not deleted needs: `delete`'s predicate, by the version an
+# archive names (`archive.verify` ties it to one id and version, so that row, by its key, is
+# the only one that can name its hash).
+_UNNEEDED = (
+    "NOT EXISTS (SELECT 1 FROM hub_versions v WHERE v.namespace = ? AND v.name = ? "
+    "AND v.version = ? AND NOT EXISTS (SELECT 1 FROM hub_deletions d WHERE "
+    "d.namespace = v.namespace AND d.name = v.name AND d.version = v.version))"
+)
+
+
+def _drop_refused_archive(db: Session, namespace: str, name: str, version: str, sha: str) -> None:
+    """A publish refused under the registry's lock: the archive it kept before the lock removed
+    where no version that is not deleted needs it, as the session's last write, chaining
+    nothing and committed (ADR-0038, point 6), its count read in the same session. Nothing to
+    remove: the session is left to roll back."""
+    where = (namespace, name, version)
+    present = _archive_present(db, sha)
+    needed = db.one(
+        "SELECT v.version FROM hub_versions v LEFT JOIN hub_deletions d ON "
+        "d.namespace = v.namespace AND d.name = v.name AND d.version = v.version "
+        "WHERE v.namespace = ? AND v.name = ? AND v.version = ? AND d.version IS NULL",
+        where,
+    )
+    if present and needed is None:
+        db.commit_with(
+            [
+                Delete(
+                    "hub_archives",
+                    ("archive_sha256",),
+                    ((sha,),),
+                    where=_UNNEEDED,
+                    where_params=where,
+                    expected=1,
+                )
+            ],
+            "",
+        )
 
 
 def _still_owned(db: Session, token: str | None, namespace: str) -> None:
@@ -483,6 +540,9 @@ REGISTRY_EVENTS = frozenset(
 )
 
 
+_HUB_EVENT_COLUMNS = ("subject", "event", "payload", "created_at", "prev_hash", "hash", "writer")
+
+
 def record_event(
     db: Session,
     event: str,
@@ -500,6 +560,10 @@ def record_event(
     list is refused, before anything is chained."""
     if event not in REGISTRY_EVENTS:
         raise ValueError(f"the registry chains no {event!r} event: list it in REGISTRY_EVENTS")
+    if db.converted and row is not None:
+        # The row a converted session's write leaves is not there before its write: its hash is
+        # the projection's, which batch 6 of E3 builds (notes/plans/e3-completion.md).
+        raise RuntimeError("a converted session chains no event of a row it writes, yet")
     payload = dict(payload)
     if row is not None:
         kind, where, params = row
@@ -511,11 +575,15 @@ def record_event(
     prev = head or GENESIS
     body, created = _canonical(payload), created_at
     digest = _chain_hash(prev, subject, event, body, created)
-    db.all(
-        "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, writer) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (subject, event, body, created, prev, digest, REGISTRY_SCHEMA.version),
-    )
+    values = (subject, event, body, created, prev, digest, REGISTRY_SCHEMA.version)
+    if db.converted:  # laid out, and written last by the session's write (ADR-0038)
+        db.stage("hub_events", _HUB_EVENT_COLUMNS, [values], [{"seq": None}])
+    else:
+        db.all(
+            "INSERT INTO hub_events (subject, event, payload, created_at, prev_hash, hash, "
+            "writer) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            values,
+        )
     keep_head(db, "hub_events", digest, created)  # read once a transaction (ADR-0033)
 
 
@@ -1151,7 +1219,7 @@ class RegistryStore(
         Outside the chain, as the rate buckets are, and a write only on a token's first use of
         a day."""
         day = clock.today().isoformat()
-        with repeatable(), self._db.session(exclusive=False) as db:
+        with repeatable(), self._db.session(exclusive=False, counter=True) as db:
             row = db.one("SELECT last_used_day FROM hub_token_use WHERE token_id = ?", (id,))
             if row is not None and str(row["last_used_day"]) >= day:
                 return
@@ -1245,72 +1313,124 @@ class RegistryStore(
             "archive_sha256": verified.sha256,
             "metadata": stored,
         }
-        accepted = None
-        with self._db.session(exclusive=True) as db:
-            _still_owned(db, token, namespace)
-            if db.one(
-                "SELECT version FROM hub_versions WHERE namespace = ? AND name = ? AND version = ?",
-                (namespace, name, version),
-            ):
-                raise HubError(
-                    f"{namespace}/{name}@{version} is published; versions are immutable", 409
-                )
-            if db.one(  # as `archive.verify` answers a key that is not trusted
-                "SELECT key_id FROM hub_key_revocations WHERE key_id = ?", (verified.key_id,)
-            ):
-                raise HubError(
-                    f"the archive is signed by a key that is not trusted ({verified.key_id})"
-                )
-            if not db.one(
-                "SELECT archive_sha256 FROM hub_archives WHERE archive_sha256 = ?",
-                (verified.sha256,),
-            ):
-                db.all(
-                    "INSERT INTO hub_archives (archive_sha256, data) VALUES (?, ?)",
-                    (verified.sha256, data),
-                )
-            db.all(
-                "INSERT INTO hub_versions (namespace, name, version, created_at, archive_sha256, "
-                "metadata) VALUES (?, ?, ?, ?, ?, ?)",
-                tuple(published.values()),
+        # Every check that can refuse it, on a reader, before the archive's bytes are written
+        # (ADR-0038, point 6): the token, the key's revocation, and the version's row, by its
+        # key (published, or deleted and kept as a tombstone: either way immutable). It is the
+        # only row that can name the archive: `archive.verify` tied the archive to this agent
+        # and version, so no other row's hash is this one's.
+        with self._db.session(exclusive=False) as db:
+            self._refuse_publish(db, token, namespace, name, version, verified.key_id)
+            present = _archive_present(db, verified.sha256)
+        if not present:  # its bytes before the registry's lock, in a transaction of their own
+            self._keep_archive(verified.sha256, data)
+        # The version's row and its event under the registry's lock: the checks made again,
+        # the archive found by its hash (`_ArchiveGone`, rolled back, where `purge-archives` or
+        # a refused publish removed it meanwhile, and kept again once). A publish refused here
+        # removes the archive it kept, as its session's own write, where no version that is
+        # not deleted needs it (`delete`'s predicate), and then answers.
+        for tried in range(2):
+            try:
+                accepted = None
+                with self._db.session(exclusive=True) as db:
+                    try:
+                        self._refuse_publish(db, token, namespace, name, version, verified.key_id)
+                    except HubError:
+                        _drop_refused_archive(db, namespace, name, version, verified.sha256)
+                        raise
+                    if not _archive_present(db, verified.sha256):
+                        raise _ArchiveGone
+                    db.all(
+                        "INSERT INTO hub_versions (namespace, name, version, created_at, "
+                        "archive_sha256, metadata) VALUES (?, ?, ?, ?, ?, ?)",
+                        tuple(published.values()),
+                    )
+                    claim = db.one(
+                        "SELECT org, status FROM hub_claims WHERE namespace = ?", (namespace,)
+                    )
+                    record_event(
+                        db,
+                        "agent.published",
+                        _version_subject(namespace, name, version),
+                        {
+                            "agent": f"{namespace}/{name}",
+                            "version": version,
+                            "digest": metadata["digest"],
+                            "archive_sha256": verified.sha256,
+                            "key_id": verified.key_id,
+                            "by": by,
+                            # The organization the namespace's claim links it to (None: no
+                            # claim), and whether the version was listed when it was published.
+                            "org": None if claim is None else claim["org"],
+                            "listed": claim is None or claim["status"] == "approved",
+                        },
+                        row=(
+                            "versions",
+                            "namespace = ? AND name = ? AND version = ?",
+                            (namespace, name, version),
+                        ),
+                    )
+                    listed = claim is None or claim["status"] == "approved"
+                    if own is not None and listed:
+                        # Listed as it is published: counter-signed with it. A pending namespace's
+                        # versions are signed at approval, a refused one's never.
+                        written = db.one(
+                            "SELECT * FROM hub_versions WHERE namespace = ? AND name = ? "
+                            "AND version = ?",
+                            (namespace, name, version),
+                        )
+                        assert written is not None
+                        accepted = _countersign(db, own, written, by, verified=True)
+                # Answered from what its transaction wrote, as a read would show it (a version
+                # new to the registry has no review and no recall): once it is committed, a busy
+                # store can no longer make a published version look refused (ADR-0029).
+                return _version_row(published, None, None, listed, accepted)
+            except _ArchiveGone:
+                if tried:
+                    raise StoreBusy(
+                        "lock",
+                        "the database is busy: the version's archive was removed twice as it "
+                        "was published",
+                    ) from None
+                self._keep_archive(verified.sha256, data)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _refuse_publish(
+        self,
+        db: Session,
+        token: str | None,
+        namespace: str,
+        name: str,
+        version: str,
+        key_id: str,
+    ) -> None:
+        """A `HubError` for a publish that may not be stored, read in `db`: its token no longer
+        the namespace's, its version published already (409), its key revoked."""
+        _still_owned(db, token, namespace)
+        if db.one(
+            "SELECT version FROM hub_versions WHERE namespace = ? AND name = ? AND version = ?",
+            (namespace, name, version),
+        ):
+            raise HubError(
+                f"{namespace}/{name}@{version} is published; versions are immutable", 409
             )
-            claim = db.one("SELECT org, status FROM hub_claims WHERE namespace = ?", (namespace,))
-            record_event(
-                db,
-                "agent.published",
-                _version_subject(namespace, name, version),
-                {
-                    "agent": f"{namespace}/{name}",
-                    "version": version,
-                    "digest": metadata["digest"],
-                    "archive_sha256": verified.sha256,
-                    "key_id": verified.key_id,
-                    "by": by,
-                    # The organization the namespace's claim links it to (None: no claim), and
-                    # whether the version was listed when it was published.
-                    "org": None if claim is None else claim["org"],
-                    "listed": claim is None or claim["status"] == "approved",
-                },
-                row=(
-                    "versions",
-                    "namespace = ? AND name = ? AND version = ?",
-                    (namespace, name, version),
-                ),
+        if db.one(  # as `archive.verify` answers a key that is not trusted
+            "SELECT key_id FROM hub_key_revocations WHERE key_id = ?", (key_id,)
+        ):
+            raise HubError(f"the archive is signed by a key that is not trusted ({key_id})")
+
+    def _keep_archive(self, sha256: str, data: bytes) -> None:
+        """Keep an archive's bytes by their hash before the registry's lock: an unchained
+        transaction of its own (ADR-0038, point 6), its insert sent with its `COMMIT` in one
+        round trip (invariant W's (d)), an archive kept already left as it is."""
+        with repeatable(), self._db.unchained() as db:
+            insert = Insert(
+                "hub_archives",
+                ("archive_sha256", "data"),
+                ((sha256, data),),
+                "ON CONFLICT (archive_sha256) DO NOTHING",
+                guard=True,
             )
-            listed = claim is None or claim["status"] == "approved"
-            if own is not None and listed:
-                # Listed as it is published: counter-signed with it. A pending namespace's
-                # versions are signed at approval, a refused one's never.
-                written = db.one(
-                    "SELECT * FROM hub_versions WHERE namespace = ? AND name = ? AND version = ?",
-                    (namespace, name, version),
-                )
-                assert written is not None
-                accepted = _countersign(db, own, written, by, verified=True)
-        # Answered from what its transaction wrote, as a read would show it (a version new to
-        # the registry has no review and no recall): once it is committed, a busy store can no
-        # longer make a published version look refused (ADR-0029).
-        return _version_row(published, None, None, listed, accepted)
+            db.commit_with([insert], "")
 
     def checkpoint(self, *, previous: Mapping[str, Any] | None = None) -> dict[str, str]:
         """The signed statement of the chain's head today (UTC), for the operator to keep
@@ -1749,6 +1869,63 @@ class RegistryStore(
         # Answered from what its transaction wrote: the version as read before, deleted.
         return {**found, "deleted": {"reason": reason, "at": deleted_at}}
 
+    def purge_archives(self, *, dry_run: bool = False) -> dict[str, list[str]]:
+        """The archives no version that is not deleted needs (`mendari registry
+        purge-archives`): what a publish whose process died between its archive's write and its
+        version's session left (ADR-0038, point 6). Found by a scan on a reader (a hint), each
+        keyed there by the agent and version its manifest names (`archive.named`: the one
+        version row that can name it), then removed under the registry's lock in sessions of at
+        most `PURGE_BATCH`, each by `delete`'s predicate read through that row by its key (no
+        scan of `hub_versions` under the lock), so a publish's session sees each archive present
+        or missing, never removed between its check and its commit. With `dry_run`, listed
+        only. The hashes found (`found`, sorted) and those removed (`removed`: one a publish
+        named meanwhile stays, as does one whose bytes name no agent, never written by a
+        publish, which verifies an archive before it keeps it)."""
+        with self._db.session(exclusive=False, long=True) as db:
+            kept = {
+                str(r["archive_sha256"]) for r in db.all("SELECT archive_sha256 FROM hub_archives")
+            }
+            needed = {
+                str(r["archive_sha256"])
+                for r in db.all(
+                    "SELECT v.archive_sha256 FROM hub_versions v LEFT JOIN hub_deletions d ON "
+                    "d.namespace = v.namespace AND d.name = v.name AND d.version = v.version "
+                    "WHERE d.version IS NULL"
+                )
+            }
+        found = sorted(kept - needed)
+        removed: list[str] = []
+        if dry_run:
+            return {"found": found, "removed": removed}
+        keyed: list[tuple[str, str, str, str]] = []
+        for sha in found:  # one archive's bytes at a time, on a reader
+            with self._db.session(exclusive=False) as db:
+                row = db.one("SELECT data FROM hub_archives WHERE archive_sha256 = ?", (sha,))
+            if row is None:  # removed meanwhile
+                continue
+            try:
+                agent_id, version = archive.named(bytes(row["data"]))
+            except HubError:
+                continue
+            namespace, _, name = agent_id.partition("/")
+            keyed.append((sha, namespace, name, version))
+        for start in range(0, len(keyed), PURGE_BATCH):
+            batch = keyed[start : start + PURGE_BATCH]
+            values = ", ".join("(?, ?, ?, ?)" for _ in batch)
+            with self._db.session(exclusive=True) as db:
+                gone = db.all(
+                    "DELETE FROM hub_archives WHERE archive_sha256 IN (SELECT c.column1 FROM "
+                    f"(VALUES {values}) c WHERE NOT EXISTS (SELECT 1 FROM hub_versions v "
+                    "WHERE v.namespace = c.column2 AND v.name = c.column3 "
+                    "AND v.version = c.column4 AND v.archive_sha256 = c.column1 "
+                    "AND NOT EXISTS (SELECT 1 FROM hub_deletions d WHERE "
+                    "d.namespace = v.namespace AND d.name = v.name AND d.version = v.version))) "
+                    "RETURNING archive_sha256",
+                    tuple(value for each in batch for value in each),
+                )
+            removed.extend(sorted(str(row["archive_sha256"]) for row in gone))
+        return {"found": found, "removed": removed}
+
     def verify(self, *, head: str | None = None, nul_bytes: bool = False) -> dict[str, Any]:
         """Check the chain and the rows it covers. Each event's hash and its order; then every
         namespace, key, token, version, review and counter-signature must be the row its newest
@@ -1912,7 +2089,9 @@ def _migrate(db: Session, found: int) -> None:
     the schema's new tables and indexes are made and the fence and the mark are set. Only an
     open told to migrate runs it (ADR-0028).
 
-    1 to 2: the chain's `writer` (the fence's column)."""
+    1 to 2: the chain's `writer` (the fence's column).
+    2 to 3: idempotency keys (ADR-0037): `hub_idempotency` and `hub_idempotency_parts` are new,
+    and the schema makes them; nothing is altered. The raise fences every release before it."""
     if found < 2:
         db.all("ALTER TABLE hub_events ADD COLUMN writer INTEGER")
 

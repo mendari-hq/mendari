@@ -1,0 +1,8 @@
+{
+  "target": "core.release_token",
+  "input": {
+    "text": "\ud800"
+  },
+  "found": "UnicodeEncodeError: a token holding a lone surrogate, measured as UTF-8 for its cap, where the verifier documents ReleaseRefused (a start's 500)",
+  "fixed": "release_format.py _opened: the cap counts characters, and a token that is not ASCII is refused as malformed"
+}

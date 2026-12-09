@@ -116,6 +116,11 @@ class Rate:
         return f"{self.count}/{times if times != 1 else ''}{unit}{burst}"
 
 
+# What a caller with no session yet counts against: signing in, a token, a token's refused
+# assertions. Their buckets take a reader's session, every other class's a counter's (ADR-0036):
+# with every counter waiting for a row another transaction holds, a person or a client still
+# signs in, and so reaches a hold.
+SIGN_IN_CLASSES = frozenset({"signin", "token", "token_failures"})
 _UNITS_LARGEST_FIRST = (("h", 3600), ("min", 60), ("s", 1))
 DEFAULT_RATES: dict[str, Rate] = {
     "signin": Rate(300, 60, 120),
@@ -405,8 +410,11 @@ class Limiter:
         rate = self.rates[kind]
         bucket = f"{kind}|{key}"
         now = _now_ms()
-        wait_ms = self.store.rate_take(bucket, rate.interval_ms, rate.tolerance_ms, now, cost)
-        self._maybe_purge(now)
+        counter = kind not in SIGN_IN_CLASSES
+        wait_ms = self.store.rate_take(
+            bucket, rate.interval_ms, rate.tolerance_ms, now, cost, counter=counter
+        )
+        self._maybe_purge(now, counter)
         return None if wait_ms is None else self._refused(kind, bucket, rate, wait_ms, now)
 
     def blocked(self, kind: str, key: str) -> RateLimited | None:
@@ -448,12 +456,12 @@ class Limiter:
             )
         return RateLimited(f"{kind}: {rate}", retry_after) if self.mode == "on" else None
 
-    def _maybe_purge(self, now: int) -> None:
+    def _maybe_purge(self, now: int, counter: bool) -> None:
         with self._lock:
             self._takes += 1
             due = self._takes % PURGE_EVERY == 0
         if due:
-            self.store.rate_purge(now - PURGE_MARGIN_MS, PURGE_BATCH)
+            self.store.rate_purge(now - PURGE_MARGIN_MS, PURGE_BATCH, counter=counter)
 
 
 def _now_ms() -> int:

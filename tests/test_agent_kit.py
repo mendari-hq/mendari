@@ -108,6 +108,13 @@ def test_a_case_holds_what_the_engine_sent() -> None:
     with pytest.raises(KeyError):
         case.question("missing")
     assert Case.parse(body_of()).instructions is None
+    # Every string, however deep in lists and objects; numbers, truth values and nulls are none.
+    nested = {
+        "message": {"body": "Refill Metformin", "tags": ["Urgent", 3, None, ["Nested"]]},
+        "attempts": 2,
+        "flagged": True,
+    }
+    assert Case.parse({**body_of(), "input": nested}).text() == "refill metformin\nurgent\nnested"
 
 
 ONE = {"key": "a", "choices": ["x", "y"]}
@@ -527,6 +534,93 @@ def test_async_and_sync_handlers_both_answer(token: str) -> None:
     assert threads[0] != threads[1]
 
 
+def test_a_plain_handler_that_returns_an_awaitable_is_awaited(token: str) -> None:
+    """A plain function that hands back a coroutine (a sync wrapper around an async model
+    call): its answer is awaited, and an awaited non-answer is still no answer."""
+
+    async def later(case: Case) -> dict[str, Any]:
+        await asyncio.sleep(0)
+        return answering(case)
+
+    async def nothing() -> None:
+        return None
+
+    answered = decide(create_app(lambda case: later(case)), header=AUTH)
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["answers"]["request"]["value"] == "refill"
+    empty = decide(create_app(lambda case: nothing()), header=AUTH)  # type: ignore[arg-type,return-value]
+    assert (empty.status_code, empty.json()) == (502, {"error": "the agent returned no answer"})
+
+
+def test_a_key_still_running_is_never_forgotten_past_the_limit() -> None:
+    """Past `size`, the oldest keys are forgotten only once answered: three calls running at
+    once under a limit of one keep all three, and a call under the first key while it runs
+    waits for its answer rather than running the handler again."""
+    kept = agent_kit.Deduplicated(size=1)
+    runs: list[str] = []
+
+    async def scenario() -> None:
+        gate = asyncio.Event()
+
+        def slow(name: str) -> Any:
+            async def run() -> dict[str, Any]:
+                runs.append(name)
+                await gate.wait()
+                return {"by": name}
+
+            return run
+
+        started = [
+            asyncio.create_task(kept.once(name, b"body", slow(name))) for name in ("a", "b", "c")
+        ]
+        await asyncio.sleep(0)
+        assert list(kept._kept) == ["a", "b", "c"]  # past the limit, none forgotten
+        again = asyncio.create_task(kept.once("a", b"body", slow("a-again")))
+        await asyncio.sleep(0)
+        gate.set()
+        assert [await task for task in started] == [{"by": "a"}, {"by": "b"}, {"by": "c"}]
+        assert await again == {"by": "a"}
+        # Answered now: the next call forgets the oldest down to the limit, then joins it.
+        await kept.once("d", b"body", slow("d"))
+        assert list(kept._kept) == ["c", "d"]
+
+    asyncio.run(scenario())
+    assert runs == ["a", "b", "c", "d"]
+
+
+def test_a_call_waiting_on_a_first_call_that_failed_runs_the_handler_itself() -> None:
+    """The second call under a key waits for the first; the first fails: the second runs its
+    own handler under the same key, and its answer is the key's from then on."""
+    kept = agent_kit.Deduplicated()
+    runs: list[str] = []
+
+    async def scenario() -> None:
+        gate = asyncio.Event()
+
+        async def fails() -> dict[str, Any]:
+            runs.append("fails")
+            await gate.wait()
+            raise RuntimeError("the model was down")
+
+        async def works() -> dict[str, Any]:
+            runs.append("works")
+            return {"n": len(runs)}
+
+        first = asyncio.create_task(kept.once("k", b"body", fails))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(kept.once("k", b"body", works))
+        await asyncio.sleep(0)
+        assert runs == ["fails"]  # the second waits: no handler of its own yet
+        gate.set()
+        with pytest.raises(RuntimeError):
+            await first
+        assert await second == {"n": 2}
+        assert await kept.once("k", b"body", fails) == {"n": 2}  # kept: not run again
+
+    asyncio.run(scenario())
+    assert runs == ["fails", "works"]
+
+
 # -- actions (spec §13): what the case offers, what the agent proposes, and asking before running --
 
 DECLARED = {
@@ -754,6 +848,7 @@ def test_authorize_asks_mendari_and_reads_its_answer(monkeypatch: pytest.MonkeyP
         {"status": 404, "body": {"detail": "no decision"}},
         {"status": 403, "body": RELEASED},
         {"status": 302, "body": RELEASED},  # a redirect is not followed
+        {"status": 202, "body": RELEASED},  # a success, but not the route's answer
         {"body": {"id": "a-1", "reason": "automated"}},  # no disposition
         {"body": {"disposition": "approved", "reason": "x"}},  # not one of the four
         {"body": {"disposition": "released"}},  # no reason

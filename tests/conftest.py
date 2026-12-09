@@ -371,6 +371,21 @@ def _no_postgres_pool_outlives_its_test(monkeypatch: pytest.MonkeyPatch) -> Iter
 
 
 @pytest.fixture(autouse=True)
+def _no_write_past_its_bytes_under_the_lock() -> Iterator[None]:
+    """No list of writes a test sends under the chain's lock passes its bound in bytes
+    (`core/db.py` `_bytes_held`: `LOCK_WRITE_BYTES`, or its site's in `LOCK_EXEMPTIONS`): an
+    invariant broken, which the engine only logs and counts, fails the test that broke it. A
+    test that breaks it on purpose empties `BYTES_OVER` before it ends."""
+    from mendari.core import db
+
+    db.BYTES_OVER.clear()
+    yield
+    over = dict(db.BYTES_OVER)
+    db.BYTES_OVER.clear()
+    assert not over, f"writes past their bound in bytes under the chain's lock: {over}"
+
+
+@pytest.fixture(autouse=True)
 def _provider_pools_as_they_were() -> Iterator[None]:
     """The connections each pool of the providers' clients holds is the process's setting
     (`providers/http.py` `size_pools`): a server sets it from its slots as it starts, a command
@@ -974,8 +989,7 @@ def member(
     chosen = None
     if org is not None:
         if store.organization(org) is None:  # `default`'s too, as the bootstrap makes it
-            with store._db.session(exclusive=True) as db:
-                store._insert_organization(db, org=org, name=org.title(), created_by="test")
+            store._organization(org=org, name=org.title(), created_by="test")
         found = store.membership_in_force(person, org)
         if found is None and roles:
             found = store.add_membership(org=org, roles=roles, created_by="test", user_id=person)

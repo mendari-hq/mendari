@@ -19,6 +19,15 @@ exactly:
   The lock is held one round trip longer than that, for the commit, but where a statement goes
   with `COMMIT` in one pipeline (a decision's record, ADR-0033): one round trip for both.
 
+Two scenarios decide through a metered provider (`tests/support/metered.py`: the live agent
+service reporting each call's tokens and price), so that the usage ledger's writers are in the
+figures: `METERED`, whose record writes its priced usage row in its one statement, and
+`UNRECORDED`, whose record the store refuses as busy (`AuditStore.record` raises `StoreBusy`, and
+is tried once), so that what it used is written in a session of its own
+(`AuditStore.add_usage`, ADR-0029) and the route answers `503`. Each also checks that the ledger
+holds every one of its calls, priced. The refused record itself sends nothing in that scenario:
+its figures are the decision's other sessions and the usage's.
+
 A figure that rose fails with its name: a round trip was added. A figure that fell fails too,
 and says what to write in the baseline, so that a gain is kept. A later change that means to
 lower a figure edits the baseline and nothing here. The counts are a warm server's: the least
@@ -59,8 +68,10 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from mendari.core import decision as decision_module
 from mendari.core.audit import AuditStore
 from mendari.core.db import Insert
+from mendari.errors import StoreBusy
 from mendari.providers.agent import AgentProvider
 from mendari.server.app import create_app
 from tests.conftest import (
@@ -74,6 +85,7 @@ from tests.conftest import (
 )
 from tests.support import round_trips
 from tests.support.delay_proxy import proxy
+from tests.support.metered import ledger_counts, metered
 from tests.support.round_trips import (
     EXCLUSIVE,
     OPEN,
@@ -199,7 +211,8 @@ def test_a_session_is_counted_in_its_three_parts(schema_url: str, trips: RoundTr
     # The counter is shared with the lock ratchet when it runs (tests/lock_ratchet.py), so a
     # site's figure is the most any test of this worker ran there: a migrating open runs more
     # than this fresh one, and may have come first.
-    assert made.key == made.site + " [open]" and trips.sites[made.key] >= made.statements
+    # A new database's open makes its schema: its key says so (`[open: schema]`).
+    assert made.key == made.site + " [open: schema]" and trips.sites[made.key] >= made.statements
     assert opened.outside == 0 and opened.connections >= 1
     assert opened.round_trips == sum(session.round_trips for session in opened.sessions)
     with AuditStore(schema_url) as store:
@@ -346,7 +359,8 @@ def test_the_count_is_what_the_wire_carries(
 
 @dataclass(frozen=True)
 class Scenario:
-    work: str  # decide, decide-after, review, action, hold or health
+    work: str  # decide, decide-after, decide-keyed, decide-replay, review, action, start,
+    # receipt, hold(-keyed), or health
     sign_in: bool
     phi: str  # off or encrypt
     outcome: str = ""  # a decision's: AUTO, HUMAN_REVIEW, BLOCK or CAPPED
@@ -365,6 +379,8 @@ SCENARIOS = [
     Scenario("decide", sign_in=True, phi="encrypt", outcome="AUTO"),
     Scenario("decide", sign_in=True, phi="encrypt", outcome="HUMAN_REVIEW"),
     Scenario("decide", sign_in=True, phi="encrypt", outcome="BLOCK"),
+    Scenario("decide", sign_in=True, phi="encrypt", outcome="METERED"),
+    Scenario("decide", sign_in=True, phi="encrypt", outcome="UNRECORDED"),
     Scenario("decide-after", sign_in=False, phi="off", outcome="AUTO"),
     Scenario("decide-after", sign_in=False, phi="off", outcome="HUMAN_REVIEW"),
     Scenario("decide-after", sign_in=True, phi="encrypt", outcome="HUMAN_REVIEW"),
@@ -375,6 +391,19 @@ SCENARIOS = [
     Scenario("action", sign_in=True, phi="encrypt"),
     Scenario("hold", sign_in=False, phi="off"),
     Scenario("hold", sign_in=True, phi="encrypt"),
+    # Idempotency keys (ADR-0037): a keyed decision (its reservation on the counters' pool, its
+    # key committed by the record's guard), its replay, and a keyed hold (its key reserved in
+    # its one chained write).
+    Scenario("decide-keyed", sign_in=False, phi="off", outcome="AUTO"),
+    Scenario("decide-keyed", sign_in=True, phi="encrypt", outcome="AUTO"),
+    Scenario("decide-replay", sign_in=False, phi="off", outcome="AUTO"),
+    Scenario("hold-keyed", sign_in=False, phi="off"),
+    # An online action's start and its receipt (ADR-0037, section 5): each one chained write,
+    # its key drawn inside it.
+    Scenario("start", sign_in=False, phi="off"),
+    Scenario("start", sign_in=True, phi="encrypt"),
+    Scenario("receipt", sign_in=False, phi="off"),
+    Scenario("receipt", sign_in=True, phi="encrypt"),
     Scenario("health", sign_in=False, phi="off"),
     Scenario("health", sign_in=True, phi="encrypt"),
 ]
@@ -403,11 +432,11 @@ class Served:
         return dict(answer.json())
 
 
-def live_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+def live_agent(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any] = LIVE_ANSWER) -> None:
     """A live agent service at `MENDARI_AGENT_URL`, answered here in place of the network."""
     monkeypatch.setenv("MENDARI_AGENT_URL", LIVE_URL)
     client = httpx.Client(
-        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=LIVE_ANSWER))
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=answer))
     )
     original = AgentProvider.__init__
 
@@ -416,6 +445,21 @@ def live_agent(monkeypatch: pytest.MonkeyPatch) -> None:
         original(self, *args, **kwargs)
 
     monkeypatch.setattr(AgentProvider, "__init__", init)
+
+
+# The scenarios that decide through the metered provider.
+PAID = ("METERED", "UNRECORDED")
+
+
+def unrecorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every decision's record refused as busy, and tried once: what it used is then written in a
+    session of its own (`AuditStore.add_usage`) and the route answers `503`."""
+
+    def refused(self: AuditStore, *args: Any, **kwargs: Any) -> Any:
+        raise StoreBusy("lock")
+
+    monkeypatch.setattr(AuditStore, "record", refused)
+    monkeypatch.setattr(decision_module, "retried", lambda work, **_: work())
 
 
 @contextmanager
@@ -429,8 +473,12 @@ def served(target: str, monkeypatch: pytest.MonkeyPatch, scenario: Scenario) -> 
     if scenario.sign_in:
         monkeypatch.setenv("MENDARI_OIDC_ISSUER", "https://idp.example.org")
         monkeypatch.setenv("MENDARI_OIDC_CLIENT_ID", "mendari")
-        if scenario.outcome == "AUTO" or scenario.work == "action":
+        if scenario.outcome in PAID:
+            live_agent(monkeypatch, metered(LIVE_ANSWER))
+        elif scenario.outcome == "AUTO" or scenario.work == "action":
             live_agent(monkeypatch)
+    if scenario.outcome == "UNRECORDED":
+        unrecorded(monkeypatch)
     app = create_app(db_path=target, agents_paths=[ROOT / "agents"])
     with TestClient(app, base_url=HOST) as client:
         key: dict[str, str] = {}
@@ -459,8 +507,30 @@ def requests_of(scenario: Scenario, server: Served, count: int) -> list[Call]:
         if scenario.outcome == "BLOCK":
             case = {"note": "synthetic: not what the agent's input schema asks for"}
         else:
-            case = example(ROUTINE if scenario.outcome == "AUTO" else FOR_A_PERSON)
+            routine = scenario.outcome in ("AUTO", *PAID)
+            case = example(ROUTINE if routine else FOR_A_PERSON)
         return [lambda: client.post(DECIDE, json=case, headers=server.key)] * count
+    if scenario.work in ("decide-keyed", "decide-replay"):
+        refill = example(ROUTINE)
+
+        def keyed(key: str) -> Call:
+            headers = {**server.key, "Idempotency-Key": key}
+            return lambda: client.post(DECIDE, json=refill, headers=headers)
+
+        if scenario.work == "decide-keyed":  # each a new key
+            return [keyed(f"round-trips-{uuid.uuid4().hex}") for _ in range(count)]
+        replayed = f"round-trips-{uuid.uuid4().hex}"
+        first = keyed(replayed)()
+        assert first.status_code == 200 and first.json()["outcome"] == "AUTO", first.text
+        return [keyed(replayed)] * count
+    if scenario.work == "hold-keyed":
+
+        def keyed_hold(number: int) -> Call:
+            body = {"agent_id": AGENT, "reason": f"synthetic keyed hold {number}"}
+            headers = {**server.governance, "Idempotency-Key": f"round-trips-hold-{number}"}
+            return lambda: client.post("/api/holds", json=body, headers=headers)
+
+        return [keyed_hold(number) for number in range(count)]
     if scenario.work == "decide-after":
         if scenario.outcome == "AUTO":
             prior_case, prior_outcome, measured_case = ROUTINE, "AUTO", example(ROUTINE)
@@ -525,6 +595,8 @@ def requests_of(scenario: Scenario, server: Served, count: int) -> list[Call]:
             )
 
         return [authorize(decided) for decided in automated]
+    if scenario.work in ("start", "receipt"):
+        return effects_of(scenario, server, count)
     if scenario.work == "health":
         # Health as a reviewer reads it, its settings and the store's figures with them: the
         # figures in one snapshot (`AuditStore.health_figures`).
@@ -538,10 +610,69 @@ def requests_of(scenario: Scenario, server: Served, count: int) -> list[Call]:
     return [hold(number) for number in range(count)]
 
 
+def released_contacts(server: Served, count: int) -> list[tuple[str, str]]:
+    """`count` contacts a person released, as (decision, action): each decision waits for a
+    person, is reviewed, and its acknowledgement is then asked for, released and online."""
+    client = server.client
+    waiting = [server.decide(example(FOR_A_PERSON)) for _ in range(count)]
+    queue = {
+        entry["id"]: entry for entry in client.get("/api/review", headers=server.reviewer).json()
+    }
+    released = []
+    for decided in waiting:
+        body = {
+            "final_label": decided["recommendation"],
+            "reviewer": "sandbox-nurse",
+            "texts": {text["name"]: "release" for text in queue[decided["id"]]["outputs"]},
+        }
+        reviewed = client.post(f"/api/review/{decided['id']}", json=body, headers=server.reviewer)
+        assert reviewed.status_code == 200, reviewed.text
+        contact = {
+            "decision_id": decided["id"],
+            "name": "send_acknowledgement",
+            "arguments": {"template": "received"},
+        }
+        asked = client.post(f"/api/agents/{AGENT}/actions", json=contact, headers=server.key)
+        answer = asked.json()
+        assert (answer["disposition"], answer["check"]) == ("released", "online"), asked.text
+        released.append((decided["id"], answer["id"]))
+    return released
+
+
+def effects_of(scenario: Scenario, server: Served, count: int) -> list[Call]:
+    """A start of each released contact, or, each started already, its runner's receipt."""
+    client = server.client
+
+    def start(decision_id: str, action_id: str) -> Call:
+        body = {"decision_id": decision_id}
+        url = f"/api/actions/{action_id}/start"
+        return lambda: client.post(url, json=body, headers=server.key)
+
+    contacts = released_contacts(server, count)
+    if scenario.work == "start":
+        return [start(decision_id, action_id) for decision_id, action_id in contacts]
+
+    def receipt(decision_id: str, action_id: str) -> Call:
+        begun = start(decision_id, action_id)()
+        assert begun.status_code == 200, begun.text
+        body = {"decision_id": decision_id, "start_id": begun.json()["start_id"], "outcome": "done"}
+        url = f"/api/actions/{action_id}/receipt"
+        return lambda: client.post(url, json=body, headers=server.key)
+
+    return [receipt(decision_id, action_id) for decision_id, action_id in contacts]
+
+
 def check_answer(scenario: Scenario, answer: Any) -> None:
     body = answer.json()
-    if scenario.work == "decide":
-        assert answer.status_code == 200 and body["outcome"] == scenario.outcome, answer.text
+    if scenario.work == "decide" and scenario.outcome == "UNRECORDED":
+        assert answer.status_code == 503, answer.text
+    elif scenario.work in ("decide-keyed", "decide-replay"):
+        assert answer.status_code == 200 and body["outcome"] == "AUTO", answer.text
+        replayed = answer.headers.get("Idempotent-Replayed") == "true"
+        assert replayed is (scenario.work == "decide-replay"), answer.headers
+    elif scenario.work == "decide":
+        expected = "AUTO" if scenario.outcome == "METERED" else scenario.outcome
+        assert answer.status_code == 200 and body["outcome"] == expected, answer.text
     elif scenario.work == "decide-after":
         expected = "HUMAN_REVIEW" if scenario.outcome == "CAPPED" else scenario.outcome
         assert answer.status_code == 200 and body["outcome"] == expected, answer.text
@@ -554,6 +685,11 @@ def check_answer(scenario: Scenario, answer: Any) -> None:
     elif scenario.work == "action":
         assert answer.status_code == 200, answer.text
         assert body["disposition"] == "released" and body["repeated"] is False, answer.text
+    elif scenario.work == "start":
+        assert answer.status_code == 200 and body["start_id"], answer.text
+    elif scenario.work == "receipt":
+        assert answer.status_code == 200 and body["outcome"] == "done", answer.text
+        assert not body.get("repeated"), answer.text
     elif scenario.work == "health":
         assert answer.status_code == 200 and "holds" in body and "llm" in body, answer.text
     else:
@@ -627,6 +763,9 @@ def test_a_request_costs_what_the_baseline_says(
                 answer = call()
             check_answer(scenario, answer)
             taken.append(measured)
+        if scenario.outcome in PAID:  # every call the stub answered is in the ledger, priced
+            with encrypted_store(target) as store:
+                assert ledger_counts(store.usage_ledger()) == (len(calls), len(calls))
     warm = min(taken, key=lambda measured: measured.round_trips)
     assert warm.outside == 0, "a round trip outside any session of the backend"
     now = figures(warm)

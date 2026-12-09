@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What a replay rebuilds, and what it names as not rebuilt, under each PHI mode (ADR-0037,
+section 2, point 7): a keyed `/decide` sent again after its decision was held for a person,
+after a person reviewed it, after its content was erased, and a database first written under
+`off` read under another mode. Every message is synthetic."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mendari import AuditStore
+from mendari.server.app import create_app
+from tests.conftest import DEMO_AGENT_DIR, HASH_KEY_B64, PHI_KEY_B64, message
+from tests.test_held_texts import MODES
+
+AGENT = "mendari/portal-message-agent"
+DECIDE = f"/api/agents/{AGENT}/decide"
+LETTER = "Synthetic: could you refill my lisinopril, please? I have a few days left."
+# What a replay of a held decision leaves out, by mode: under `off` its held texts and its
+# held action's arguments are plain notes, and rebuilt; under `encrypt` they are sealed, and a
+# replay never opens one; under `hash` they were never kept. Its answers' evidence is in the
+# chained record under `off` only.
+HELD: dict[str, dict[str, str]] = {
+    "off": {},
+    "encrypt": {"evidence": "sealed", "actions.arguments": "sealed", "outputs": "sealed"},
+    "hash": {"evidence": "not_kept", "actions.arguments": "not_kept", "outputs": "not_kept"},
+}
+
+
+# What a replay says of a held action's arguments once a person reviewed the decision.
+REVIEWED_ARGUMENTS = {"off": "not_kept", "encrypt": "sealed", "hash": "not_kept"}
+
+
+def phi_env(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    monkeypatch.setenv("MENDARI_PHI_MODE", mode)
+    if mode != "off":
+        monkeypatch.setenv("MENDARI_INPUT_HASH_KEY", HASH_KEY_B64)
+    if mode == "encrypt":
+        monkeypatch.setenv("MENDARI_PHI_KEY", PHI_KEY_B64)
+
+
+@pytest.fixture
+def held_line(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[tuple[TestClient, AuditStore, str]]:
+    mode = request.param
+    phi_env(monkeypatch, mode)
+    with (
+        TestClient(create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR])) as client,
+        AuditStore(db_target, phi=MODES[mode]) as store,
+    ):
+        hold = client.post("/api/holds", json={"reason": "a drill", "agent_id": AGENT})
+        assert hold.status_code == 201, hold.text
+        yield client, store, mode
+
+
+def keyed(client: TestClient, key: str) -> Any:
+    return client.post(DECIDE, json=message(LETTER), headers={"Idempotency-Key": key})
+
+
+@pytest.mark.parametrize("held_line", list(MODES), indirect=True)
+def test_a_held_decision_s_replay_names_what_its_mode_did_not_keep(
+    held_line: tuple[TestClient, AuditStore, str],
+) -> None:
+    client, _, mode = held_line
+    once = keyed(client, "matrix-held")
+    assert once.status_code == 200, once.text
+    first = once.json()
+    assert first["outcome"] == "HUMAN_REVIEW"
+    again = keyed(client, "matrix-held")
+    assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+    replay = again.json()
+    assert replay["id"] == first["id"] and replay["outcome"] == first["outcome"]
+    assert replay["reasons"] == first["reasons"]
+    assert replay["replay"] == {"complete": not HELD[mode], "unavailable": HELD[mode]}
+    assert [(a["id"], a["disposition"]) for a in replay["actions"]] == [
+        (a["id"], a["disposition"]) for a in first["actions"]
+    ]
+    if mode == "off":  # rebuilt as first answered
+        assert replay["outputs"] == first["outputs"]
+        assert [a["arguments"] for a in replay["actions"]] == [
+            a["arguments"] for a in first["actions"]
+        ]
+    else:
+        assert "outputs" not in replay
+        assert all(a["arguments"] == {} for a in replay["actions"])
+
+
+@pytest.mark.parametrize("held_line", list(MODES), indirect=True)
+def test_once_a_person_reviewed_it_a_replay_carries_no_held_text(
+    held_line: tuple[TestClient, AuditStore, str],
+) -> None:
+    client, store, mode = held_line
+    first = keyed(client, "matrix-reviewed").json()
+    store.resolve_review(
+        first["id"],
+        final_label="refill",
+        reviewer="synthetic reviewer",
+        texts={name: "withhold" for name in first.get("outputs") or {"acknowledgement": ""}},
+        deny_actions=[a["id"] for a in first["actions"] if a["disposition"] == "held"],
+    )
+    replay = keyed(client, "matrix-reviewed").json()
+    assert replay["id"] == first["id"]
+    assert replay["replay"]["complete"] is False
+    assert replay["replay"]["unavailable"]["outputs"] == "reviewed"
+    assert "outputs" not in replay
+    # Its action's arguments: what the mode keeps of them, and under `off` no longer the plain
+    # note once a person gave their verdict (ADR-0037's table).
+    assert first["actions"]
+    assert replay["replay"]["unavailable"]["actions.arguments"] == REVIEWED_ARGUMENTS[mode]
+    assert all(a["arguments"] == {} for a in replay["actions"])
+
+
+@pytest.mark.parametrize("held_line", ["encrypt"], indirect=True)
+def test_a_decision_whose_content_was_erased_is_410(
+    held_line: tuple[TestClient, AuditStore, str],
+) -> None:
+    client, store, _ = held_line
+    first = keyed(client, "matrix-erased").json()
+    store.erase_input(first["id"], erased_by="synthetic eraser", reason="request")
+    gone = keyed(client, "matrix-erased")
+    assert gone.status_code == 410
+    assert gone.json()["error"] == "KeyGone"
+    assert "Idempotent-Replayed" not in gone.headers
+
+
+@pytest.mark.parametrize("mode", ["encrypt", "hash"])
+def test_a_plain_note_an_off_period_left_is_not_opened_outside_off(
+    db_target: str, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A database first run under `off`, then under another mode: the earlier period's plain
+    notes are not opened by a replay (`not_kept`), as a reader would open them."""
+    phi_env(monkeypatch, "off")
+    with TestClient(create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR])) as client:
+        assert client.post("/api/holds", json={"reason": "a drill", "agent_id": AGENT}).is_success
+        first = keyed(client, "matrix-off").json()
+    # A key's hash is keyed by the mode's hash key, so a new hash key forgets the keys: what
+    # the period after reads is the store's replay itself.
+    with AuditStore(db_target, phi=MODES[mode]) as store:
+        replay = store.replay_decision(first["id"])
+    assert replay is not None and not replay.gone
+    assert replay.replayed()["id"] == first["id"]
+    assert replay.unavailable == {"actions.arguments": "not_kept", "outputs": "not_kept"}
+    assert "outputs" not in replay.replayed()
+
+
+def test_a_new_hash_key_forgets_the_keys(db_target: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    phi_env(monkeypatch, "off")
+    with TestClient(create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR])) as client:
+        first = keyed(client, "matrix-rotated").json()
+    phi_env(monkeypatch, "hash")
+    with TestClient(create_app(db_path=db_target, agents_paths=[DEMO_AGENT_DIR])) as client:
+        again = keyed(client, "matrix-rotated")
+    assert again.status_code == 200 and "Idempotent-Replayed" not in again.headers
+    assert again.json()["id"] != first["id"]

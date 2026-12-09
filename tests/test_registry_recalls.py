@@ -319,6 +319,18 @@ class _Registry(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):  # the reader gave up, as it should
                 pass
             return
+        if case == "flood":  # no length declared: only what arrives says how large it is
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            try:
+                self.wfile.write(b"[")
+                for _ in range(FLOOD_CHUNKS):
+                    self.wfile.write(b" " * 65_536)
+                self.wfile.write(b"]")
+            except (BrokenPipeError, ConnectionResetError):  # the reader gave up, as it should
+                pass
+            return
         if self.path.endswith("/v1/registry-key"):
             status = {"keyed": 200, "keyless": 404, "moved": 302}.get(case, 500)
             self.send_response(status)
@@ -345,6 +357,9 @@ class _Registry(BaseHTTPRequestHandler):
     def log_message(self, *_: Any) -> None:
         pass
 
+
+# The flood's chunks of 64 KiB: about 6.5 MB, past `recalls.MAX_YANKS_BYTES` (5 MB).
+FLOOD_CHUNKS = 100
 
 # The drip's chunks, 0.05 s apart: 20 s for the whole answer, which a read with no deadline of
 # its own would wait out.
@@ -382,6 +397,8 @@ def test_a_registrys_answer_is_bounded_in_size_time_and_shape(local_registry: st
     ):
         with pytest.raises(MendariError, match=problem):
             fetch_yanks(f"{local_registry}/{case}")
+    with pytest.raises(MendariError, match="too large"):  # no length said: counted as read
+        fetch_yanks(f"{local_registry}/flood")
     started = time.monotonic()
     with pytest.raises(MendariError, match="took too long"):
         fetch_yanks(f"{local_registry}/drip", deadline_s=0.5)
@@ -396,6 +413,33 @@ def test_whether_a_registry_has_a_key_is_read_from_its_status_only(local_registr
     for case, problem in (("error", "HTTP 500"), ("moved", "HTTP 302")):
         with pytest.raises(MendariError, match=problem):
             fetch_signs(f"{local_registry}/{case}")
+
+
+def test_each_read_of_a_registry_passes_its_fail_points(local_registry: str) -> None:
+    """A read of the recalls and of the key each pass `upstream.registry.before` and `.after`
+    (ADR-0031), and an error planted there is the read's, as the network's would be."""
+    import httpx
+
+    from mendari.core import failpoints
+
+    reached: list[str] = []
+
+    def seen(name: str, context: Any) -> None:
+        reached.append(name)
+        assert context == {}  # no site says the address: it can hold a token
+
+    points = {"upstream.registry.before": seen, "upstream.registry.after": seen}
+    with failpoints.install(points):
+        assert fetch_yanks(f"{local_registry}/ok") == [{"agent": "a/b", "version": "1.0.0"}]
+        assert fetch_signs(f"{local_registry}/keyed") is True
+    assert reached == ["upstream.registry.before", "upstream.registry.after"] * 2
+    for point in ("upstream.registry.before", "upstream.registry.after"):
+        cut = failpoints.fail(lambda: httpx.ReadError("cut"))
+        with failpoints.install({point: cut}):
+            with pytest.raises(httpx.ReadError):
+                fetch_yanks(f"{local_registry}/ok")
+            with pytest.raises(httpx.ReadError):
+                fetch_signs(f"{local_registry}/keyed")
 
 
 def test_a_lost_read_is_started_again_and_one_reads_at_a_time(tmp_path: Path) -> None:
@@ -429,3 +473,11 @@ def test_the_settings_are_checked_together(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("MENDARI_REGISTRY_RECALL_CHECK_S", "0")
     with pytest.raises(MendariError, match="from 1 to 604800"):
         RecallWatch([])
+    monkeypatch.setenv("MENDARI_REGISTRY_RECALL_CHECK_S", "60")
+    monkeypatch.setenv("MENDARI_REGISTRY_RECALL_STALE_S", "120.5")
+    read = RecallWatch([], background=False)
+    assert (read.check_s, read.stale_s) == (60.0, 120.5)
+    for wrong in ("sixty", "0.5", "604801"):
+        monkeypatch.setenv("MENDARI_REGISTRY_RECALL_STALE_S", wrong)
+        with pytest.raises(MendariError, match="MENDARI_REGISTRY_RECALL_STALE_S is a number"):
+            RecallWatch([], background=False)

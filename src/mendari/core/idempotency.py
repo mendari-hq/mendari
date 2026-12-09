@@ -1,0 +1,829 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Idempotency keys (ADR-0037, section 2): a request sent again with the key it was sent with is
+answered as the first was, and does its work once.
+
+What is stored is never the key: `key_hash`, an HMAC-SHA-256 of the caller's scope and key
+under a key derived from the deployment's input hash key (HKDF-SHA-256, info
+`mendari-idempotency/1`), or, with no hash key (PHI mode `off`), a SHA-256 under that label.
+Rotating the input hash key forgets every key reserved before it (a resend is then a new
+request): the process keeps no previous hash key.
+
+**The tables** (`idempotency_keys` in the engine's store, `hub_idempotency` in the registry's;
+one shape): a row a key, by its scope (the organization and the principal's opaque id) and its
+hash, with the request's fingerprint, its route, its `state` (`reserved`, `released`, `partial`,
+`committed`), a `generation` each takeover raises and a random `claim`, a lease in the
+database's time, the ids its effects will have (drawn when the row is inserted, never changed),
+how many parts it has, what the ids name, the answer's status and its times. A request with
+several effects has one row a part (`idempotency_parts`, `hub_idempotency_parts`). No answer is
+stored: a replay is rebuilt from what the request recorded (`server/idempotency.py`).
+
+**The statements**, each alone in its transaction, on the counters' pool (ADR-0036: a single
+autocommit row, outside the chain's lock), each inside `repeatable()` (a request sent again
+makes it again harmlessly, so it is no part of what the request `kept`):
+
+- `reserve`: `INSERT ... ON CONFLICT DO UPDATE ... WHERE` the row there is past its day
+  `RETURNING`: a key past its lifetime is a new request (ADR-0037, section 2, point 6), its
+  row taken over in the same statement, its generation raised. A row returned is ours. An empty
+  answer is never "no row" (on Postgres under READ COMMITTED an insert that waited on another's
+  insert of the key gets nothing, and its snapshot does not see that row): a fresh read follows,
+  a new statement, within `READ_BACK_S`.
+- `take_over`: one `UPDATE` raising the generation of a row whose lease has passed, or that was
+  given back (`released`) or left part way (`partial`).
+- `release`: a row whose request committed nothing chained is given back (`released`) with its
+  ids kept, so a resend asks the agent's service with the same upstream keys; `forget` deletes
+  it where nothing upstream was asked.
+
+**The fence.** The chained write that carries the effect sets the row `committed` in the same
+statement (`guard`): `WHERE` the claimant's generation still holds and the row is `reserved` or
+`partial`. Every chained row of that write is conditioned on it (`core/db.py`, `GUARD`): a
+claimant taken over writes nothing chained (`Session.fenced`). A route whose only work is its
+one chained write reserves inside that write instead (`reservation`, the write's guard), as
+`committed`, by the same one statement, which takes over a row past its day as `reserve` does.
+
+**The purge** (`purge`, the retention job's) runs on the unchained pool (ADR-0038, point 5),
+never the counters', a batch at a time: one statement deletes the parts of the batch's rows,
+and one more, in a transaction of its own, the rows.
+
+Every write of these tables outside the chain's lock is one statement, but the parts of a
+request of several parts (`reserve`'s and `forget`'s, which no route makes yet): the chain's
+lock meets them through `reservation` and a record's guard, and invariant W holds for them once
+each is sent with its `COMMIT` (`tests/test_lock_tables.py`, `BOTH_WAYS`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from mendari.core import clock
+from mendari.core.db import (
+    GUARD,
+    READ_BACK_S,
+    Backend,
+    Delete,
+    Insert,
+    Read,
+    Update,
+    Write,
+    repeatable,
+)
+from mendari.core.db import Session as _Session
+from mendari.errors import ChainWriteDiverged, MendariError, StoreBusy
+
+State = Literal["reserved", "released", "partial", "committed"]
+STATES: tuple[State, ...] = ("reserved", "released", "partial", "committed")
+# The label of the key derived for keys and fingerprints (HKDF's info).
+INFO = b"mendari-idempotency/1"
+# How long a key lives from its reservation (ADR-0037, section 2, point 6), unless the
+# deployment's input retention is shorter.
+KEY_TTL_S = 24 * 3600
+# The most a `409`'s `Retry-After` says while another request holds the key.
+MOST_RETRY_AFTER_S = 30
+# Expired rows the retention job deletes in one statement (and their parts in one more).
+PURGE_BATCH = 1000
+# A key, as the header carries it: 1 to 255 printable ASCII characters.
+MOST_KEY_CHARS = 255
+# What the ids of a row are, as `result_kind` names them.
+ResultKind = Literal[
+    "decision", "decisions", "hold", "lift", "action", "start", "receipt", "record"
+]
+
+# The database's time, in milliseconds since the epoch, on each database: a lease is the
+# database's, so instances whose clocks differ agree on it.
+_NOW_MS = {
+    "postgres": "(extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+    "sqlite": "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
+}
+
+# What an insert of a key does where the key's row is there already: the row is taken over
+# only where it is past its day (a key past its lifetime is a new request, ADR-0037, section 2,
+# point 6), its generation raised so that no claimant of the old row writes under the new; a
+# row within its day is left as it is, and the insert returns nothing.
+_TAKEN_IF_EXPIRED = (
+    "ON CONFLICT (org, principal, key_hash) DO UPDATE SET fingerprint = excluded.fingerprint, "
+    "route = excluded.route, state = excluded.state, generation = {keys}.generation + 1, "
+    "claim = excluded.claim, lease_until = excluded.lease_until, ids = excluded.ids, "
+    "parts = excluded.parts, result_kind = excluded.result_kind, status = excluded.status, "
+    "created_at = excluded.created_at, expires_at = excluded.expires_at "
+    "WHERE {keys}.expires_at <= {now}"
+)
+
+
+def taken_if_expired(keys: str, now: str) -> str:
+    """The `ON CONFLICT` clause of a key's insert (`_TAKEN_IF_EXPIRED`), for the table `keys`
+    and the database's time `now`."""
+    return _TAKEN_IF_EXPIRED.format(keys=keys, now=now)
+
+
+# A key row's columns, in the order a reservation inserts them.
+KEY_COLUMNS = (
+    "org",
+    "principal",
+    "key_hash",
+    "fingerprint",
+    "route",
+    "state",
+    "generation",
+    "claim",
+    "lease_until",
+    "ids",
+    "parts",
+    "result_kind",
+    "status",
+    "created_at",
+    "expires_at",
+)
+# Each store's two tables (`IdempotencyKeys`).
+ENGINE_TABLES = ("idempotency_keys", "idempotency_parts")
+REGISTRY_TABLES = ("hub_idempotency", "hub_idempotency_parts")
+
+
+def schema(keys: str, parts: str) -> str:
+    """The two tables' DDL, by their names: the engine's and the registry's are one shape."""
+    return f"""
+CREATE TABLE IF NOT EXISTS {keys} (
+    org          TEXT NOT NULL,
+    principal    TEXT NOT NULL,
+    key_hash     TEXT NOT NULL,
+    fingerprint  TEXT NOT NULL,
+    route        TEXT NOT NULL,
+    state        TEXT NOT NULL,
+    generation   INTEGER NOT NULL,
+    claim        TEXT NOT NULL,
+    lease_until  BIGINT NOT NULL,
+    ids          TEXT NOT NULL,
+    parts        INTEGER NOT NULL,
+    result_kind  TEXT NOT NULL,
+    status       INTEGER,
+    created_at   BIGINT NOT NULL,
+    expires_at   BIGINT NOT NULL,
+    PRIMARY KEY (org, principal, key_hash)
+);
+CREATE INDEX IF NOT EXISTS {keys}_expiry ON {keys} (expires_at);
+CREATE TABLE IF NOT EXISTS {parts} (
+    org          TEXT NOT NULL,
+    principal    TEXT NOT NULL,
+    key_hash     TEXT NOT NULL,
+    part         INTEGER NOT NULL,
+    id           TEXT NOT NULL,
+    state        TEXT NOT NULL,
+    PRIMARY KEY (org, principal, key_hash, part)
+)"""
+
+
+Why = Literal["not_kept", "sealed", "erased", "reviewed", "shown_once", "not_replayed"]
+# Why a replay leaves a field out (ADR-0037, section 2, point 7), each a code.
+NOT_REPLAYED: tuple[Why, ...] = (
+    "not_kept",
+    "sealed",
+    "erased",
+    "reviewed",
+    "shown_once",
+    "not_replayed",
+)
+
+
+@dataclass
+class Replay:
+    """A replay's answer: its body, and what it leaves out, by field. `gone`: the request's
+    content was erased, and its answer is not rebuilt (`410`)."""
+
+    body: dict[str, Any]
+    unavailable: dict[str, Why] = field(default_factory=dict)
+    gone: bool = False
+
+    def replayed(self) -> dict[str, Any]:
+        """The body with its `replay` object, which every keyed route's schema declares."""
+        return {
+            **self.body,
+            "replay": {"complete": not self.unavailable, "unavailable": dict(self.unavailable)},
+        }
+
+
+class KeyRefused(MendariError):
+    """An `Idempotency-Key` header that is not one (ADR-0037, section 2, point 1): a `400` that
+    repeats nothing it was sent."""
+
+
+class KeyRaced(MendariError):
+    """A key reserved inside a route's one chained write met another request's row for it: the
+    write is rolled back, and the request is answered from that row (`server/idempotency.py`)."""
+
+
+class ClaimFenced(MendariError):
+    """A claimant whose key was taken over wrote nothing chained (its guard was short): the
+    request is answered from the row as it stands now."""
+
+
+def parse_key(value: str) -> str:
+    """The key an `Idempotency-Key` header carries: a Structured Field string (quoted, `\\"`
+    and `\\\\` escaped) or, for older clients, a bare token; 1 to 255 printable ASCII
+    characters. Anything else is `KeyRefused`, whose message repeats none of it."""
+    text = value.strip(" \t")
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        inner, found, escaped = text[1:-1], [], False
+        for char in inner:
+            if escaped:
+                if char not in '"\\':
+                    raise KeyRefused(_REFUSED_KEY)
+                found.append(char)
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                raise KeyRefused(_REFUSED_KEY)
+            else:
+                found.append(char)
+        if escaped:
+            raise KeyRefused(_REFUSED_KEY)
+        text = "".join(found)
+    elif '"' in text:
+        raise KeyRefused(_REFUSED_KEY)
+    if not 1 <= len(text) <= MOST_KEY_CHARS or not all(" " <= c <= "~" for c in text):
+        raise KeyRefused(_REFUSED_KEY)
+    return text
+
+
+_REFUSED_KEY = (
+    "an Idempotency-Key is a quoted string (or a bare token) of 1 to 255 printable ASCII characters"
+)
+
+
+def derived_key(hash_key: bytes) -> bytes:
+    """The key under which keys and fingerprints are hashed: HKDF-SHA-256 of the input hash
+    key, info `mendari-idempotency/1`. Empty without a hash key (PHI mode `off`)."""
+    if not hash_key:
+        return b""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=INFO).derive(hash_key)
+
+
+def _framed(*fields: str | bytes) -> bytes:
+    """Each field length-prefixed (8 bytes, big-endian), so no two lists frame alike."""
+    out = bytearray()
+    for part in fields:
+        raw = part.encode() if isinstance(part, str) else part
+        out += len(raw).to_bytes(8, "big") + raw
+    return bytes(out)
+
+
+def _keyed(secret: bytes, label: str, *fields: str | bytes) -> str:
+    message = _framed(label, *fields)
+    if secret:
+        return hmac.new(secret, message, hashlib.sha256).hexdigest()
+    return hashlib.sha256(INFO + message).hexdigest()
+
+
+def key_hash(secret: bytes, org: str, principal: str, key: str) -> str:
+    """What is stored of a key (never the key): keyed by the derived key (`derived_key`), over
+    the caller's organization, principal and key."""
+    return _keyed(secret, "key", org, principal, key)
+
+
+def canonical_body(body: bytes) -> bytes:
+    """A body as its fingerprint reads it: canonical JSON (sorted keys, no spaces) where it is
+    JSON, its bytes otherwise."""
+    try:
+        parsed = json.loads(body) if body else None
+    except ValueError:
+        return body
+    return json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def fingerprint(
+    secret: bytes,
+    method: str,
+    route: str,
+    path_params: Mapping[str, Any],
+    query: Sequence[tuple[str, str]],
+    body: bytes,
+) -> str:
+    """A request's fingerprint (ADR-0037, section 2, point 3): its method, its route's
+    template, its path parameters, its query and its body (`canonical_body`), keyed as a key
+    is."""
+    params = json.dumps({k: str(v) for k, v in path_params.items()}, sort_keys=True)
+    listed = json.dumps(sorted([list(pair) for pair in query]))
+    return _keyed(
+        secret, "fingerprint", method.upper(), route, params, listed, canonical_body(body)
+    )
+
+
+@dataclass(frozen=True)
+class KeyScope:
+    """Whose a key is: an organization and a principal's stable opaque id (`Principal.id`),
+    never a chain name (a person's is an email)."""
+
+    org: str
+    principal: str
+
+
+@dataclass(frozen=True)
+class KeyRow:
+    """A key's row as read (`IdempotencyKeys.look_up`), with its parts' (part: (id, state))."""
+
+    org: str
+    principal: str
+    key_hash: str
+    fingerprint: str
+    route: str
+    state: State
+    generation: int
+    claim: str
+    lease_until: int
+    ids: tuple[str, ...]
+    parts: int
+    result_kind: str
+    status: int | None
+    created_at: int
+    expires_at: int
+    now: int
+    part_rows: Mapping[int, tuple[str, str]] = field(default_factory=dict)
+
+    @property
+    def live(self) -> bool:
+        """A reservation whose lease has not passed: another request holds the key."""
+        return self.state == "reserved" and self.lease_until > self.now
+
+    @property
+    def remaining_s(self) -> int:
+        """Seconds until its lease passes, at least 1 and at most `MOST_RETRY_AFTER_S`."""
+        left = -(-(self.lease_until - self.now) // 1000)
+        return max(1, min(MOST_RETRY_AFTER_S, int(left)))
+
+    @property
+    def expired(self) -> bool:
+        return self.expires_at <= self.now
+
+    def uncommitted_parts(self) -> dict[int, str]:
+        """The parts not committed yet, by number: their ids."""
+        return {n: id_ for n, (id_, state) in self.part_rows.items() if state != "committed"}
+
+
+def _row(found: Mapping[str, Any], parts: Sequence[Mapping[str, Any]] = ()) -> KeyRow:
+    return KeyRow(
+        org=str(found["org"]),
+        principal=str(found["principal"]),
+        key_hash=str(found["key_hash"]),
+        fingerprint=str(found["fingerprint"]),
+        route=str(found["route"]),
+        state=found["state"],
+        generation=int(found["generation"]),
+        claim=str(found["claim"]),
+        lease_until=int(found["lease_until"]),
+        ids=tuple(str(found["ids"]).split()),
+        parts=int(found["parts"]),
+        result_kind=str(found["result_kind"]),
+        status=None if found["status"] is None else int(found["status"]),
+        created_at=int(found["created_at"]),
+        expires_at=int(found["expires_at"]),
+        now=int(found["now"]),
+        part_rows={int(p["part"]): (str(p["id"]), str(p["state"])) for p in parts},
+    )
+
+
+@dataclass
+class Claim:
+    """A request's hold on its key while it works (ADR-0037, section 2, points 4 and 5): the
+    row's scope, hash and generation, the ids its effects take, and what became of it. Set for
+    the request's route (`claiming`), read by the store that writes the effect (`claimed`).
+
+    `in_write`: no row was reserved before the work; the route's one chained write reserves it
+    (`IdempotencyKeys.reservation`). `parts`: the parts still to do, by number, with their ids.
+    The flags say what the write found: `committed` (the row is committed with the effect),
+    `fenced` (the claimant was taken over: nothing chained), `raced` (another request's row met
+    the write's reservation), `upstream` (an agent's service or a model was asked)."""
+
+    keys: IdempotencyKeys
+    scope: KeyScope
+    key_hash: str
+    fingerprint: str
+    route: str
+    result_kind: str
+    generation: int = 0
+    ids: tuple[str, ...] = ()
+    parts: dict[int, str] = field(default_factory=dict)
+    in_write: bool = False
+    status: int = 200
+    committed: bool = False
+    fenced: bool = False
+    raced: bool = False
+    upstream: bool = False
+    answered_ids: tuple[str, ...] | None = None
+
+    def guard(self, *, part: int | None = None, last: bool = True) -> list[Update]:
+        """The writes that commit this claim with the effect (the list's guard first): the row
+        set `committed` where the claimant's generation still holds; for a part, the part's row,
+        and, with its last part, the row too."""
+        keys, parts = self.keys.tables
+        scope = (self.scope.org, self.scope.principal, self.key_hash)
+        if part is None:
+            return [
+                Update(
+                    keys,
+                    ("org", "principal", "key_hash"),
+                    ("state", "status"),
+                    ((*scope, "committed", self.status),),
+                    where="generation = ? AND state IN ('reserved', 'partial')",
+                    where_params=(self.generation,),
+                    guard=True,
+                )
+            ]
+        written = [
+            Update(
+                parts,
+                ("org", "principal", "key_hash", "part"),
+                ("state",),
+                ((*scope, part, "committed"),),
+                where=(
+                    "state = 'reserved' AND EXISTS (SELECT 1 FROM "
+                    f"{keys} k WHERE k.org = ? AND k.principal = ? AND k.key_hash = ? "
+                    "AND k.generation = ? AND k.state IN ('reserved', 'partial'))"
+                ),
+                where_params=(*scope, self.generation),
+                guard=True,
+            )
+        ]
+        if last:
+            written.append(
+                Update(
+                    keys,
+                    ("org", "principal", "key_hash"),
+                    ("state", "status"),
+                    ((*scope, "committed", self.status),),
+                    where="generation = ? AND state IN ('reserved', 'partial')",
+                    where_params=(self.generation,),
+                    when="guard",
+                )
+            )
+        return written
+
+
+_CLAIM: ContextVar[Claim | None] = ContextVar("mendari_idempotency_claim", default=None)
+
+
+@contextmanager
+def claiming(claim: Claim | None) -> Iterator[Claim | None]:
+    """`claim` is the request's for the block, in this context and its copies (a route's
+    thread)."""
+    token = _CLAIM.set(claim)
+    try:
+        yield claim
+    finally:
+        _CLAIM.reset(token)
+
+
+def claimed(result_kind: str | None = None) -> Claim | None:
+    """The request's claim, if it has one (and, given `result_kind`, only one for that kind of
+    result): what a store writes its effect under."""
+    found = _CLAIM.get()
+    if found is None or (result_kind is not None and found.result_kind != result_kind):
+        return None
+    return found
+
+
+class IdempotencyKeys:
+    """A store's key rows (`ENGINE_TABLES`, `REGISTRY_TABLES`), on its database (`_db`)."""
+
+    def __init__(self, db: Backend, tables: tuple[str, str] = ENGINE_TABLES) -> None:
+        self._db = db
+        self.tables = tables
+
+    @property
+    def _now(self) -> str:
+        return _NOW_MS[self._db.kind]
+
+    def _read(self, db: _Session, scope: KeyScope, hashed: str) -> KeyRow | None:
+        keys, parts = self.tables
+        found = db.one(
+            f"SELECT *, {self._now} AS now FROM {keys} "
+            "WHERE org = ? AND principal = ? AND key_hash = ?",
+            (scope.org, scope.principal, hashed),
+        )
+        if found is None:
+            return None
+        rows: list[dict[str, Any]] = []
+        if int(found["parts"]) > 1:
+            rows = db.all(
+                f"SELECT part, id, state FROM {parts} "
+                "WHERE org = ? AND principal = ? AND key_hash = ? ORDER BY part",
+                (scope.org, scope.principal, hashed),
+            )
+        return _row(found, rows)
+
+    def look_up(self, scope: KeyScope, hashed: str) -> KeyRow | None:
+        """The key's row as it stands, on the readers' pool; an expired one is none."""
+        with self._db.session(exclusive=False) as db:
+            found = self._read(db, scope, hashed)
+        return None if found is None or found.expired else found
+
+    def reserve(
+        self,
+        scope: KeyScope,
+        hashed: str,
+        *,
+        fingerprint: str,
+        route: str,
+        result_kind: str,
+        ids: Sequence[str],
+        lease_s: float,
+        ttl_s: float = KEY_TTL_S,
+        part_ids: Sequence[str] = (),
+    ) -> tuple[KeyRow, bool]:
+        """Reserve the key before any work: the row as it stands, and whether this request
+        inserted it (it is then the claimant: at generation 0, or, where it took over a row
+        past its day in the same statement, one more than that row's). An empty insert is
+        followed by a fresh read, a new statement, within `READ_BACK_S`, never taken for "no
+        row"; neither inserted nor found by then is `StoreBusy`. With `part_ids`, a row a part,
+        each `reserved` (and any parts an expired row left, deleted first)."""
+        keys, parts = self.tables
+        claim = ids_claim()
+        joined = " ".join(ids)
+        count = max(1, len(part_ids))
+        until = clock.monotonic() + READ_BACK_S
+        named = (scope.org, scope.principal, hashed)
+        while True:
+            # One round trip with its `BEGIN` (the database's time, the parts a row past its day
+            # left), one with its `COMMIT` (ADR-0038, W's (d)): the row inserted, or taken over
+            # where past its day, and only then its parts written (`GUARD`).
+            opening = [Read(f"SELECT {self._now} AS now")]
+            if part_ids:
+                opening.append(
+                    Read(
+                        f"SELECT part FROM {parts} WHERE org = ? AND principal = ? "
+                        "AND key_hash = ?",
+                        named,
+                    )
+                )
+            try:
+                with (
+                    repeatable(),
+                    self._db.session(exclusive=False, counter=True, reads=opening) as db,
+                ):
+                    now = int(db.found[0][0]["now"])
+                    left = {int(row["part"]) for row in db.found[1]} if part_ids else set()
+                    row = (
+                        *named,
+                        fingerprint,
+                        route,
+                        "reserved",
+                        0,
+                        claim,
+                        now + int(lease_s * 1000),
+                        joined,
+                        count,
+                        result_kind,
+                        None,
+                        now,
+                        now + int(ttl_s * 1000),
+                    )
+                    reserved = Insert(
+                        keys, KEY_COLUMNS, (row,), taken_if_expired(keys, self._now), guard=True
+                    )
+                    writes = [*_parts_written(parts, named, part_ids, left), reserved]
+                    found = db.commit_with(writes, f"*, {self._now} AS now")
+            except ChainWriteDiverged:
+                # The parts a row past its day left changed since the opening read them (the
+                # retention job purged them): nothing kept, read again.
+                found = []
+            inserted = found[0] if found else None
+            if inserted is not None:
+                rows = [
+                    {"part": n, "id": part_id, "state": "reserved"}
+                    for n, part_id in enumerate(part_ids)
+                ]
+                return _row(inserted, rows if count > 1 else ()), True
+            # The fresh read: a new statement, and so a new snapshot (READ COMMITTED).
+            with self._db.session(exclusive=False) as db:
+                read = self._read(db, scope, hashed)
+            if read is not None and not read.expired:
+                return read, False
+            if clock.monotonic() >= until:
+                raise StoreBusy("row", "the key's row was neither inserted nor found")
+
+    def take_over(self, scope: KeyScope, hashed: str, *, lease_s: float) -> KeyRow | None:
+        """Take a key over (one write, with its `COMMIT`): a row reserved past its lease, given
+        back (`released`, which becomes `reserved` again) or left part way (`partial`, which
+        stays so), its generation raised and a new claim drawn, where it is still as the opening
+        read it. None: the row was not one to take."""
+        keys, _ = self.tables
+        named = (scope.org, scope.principal, hashed)
+        claim = ids_claim()
+        opening = [
+            Read(
+                f"SELECT state, generation, lease_until, {self._now} AS now FROM {keys} "
+                "WHERE org = ? AND principal = ? AND key_hash = ?",
+                named,
+            )
+        ]
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=opening) as db:
+            if not db.found[0]:
+                return None
+            was = db.found[0][0]
+            state, now, lease = str(was["state"]), int(was["now"]), int(was["lease_until"])
+            if not ((state == "reserved" and lease < now) or state in ("partial", "released")):
+                return None
+            generation = int(was["generation"])
+            then = "partial" if state == "partial" else "reserved"
+            changed = (generation + 1, claim, now + int(lease_s * 1000), then)
+            taken = Update(
+                keys,
+                ("org", "principal", "key_hash"),
+                ("generation", "claim", "lease_until", "state"),
+                ((*named, *changed, generation, state, lease),),
+                compared=("generation", "state", "lease_until"),
+                guard=True,
+            )
+            db.commit_with([taken], "")
+            if db.counts != [1]:
+                return None
+        with self._db.session(exclusive=False) as db:
+            found = self._read(db, scope, hashed)
+        return found if found is not None and found.generation == generation + 1 else None
+
+    def release(self, claim: Claim) -> bool:
+        """Give a claim's row back, its ids kept (`released`), where its request committed
+        nothing chained: one write, sent with its `COMMIT`, fenced by the claimant's
+        generation. False: the row was not this claimant's to give back."""
+        return self._ended(claim, "released")
+
+    def partial(self, claim: Claim) -> bool:
+        """A request that stopped part way: its row is `partial`, so the next with its key
+        takes it over at once and does only the parts not committed."""
+        return self._ended(claim, "partial")
+
+    def _ended(self, claim: Claim, state: State) -> bool:
+        """A reservation's row set `state`, its lease ended at the database's time: one write,
+        sent with its `COMMIT`, where the claimant's generation still holds it `reserved`."""
+        keys, _ = self.tables
+        named = (claim.scope.org, claim.scope.principal, claim.key_hash)
+        opening = [Read(f"SELECT {self._now} AS now")]
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=opening) as db:
+            ended = Update(
+                keys,
+                ("org", "principal", "key_hash"),
+                ("state", "lease_until"),
+                ((*named, state, int(db.found[0][0]["now"])),),
+                where="generation = ? AND state = 'reserved'",
+                where_params=(claim.generation,),
+                guard=True,
+            )
+            db.commit_with([ended], "")
+            return db.counts == [1]
+
+    def forget(self, claim: Claim) -> bool:
+        """Delete a claim's row (and its parts), where nothing upstream was asked: a resend may
+        then draw new ids. Fenced by the claimant's generation; one write, with its `COMMIT`."""
+        keys, parts = self.tables
+        named = (claim.scope.org, claim.scope.principal, claim.key_hash)
+        opening = [
+            Read(
+                f"SELECT k.parts, p.part FROM {keys} k LEFT JOIN {parts} p ON p.org = k.org "
+                "AND p.principal = k.principal AND p.key_hash = k.key_hash "
+                "WHERE k.org = ? AND k.principal = ? AND k.key_hash = ?",
+                named,
+            )
+        ]
+        with repeatable(), self._db.session(exclusive=False, counter=True, reads=opening) as db:
+            found = db.found[0]
+            several = bool(found) and int(found[0]["parts"]) > 1  # a row of one part has none
+            left = sorted(int(row["part"]) for row in found if row["part"] is not None)
+            writes: list[Write] = [
+                Delete(
+                    keys,
+                    ("org", "principal", "key_hash"),
+                    (named,),
+                    where="generation = ? AND state = 'reserved'",
+                    where_params=(claim.generation,),
+                    guard=True,
+                )
+            ]
+            if several and left:
+                key = ("org", "principal", "key_hash", "part")
+                writes.append(Delete(parts, key, tuple((*named, n) for n in left), when=GUARD))
+            db.commit_with(writes, "")
+            return db.counts[0] == 1
+
+    def now_read(self) -> Read:
+        """The database's time, in milliseconds, as an opening reads it (`now`): what a
+        reservation inside a converted write (`reservation`) stamps its row with."""
+        return Read(f"SELECT {self._now} AS now")
+
+    def reservation(self, claim: Claim, answered: Sequence[str], now: int) -> Insert:
+        """Reserve a claim's key inside the route's one chained write (ADR-0038): its key inserted
+        `committed`, its ids those the answer names (`answered`), stamped with the database's
+        time its opening read (`now`), a row past its day taken over; the list's guard, which
+        every other write of the list is conditioned on (`GUARD`). Short (another request's row
+        within its day), the session is fenced and writes nothing: `KeyRaced` (`settled`)."""
+        keys, _ = self.tables
+        row = (
+            claim.scope.org,
+            claim.scope.principal,
+            claim.key_hash,
+            claim.fingerprint,
+            claim.route,
+            "committed",
+            0,
+            ids_claim(),
+            now,
+            " ".join(answered),
+            1,
+            claim.result_kind,
+            claim.status,
+            now,
+            now + int(KEY_TTL_S * 1000),
+        )
+        return Insert(keys, KEY_COLUMNS, (row,), taken_if_expired(keys, self._now), guard=True)
+
+    @staticmethod
+    def settled(claim: Claim, answered: Sequence[str], *, fenced: bool) -> None:
+        """What a converted write's reservation (`reservation`) found once it committed:
+        fenced, another request's row met it and nothing was written (`KeyRaced`); else the
+        key is committed with the write, its ids `answered`."""
+        if fenced:
+            claim.raced = True
+            raise KeyRaced("another request with this key was answered first")
+        claim.answered_ids = tuple(answered)
+        claim.committed = True
+
+    def purge(self, *, batch: int = PURGE_BATCH) -> int:
+        """Delete up to `batch` expired rows and their parts, oldest first: the retention job's,
+        in batches, by the index on `expires_at`, on the unchained pool (never the counters',
+        whose connections a decision's rate and quota wait for). Two statements, each in a
+        transaction of its own: the parts of the batch's rows, then the rows. Returns how many
+        rows went."""
+        keys, parts = self.tables
+        chosen = (
+            f"SELECT org, principal, key_hash FROM {keys} WHERE expires_at <= {self._now} "
+            "ORDER BY expires_at LIMIT ?"
+        )
+        expired = (
+            f"EXISTS (SELECT 1 FROM {keys} k WHERE k.org = {parts}.org "
+            f"AND k.principal = {parts}.principal AND k.key_hash = {parts}.key_hash "
+            f"AND k.expires_at <= {self._now})"
+        )
+        opening = [
+            Read(
+                f"SELECT org, principal, key_hash, part FROM {parts} "
+                f"WHERE (org, principal, key_hash) IN ({chosen})",
+                (batch,),
+            )
+        ]
+        with self._db.unchained(opening) as db:
+            doomed = tuple(
+                (row["org"], row["principal"], row["key_hash"], int(row["part"]))
+                for row in db.found[0]
+            )
+            if doomed:
+                key = ("org", "principal", "key_hash", "part")
+                db.commit_with([Delete(parts, key, doomed, where=expired, guard=True)], "")
+        with self._db.unchained([Read(chosen, (batch,))]) as db:
+            gone = tuple((row["org"], row["principal"], row["key_hash"]) for row in db.found[0])
+            if not gone:
+                return 0
+            purged = Delete(
+                keys,
+                ("org", "principal", "key_hash"),
+                gone,
+                where=f"expires_at <= {self._now}",
+                guard=True,
+            )
+            db.commit_with([purged], "")
+            return db.counts[0]
+
+
+def _parts_written(
+    parts: str, named: tuple[str, str, str], part_ids: Sequence[str], left: set[int]
+) -> list[Write]:
+    """A reservation's parts (`IdempotencyKeys.reserve`), each `reserved` with its id, written
+    only where the reservation's row is (`GUARD`): those a row past its day left set anew, the
+    others inserted, and those past the new count deleted."""
+    if not part_ids:
+        return []
+    key = ("org", "principal", "key_hash", "part")
+    each = [(*named, n, part_id, "reserved") for n, part_id in enumerate(part_ids)]
+    kept = tuple(row for row in each if row[3] in left)
+    made = tuple(row for row in each if row[3] not in left)
+    gone = tuple((*named, n) for n in sorted(left) if n >= len(part_ids))
+    written: list[Write] = []
+    if kept:
+        written.append(Update(parts, key, ("id", "state"), kept, when=GUARD))
+    if gone:
+        written.append(Delete(parts, key, gone, when=GUARD))
+    if made:
+        written.append(Insert(parts, (*key, "id", "state"), made, when=GUARD))
+    return written
+
+
+def ids_claim() -> str:
+    """A claim's random id, new at each reservation and takeover: the system's randomness, never
+    a seeded draw (`core/ids.py`), so a simulation's records keep their order of draws."""
+    return secrets.token_hex(8)

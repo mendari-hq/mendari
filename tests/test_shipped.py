@@ -175,6 +175,9 @@ CHAINED: dict[Route, tuple[str, ...]] = {
     # A caller's question about one action for a recorded decision (spec §13.8): chained the
     # first time it is asked; asking again answers how it stands and chains nothing.
     (ENGINE, "POST", "/api/agents/{namespace}/{name}/actions"): ("action.proposed",),
+    # An online action's one start, and what it did (ADR-0037, section 5).
+    (ENGINE, "POST", "/api/actions/{action_id}/start"): ("action.started",),
+    (ENGINE, "POST", "/api/actions/{action_id}/receipt"): ("action.effected",),
     # The registry's own chain (`hub_events`, LP-18b): only a namespace's publisher writes over
     # its routes (LP-19g); every other act is a reviewer's, below, or the operator's commands.
     (REGISTRY, "POST", "/v1/namespaces/{namespace}/keys"): ("key.added",),

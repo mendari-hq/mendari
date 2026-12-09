@@ -1,0 +1,553 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Invariant W's inventory (notes/plans/e3-completion.md, section 2.7): once the chain's lock is
+granted, no statement of the session waits for a lock that a session without the chain's lock
+holds. So every table the package writes both under the lock and outside it is listed here with
+how W holds for it, or as a known violation with the batch of the plan that removes it.
+
+The inventory is read from the source (`tests/support/lock_tables.py`, with `ast`), never from a
+run, which reaches only the branches its tests take: `WrittenStore.create_round` writes
+`usage_ledger` under the lock only for a round whose judge made calls, which until batch 5's
+scenario (`tests/test_store_rows.py`) no test's round did, so the lock's ratchet never saw that
+write and this inventory listed it all the same. A write whose table the source does not spell
+fails until it is named in `BUILT_AT_RUN_TIME`, and a table written both ways that is not listed
+fails, as does a listed one that no longer is. What a run saw under the lock
+(`tests/baselines/lock_shapes.json`) is a part of what this inventory reads, site by site."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from pathlib import Path
+
+import pytest
+
+from mendari.core.audit._schema import (
+    FIRST_ADMIN,
+    HASH_EPOCH,
+    KNOWN,
+    MONITOR_REPORTED,
+    PROTECTED,
+    RETIRED,
+    ROTATION_TARGET,
+)
+from tests.conftest import ROOT
+from tests.support.lock_tables import LOCKED, OUTSIDE, Inventory, read_package
+
+PACKAGE = ROOT / "src" / "mendari"
+SHAPES = ROOT / "tests" / "baselines" / "lock_shapes.json"
+CREATE_ROUND = "mendari.core.written:WrittenStore.create_round"
+
+# How W holds for a table written both under the chain's lock and outside it (section 2.7):
+# (a) its rows under the lock are rows no session outside it writes; (b) the opening locks them
+# `FOR UPDATE NOWAIT`; (c) the write no longer touches it; (d) every write of it outside the lock
+# is sent with its `COMMIT` in one round trip. Or `known`: W does not hold today, and the batch
+# named removes it.
+HOW = ("a", "b", "c", "d", "known")
+BOTH_WAYS: dict[str, tuple[str, str, str]] = {
+    # table: (how, the batch that makes it hold, why)
+    "usage_ledger": (
+        "d",
+        "3",
+        "a decision's record, `save_report`, `create_round` and `JobStore`'s `_keep` and "
+        "`_finish` upsert their usage under the lock; `add_usage` upserts the same row (today, "
+        "an organization, a provider type, a purpose) outside it, on a counter's session whose "
+        "upsert is sent with its COMMIT in one round trip (D3), so no client holds the row: a "
+        "write under the lock waits at most for the server's statements in flight on it",
+    ),
+    "store_files": (
+        "d",
+        "3",
+        "a version's files are kept before the chain's lock (`_keep_files`, an unchained "
+        "insert sent with its COMMIT in one round trip, section 2.6); `purge` deletes the files "
+        "no version needs under it, and waits at most for such a statement",
+    ),
+    "hub_archives": (
+        "d",
+        "3",
+        "a publish keeps its archive before the registry's lock (`_keep_archive`, an unchained "
+        "insert sent with its COMMIT in one round trip, section 2.6); `publish` (a refused "
+        "publish's archive), `delete` and `purge_archives` delete under it, and wait at most "
+        "for such a statement",
+    ),
+    "users": (
+        "a",
+        "4",
+        "under the lock a person's row is only ever inserted, a first record "
+        "(`record_user`'s, an invitation's acceptance, a request to join, the first "
+        "administrator's), and outside it a sign-in keeps a recorded row current "
+        "(`_kept_current`): a row a sign-in holds is one the lock's writes never touch, and a "
+        "first record raced by another's is kept current outside the lock as well",
+    ),
+    "oauth_tokens": (
+        "b",
+        "4",
+        "`issue_token` deletes every expired token and inserts one outside the lock; "
+        "`replace_client_keys` and `revoke_client` lock the client's tokens `FOR UPDATE NOWAIT` "
+        "in their opening and delete them by key in their one write: a token an issue holds "
+        "(its purge of expired ones) ends them at once (`StoreBusy`), never waited for",
+    ),
+    "smart_sessions": (
+        "b",
+        "4",
+        "SMART launch and member sessions are written outside the lock (put, take, claim, "
+        "replace, delete, their purge); `end_sessions`, the break-glass, locks a whole kind's "
+        "rows `FOR UPDATE NOWAIT` in its opening and deletes them by key with its event: a row "
+        "a sign-in holds ends it at once (`StoreBusy`), never waited for under the lock",
+    ),
+    "idempotency_keys": (
+        "d",
+        "4",
+        "a keyed route's one chained write takes its key's row in its own statement "
+        "(`reservation`, a hold set or lifted, an action asked for) and a decision's record "
+        "commits it in its guard (`Claim.guard`), both under the lock; outside it, `reserve`, "
+        "`take_over`, `release`, `partial`, `forget` (on a counter's session) and the retention "
+        "job's `purge` (on the unchained pool) each send their one write, its parts' with it, "
+        "with its COMMIT in one round trip (`commit_with`, as D3 does for `add_usage`), so no "
+        "client holds a key's row: a write under the lock waits at most for the server's "
+        "statements in flight on it",
+    ),
+    "settings": (
+        "a",
+        "4",
+        "the marks are keyed by name, and the names written under the lock (an input hash key's "
+        "epoch, a retired key, the rotation's target, the first administrator) are apart from "
+        "those written outside it (the database's protection, a known key, the monitor's "
+        "days): no name of one begins with a name of the other (`SETTINGS_UNDER`, "
+        "`SETTINGS_OUTSIDE`), so a mark an open holds is one the lock's writes never touch",
+    ),
+}
+# Writes whose table the source does not spell, by the function they are in: what each writes.
+# Idempotency keys (ADR-0037): written outside the chain's lock (`OUTSIDE_KEYS`), but for a
+# route's in-write one (`RESERVATION`). Each store's own: the engine's, or the registry's.
+KEYS = ("idempotency_keys", "hub_idempotency")
+PARTS = ("idempotency_parts", "hub_idempotency_parts")
+_IDEMPOTENCY = "mendari.core.idempotency:IdempotencyKeys"
+_KEYS_OUTSIDE = (
+    "the store's idempotency keys (`idempotency_keys`, `idempotency_parts`; the registry's "
+    "`hub_idempotency`, `hub_idempotency_parts`): one row's own write, sent with its COMMIT, "
+    "outside the chain's lock (ADR-0037, section 2, point 4), on the counters' pool, or the "
+    "unchained pool for the purge"
+)
+_PARTS_WRITTEN = "mendari.core.idempotency:_parts_written"
+OUTSIDE_KEYS: dict[tuple[str, str], tuple[str, ...]] = {
+    # Each a `Write` its counter's (or the purge's unchained) session sends with its COMMIT.
+    (f"{_IDEMPOTENCY}._ended", "Update(keys, ...)"): KEYS,  # `release` and `partial`
+    (f"{_IDEMPOTENCY}.forget", "Delete(keys, ...)"): KEYS,
+    (f"{_IDEMPOTENCY}.forget", "Delete(parts, ...)"): PARTS,
+    (f"{_IDEMPOTENCY}.purge", "Delete(keys, ...)"): KEYS,
+    (f"{_IDEMPOTENCY}.purge", "Delete(parts, ...)"): PARTS,
+    (f"{_IDEMPOTENCY}.reserve", "Insert(keys, ...)"): KEYS,
+    (f"{_IDEMPOTENCY}.take_over", "Update(keys, ...)"): KEYS,
+    (_PARTS_WRITTEN, "Delete(parts, ...)"): PARTS,
+    (_PARTS_WRITTEN, "Insert(parts, ...)"): PARTS,
+    (_PARTS_WRITTEN, "Update(parts, ...)"): PARTS,
+}
+# Of those, the write under the chain's lock, with the table it writes, so that the sites that
+# reach it are read as writing it there: a converted site's reservation, the guard of its one
+# write (ADR-0038), on the engine's keys (the registry's chained writes reserve none).
+RESERVATION = (f"{_IDEMPOTENCY}.reservation", "Insert(keys, ...)")
+BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
+    **dict.fromkeys(OUTSIDE_KEYS, _KEYS_OUTSIDE),
+    RESERVATION: (
+        "`idempotency_keys`, under the chain's lock: a route's key reserved by the guard of a "
+        "converted site's one write (ADR-0037, ADR-0038), never written there otherwise"
+    ),
+    ("mendari.core.audit._accounts:_Accounts.request_access", "a statement: read.sql"): (
+        "nothing: a request to join's facts (`_request_reads`' SELECTs), read before the lock"
+    ),
+    ("mendari.core.audit._decisions:_decision", "a statement: read.sql"): (
+        "nothing: a decision's row, `_decision_read`'s SELECT, run in its caller's session"
+    ),
+    ("mendari.core.audit._decisions:_events_of", "a statement: read.sql"): (
+        "nothing: decisions' events, `_events_read`'s SELECT, run in its caller's session"
+    ),
+    ("mendari.core.audit._decisions:_page", "a statement: sql"): (
+        "nothing: a page of the trail, a SELECT its caller composes"
+    ),
+    ("mendari.core.audit._decisions:_total", "a statement: sql"): (
+        "nothing: the trail's count, a SELECT its caller composes"
+    ),
+    ("mendari.core.agent_store:AgentStore._refuse_existing", "a statement: read.sql"): (
+        "nothing: a version's digest and parent (`_existing_reads`' SELECTs), on a reader"
+    ),
+    ("mendari.core.agent_store:AgentStore._refuse_over_quota", "a statement: read.sql"): (
+        "nothing: the day's usage (`_quota_read`'s SELECT), on a reader or its caller's session"
+    ),
+    ("mendari.core.agent_store:_present", "a statement: read.sql"): (
+        "nothing: the files held (`_present_read`'s SELECT), run in its caller's session"
+    ),
+    ("mendari.hub.registry:_registry_app.<locals>.signed_report", "a call: store._unlisted"): (
+        "nothing: `RegistryStore._unlisted` reads `hub_claims`, on a store the app closes over"
+    ),
+}
+# Every write named there, with the tables it writes: read into the inventory as the source's
+# own, so that a table written by a value is placed under the lock or outside it as any other.
+SPELLED: dict[tuple[str, str], tuple[str, ...]] = {
+    **OUTSIDE_KEYS,
+    RESERVATION: ("idempotency_keys",),
+}
+# Writes a site commits that it is handed as values the reader cannot follow, by the site: the
+# tables, and the call in its source that builds them.
+RECORD = "mendari.core.audit._decisions:_Decisions.record"
+CARRIED: dict[str, tuple[tuple[str, ...], str, str]] = {
+    # a decision's key, set `committed` by the record's own list (`Claim.guard`, ADR-0037)
+    RECORD: (("idempotency_keys",), "core/audit/_decisions.py", "claim.guard()"),
+}
+
+
+_ROTATION = "mendari.core.audit._rotation:_Rotation"
+_ROTATION_PARTS = tuple(
+    f"{_ROTATION}.{part}"
+    for part in (
+        "_apply_inputs",
+        "_rotate_notes",
+        "_rotate_datasets",
+        "_rotate_connections",
+        "_rotate_written",
+    )
+)
+# The names `settings` is written under (W's (a) for it, batch 4), each with the sites that
+# write it: under the chain's lock, and outside it.
+SETTINGS_UNDER: dict[str, tuple[str, ...]] = {
+    HASH_EPOCH: (
+        "mendari.core.audit._decisions:_Decisions.record",
+        "mendari.core.audit._review:_Review.propose_action",
+    ),
+    RETIRED: _ROTATION_PARTS,
+    ROTATION_TARGET: (f"{_ROTATION}.rotate_phi",),
+    FIRST_ADMIN: ("mendari.core.audit._accounts:_Accounts.first_administrator",),
+}
+SETTINGS_OUTSIDE: dict[str, tuple[str, ...]] = {
+    PROTECTED: ("mendari.core.audit._base:_Base._protected",),
+    KNOWN: ("mendari.core.audit._base:_Base._protected",),
+    MONITOR_REPORTED: (
+        "mendari.core.audit._operations:_Operations.list_monitoring",
+        "mendari.core.audit._operations:_Operations.report_missed_monitoring",
+    ),
+}
+
+
+@pytest.fixture(scope="module")
+def inventory() -> Inventory:
+    return read_package(PACKAGE, spelled=SPELLED)
+
+
+def test_the_sites_that_commit_a_key_with_their_write_are_read_as_writing_it(
+    inventory: Inventory,
+) -> None:
+    """A keyed route's one chained write commits its key with it (ADR-0037): the decision's
+    record, a hold set or lifted, an action asked for."""
+    assert SPELLED.keys() <= BUILT_AT_RUN_TIME.keys()
+    for _tables, path, call in CARRIED.values():
+        assert call in (PACKAGE / path).read_text(encoding="utf-8"), (path, call)
+    assert "idempotency_keys" in CARRIED[RECORD][0]
+    assert {
+        "mendari.core.audit._governance:_Governance.hold_automation",
+        "mendari.core.audit._governance:_Governance.lift_hold",
+        "mendari.core.audit._review:_Review.propose_action",
+    } <= inventory.tables["idempotency_keys"][LOCKED]
+
+
+def test_every_write_named_is_read_with_its_tables(inventory: Inventory) -> None:
+    """A write the source does not spell is named with the tables it writes (`SPELLED`), never
+    only with words: a table written by a value outside the lock and by another site under it is
+    then one the both-ways check sees (it once missed `idempotency_keys`)."""
+    writes = {
+        named
+        for named in BUILT_AT_RUN_TIME
+        if named[1].startswith(("a write:", "Insert", "Update", "Delete"))
+    }
+    assert writes == set(SPELLED), sorted(writes ^ set(SPELLED))
+    assert all(SPELLED[named] for named in SPELLED)
+    for named, tables in OUTSIDE_KEYS.items():
+        # A reservation's parts are built by a function of the module its session calls.
+        site = f"{_IDEMPOTENCY}.reserve" if named[0] == _PARTS_WRITTEN else named[0]
+        for table in tables:
+            assert site in inventory.tables[table][OUTSIDE], (named, table)
+    assert "idempotency_keys" in inventory.both_ways()
+    # Read without the outside writes' tables, the keys are written under the lock only, and
+    # the both-ways check would pass without a word on them: what it now refuses.
+    blind = read_package(PACKAGE, spelled={RESERVATION: SPELLED[RESERVATION]})
+    assert "idempotency_keys" not in blind.both_ways()
+    assert unlisted(inventory, set(BOTH_WAYS) - {"idempotency_keys"}) == ["idempotency_keys"]
+
+
+def test_the_settings_names_under_the_lock_are_apart_from_those_outside_it(
+    inventory: Inventory,
+) -> None:
+    """`settings` is written both ways, by name: W holds as (a) only while no name written
+    under the lock begins with one written outside it, or the reverse, and every site that
+    writes the table is one of those that write these names. A site that writes another name
+    fails here until it is placed."""
+    for under in SETTINGS_UNDER:
+        for outside in SETTINGS_OUTSIDE:
+            assert not under.startswith(outside) and not outside.startswith(under), (
+                under,
+                outside,
+            )
+    locked = {site for sites in SETTINGS_UNDER.values() for site in sites}
+    apart = {site for sites in SETTINGS_OUTSIDE.values() for site in sites}
+    assert set(inventory.tables["settings"][LOCKED]) == locked
+    assert set(inventory.tables["settings"][OUTSIDE]) == apart
+
+
+def test_every_write_resolves_to_a_table_or_is_named(inventory: Inventory) -> None:
+    assert inventory.sessions > 200  # every session of the package was read
+    assert set(inventory.unresolved) == set(BUILT_AT_RUN_TIME), (
+        "a statement or a write whose table the source does not spell: name it in "
+        f"BUILT_AT_RUN_TIME with what it writes\n{sorted(inventory.unresolved)}"
+    )
+
+
+def unlisted(inventory: Inventory, listed: Iterable[str]) -> list[str]:
+    """The tables written both under the chain's lock and outside it that `listed` does not
+    name: what the inventory fails on."""
+    return sorted(inventory.both_ways() - set(listed))
+
+
+def test_every_table_written_both_ways_is_listed_with_how_w_holds(inventory: Inventory) -> None:
+    both = inventory.both_ways()
+    missing = unlisted(inventory, BOTH_WAYS)
+    assert not missing, (
+        "written under the chain's lock and outside it, and not listed: say how invariant W "
+        "holds for each in BOTH_WAYS (section 2.7), or make it hold\n"
+        + "\n".join(
+            f"{table}: under {sorted(inventory.tables[table][LOCKED])}, "
+            f"outside {sorted(inventory.tables[table][OUTSIDE])}"
+            for table in missing
+        )
+    )
+    assert not set(BOTH_WAYS) - both, f"no longer written both ways: {set(BOTH_WAYS) - both}"
+    for table, (how, batch, why) in BOTH_WAYS.items():
+        assert how in HOW and why.strip(), table
+        assert how != "known" or batch in ("3", "3b", "4", "5", "6", "7", "8"), table
+
+
+def test_a_d_table_is_written_outside_the_lock_only_with_its_commit(inventory: Inventory) -> None:
+    """Invariant W's (d): every write of the table outside the lock is a `Write` its session
+    sends with its `COMMIT` in one round trip (`commit_with`), never a statement of its own
+    (`.all`, `.one`), which a stalled client could hold uncommitted."""
+    for table, (how, _, _) in BOTH_WAYS.items():
+        if how == "d":
+            assert not inventory.stated.get(table), (table, sorted(inventory.stated[table]))
+
+
+def test_it_lists_create_round_s_usage_from_the_source(inventory: Inventory) -> None:
+    """A branch is listed whether a run reaches it or not: `create_round` writes `usage_ledger`
+    under the lock only when its judge made calls (a run reaches it since batch 5's scenario)."""
+    assert CREATE_ROUND in inventory.tables["usage_ledger"][LOCKED]
+    assert {
+        "mendari.core.audit._decisions:_Decisions.record",
+        "mendari.core.audit._reports:_Reports.save_report",
+        "mendari.evals.store_jobs:JobStore._keep",
+    } <= inventory.tables["usage_ledger"][LOCKED]
+    assert "mendari.core.audit._usage:_Usage.add_usage" in inventory.tables["usage_ledger"][OUTSIDE]
+
+
+def test_what_a_run_saw_written_under_the_lock_is_in_the_inventory(inventory: Inventory) -> None:
+    """Every table a run saw a site write under the lock (`lock_shapes.json`) is one the source
+    says the site writes there: the inventory misses no write the tests reach."""
+    if not SHAPES.is_file():
+        pytest.skip("no lock_shapes.json: MENDARI_LOCK_RATCHET=update writes it")
+    sites = json.loads(SHAPES.read_text(encoding="utf-8"))["sites"]
+    missed = []
+    for site, shapes in sites.items():
+        if "[open" in site:
+            continue  # a store's open: its schema and its mark, not a session of the package's
+        for shape in shapes:
+            verb, _, tables = shape.partition(" ")
+            if verb not in ("INSERT", "UPSERT", "UPDATE", "DELETE", "WRITE"):
+                continue
+            for table in tables.split(","):
+                carried = CARRIED.get(site, ((), "", ""))[0]
+                if site not in inventory.tables.get(table, {}).get(LOCKED, set()) and (
+                    table not in carried
+                ):
+                    missed.append(f"{site}: {table}")
+    assert not missed, missed
+
+
+PLANTED = {
+    "planted/__init__.py": "",
+    "planted/store.py": """
+from planted.helpers import _bump
+
+
+class Store:
+    def under(self):
+        with self._db.session(exclusive=True) as db:
+            self._write(db)
+
+    def _write(self, db):
+        db.all("INSERT INTO audit_events (x) VALUES (?)", (1,))
+        _bump(db)
+        self._tally(db)
+
+    def _tally(self, db):
+        db.all("UPDATE planted_tallies SET n = n + 1")
+
+    def outside(self):
+        with self._db.session(exclusive=False, counter=True) as db:
+            db.all("UPDATE planted_counts SET n = n + 1 WHERE k = ?", ("a",))
+
+    def counted(self):
+        with self._db.session(exclusive=True) as db:
+            from planted.helpers import _count
+
+            _count(db)
+
+    def read(self):
+        with self._db.snapshot() as db:
+            db.all("DELETE FROM never_read_only")
+""",
+    "planted/helpers.py": """
+SQL = "INSERT INTO planted_counts (k, n) VALUES (?, 1) " + "ON CONFLICT (k) DO UPDATE SET n = 1"
+
+
+def _bump(db):
+    db.all(SQL, ("a",))
+
+
+def _count(db):
+    db.all("INSERT INTO planted_local (n) VALUES (1)")
+
+
+def _anywhere(db, table):
+    with db.session(exclusive=False) as inner:
+        inner.all(f"DELETE FROM {table}")
+""",
+    # A cycle of calls entered at both ends: `a` writes, `b` only calls it back.
+    "planted/cycle.py": """
+def a(db, n):
+    if n:
+        b(db, n - 1)
+    db.all("INSERT INTO planted_cycle (n) VALUES (?)", (n,))
+
+
+def b(db, n):
+    a(db, n)
+
+
+class Cycle:
+    def first(self):
+        with self._db.session(exclusive=True) as db:
+            a(db, 1)
+
+    def second(self):
+        with self._db.session(exclusive=False) as db:
+            b(db, 1)
+""",
+    # What the reader once passed over: a lambda's statement, `Insert(table=...)`, a statement
+    # extended with `+=`, a session handed to a callable it cannot name, and a migration.
+    "planted/more.py": """
+from mendari_like import Insert, open_store, retried
+
+
+def _migrate(db, found):
+    db.all("UPDATE planted_backfill SET n = 0")
+
+
+class More:
+    def open(self):
+        return open_store("x", migration=_migrate)
+
+    def lambdas(self):
+        with self._db.session(exclusive=False) as db:
+            retried(lambda: db.all("UPDATE planted_lambda SET n = 1"))
+
+    def keyword(self):
+        with self._db.session(exclusive=True) as db:
+            db.commit_with([Insert(table="planted_keyword", columns=("n",), rows=((1,),))])
+
+    def extended(self):
+        with self._db.session(exclusive=True) as db:
+            sql = "DELETE FROM planted_extended"
+            sql += " WHERE n = 1"
+            db.all(sql)
+
+    def handed(self, step):
+        with self._db.session(exclusive=True) as db:
+            step(db)
+""",
+    "planted/helper.py": """
+from planted.store import Store
+
+
+class Helper:
+    def __init__(self, store: Store):
+        self.store = store
+
+    def outside(self):
+        with self.store._db.session(exclusive=False) as db:
+            self.store._tally(db)
+
+
+class Loose:
+    def __init__(self, store):
+        self.store = store
+
+    def either(self, exclusive):
+        with self.store._db.session(exclusive=exclusive) as db:
+            self.store.inner._tally(db)
+""",
+}
+
+
+def test_a_table_written_both_ways_is_found_and_fails_unlisted(tmp_path: Path) -> None:
+    """A planted package: an exclusive session that writes a table through a method and a
+    function of another module (its statement a constant there), and a counter's session that
+    writes it too; a function imported in the caller's body; a helper that writes a table
+    through `self.store.<method>`, outside the lock, which the store writes under it; a
+    snapshot's statement is no write; a table named by a value is unresolved."""
+    for name, source in PLANTED.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    planted = read_package(tmp_path / "planted", package="planted")
+    assert planted.both_ways() == {"planted_counts", "planted_tallies", "planted_cycle"}
+    # The check that fails the real package's inventory, run on the planted one.
+    assert unlisted(planted, BOTH_WAYS) == ["planted_counts", "planted_cycle", "planted_tallies"]
+    assert planted.tables["planted_counts"][LOCKED] == {"planted.store:Store.under"}
+    assert planted.tables["planted_counts"][OUTSIDE] == {"planted.store:Store.outside"}
+    # Written outside the lock by a statement, not with its session's COMMIT: no (d).
+    assert planted.stated["planted_counts"] == {"planted.store:Store.outside"}
+    assert "planted_lambda" in planted.stated and "planted_keyword" not in planted.stated
+    assert planted.tables["audit_events"] == {LOCKED: {"planted.store:Store.under"}, OUTSIDE: set()}
+    assert "never_read_only" not in planted.tables
+    assert planted.unresolved == {
+        ("planted.helpers:_anywhere", "a write: DELETE FROM {...}"),
+        ("planted.more:More.extended", "a statement: sql"),
+        ("planted.more:More.handed", "a call: step"),
+    }
+    # Through an attribute's attribute: by its class where the source says it (`store: Store`),
+    # else by every method of that name; a session whose `exclusive=` is a value, both ways.
+    assert planted.tables["planted_tallies"] == {
+        LOCKED: {"planted.store:Store.under", "planted.helper:Loose.either"},
+        OUTSIDE: {"planted.helper:Helper.outside", "planted.helper:Loose.either"},
+    }
+    # A function imported in the caller's own body.
+    assert planted.tables["planted_local"] == {
+        LOCKED: {"planted.store:Store.counted"},
+        OUTSIDE: set(),
+    }
+    # A cycle's writes reach every member, wherever a session enters it: `second` enters at
+    # `b`, which `first` reached inside the cycle while `a` was still open.
+    assert planted.tables["planted_cycle"] == {
+        LOCKED: {"planted.cycle:Cycle.first"},
+        OUTSIDE: {"planted.cycle:Cycle.second"},
+    }
+    # A lambda's statement is read where it is written; `Insert(table=...)` as `Insert("t")`;
+    # a migration's write is under the open's lock, by the migration's site.
+    assert planted.tables["planted_lambda"] == {
+        LOCKED: set(),
+        OUTSIDE: {"planted.more:More.lambdas"},
+    }
+    assert planted.tables["planted_keyword"] == {
+        LOCKED: {"planted.more:More.keyword"},
+        OUTSIDE: set(),
+    }
+    assert planted.tables["planted_backfill"] == {
+        LOCKED: {"planted.more:_migrate"},
+        OUTSIDE: set(),
+    }
+    assert planted.migrations == {"planted.more:_migrate"}
+    assert "planted_extended" not in planted.tables

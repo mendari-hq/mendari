@@ -12,11 +12,11 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from mendari.core.audit._schema import _APPEND_BATCH, HASH_EPOCH, PROTECTED, RETIRED
 from mendari.core.audit._usage import USAGE_COLUMNS, USAGE_UPSERT
-from mendari.core.db import Insert, head_read
+from mendari.core.db import Insert, Write, head_read
 
 # The columns of each table a decision's record writes, in the order its rows give them.
 DECISION_COLUMNS = (
@@ -45,9 +45,17 @@ INPUT_COLUMNS = ("decision_id", "created_at", "ciphertext", "details")
 SETTING_COLUMNS = ("name", "value")
 EVENT_COLUMNS = ("decision_id", "event", "payload", "created_at", "prev_hash", "hash", "writer")
 
-# A `settings` name as the opening read names it, inline: a mark's prefix and a key id
-# (`phi.key_id`, hex), never a request's text.
-_SETTING_NAME = re.compile(r"[a-z_]+:?[0-9a-f]*")
+# What the opening read names inline, by kind (`literal`), never a request's text: a `settings`
+# name (a mark's prefix and a key id, `phi.key_id`, hex); an organization's id (as
+# `core/accounts.py`'s `ORG_ID`; any other the tenancy names goes as hex, `org_literal`); an
+# agent's id (as the manifest's rule, `core/spec.py`); and an agent's digest.
+LiteralKind = Literal["setting", "org", "agent", "digest"]
+_TYPED: dict[str, re.Pattern[str]] = {
+    "setting": re.compile(r"[a-z_.]+:?[0-9a-f]*"),
+    "org": re.compile(r"[a-z0-9][a-z0-9-]{1,62}"),
+    "agent": re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*"),
+    "digest": re.compile(r"sha256:[0-9a-f]{64}"),
+}
 
 
 @dataclass(frozen=True)
@@ -81,25 +89,132 @@ class Written:
     whose epoch the write found marked or marked (None: none looked for), for the store to
     remember once committed."""
 
-    inserts: tuple[Insert, ...]
+    inserts: tuple[Write, ...]
     epoch: str | None
 
 
-def literal(name: str) -> str:
-    """A `settings` name as an SQL literal, for the opening read, which carries no parameters
-    (it travels in `BEGIN`'s message). Only a mark's name, made of its prefix and a key id, is
-    taken: anything else is a `ValueError`."""
-    if not _SETTING_NAME.fullmatch(name):
-        raise ValueError("the opening read names a mark of the store's own, never other text")
-    return f"'{name}'"
+@dataclass(frozen=True)
+class Stops:
+    """What a decision's write reads of its stops under the chain's lock (ADR-0037, section 1),
+    each only where it can change what is written: for the decision's organization, agent and
+    digest, the first hold in force that covers it (`hold`: where the write automates), whether
+    its registry approval is in force (`registry`: an agent from a registry that was vouched
+    for, where the write releases an action, automates, or blocks by the agent's own rule), and
+    the risk approval in force that expires last (`approval`: where the write automates under a
+    stored approval, `approval_id`)."""
+
+    org: str
+    agent_id: str
+    agent_digest: str
+    hold: bool = False
+    registry: bool = False
+    approval: bool = False
+    approval_id: str | None = None
+
+    @property
+    def read(self) -> bool:
+        return self.hold or self.registry or self.approval
 
 
-def opening_read(kind: str, *, protected: bool, retired: str | None, epoch: str | None) -> str:
+class StopsMoved(Exception):
+    """A decision's write found, under the chain's lock, a stop it was not decided under
+    (ADR-0037, section 1): nothing was written. `hold`: the id of a hold now in force;
+    `unvouched`: its registry approval no longer in force; `approval_moved`: its risk approval
+    no longer the one in force, then `approval_id` the one that is (None: none). The decision
+    is rebuilt under what moved and recorded again (`Decision._record`)."""
+
+    def __init__(
+        self,
+        *,
+        hold: str | None = None,
+        unvouched: bool = False,
+        approval_moved: bool = False,
+        approval_id: str | None = None,
+    ) -> None:
+        super().__init__("a stop moved while the decision was made")
+        self.hold = hold
+        self.unvouched = unvouched
+        self.approval_moved = approval_moved
+        self.approval_id = approval_id
+
+
+def literal(value: str, kind: LiteralKind = "setting") -> str:
+    """A typed id as an SQL literal, for the opening read, which carries no parameters (it
+    travels in `BEGIN`'s message): a `settings` name (a mark's prefix and a key id), an
+    organization's id, an agent's id or an agent's digest, each held to its own form. Anything
+    else is a `ValueError`, so no request's text reaches the statement."""
+    pattern = _TYPED.get(kind)
+    if pattern is None:
+        raise ValueError(f"the opening read names no {kind!r}")
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ValueError("the opening read names a typed id of the store's own, never other text")
+    return f"'{value}'"
+
+
+def org_literal(org: str, kind: str) -> str:
+    """An organization's id as an SQL expression for the opening read, on a database of `kind`:
+    an id in `ORG_ID`'s form as a quoted literal (`literal`); any other the tenancy can name
+    (an OIDC organization claim, a SMART registration's organization: any non-empty text) as
+    its UTF-8 bytes in hex, decoded by the database (`decode`/`convert_from`, `CAST(X'..' AS
+    TEXT)`), so no character of it is ever read as SQL. An empty id, or one that is not text,
+    is a `ValueError`."""
+    if isinstance(org, str) and _TYPED["org"].fullmatch(org):
+        return literal(org, "org")
+    if not isinstance(org, str) or not org:
+        raise ValueError("the opening read names a typed id of the store's own, never other text")
+    encoded = org.encode("utf-8").hex()
+    if kind == "postgres":
+        return f"convert_from(decode('{encoded}', 'hex'), 'UTF8')"
+    return f"CAST(X'{encoded}' AS TEXT)"
+
+
+def stop_reads(stops: Stops, kind: str) -> list[str]:
+    """The opening read's subqueries of `stops`, each only where it is asked for: the first
+    hold in force that covers the decision (`stop_hold`, its id), whether its registry approval
+    is in force (`stop_registry`), and the risk approval in force that expires last, by its id
+    and its expiry (`stop_approval`, `stop_approval_expires`), compared then with the time the
+    write chains (`_decisions._stops_moved`). `kind` is the database's (`org_literal`)."""
+    org, agent = org_literal(stops.org, kind), literal(stops.agent_id, "agent")
+    digest = literal(stops.agent_digest, "digest")
+    reads = []
+    if stops.hold:
+        reads.append(
+            "(SELECT id FROM automation_holds WHERE lifted_at IS NULL "
+            f"AND (org IS NULL OR org = {org}) AND (agent_id IS NULL OR agent_id = {agent}) "
+            f"AND (agent_digest IS NULL OR agent_digest = {digest}) "
+            "ORDER BY set_at, id LIMIT 1) AS stop_hold"
+        )
+    if stops.registry:
+        reads.append(
+            "EXISTS (SELECT 1 FROM registry_approvals WHERE org = "
+            f"{org} AND agent_id = {agent} AND agent_digest = {digest} "
+            "AND revoked_at IS NULL) AS stop_registry"
+        )
+    if stops.approval:
+        approval = (
+            f"FROM governance_approvals WHERE org = {org} AND agent_id = {agent} "
+            f"AND agent_digest = {digest} AND revoked_at IS NULL "
+            "ORDER BY expires_at DESC, id LIMIT 1"
+        )
+        reads.append(f"(SELECT id {approval}) AS stop_approval")
+        reads.append(f"(SELECT expires_at {approval}) AS stop_approval_expires")
+    return reads
+
+
+def opening_read(
+    kind: str,
+    *,
+    protected: bool,
+    retired: str | None,
+    epoch: str | None,
+    stops: Stops | None = None,
+) -> str:
     """The read the record's lock carries (`Backend.session`'s `reads`, ADR-0033): the chain's
     head and the database's time (`head_read`), and each fact the write depends on, only where
     today's record reads it: the database's protection (`protected`: its mark's value, as
-    `protected`), the retirement of the key whose id is `retired` (`retired`), and the epoch of
-    the input hash key whose id is `epoch` (`epoch_marked`)."""
+    `protected`), the retirement of the key whose id is `retired` (`retired`), the epoch of the
+    input hash key whose id is `epoch` (`epoch_marked`), and the decision's stops, each where it
+    can change what is written (`stops`, ADR-0037: `stop_reads`)."""
     columns, source = head_read(kind, "audit_events")
     facts = [columns]
     if protected:
@@ -113,6 +228,8 @@ def opening_read(kind: str, *, protected: bool, retired: str | None, epoch: str 
             f"EXISTS (SELECT 1 FROM settings WHERE name = {literal(HASH_EPOCH + epoch)}) "
             "AS epoch_marked"
         )
+    if stops is not None:
+        facts.extend(stop_reads(stops, kind))
     return f"SELECT {', '.join(facts)} {source}"
 
 

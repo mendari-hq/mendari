@@ -55,12 +55,13 @@ from mendari.core import accounts, ids
 from mendari.core.audit import (
     SALT_BYTES,
     AuditStore,
-    _add_usage,
     _canonical,
     _commitment_salt,
     _now,
     _parsed,
+    usage_insert,
 )
+from mendari.core.db import Insert, Read, Update, Write
 from mendari.errors import LabelError, MendariError, NoAssignment
 from mendari.evals import stats, written
 
@@ -70,9 +71,19 @@ if TYPE_CHECKING:
 
 OPEN, CLOSING, CLOSED = "open", "closing", "closed"
 MAX_ITEMS = 2_000  # the outputs one round keeps to grade
+# What one item keeps of its context, at most, as canonical JSON (a case's input, beside the text
+# a grader reads): an item past it is refused when the round is made.
+MAX_CONTEXT_BYTES = 64 * 1024
+# What a round's making writes, at most: its items as kept (sealed under `encrypt`), its ledger
+# and its header. One write under the chain's lock (`core/db.py` `ROUND_BYTES`, this and its
+# ids, events and usage): a round past it is refused when it is made, before the lock.
+MAX_ROUND_BYTES = 16 * 1024 * 1024
+# The assignments one session of `assign` writes, with their events: a round's 4,000 at most
+# (`MAX_ITEMS`, each graded twice) are written in parts, each well within one write's
+# parameters and bytes (`core/db.py` `MAX_WRITE_PARAMETERS`, `LOCK_WRITE_BYTES`).
+ASSIGN_PART = 500
 DOUBLE = 0.25  # the share of a round's items a second grader also grades, unless said
 _GRADE_PREFIX = b"mendari-written-grade-ref-v1\x00"
-_INSERT_BATCH = 200
 
 
 class NoRound(MendariError):
@@ -112,13 +123,20 @@ def user_ids(labellers: Sequence[str], *, at_least: int) -> list[str]:
     return users
 
 
+_MEMBERSHIP = (
+    "SELECT id, roles FROM memberships WHERE org = ? AND user_id = ? AND removed_at IS NULL"
+)
+
+
 def labeller_membership(db: Session, org: str, user_id: str) -> Mapping[str, Any] | None:
     """`user_id`'s membership of `org` in force when it holds the `labeller` role and no role
     that administers the organization (`accounts.CURATING`); None otherwise."""
-    row = db.one(
-        "SELECT id, roles FROM memberships WHERE org = ? AND user_id = ? AND removed_at IS NULL",
-        (org, user_id),
-    )
+    return _labeller(db.one(_MEMBERSHIP, (org, user_id)))
+
+
+def _labeller(row: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """`labeller_membership` of a membership in force already read (`row`: its `id` and
+    `roles`, None for none)."""
     if row is None:
         return None
     roles = set(json.loads(row["roles"]))
@@ -130,10 +148,11 @@ def labeller_membership(db: Session, org: str, user_id: str) -> Mapping[str, Any
 def labeller_in(db: Session, org: str, user: str) -> str:
     """The id of the membership `user` grades `org`'s rounds on; a `MendariError` saying why not:
     they administer `org` (separation of duties), or hold no labeller role there."""
-    row = db.one(
-        "SELECT id, roles FROM memberships WHERE org = ? AND user_id = ? AND removed_at IS NULL",
-        (org, user),
-    )
+    return _labeller_id(db.one(_MEMBERSHIP, (org, user)), org, user)
+
+
+def _labeller_id(row: Mapping[str, Any] | None, org: str, user: str) -> str:
+    """`labeller_in` of `user`'s membership in force already read (`row`, None for none)."""
     roles = set(json.loads(row["roles"])) if row is not None else set()
     if roles & set(accounts.CURATING):
         raise MendariError(
@@ -328,6 +347,41 @@ def _seed_of(created: Mapping[str, Any]) -> int:
     return seed if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else 0
 
 
+def _bytes(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+# The id of a person's membership of an organization in force (`org`, `user_id`).
+_MEMBERSHIP_ID = "SELECT id FROM memberships WHERE org = ? AND user_id = ? AND removed_at IS NULL"
+
+
+def _round_read(round_id: str) -> Read:
+    """A round's row, by its id (a UUID)."""
+    return Read("SELECT * FROM written_rounds WHERE id = ?", (round_id,))
+
+
+def _round_of(rows: Sequence[Mapping[str, Any]], org: str | None) -> dict[str, Any]:
+    """The round `_round_read` found, if it is `org`'s (any, if None: the operator's command
+    line); a `NoRound` otherwise."""
+    if not rows or (org is not None and rows[0]["org"] != org):
+        raise NoRound(NO_ROUND)
+    return dict(rows[0])
+
+
+def _created_read(round_id: str) -> Read:
+    """What a round's making chained (`written.round_created`), its payload."""
+    return Read(
+        "SELECT payload FROM audit_events WHERE decision_id = ? AND event = ? ORDER BY seq LIMIT 1",
+        (f"written:{round_id}", "written.round_created"),
+    )
+
+
+def _payload_of(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The payload `_created_read` found; empty when nothing was chained."""
+    payload = json.loads(rows[0]["payload"]) if rows else None
+    return payload if isinstance(payload, dict) else {}
+
+
 class WrittenStore:
     """Grading rounds over an `AuditStore`: its database, its chain and its PHI policy."""
 
@@ -398,6 +452,11 @@ class WrittenStore:
         ranked = sorted(run.items, key=lambda item: _ranked(seed, item.item))
         drawn = {item.item for item in ranked[:sample]}
         chosen = [item for item in run.items if item.item in drawn]  # the run's order
+        if any(_bytes(_canonical(item.context)) > MAX_CONTEXT_BYTES for item in chosen):
+            raise MendariError(
+                f"an output's context is past {MAX_CONTEXT_BYTES:,} bytes (as JSON): a round "
+                "keeps what a grader reads beside a text, and no more"
+            )
         round_id, now = str(ids.uuid4()), _now()
         ledger = run.ledger.dumps().decode("utf-8")
         sealing = phi.mode == "encrypt"
@@ -407,38 +466,35 @@ class WrittenStore:
             body = {"written": item.text, "context": item.context}
             kept = phi.seal("written", body, row_id) if sealing else _canonical(body)
             rows.append((row_id, round_id, org, item.item, kept, int(sealing), now))
-        with self.store._db.session(exclusive=True) as db:
-            if phi.mode == "off":
-                self.store._refuse_plaintext(db)
-            else:
-                self.store._refuse_retired(db)
-            db.all(
-                "INSERT INTO written_rounds (id, org, agent_id, agent_digest, rubric, "
-                "rubric_sha256, header, ledger, state, created_by, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    round_id,
-                    org,
-                    agent.id,
-                    agent.digest,
-                    rubric_name,
-                    header["rubric_sha256"],
-                    _canonical(header),
-                    ledger,
-                    OPEN,
-                    created_by,
-                    now,
-                ),
+        made = (round_id, org, agent.id, agent.digest, rubric_name, header["rubric_sha256"],
+                _canonical(header), ledger, OPEN, created_by, now)  # fmt: skip
+        size = sum(_bytes(row[4]) for row in rows) + _bytes(ledger) + _bytes(made[6])
+        if size > MAX_ROUND_BYTES:
+            raise MendariError(
+                f"a round keeps at most {MAX_ROUND_BYTES // (1024 * 1024)} MiB of texts, contexts "
+                f"and ledger, and this one would keep {size:,} bytes: sample fewer outputs"
             )
-            for start in range(0, len(rows), _INSERT_BATCH):
-                batch = rows[start : start + _INSERT_BATCH]
-                marks = ", ".join("(?, ?, ?, ?, ?, ?, ?)" for _ in batch)
-                db.all(
-                    "INSERT INTO written_items (id, round_id, org, item, body, sealed, "
-                    f"created_at) VALUES {marks}",
-                    [value for row in batch for value in row],
-                )
-            _add_usage(db, org, "evaluation", run.usage)
+        # What may keep its texts (a protected database under `off`, a retired key under
+        # `encrypt`) in the opening; the round, its items, its usage and its event in one write
+        # sent with its COMMIT (ADR-0038), bounded by `MAX_ROUND_BYTES`.
+        with self.store._db.session(exclusive=True, reads=self.store._note_reads()) as db:
+            self.store._sealing_refused(db.found)
+            writes: list[Write] = [
+                Insert(
+                    "written_rounds",
+                    ("id", "org", "agent_id", "agent_digest", "rubric", "rubric_sha256",
+                     "header", "ledger", "state", "created_by", "created_at"),
+                    (made,),
+                ),
+                Insert(
+                    "written_items",
+                    ("id", "round_id", "org", "item", "body", "sealed", "created_at"),
+                    tuple(rows),
+                ),
+            ]  # fmt: skip
+            usage = usage_insert(org, "evaluation", run.usage)
+            if usage is not None:
+                writes.append(usage)
             payload = {
                 "round": round_id,
                 "agent_id": agent.id,
@@ -451,6 +507,7 @@ class WrittenStore:
             }
             chained = self.store._bound(payload, org)
             self.store._append(db, f"written:{round_id}", "written.round_created", chained)
+            db.commit_with(writes, "")
         return {
             "round": round_id,
             "items": len(rows),
@@ -458,44 +515,6 @@ class WrittenStore:
             "state": OPEN,
             "seed": seed,
         }
-
-    def _created(self, db: Session, round_id: str) -> dict[str, Any]:
-        """What the round's making chained (`written.round_created`); empty when nothing did."""
-        row = db.one(
-            "SELECT payload FROM audit_events WHERE decision_id = ? AND event = ? "
-            "ORDER BY seq LIMIT 1",
-            (f"written:{round_id}", "written.round_created"),
-        )
-        payload = json.loads(row["payload"]) if row is not None else None
-        return payload if isinstance(payload, dict) else {}
-
-    def _seed(self, db: Session, round_id: str) -> int:
-        """The round's seed, as its making chained it (0 for a round chained without one)."""
-        return _seed_of(self._created(db, round_id))
-
-    def _unchained(self, db: Session, round_id: str) -> bool:
-        """Whether the round's stored grades are not the ones its `written.graded` events
-        chained (`check_stored`, the round's rows only): a grade changed, moved, given to
-        another grader, or stored with no event."""
-        events = db.all(
-            "SELECT seq, event, payload FROM audit_events WHERE decision_id = ? AND event = ? "
-            "ORDER BY seq",
-            (f"written:{round_id}", "written.graded"),
-        )
-        assignments = {
-            str(row["id"]): row
-            for row in db.all(
-                "SELECT id, round_id, item_id, user_id, grades FROM written_assignments "
-                "WHERE round_id = ?",
-                (round_id,),
-            )
-        }
-        items = {
-            str(row["id"]): str(row["item"])
-            for row in db.all("SELECT id, item FROM written_items WHERE round_id = ?", (round_id,))
-        }
-        broken, _ = check_stored(events, {}, assignments, items)
-        return broken is not None
 
     def assign(
         self,
@@ -517,26 +536,88 @@ class WrittenStore:
         if not (math.isfinite(double) and 0.0 <= double <= 1.0):
             raise MendariError("`double` is a share, 0 to 1")
         users = user_ids(graders, at_least=2 if double > 0 else 1)
-        with self.store._db.session(exclusive=True) as db:
-            found = self._round(db, round_id, org)
-            if found["state"] != OPEN:
-                raise MendariError(f"round {round_id} is {found['state']}: nothing is assigned")
-            owner = str(found["org"])
-            seed = self._seed(db, round_id)
-            withdrawn = self._withdraw(db, round_id, owner)
-            memberships = {user: labeller_in(db, owner, user) for user in users}
-            items = db.all(
+        if not _is_uuid(round_id):
+            raise NoRound(NO_ROUND)
+        withdrawn, made = 0, list[tuple[str, str, str]]()
+        # In parts of `ASSIGN_PART` assignments, each its own session: a part's opening reads
+        # the round as the parts before it left it, and the draws give the same assignments as
+        # one session would (each part continues the same seeded order and loads).
+        while True:
+            more, ended, part = self._assign_part(round_id, users, double, org)
+            withdrawn, made = withdrawn + ended, made + part
+            if not more:
+                break
+        given = Counter(grader for _, _, grader in made)
+        return {
+            "round": round_id,
+            "assigned": len(made),
+            "withdrawn": withdrawn,
+            "graders": {user: given[user] for user in users},
+        }
+
+    def _assign_part(
+        self, round_id: str, users: Sequence[str], double: float, org: str | None
+    ) -> tuple[bool, int, list[tuple[str, str, str]]]:
+        """One session of `assign`: whether more remain to assign after it, how many open
+        assignments it withdrew, and what it assigned (assignment id, item row id, grader)."""
+        marks = ", ".join("?" for _ in users)
+        reads = [
+            _round_read(round_id),
+            _created_read(round_id),
+            # Its open assignments, each with its grader's membership in force: one whose
+            # membership no longer holds is withdrawn.
+            Read(
+                "SELECT a.id, a.membership_id, m.id AS held, m.roles FROM written_assignments a "
+                "JOIN written_rounds r ON r.id = a.round_id LEFT JOIN memberships m "
+                "ON m.org = r.org AND m.user_id = a.user_id AND m.removed_at IS NULL "
+                "WHERE a.round_id = ? AND a.ended_at IS NULL AND a.grades IS NULL ORDER BY a.id",
+                (round_id,),
+            ),
+            Read(
+                "SELECT user_id, id, roles FROM memberships WHERE org = (SELECT org FROM "
+                f"written_rounds WHERE id = ?) AND user_id IN ({marks}) AND removed_at IS NULL",
+                (round_id, *users),
+            ),
+            Read(
                 "SELECT id, item FROM written_items WHERE round_id = ? AND body IS NOT NULL "
                 "ORDER BY id",
                 (round_id,),
-            )
-            holders: dict[str, list[str]] = {str(row["id"]): [] for row in items}
-            loads: Counter[str] = Counter({user: 0 for user in users})
-            for row in db.all(
-                "SELECT item_id, user_id FROM written_assignments WHERE round_id = ? "
+            ),
+            Read(
+                "SELECT id, item_id, user_id FROM written_assignments WHERE round_id = ? "
                 "AND (ended_at IS NULL OR grades IS NOT NULL)",
                 (round_id,),
-            ):
+            ),
+        ]
+        # The round, its open assignments, its graders' memberships and its items, in the
+        # opening; the withdrawn assignments ended, a part's new ones and their events in one
+        # write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            rounds, created, open_rows, members, items, held = db.found
+            found = _round_of(rounds, org)
+            if found["state"] != OPEN:
+                raise MendariError(f"round {round_id} is {found['state']}: nothing is assigned")
+            owner = str(found["org"])
+            seed = _seed_of(_payload_of(created))
+            stale = [
+                str(row["id"])
+                for row in open_rows
+                if (
+                    _labeller(
+                        None if row["held"] is None else {"id": row["held"], "roles": row["roles"]}
+                    )
+                    is None
+                )
+                or str(row["held"]) != row["membership_id"]
+            ]
+            by_user = {str(row["user_id"]): row for row in members}
+            memberships = {user: _labeller_id(by_user.get(user), owner, user) for user in users}
+            holders: dict[str, list[str]] = {str(row["id"]): [] for row in items}
+            loads: Counter[str] = Counter({user: 0 for user in users})
+            withdrawn = set(stale)
+            for row in held:
+                if str(row["id"]) in withdrawn:
+                    continue
                 if str(row["item_id"]) in holders:
                     holders[str(row["item_id"])].append(str(row["user_id"]))
                 if str(row["user_id"]) in loads:
@@ -545,7 +626,7 @@ class WrittenStore:
             ranked = sorted(holders, key=lambda row_id: _ranked(seed, "double", hashes[row_id]))
             twice = set(ranked[: math.ceil(double * len(ranked))])
             now = _now()
-            made: list[tuple[str, str, str]] = []  # (assignment id, item row id, grader)
+            planned: list[tuple[str, str]] = []  # (item row id, grader)
             for row_id in sorted(
                 holders, key=lambda row_id: _ranked(seed, "order", hashes[row_id])
             ):
@@ -558,29 +639,33 @@ class WrittenStore:
                         free,
                         key=lambda user: (loads[user], _ranked(seed, hashes[row_id], user)),
                     )
-                    made.append((str(ids.uuid4()), row_id, grader))
+                    planned.append((row_id, grader))
                     holders[row_id].append(grader)
                     loads[grader] += 1
-            for start in range(0, len(made), _INSERT_BATCH):
-                batch = made[start : start + _INSERT_BATCH]
-                marks = ", ".join("(?, ?, ?, ?, ?, ?, ?)" for _ in batch)
-                db.all(
-                    "INSERT INTO written_assignments (id, org, round_id, item_id, user_id, "
-                    f"membership_id, created_at) VALUES {marks}",
-                    [
-                        value
-                        for assignment, row_id, grader in batch
-                        for value in (
-                            assignment,
-                            owner,
-                            round_id,
-                            row_id,
-                            grader,
-                            memberships[grader],
-                            now,
-                        )
-                    ],
+            made = [(str(ids.uuid4()), row_id, grader) for row_id, grader in planned[:ASSIGN_PART]]
+            writes: list[Write] = []
+            if stale:
+                writes.append(
+                    Update(
+                        "written_assignments",
+                        ("id",),
+                        ("ended_at",),
+                        tuple((assignment, now) for assignment in stale),
+                    )
                 )
+            if made:
+                writes.append(
+                    Insert(
+                        "written_assignments",
+                        ("id", "org", "round_id", "item_id", "user_id", "membership_id",
+                         "created_at"),
+                        tuple(
+                            (assignment, owner, round_id, row_id, grader, memberships[grader],
+                             now)
+                            for assignment, row_id, grader in made
+                        ),
+                    )
+                )  # fmt: skip
             entries = [
                 (
                     f"written:{round_id}",
@@ -597,45 +682,16 @@ class WrittenStore:
                 for assignment, row_id, grader in made
             ]
             self.store._append_many(db, "written.assigned", entries)
-        given = Counter(grader for _, _, grader in made)
-        return {
-            "round": round_id,
-            "assigned": len(made),
-            "withdrawn": withdrawn,
-            "graders": {user: given[user] for user in users},
-        }
-
-    def _withdraw(self, db: Session, round_id: str, org: str) -> int:
-        """End a round's open assignments whose membership no longer holds (ended, replaced, or
-        no longer a labeller's without an administrator's role): their items are then given to
-        others."""
-        stale = [
-            str(row["id"])
-            for row in db.all(
-                "SELECT id, user_id, membership_id FROM written_assignments "
-                "WHERE round_id = ? AND ended_at IS NULL AND grades IS NULL",
-                (round_id,),
-            )
-            if (held := labeller_membership(db, org, str(row["user_id"]))) is None
-            or str(held["id"]) != row["membership_id"]
-        ]
-        now = _now()
-        for start in range(0, len(stale), _INSERT_BATCH):
-            batch = stale[start : start + _INSERT_BATCH]
-            marks = ", ".join("?" for _ in batch)
-            db.all(
-                f"UPDATE written_assignments SET ended_at = ? WHERE id IN ({marks})", (now, *batch)
-            )
-        return len(stale)
+            if writes:
+                db.commit_with(writes, "")
+        return len(planned) > ASSIGN_PART, len(stale), made
 
     def _round(self, db: Session, round_id: str, org: str | None) -> dict[str, Any]:
         """A round's row, if it is `org`'s (any, if None: the operator's command line)."""
-        row = None
+        rows = []
         if _is_uuid(round_id):
-            row = db.one("SELECT * FROM written_rounds WHERE id = ?", (round_id,))
-        if row is None or (org is not None and row["org"] != org):
-            raise NoRound(NO_ROUND)
-        return dict(row)
+            rows = db.all("SELECT * FROM written_rounds WHERE id = ?", (round_id,))
+        return _round_of(rows, org)
 
     def close(
         self,
@@ -673,12 +729,40 @@ class WrittenStore:
             raise MendariError(problem)
         if not isinstance(by, str) or not by.strip():
             raise MendariError("closing a round names who closes it")
-        with self.store._db.session(exclusive=True) as db:
-            found = self._round(db, round_id, org)
+        if not _is_uuid(round_id):
+            raise NoRound(NO_ROUND)
+        decision = f"written:{round_id}"
+        reads = [
+            _round_read(round_id),
+            _created_read(round_id),
+            Read(
+                "SELECT seq, event, payload FROM audit_events WHERE decision_id = ? AND event = ? "
+                "ORDER BY seq",
+                (decision, "written.graded"),
+            ),
+            Read(
+                "SELECT id, round_id, item_id, user_id, grades, ended_at FROM written_assignments "
+                "WHERE round_id = ? ORDER BY id",
+                (round_id,),
+            ),
+            Read("SELECT id, item FROM written_items WHERE round_id = ?", (round_id,)),
+            Read(
+                "SELECT a.user_id, a.grades, i.item FROM written_assignments a "
+                "JOIN written_items i ON i.id = a.item_id WHERE a.round_id = ? "
+                "AND a.grades IS NOT NULL ORDER BY a.created_at, a.id",
+                (round_id,),
+            ),
+        ]
+        # The round, what its making and its grades chained, its assignments and its items, in
+        # the opening; its open assignments ended and the round `closing` in one write sent
+        # with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            rounds, made, graded_events, assignment_rows, item_rows, graded = db.found
+            found = _round_of(rounds, org)
             if found["state"] == CLOSED:
                 raise MendariError(f"round {round_id} is already closed")
             owner = str(found["org"])
-            created = self._created(db, round_id)
+            created = _payload_of(made)
             seed = _seed_of(created)
             # Everything the report is decided on is checked here, before the first change,
             # which cannot be undone: a close refused past it would leave the round `closing`,
@@ -714,20 +798,21 @@ class WrittenStore:
                 )
             # The grades: the report is built from the rows' grades and its hash then chained, so
             # a report of grades edited in the database would be served as the round's own. They
-            # are the ones their events chained, as `verify` checks them, and each is of the
-            # ledger's criteria and levels (a grade is recorded against the round's `header`,
-            # which nothing chains).
-            if self._unchained(db, round_id):
+            # are the ones their events chained, as `verify` checks them (`check_stored`, the
+            # round's rows only: a grade changed, moved, given to another grader, or stored with
+            # no event), and each is of the ledger's criteria and levels (a grade is recorded
+            # against the round's `header`, which nothing chains).
+            broken, _ = check_stored(
+                graded_events,
+                {},
+                {str(row["id"]): row for row in assignment_rows},
+                {str(row["id"]): str(row["item"]) for row in item_rows},
+            )
+            if broken is not None:
                 raise MendariError(
                     f"round {round_id} is not closed: its stored grades are not the ones the audit "
                     "trail holds (run `mendari audit verify`)"
                 )
-            graded = db.all(
-                "SELECT a.user_id, a.grades, i.item FROM written_assignments a "
-                "JOIN written_items i ON i.id = a.item_id WHERE a.round_id = ? "
-                "AND a.grades IS NOT NULL ORDER BY a.created_at, a.id",
-                (round_id,),
-            )
             grades = written.Grades(
                 rubric_sha256,
                 tuple(
@@ -741,30 +826,29 @@ class WrittenStore:
             if problem is not None:
                 raise MendariError(f"round {round_id} is not closed: {problem}")
             now = _now()
-            db.all(
-                "UPDATE written_assignments SET ended_at = ? WHERE round_id = ? "
-                "AND ended_at IS NULL",
-                (now, round_id),
-            )
-            db.all("UPDATE written_rounds SET state = ? WHERE id = ?", (CLOSING, round_id))
+            ending = tuple((row["id"], now) for row in assignment_rows if row["ended_at"] is None)
+            writes: list[Write] = []
+            if ending:
+                writes.append(Update("written_assignments", ("id",), ("ended_at",), ending))
+            writes.append(Update("written_rounds", ("id",), ("state",), ((round_id, CLOSING),)))
+            db.commit_with(writes, "")
         report = written.run_report(
             written.report(ledger, grades, seed=seed, resamples=resamples), ledger
         )
         stored = _canonical(report)
-        with self.store._db.session(exclusive=True) as db:
-            again = self._round(db, round_id, org)
+        kept = Read(
+            "SELECT id FROM written_items WHERE round_id = ? AND body IS NOT NULL ORDER BY id",
+            (round_id,),
+        )
+        # The round and the items it still keeps, in the opening; its texts erased, the round
+        # closed with its report and its event in one write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=[_round_read(round_id), kept]) as db:
+            rounds, erasing = db.found
+            again = _round_of(rounds, org)
             if again["state"] != CLOSING:
                 raise MendariError(f"round {round_id} is {again['state']}: it was closed meanwhile")
             now = _now()
-            erased = db.all(
-                "UPDATE written_items SET body = NULL, erased_at = ? WHERE round_id = ? "
-                "AND body IS NOT NULL RETURNING id",
-                (now, round_id),
-            )
-            db.all(
-                "UPDATE written_rounds SET state = ?, closed_at = ?, report = ? WHERE id = ?",
-                (CLOSED, now, stored, round_id),
-            )
+            erased = [str(row["id"]) for row in erasing]
             payload = {
                 "round": round_id,
                 "graded": len(graded),
@@ -773,7 +857,26 @@ class WrittenStore:
                 "by": by,
             }
             chained = self.store._bound(payload, owner)
-            self.store._append(db, f"written:{round_id}", "written.round_closed", chained)
+            self.store._append(db, decision, "written.round_closed", chained)
+            writes = []
+            if erased:
+                writes.append(
+                    Update(
+                        "written_items",
+                        ("id",),
+                        ("body", "erased_at"),
+                        tuple((item, None, now) for item in erased),
+                    )
+                )
+            writes.append(
+                Update(
+                    "written_rounds",
+                    ("id",),
+                    ("state", "closed_at", "report"),
+                    ((round_id, CLOSED, now, stored),),
+                )
+            )
+            db.commit_with(writes, "")
         return {
             "round": round_id,
             "state": CLOSED,
@@ -901,21 +1004,25 @@ class WrittenStore:
         grader's, or the agent's answers. None: nothing waits for them."""
         if not (isinstance(user_id, str) and accounts.USER_ID.fullmatch(user_id)):
             return None
-        with self.store._db.session(exclusive=True) as db:
-            membership = labeller_membership(db, org, user_id)
-            if membership is None:
-                return None
-            row = db.one(
+        reads = [
+            Read(_MEMBERSHIP, (org, user_id)),
+            Read(
                 "SELECT a.id, a.round_id, i.id AS item_row, i.item, i.body, i.sealed, r.header "
                 "FROM written_assignments a JOIN written_rounds r ON r.id = a.round_id "
                 "JOIN written_items i ON i.id = a.item_id "
-                "WHERE a.user_id = ? AND a.org = ? AND a.membership_id = ? "
+                f"WHERE a.user_id = ? AND a.org = ? AND a.membership_id = ({_MEMBERSHIP_ID}) "
                 "AND a.ended_at IS NULL AND a.grades IS NULL AND r.state = ? AND r.org = a.org "
                 "AND i.body IS NOT NULL ORDER BY a.created_at, a.id LIMIT 1",
-                (user_id, org, str(membership["id"]), OPEN),
-            )
-            if row is None:
+                (user_id, org, org, user_id, OPEN),
+            ),
+        ]
+        # The grader's membership and their next item, in the opening; the item's showing
+        # chained, its one write sent with the session's COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            members, rows = db.found
+            if _labeller(members[0] if members else None) is None or not rows:
                 return None
+            row = rows[0]
             header = json.loads(row["header"])
             if int(row["sealed"]):
                 body, _ = self.store.phi.open("written", str(row["body"]), str(row["item_row"]))
@@ -966,14 +1073,30 @@ class WrittenStore:
             and accounts.USER_ID.fullmatch(user_id)
         ):
             raise NoAssignment(NO_ASSIGNMENT)
-        with self.store._db.session(exclusive=True) as db:
-            row = db.one(
+        reads = [
+            Read(
                 "SELECT a.id, a.org, a.round_id, a.user_id, a.membership_id, a.ended_at, "
-                "a.grades, r.state, r.header, i.item FROM written_assignments a "
-                "JOIN written_rounds r ON r.id = a.round_id "
+                "a.grades, r.state, r.header, i.item, i.body IS NOT NULL AS kept "
+                "FROM written_assignments a JOIN written_rounds r ON r.id = a.round_id "
                 "JOIN written_items i ON i.id = a.item_id WHERE a.id = ?",
                 (assignment_id,),
-            )
+            ),
+            Read(_MEMBERSHIP, (org, user_id)),
+            # What waits for the grader, this assignment included when its text is kept.
+            Read(
+                "SELECT count(*) AS n FROM written_assignments a "
+                "JOIN written_rounds r ON r.id = a.round_id "
+                "JOIN written_items i ON i.id = a.item_id WHERE a.user_id = ? AND a.org = ? "
+                f"AND a.membership_id = ({_MEMBERSHIP_ID}) AND a.ended_at IS NULL "
+                "AND a.grades IS NULL AND r.state = ? AND i.body IS NOT NULL",
+                (user_id, org, org, user_id, OPEN),
+            ),
+        ]
+        # The assignment, the grader's membership and what waits for them, in the opening; the
+        # grade and its event in one write sent with its COMMIT (ADR-0038).
+        with self.store._db.session(exclusive=True, reads=reads) as db:
+            assignments, members, waiting = db.found
+            row = assignments[0] if assignments else None
             if (
                 row is None
                 or row["user_id"] != user_id
@@ -983,7 +1106,7 @@ class WrittenStore:
                 or row["state"] != OPEN
             ):
                 raise NoAssignment(NO_ASSIGNMENT)
-            membership = labeller_membership(db, org, user_id)
+            membership = _labeller(members[0] if members else None)
             if membership is None or str(membership["id"]) != row["membership_id"]:
                 raise NoAssignment(NO_ASSIGNMENT)
             criteria = json.loads(row["header"])["criteria"]
@@ -995,16 +1118,7 @@ class WrittenStore:
             round_id, item = str(row["round_id"]), str(row["item"])
             salt = ids.token_bytes(SALT_BYTES)
             now = _now()
-            db.all(
-                "UPDATE written_assignments SET grades = ?, graded_at = ?, ended_at = ? "
-                "WHERE id = ?",
-                (
-                    _canonical({"salt": base64.b64encode(salt).decode(), "values": given}),
-                    now,
-                    now,
-                    assignment_id,
-                ),
-            )
+            kept = _canonical({"salt": base64.b64encode(salt).decode(), "values": given})
             payload = {
                 "round": round_id,
                 "item": item,
@@ -1017,15 +1131,15 @@ class WrittenStore:
             }
             chained = self.store._bound(payload, org)
             self.store._append(db, f"written:{round_id}", "written.graded", chained)
-            remaining = db.one(
-                "SELECT count(*) AS n FROM written_assignments a "
-                "JOIN written_rounds r ON r.id = a.round_id "
-                "JOIN written_items i ON i.id = a.item_id WHERE a.user_id = ? AND a.org = ? "
-                "AND a.membership_id = ? AND a.ended_at IS NULL AND a.grades IS NULL "
-                "AND r.state = ? AND i.body IS NOT NULL",
-                (user_id, org, str(membership["id"]), OPEN),
+            graded = Update(
+                "written_assignments",
+                ("id",),
+                ("grades", "graded_at", "ended_at"),
+                ((assignment_id, kept, now, now),),
             )
-        return {"remaining": int(remaining["n"]) if remaining else 0}
+            db.commit_with([graded], "")
+        before = int(waiting[0]["n"]) if waiting else 0
+        return {"remaining": before - (1 if row["kept"] else 0)}
 
     def labelling(self, user_id: str, *, org: str) -> dict[str, Any]:
         """A grader's own work in `org`, round by round, oldest first: how many of their items

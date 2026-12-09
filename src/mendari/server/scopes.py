@@ -213,6 +213,7 @@ _ROUTE_SCOPES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", r"^/cds-services/[^/]+\Z", DECIDE),
         ("POST", r"^/cds-services/[^/]+/feedback\Z", DECIDE),  # a card's feedback (LP-23f)
         ("POST", r"^/fhir/\$decide\Z", DECIDE),
+        ("POST", r"^/api/actions/[^/]+/(start|receipt)\Z", DECIDE),  # ADR-0037, section 5
         ("POST", r"^/api/audit/[^/]+/outcome\Z", OUTCOME),
         # The lists of agents a credential may decide with, which deciding needs (`DISCOVER`).
         ("GET", r"^/api/agents\Z", DECIDE),

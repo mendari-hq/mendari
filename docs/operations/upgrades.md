@@ -9,8 +9,8 @@ of a backup made before it
 ## The mark
 
 Each store marks its schema in the transaction that makes it: the engine's `settings` row
-`schema` (`mendari-engine/3` since 0.3.0), and the registry's `hub_meta` row `schema`
-(`mendari-registry/2`). Every open reads the mark first:
+`schema` (`mendari-engine/4` since 0.4.0), and the registry's `hub_meta` row `schema`
+(`mendari-registry/3` since 0.4.0). Every open reads the mark first:
 
 | The mark is | A release of Mendari |
 |---|---|
@@ -23,7 +23,7 @@ Each store marks its schema in the transaction that makes it: the engine's `sett
 another, or none, as an older release's does: a trigger before insert on the chain's table
 (`audit_events`, and the registry's `hub_events`), on SQLite and Postgres. Nothing of the
 refused transaction is kept, and the error the older release meets says what to do: `this
-database was migrated to mendari-engine/3: stop this engine and run the release that writes
+database was migrated to mendari-engine/4: stop this engine and run the release that writes
 that mark`.
 
 So an engine of the release before that is still running when the database is migrated makes
@@ -127,6 +127,17 @@ gave up waiting for the chain's table (above) fails that request, and the next s
 again. Across a mark, promote the new release whole: a Rolling Release or a staged promotion
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
+
+### Across the release that adds the row locks, and the one after
+
+The release with this note (0.4.0) also raises the marks, so crossing into it stops every
+engine anyway. In it, every write the next release moves out of the chain's lock (an upload's
+parts, an evaluation job's slice) also takes its row's lock and checks its claim or size where
+it writes, still under the chain's lock. The next release
+drops the chain's lock for those writes and relies on the row locks this one takes. So a
+rolling deploy runs only a release beside the one just before it: **do not skip this release
+while the engine serves**, from a release before it straight to the one after. Stop every
+engine first (as across a mark) if you must skip it.
 
 ## An engine fenced while it runs
 

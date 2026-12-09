@@ -32,14 +32,24 @@ class RateBuckets:
     _db: Backend
 
     def rate_take(
-        self, bucket: str, interval: int, tolerance: int, now: int, cost: int = 1
+        self,
+        bucket: str,
+        interval: int,
+        tolerance: int,
+        now: int,
+        cost: int = 1,
+        *,
+        counter: bool = True,
     ) -> int | None:
         """Admit `cost` requests into `bucket` at once (None), or refuse them all without
         counting any: the milliseconds until they would be admitted. One statement, atomic
         across instances. More than the burst (`cost * interval > tolerance`) never fits, so
-        it is refused without touching the bucket."""
+        it is refused without touching the bucket. Counts what a request spends: a counter's
+        session (ADR-0036), unless `counter=False`, a reader's: sign-in's and a token's buckets,
+        one per address, so that a person or a client with no session yet signs in while every
+        counter waits for a held row."""
         step = interval * cost
-        with repeatable(), self._db.session(exclusive=False) as db:  # counts what a request spends
+        with repeatable(), self._db.session(exclusive=False, counter=counter) as db:
             if step > tolerance:
                 row = db.one("SELECT tat FROM rate_limits WHERE bucket = ?", (bucket,))
                 return _wait(row, step, tolerance, now)
@@ -68,9 +78,10 @@ class RateBuckets:
             row = db.one("SELECT tat FROM rate_limits WHERE bucket = ?", (bucket,))
         return _wait(row, interval, tolerance, now)
 
-    def rate_purge(self, now: int, batch: int) -> None:
-        """Delete up to `batch` buckets that are empty again (equivalent to no row)."""
-        with self._db.session(exclusive=False) as db:
+    def rate_purge(self, now: int, batch: int, *, counter: bool = True) -> None:
+        """Delete up to `batch` buckets that are empty again (equivalent to no row), on the
+        pool of the take it follows (`counter`, as `rate_take`'s)."""
+        with self._db.session(exclusive=False, counter=counter) as db:
             db.all(
                 "DELETE FROM rate_limits WHERE bucket IN (SELECT bucket FROM rate_limits "
                 "WHERE expires_at <= ? ORDER BY expires_at LIMIT ?)",

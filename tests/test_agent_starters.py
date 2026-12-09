@@ -129,3 +129,82 @@ def test_a_starter_without_its_token_fails_closed(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv(TOKEN_ENV, "wrong")
     refill = decision({"message": {"body": "Could you refill my lisinopril?"}})
     assert refill.outcome.value in ("HUMAN_REVIEW", "ABSTAIN")
+
+
+# -- the upstream key (ADR-0037, section 3) --------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["http-agent", "langgraph-agent"])
+def test_each_starter_answers_an_upstream_key_it_answered_from_its_first_answer(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine sends each call the same `Idempotency-Key` when it asks again (a retry, the
+    record's, a takeover's): the starter answers the resend from its first answer (the kit's
+    `Deduplicated`, which runs the handler once for it) and refuses another body under the key.
+    The Claude starter carries the same kit, byte for byte."""
+    if name == "langgraph-agent":
+        pytest.importorskip("langgraph")
+    monkeypatch.setenv("AGENT_TOKEN", "s3cret")
+    service = load_starter(name)
+    body = _body("Could you refill my lisinopril?")
+    headers = {"authorization": "Bearer s3cret", "idempotency-key": "up-1"}
+    with TestClient(service.app) as client:
+        first = client.post("/decide", json=body, headers=headers)
+        again = client.post("/decide", json=body, headers=headers)
+        other = client.post("/decide", json=_body("Another message."), headers=headers)
+        unkeyed = client.post("/decide", json=body, headers={"authorization": "Bearer s3cret"})
+    assert first.status_code == again.status_code == 200, first.text
+    assert again.json() == first.json()
+    assert other.status_code == 422
+    assert unkeyed.status_code == 200
+
+
+def _body(text: str) -> dict[str, Any]:
+    """A request as the engine sends the demo agent's: its questions, and one message."""
+    from mendari.providers.agent import request_body
+
+    loaded = load_agent(DEMO)
+    return request_body(
+        loaded.id,
+        "reader",
+        loaded.manifest.questions,
+        {"message": {"body": text}},
+        actions=loaded.manifest.actions,
+    )
+
+
+def test_the_kit_runs_a_key_once_while_its_first_call_still_runs() -> None:
+    """Two calls under one key at once: the second waits for the first's answer; a call that
+    failed is run again under its key; the oldest keys are forgotten past the limit."""
+    import asyncio
+
+    kept = agent_kit.Deduplicated(size=2)
+    runs: list[str] = []
+
+    async def scenario() -> None:
+        gate = asyncio.Event()
+
+        async def slow() -> dict[str, Any]:
+            runs.append("slow")
+            await gate.wait()
+            return {"n": len(runs)}
+
+        first = asyncio.create_task(kept.once("k", b"body", slow))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(kept.once("k", b"body", slow))
+        await asyncio.sleep(0)
+        gate.set()
+        assert await first == await second == {"n": 1}
+
+        async def fails() -> dict[str, Any]:
+            runs.append("fails")
+            raise RuntimeError("down")
+
+        with pytest.raises(RuntimeError):
+            await kept.once("f", b"body", fails)
+        assert await kept.once("f", b"body", slow) == {"n": 3}
+        await kept.once("g", b"body", slow)  # past the limit: the oldest is forgotten
+        assert await kept.once("k", b"body", slow) == {"n": 5}
+
+    asyncio.run(scenario())
+    assert runs == ["slow", "fails", "slow", "slow", "slow"]

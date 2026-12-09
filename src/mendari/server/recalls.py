@@ -37,6 +37,7 @@ from typing import Any
 import httpx
 
 from mendari.core import clock as engine_clock
+from mendari.core import failpoints
 from mendari.core.agent import Agent
 from mendari.core.https_only import is_https_or_local
 from mendari.errors import MendariError
@@ -83,6 +84,8 @@ def fetch_yanks(registry: str, *, deadline_s: float = DEADLINE_S) -> list[dict[s
         raise MendariError("a registry is read over https")
     started = engine_clock.monotonic()
     body = bytearray()
+    if failpoints.ENABLED:
+        failpoints.hit("upstream.registry.before")
     with (
         httpx.Client(timeout=TIMEOUT_S, follow_redirects=False) as http,
         http.stream("GET", f"{registry.rstrip('/')}/v1/yanks") as response,
@@ -98,6 +101,8 @@ def fetch_yanks(registry: str, *, deadline_s: float = DEADLINE_S) -> list[dict[s
                 raise MendariError("the registry's recalls are too large")
             if engine_clock.monotonic() - started > deadline_s:
                 raise MendariError("the registry's recalls took too long")
+    if failpoints.ENABLED:
+        failpoints.hit("upstream.registry.after")
     found = json.loads(bytes(body))
     if not isinstance(found, list):
         raise MendariError("the registry's recalls are not a list")
@@ -109,10 +114,14 @@ def fetch_signs(registry: str) -> bool:
     https only (http to this machine). The key itself is not read: `mendari pull` checks it."""
     if not is_https_or_local(registry):
         raise MendariError("a registry is read over https")
+    if failpoints.ENABLED:
+        failpoints.hit("upstream.registry.before")
     with (
         httpx.Client(timeout=TIMEOUT_S, follow_redirects=False) as http,
         http.stream("GET", f"{registry.rstrip('/')}/v1/registry-key") as response,
     ):
+        if failpoints.ENABLED:
+            failpoints.hit("upstream.registry.after")
         if response.status_code in (200, 404):
             return response.status_code == 200
         raise MendariError(f"the registry answered HTTP {response.status_code}")

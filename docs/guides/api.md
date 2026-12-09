@@ -269,7 +269,8 @@ sending it again would do twice (below), a decision's included (one it made and 
 has no effect: act on none of it), so **send it again after those seconds**, a few times.
 Mendari's own callers do: the console, the Hub's pages, the command line's commands against a
 registry or an engine, the sandbox's worker and scripts, and the one-machine install's daily
-jobs, three tries in all (the jobs, five).
+jobs, three tries in all (the jobs, five). A request they send with an `Idempotency-Key` (below)
+they send again until its deadline instead.
 
 Do not send again:
 
@@ -339,8 +340,13 @@ Do not send again:
   calls again: its `detail` says so. One that paid for nothing it cannot keep keeps
   its `Retry-After` where its cause has one, and sent again pays for nothing twice;
 - **a request whose answer never came** (the connection was cut, your client gave up waiting):
-  it may have been done. Until requests carry an idempotency key, a decision sent again then
-  can be a second decision.
+  it may have been done. Send it again with the same `Idempotency-Key` header (1 to 255
+  printable ASCII characters, kept for a day): a decision, an action asked for or a hold that
+  was done is answered as it was first, with `Idempotent-Replayed: true` and a `replay` object
+  that names what could not be rebuilt and why; one still under way is a `409` with
+  `Retry-After`; the same key with another request is a `422`. Without a key, a decision sent
+  again can be a second decision. A route that does not take a key yet refuses one with a
+  `400` (ADR-0037).
 
 The answer is in the route's own shape: Mendari's JSON (`{"error": "StoreBusy", ...}`) on
 `/api` and CDS Hooks, an OperationOutcome on FHIR routes (`transient`; `no-store` from an
@@ -349,6 +355,40 @@ request that changed something before it stopped, `PartlyDone`), OAuth's
 `temporarily_unavailable` at the token endpoint. A CDS client's page on its registered origin
 may read the `Retry-After`.
 
+## Running actions from Python: `mendari.client`
+
+The code that runs an agent's actions can use `mendari.client`, which ships with Mendari and
+holds the retry contract for you ([ADR-0037](../decisions/ADR-0037-the-retry-contract.md),
+section 7). `Client(url, token=api_key)` gives `decide`, `ask_action`, `start`, `receipt`,
+`hold`, `lift` and `run_action`:
+
+- **Every one of those calls carries an `Idempotency-Key`**, one for each logical call (or yours,
+  `key=`), kept across every try. A keyed call is sent again after a cut connection or a timeout
+  (backing off, with jitter), and after a `503`, a `429` or a `409` for a key in progress, each
+  after its `Retry-After`, until its deadline: 300 s by default, longer than the longest lease
+  a key is held for (287 s), so a key held by an instance that died is taken over before the
+  client gives up. It never sends again after any other `4xx`.
+- **A resend is answered as the first**: `Answer.replayed` is true, and `Answer.unavailable`
+  names what the replay does not carry and why, as data, never as an error.
+- **Release tokens.** Where the deployment signs them (`MENDARI_RELEASE_KEY`), a released
+  action's answer carries `release`, a `mendari.release/1` token. The client checks it against
+  the deployment's keys (`GET /.well-known/mendari-release-keys`), pinned the first time it
+  reads them; a key it does not know is trusted only through an introduction signed by one it
+  pins, and the set is read again for it at most once a minute. A token's age is judged on your
+  process's own monotonic clock as well as on its wall clock. Once it has seen a token, a
+  released answer without one is refused (`ReleaseDowngraded`). A replay never carries a token
+  (`replay.unavailable` says `not_replayed`): the client then asks for the action again under a
+  new key, which judges the stops as they stand and gives a fresh token.
+- **`run_action(decision, name, effect)`** asks for the action (the stops judged now), checks
+  its token, takes an online action's start (`POST /api/actions/{id}/start`; a `contact` or an
+  `order`, whose answer says `check: online`), calls your `effect(effect_key=<the action's id>)`,
+  and sends the receipt (`done`, `failed`, or `unknown` when `effect` raised). It never runs an
+  online action without its start, and runs nothing when the start is refused: started already,
+  or a hold now in force. An offline action takes neither start nor receipt, and runs within its
+  token's lifetime: deduplicate it in your own system by `effect_key`. The client calls only
+  your `effect`, in your process; Mendari's server runs no action.
+
+## An organization's agent store
 ## An organization's agent store
 
 Where the operator turns it on (`MENDARI_AGENT_STORE=on`, memberships mode), a person who holds

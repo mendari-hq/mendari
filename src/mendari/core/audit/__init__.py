@@ -90,6 +90,7 @@ from mendari.core.audit._health import HealthFigures, _Health
 from mendari.core.audit._machines import _jwks, _key_status, _key_summary, _Machines, _thumbprint
 from mendari.core.audit._notes import _commitment, _Notes
 from mendari.core.audit._operations import _Operations
+from mendari.core.audit._order import OrderFinding, StopOrder, check_stop_order
 from mendari.core.audit._reports import _Reports
 from mendari.core.audit._retention import _Retention
 from mendari.core.audit._review import (
@@ -165,7 +166,7 @@ from mendari.core.audit._sessions import (
     _Sessions,
 )
 from mendari.core.audit._statistics import _DAILY_REVIEWS, _percentile, _Statistics, truth_label
-from mendari.core.audit._usage import Counted, _add_usage, _Usage, usage_totals
+from mendari.core.audit._usage import Counted, _Usage, usage_insert, usage_totals
 from mendari.core.audit._verify import (
     _DECISION_CHAINED,
     _DECISION_STATES,
@@ -186,6 +187,7 @@ from mendari.core.audit._verify import (
     store_version_sha256,
 )
 from mendari.core.audit._workflow_runs import _run_decision, _WorkflowRuns
+from mendari.core.audit._write import Stops, StopsMoved
 from mendari.core.db import Backend as _Backend
 from mendari.core.db import Baseline, connect
 from mendari.core.db import Session as _Session

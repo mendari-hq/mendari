@@ -12,7 +12,20 @@ from mendari.core import ids, tenancy
 from mendari.core.audit._base import _now, _record, _scope
 from mendari.core.audit._decisions import _Decisions
 from mendari.core.audit._schema import Rating
+from mendari.core.db import Insert, Read, Update, Write
 from mendari.errors import ReviewError, UnknownCard
+
+# A rating's row (`feedback`), its columns in order.
+FEEDBACK_COLUMNS = (
+    "id",
+    "decision_id",
+    "created_at",
+    "agent_id",
+    "rating",
+    "reporter",
+    "expected_question",
+    "expected_label",
+)
 
 
 class _Feedback(_Decisions):
@@ -36,25 +49,22 @@ class _Feedback(_Decisions):
             return []
         unique_cards = list(dict.fromkeys(cards))
         requester = tenancy.requester()
-        with self._db.session(exclusive=True) as db:
-            scope, scoped = _scope()
-            marks = ", ".join("?" for _ in unique_cards)
-            rows = {
-                row["id"]: row
-                for row in db.all(
-                    f"SELECT id, org, agent_id FROM decisions d WHERE id IN ({marks}) AND {scope}",
-                    (*unique_cards, *scoped),
-                )
-                if row["agent_id"] == agent_id
-            }
+        scope, scoped = _scope()
+        marks = ", ".join("?" for _ in unique_cards)
+        # The cards' decisions, each with who asked for it (its `decision.created`), in the
+        # opening; their events in one write sent with its COMMIT (ADR-0038).
+        cards_read = Read(
+            "SELECT d.id, d.org, d.agent_id, e.payload FROM decisions d "
+            "LEFT JOIN audit_events e ON e.decision_id = d.id AND e.event = 'decision.created' "
+            f"WHERE d.id IN ({marks}) AND {scope}",
+            (*unique_cards, *scoped),
+        )
+        with self._db.session(exclusive=True, reads=[cards_read]) as db:
+            rows = {row["id"]: row for row in db.found[0] if row["agent_id"] == agent_id}
             if requester is not None and rows:
                 asked = {
-                    row["decision_id"]: json.loads(row["payload"]).get("requested_by")
-                    for row in db.all(
-                        "SELECT decision_id, payload FROM audit_events "
-                        f"WHERE event = 'decision.created' AND decision_id IN ({marks})",
-                        tuple(unique_cards),
-                    )
+                    id_: json.loads(row["payload"] or "{}").get("requested_by")
+                    for id_, row in rows.items()
                 }
                 rows = {id_: row for id_, row in rows.items() if asked.get(id_) == requester}
             unknown = [f"feedback[{at}]" for at, card in enumerate(cards) if card not in rows]
@@ -99,52 +109,58 @@ class _Feedback(_Decisions):
         note = self._may_keep(note)
         feedback_id = str(ids.uuid4())
         created_at = _now()
-        with self._db.session(exclusive=True) as db:
-            scope, scoped = _scope()
-            row = db.one(
+        scope, scoped = _scope()
+        reads = [
+            Read(
                 f"SELECT agent_id, record, org FROM decisions d WHERE id = ? AND {scope}",
                 (decision_id, *scoped),
-            )
-            if row is None:
-                raise ReviewError(f"unknown decision {decision_id}")
-            answer = None if expected is None else _right_answer(_record(row["record"]), expected)
-            previous = db.one(
+            ),
+            Read(
                 "SELECT id FROM feedback WHERE decision_id = ? AND COALESCE(reporter, '') = ? "
                 "AND superseded_by IS NULL",
                 (decision_id, reporter or ""),
+            ),
+            *self._note_reads(),
+        ]
+        # The decision, the rating it replaces and the facts a note needs, in the opening; the
+        # rating, the replaced one's supersession, the note and the event in one write sent with
+        # its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=reads) as db:
+            found, earlier, *noted = db.found
+            if not found:
+                raise ReviewError(f"unknown decision {decision_id}")
+            row = found[0]
+            answer = None if expected is None else _right_answer(_record(row["record"]), expected)
+            previous = earlier[0] if earlier else None
+            rated = (
+                feedback_id,
+                decision_id,
+                created_at,
+                row["agent_id"],
+                rating,
+                reporter,
+                answer and answer["question"],
+                answer and answer["label"],
             )
-            db.all(
-                "INSERT INTO feedback (id, decision_id, created_at, agent_id, rating, reporter, "
-                "expected_question, expected_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    feedback_id,
-                    decision_id,
-                    created_at,
-                    row["agent_id"],
-                    rating,
-                    reporter,
-                    answer and answer["question"],
-                    answer and answer["label"],
-                ),
-            )
+            writes: list[Write] = [Insert("feedback", FEEDBACK_COLUMNS, (rated,))]
             if previous:
-                db.all(
-                    "UPDATE feedback SET superseded_by = ? WHERE id = ?",
-                    (feedback_id, previous["id"]),
-                )
+                superseded = ((previous["id"], feedback_id),)
+                writes.append(Update("feedback", ("id",), ("superseded_by",), superseded))
+            note_ref, kept = self._note_kept(
+                noted, decision_id, "feedback.recorded", note, note_id=feedback_id
+            )
             payload = {
                 "feedback_id": feedback_id,
                 "rating": rating,
                 "reporter": reporter,
                 "note": None,
-                "note_ref": self._keep_note(
-                    db, decision_id, "feedback.recorded", note, note_id=feedback_id
-                ),
+                "note_ref": note_ref,
                 "expected": answer,
                 "replaces": previous["id"] if previous else None,
             }
             chained = self._bound(payload, row["org"])
             self._append(db, decision_id, "feedback.recorded", chained)
+            db.commit_with([*writes, *kept], "")
         return {
             "id": feedback_id,
             "decision_id": decision_id,

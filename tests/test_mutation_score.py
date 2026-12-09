@@ -1632,6 +1632,18 @@ NAMESPACES_READ = {
         "`re`'s own table of case folds, imported by its module's name since `re` does not "
         "export it: a module of the standard library, which holds no gate function"
     ),
+    ("src/mendari/core/db.py", "frame: Any = sys._getframe(1)"): (
+        "the stack of a write under the chain's lock, walked to name its site (`_lock_site`, "
+        "read only past `LOCK_WRITE_BYTES`): each frame's module name and code's qualified name "
+        "are read as strings and logged; no value of a frame is called or handed on"
+    ),
+    ("src/mendari/core/db.py", 'module = frame.f_globals.get("__name__", "")'): (
+        "a frame's module's name, a string (`_lock_site`): nothing else of the namespace is read"
+    ),
+    ("src/mendari/core/db.py", "frame = frame.f_back"): (
+        "the next frame of the same walk (`_lock_site`): read for its module's name and its "
+        "code's qualified name only"
+    ),
 }  # fmt: skip
 # A name of Python's own form (`__x__`) that the package reads, read so anywhere, and why no gate
 # function is reached through it: each holds a name, a path, a version or a type, or reaches a

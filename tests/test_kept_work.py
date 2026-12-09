@@ -255,6 +255,10 @@ RETRY_AFTER_SET = {
     ("server/backend_services.py", "oauth_error"): "the token endpoint's, from those above",
     ("hub/registry.py", "_rate_limited"): "a registry's rate limit: a 429",
     ("hub/registry.py", "site_record_body"): "a site key's rate limit: a 429",
+    ("server/idempotency.py", "settle"): (
+        "a key another request holds: a 409 whose wait is its lease's, which keeps nothing "
+        "(ADR-0037, section 2, point 5)"
+    ),
 }
 
 

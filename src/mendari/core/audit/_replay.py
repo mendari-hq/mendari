@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Replays (ADR-0037, section 2, point 7): an answer rebuilt from what the store keeps, for a
+request sent again with its idempotency key, saying what it cannot rebuild and why.
+
+No answer is stored: storing it would keep the drafts, the arguments, the evidence and the
+secrets shown once, against the PHI mode and against erasure. So a replay reads the request's
+results as they were first recorded: a decision from its record, its actions from their
+`action.proposed` events (as first answered, not as they stand now), its held texts from their
+notes while a person still awaits them. A replay never opens sealed material (opening is a
+reader's chained read), and a plain note an earlier `off` period left is not opened outside
+`off`. Where something is not rebuilt, `unavailable` names it with one of `NOT_REPLAYED`'s
+reasons.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from mendari.core import actions
+from mendari.core.audit._base import _record
+from mendari.core.audit._notes import _Notes
+from mendari.core.audit._schema import TEXT_HELD
+from mendari.core.db import Read, Write
+from mendari.core.idempotency import Claim, IdempotencyKeys, Replay, Why, claimed
+from mendari.core.spec import Effect
+
+
+class _Replays(_Notes):
+    @property
+    def idempotency(self) -> IdempotencyKeys:
+        """The store's idempotency keys (`core/idempotency.py`), on its database."""
+        return IdempotencyKeys(self._db)
+
+    def keyed(self, result_kind: str) -> Claim | None:
+        """The request's key, if it has one for a result of `result_kind` reserved in its one
+        chained write: what a converted site reserves in its list (`key_written`), its opening
+        reading the database's time for it (`IdempotencyKeys.now_read`, its last read)."""
+        claim = claimed(result_kind)
+        return claim if claim is not None and claim.in_write else None
+
+    def key_reads(self, claim: Claim | None) -> list[Read]:
+        """The read a keyed converted site's opening ends with: the database's time."""
+        return [] if claim is None else [self.idempotency.now_read()]
+
+    def key_written(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> list[Write]:
+        """The reservation a keyed converted site's list starts with (its guard), stamped with
+        the time its opening read last; none without a key."""
+        if claim is None:
+            return []
+        return [self.idempotency.reservation(claim, answered, int(db.found[-1][0]["now"]))]
+
+    def key_settled(self, db: Any, claim: Claim | None, answered: Sequence[str]) -> None:
+        """Once a keyed converted site committed: `KeyRaced` where its reservation was short
+        (nothing of it written), else its key committed with it."""
+        if claim is not None:
+            IdempotencyKeys.settled(claim, answered, fenced=db.fenced)
+
+    def replay_decision(self, decision_id: str, *, tokens: bool = False) -> Replay | None:
+        """A decision's answer as `/decide` first gave it, rebuilt from its record, its events
+        and its notes (ADR-0037, section 2, point 7). None: no such decision (another
+        organization's included). `tokens`: the deployment signs release tokens, which a replay
+        never carries."""
+        with self._db.session(exclusive=False) as db:
+            row = db.one(
+                "SELECT id, org, record, review_status FROM decisions WHERE id = ?",
+                (decision_id,),
+            )
+            if row is None:
+                return None
+            events = [
+                {**event, "payload": json.loads(event["payload"])}
+                for event in db.all(
+                    "SELECT seq, event, payload FROM audit_events WHERE decision_id = ? "
+                    "ORDER BY seq",
+                    (decision_id,),
+                )
+            ]
+            refs = [
+                str(event["payload"]["note_ref"]["id"])
+                for event in events
+                if isinstance(event["payload"].get("note_ref"), Mapping)
+            ]
+            marks = ", ".join("?" for _ in refs)
+            notes = (
+                {
+                    str(note["id"]): note
+                    for note in db.all(
+                        f"SELECT id, decision_id, sealed FROM notes WHERE id IN ({marks})",
+                        refs,
+                    )
+                }
+                if refs
+                else {}
+            )
+            sealed_details = db.one(
+                "SELECT details FROM decision_inputs WHERE decision_id = ?", (decision_id,)
+            )
+        record: dict[str, Any] = _record(row["record"])
+        replay = Replay(body={})
+        if any(event["event"] == "input.erased" for event in events):
+            replay.gone = True
+            return replay
+        held_input = record.pop("input", None) is not None
+        if not held_input and any(
+            (answer or {}).get("evidence") == []
+            for answer in (record.get("answers") or {}).values()
+        ):
+            replay.unavailable["evidence"] = (
+                "sealed"
+                if sealed_details is not None and sealed_details["details"] is not None
+                else "not_kept"
+            )
+        if record.get("input_issues"):
+            replay.unavailable["input_issues.resource"] = "not_kept"
+        reviewed = row["review_status"] not in ("pending", "not_required")
+        proposed = [e for e in events if e["event"] == actions.PROPOSED]
+        answered = [e for e in proposed if e["payload"].get("source") != "request"]
+        if answered:
+            shown, why = [], None
+            for event in answered:
+                payload = event["payload"]
+                # An action's arguments are carried as its drafts are while a person awaits
+                # the decision, and after its review are what the mode keeps of them
+                # (`not_kept` where a plain note held them: ADR-0037, section 2, point 7).
+                text, why_not = self._replayed_note(payload.get("note_ref"), notes, False)
+                if reviewed and text is not None:
+                    text, why_not = None, "not_kept"
+                item = _action(payload)
+                if text is not None:
+                    item["arguments"] = json.loads(text).get("arguments", {})
+                else:
+                    why = why or why_not
+                shown.append(item)
+            record["actions"] = shown
+            if why is not None:
+                replay.unavailable["actions.arguments"] = why
+            if tokens and any(
+                item["disposition"] == "released" and "check" in item for item in shown
+            ):
+                # A release token is never replayed (ADR-0037, section 4, point 4): asking for
+                # the action again judges the stops now and makes a fresh one.
+                replay.unavailable["actions.release"] = "not_replayed"
+        held = [e for e in events if e["event"] == TEXT_HELD]
+        if held:
+            drafts: dict[str, str] = {}
+            why = None
+            for event in held:
+                payload = event["payload"]
+                text, why_not = self._replayed_note(payload.get("note_ref"), notes, reviewed)
+                if text is not None:
+                    drafts[str(payload["output"])] = text
+                else:
+                    why = why or why_not
+            if drafts:
+                record["outputs"] = drafts
+            if why is not None:
+                replay.unavailable["outputs"] = why
+        replay.body = record
+        return replay
+
+    def _replayed_note(
+        self, ref: Any, notes: Mapping[str, Mapping[str, Any]], reviewed: bool
+    ) -> tuple[str | None, Why]:
+        """A note's text a replay may carry, or why not: once a person gave the decision their
+        verdict (`reviewed`); erased; sealed under `encrypt` (never opened by a replay); kept
+        plain by an earlier `off` period and read outside `off`, or never kept (`not_kept`)."""
+        if reviewed:
+            return None, "reviewed"
+        if not isinstance(ref, Mapping):
+            return None, "not_kept"
+        note = notes.get(str(ref.get("id")))
+        if note is None:
+            return None, "not_kept"
+        if note["sealed"] is None:
+            return None, "erased"
+        sealed = str(note["sealed"])
+        if not sealed.startswith("{"):
+            return None, "sealed"
+        if self.phi.mode != "off":
+            return None, "not_kept"
+        body = json.loads(sealed)
+        return str(body["text"]), "not_kept"
+
+    def replay_action(
+        self, decision_id: str, action_id: str, *, tokens: bool = False
+    ) -> Replay | None:
+        """An action's answer as `/actions` first gave it (its `action.proposed`), never as it
+        stands now: its id, disposition and reason. None: no such action. `tokens`: the
+        deployment signs release tokens, which a replay never carries."""
+        with self._db.session(exclusive=False) as db:
+            found = db.all(
+                "SELECT payload FROM audit_events WHERE decision_id = ? AND event = ? ORDER BY seq",
+                (decision_id, actions.PROPOSED),
+            )
+        for event in found:
+            payload = json.loads(event["payload"])
+            if payload.get("action_id") == action_id:
+                body = {
+                    "id": action_id,
+                    "decision_id": decision_id,
+                    **{
+                        key: payload.get(key)
+                        for key in ("name", "effect", "disposition", "reason", "arguments_hash")
+                    },
+                    **_checked(payload),
+                }
+                replay = Replay(body=body)
+                if tokens and body["disposition"] == "released" and "check" in body:
+                    replay.unavailable["release"] = "not_replayed"  # ask again for a fresh one
+                return replay
+        return None
+
+    def replay_effect(self, decision_id: str, kind: str, ident: str) -> Replay | None:
+        """An online action's start (`kind` `action.started`, by its `start_id`) or receipt
+        (`action.effected`, by its `receipt_id`) as its route first answered it, from its
+        event (ADR-0037, section 5). None: no such event."""
+        field = "start_id" if kind == actions.STARTED else "receipt_id"
+        with self._db.session(exclusive=False) as db:
+            found = db.all(
+                "SELECT payload, created_at FROM audit_events WHERE decision_id = ? AND event = ? "
+                "ORDER BY seq",
+                (decision_id, kind),
+            )
+        for event in found:
+            payload = json.loads(event["payload"])
+            if payload.get(field) == ident:
+                return Replay(body=effect_answer(decision_id, kind, payload, event["created_at"]))
+        return None
+
+    def replay_hold(self, hold_id: str, *, lifted: bool) -> Replay | None:
+        """A hold as it was set (or, `lifted`, as it was lifted): its row."""
+        with self._db.session(exclusive=False) as db:
+            row = db.one("SELECT * FROM automation_holds WHERE id = ?", (hold_id,))
+        if row is None:
+            return None
+        hold = dict(row)
+        if not lifted:
+            for key in ("lifted_at", "lifted_by"):
+                hold.pop(key, None)
+        return Replay(body=hold)
+
+
+def _action(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """An action proposed with an answer, as that answer showed it (`ActionResult.to_dict`),
+    from its chained payload: its arguments are put back where a replay may carry them."""
+    return {
+        "id": payload.get("action_id"),
+        "name": payload.get("name"),
+        "effect": payload.get("effect"),
+        "disposition": payload.get("disposition"),
+        "reason": payload.get("reason"),
+        "arguments": {},
+        "arguments_hash": payload.get("arguments_hash"),
+        **_checked(payload),
+    }
+
+
+def _checked(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """A declared action's `check`, as its answer gave it (`policy.check_of` of its effect)."""
+    from mendari.core.policy import check_of  # here: the store loads no provider
+
+    effect = payload.get("effect")
+    if payload.get("name") is None or effect not in tuple(Effect):
+        return {}
+    return {"check": check_of(Effect(effect))}
+
+
+def replays_of(found: Sequence[Replay | None]) -> list[Replay]:
+    """The replays found, in order (a request of several parts)."""
+    return [replay for replay in found if replay is not None]
+
+
+def effect_answer(
+    decision_id: str, kind: str, payload: Mapping[str, Any], at: Any
+) -> dict[str, Any]:
+    """A start's or a receipt's answer, from its chained payload: ids, codes and when."""
+    if kind == actions.STARTED:
+        return {
+            "start_id": payload.get("start_id"),
+            "action_id": payload.get("action_id"),
+            "decision_id": decision_id,
+            "check": "online",
+            "started_at": at,
+        }
+    return {
+        "receipt_id": payload.get("receipt_id"),
+        "start_id": payload.get("start_id"),
+        "action_id": payload.get("action_id"),
+        "decision_id": decision_id,
+        "outcome": payload.get("outcome"),
+        "recorded_at": at,
+    }

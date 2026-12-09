@@ -105,7 +105,7 @@ OPTIONAL = (
     "BACKUP_KEEP_DAYS",
 )
 # The secrets this installer generates, each with what it is for (the summary names them) and
-# how one is made. Two of them are keys the engine reads as 32 random bytes in base64.
+# how one is made. Four of them are keys the engine reads as 32 random bytes in base64.
 
 
 def _key() -> str:
@@ -118,6 +118,7 @@ GENERATED: dict[str, tuple[str, Callable[[], str]]] = {
     "MENDARI_PHI_KEY": ("the key that seals kept inputs and notes", _key),
     "MENDARI_INPUT_HASH_KEY": ("the key of each input's fingerprint", _key),
     "MENDARI_CHECKPOINT_KEY": ("the key that signs the daily checkpoint", _key),
+    "MENDARI_RELEASE_KEY": ("the key that signs release tokens", _key),
     "CRON_SECRET": ("the scheduled jobs' secret", lambda: secrets.token_urlsafe(32)),
     "MENDARI_ALERT_SECRET": ("the secret that signs alerts", lambda: secrets.token_hex(32)),
 }
@@ -145,6 +146,7 @@ MANAGED = (
     "MENDARI_RETENTION_DAYS",
     "POSTGRES_PASSWORD",
     "MENDARI_CHECKPOINT_KEY",
+    "MENDARI_RELEASE_KEY",
     "CRON_SECRET",
     "BACKUP_KEEP_DAYS",
     "MENDARI_ALERT_WEBHOOK",
@@ -200,9 +202,17 @@ SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("MENDARI_PHI_MODE", "MENDARI_PHI_KEY", "MENDARI_INPUT_HASH_KEY", "MENDARI_RETENTION_DAYS"),
     ),
     (
-        "The database, the audit trail's signed daily checkpoint, the scheduled jobs and the\n"
-        "# nightly backups (kept in backups/ for BACKUP_KEEP_DAYS days). All generated.",
-        ("POSTGRES_PASSWORD", "MENDARI_CHECKPOINT_KEY", "CRON_SECRET", "BACKUP_KEEP_DAYS"),
+        "The database, the audit trail's signed daily checkpoint, the key that signs an\n"
+        "# action's release token, the scheduled jobs and the nightly backups (kept in backups/\n"
+        "# for BACKUP_KEEP_DAYS days). All generated; `mendari release-key rotate` changes the\n"
+        "# release key.",
+        (
+            "POSTGRES_PASSWORD",
+            "MENDARI_CHECKPOINT_KEY",
+            "MENDARI_RELEASE_KEY",
+            "CRON_SECRET",
+            "BACKUP_KEEP_DAYS",
+        ),
     ),
     (
         "Alerts. Set MENDARI_ALERT_WEBHOOK to the webhook of your on-call channel (treat it as a\n"

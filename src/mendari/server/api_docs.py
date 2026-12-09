@@ -186,8 +186,17 @@ sending it again would do twice (what it spends is counted again; an evaluation 
 next step): send it again after those seconds, a few times. A `503` without one is not about
 load, or its request changed something before the database became busy, or before it was cut
 short (`PartlyDone`): look before you send it again. A request whose answer
-never came may have been done: until requests carry an idempotency key, a decision sent again
-then can be a second one.
+never came may have been done: send it again with the same `Idempotency-Key` header (1 to 255
+printable ASCII characters, kept for a day). A decision, an action asked for, an online action's
+start or receipt, or a hold that was done is answered as it was first (`Idempotent-Replayed:
+true`, and a `replay` object naming what it does not carry, such as a release token:
+`not_replayed`); one still under way is a `409` with `Retry-After`; the same key with another
+request is a `422`; a route that takes no key yet refuses one (`400`). Without a key, a decision
+sent again can be a second one. A released action carries `release`, a `mendari.release/1` token
+checked against [`/.well-known/mendari-release-keys`](/.well-known/mendari-release-keys) where
+the deployment signs them. `mendari.client`, in the Python package, sends keys, asks again until
+a deadline longer than any key's lease, checks tokens and runs an action through its start and
+receipt, calling only your own code: Mendari runs no action.
 
 ### FHIR
 

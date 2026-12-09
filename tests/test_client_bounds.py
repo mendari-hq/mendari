@@ -457,13 +457,21 @@ def test_a_write_whose_server_stops_answering_keeps_nothing(
             return real(*args, **kwargs)
 
         monkeypatch.setattr(store, "_append_many", stalled)
-        took, outcome = ends_within(
-            lambda: store.hold_automation(
-                org=None, agent_id=None, agent_digest=None, reason="x", set_by="t"
-            ),
-            1 + 0.5 + MARGIN_S,
-            between.restore,
-        )
+
+        def held() -> None:
+            # A session that writes a statement at a time (no site of the audit store does
+            # since E3's batch 4: a converted write's cut is looked up, tests/test_write_kinds.py
+            # and tests/test_record_write.py), as a hold was written before it.
+            hold = {"id": "h1", "org": None, "reason": "x", "set_by": "t", "set_at": "t0"}
+            with store._db.session(exclusive=True) as db:
+                db.all(
+                    "INSERT INTO automation_holds (id, org, reason, set_by, set_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    tuple(hold.values()),
+                )
+                store._append(db, "hold:h1", "automation.held", hold)
+
+        took, outcome = ends_within(held, 1 + 0.5 + MARGIN_S, between.restore)
         assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
         assert took < time_bound(1 + 0.5 + MARGIN_S), took
         between.restore()

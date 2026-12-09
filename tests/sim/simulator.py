@@ -30,10 +30,10 @@ session it makes, and the scheduler sees each such commit as it happens (`db.com
 with no other worker running). There, in that order, the reference model
 (`tests/sim/reference_model.py`) is told of the operation and says what the store must now
 hold; what the engine then answers is held to it. An operation the engine refuses is held to
-the model's refusal. At the end of a run: the chain verifies, no hold was passed
-(`check_hold_order`), every decision is in the store as the model has it (the state machine's
-own comparison, `Steps.check`), and the store holds the decisions and the holds the model
-holds, no more and no fewer.
+the model's refusal. At the end of a run: the chain verifies, no stop was passed
+(`check_stop_order`, the product's), every decision is in the store as the model has it (the
+state machine's own comparison, `Steps.check`), and the store holds the decisions and the
+holds the model holds, no more and no fewer.
 
 **What a decision may read late.** Version 0.3.0 reads the holds, and the state of the
 decisions a new one follows, before it takes the chain's lock. So a decision is held to the
@@ -98,6 +98,7 @@ from mendari import AuditStore, Decision, load_agent
 from mendari.core import clock, failpoints, ids
 from mendari.core import db as db_module
 from mendari.core.audit import HOLD_TRIES_S
+from mendari.core.audit._order import check_stop_order
 from mendari.core.db import PostgresBackend, retried
 from mendari.core.phi import PhiPolicy
 from mendari.errors import ReviewError, StoreBusy, WorkflowRunConflict
@@ -112,7 +113,6 @@ from tests.sim.reference_model import (
     Model,
     Refused,
     canonical,
-    check_hold_order,
 )
 from tests.sim.review_machine import (
     FAULTS,
@@ -508,7 +508,7 @@ class Run:
         )
 
     def passages(self) -> list[Passage]:
-        """Each hold the chain shows passed (`check_hold_order` raises at the first)."""
+        """Each hold the chain shows passed (as `check_stop_order` finds them, by operation)."""
         by_id = {made: op for op in self.ops for made in op.ids.values()}
         active: dict[str, Mapping[str, Any]] = {}
         passed = []
@@ -1082,8 +1082,10 @@ class Simulation:
         }[scope]
 
         def run(instance: Instance) -> Any:
-            # As the route that sets a hold: tried again while the store is busy, then this
-            # instance forgets what it kept of the holds.
+            # As the route that sets a hold: its id drawn once, tried again with it while the
+            # store is busy (one hold, however many tries), then this instance forgets what it
+            # kept of the holds.
+            hold_id = ids.token_hex(8)
             made = retried(
                 lambda: instance.store.hold_automation(
                     org=found.org,
@@ -1091,6 +1093,7 @@ class Simulation:
                     agent_digest=found.agent_digest,
                     reason="a synthetic drill",
                     set_by="test",
+                    hold_id=hold_id,
                 ),
                 until=clock.monotonic() + HOLD_TRIES_S,
             )
@@ -1369,14 +1372,11 @@ class Simulation:
                     row["id"]
                     for row in db.all("SELECT id FROM automation_holds WHERE lifted_at IS NULL")
                 }
-            try:
-                check_hold_order(events, rows)
-            except AssertionError as passed:
-                event = passed.args[0]
+            for finding in check_stop_order(events, rows):
                 self.found(
                     "hold order",
-                    f"the chain shows a hold passed by a {event['event']} "
-                    f"of {event['decision_id']}",
+                    f"the chain shows a {finding.stop} passed by a {finding.event} "
+                    f"of {finding.decision_id}",
                 )
             if set(rows) != set(self.model.decisions):
                 extra = sorted(set(rows) - set(self.model.decisions))
@@ -1446,6 +1446,7 @@ def _bounds(plan: Plan) -> Iterator[None]:
     wanted = {
         "MENDARI_DB_POOL": str(max(8, plan.workers + 2)),
         "MENDARI_DB_WRITERS": str(max(4, plan.workers)),
+        "MENDARI_DB_COUNTERS": str(max(4, plan.workers)),  # ADR-0036: a worker's counters
         "MENDARI_DB_LOCK_WAIT_S": "1",
         # A worker that waits its turn inside a transaction is idle for as long as the others
         # run, on the operating system's clock: no idle bound, or a slow machine ends it.

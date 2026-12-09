@@ -110,6 +110,22 @@ def every_writer(store: AuditStore, agent: Agent, org: str | None) -> dict[str, 
         held = proposing(message(HELD)).id  # `action.proposed`, with the answer
         proposing.authorize_action(held, "file_note", {"note": "asked"})  # and when asked
         store.resolve_review(held, final_label="refill", reviewer="rn-1")  # `action.resolved`
+        automated = proposing(message(WRITTEN))  # a contact, released on its own word
+        contact = next(a for a in automated.actions or () if a.name == "send_template")
+        agent_digest = store.decision_agent(automated.id)
+        assert agent_digest is not None
+        begun = proposing.start_action(  # `action.started`
+            automated.id, contact.id, digest=agent_digest[1], runner="r-1", start_id=f"s-{org}"
+        )
+        store.record_receipt(  # `action.effected`
+            automated.id,
+            contact.id,
+            start_id=begun["start_id"],
+            outcome="done",
+            reporter="r-1",
+            administrator=False,
+            receipt_id=f"e-{org}",
+        )
         writing = Decision.from_path(WRITING, store=store, hold_source=lambda _: "a drill")
         written = writing(message(WRITTEN)).id  # `output.held`, with the answer
         store.resolve_review(  # `output.resolved`

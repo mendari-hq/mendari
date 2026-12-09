@@ -435,7 +435,15 @@ def record(sql: str, params: Sequence[Any]) -> None:
     """One statement a store's session ran, which succeeded: what a chained insert and a
     document's insert or update wrote is noted. A chained insert whose kind or payload is not a
     parameter (a test's own) is not a writer's."""
-    for verb, table, row in written(sql, params):
+    record_rows(written(sql, params))
+
+
+def record_rows(rows: Sequence[tuple[str, str, dict[str, Any]]]) -> None:
+    """Rows a store wrote (`insert` or `update`, table, {column: value}), as `record` notes
+    them: a statement's (`written`), or a write's of a list sent with its `COMMIT`
+    (`db.Insert.pinned`, `db.Update.pinned`: read from the write itself, whatever statement
+    carries it, a data-modifying `WITH` of updates and deletes included)."""
+    for verb, table, row in rows:
         store = CHAINS.get(table)
         if store is not None:
             if verb == "insert" and "event" in row and "payload" in row:
@@ -455,7 +463,9 @@ def record(sql: str, params: Sequence[Any]) -> None:
 def install() -> None:
     """Wrap the two sessions' `all`, so that every statement the suite's stores run is seen,
     and their `commit_with`, so that every row a write sent with its `COMMIT` takes is: from
-    the inserts it was given (`db.Insert`), each read as its own `INSERT`, once it committed."""
+    the writes it was given (`db.Insert`, `db.Update`) and what its session laid out to chain
+    (`db.Session.stage`), each write's rows as the write gives them (`pinned`), once it
+    committed, and only a write that wrote a row (a write a short guard fenced wrote none)."""
     from mendari.core import db
 
     for session in (db.SqliteSession, db.PostgresSession):
@@ -475,15 +485,19 @@ def install() -> None:
         if not getattr(committing, "_pinned", False):
 
             def commit_with(
-                self: Any, inserts: Sequence[Any], returning: str, _original: Any = committing
+                self: Any, writes: Any, returning: str, _original: Any = committing
             ) -> list[dict[str, Any]]:
-                rows = _original(self, inserts, returning)
-                for insert in inserts:
-                    record(insert.sql(), tuple(insert.params()))
+                planned, _ = self._planned(writes, returning)
+                rows = _original(self, writes, returning)
+                # Counts unknown (an answer cut, its commit looked up): each as written.
+                counts = self.counts if self.counts is not None else [1] * len(planned.writes)
+                for write, count in zip(planned.writes, counts, strict=True):
+                    if count:
+                        record_rows(write.pinned())
                 return list(rows)
 
             commit_with._pinned = True  # type: ignore[attr-defined]
-            session.commit_with = commit_with  # type: ignore[method-assign]
+            session.commit_with = commit_with  # type: ignore[method-assign,assignment]
 
 
 def seen_as_json() -> str:

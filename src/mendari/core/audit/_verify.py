@@ -23,6 +23,7 @@ from mendari.core.audit._base import (
 )
 from mendari.core.audit._chain import _chain_hash
 from mendari.core.audit._notes import _commitment, _Notes
+from mendari.core.audit._order import STOP_EVENTS, StopOrder
 from mendari.core.audit._schema import (
     _REVIEWABLE,
     _WRITTEN_COMMITTED,
@@ -34,6 +35,7 @@ from mendari.core.audit._schema import (
     STORE_VERSION_COLUMNS,
     SUBJECT_TABLES,
 )
+from mendari.core.db import Insert, Read, Update
 from mendari.core.db import Session as _Session
 from mendari.core.phi import token_key
 from mendari.errors import MendariError, Unavailable
@@ -127,6 +129,12 @@ class _Verification(_Notes):
         a report changed in the database, or one no event accounts for, breaks it with
         `reason: "written"` (`written`: what was checked, where there is any).
 
+        Every verification also checks the stops' order (`core/audit/_order.py`, ADR-0037): an
+        event past a hold, a registry approval's revocation or a risk approval no longer in
+        force is listed under `order` (absent: none), each finding `legacy` where its event was
+        written before `mendari-engine/4`; a finding never breaks the chain. From a checkpoint,
+        the stops in force before it are read from their own events.
+
         Everything is read in one snapshot of the database (`db.Backend.snapshot`): what is
         written while it runs, an event and its rows alike, is not seen, and is the next
         verification's to check. Nothing is marked or written."""
@@ -163,25 +171,20 @@ class _Verification(_Notes):
             from mendari.core import checkpoint
 
             statement = checkpoint.sign(last["hash"], clock.today(), signer)
-            with self._db.session(exclusive=True) as db:
-                db.all(
-                    "INSERT INTO checkpoint_statements (day, seq, statement) VALUES (?, ?, ?) "
-                    "ON CONFLICT (day) DO NOTHING",
-                    (statement["date"], last["seq"], _canonical(statement)),
-                )
-                row = db.one(
-                    "SELECT statement FROM checkpoint_statements WHERE day = ?",
-                    (statement["date"],),
-                )
-                stored = None if row is None else json.loads(row["statement"])
-                if isinstance(stored, dict) and stored.get("key_id") != statement["key_id"]:
-                    # Signed earlier today with another key (the key was rotated since): this
-                    # key's statement for the day replaces it.
-                    db.all(
-                        "UPDATE checkpoint_statements SET seq = ?, statement = ? WHERE day = ?",
-                        (last["seq"], _canonical(statement), statement["date"]),
+            # The day's row read in the session's opening, locked (ADR-0038, point 5, release
+            # N: `NOWAIT` under the chain's lock); its write the session's last step.
+            day = statement["date"]
+            held = Read(
+                "SELECT statement FROM checkpoint_statements WHERE day = ?", (day,), lock=True
+            )
+            with self._db.session(exclusive=True, reads=[held]) as db:
+                stored = _keep_statement(db, statement, int(last["seq"]))
+            if stored is None:  # another session kept the day's row after this one's opening
+                with self._db.session(exclusive=False) as db:
+                    row = db.one(
+                        "SELECT statement FROM checkpoint_statements WHERE day = ?", (day,)
                     )
-                    stored = statement
+                stored = None if row is None else json.loads(row["statement"])
             # What the day's row holds must be this key's statement for today: anything else
             # was put there by someone with the database, and is never published as signed.
             refused = checkpoint.problem(stored, signer.public_key())
@@ -269,6 +272,12 @@ class _Verification(_Notes):
             noted: list[dict[str, Any]] = []
             seen_head = False
             last: dict[str, Any] | None = None
+            # The stops' order (ADR-0037), from the stops in force at the start: none at the
+            # chain's, those set before the checkpoint's from their own events.
+            order = StopOrder()
+            if start is not None:
+                for stop_event in _stop_events(db, int(start["seq"])):
+                    order.see(stop_event, None, None)
             for page in _chain_pages(db, first, top):
                 if start is not None and last is None:
                     opening = page[0]
@@ -317,6 +326,14 @@ class _Verification(_Notes):
                         noted.append(event)
                     if graded_rounds is not None and kind in _WRITTEN_COMMITTED:
                         of_written.append(event)
+                    if kind in _ORDERED:
+                        ident = str(event["decision_id"])
+                        decided_row = rows_of.get(ident)
+                        its_record = _mapping(records.get(ident))
+                        ordered = (
+                            None if decided_row is None else _ordered_row(decided_row, its_record)
+                        )
+                        order.see(event, ordered, its_record)
                     seen_head = seen_head or event["hash"] == head
                     prev = event["hash"]
                     last = {"seq": event["seq"], "hash": event["hash"]}
@@ -338,6 +355,8 @@ class _Verification(_Notes):
                 return {"ok": False, "events": total, **found, "reason": "decision"}, None
         since = {} if start is None else {"checkpoint": start}
         checked: dict[str, Any] = {}
+        if order.findings:
+            checked["order"] = [finding.to_dict() for finding in order.findings]
         if graded_rounds is not None and (of_written or any(graded_rounds[:2])):
             from mendari.core.written import check_stored  # imports this module
 
@@ -498,6 +517,41 @@ def _chain_count(db: _Session, first: int | None, top: int | None) -> int:
     bound, values = _chain_bound(first, top)
     row = db.one(f"SELECT COUNT(*) AS n FROM audit_events WHERE {bound}", values)
     return 0 if row is None else int(row["n"])
+
+
+# What the stops' order reads of a chain (`_order.StopOrder.see`): the stops' own events, and the
+# decisions' and actions' that a stop can cover, and an online action's start.
+_ORDERED = STOP_EVENTS | {"decision.created", "action.proposed", "action.started"}
+
+
+def _stop_events(db: _Session, through: int) -> list[dict[str, Any]]:
+    """The stops' own events up to `through` (a checkpoint's place), in chain order, read by
+    their kind (`audit_events_event_seq` serves it)."""
+    marks = ", ".join("?" for _ in STOP_EVENTS)
+    return db.all(
+        "SELECT seq, decision_id, event, payload, created_at, writer FROM audit_events "
+        f"WHERE event IN ({marks}) AND seq <= ? ORDER BY seq",
+        (*sorted(STOP_EVENTS), through),
+    )
+
+
+def _mapping(record: Any) -> Mapping[str, Any] | None:
+    return record if isinstance(record, Mapping) else None
+
+
+def _ordered_row(row: Mapping[str, Any], record: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A decision's row as the stops' order reads it: its outcome, organization, agent and
+    digest (the row's, or its record's where the row has no digest column)."""
+    digest = row.get("agent_digest")
+    if digest is None and record is not None:
+        agent = record.get("agent")
+        digest = agent.get("digest") if isinstance(agent, Mapping) else None
+    return {
+        "outcome": row.get("outcome"),
+        "org": row.get("org"),
+        "agent_id": row.get("agent_id"),
+        "agent_digest": digest,
+    }
 
 
 def _chain_pages(
@@ -944,3 +998,31 @@ def _names_a_place(checkpoint: Mapping[str, Any]) -> bool:
 def _checkpoints(db: _Session) -> list[dict[str, Any]]:
     """The recorded checkpoints, oldest first."""
     return db.all("SELECT seq, hash, created_at FROM audit_checkpoints ORDER BY seq")
+
+
+def _keep_statement(db: _Session, statement: dict[str, Any], seq: int) -> Any:
+    """Keep `statement` as its day's, once (LP-21k), in a session whose opening read the day's
+    row (`db.found`), as its last step, sent with its COMMIT: the row inserted where the day has
+    none (`DO NOTHING`, its count returned), or its statement replaced where it was signed
+    earlier that day with another key (the key was rotated since). What the day's row holds
+    after it; None where another session inserted the day's row meanwhile (read it after)."""
+    (rows,) = db.found
+    day, kept = statement["date"], _canonical(statement)
+    if rows:
+        stored = json.loads(rows[0]["statement"])
+        if not isinstance(stored, dict) or stored.get("key_id") == statement["key_id"]:
+            return stored
+        update = Update(
+            "checkpoint_statements", ("day",), ("seq", "statement"), ((day, seq, kept),)
+        )
+        db.commit_with([update], "")
+        return statement
+    insert = Insert(
+        "checkpoint_statements",
+        ("day", "seq", "statement"),
+        ((day, seq, kept),),
+        "ON CONFLICT (day) DO NOTHING",
+        guard=True,
+    )
+    db.commit_with([insert], "")
+    return None if db.fenced else statement

@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 from mendari import Agent, AuditStore, Decision
 from mendari.cli import main
 from mendari.core import tenancy
-from mendari.core.db import Insert, Session
+from mendari.core.db import Session, Write, Writes
 from mendari.core.phi import PhiMode, PhiPolicy
 from mendari.errors import MendariError, NoteError
 from mendari.server.app import create_app
@@ -441,41 +441,51 @@ class _Counted(Session):
         self.kind = inner.kind
         self.exclusive = inner.exclusive  # the chain is appended to in an exclusive one only
         self.heads = inner.heads  # the head its transaction read once (ADR-0033)
+        # and what a converted session's opening read and its appends laid out (ADR-0038)
+        self.head_rows, self.found, self.staged = inner.head_rows, inner.found, inner.staged
+        self.converted = inner.converted
 
     def all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         self.seen.append(sql)
         return self.inner.all(sql, params)
 
-    def commit_with(self, inserts: Sequence[Insert], returning: str) -> list[dict[str, Any]]:
-        self.seen.append(inserts[-1].sql())  # one statement of the caller's (ADR-0033)
+    def commit_with(
+        self, inserts: Sequence[Write] | Writes, returning: str
+    ) -> list[dict[str, Any]]:
+        listed = inserts.writes if isinstance(inserts, Writes) else inserts
+        self.seen.append(listed[-1].sql())  # one statement of the caller's (ADR-0033)
         return self.inner.commit_with(inserts, returning)
 
     def columns(self, table: str) -> set[str]:
         return self.inner.columns(table)
 
 
-def test_a_page_of_reads_takes_the_lock_for_two_round_trips(
+def test_a_page_of_reads_takes_the_lock_for_one_write(
     db_target: str, triage_agent: Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The review queue under encrypt: one `input.read` per decision, written with one read of
-    the decisions' organizations, one of the chain's head and one insert, not statements per
-    decision."""
+    """The review queue under encrypt: one `input.read` per decision, the decisions'
+    organizations read in the lock's opening and every read written by one insert sent with its
+    COMMIT (ADR-0038), not statements per decision."""
     store = keeping(db_target)
     decide = Decision(triage_agent, store=store)
     ids = [decide(message(URGENT)).id for _ in range(6)]
     backend = store._db
     real = backend.session
     locked: list[str] = []
+    opened: list[int] = []
 
     @contextmanager
-    def session(*, exclusive: bool) -> Iterator[Session]:
-        with real(exclusive=exclusive) as db:
+    def session(*, exclusive: bool, **given: Any) -> Iterator[Session]:
+        with real(exclusive=exclusive, **given) as db:
+            if exclusive:
+                opened.append(len(given.get("reads") or ()))
             yield _Counted(db, locked) if exclusive else db
 
     monkeypatch.setattr(backend, "session", session)
     queue = store.pending_reviews(reader="rn-7")
     assert {item["id"] for item in queue} == set(ids)
-    assert len(locked) == 3, locked
+    assert opened == [1], opened  # one exclusive session, the organizations its one read
+    assert locked == [], locked  # nothing sent between its opening and its write
     with real(exclusive=False) as db:
         reads = db.all("SELECT decision_id FROM audit_events WHERE event = 'input.read'")
     assert sorted(r["decision_id"] for r in reads) == sorted(ids)

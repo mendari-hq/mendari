@@ -132,6 +132,8 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
     "registry approve": (["--namespace", "a", "--reason", "x", "--db", "{missing_db}"], {}),
     "registry refuse": (["--namespace", "a", "--reason", "x", "--db", "{not_db}"], {}),
     "registry claims": (["--db", "{missing_db}"], {}),
+    # No release key set here: rotation starts from the key in force (ADR-0037).
+    "release-key rotate": ([], {}),
     # Sites (LP-22d): a database that is not there, or not a database.
     "registry site": (["--org", "a", "--name", "a", "--reason", "x", "--db", "{missing_db}"], {}),
     "registry site-verify": (["--site", "0" * 16, "--reason", "x", "--db", "{not_db}"], {}),
@@ -162,6 +164,7 @@ BROKEN: dict[str, tuple[list[str], dict[str, str]]] = {
         {},
     ),
     "registry delete": (["a/b", "--reason", "x", "--db", "{missing_db}"], {}),
+    "registry purge-archives": (["--db", "{missing_db}"], {}),
     "registry revoke-key": (["a", "ed25519:0", "--reason", "x", "--db", "{missing_db}"], {}),
     "registry countersign": (["--db", "{missing_db}"], {}),
     "registry checkpoint": (["--db", "{missing_db}"], {}),

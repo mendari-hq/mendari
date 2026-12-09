@@ -1,0 +1,4 @@
+ok: 20 decisions recorded through the pooler and read back
+ok: a write cut once committed was looked up and answered as recorded
+ok: a write cut while its COMMIT ran had its backend ended, was answered busy with nothing kept, and the next try recorded it
+ok: the chain verifies

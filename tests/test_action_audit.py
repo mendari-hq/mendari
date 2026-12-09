@@ -598,6 +598,7 @@ def test_asking_again_answers_how_it_stands_and_chains_nothing_new(store: AuditS
         "reason": "awaiting_review",
         "arguments_hash": proposed.arguments_hash,
         "repeated": True,
+        "check": "online",  # every caller's answer says how it is checked once released
     }
     assert chained(store) == before  # nothing new: it is the check before running a tool
     # Other arguments are another action: checked, gated and chained once, then repeated.
@@ -686,7 +687,12 @@ def test_a_hold_set_after_an_automated_decision_stops_new_releases(store: AuditS
         "not_automated",
     )
     assert ask(decision, result.id, "look_up_medications") == ("released", "with_decision")
-    # A release is final: what was released before the hold still reads as released.
+    # An automated release asked for again is judged under the stops as they stand (ADR-0037,
+    # section 1, point 6): blocked while the hold stands, released again once it is lifted. A
+    # read released with the decision is not automation, and stands.
+    assert ask(decision, result.id, "assign_queue", queue="refill") == ("blocked", "not_automated")
+    assert ask(decision, result.id, "look_up_medications") == ("released", "with_decision")
+    holds.clear()
     assert ask(decision, result.id, "assign_queue", queue="refill") == ("released", "automated")
 
 

@@ -36,12 +36,13 @@ import pytest
 
 from mendari.core import tenancy
 from mendari.core.audit import AuditStore
+from mendari.core.db import Update
 from mendari.core.decision import Decision
 from mendari.errors import EvaluationCut, EvaluationUnrecorded, StoreBusy, Unavailable
 from mendari.evals import store_jobs
 from mendari.evals.ledger import Ledger
 from mendari.evals.store_jobs import JobStore
-from mendari.providers import deadline
+from mendari.providers import deadline, upstream
 from tests.test_store_jobs import _author, _copy, _dataset, _job, _ledger
 from tests.test_store_uploads import ORG_A, Store, store_world
 
@@ -239,7 +240,7 @@ def test_a_claim_a_busy_store_refused_takes_nothing_and_the_next_call_has_the_sl
     def busy_first(*args: Any, **kwargs: Any) -> Any:
         opened[0] += 1
         if opened[0] == 1:  # the claim: the call's first session, under the chain's lock
-            assert kwargs == {"exclusive": True}
+            assert kwargs["exclusive"] is True and kwargs["reads"]  # its row, locked
             raise StoreBusy("lock")
         return session(*args, **kwargs)
 
@@ -280,6 +281,33 @@ def test_a_save_of_cases_refused_for_a_whole_call_keeps_none_and_they_are_decide
     monkeypatch.setattr(JobStore, "_keep", keep)
     ended = made.to_its_end(job_id)
     assert ended["state"] == "done" and _ledger(world, ended["report_id"]) == wanted
+
+
+def test_a_case_decided_again_asks_under_the_upstream_scope_it_asked_under(
+    world: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job's case is scoped `eval:<job id>:<case>` (ADR-0037, section 3): decided again after
+    its save was refused, it is asked under the same scope, and so sends an agent's service the
+    keys it sent (its decisions' ids differ)."""
+    made = Counted(world, monkeypatch)
+    job_id = made.a_job()
+    scopes: list[str | None] = []
+    decide = Decision.decide
+
+    def seen(self: Decision, *args: Any, **kwargs: Any) -> Any:
+        found = upstream._SCOPE.get()
+        scopes.append(None if found is None else found.name)
+        return decide(self, *args, **kwargs)
+
+    monkeypatch.setattr(Decision, "decide", seen)
+    keep = JobStore._keep
+    monkeypatch.setattr(JobStore, "_keep", always_busy)
+    with pytest.raises(EvaluationUnrecorded):
+        made.advance(job_id)
+    monkeypatch.setattr(JobStore, "_keep", keep)
+    assert made.to_its_end(job_id)["state"] == "done"
+    case = [upstream.case_scope(job_id, n) for n in range(CASES)]
+    assert scopes == [case[0], *case]
 
 
 def test_a_claim_that_could_not_be_given_back_holds_its_slice_until_it_runs_out(
@@ -624,7 +652,9 @@ def test_whatever_of_the_report_s_step_a_busy_store_refuses_the_job_says_what_it
 
         def busy_at_the_report(self: JobStore, db: Any, org: str, job: str) -> Any:
             looked.append(1)
-            if len(looked) == 3:  # the claim's look, the save's, then the report's own
+            # The report's own: the claim's and the save's look are their sessions'
+            # opening reads (ADR-0038, point 5), not `_row`.
+            if len(looked) == 1:
                 raise StoreBusy("connection")
             return row(self, db, org, job)
 
@@ -846,21 +876,29 @@ def test_a_job_with_every_case_kept_goes_straight_to_its_report(
     built = made.built
     sliced: list[int] = []
     monkeypatch.setattr(JobStore, "_slice", lambda *args, **kwargs: sliced.append(1))
-    writes: list[str] = []
+    writes: list[tuple[str, ...]] = []
     backend = made.jobs.store._db
     session = backend.session
 
     @contextmanager
     def watched(*args: Any, **kwargs: Any) -> Iterator[Any]:
         with session(*args, **kwargs) as db:
-            run = db.all
+            run, send = db.all, db.commit_with
 
             def seen(sql: str, params: Any = ()) -> Any:
                 if sql.lstrip().upper().startswith("UPDATE STORE_JOBS"):
-                    writes.append(sql)
+                    writes.append((sql,))
                 return run(sql, params)
 
-            db.all = seen
+            def sent(listed: Any, returning: str) -> Any:
+                writes.extend(
+                    write.columns
+                    for write in listed
+                    if isinstance(write, Update) and write.table == "store_jobs"
+                )
+                return send(listed, returning)
+
+            db.all, db.commit_with = seen, sent
             yield db
 
     monkeypatch.setattr(backend, "session", watched)

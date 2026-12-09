@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`check_hold_order` refuses what it is there to refuse (ADR-0031, section 4).
+"""`check_stop_order` refuses what it is there to refuse (ADR-0031, section 4; ADR-0037,
+section 1, point 8: moved from the simulator's reference model into the product, as
+`core/audit/_order.py`, where `audit verify` runs it).
 
 Inside the state machine a decision made under a hold fails the model's own assertion first, so
 nothing there ever shows the checker refusing a chain: a checker that passed everything would
@@ -19,8 +21,9 @@ from typing import Any
 import pytest
 
 from mendari import AuditStore, Decision
+from mendari.core.audit._order import check_stop_order
 from tests.conftest import message
-from tests.sim.reference_model import AGENT, ORG, check_hold_order
+from tests.sim.reference_model import AGENT, ORG
 from tests.test_action_audit import REFILL, chained
 from tests.test_held_texts import LETTER, writing
 
@@ -40,11 +43,7 @@ def passed(blind: Decision, *ids: str) -> bool:
         found = store.get(ident)
         assert found is not None
         rows[ident] = found
-    try:
-        check_hold_order(chained(store), rows)
-    except AssertionError:
-        return False
-    return True
+    return check_stop_order(chained(store), rows) == []
 
 
 def hold(blind: Decision, **scope: str | None) -> str:
@@ -176,19 +175,31 @@ def test_the_checker_reads_a_decision_s_own_organization_agent_and_version() -> 
     waits: tuple[str, str, dict[str, Any]] = ("decision.created", "d2", {})
 
     def asked(disposition: str, effect: str, ident: str = "d2") -> tuple[str, str, dict[str, Any]]:
-        return "action.proposed", ident, {"disposition": disposition, "effect": effect}
+        # Released on the decision's own word (`automated`) where its gate is `auto`; a read
+        # or a draft is released with the decision (`with_decision`), which a hold does not stop.
+        reason = {"read": "with_decision", "draft": "with_decision"}.get(effect, "automated")
+        payload = {"disposition": disposition, "effect": effect, "reason": reason}
+        return "action.proposed", ident, payload
 
-    check_hold_order(chain(made, stop, waits, lift, made), rows)
-    check_hold_order(chain(stop, asked("held", "write"), asked("blocked", "order")), rows)
-    check_hold_order(chain(stop, asked("released", "read"), asked("released", "draft")), rows)
-    for effect in ("write", "contact", "order"):
-        with pytest.raises(AssertionError):
-            check_hold_order(chain(stop, asked("released", effect)), rows)
-        check_hold_order(chain(stop, lift, asked("released", effect)), rows)
-    with pytest.raises(AssertionError):
-        check_hold_order(chain(stop, made), rows)
+    def passes(*events: tuple[str, str, dict[str, Any]]) -> bool:
+        return check_stop_order(chain(*events), rows) == []
+
+    assert passes(made, stop, waits, lift, made)
+    assert passes(stop, asked("held", "write"), asked("blocked", "order"))
+    assert passes(stop, asked("released", "read"), asked("released", "draft"))
+    for effect in ("write", "contact"):
+        assert not passes(stop, asked("released", effect))
+        assert passes(stop, lift, asked("released", effect))
+    assert not passes(stop, made)
     for other in ({"org": "b"}, {"agent_id": "x/z"}, {"agent_digest": "v2"}):
-        check_hold_order(chain(("automation.held", "hold:h1", {**held, **other}), made), rows)
+        assert passes(("automation.held", "hold:h1", {**held, **other}), made)
     for wider in ({"org": None}, {"agent_id": None, "agent_digest": None}):
-        with pytest.raises(AssertionError):
-            check_hold_order(chain(("automation.held", "hold:h1", {**held, **wider}), made), rows)
+        assert not passes(("automation.held", "hold:h1", {**held, **wider}), made)
+    # An online action's start (ADR-0037, section 5) is held to what its release by automation
+    # was: past a hold, a finding; a person's release stands.
+    contact = ("action.proposed", "d1", {**asked("released", "contact", "d1")[2], "action_id": "a"})
+    confirmed = ("action.proposed", "d1", {**contact[2], "reason": "confirmed"})
+    begun = ("action.started", "d1", {"action_id": "a", "start_id": "s", "runner": "r"})
+    assert passes(contact, begun) and passes(contact, stop, lift, begun)
+    assert not passes(contact, stop, begun)
+    assert passes(confirmed, stop, begun)

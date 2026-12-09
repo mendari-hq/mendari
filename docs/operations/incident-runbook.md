@@ -67,18 +67,29 @@ in the security log. Count the lines by event and `reason` for the window:
 - `store.busy`: a wait on the database ran out. `lock`: a transaction waited for a lock another
   held (the chain's, or a counter's row) past `MENDARI_DB_LOCK_WAIT_S`; `statement` or `idle`: a
   statement ran, or a transaction sat, past its bound; `connection`: no connection of the
-  process's pools was free in time. A burst of `lock` with no load says a holder stalled: the
-  database ends it after `MENDARI_DB_IDLE_S`, and the waits end with it.
+  process's pools was free in time (a counter's, `MENDARI_DB_COUNTERS`, is waited for the lock's
+  bound at most); `row`: a write's session found a row it locks held by another transaction, and
+  was refused at once rather than wait for it (tried again). A burst of `lock` with no load says a holder stalled: the database ends it
+  after `MENDARI_DB_IDLE_S`, and the waits end with it. Counters stalled so hold only the
+  counters' connections: reads, readiness, signing in, a token and holds still answer, while
+  decisions, evaluations and other requests counted against a rate limit or a quota may be
+  `connection` until the holder is ended.
 - `decide.shed`: work that calls a model was refused for want of a slot (`slots`), or because
   its organization held its share (`org_share`). Many in one organization: its agent's own
   service is slow or down, and holds its slots for a deadline each.
+- `audit.order`: the daily checkpoint's verification found a decision automated, or an action
+  released on its own word, past a hold, a registry approval's revocation or a risk approval no
+  longer in force (ADR-0037). `legacy` (written before `mendari-engine/4`): a race an older
+  release could make, information only. `error`: alerted as `audit_order`; this release holds
+  every write to its stops under the chain's lock, so treat it as an incident: run
+  `mendari audit verify` and read its `order` findings (ids only).
 - `decide.unrecorded`: a decision was made and could not be recorded, so it had no effect, after
   its record was tried again until its deadline. This is to be 0; any is the database failing to
   keep up, and its `ids` are the decisions to tell their callers about (their model calls are in
   the usage ledger).
 - `eval.unrecorded`: an evaluation, or a job's slice, ran and was not kept (or a draft's tests
   in the agent store, which are refused the same way). Its `reason` says why: a wait (`lock`,
-  `statement`, `idle`, `connection`) is a busy store, which stopped one of
+  `statement`, `idle`, `connection`, `row`) is a busy store, which stopped one of
   its remote calls (its budget could not be counted, its agent's connection could not be read)
   or kept its report from being saved before its deadline: run it again once the database
   answers, and like `decide.unrecorded` it is to be 0. `stop` is an instance told to stop while
@@ -255,8 +266,8 @@ The restore is tested in CI, on SQLite and on Postgres, with these commands
 ## Starting over
 
 Mendari opens only a database a release of it made, or an empty one. When the engine makes its
-tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/3` since
-0.3.0), and so does the registry (`hub_meta` row `schema`: `mendari-registry/2`). Every start,
+tables it marks them, in the same transaction (`settings` row `schema`: `mendari-engine/4` since
+0.4.0), and so does the registry (`hub_meta` row `schema`: `mendari-registry/3` since 0.4.0). Every start,
 and every command that opens the database, read-only ones included, reads the mark before
 anything else. The engine and the registry may share one database, as the hosted deployment's
 do: each checks only its own tables and mark.
@@ -268,11 +279,11 @@ do: each checks only its own tables and mark.
 - **"This database was made by a newer Mendari."** The mark names a later schema than this
   release's. Run that release, or a later one, on it. Going back to this release is a restore
   of a backup this release made ([Backup and restore](#backup-and-restore)).
-- **"This database's mendari-engine schema is /2, older than this release's /3"** (readiness:
+- **"This database's mendari-engine schema is /3, older than this release's /4"** (readiness:
   `not_migrated`). An older release made it, and nobody migrated it: this release reads it and
   writes nothing. Stop every engine of the older release, back it up, and run `mendari migrate
   --db "$DATABASE_URL"` ([Upgrades and going back](upgrades.md)). Nothing needs starting over.
-- **"this database was migrated to mendari-engine/3: stop this engine and run the release that
+- **"this database was migrated to mendari-engine/4: stop this engine and run the release that
   writes that mark"**, in an engine's error, or **`WriterFenced`** (readiness: `fenced`). A
   newer release migrated the database under this engine: retire it and run that release.
 
@@ -290,6 +301,32 @@ The first start on the empty database (or, hosted, the first request after a red
 first administrator, the organizations, keys and clients, and the registry's namespaces again
 (`mendari access bootstrap`, `mendari registry claim`), and discard the signed checkpoint
 statements of the old chains, which nothing verifies against any more.
+
+## Rotating a key
+
+Two keys are rotated by hand, and each has a step a retry can cross
+([ADR-0037](../decisions/ADR-0037-the-retry-contract.md)).
+
+- **The input hash key** (`MENDARI_INPUT_HASH_KEY`). Idempotency keys are stored only as a hash
+  under a key derived from it, and the engine keeps no previous one: after the rotation a key
+  sent before it is not found, so a request resent across it (a decision, an action asked for,
+  a start, a hold) is done again as a new one. Set the new key on every instance at once, in one
+  deploy, while keyed traffic is quiet (no evaluation job, the runners paused), so that no
+  instance answers with the other key during a rolling deploy; then let the runners go on. The
+  rest is as [Deploying with real patient data](../deploying-with-phi.md) says (a new hash epoch,
+  chained). If the key leaked, rotate at once regardless, and expect any request in flight to be
+  done twice where its caller sends it again: check the review queue and the actions released in
+  that minute.
+- **The release key** (`MENDARI_RELEASE_KEY`). Runners pin it from
+  `/.well-known/mendari-release-keys` and follow a new key only through its introduction. Run
+  `mendari release-key rotate` with `MENDARI_PUBLIC_URL` as the server has it; set the
+  introduction it prints as `MENDARI_RELEASE_NEXT_KEY` on every instance first, and wait ten
+  minutes (a runner reads the set again for an unknown key at most once a minute); then set the
+  new `MENDARI_RELEASE_KEY` with `MENDARI_RELEASE_PREVIOUS_KEYS`. A runner that pinned the old
+  key and was down for the whole 30 days the old key stays published cannot follow: it refuses
+  every token (`unknown_key`) and is pinned again by hand. A key that leaked: rotate the same
+  way, without the ten minutes' wait, and look at the actions started in the leak's window
+  (the System view's starts, `action.started` on the chain); a token lives 60 s at most.
 
 ## The firewall (the owner's)
 
