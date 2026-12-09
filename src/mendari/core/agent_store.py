@@ -72,6 +72,7 @@ from mendari.core.db import (
     Write,
     read_back,
     repeatable,
+    retried_alone,
 )
 from mendari.core.origin import Origin
 from mendari.errors import HubError, MendariError, StoreBusy, Unavailable
@@ -1092,26 +1093,32 @@ class AgentStore:
             ),
         ]
         alone = f"store_uploads:{org}"
-        with self.store._db.session(exclusive=True, reads=reads, alone=alone) as db:
-            dropped, pending = db.found
-            if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
-                raise StoreError(
-                    f"this organization has {MAX_PENDING_UPLOADS} uploads under way: finish one",
-                    429,
+
+        def begun() -> tuple[str, str]:
+            with self.store._db.session(exclusive=True, reads=reads, alone=alone) as db:
+                dropped, pending = db.found
+                if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
+                    raise StoreError(
+                        f"this organization has {MAX_PENDING_UPLOADS} uploads under way: "
+                        "finish one",
+                        429,
+                    )
+                parts = _parts_of(db, dropped)
+                upload_id, now = str(uuid.uuid4()), _now()
+                db.commit_with(
+                    [
+                        *_dropped(dropped, parts),
+                        Insert(
+                            "store_uploads",
+                            ("id", "org", "created_by", "size", "sha256", "created_at"),
+                            ((upload_id, org, by, size, sha256, now),),
+                        ),
+                    ],
+                    "",
                 )
-            parts = _parts_of(db, dropped)
-            upload_id, now = str(uuid.uuid4()), _now()
-            db.commit_with(
-                [
-                    *_dropped(dropped, parts),
-                    Insert(
-                        "store_uploads",
-                        ("id", "org", "created_by", "size", "sha256", "created_at"),
-                        ((upload_id, org, by, size, sha256, now),),
-                    ),
-                ],
-                "",
-            )
+            return upload_id, now
+
+        upload_id, now = retried_alone(self.store._db, begun)
         return {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
 
     def _upload(self, db: Any, org: str, upload_id: str) -> Any:

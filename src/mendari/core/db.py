@@ -720,6 +720,40 @@ def retried(
             clock.sleep(wait)
 
 
+def retried_alone(backend: Any, work: Callable[[], _T]) -> _T:
+    """`work`, an exclusive session alone with a name (`Backend.session`'s `alone`), tried
+    again while it is refused as busy, for half the lock's bound at most. Its name is tried,
+    never waited for, under the chain's lock; and a transaction that held both lets the chain's
+    go before the name's (Postgres releases a transaction's locks one by one, waking each lock's
+    waiters as it goes), so the session the chain's lock is granted to next may find the name
+    still held for that instant. Tried again, it finds it free. A name held for longer (the
+    release after 0.4.1's unchained transaction) is still refused, `StoreBusy("row")`, within
+    the lock's bound, never a wait with the chain's lock held. Any other refusal (a row held,
+    refused `NOWAIT`: `StoreBusy("lock")`) is raised at once, as without the retries."""
+
+    def tried() -> _T:
+        try:
+            return work()
+        except StoreBusy as refused:
+            if refused.wait != "row":
+                raise _NotTheName(refused) from refused
+            raise
+
+    try:
+        return retried(tried, until=clock.monotonic() + backend.bounds.lock_s / 2)
+    except _NotTheName as other:
+        raise other.refused from None
+
+
+class _NotTheName(Exception):
+    """A refusal of `retried_alone`'s work that is not its name's: carried past `retried`,
+    which would try it again, to be raised as it came."""
+
+    def __init__(self, refused: StoreBusy) -> None:
+        super().__init__(str(refused))
+        self.refused = refused
+
+
 # How long a read a request makes to answer, once its work was kept, is tried again while the
 # store is busy (`read_back`): the lock's bound twice, by default.
 READ_BACK_S = 10.0

@@ -36,7 +36,7 @@ from mendari.core.audit._schema import (
     SUBJECT_TABLES,
 )
 from mendari.core.db import Session as _Session
-from mendari.core.db import Update
+from mendari.core.db import Update, retried_alone
 from mendari.core.phi import token_key
 from mendari.errors import MendariError, Unavailable
 
@@ -178,9 +178,8 @@ class _Verification(_Notes):
             # unchained transaction before its insert (notes/plans/e3-completion.md, batch 3c):
             # the day's row inserted where it has none, then read locked, then replaced where
             # another key signed it, none of them waiting for a lock.
-            alone = f"checkpoint_statements:{statement['date']}"
-            with self._db.session(exclusive=True, reads=[], alone=alone) as db:
-                stored = _keep_statement(db, statement, int(last["seq"]))
+            seq = int(last["seq"])
+            stored = retried_alone(self._db, lambda: self._keep_day(statement, seq))
             # What the day's row holds must be this key's statement for today: anything else
             # was put there by someone with the database, and is never published as signed.
             refused = checkpoint.problem(stored, signer.public_key())
@@ -189,6 +188,12 @@ class _Verification(_Notes):
             signed = dict(stored) if refused is None and isinstance(stored, dict) else None
         checked = {**status, "recorded": recorded, "signed": signed}
         return checked if refused is None else {**checked, "statement_refused": refused}
+
+    def _keep_day(self, statement: dict[str, Any], seq: int) -> Any:
+        """The day's signed statement kept (`_keep_statement`), alone with its day."""
+        alone = f"checkpoint_statements:{statement['date']}"
+        with self._db.session(exclusive=True, reads=[], alone=alone) as db:
+            return _keep_statement(db, statement, seq)
 
     def statements(self, *, until: str, limit: int = 7) -> list[dict[str, Any]]:
         """The newest signed checkpoint statements (LP-21k) of the days up to `until` (an ISO

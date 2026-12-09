@@ -443,10 +443,12 @@ def test_a_name_held_outside_the_chains_lock_never_stalls_it(db_target: str) -> 
     """Batch 3c: `begin_upload` and `record_checkpoint` take the chain's lock in 0.4.1 and
     only try their name's (`pg_try_advisory_xact_lock`). With the name held by a session
     outside the chain's lock (the release after 0.4.1's unchained transaction, which takes it
-    waiting), each ends at once, `StoreBusy("row")` (tried again by `retried`), never after
-    the lock's bound with the chain's lock held, and another organization's chained write runs
-    meanwhile as with nothing held. Waited for instead, each would end `StoreBusy("lock")`
-    after `lock_timeout`, every chained write behind it."""
+    waiting), each try ends at once, `StoreBusy("row")`, and is tried again (`retried_alone`)
+    for half the lock's bound: held throughout, each is refused within the lock's bound, never
+    a wait with the chain's lock held, and another organization's chained write runs meanwhile
+    as with nothing held; held a moment only (as the chain's lock is let go before the name's
+    when the transaction that held both ends), each runs. Waited for instead, each would end
+    `StoreBusy("lock")` after `lock_timeout`, every chained write behind it."""
     if not postgres(db_target):
         pytest.skip("an advisory lock: Postgres")
     with AuditStore(db_target) as store:
@@ -478,9 +480,28 @@ def test_a_name_held_outside_the_chains_lock_never_stalls_it(db_target: str) -> 
             assert refused.value.wait == "row", (site, refused.value)
             assert took < store._db.bounds.lock_s, (site, took)
             work()  # the name let go: it runs
+            # Held a moment only: a later try finds it free, and the work runs.
+            holding, let_go = threading.Event(), threading.Event()
+
+            def moment(
+                name: str = name,
+                holding: threading.Event = holding,
+                let_go: threading.Event = let_go,
+            ) -> None:
+                with name_held(db_target, lock_key, name):
+                    holding.set()
+                    let_go.wait(HOLD_S)
+                    time.sleep(0.2)
+
+            holder = threading.Thread(target=moment, daemon=True)
+            holder.start()
+            assert holding.wait(HOLD_S)
+            let_go.set()
+            work()
+            holder.join(HOLD_S)
         with store._db.session(exclusive=False) as db:
             row = db.one("SELECT COUNT(*) AS n FROM store_uploads WHERE org = ?", (org,))
-        assert row is not None and int(row["n"]) == 1
+        assert row is not None and int(row["n"]) == 2  # after the name was let go, and the moment
 
 
 def test_two_pulls_accepting_new_keys_at_once_lose_neither(db_target: str) -> None:
