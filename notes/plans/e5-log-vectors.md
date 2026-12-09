@@ -1,0 +1,116 @@
+# Wave E5: the log's test vectors
+
+The vectors for [ADR-0039](../../docs/decisions/ADR-0039-the-log.md) and
+[`docs/spec/log.md`](../../docs/spec/log.md). They are written in phase 0 of the build
+(`e5-log.md`), before any engine code, and are the only thing the two verifiers share.
+
+## Where, and in what form
+
+- **Directory:** `tests/vectors/log/`, committed. Every file has the shape of spec §13:
+  `{"format": "mendari.log-vectors/1", "file": "<name>", "cases": [...]}`, each case a
+  `name`, an `input`, and either an `output` or an `error` (a code of spec §11, with `at`
+  where the code is reported at an index or a size).
+- **Made by** `scripts/log_vectors.py`, deterministically: keys from fixed seeds
+  (`H("mendari.log-vectors/1 key " || name)` as the Ed25519 seed; the ML-DSA-65 keys from the
+  same seed through FIPS 204's key generation), nonces and salts from
+  `H("mendari.log-vectors/1 nonce " || u64(i))`, times fixed, and the verifier's clock given in
+  each case's input that needs one. `--check` regenerates in memory and fails on any
+  difference; CI runs it, as `scripts/demo_agent_data.py --check` runs.
+- **Not only from the first implementation.** The tree vectors are checked once, in phase 0,
+  against a third implementation, Go's `golang.org/x/mod/sumdb/tlog`, which hashes as RFC
+  6962 and RFC 9162 do. The throwaway Go program and its output are kept in the plan's working
+  folder (`notes/plans/e5-trials/`), and `tree-sumdb.json` records the roots and proofs it gave
+  for sizes 1 to 300 and 10 larger sizes. `test_log_vectors.py` checks that `tree.json`,
+  `inclusion.json` and `consistency.json` agree with it.
+- **Each negative case changes one thing** from a named valid case (`"from": "<name>"`), so a
+  verifier that fails it for another reason is caught: the expected code is the one that thing
+  breaks.
+- **Where two codes could apply**, a case says which one the order of spec §10 gives (marked
+  "two codes" below), so two verifiers that check in another order disagree in CI, not in the
+  field.
+
+## The files
+
+| File | What it covers | Valid cases | Negative cases (code) |
+|---|---|---|---|
+| `canonical.json` | §3: JSON text in, canonical text out | key order by code point (U+FFFF before U+1F600); escapes `\b \t \n \f \r`, U+0001, U+007F, U+00E9, U+1F600 as surrogates; floats `1.0`, `0.1`, `1e-07`, `1e+16`, `1.2345678901234568e+17`, `-0.0` kept; lexemes Python never writes kept verbatim: `1E5`, `1e5`, `1.50`, `-0`, `0.10`; integers; nesting 64 deep | duplicate key, lone surrogate, `NaN`, `Infinity`, `+1`, `01`, `.5`, invalid UTF-8 (`malformed`) |
+| `time.json` | §7.1: a leaf's `time` in, `ms(time)` out | the epoch (`1970-01-01T00:00:00.000+00:00` → 0); a day's last millisecond (`.999` at `23:59:59`); 29 February 2024 and 2000; 31 December of a year; a time from each release's form (0.1.0's `isoformat(timespec="milliseconds")`, E2's database clock) | 29 February 2100 and 2023; month 13; `24:00:00.000`; `23:59:60.000`; seconds with 2 or 6 decimals; offset `Z`; offset `+01:00` (`time`) |
+| `leaf.json` | §5: fields in, entry and leaf hash out, and back | `decision.created`, `output.held`, `action.proposed`, `automation.held` (`org` null, the deployment's stream), `input_hash.epoch` (deployment kind), a stream's first leaf (`org_prev` 0), a 63-byte organization id; a subject of 255 bytes; the bridge of an empty chain and of a chain; a key leaf; a registry leaf of each namespace rule of the stream key (§4: payload `namespace`, payload `agent`, subject `namespace:<ns>`, none) and a version subject of 192 bytes; a registry `agent.published` leaf whose payload `org` is `null`, and one whose payload `org` is a claiming organization's id, each with `org` the namespace | unknown label, label of another kind of log, one byte left over, a field one byte short, a framed length past the entry, `time` 256 bytes, `subject` 256 bytes, an event entry of 1,025 bytes, a key leaf of 16,449 bytes, invalid UTF-8, U+0000 in `org` (`leaf`) |
+| `tree.json` | §6.1: leaf hashes in, root out | sizes 1 to 64, 255, 256, 257, 65,535, 65,536, 65,537 (the large ones by leaf hash seed, not listed) | none: a root is computed, not checked |
+| `inclusion.json` | §6.3 | every index of sizes 1 to 17; first, middle and last of 255, 256, 257, 1,000,003 | index equal to size, path one short, one long, two hashes swapped, one bit of a hash flipped, a left/right confusion at the last level, size 0 (`inclusion`); 64 hashes (`too_large`) |
+| `consistency.json` | §6.4 | every pair of sizes 1 ≤ m ≤ n ≤ 17; powers of two as m; m = n with an empty proof; 1,000 to 1,000,003 | m > n, m = 0, empty proof for m < n, m = n with a proof, a hash dropped, two swapped, roots exchanged, a flipped bit (`consistency`); 64 hashes (`too_large`) |
+| `note.json` | §7: text and key in, parsed head out; a trust entry and a note in, accept or code | an Ed25519 head; the registry's with `recalls`; a note with an extra signature by an unknown key (ignored); a note with an ML-DSA-65 line, Mendari-named, beside an Ed25519 one, against an entry of the Ed25519 key only (the second line ignored) and of both (both checked); a trust entry of two keys, both signing; a head time equal to the verifier's clock plus 600,000 ms | no final `\n`; a blank line inside the text; `size` with a leading zero, negative or 0; root 31 bytes; `time` not decimal or with a leading zero; an unknown extension line; a missing `time`; an origin starting `mendari.`; an introduction's text given as a head (`malformed`); 17 KiB, 5 lines (`too_large`); origin not the entry's (`origin`); a required key absent (`missing_signature`, the stripped-hybrid case among them); a signature over a text one byte changed; a known key's line that fails beside a good one; an ML-DSA-65 line whose `key_id` is computed with a type byte instead of the name (`missing_signature`: it matches no key) (`signature` for the others) |
+| `keys.json` | §7.4, §7.5: a root entry, introductions and a head size in, the entry in force out; a head in, accept or code | `mendari.log-keys/1` with one key; a successor introduced at `from` 1,000 (the entry in force at 999 and at 1,000); an ML-DSA-65 companion added; an entry of Ed25519 and ML-DSA-65, both signing; a registry's root introduction signed by its acceptance key; a verifier holding a later entry | an introduction signed by the new key only; by the old key only (no proof of possession); by one key of a two-key entry (`missing_signature`); introductions out of order, or two of one `from`; a root that is not the trust entry (`keys`); a head of size 1,000 signed by the old key only; a head of size 999 signed by the new key only; a head below a held entry's `from` (`missing_signature`); 3 keys in an entry, 17 introductions (`too_large`) |
+| `answer.json` | §9.3: an answer's bytes, the route and a salt in, `answer_sha256` out | `/decide` answers with floats, non-ASCII text, an empty `actions`, nested `outputs`; one with `notice`, `receipt` and `replay` present, which the view leaves out; one with a released action and its `release` token, which the view leaves out; the same decision as `POST /api/agents/{namespace}/{name}/fhir/decide` and `POST /api/smart/decide` answer it (`decision` member, `task`, `notice`, `receipt`), giving the same `answer_sha256` when no `outputs` are served; a replay with `replay.complete` true | salt of 31 or 33 bytes, or not base64url (`malformed`); a float re-written by a JSON parser (`1.0` as `1`); a member added to `D`; a `release` token moved out of its action; `outputs` dropped; an incomplete replay (`answer`) |
+| `receipt.json` | §10.2 | a `decision.created` receipt under PHI mode `off`, `hash` and `encrypt` (payloads differ only in digests and ids); with and without `event`; with an answer and its salt; with its pending receipt kept; a receipt for an `action.receipt` event (E4's effect receipt, proved as any event); a registry receipt against a `registry` entry; registry receipts of `agent.published` with payload `org` `null` and with payload `org` a claiming organization's id, the leaf's `org` the namespace in both (§4) | a pending receipt (`pending`, two codes: its members §9.1 does not name would be `malformed`, and `pending` is checked first); a member not named (`malformed`); 33 KiB (`too_large`); a head from another origin (`origin`); index past the head (`inclusion`); a leaf of the bridge, a key leaf, an engine leaf against a `registry` entry (`leaf`); a full receipt whose `event_hash` or `subject` is not its pending one's, with `record_sha256` changed and `answer_sha256` kept (`event_hash`); a payload changed (`event_hash`); payload `org` not the leaf's (`event_hash`); a registry leaf whose `org` is the payload's claiming organization instead of the namespace (`event_hash`); another decision's id as `subject`, an answer changed (`answer`); a proof of another index (`inclusion`) |
+| `client.json` | §10.3: a sequence of steps (a head from the engine, with the proof the client would fetch and the engine's `log-keys.json` where it serves one; or an export check, with the export's `checkpoint` and `log-keys.json` from one snapshot), the client's clock at each, and the state (`K`, `I`, `U`) or code after each | none kept, then larger and consistent; equal (the later time kept); smaller and consistent (`rolled_back` reported once); a time equal to the kept one; across a key rotation, the introduction taken from the export; the engine's introductions taken between export checks and agreeing with the export's at the next (a prefix either way); an export head signed by a key that only the export's `log-keys.json` introduces (verified against it); the export behind the kept head (smaller, consistent: no report, never `rolled_back`); an honest export a minute behind a client that accepts a head every 10 minutes for 30 hours, checked hourly (no report at any check; `U` emptied of what each export covers); the export ahead and consistent; a head carried 600,001 ms ahead by a clock jump, refused (`time`, not kept), then the same head accepted once the clock is 1 ms past the bound | equal size, other root (`fork`); larger, not consistent (`fork`); smaller and not consistent (`fork`, two codes: not `rolled_back`); larger with an earlier time (`time`); larger and both not consistent and earlier in time (`fork`, two codes); a head 600,001 ms ahead of the clock (`time`); the export not consistent with the kept head (`fork`); the export behind a head kept for more than `T` (`stale_export`); **a client kept on a fork past the exported size**, accepting a head every 10 minutes that extends its own while the export never passes the fork's point (`stale_export` at the fork's first head's size, at the first export check more than `T` after it, though its newest head is minutes old); **a retired key's introduction**: a key replaced at `from` 1,000, a client whose last head is at 900 and that took the export's list, then served by the engine an introduction at `from` 901 signed by the retired key and a key of the thief's (`fork`: the lists do not agree), and that log's head at 1,100 (`missing_signature` against the accepted entry); the engine's list not a prefix of the export's at the next export check (`fork`); a head at or past an accepted introduction's `from` signed by the key it replaced (`missing_signature`); a later receipt after a fork (`fork` again, kept) |
+| `stream.json` | §10.5: an organization's leaves with payloads, a head, proofs | a stream of one leaf; of 300 leaves across two heads; a stream asked from its middle; a registry namespace's stream whose `agent.published` payloads carry `org` `null` and a claiming organization's id | a leaf left out (`org_walk`); a leaf of another organization added (`org_walk`); a leaf whose `org` was relabelled at integration, its payload's `org` the other organization's (`org_walk`); a payload changed (`event_hash`); a proof of another index (`inclusion`); a registry leaf labelled with its payload's claiming organization instead of the namespace (`org_walk`) |
+| `registry.json` | §10.6 | a pull: fresh head, kept head consistent, version not recalled, its published event with the archive's digest; a heartbeat head (same size, later time); a recalled list ordered by bytes where `-` (0x2D), `.` (0x2E), digits, `/` (0x2F) and `@` (0x40) decide the order (`a-b/x@1.0.0`, `a/b-c@1.0.0`, `a/b@1.0.0`, `a/b@1.0.0-rc.1`, `a/b@1.0.10`, `a/b@1.0.9`); a list that grew by one recall since the kept head; a head 6 hours old less 1 ms | a recalled version (`recalled`); head 6 hours and 1 ms old (`stale`); head 600,001 ms ahead (`time`); list whose hash is not the head's; list with a recall left out; list of another size (`recalls`); list with a version twice, a name with an upper-case or non-ASCII letter, a version not in the registry's form (`malformed`); a forked head (`fork`); a rolled-back head (`rolled_back`); a receipt with no `event` (`malformed`); a receipt for another head (`inclusion`); a published event of another version, of another `archive_sha256`, of another `digest`, of another kind (`artifact`) |
+| `logs/<case>/` | §10.4: an export directory and `expect.json` (`{"valid": true, "leaves": n, "heads": n, "streams": n}` or `{"error": "<code>", "at": <index or size>}`) | `honest` (1,000 events, 3 organizations and the deployment's stream, 12 heads, one partial tile); `honest-bridge-empty` (a log opened on an empty chain); `honest-rotation` (a key replaced at leaf 500, its key leaf there, heads on both sides); `honest-heartbeat` (two heads of one size, later time); `honest-skew` (a head whose signer's clock was behind the database's: its time is its newest leaf's); `honest-rotation-pending` (as `honest-rotation`, exported between the introduction and the head that covers its key leaf: `log-keys.json` lists it, no head covers index `from - 1` yet; valid, the key leaf not required); `honest-clock-jump` (leaves whose times a database clock that jumped an hour ahead carried forward, no head signed while the signer held, then a head covering them all; valid) | the tamper corpus below |
+
+### The tamper corpus (`logs/`)
+
+Each is `honest` (or `honest-rotation`) with one change, made by the generator; `expect.json`
+names the code and where.
+
+| Case | The change | Expected |
+|---|---|---|
+| `rewrite` | a leaf an earlier exported head covers changed, tiles recomputed, the last head re-signed with the right key | `fork` at that earlier head's size (step 4: the tiles that give the last head do not give it). A leaf no exported head covers yet is not in the corpus: the folder cannot show its rewrite (spec §12) |
+| `rewrite-unsigned` | a leaf's entry changed, tiles left | `tiles` at that leaf |
+| `cut` | the last 100 leaves removed, a smaller head signed and appended | `rolled_back` at the new head |
+| `cut-earlier` | as `cut`, and the new head's time earlier than the one before | `rolled_back` (two codes: size is checked before time) |
+| `fork` | two heads of one size and different roots in `heads.jsonl` | `fork` at that size |
+| `reorder` | two adjacent event leaves swapped, tiles and the last head made again | `fork` at the first earlier head that covers them |
+| `reorder-fresh` | as `reorder` with no earlier head covering them | `chain` at the first of the two (two codes: `chain` is checked before `order`) |
+| `seq-rewrite` | a leaf's `seq` set below its predecessor's, the chain links kept, tiles and heads made again with no earlier head | `order` at that leaf |
+| `drop` | an event leaf removed and the rest shifted, tiles and heads made again | `fork`; with no earlier head (`drop-fresh`): `chain` at that index |
+| `backdate` | a leaf's `time` set before its predecessor's, tiles and heads made again | `time` at that leaf |
+| `backdate-head` | a head's `time` set before a leaf it covers, not before the head before it, re-signed | `time` at that head's size |
+| `bad-time` | a leaf's `time` written with an offset `Z` | `time` at that leaf |
+| `org-skip` | an organization's leaf's `org_prev` pointed past its predecessor | `org_walk` |
+| `bridge-hash` | the bridge's `head_hash` changed, tiles and one head made again with no earlier head | `chain` at leaf 1 (the bridge itself parses; leaf 1 no longer follows it) |
+| `bridge-origin` | the bridge names another origin, as `bridge-hash` | `bridge` |
+| `wrong-key` | the last head signed by another key | `missing_signature` |
+| `stripped` | the trust entry holds two keys; the second's line removed from the last head | `missing_signature` |
+| `rotation-old-key` | in `honest-rotation`, a head after the switch signed by the replaced key only | `missing_signature` at that head's size |
+| `rotation-not-cosigned` | the introduction carries no signature by the new key | `missing_signature` (step 1) |
+| `rotation-no-leaf` | the key leaf replaced by an event leaf, the rest made again | `keys` |
+| `rotation-rogue-leaf` | a key leaf whose introduction `log-keys.json` does not list | `keys` at that leaf |
+| `rotation-pending-covered` | in `honest-rotation-pending`, a later head appended that covers index `from - 1`, with an event leaf there and no key leaf | `keys` |
+| `checkpoint-other` | `checkpoint` a valid head that is not the last of `heads.jsonl` | `malformed` |
+
+The corpus names statement 6's six (rewrite, cut, fork, reorder, drop, backdate); the others
+are what a verifier could skip by checking less.
+
+### Engine cases (Python only, not vectors)
+
+What only the engine can show is tested against the engine, not written as vectors: that the
+served bytes of every decide route recompute `answer_sha256` (`test_log_answer_commitment.py`),
+that a cut `COMMIT` then a retry keeps the salt (`test_log_answer_commitment.py`), that no
+uncommitted head is observable (`test_log_integrator.py`), that the integrator refuses to
+sign over altered tiles or over a tree that does not extend the head it knows outside the
+database (`test_log_integrator.py`), that a pending receipt answered on the `_recorded_already`
+path names the committed event's hash (`test_log_answer_commitment.py`), that racing
+integrators on SQLite never commit heads out of the order of `(size, time)` and a heartbeat of
+an equal time is skipped (`test_log_integrator.py`), that the signer holds while a clock jump
+puts a head more than 300,000 ms ahead (`test_log_integrator.py`), and that exactly the three
+routes of spec §9.1 carry `receipt` (`test_log_receipts.py`).
+
+## How the verifiers consume them
+
+- **Python** (`mendari/log_format.py`): `tests/test_log_vectors.py`, one test per case,
+  parametrized by file and name, giving every output or error; and `tests/test_log_tamper.py`
+  over `logs/`. In the core set (`-m core`) only `leaf`, `inclusion` and `receipt`, so the
+  edit loop stays fast. The mutation job runs the same tests against `log_format.py`'s
+  mutants.
+- **TypeScript** (`verifiers/log/`): `node --test` over the same files, read from
+  `../../tests/vectors/log` (the one path outside its folder it may read), with the same case
+  names in its report. In Chromium (Playwright): a page that imports the compiled module and
+  runs every case but `logs/`, which needs a file system, then reports the count; the test
+  fails on any case that does not give its result. Until its ML-DSA-65 library is chosen, the
+  cases that need ML-DSA-65 are listed by name as not yet run, and CI fails if that list grows.
+- **Cross-runs** (CI job `log-verifiers`): the engine writes a live log under each database and
+  PHI mode (`scripts/log_live_corpus.py`), and both verifiers check it and the tamper cases the
+  generator makes of it; each verifier's result for each case must agree.
+- **A new rule** in the spec gets its valid case and at least one negative case in the same
+  commit; `test_log_vectors.py` fails when a code of §11 has no negative case anywhere.

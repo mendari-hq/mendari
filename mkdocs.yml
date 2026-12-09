@@ -87,6 +87,7 @@ nav:
   - Reference:
       - Agent manifest: spec/agent-manifest.md
       - Evaluation reports and ledgers: spec/evaluation-reports.md
+      - "The log (proposed)": spec/log.md
       - Architecture: architecture.md
   - Security:
       - Threat model: security/threat-model.md
@@ -130,6 +131,7 @@ nav:
       - "ADR-0036: Unchained writes do not borrow readers": decisions/ADR-0036-unchained-writes-do-not-borrow-readers.md
       - "ADR-0037: The retry contract": decisions/ADR-0037-the-retry-contract.md
       - "ADR-0038: One statement under the chain's lock, everywhere": decisions/ADR-0038-one-statement-under-the-chains-lock.md
+      - "ADR-0039: The log": decisions/ADR-0039-the-log.md
   - Project:
       - Engineering standard: engineering-standard.md
       - Roadmap: roadmap.md

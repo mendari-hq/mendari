@@ -1,0 +1,387 @@
+# Wave E5: the log, build plan
+
+The plan for [ADR-0039](../../docs/decisions/ADR-0039-the-log.md) (Proposed), the specification
+[`docs/spec/log.md`](../../docs/spec/log.md) and its vectors (`e5-log-vectors.md`). It covers
+statement 6 of `docs/engineering-standard.md`. The record holds the decisions and their
+reasons; this page holds the order of work, what each step touches, and what it must not
+break. Nothing here starts before the record's design review. Revised after the two design
+reviews of 2026-12-08, and again after the focused re-check of their fixes.
+
+## What holds across every step
+
+- **Tests first.** Each phase's first commit holds its tests, seen to fail. Nothing is marked
+  `xfail` or skipped.
+- **The specification leads.** A change of behaviour changes `docs/spec/log.md` and its
+  vectors in the same commit; the second verifier follows from the page, never from the
+  Python.
+- **No decision changes.** The demo agent's evaluation stays at 326 of 600 automated. The log
+  never gates a decision, and no read of the log is on a decision's path.
+- **The chain's lock.** No site of `tests/baselines/lock_ratchet.json` rises and none is added:
+  the answer's commitment is made before the lock, in `Prepared`; the integrator never takes
+  the chain's lock on Postgres, and on SQLite only for its short write (ADR-0039 point 4).
+  `tests/test_log_lock.py` holds it.
+- **Round trips**, in the unit of `tests/baselines/round_trips.json` (every round trip of a
+  request on Postgres, the pool's check, a `BEGIN` and a `COMMIT` included). The decision
+  scenarios do not change: `decide/open/off/AUTO` stays 15 and `decide/signed-in/encrypt/AUTO`
+  19, each 1 statement under the lock, and likewise every `decide*`, `review*`, `action*`,
+  `hold*`, `start*` and `receipt*` scenario. The file gains `log.integrate` (3 estimated: the
+  pool's check, the opening with its try-lock and reads, the write with its `COMMIT`; 0 under
+  the chain's lock), `log.receipt` (a reader's) and `decide.prefer_wait` (the decision's, plus
+  its wait's reads). `health/open/off` (7) and `health/signed-in/encrypt` (11) rise by the lag's
+  read, or not where it joins a read already there. All recorded with
+  `MENDARI_ROUND_TRIPS=update` and explained in the pull request.
+- **Connections.** The integrator uses ADR-0038's `unchained` pool (2 at most, none while
+  idle), one integration at a time in a process (and, through the try-lock, in a deployment);
+  the budget of ADR-0038 point 5 does not change.
+- **Imports.** `mendari.log_format` stands alone, as `mendari.release_format` does: the
+  standard library and pyca/cryptography only, added to the import contract's
+  `source_modules` (`pyproject.toml`).
+- **Mutation.** `src/mendari/log_format.py` joins `[tool.mutmut]`'s `paths_to_mutate` with the
+  gate code, and keeps the shape mutmut and the checks read (CLAUDE.md, "The gate code is
+  measured by mutation"): its constants pinned by `tests/test_gate_constants.py`, every
+  survivor killed or recorded in `tests/baselines/mutation.json`, the job's new time recorded
+  in `tests/baselines/mutation_job.json`.
+- **Dependencies.** None in `uv.lock`. `verifiers/log/` has its own `package-lock.json` with
+  development dependencies only (`typescript`, `@playwright/test`), exact versions, no
+  runtime dependency until ML-DSA-65's library is chosen (phase 1b).
+- **Telemetry.** No salt, nonce, key or entry reaches a log line, span, metric or error body;
+  the canary test carries a salt and a nonce. Errors report codes and indices (spec §11).
+- **Fuzzing (statement 12).** Every parser of untrusted input the log adds (canonical JSON,
+  entries, notes, introductions, receipts, key sets, recalled lists, tiles) has a Hypothesis
+  fuzzer, derandomized, its found inputs kept as a corpus (`tests/test_fuzz_log_parsers.py`).
+- **Vocabulary and tree.** `tests/test_vocabulary.py` and `tests/test_public_tree.py` pass;
+  `verifiers/` is added to the public tree's list.
+- **Older releases.** 0.4.0 is on PyPI; it joins `tests/support/older.py`'s `RELEASES` with
+  E3's batch 3b (release 0.4.1, see Order), so `-m older` runs it against `mendari-engine/5`.
+
+## Order
+
+E5 needs E4's formats (merged in 0.4.0) and ADR-0038's `unchained` pool (in `core/db.py`). It
+also needs **E3's batch 3b** (`notes/plans/e3-completion.md`, "Batch 3b"; release 0.4.1): the
+ten sites leave the chain's lock there, and that release adds 0.4.0 to `RELEASES`, which phase
+2's fence test (a 0.4.0 engine against `mendari-engine/5`) and its lock ratchet's baseline both
+rest on. Phase 2 branches from a `main` that holds batch 3b; phases 0 and 1 touch no runtime
+path and need not wait. It needs nothing of ADR-0038's batch 2b or ADR-0033's group commit: the integrator's link check
+(ADR-0039 point 1) does not rest on the order of visibility; if either lands first, the `seq`
+visibility test (phase 0) is run again on it before phase 2 merges, as a check of progress.
+
+| Phase | Ships | Release (proposed; the owner approves each) | Mark |
+|---|---|---|---|
+| 0. Specification, vectors, `mendari/log_format.py`, the generator, the third-implementation check, the order trial | merges alone | any (no runtime path) | none |
+| 1. The second verifier in TypeScript, CI's `log-verifiers`, the browser run | merges alone | any | none |
+| 1b. The TypeScript verifier's ML-DSA-65 library: chosen, pinned, reviewed; its vectors run | merges alone, before any signer makes an ML-DSA-65 line | any | none |
+| 2. The engine's log: migration, integrator, tiles, heads, key leaves, receipts, the answer's commitment, routes, lag (after batch 3b, 0.4.1) | with 3, one pull request | 0.5.0 | `mendari-engine/5` |
+| 3. The site's export and clients: `backups/log/`, `mendari log verify`, `mendari.client`'s last head and export check | with 2 | 0.5.0 | the same raise |
+| 4. The registry's log: its tables, recalled set, hourly heads, `mendari.registry-keys/2`, the root introduction, the pull's checks | after 3 | 0.5.1 | `mendari-registry/4` |
+| 5. The numbers, the trials, the standard's row | with 4 | 0.5.1 | none |
+| 6. The hosted store: the object-store writer, the scheduled export, the hosted root entry | once the owner picks the provider | its own | none |
+
+Phase 4 does not wait for 0.5.0 to be deployed: a 0.5.0 client ignores registry logs, the
+registry requires no client to read one, and the client's check ships with the registry's log
+in 0.5.1. Phase 6 is the only one that depends on the provider; until it ships, a hosted
+deployment's heads stay in its database and its clients' export check (spec §10.3) reports
+that it has no export to compare with.
+
+## Phase 0: the specification first
+
+**Files:**
+
+- `docs/spec/log.md` (this record's), `mkdocs.yml` (the spec's nav entry);
+- `src/mendari/log_format.py` (new): canonical JSON with lexemes (§3), `ms` (§7.1), entries
+  (§5), the tree, proofs and their verification (§6), notes, verifier keys, trust entries,
+  introductions and the entry in force (§7), tiles, entry and organization bundles (§8),
+  receipts and the answer's view and commitment (§9), every algorithm of §10, errors as
+  `LogRefused(code, at)`;
+- `pyproject.toml` (`[tool.mutmut]`: the module), `tests/baselines/mutation.json`,
+  `tests/test_gate_constants.py`;
+- `scripts/log_vectors.py` (new, with `--check`) and `tests/vectors/log/*` (new);
+- `notes/plans/e5-trials/` (throwaway): `sumdb_check.go` and its output, `order_trial.py`.
+
+**Tests (first commit):**
+
+- `tests/test_log_vectors.py`: every case of every file; a code of §11 with no negative case
+  fails; `tree.json` against `tree-sumdb.json`.
+- `tests/test_log_canonical.py`: `log_format`'s canonical JSON equals `core/canonical.py`'s
+  over Hypothesis-made values (property), and over every record and payload the demo makes;
+  lexemes Python never writes are kept verbatim.
+- `tests/test_log_format.py`: the caps at their edges; every subject the code can make is at
+  most 255 bytes (the registry's version subject, 192 at most, from `hub/registry.py`'s
+  patterns; each engine subject form); the trust rule (every key signs, a line from an unknown
+  key ignored, a failing line from a known key refused); introductions and the entry in force.
+- `tests/test_fuzz_log_parsers.py`: the fuzzers.
+- `tests/test_log_order.py` (Postgres and SQLite): eight writers chain for 10 s while a reader
+  reads `seq > last` in a loop; no read ever sees a `seq` below one it saw before, and rolled
+  back `seq`s never appear. On Postgres, straight and through `mendari-pgbouncer-test`. A check
+  of progress: the link check keeps the log safe if it ever fails.
+
+**Trial:** `order_trial.py` runs the same with a writer killed (`SIGKILL`) between its insert
+and its commit, 1,000 times: the reader never sees its row and never sees a later one before
+the lock passes on.
+
+**Acceptance:** every vector passes; `--check` is clean; the Go cross-check agrees on every root
+and proof; the order test passes on both databases 100 times in a row (`--count`), with the
+load beside it; `log_format.py`'s mutants all killed or recorded.
+
+## Phase 1: the second verifier
+
+Written by an engineer who did not write phase 0, from `docs/spec/log.md` and the vectors
+alone, with no access to `log_format.py` asked for or given in the brief.
+
+**Files:** `verifiers/log/` (new): `package.json` (Node `24.x`, as the hub), `package-lock.json`,
+`tsconfig.json`, `src/` (canonical JSON with its own lexeme-keeping parser, used only for an
+answer's view and a payload's `org`; entries, tree, proofs, notes, keys, receipts, client
+state, directory check), `src/cli.ts` (`verify-dir`, `verify-receipt`), `test/vectors.test.ts`
+(`node --test`), `browser/index.html` and `test/browser.spec.ts` (Playwright, Chromium);
+`.github/workflows/ci.yml` (job `log-verifiers`).
+
+**Tests:**
+
+- `verifiers/log/test/vectors.test.ts`: every case but `logs/` in the core run, `logs/` too;
+  the ML-DSA-65 cases listed as not yet run until phase 1b.
+- `verifiers/log/test/browser.spec.ts`: the compiled module in Chromium gives every case.
+- `tests/test_log_verifiers_apart.py` (Python, structural): no file under `verifiers/log/`
+  reads a path outside it but `tests/vectors/log/`, and none names `log_format`; no Python
+  file imports from `verifiers/`.
+
+**Acceptance:** both verifiers give every case, in Node and in Chromium; CI's
+`log-verifiers` is required.
+
+**Phase 1b:** a library for ML-DSA-65 in TypeScript, chosen against FIPS 204's known-answer
+tests and the vectors, pinned exactly, reviewed; the not-yet-run list empties.
+
+## Phase 2: the engine's log
+
+**Files:**
+
+- `core/audit/_schema.py`: `ENGINE_SCHEMA` 5, the tables (`log_leaves (leaf PRIMARY KEY, seq
+  UNIQUE, org, org_prev, nonce)` with an index on `(org, leaf)`, key leaves with no `seq`;
+  `log_tiles (level, idx, width, hashes)`, one row a tile, its partial forms overwritten in the
+  write that widens it; `log_heads (size, time, root, note)` keyed by `(size, time)`),
+  `LOG_ORIGIN`, the migration `_migrate` from 4 (tables, origin, bridge);
+- `core/decision.py`: the salt drawn once per decision before `retried`, or taken from
+  `Mendari-Answer-Salt`, and reused on every try and rebuild; `core/audit/_decisions.py`:
+  `answer_sha256` in `Prepared` from the result's view and that salt (made before the lock);
+  the salt returned with the result, never stored; the record's `event_hash` returned for the
+  pending receipt, and on the `_recorded_already` path (`core/audit/_decisions.py`) read back,
+  in the read that path already makes, as the committed `decision.created` event's `hash`, never
+  the answering try's own (spec §9.2);
+- `core/log/` (new): `integrator.py` (the try-lock on Postgres; the read; the link check; the
+  checks before signing: the previous committed head, the one of greatest `(size, time)`,
+  verifies, the stored tiles give its root, and it extends by a consistency proof from those
+  tiles the newest head known outside the database, the last signed in memory and the
+  export's `checkpoint`, read on start and at least once a minute; after a keyless period or a
+  hold, the unsigned tiles recomputed from the leaves before the first head; assign leaves and
+  key leaves; extend tiles by appending; the head's time; a heartbeat only with a time strictly
+  later than the previous head's, else skipped; the hold while the head's time would be more
+  than 300,000 ms ahead of the signer's clock; sign; one write with `COMMIT`; on SQLite the
+  snapshot read and the short write guarded on the last leaf **and** the last head's `(size,
+  time)`; at most 4,096 events a batch; heads released only as read back), `tiles.py`, `heads.py` (the
+  key, the note, rotation), `receipts.py` (build a receipt from tiles; the pending form); it
+  builds with `log_format` and verifies with it;
+- `core/audit/_verify.py`: each leaf against its event (`reason: "log"`), its `org` against the
+  stream key of the event's payload and subject (spec §4);
+- `server/log_routes.py` (new): `GET /api/log/head`, `/api/log/keys`,
+  `/api/log/receipts/{decision_id}` (`?event=`), `/api/log/proof/consistency`,
+  `/api/log/stream` (an organization's own leaves with their payloads, scoped as the audit
+  routes are), `/api/log/tile/...` (hashes; entry bundles only of the caller's organization);
+  `server/auth.py`'s table (receipts and streams under `read`); the `receipt` member,
+  `Prefer: wait` and `Mendari-Answer-Salt` on the three plain-JSON decide routes,
+  `POST /api/agents/{namespace}/{name}/decide`, `POST /api/agents/{namespace}/{name}/fhir/decide`
+  (`server/decide_routes.py`) and `POST /api/smart/decide` (`server/smart_routes.py`); none on
+  `POST /fhir/$decide` or CDS Hooks (spec §9.1);
+- `server/app.py` (the integrator thread at start, stopped on drain), `server/scheduled_routes.py`
+  (`/api/internal/log`: the hosted scheduled integration), root `vercel.json` (its schedule, at
+  the interval the platform's plan allows), `server/health_routes.py` and `dashboard/system.js`
+  (the lag), `alerts.py` (`log.lagging`, `log.order`, `log.untrusted`, `log.clock`);
+- `cli.py`: `mendari log rotate-key` (an introduction at the next batch, signed by both keys);
+- `settings.py`, `install.py`, `deploy/site/mendari-site` and both settings tables:
+  `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY` (for a rotation), `MENDARI_LOG_BATCH_MS`,
+  `MENDARI_LOG_LAG_ALERT_S`, `MENDARI_LOG_ORIGIN`;
+- `core/failpoints.py`: `log.integrate.read`, `log.integrate.write`, `log.sign`;
+- `tests/pins/mendari-engine-5.json` (`MENDARI_WRITE_PIN=1`).
+
+**Tests:**
+
+- `tests/test_log_migration.py`: 4 to 5 on SQLite and Postgres with a chain in it; the bridge
+  names the head; a 0.4.0 engine is fenced (`-m older`); every event before the bridge hashes
+  as before; `audit verify` holds after.
+- `tests/test_log_integrator.py`: batches of 1, 255, 256, 257, 4,096 and 10,000 events (the
+  last in three batches); two integrators racing on Postgres (one gets the try-lock, the other
+  does nothing) and on SQLite (the guard drops the loser's write), among them a heartbeat and
+  a batch that read one head, the heartbeat's clock ahead of the batch's: the second to write
+  starts again, and the committed heads' times never fall as `(size, time)` rises; a
+  heartbeat whose time would equal the previous head's is skipped, never refused by the key;
+  no uncommitted head is
+  observable through any route, log line or export, in either race; a crash at each fail point
+  (nothing half written, the next run integrates it); a planted event made visible late (the
+  link check holds the batch, `log.order` fires after its retries, nothing is signed over the
+  hole); a row of `log_tiles`, `log_leaves` or `log_heads` altered in the database (the
+  integrator refuses to sign, `log.untrusted`); the database rolled back to before the
+  exported `checkpoint` (refused, `log.untrusted`), and to before a head the running
+  integrator signed and has not exported (refused, from memory); the same after a restart, past
+  heads committed and not exported (not refused: the residual of ADR-0039 point 4, which
+  `test_log_client.py` catches with a client holding one); a tile altered during a keyless
+  period (found when the tiles are recomputed before the first head); the database's clock
+  jumped an hour ahead and back (the leaves carry it, the integrator holds and `log.clock`
+  fires, decisions go on, heads resume within 300,000 ms of real time and cover everything);
+  the signer's clock 10 s behind the database's (the head's time is its newest leaf's); the signer down for 60 s while decisions go on (they
+  all record; the log catches up in order); no key (tree built, heads unsigned, then a key set:
+  one head covers all); a heartbeat head of the same size stored; a rotation (the key leaf at
+  `from - 1`, heads before signed by the old key, after by the new); a slow log (one event a
+  batch for 1,000 batches) keeps one row a partial tile.
+- `tests/test_log_lock.py`: the ratchet's sites unchanged; the integrator's sessions are never
+  exclusive; a decision's statements under the lock: 1.
+- `tests/test_log_receipts.py`: the receipt-carrying routes are exactly the three of spec
+  §9.1 (a test lists every route that answers a decision); each one's `receipt`, pending then
+  full; the full one names the pending one's event; `Prefer: wait=2` full within it at a batch of 200 ms, with no
+  integration in the request at a site; `202` before; a receipt by `?event=` for an E4 effect
+  receipt's event; `POST /fhir/$decide` and CDS Hooks carry none and their callers fetch one;
+  who may fetch (a member with `read`; another organization's `404`).
+- `tests/test_log_answer_commitment.py`: the **bytes served over HTTP**, less what spec §9.3
+  leaves out, recompute `answer_sha256` for every route that carries a receipt or is listed in
+  §9.3, under each PHI mode, with release tokens on and off, with and without `outputs`, with
+  the notice, floats and non-ASCII included; a cut `COMMIT` (failpoint) answered by
+  `_recorded_already` verifies with the salt served, and its pending receipt's `event_hash` is
+  the committed `decision.created` event's `hash`, read back, and equals the leaf's once
+  integrated (not the answering try's own); a decision rebuilt after `StopsMoved`
+  verifies; a caller's own salt is used, and a malformed one is `400`; the salt is in no table,
+  no log line (canary); a replay carries the receipt and no salt, and verifies with the
+  caller's salt where `replay.complete`.
+- `tests/test_receipt_under_hash_mode.py`: the program's trial: issued under `hash`, then
+  verified with only what the caller holds, by both verifiers.
+- `tests/test_log_erasure.py`: the five cases of ADR-0039 point 7, each claim checked after
+  each: an input erased, a purge, a key made unreadable, a note erased, a hold's reason.
+- `tests/test_log_tenancy.py`: an organization's routes serve only its own entries, payloads
+  and stream; tiles carry hashes only.
+- `tests/sim/`: the integrator as a client of the simulator, its fail points cut; the
+  invariant "every committed event becomes exactly one leaf, in `seq` order" checked on every
+  seed; seeds recorded again where the draw order moves (ADR-0031).
+
+**Acceptance:** the whole suite on SQLite and Postgres, the browser suite, `-m older`; the pin
+written; the lock ratchet and the decision round trips unchanged; the round trips' new
+scenarios recorded.
+
+## Phase 3: the site's export and clients
+
+**Files:**
+
+- `deploy/site/jobs.sh` (`log` every minute in the jobs loop, and in `daily`: export to
+  `/backups/log/`, appending a head when the size changed and once a day, check that the new
+  head extends the last exported one, print the head line, alert on failure),
+  `deploy/site/README.md` and `docs/operations/` (the export folder, its growth of about 2.56
+  GB per ten million events, copying `backups/` off the machine; as an option, the compose
+  logging driver to `journald` or `syslog`);
+- `cli.py` and `core/log/export.py`: `mendari log export --dir`, `mendari log verify --dir`
+  (spec §10.4, with `log_format` only), `mendari log head`;
+- `mendari/client/` (`_client.py`, beside `_releases.py`): the state per origin
+  (`~/.config/mendari/log-heads.json`): the last head, the accepted introductions, and the
+  heads not yet covered by an export with their receipt times (spec §10.3); §10.3 with the
+  export check (the export's URL from configuration; `checkpoint` and `log-keys.json` from one
+  snapshot; introductions from the export, or the engine's checked against it), the pending
+  receipt kept until its full one is checked, `SplitView` with both notes (or both lists)
+  kept; the trust entry from configuration only;
+- `core/log/export.py`: `log-keys.json` written from the same read as the head it exports
+  (spec §8.2), pending introductions included;
+
+**Tests:**
+
+- `tests/test_log_export.py`: the folder after 10,000 decisions verifies with both verifiers
+  on a copy in another directory with no database; a head appended per change, never
+  rewritten; a rewritten database row after export is found (`fork` or `tiles`); an export
+  made between a rotation's introduction and the head that covers its key leaf verifies, its
+  introduction pending; `log-keys.json` and `checkpoint` from one snapshot under a racing
+  integrator.
+- `tests/test_deploy.py` (existing, extended: `jobs.sh log`) and `tests/test_site_e2e.py`
+  (`MENDARI_SITE_E2E=1`): the jobs container writes `backups/log/`.
+- `tests/test_log_client.py`: the client over `client.json`'s sequences against a live server
+  and a forked one (two databases from one backup, both serving); the export check finds a
+  fork served to one client and exported for another, and a head never exported
+  (`stale_export`); a client kept on a fork past the exported size, receiving a head every 10
+  minutes while the export never passes that size, reports `stale_export` within `T` of the
+  fork's first head; an honest export a minute behind reports nothing and never
+  `rolled_back`; a stolen retired key's introduction served by the engine to a client whose
+  last head predates the rotation is `fork` against the export's list, and its heads
+  `missing_signature`; a database rolled back past heads committed and not exported, after an
+  integrator restart, is `fork` for a client holding one of them.
+
+**Acceptance:** an export made on one machine verifies on another from the folder alone (the
+site end-to-end run); the client catches the fork, from its own heads and from the export.
+
+## Phase 4: the registry
+
+**Files:** `hub/registry.py` (`REGISTRY_SCHEMA` 4, tables, migration, the registry's
+integrator on the same `core/log/`), the registry's log routes (`/v1/log/head`, `/keys`,
+`/root`, `/recalls`, `/receipts`, `/proof/consistency`, `/tile/...`, entry bundles and payloads
+of public kinds, `agent.yanked` among them), `hub/registry_keys.json` and
+`mendari.registry-keys/2`, `hub/client.py` (§10.6 in every pull, the archive's digest against
+the published event; the last head; `MENDARI_REGISTRY_MAX_HEAD_AGE_S`, 6 hours by default),
+root `vercel.json` (the registry's hourly head, where the registry runs under `app.py`),
+`tests/pins/mendari-registry-4.json`.
+
+**Tests:**
+
+- `tests/test_registry_log.py`: every registry write becomes a leaf; the namespace stream,
+  each leaf's `org` the stream key of spec §4 (the namespace) for an `agent.published` event
+  whose payload `org` is `null` and for one whose namespace is claimed (payload `org` the
+  claiming organization's id), and each receipt of them verifies;
+  the recalled set's hash after each `agent.yanked`, recomputed from public entries and
+  payloads; an hourly head with no write; the root introduction signed by the acceptance key.
+- `tests/test_registry_pull_log.py`: the program's trial, a recorded registry served forked,
+  rolled back, with a recall withheld by a stale head and by a fresh head whose `recalls` line
+  leaves it out, and with another archive under a valid receipt: each refused with its code;
+  an honest pull passes; a registry with no log pulls with a warning until the client has seen
+  one of its heads, and is refused after; a registry pinned on first use is trusted through its
+  root introduction.
+- `tests/test_registry_acceptance.py` (existing, extended): `mendari.registry-keys/2` read
+  beside the shipped list it replaces.
+
+**Acceptance:** `mendari pull` refuses each tampered registry; the registry migrates on
+Postgres with the hosted data's shape (`tests/test_hosted_data.py`).
+
+## Phase 5: the numbers and the standard
+
+- `docs/engineering-standard.md` row 6: its checks named (`test_log_vectors.py`, the
+  verifiers' run, `test_log_tamper.py`, `test_log_export.py`, `test_log_client.py`,
+  `test_registry_pull_log.py`), held by `tests/test_engineering_standard.py`.
+- `docs/security/` threat model entries for a rewrite, a fork, a hidden recall, a swapped
+  archive, the integration window, the volume leak at each of an organization's own events,
+  a mislabelled `org`, heads committed and not exported rolled back by a database writer (and,
+  before phase 6, every hosted head), a clock that jumped, each with its check or its stated
+  limit (`tests/test_threat_model.py`).
+- `scripts/bench_log.py` (new): the measurements below, with the machine's load beside each.
+
+## Phase 6: the hosted store
+
+Once the owner picks the provider: `core/log/export.py`'s object-store writer behind
+`MENDARI_LOG_EXPORT_URL` (spec §8.2: tiles, `heads/` objects, a versioned `checkpoint`,
+organization bundles under opaque bundle ids; retention locked in compliance mode for 6
+years, versioning on, in an account apart); its read policy (spec §8.2: `tile/`, `heads/`,
+`checkpoint`, `log-keys.json` and the root entry public; organization bundles readable by
+their organization only, by scoped credentials or sealed, chosen with the provider; `org/`
+listed to no reader); the scheduled export of every committed head; the hosted root entry
+published there; the clients' export check pointed at it; the integrator's outside head read
+from it. Tests: the layout verifies with both verifiers; a head served is exported within the
+scheduled interval; an object cannot be overwritten or deleted under the lock (against the
+provider's own test endpoint, or recorded as a manual check where it has none); an
+organization bundle cannot be read with another organization's credentials or anonymously (or
+opens only under its organization's key); `org/` cannot be listed; no path holds an
+organization's id.
+
+## What is measured and reported
+
+Each figure the record gives is labelled measured or estimated; the build measures the
+estimates.
+
+| Number | How | Where reported |
+|---|---|---|
+| Tamper cases the second verifier catches | the corpus of `e5-log-vectors.md`, both verifiers | all, by name (statement 6) |
+| Commit to signed head, p50 and p99 | `bench_log.py`: 8 writers for 60 s on Postgres at 0, 1 and 5 ms, batches of 50, 200 and 1,000 ms | the record and the program's numbers table; it settles `MENDARI_LOG_BATCH_MS` |
+| Decisions a second and p50 with the log on and off | `bench_chain.py` with the integrator running, the same matrix | must not fall below the baseline's tolerance (`tests/baselines/bench_chain.json`) |
+| A decision's round trips under the lock and in all | `test_round_trips.py` | unchanged: 15 (`decide/open/off/AUTO`) and 19 (`decide/signed-in/encrypt/AUTO`) in all, 1 under the lock |
+| The log's own round trips | `test_round_trips.py`: `log.integrate`, `log.receipt`, `decide.prefer_wait`, `health/*` | the baseline (`log.integrate` estimated 3) |
+| Integrator per batch | time to read, build, sign and write at 1, 100 and 4,096 events, on Postgres and SQLite; on SQLite, how long its write holds the database's write lock | the record |
+| Lag with the signer down 60 s, and catch-up time | `test_log_integrator.py`'s scenario, timed | the record |
+| Bytes | a decision's rows (`log_leaves`, tiles) on SQLite and Postgres at 10^6 and 10^7 leaves; `log_tiles` with its dead rows at one event a batch and at full load; answer (pending, full); export growth per million events | the record (measured now: 77 B and 161 B a leaf, 32.1 B and 34.0 B of tiles a leaf, 352 B and 2,073 B an answer, 256 MB of export a million events) |
+| Verification | `mendari log verify --dir` and `verify-dir` at 10^6 events: time and peak memory | the record; E7's 10^7 run takes it on |
+| Receipt check | one receipt, both verifiers, in Node and Chromium | the record |
+| Signing | Ed25519 now; ML-DSA-65 (Mendari-named) | the record (34 µs and 411 µs at load 30 on 2026-12-08; Ed25519 27 µs at load 10) |
