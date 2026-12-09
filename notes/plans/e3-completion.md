@@ -1623,18 +1623,34 @@ reach, and `verify` passing.
   open's opening is one pipeline (`_schema_opening`, `core/db.py`): `BEGIN`, the schema's lock
   and its bounds, a read of the catalog (`_SCHEMA_CATALOG`: the mark's table, the chain and
   every table and index the schema makes, each with whether it is a table or an index and has
-  columns, as `columns` and `relations` read them) and the read of the mark; `check_baseline`
-  and `_missing` judge that read (`SchemaRead`) in Python, the same judgement, and the open
-  commits. Where the mark's table is not there (an empty database, a pre-release one) its read
-  fails: nothing in the package makes a savepoint (`test_no_savepoint_is_made_in_the_package`),
-  so that transaction, which read nothing, is rolled back and the opening sent again without it
-  (two round trips more, before any statement under the lock); should another open have made
-  the table between the two, `check_baseline` reads the mark under the lock. A migration's
-  missing tables and indexes are read before it (its statements alter tables; what it would
-  make is made `IF NOT EXISTS`, which finds it). SQLite's open is unchanged. Its round trip has
-  the schema lock's wait and the ordinary statement's bound on the client
-  (`test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon`, rewritten:
-  frozen as the catalog's read passes). (2) Figures, rewritten from a whole run on Postgres:
+  columns, as `columns` and `relations` read them) and the read of the mark (`_SCHEMA_MARK`);
+  `check_baseline` and `_missing` judge that read (`SchemaRead`) in Python, the same judgement,
+  and the open commits. The mark's read cannot fail where its table is not there (an empty
+  database, a pre-release one): it finds the table as it runs (`to_regclass`) and reads it only
+  then, through `query_to_xml` (core Postgres, no XML library needed), NULL where it is not
+  there; a value no XML holds is refused as any mark no Mendari writes
+  (`test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it`). So no opening is ever
+  rolled back and its lock let go before the open judged what it read: the first build did
+  (nothing in the package makes a savepoint, `test_no_savepoint_is_made_in_the_package`), sent
+  the opening again without the mark's read, and, where another open had made the table
+  meanwhile, read the mark under the lock, which review found in 21 of 30 racing cold starts of
+  an empty schema.
+  `test_cold_starts_racing_on_an_empty_database_run_no_statement_under_the_lock_but_one`
+  (3 races of 6 opens, each store): one open makes the schema (3 statements), every other runs
+  0 in 2 round trips; it fails on the first build. A migration's missing tables and indexes are
+  read before it: a migration only adds columns, which `test_a_migration_only_adds_columns`
+  (`tests/test_migrate.py`, every store from every older mark) pins. SQLite's open is
+  unchanged. The round trip is ended on the client past the schema lock's wait, the ordinary
+  statement's bound and the margin
+  (`test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon`, frozen as
+  the catalog's read passes); with either bound off the lock and the reads are two round trips,
+  each ended past its own, as before the batch
+  (`test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client`, direct and pooled).
+  Both on, a server that stops answering as the reads run after a lock granted at once is cut
+  past both bounds (60 s more at the defaults), not past the reads' alone: one round trip cannot
+  tell when the lock was granted; the open as a whole is still cut no later than before (the
+  two waits and one margin, where it was the two waits and two margins). (2) Figures, rewritten
+  from a whole run on Postgres:
   `_Base.__init__ [open]` 3 to 0, `RegistryStore.__init__ [open]` 3 to 0 (bytes 1,373 and 414
   to 0; rows 87 and 31 to 85 and 29, the catalog's rows its opening returns), `[open: schema]`
   8 to 5 and 7 to 4 (a migration from `/1`: its ALTER TABLEs, then the schema's script, the
@@ -1642,22 +1658,33 @@ reach, and `verify` passing.
   `test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock`, for each store: a
   current schema, an older one not told to migrate, a newer one and a pre-release one each run 0
   statements under the lock and hold it past their opening for their end alone (2 round trips
-  in all; the pre-release one 4); an empty database 3, a migration from `/1` 5 and 4. The
+  in all, the pre-release one too); an empty database 3, a migration from `/1` 5 and 4. The
   outcomes are the same on SQLite and Postgres (`tests/test_schema_baseline.py`,
   `tests/test_migrate.py`, `tests/test_writer_fence.py`, both databases). (3) Listed in
   `LOCK_EXEMPTIONS`: `_Base.__init__ [open: schema]` at 5 and `RegistryStore.__init__ [open:
   schema]` at 4 statements; `_Decisions.record`'s statements bound 1 (it was None, "its
-  baseline's"). (4) The check is strict: `HELD_TO_ONE` is set, so a site over 1 not listed fails
-  whatever its baseline says (`test_a_site_of_lock_exemptions_is_held_to_its_own_bounds`, and
-  the xdist probe, whose 4-statement site fails "held to 1" against its own baseline of 4). The
+  baseline's"), and `LockExemption.statements` is an `int`: no site is left unconverted. (4)
+  The check is strict: `HELD_TO_ONE` is set, so a site over 1 not listed fails whatever its
+  baseline says (`test_a_site_of_lock_exemptions_is_held_to_its_own_bounds`, and the xdist probe,
+  whose 4-statement site fails "held to 1" against its own baseline of 4). The
   baseline: 96 sites, every one at 1 but the two `[open]` at 0 and the two `[open: schema]`;
   the noise of `_Decisions.record`, `save_report`, `JobStore._finish` and `publish_evaluation`
   (1 to 17 bytes lower) kept at the earlier figures. (5) The counter's `held_trips` no longer
   subtracts an opening pipeline's statements (`held_shared`). (6) `docs/engineering-standard.md`
   row 4 rewritten (D1): held, one statement under the lock at every site but the listed, the
   lock held for one round trip; still to hold, a write in no round trip held (batch 2b, parked).
-  (7) Round trips: no baseline names an open; `tests/test_round_trips.py`, direct and pooled,
-  passes unchanged. No mark changes.
+  (7) Round trips: no round-trips baseline changed (none names an open);
+  `test_a_session_is_counted_in_its_three_parts` counts a new database's open by its opening's
+  round trips (one: its statements are sent together, the counter's `shared`), where it counted
+  its one opening statement; `tests/test_round_trips.py`, direct and pooled, passes. No mark
+  changes.
+  (8) After review (2026-12-09): the mark's read made unable to fail (above), the client's
+  bounds kept with one bound off, the migration's shape pinned, `LockExemption.statements` an
+  `int`. Statement, row and shape baselines rewritten from a whole Postgres run
+  (`MENDARI_LOCK_RATCHET=update`) came out unchanged (bytes: 1 and 17 of noise, kept); the
+  check over the whole suite on Postgres: 96 sites, the most 5 (`[open: schema]`), nothing
+  over, 13,062 passed (the one failure `test_dependabot_watches_every_manifest`, from an
+  untracked worktree folder); `-m older` on Postgres 88 passed, 3 skipped.
 
 ### Batch 8: overload, one organization against another, connections
 

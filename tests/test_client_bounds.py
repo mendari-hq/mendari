@@ -373,6 +373,40 @@ def test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_s
     assert took < time_bound(0.5 + 1 + 0.5 + MARGIN_S), took
 
 
+@pytest.mark.parametrize(
+    ("off", "marker", "bound_s"),
+    [
+        # The statement's bound off: the schema's lock is still waited for 0.5 s at most on the
+        # client too (its margin past), its reads are not.
+        ("statement_s", b"pg_advisory_xact_lock", 0.5 + 0.5),
+        # The lock's bound off: the reads are still ended past theirs (1 s) and the margin.
+        ("lock_wait_s", b"pg_catalog.pg_attribute", 1 + 0.5),
+    ],
+)
+def test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client(
+    relay: tuple[Relay, str],
+    monkeypatch: pytest.MonkeyPatch,
+    off: str,
+    marker: bytes,
+    bound_s: float,
+) -> None:
+    """The opening takes the schema's lock and reads the mark and the catalog in one round trip,
+    which the client ends past both bounds and its margin. With one of them off that round trip
+    has no bound on the client, so the lock and the reads are sent apart, each ended past its
+    own: a server that stops answering as the open waits for the lock (the statement's bound
+    off), or as it reads (the lock's off), still has the open refused soon, as before batch 7."""
+    between, url = relay
+    AuditStore(url).close()  # made, through the relay: the reopen finds its schema current
+    monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
+    monkeypatch.setattr(db_module, "SCHEMA_LOCK_WAIT_S", 0.5)
+    bounded(monkeypatch, **{"statement_s": "1", "lock_wait_s": "0.5", off: "0"})
+    between.freeze_at(marker)
+    took, outcome = ends_within(lambda: AuditStore(url), bound_s + MARGIN_S, between.restore)
+    assert between.froze_at_marker == 1, "the opening never passed: nothing was frozen"
+    assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
+    assert took < time_bound(bound_s + MARGIN_S), took
+
+
 def test_a_migration_keeps_the_long_read_s_bound(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

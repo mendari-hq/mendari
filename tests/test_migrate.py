@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -46,6 +47,7 @@ from mendari.core.db import Baseline
 from mendari.core.idempotency import ENGINE_TABLES, REGISTRY_TABLES
 from mendari.errors import MendariError, NotMigrated, StoreBusy
 from mendari.hub.registry import REGISTRY_SCHEMA, RegistryStore, create_registry_app
+from mendari.hub.registry import _migrate as _registry_migrate
 from mendari.install import main as install_main
 from mendari.mcp import McpServer
 from mendari.server.app import create_app
@@ -570,6 +572,40 @@ def test_a_migrated_store_has_the_schema_a_new_one_has(
     opener(fresh).close()
     assert catalog(db_target) == catalog(fresh)
     assert contents(db_target).keys() == contents(fresh).keys()
+
+
+# A statement a migration may run: columns added to one table, nothing else.
+ADDS_COLUMNS = re.compile(r"ALTER TABLE \w+ ADD COLUMN [^;,]+(?:, ADD COLUMN [^;,]+)*")
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_a_migration_only_adds_columns(backend: str) -> None:
+    """A Postgres open reads the catalog once, in its opening, before any migration, and makes
+    what the schema names and that read did not find (`_missing`, core/db.py): that read holds
+    after the migration only because a migration drops, renames and makes no table or index.
+    Each store's migration, from every older mark, runs only `ALTER TABLE ... ADD COLUMN`."""
+
+    class Recorded:
+        kind = backend
+
+        def __init__(self) -> None:
+            self.ran: list[str] = []
+
+        def all(self, sql: str, params: Any = ()) -> list[Any]:
+            self.ran.append(sql)
+            return []
+
+    migrations = {
+        "engine": (_migrate, ENGINE_SCHEMA),
+        "registry": (_registry_migrate, REGISTRY_SCHEMA),
+    }
+    for kind, (migration, baseline) in migrations.items():
+        for found in range(1, baseline.version):
+            recorded = Recorded()
+            migration(recorded, found)  # type: ignore[arg-type]
+            assert recorded.ran or found > 1, (kind, found)
+            for sql in recorded.ran:
+                assert ADDS_COLUMNS.fullmatch(sql), (kind, found, sql)
 
 
 @pytest.mark.parametrize("kind", KINDS)

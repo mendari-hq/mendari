@@ -139,6 +139,7 @@ from functools import cache, wraps
 from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import Any, Literal, ParamSpec, TypeVar
+from xml.etree import ElementTree
 
 from mendari.core import clock, failpoints, ids
 from mendari.core.telemetry import count_bytes_over, db_session, lock_held
@@ -1091,6 +1092,32 @@ _SCHEMA_CATALOG = (
     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = current_schema() AND c.relname = ANY(%s)"
 )
+# What it reads of the mark (`_schema_opening`), with the mark's table, its key's column and the
+# row's key: a read that cannot fail where the table is not there (an empty database, or one a
+# pre-release Mendari made), so that the opening is never rolled back and its lock never let go
+# before the open has judged what it read. The table is found as it runs (`to_regclass`, by the
+# search path, as the plain `SELECT value FROM` the read stands for would find it), and only
+# then read, by a query given as text (`query_to_xml`, which runs it): NULL where the table is
+# not there, else the rows as XML (`_mark_of`). Core Postgres, with no XML library needed:
+# `query_to_xml` and its cast to text only build and pass the text.
+_SCHEMA_MARK = (
+    "SELECT CASE WHEN to_regclass(%s::text) IS NOT NULL THEN query_to_xml("
+    "format('SELECT value FROM %%I WHERE %%I = %%L', %s::text, %s::text, %s::text), "
+    "false, false, '')::text END AS marked"
+)
+
+
+def _mark_of(found: str | None) -> str | None:
+    """The mark `_SCHEMA_MARK` read: None where its table or its row is not there. A value no
+    XML holds (a control character: `query_to_xml` passes it on) is no mark any Mendari writes,
+    and is returned as read, for `check_baseline` to refuse as it refuses any such mark."""
+    if found is None:
+        return None
+    try:
+        value = ElementTree.fromstring(found).find("row/value")
+    except ElementTree.ParseError:
+        return found
+    return None if value is None else value.text or ""
 
 
 def _schema_opening(
@@ -1098,43 +1125,46 @@ def _schema_opening(
     opening: str,
     baseline: Baseline,
     names: Sequence[str],
-    client_s: float | None,
+    waits: float,
+    reads_s: float,
     stage: list[str],
 ) -> SchemaRead:
-    """An open's opening on Postgres, in one pipeline with one Sync, one round trip: `opening`'s
-    statements one by one (`Bounds.opening`: `BEGIN`, the schema's lock and the bounds), then
-    its reads, the catalog's (`_SCHEMA_CATALOG`, for the mark's table, the chain and `names`)
-    and the mark's. So the open of a current schema runs no statement under the lock: it reads,
-    judges in Python (`check_baseline`) and commits (notes/plans/e3-completion.md, batch 7).
-    Each round trip is ended on the client past `client_s` (`StoreBusy("statement")`). `stage`
-    is the outer open's: "schema" once the lock is granted, so that a wait for the lock that runs
-    out is the schema lock's and any other the open's.
+    """An open's opening on Postgres: `opening`'s statements one by one (`Bounds.opening`:
+    `BEGIN`, the schema's lock and the bounds), then its reads, the catalog's (`_SCHEMA_CATALOG`,
+    for the mark's table, the chain and `names`) and the mark's (`_SCHEMA_MARK`), in one pipeline
+    with one Sync, one round trip. So the open of a current schema runs no statement under the
+    lock: it reads, judges in Python (`check_baseline`) and commits (notes/plans/e3-completion.md,
+    batch 7). No read can fail for a table that is not there, so an empty database's open, and
+    every one of a cold start's racing opens, is one round trip too, and the lock is held from
+    the reads to the commit.
 
-    Where the mark's table is not there (an empty database, or one a pre-release Mendari made),
-    its read fails, as the catalog's read beside it says it would: the transaction, which read
-    nothing, is rolled back, and the opening sent again without the mark's read (no savepoint:
-    nothing in the package rolls back part of a transaction). Should the table be there by then
-    (another open made it between the two), `check_baseline` reads the mark under the lock."""
+    The round trip is ended on the client past the lock's wait (`waits`), the reads' bound
+    (`reads_s`) and the margin (`StoreBusy("statement")`). Where either bound is off (0), so is
+    the client's on that round trip, so the opening and the reads are sent apart, each ended on
+    the client past its own (`_client_s`). `stage` is the outer open's: "schema" once the lock
+    is granted, so that a wait for the lock that runs out is the schema lock's and any other the
+    open's."""
     import psycopg
 
-    parts = opening.split("; ")
-    locked = max(n for n, part in enumerate(parts) if part.startswith("SELECT pg_advisory"))
+    Statements = list[tuple[str, tuple[Any, ...] | None]]
+    parts: Statements = [(part, None) for part in opening.split("; ")]
+    locked = max(n for n, (part, _) in enumerate(parts) if part.startswith("SELECT pg_advisory"))
     asked = [
         baseline.table,
         baseline.anchor,
         *(name for name in names if name not in (baseline.table, baseline.anchor)),
     ]
-    with_mark = True
-    while True:
-        statements: list[tuple[str, tuple[Any, ...] | None]] = [(part, None) for part in parts]
-        catalog = len(statements)
-        statements.append((_SCHEMA_CATALOG, (asked,)))
-        mark = len(statements)
-        if with_mark:
-            statements.append(
-                (f"SELECT value FROM {baseline.table} WHERE {baseline.key} = %s", (SCHEMA_ROW,))
-            )
-        cursors: list[Any] = []
+    reads: Statements = [
+        (_SCHEMA_CATALOG, (asked,)),
+        (_SCHEMA_MARK, (baseline.table, baseline.table, baseline.key, SCHEMA_ROW)),
+    ]
+    trips: list[tuple[Statements, float | None]] = (
+        [(parts + reads, _client_s(waits + reads_s))]
+        if waits and reads_s
+        else [(parts, _client_s(waits)), (reads, _client_s(reads_s))]
+    )
+    cursors: list[Any] = []
+    for statements, client_s in trips:
         armed = None if client_s is None else _WATCHDOG.arm(connection, client_s)
         try:
             with connection.pipeline():
@@ -1142,38 +1172,28 @@ def _schema_opening(
                     cursor = connection.cursor()
                     cursor.execute(sql, params)
                     cursors.append(cursor)
-        except psycopg.Error as error:
+        except psycopg.Error:
             if armed is not None and _WATCHDOG.disarm(armed):
                 raise StoreBusy("statement") from None  # the server stopped answering
-            armed = None
             failed = next(
                 (n for n, cursor in enumerate(cursors) if cursor.pgresult is None), len(cursors)
             )
             if failed > locked:
                 stage[0] = "schema"
-            if not (failed == mark and isinstance(error, psycopg.errors.UndefinedTable)):
-                raise
-            with _watched(connection, client_s):
-                connection.rollback()  # it read nothing: asked again without the mark's read
-            stage[0] = "schema lock"
-            with_mark = False
-            continue
-        finally:
+            raise
+        except BaseException:
             if armed is not None:
                 _WATCHDOG.disarm(armed)
-        break
-    stage[0] = "schema"
-    found = cursors[catalog].fetchall()
-    columned = frozenset(str(row["relname"]) for row in found if row["columned"])
-    marked = None
-    if with_mark and baseline.table in columned:
-        row = cursors[mark].fetchone()
-        marked = None if row is None else str(row["value"])
+            raise
+        if armed is not None and _WATCHDOG.disarm(armed):
+            # Answered as its bound ran out: the connection is gone, and its transaction with it.
+            raise StoreBusy("statement")
+        stage[0] = "schema"
+    found = cursors[-2].fetchall()
     return SchemaRead(
-        columned=columned,
+        columned=frozenset(str(row["relname"]) for row in found if row["columned"]),
         relations=frozenset(str(row["relname"]) for row in found if row["relation"]),
-        marked=marked,
-        mark_read=with_mark,
+        marked=_mark_of(cursors[-1].fetchone()["marked"]),
     )
 
 
@@ -1289,13 +1309,11 @@ class SchemaRead:
     runs no statement under the lock (notes/plans/e3-completion.md, batch 7): of the names it
     asked, those the catalog holds with columns (as `Session.columns` finds a table) and those
     it holds as a table or an index (as `Session.relations`), and the mark, None where its table
-    or its row is not there; `mark_read` False where the opening did not read it (its table was
-    not there when first asked), which `check_baseline` then reads itself if the table is."""
+    or its row is not there."""
 
     columned: frozenset[str]
     relations: frozenset[str]
     marked: str | None
-    mark_read: bool = True
 
 
 def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = None) -> int | None:
@@ -1304,12 +1322,13 @@ def check_baseline(db: Session, baseline: Baseline, read: SchemaRead | None = No
     Mendari made (its anchor, no mark) is refused (`PRE_RELEASE`), and so are a mark this
     release does not write and one naming a newer schema. Reads the catalog and the mark only,
     or, given what an open's opening read of them (`read`), nothing: the same judgement of it."""
-    marked = None
-    if read is not None and read.mark_read:
+    if read is not None:
         marked = read.marked if baseline.table in read.columned else None
-    elif baseline.table in read.columned if read is not None else db.columns(baseline.table):
+    elif db.columns(baseline.table):
         row = db.one(f"SELECT value FROM {baseline.table} WHERE {baseline.key} = ?", (SCHEMA_ROW,))
         marked = None if row is None else str(row["value"])
+    else:
+        marked = None
     if marked is None:
         anchored = (
             baseline.anchor in read.columned if read is not None else db.columns(baseline.anchor)
@@ -1440,8 +1459,9 @@ def _made(statements: Sequence[str]) -> list[str]:
 def _missing(db: Session, statements: Sequence[str], read: SchemaRead | None = None) -> list[str]:
     """The statements of a schema whose table or index the database does not hold, read from
     its catalog alone (or as an open's opening read it, `read`): a statement that makes
-    anything else is kept. One read before a migration stays true enough after it: a migration
-    alters tables, and what it would have made is made `IF NOT EXISTS` again, which finds it."""
+    anything else is kept. A read made before a migration holds after it: a migration only adds
+    columns to tables (`test_a_migration_only_adds_columns`, tests/test_migrate.py), so it
+    drops, renames or makes no table or index the schema's statements name."""
     made = [_MADE.match(statement) for statement in statements]
     held = read.relations if read is not None else db.relations(_made(statements))
     return [
@@ -2121,12 +2141,12 @@ class Read:
 @dataclass(frozen=True)
 class LockExemption:
     """A site let hold the chain's lock for more than one statement, or for more bytes than one
-    write may send (`LOCK_EXEMPTIONS`): its bound in statements (None: a site not converted
-    yet, whose statements its baseline holds until its batch converts it), its bound in
-    parameter bytes (None: none of its own, `LOCK_WRITE_BYTES`; a callable: computed from a
-    setting each time it is read, never from the suite's inputs), and why it cannot be less."""
+    write may send (`LOCK_EXEMPTIONS`): its bound in statements (1 for a site exempted in bytes
+    alone), its bound in parameter bytes (None: none of its own, `LOCK_WRITE_BYTES`; a
+    callable: computed from a setting each time it is read, never from the suite's inputs), and
+    why it cannot be less."""
 
-    statements: int | None
+    statements: int
     bytes: int | Callable[[], int] | None
     reason: str
 
@@ -3713,7 +3733,8 @@ class PostgresBackend(Backend):
                     # one round trip (`_schema_opening`): the reads have the ordinary statement's
                     # bound. Ended on the client too (`_WATCHDOG`): past the lock's wait and the
                     # reads' bound with the margin (the long read's bound from where the open
-                    # changes the schema).
+                    # changes the schema); with either bound off, the lock and the reads are two
+                    # round trips, each ended past its own.
                     waits = bounds.schema_lock(left=left)
                     reads_s = bounds.statement(left=left)
                     statements = _statements(ddl)
@@ -3722,7 +3743,8 @@ class PostgresBackend(Backend):
                         bounds.opening(lock_key, left=left),
                         baseline,
                         _made(statements),
-                        _client_s(waits + reads_s) if waits and reads_s else None,
+                        waits,
+                        reads_s,
                         stage,
                     )
                     client_s = _client_s(reads_s)

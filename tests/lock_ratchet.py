@@ -265,16 +265,15 @@ def judge(
         exempt = exemptions.get(name)
         bound = None if exempt is None else exempt.bound()
         if exempt is not None and (
-            (exempt.statements is not None and statements > exempt.statements)
-            or (bound is not None and site.bytes[0] > bound)
+            statements > exempt.statements or (bound is not None and site.bytes[0] > bound)
         ):
             verdict.exempt_over.append(name)
         if name not in baselines.statements:
             verdict.new.append(name)
             continue
         held = baselines.statements[name]
-        if held_to_one and (exempt is None or exempt.statements is None):
-            held = min(held, 1)  # a site not converted yet is held as any other
+        if held_to_one and exempt is None:
+            held = min(held, 1)  # whatever its baseline says
         if statements > held:
             verdict.over.append(name)
         elif statements < baselines.statements[name]:
@@ -453,7 +452,7 @@ def report(
         exempt = exemptions.get(name)
         bound = (
             f"held to 1 (HELD_TO_ONE; baseline {baseline})"
-            if held_to_one and (exempt is None or exempt.statements is None) and baseline > 1
+            if held_to_one and exempt is None and baseline > 1
             else f"baseline {baseline}"
         )
         lines.append(

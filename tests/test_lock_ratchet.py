@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -340,13 +341,10 @@ def test_a_site_of_lock_exemptions_is_held_to_its_own_bounds() -> None:
         assert verdict.exempt_over == [OPEN] and verdict.failed
     unbounded = {OPEN: LockExemption(statements=4, bytes=None, reason="r")}
     assert not judge({OPEN: a_site(4, bytes=5_000)}, baselines, unbounded).failed
-    # A bound computed from a setting is read as the check runs; a site not converted yet
-    # (statements None) is held to its baseline's statements alone, and to one with the rest.
-    computed = {OPEN: LockExemption(statements=None, bytes=lambda: 1_000, reason="r")}
-    loose = {"held_to_one": False}
-    assert not judge({OPEN: a_site(8, bytes=1_000)}, baselines, computed, **loose).failed
-    assert judge({OPEN: a_site(8, bytes=1_001)}, baselines, computed, **loose).exempt_over == [OPEN]
-    assert judge({OPEN: a_site(8, bytes=10)}, baselines, computed, held_to_one=True).over == [OPEN]
+    # A bound computed from a setting is read as the check runs.
+    computed = {OPEN: LockExemption(statements=8, bytes=lambda: 1_000, reason="r")}
+    assert not judge({OPEN: a_site(8, bytes=1_000)}, baselines, computed).failed
+    assert judge({OPEN: a_site(8, bytes=1_001)}, baselines, computed).exempt_over == [OPEN]
     one = judge(within, baselines, exempt, held_to_one=True)
     assert one.over == [RECORD] and one.exempt_over == []
     assert lock_ratchet.HELD_TO_ONE, "set by the plan's batch 7: every site held to one"
@@ -552,14 +550,13 @@ def test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock(
     baseline = ENGINE_SCHEMA if kind == "engine" else REGISTRY_SCHEMA
     anchor = baseline.anchor
     bound = LOCK_EXEMPTIONS[f"{STORE_SITES[kind]}{OPEN_SCHEMA_SUFFIX}"].statements
-    assert bound is not None
 
-    def held_none(opened: round_trips.SessionTrips, trips: int = 2) -> None:
+    def held_none(opened: round_trips.SessionTrips) -> None:
         """No statement under the lock, which it holds past its opening for its `COMMIT` (or
-        `ROLLBACK`) alone; `trips` round trips in all (its opening and its end)."""
+        `ROLLBACK`) alone; two round trips in all (its opening and its end)."""
         assert opened.key == f"{STORE_SITES[kind]}{OPEN_SUFFIX}", opened.key
         assert opened.exclusive and opened.entered and opened.statements == 0
-        assert not opened.shapes and opened.held_trips == 1 and opened.round_trips == trips
+        assert not opened.shapes and opened.held_trips == 1 and opened.round_trips == 2
 
     with postgres_target() as url:
         made, _ = _open_of(trips, lambda: store(url).close())  # an empty database: made
@@ -592,9 +589,82 @@ def test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock(
             connection.execute(f"CREATE TABLE {anchor} (seq BIGINT PRIMARY KEY)")
         pre_release, raised = _open_of(trips, lambda: store(url).close())
         assert raised is not None and str(raised) == PRE_RELEASE
-        # Its mark's table is not there: the opening that read it failed and was rolled back,
-        # then sent again without it, before the lock was taken a second time (no savepoint).
-        held_none(pre_release, trips=4)
+        # Its mark's table is not there: the opening's read of it finds none, and fails nothing.
+        held_none(pre_release)
+
+
+@pytest.mark.parametrize(
+    "mark", ["mendari-other/1", "mendari-engine/x", "a & <b>", "mendari-engine\x01/4", ""]
+)
+def test_a_mark_no_mendari_writes_is_refused_as_the_opening_reads_it(mark: str) -> None:
+    """The opening reads the mark through `query_to_xml` (`_SCHEMA_MARK`): a value XML must
+    escape, one no XML can hold, and an empty one are each read and refused as a plain read of
+    the mark refused them, with the same message."""
+    with postgres_target() as url:
+        AuditStore(url).close()
+        with psycopg.connect(url, autocommit=True) as connection:
+            connection.execute(
+                f"UPDATE {ENGINE_SCHEMA.table} SET value = %s WHERE {ENGINE_SCHEMA.key} = 'schema'",
+                (mark,),
+            )
+        with pytest.raises(MendariError, match="marked with something no Mendari writes"):
+            AuditStore(url)
+
+
+# How many instances start at once on an empty database, and how many times, in the test of
+# their race: enough that most of them wait for the lock while the first makes the schema.
+RACERS = 6
+RACES = 3
+
+
+@pytest.mark.parametrize("kind", ["engine", "registry"])
+def test_cold_starts_racing_on_an_empty_database_run_no_statement_under_the_lock_but_one(
+    kind: str, trips: RoundTrips
+) -> None:
+    """Several instances starting at once on an empty database (a first deploy, a scale-out):
+    one makes the schema (`[open: schema]`, within its bound), and every other waits for the
+    schema's lock in its opening, then finds the schema made and current, and runs no
+    statement under the lock (`[open]` at 0, as the strict ratchet holds it). The opening's read
+    of the mark cannot fail where its table is not there (`_SCHEMA_MARK`), so no opening is
+    rolled back and lets the lock go to read the mark again under it: review of batch 7 found
+    the earlier retry ran that read under the lock in 21 of 30 such opens."""
+    if not POSTGRES_URL:
+        pytest.skip("set MENDARI_TEST_DATABASE_URL: the ratchet counts on Postgres")
+    store: Any = AuditStore if kind == "engine" else RegistryStore
+    bound = LOCK_EXEMPTIONS[f"{STORE_SITES[kind]}{OPEN_SCHEMA_SUFFIX}"].statements
+    for _ in range(RACES):
+        with postgres_target() as url:
+            start = threading.Barrier(RACERS)
+            failed: list[BaseException] = []
+
+            def opens(
+                url: str = url,
+                start: threading.Barrier = start,
+                failed: list[BaseException] = failed,
+            ) -> None:
+                try:
+                    start.wait()
+                    store(url).close()
+                except BaseException as error:  # said below, on the test's thread
+                    failed.append(error)
+
+            with trips.measure() as measured:
+                racers = [threading.Thread(target=opens) for _ in range(RACERS)]
+                for racer in racers:
+                    racer.start()
+                for racer in racers:
+                    racer.join()
+            assert not failed, failed
+            opened = [s for s in measured.sessions if s.kind == round_trips.OPEN]
+            assert len(opened) == RACERS
+            made = [s for s in opened if s.key.endswith(OPEN_SCHEMA_SUFFIX)]
+            assert len(made) == 1 and made[0].statements == 3 <= bound
+            for current in opened:
+                if current is made[0]:
+                    continue
+                assert current.key == f"{STORE_SITES[kind]}{OPEN_SUFFIX}", current.key
+                assert current.statements == 0 and not current.shapes, current.shapes
+                assert current.round_trips == 2 and current.held_trips == 1
 
 
 # A test file of its own for a pytest started here: a function of a module named as the
