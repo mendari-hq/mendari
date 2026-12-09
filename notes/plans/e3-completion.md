@@ -1729,6 +1729,89 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
   or list them, not pass them by name alone.
 - **Acceptance:** the tests above, and the bench's baseline rewritten from a run on a quiet
   machine, its rows gaining each organization's p99.
+- **Batch 8 as built (2026-12-09):** (0) The job: `tests/support/load_job.py` (the driver;
+  servers started as `mendari serve` through `tests/support/load_server.py`, which counts every
+  psycopg connection in the process by its opener and each pool's `get_stats()`, and the
+  sessions that held the chain's lock through `tests/support/round_trips.py`), open-loop load
+  from spawned client processes (lag p99 2 to 4 ms), probes in a process of their own, both
+  organizations through the metered stub; CI's job `load` (Postgres and PgBouncer started as
+  `round-trips` starts them; `--shape two | two-5ms` and `--pooler` on a run by hand,
+  `load_shape` and `load_pooler`, passed through the environment), its report in the job
+  summary and kept as an artifact, about 2.5 minutes of load (the two parts' 60 s, their warm
+  up and the servers' starts) plus the containers and `uv sync`. Its judgement is tested fast,
+  each threshold failing a run that breaks it (`tests/test_load_job.py`, 22 tests).
+  (1) **On `3646db54`** (`--tree` a scratch worktree, this tree's driver and stopped writer; the
+  machine at load 6.4 to 6.9): twice the capacity, 391/s offered, 136/s served; **1,983 of
+  15,286 refusals took over 100 ms** (a 503's p50 68 ms, p99 263 ms; successes p50 260, p99 476
+  ms); the hold probe's p99 **830 ms**, over 500; the queue's 340 ms, liveness 6 ms; nothing
+  unrecorded, the chain verified, the lock's share of a second 0.48 at the median (0.26 to
+  0.53); 6 connections at most of 11. One organization against another: B alone p99 57 ms,
+  beside A 146 ms; **with A's ledger row's writer stopped, the chain's lock was held 5.00 s**
+  (its bound, waiting for the stopped row), **B's p99 15.0 s** and 283 of B's 391 refused, A
+  recorded 903 decisions where it had 3,638. So both parts fail there, as the plan said.
+  (2) **A defect the job showed, fixed** (`server/guard.py`, `server/capacity.py`): a refusal
+  for want of a slot came after sign-in, whose look-up of the credential waited for a thread
+  and a reader behind the work in the slots: 90 ms at the median on this branch before the fix
+  (450 of 3,800 over 100 ms in a 15 s trial). The slot is now reserved before sign-in, on the
+  event loop (`ModelWork.reserve`), and claimed for the organization sign-in names (`claim`;
+  `cancel` gives back one never claimed); a request with an idempotency key takes its slot
+  after sign-in as before. A first form (refusing before sign-in only while every slot was
+  taken, without reserving) left 9 of 3,364 refusals over 100 ms (101 to 113 ms), each the race
+  between the early check and the slot taken after sign-in; reserving closes it. Reserving
+  alone made B meet the slots full (6 of 391 refused beside A, 4 with A stopped): A's requests
+  beyond its share held reservations while they signed in. So the credential's last
+  organization (`Seen`: a digest of the `Authorization` header, else the cookies, 4,096 kept,
+  then forgotten whole) refuses work of an organization that holds its share with its
+  reservations before it reserves; it only ever refuses, and `claim` holds the organization
+  sign-in names to its share as before. Tests: `tests/test_capacity.py`
+  (`test_while_every_slot_is_taken_work_is_refused_before_its_credential_is_looked_up`, seen
+  failing with the guard reverted, 3 look-ups for 2; the reservations' and the hint's
+  accounting). One answer changes: while every slot is taken, an unknown credential is told
+  `503`, not `401`.
+  (3) **On this branch, the figures** (all 60 s, `capacity` from `bench_chain.json`):
+  install shape, direct, load 2.7 to 5.6: 391/s offered, **166/s served**, 9,961 successes
+  (p50 166, p99 232 ms), 13,508 refusals (p50 2.5, **p99 13.8 ms, none over 100 ms**); probes
+  p99: liveness 10 ms, queue 117 ms, **hold 204 ms**; pool wait p50 29, p99 44 ms; unrecorded
+  0, the chain verified; **the lock's share of each second 0.744 at the median** (0.69 to
+  0.78); connections at most 8 (readers 4, writers 2, counters 2, the unchained pool unused,
+  the open's 0 during load) against 11. Through PgBouncer (transaction mode), load 4.3 to 5.0:
+  166/s served, refusals p99 12.1 ms, none over 100 ms, hold 198 ms, queue 111 ms; `SHOW
+  CLIENTS` at most 8 against 11, `SHOW POOLS` none waiting. Organizations (install, direct,
+  load 5.6 to 4.9): **B alone p99 35 ms, beside A 125 ms, with A's writer stopped 125 ms**; B
+  never refused; A at 223.5/s offered, 3,256 recorded in 20 s (p99 121 ms), 1,214 refused at
+  its share; with the writer stopped (after 0.46 s) **the longest hold of the chain's lock 26
+  ms**, A recorded 3,252 decisions; nothing unrecorded, the chain verified. Through PgBouncer:
+  B 37.5 / 131 / 135 ms, longest hold 27 ms. Two processes, the database 1 ms away (load 4.7
+  to 6.7): 437/s offered, 240/s served, refusals p99 22 ms, none over 100, lock share 0.92 at
+  the median, **the hold probe 616 ms at p99, over 500** (queue 158, liveness 4): a hold is a
+  chained write and waits its turn at a lock busy 92% of each second; not judged on a machine
+  this loaded, and listed in the standard. 5 ms not run (on demand).
+  (4) **Not held, reported** (`NOT_YET_HELD`): B's p99 beside A within 20% of B alone. A's
+  share (16 of 28) bounds the slots it holds, not the queue it makes: one process serves its
+  capacity with about 8 decisions at once, so every decision, B's too, queues behind A's.
+  Before the fix B beside A was 190 ms, and the hint brought it to 125 ms; within 20% of 35 ms
+  needs fair queuing between organizations or a smaller share, the owner's decision. The job
+  prints it, and says so the day it holds.
+  (5) **Connections** (`tests/support/connection_budget.py`, held by
+  `tests/test_connection_budget.py`): a process opens `stores × (readers + writers + counters +
+  unchained) + 1` (the open's own connection, one store at a time, closed before its pools
+  open; the look-up of a cut commit reads on a reader, 0): 11, or 21 with the registry. The
+  install 12 at most (one engine and the backup's one) against Postgres's 100; the hosted
+  service 21 an instance, against Neon's pooler (PgBouncer, 10,000 clients) and the compute's
+  `max_connections`. The guide states both, and a test holds it to the formula; a Postgres
+  store asked for more sessions of every kind than its pools hold held 10 at most, the open's
+  connection 1. (6) **Waits** (`tests/support/waits.py`, `tests/test_bounded_waits.py`): an ast
+  walk over `src/mendari` finds each connection taken, queue `get`, `wait`, `acquire`, `join`,
+  future `result`, a subprocess's wait, sleep and advisory lock; a bound is read from its code
+  (a timeout that is not None, a non-blocking form, a `threading.Timer` started before the wait
+  that kills the same process, a kill just before it, `lock_timeout` sent before an advisory
+  lock), never from a name; 13 are listed with why (pacing sleeps, the watchdog's, the
+  sandbox's, `parallel.py`'s, the guard's wait for a cancelled thread). The plan's seven: the
+  two `child.wait()` in `hub/regression.py` found bounded by their Timer and their kill (and
+  unbounded with the kill removed), the rest listed. Shown failing on a planted
+  `threading.Event().wait()` and `time.sleep(1)` in `core/db.py`. (7) The bench's baseline is
+  not rewritten: the machine's load stayed over 2 (1.3 to 6.9) for every run of this batch; it
+  is the open item, with each organization's p99 its rows must gain. No mark changes.
 
 ## 6. What it costs
 

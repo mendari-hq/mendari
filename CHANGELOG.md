@@ -8,6 +8,27 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 ## Unreleased
 
+- **Work refused for want of a slot is refused before sign-in** (E3 batch 8,
+  notes/plans/e3-completion.md; `server/guard.py`, `server/capacity.py`): a decision (or any
+  work that calls a model) reserves its slot on the event loop before its credential is looked
+  up, and claims it for the organization sign-in names. At twice the capacity a refusal took
+  90 ms at the median and up to 263 ms at p99 (3646db54: 1,983 of 15,286 over 100 ms), waiting
+  for a thread and a reader's connection behind the work in the slots; it now takes 2.5 ms at
+  the median and 14 ms at p99, none over 100 ms. Work of an organization that holds its share,
+  as its credential's last sign-in named it (kept in memory by a digest, never the credential),
+  is refused there too, so its work beyond its share holds none of the slots another
+  organization needs while it signs in; it only ever refuses, and sign-in holds the
+  organization it names to its share as before. A request with an `Idempotency-Key` takes its
+  slot after sign-in, as before (a replay is answered uncharged). Behaviour that changes: while
+  every slot is taken, an unknown or revoked credential is answered `503` rather than `401`
+  (it is told after the slots free). No mark rises.
+- **A load job holds statement 5 under load** (E3 batch 8; CI's job `load`,
+  `tests/support/load_job.py`): one server offered twice the bench's capacity for 60 s, and one
+  organization at twice its share beside another while a writer of its ledger row is stopped
+  outside the chain's lock; each server's connections held to the formula
+  (`tests/support/connection_budget.py`), which the guide now states for the install (12 at
+  most) and the hosted service (21 an instance). A test of the source finds every wait without
+  a bound (`tests/test_bounded_waits.py`).
 - **An upload's start and the day's signed checkpoint leave the chain's lock** (E3 batch 3c,
   the release after 0.4.1, notes/plans/e3-completion.md): each runs in one unchained
   transaction alone with a name (an organization's uploads under way; the day), whose lock it

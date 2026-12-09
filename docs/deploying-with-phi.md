@@ -915,7 +915,7 @@ The security log says which: `store.busy` (with the wait that ran out: `lock`, `
 | `MENDARI_DB_UNCHAINED` | 2 | | The connections a process keeps, for each store, for writes that chain nothing and must commit together (an upload's parts, a job's slice and its usage), opened only while in use, so none of them holds a connection a read, a counter or the chain needs ([ADR-0038](decisions/ADR-0038-one-statement-under-the-chains-lock.md)) |
 | `MENDARI_DB_CONNECT_WAIT_S` | 30 s | 0 | A wait for one of those connections; a counter's waits the lock's bound at most, as long as it would wait for its row |
 | `MENDARI_THREADS` | 40 | | The server's thread pool, which runs every route and the checks before it |
-| `MENDARI_MAX_DECISIONS` | 32, never more than the threads less 8 | 0 | The work that calls a model in a process at once: a decision at every entry point, an evaluation and a job's slice, a draft's tests, a connection's check. Four of them are kept for CDS Hooks. One more is refused at once, before it is counted against its rate limit or its daily cap |
+| `MENDARI_MAX_DECISIONS` | 32, never more than the threads less 8 | 0 | The work that calls a model in a process at once: a decision at every entry point, an evaluation and a job's slice, a draft's tests, a connection's check. Four of them are kept for CDS Hooks. One more is refused at once, before its credential is looked up and before it is counted against its rate limit or its daily cap; so is one more of an organization that holds its share, as its credential's last sign-in named it |
 | `MENDARI_MAX_DECISIONS_PER_ORG` | half of them; none where the work at once is off, unless set | 0 | Where more than one organization asks for work, the most one holds at once. Never more than the work at once (or, with that off, than it may be): such a share could never be reached, and stops the server at startup |
 | `MENDARI_DRAIN_S` | 30 s | 0 | A stop: from the signal the server takes no new connection, and each decision in flight ends by then, recorded. At least the longest call an agent served here may make (held to the decision's deadline) and the longest wait on the database: `mendari serve` refuses a shorter one you set, and says when the default is shorter. Give the container this plus ten seconds |
 
@@ -938,8 +938,18 @@ How to choose them:
 - **The pools.** Each store a process opens keeps up to `MENDARI_DB_POOL` plus
   `MENDARI_DB_WRITERS` plus `MENDARI_DB_COUNTERS` plus `MENDARI_DB_UNCHAINED` connections:
   4+2+2+2 = 10, and 20 where the registry is served by the same engine (the unchained pool's
-  are opened only while in use). Times the instances, that is what the database (or its pooler) must
-  accept. A counter stalled on a held row (an instance frozen mid-write) holds a counter's
+  are opened only while in use). A store's open adds one connection of its own while it opens,
+  one store at a time, and the look-up of a commit whose answer was cut reads on a reader: so
+  a process opens at most 11 connections, or 21 with the registry. Times the instances, that is
+  what the database (or its pooler) must accept. The one-machine install (`deploy/site`) runs one
+  engine, and its backup one `pg_dump` or `psql` at a time: **12 at most**, against the bundled
+  Postgres's `max_connections` of 100. The hosted service (Vercel and Neon) opens **21 for each
+  instance** (the engine's store and the registry's): through Neon's pooled endpoint (PgBouncer,
+  which takes up to 10,000 clients) that is what the pooler holds, and its pool to the database
+  is bounded by the compute's `max_connections` (read it with `SHOW max_connections`); on the
+  direct endpoint, the instances times 21 must stay under that figure. The load job measures it
+  (`tests/support/load_job.py`: in each process, and through PgBouncer its `SHOW CLIENTS` and
+  `SHOW POOLS`) and fails a run that opens more. A counter stalled on a held row (an instance frozen mid-write) holds a counter's
   connection for the lock's bound at most, never a reader's or a writer's: reads, readiness, signing in, a
   token and holds answer meanwhile (sign-in's and a token's rate limits are counted on a
   reader's connection), and another counter (a decision's budget or rate limit, say) waits the

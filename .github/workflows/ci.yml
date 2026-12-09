@@ -4,6 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A run by hand, for the job `load`'s slower shapes: the database 1 or 5 ms away, two
+  # processes, or through PgBouncer. Every other job runs as on a push.
+  workflow_dispatch:
+    inputs:
+      load_shape:
+        description: "The load job's shape: install (one process, 0 ms), two (1 ms) or two-5ms"
+        type: choice
+        options: [install, two, two-5ms]
+        default: install
+      load_pooler:
+        description: "The load job through PgBouncer (transaction mode)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -264,6 +277,88 @@ jobs:
           name: retries
           path: retries-*.json
           if-no-files-found: ignore
+
+  load:
+    # Statement 5 of the engineering standard under load (E3's batch 8; tests/support/load_job.py,
+    # its judgement tested in tests/test_load_job.py): one server on Postgres offered twice the
+    # bench's capacity (tests/baselines/bench_chain_ci.json) for 60 s, every answer a success or
+    # a 503 with Retry-After within 100 ms, liveness, the review queue and a hold each under
+    # 500 ms at p99, nothing answered and not recorded, the chain verified, the lock's share of
+    # each second reported; then two organizations, A at twice its share beside B at a tenth of
+    # the capacity, and A's ledger row's writer stopped outside the lock: B's p99 not moved by
+    # it, and the chain's lock never waiting for that row. Each server's connections, counted in
+    # the process (and PgBouncer's `SHOW CLIENTS`), held to the formula
+    # (tests/support/connection_budget.py). B's p99 against B alone is reported, not held
+    # (`NOT_YET_HELD`). The database 1 or 5 ms away, and PgBouncer, only on a run by hand
+    # (`load_shape`, `load_pooler`). About 3 minutes; its own in the job summary. Not a
+    # required check.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MENDARI_TEST_DATABASE_URL: postgresql://postgres:mendari-test@localhost:5432/mendari_test
+      MENDARI_TEST_POOLER_URL: postgresql://postgres:mendari-test@localhost:6432/mendari_test
+      LOAD_SHAPE: ${{ inputs.load_shape || 'install' }}
+      LOAD_POOLER: ${{ inputs.load_pooler && 'yes' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.6"
+          python-version: "3.12"
+      - name: Sign in to Docker Hub (this repository's own runs; forks and Dependabot pull anonymously)
+        if: (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6  # v4.7.0
+        continue-on-error: true
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Start disposable Postgres 16 and PgBouncer (transaction mode) in front of it
+        run: |
+          docker network create mendari-load
+          docker run -d --rm --name mendari-pg --network mendari-load \
+            -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=mendari-test \
+            -e POSTGRES_DB=mendari_test \
+            postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c autovacuum=off -c checkpoint_timeout=5min -c max_wal_size=1GB \
+            -c max_connections=400
+          docker run -d --rm --name mendari-pgbouncer --network mendari-load \
+            -p 127.0.0.1:6432:5432 \
+            -e DB_HOST=mendari-pg -e DB_USER=postgres -e DB_PASSWORD=mendari-test \
+            -e POOL_MODE=transaction -e AUTH_TYPE=scram-sha-256 \
+            -e MAX_CLIENT_CONN=400 -e DEFAULT_POOL_SIZE=40 \
+            edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+          for _ in $(seq 1 30); do
+            if docker exec mendari-pg pg_isready -U postgres -d mendari_test >/dev/null 2>&1 \
+              && (: </dev/tcp/127.0.0.1/6432) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mendari-pg
+          docker logs mendari-pgbouncer
+          exit 1
+      - run: uv sync --locked
+      - name: Twice the capacity for 60 s, then one organization against another
+        run: >-
+          uv run python -m tests.support.load_job --part overload --part orgs
+          --shape "$LOAD_SHAPE" ${LOAD_POOLER:+--pooler}
+          --json load.json --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: load
+          path: load.json
+          if-no-files-found: ignore
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          docker logs --tail 80 mendari-pg || true
+          docker logs --tail 80 mendari-pgbouncer || true
 
   browser:
     # The dashboard in a real browser (tests/browser, skipped by the default pytest run).
