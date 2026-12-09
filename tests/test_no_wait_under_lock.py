@@ -21,9 +21,10 @@ case here, on Postgres, synchronized on the server's own word (`pg_locks`,
   organization's chained write runs as it does with nothing held: a job's row (`store_jobs`),
   which its report locks (batch 5), a SMART session's (`smart_sessions`), which the break-glass
   locks, and a client's access token (`oauth_tokens`), which a revocation locks (batch 4).
-- **Outside the lock, waited for** (release N+1, batch 3b): a job's slice and an upload's part
-  are unchained transactions that lock their row and wait for it, holding no lock of the
-  chain's, while another organization's chained write runs as with nothing held.
+- **Outside the lock, waited for** (release N+1, batch 3b; N+2, batch 3c): a job's slice, an
+  upload's part and an upload's start (the stale uploads' parts) are unchained transactions
+  that lock their rows and wait for them, holding no lock of the chain's, while another
+  organization's chained write runs as with nothing held.
 
 A table listed `known` in the inventory waits for the batch it names (4), and has no case yet.
 """
@@ -96,8 +97,6 @@ CASES = {
     "users": "test_a_stopped_sign_in_holds_no_person_a_write_under_the_lock_waits_for",
     "settings": "test_a_stopped_open_holds_no_mark_a_write_under_the_lock_waits_for",
     "store_jobs": "test_a_jobs_held_row_refuses_its_report_at_once_and_b_writes_as_ever",
-    "store_uploads": "test_a_stale_uploads_held_rows_never_hold_a_new_upload_up_nor_b_writes",
-    "store_upload_parts": "test_a_stale_uploads_held_rows_never_hold_a_new_upload_up_nor_b_writes",
 }
 
 
@@ -379,14 +378,18 @@ def test_an_uploads_held_row_makes_its_part_wait_outside_the_lock_and_b_writes_a
     assert took >= LOCK_WAIT_S * 0.9, took  # waited for the lock's bound, then refused
 
 
-def test_a_stale_uploads_held_rows_never_hold_a_new_upload_up_nor_b_writes(pg_url: str) -> None:
-    """`begin_upload` keeps the chain's lock in 0.4.1 (batch 3c) and removes the uploads left a
+def test_a_stale_uploads_held_rows_are_passed_over_or_waited_for_outside_the_lock(
+    pg_url: str,
+) -> None:
+    """`begin_upload` leaves the chain's lock in the release after 0.4.1 (batch 3c, N+2): an
+    unchained transaction alone with the organization's name, which removes the uploads left a
     day with their parts. The uploads are locked `SKIP LOCKED` in its opening: one another
     transaction holds (a client still sending parts to it, whose unchained `add_part` holds the
     row) is passed over, so the new upload begins at once and the stale one is left for a later
-    call; a part held on its own (no writer holds a part without its upload, so only an outside
-    session) refuses it at once, `NOWAIT`. Either way B's chained write runs as with nothing
-    held; let go, the next upload removes the stale one with its parts."""
+    call. A part held on its own (no writer holds a part without its upload, so only an outside
+    session) is waited for, holding no lock of the chain's, while B's chained write runs as with
+    nothing held; let go, the upload begins and the stale one goes with its parts. Neither table
+    is written under the chain's lock any more (`tests/test_lock_tables.py`'s `BOTH_WAYS`)."""
     old = "2000-01-01T00:00:00+00:00"
     with AuditStore(pg_url) as audit:
         store = AgentStore(audit)
@@ -420,17 +423,12 @@ def test_a_stale_uploads_held_rows_never_hold_a_new_upload_up_nor_b_writes(pg_ur
         with held_row(
             pg_url, "SELECT n FROM store_upload_parts WHERE upload_id = %s", (stale,)
         ) as pid:
-            started = time.monotonic()
-            with pytest.raises(StoreBusy) as busy:
-                begin()
-            took = time.monotonic() - started
-            # A part's lock, `NOWAIT` in a statement of the session after the opening, which the
-            # driver's error names as a lock refused.
-            assert busy.value.wait == "lock", busy.value
-            assert took < min(STATEMENT_S, LOCK_WAIT_S), took
-            assert waiting_behind(pg_url, pid) == 0
+            thread, ended = waits_behind(pg_url, pid, begin)
             assert b_writes(audit) < STATEMENT_S
-        begin()
+            assert not ended  # still waiting for the part, outside the chain's lock
+        thread.join(LOCK_WAIT_S * 4)
+        (begun,) = ended
+        assert isinstance(begun, dict) and begun["upload"] != stale, begun
         assert left() == (0,), left()
 
 

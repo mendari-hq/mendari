@@ -72,7 +72,6 @@ from mendari.core.db import (
     Write,
     read_back,
     repeatable,
-    retried_alone,
 )
 from mendari.core.origin import Origin
 from mendari.errors import HubError, MendariError, StoreBusy, Unavailable
@@ -1069,14 +1068,15 @@ class AgentStore:
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise StoreError("sha256 is 64 lower-case hexadecimal digits")
         stale = (clock.utc_now() - timedelta(days=1)).isoformat()
-        # Under the chain's lock in this release (0.4.1), as in 0.4.0, so that no 0.4.0 beside
-        # it counts the organization's uploads at once; and alone with them (`alone`: their
-        # count is over rows no row lock holds), the name's lock tried, never waited for, under
-        # the chain's, for the release after it, whose unchained transaction takes it without
-        # the chain's lock (notes/plans/e3-completion.md, batch 3c). In the opening the uploads
-        # left a day (at most `STALE_BATCH` a call), locked, and the organization's uploads
-        # under way; then the parts of exactly the uploads it locked (one order: the
-        # organization, its uploads, their parts); its writes its last step, sent with COMMIT.
+        # An unchained transaction (ADR-0038, point 5, release N+2: notes/plans/e3-completion.md,
+        # batch 3c), alone with the organization's uploads (`alone`: their count is over rows no
+        # row lock holds, so two begun at once would both find room), its name's lock waited
+        # for, the chain's never taken. 0.4.1 beside it takes the chain's lock and only tries the
+        # same name, so it never waits behind this one holding the chain's. In the opening the
+        # uploads left a day (at most `STALE_BATCH` a call), locked, and the organization's
+        # uploads under way; then the parts of exactly the uploads it locked (one order: the
+        # organization, its uploads, their parts), a lock it may wait for (`after`); its writes
+        # its last step, sent with COMMIT.
         reads = [
             Read(
                 "SELECT id FROM store_uploads WHERE created_at < ? "
@@ -1084,7 +1084,7 @@ class AgentStore:
                 (stale,),
                 lock=True,
                 # Passed over when held: a client still sending parts to its own stale upload
-                # holds that row, and must not keep every organization's new upload retrying.
+                # holds that row, and must not keep every organization's new upload waiting.
                 skip=True,
             ),
             Read(
@@ -1092,33 +1092,26 @@ class AgentStore:
                 (org, stale),
             ),
         ]
-        alone = f"store_uploads:{org}"
-
-        def begun() -> tuple[str, str]:
-            with self.store._db.session(exclusive=True, reads=reads, alone=alone) as db:
-                dropped, pending = db.found
-                if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
-                    raise StoreError(
-                        f"this organization has {MAX_PENDING_UPLOADS} uploads under way: "
-                        "finish one",
-                        429,
-                    )
-                parts = _parts_of(db, dropped)
-                upload_id, now = str(uuid.uuid4()), _now()
-                db.commit_with(
-                    [
-                        *_dropped(dropped, parts),
-                        Insert(
-                            "store_uploads",
-                            ("id", "org", "created_by", "size", "sha256", "created_at"),
-                            ((upload_id, org, by, size, sha256, now),),
-                        ),
-                    ],
-                    "",
+        with self.store._db.unchained(reads, alone=f"store_uploads:{org}", after=1) as db:
+            dropped, pending = db.found
+            if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
+                raise StoreError(
+                    f"this organization has {MAX_PENDING_UPLOADS} uploads under way: finish one",
+                    429,
                 )
-            return upload_id, now
-
-        upload_id, now = retried_alone(self.store._db, begun)
+            parts = _parts_of(db, dropped)
+            upload_id, now = str(uuid.uuid4()), _now()
+            db.commit_with(
+                [
+                    *_dropped(dropped, parts),
+                    Insert(
+                        "store_uploads",
+                        ("id", "org", "created_by", "size", "sha256", "created_at"),
+                        ((upload_id, org, by, size, sha256, now),),
+                    ),
+                ],
+                "",
+            )
         return {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
 
     def _upload(self, db: Any, org: str, upload_id: str) -> Any:
@@ -1917,16 +1910,17 @@ def _refused_quota(used: list[dict[str, Any]], metric: str) -> None:
 
 def _parts_of(db: Any, uploads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The parts of exactly `uploads` (rows the session's opening locked, by their `id`),
-    locked after their uploads (one order: an upload, then its parts; `NOWAIT` under the
-    chain's lock, which no other writer of them waits behind, since each locks the upload
-    first). Keyed on those ids, never on a read of its own of which uploads are left: a read
+    locked after their uploads (one order: an upload, then its parts), in an unchained
+    transaction, waited for the lock's bound at most (`FOR UPDATE`, not `NOWAIT`): every
+    other writer of them locks the upload first, so none holds them once their uploads are
+    locked. Keyed on those ids, never on a read of its own of which uploads are left: a read
     that chose them again could, in another snapshot, name other uploads than the ones locked,
     and drop their parts and not them."""
     if not uploads:
         return []
     ids = tuple(str(row["id"]) for row in uploads)
     marks = ", ".join("?" for _ in ids)
-    locked = " FOR UPDATE NOWAIT" if db.kind == "postgres" else ""
+    locked = " FOR UPDATE" if db.kind == "postgres" else ""
     return [
         dict(row)
         for row in db.all(

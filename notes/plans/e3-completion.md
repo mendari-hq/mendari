@@ -1173,6 +1173,42 @@ it is next edited. No code in `src/`.
   `test_a_stale_uploads_held_rows_never_hold_a_new_upload_up_nor_b_writes`); the side-by-side
   case begins uploads for one organization from 0.4.0 and this tree at once, held each way and
   raced, never past the bound (seen failing with `begin_upload` unchained: 4 under way of 3).
+- **As built, N+2 (2026-12-09, `eng/e3-batch-3c`, the release after 0.4.1):** (1)
+  `begin_upload` is `unchained(reads, alone="store_uploads:<org>", after=1)`: the stale uploads
+  still `SKIP LOCKED` in its opening, their parts locked `FOR UPDATE` after it, keyed on exactly
+  the ids it locked (`after`: that one wait). `record_checkpoint` is
+  `unchained(alone="checkpoint_statements:<day>", after=2)`: the day's name taken in `BEGIN`'s
+  pipeline, before its insert; the shape kept (`INSERT ... ON CONFLICT (day) DO NOTHING`, the row
+  read `FOR UPDATE`, replaced where another key signed it; `after`: the insert's and the read's
+  waits). (2) Nothing calls `retried_alone` or an exclusive session's `alone` any more: both
+  are removed (`retried_alone`, `_NotTheName`, `_alone_checked`, `Backend.session(alone=...)`,
+  the `alone` role of `_opening_statements` and its `pg_try_advisory_xact_lock`); `_alone_keys`
+  and `unchained(alone=...)` stay (`OrgPins.write` and the two). (3) Beside 0.4.1, checked: N+2
+  holding a name, 0.4.1's opening (the chain's lock, then the try) is refused `StoreBusy("row")`
+  and tried again by its `retried_alone` (half the lock's bound), never waiting under the
+  chain's lock (its other reads there are `SKIP LOCKED` or plain); 0.4.1 holding both, N+2 waits
+  for the name outside the chain's lock behind a session that itself waits for nothing; both
+  count, and insert the day's row, only while holding the same name, so the bound holds and the
+  day's second signer replaces the first's statement (neither is `statement_refused`). 0.4.0
+  takes no name: it may not serve beside N+2 (CHANGELOG, Upgrades). (4) Held by: the ratchet
+  (both sites gone from `lock_*.json`, from a whole run on Postgres); `tests/test_unchained_sites.py`
+  (`test_none_of_the_ten_takes_the_chains_lock`; the two-upload and two-signer cases synchronised
+  on the name's waiters, not the chain's; `test_a_name_held_elsewhere_is_waited_for_outside_the_chains_lock`;
+  both in `test_an_unchained_sessions_waits_together_end_by_its_instant`), each seen failing on
+  0.4.1's source; `store_uploads` and `store_upload_parts` leave `BOTH_WAYS` (written outside the
+  lock only, `test_an_uploads_start_and_the_days_statement_are_written_outside_the_lock_only`),
+  and `tests/test_no_wait_under_lock.py`'s stale-upload case becomes
+  `test_a_stale_uploads_held_rows_are_passed_over_or_waited_for_outside_the_lock`; 0.4.1 joins
+  the older releases with a side-by-side case (`test_release_n_plus_1_and_n_plus_2_share_the_names_of_the_two_sites`:
+  uploads held each way and raced, the day's checkpoint held each way and raced; seen failing
+  on 0.4.1's source), and the 0.4.0 case begins its uploads from 0.4.0 and no longer runs this
+  tree's `begin_upload` beside it. (5) Review round (two reviews): an unchained session's
+  `waits` count no read that passes over held rows (`Read.skip`: `begin_upload`'s stale
+  uploads), so its name's wait and its parts' wait each get half of what is left, not a third;
+  the tests' `pg_locks` counts (waiters of the chain's lock, of a name, of a table's rows) are
+  of the test's own database only, as the chain's key and a day's name are the same in every
+  xdist worker's database on the shared server (seen: a whole run failed once on another
+  worker's waiter for the chain's lock).
 
 ### Batch 2b: the decision's record in one statement (designed, reviewed, parked behind a trigger)
 

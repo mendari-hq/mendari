@@ -116,27 +116,6 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "row a slice holds ends it at once (`StoreBusy`), never waited for, and `create` "
         "inserts a row of a new id, which no session outside the lock holds",
     ),
-    "store_uploads": (
-        "b",
-        "3c",
-        "an upload's parts and its end (`add_part`, `finish_upload`) are unchained transactions "
-        "that lock the upload's row in their opening and hold it across their round trips; "
-        "under the lock in 0.4.1, `begin_upload` (so that no 0.4.0 beside it counts an "
-        "organization's uploads at once) locks the uploads left a day `FOR UPDATE SKIP LOCKED` "
-        "in its opening and deletes them by key, so a row a part holds is passed over, never "
-        "waited for, and inserts a row of a new id, which no session outside the lock holds. "
-        "It leaves the lock in the release after 0.4.1 (batch 3c)",
-    ),
-    "store_upload_parts": (
-        "b",
-        "3c",
-        "a part is written and an upload's parts deleted outside the lock, each by a "
-        "transaction holding the upload's row first (one order: the upload, then its parts); "
-        "under the lock in 0.4.1, `begin_upload` locks the parts of exactly the stale uploads "
-        "its opening locked, `FOR UPDATE NOWAIT`, and deletes them by key: a part another "
-        "holds ends it at once (`StoreBusy`), never waited for. It leaves the lock in the "
-        "release after 0.4.1 (batch 3c)",
-    ),
     "settings": (
         "a",
         "4",
@@ -401,6 +380,28 @@ def test_what_a_run_saw_written_under_the_lock_is_in_the_inventory(inventory: In
                 ):
                     missed.append(f"{site}: {table}")
     assert not missed, missed
+
+
+def test_an_uploads_start_and_the_days_statement_are_written_outside_the_lock_only(
+    inventory: Inventory,
+) -> None:
+    """Batch 3c, release N+2: `begin_upload` and `record_checkpoint` leave the chain's lock (in
+    0.4.1 they kept it, beside 0.4.0), so the tables they write are written outside it only:
+    `store_uploads` and `store_upload_parts` leave `BOTH_WAYS`, and `checkpoint_statements`,
+    written under the lock alone until then, joins none."""
+    tables = ("store_uploads", "store_upload_parts", "checkpoint_statements")
+    for table in tables:
+        assert not inventory.tables[table].get(LOCKED), (table, inventory.tables[table])
+        assert table not in BOTH_WAYS, table
+    assert {
+        "mendari.core.agent_store:AgentStore.begin_upload",
+        "mendari.core.agent_store:AgentStore.add_part",
+    } <= inventory.tables["store_uploads"][OUTSIDE] | inventory.tables["store_upload_parts"][
+        OUTSIDE
+    ]
+    assert inventory.tables["checkpoint_statements"][OUTSIDE] == {
+        "mendari.core.audit._verify:_Verification.record_checkpoint"
+    }
 
 
 PLANTED = {

@@ -720,40 +720,6 @@ def retried(
             clock.sleep(wait)
 
 
-def retried_alone(backend: Any, work: Callable[[], _T]) -> _T:
-    """`work`, an exclusive session alone with a name (`Backend.session`'s `alone`), tried
-    again while it is refused as busy, for half the lock's bound at most. Its name is tried,
-    never waited for, under the chain's lock; and a transaction that held both lets the chain's
-    go before the name's (Postgres releases a transaction's locks one by one, waking each lock's
-    waiters as it goes), so the session the chain's lock is granted to next may find the name
-    still held for that instant. Tried again, it finds it free. A name held for longer (the
-    release after 0.4.1's unchained transaction) is still refused, `StoreBusy("row")`, within
-    the lock's bound, never a wait with the chain's lock held. Any other refusal (a row held,
-    refused `NOWAIT`: `StoreBusy("lock")`) is raised at once, as without the retries."""
-
-    def tried() -> _T:
-        try:
-            return work()
-        except StoreBusy as refused:
-            if refused.wait != "row":
-                raise _NotTheName(refused) from refused
-            raise
-
-    try:
-        return retried(tried, until=clock.monotonic() + backend.bounds.lock_s / 2)
-    except _NotTheName as other:
-        raise other.refused from None
-
-
-class _NotTheName(Exception):
-    """A refusal of `retried_alone`'s work that is not its name's: carried past `retried`,
-    which would try it again, to be raised as it came."""
-
-    def __init__(self, refused: StoreBusy) -> None:
-        super().__init__(str(refused))
-        self.refused = refused
-
-
 # How long a read a request makes to answer, once its work was kept, is tried again while the
 # store is busy (`read_back`): the lock's bound twice, by default.
 READ_BACK_S = 10.0
@@ -1033,15 +999,8 @@ def _alone_keys(lock_key: int, name: str) -> tuple[int, int]:
     )
 
 
-def _alone_checked(alone: str | None, *, exclusive: bool, reads: object) -> None:
-    """An exclusive session alone with a name (`Backend.session`'s `alone`) is a converted one:
-    the name's lock is tried in its opening, which only a converted session's is."""
-    if alone is not None and not (exclusive and isinstance(reads, tuple)):
-        raise ValueError("a session alone with a name is a converted exclusive one")
-
-
 def _opening_statements(
-    begin: str, head: str, reads: Sequence[Read], alone: str = ""
+    begin: str, head: str, reads: Sequence[Read]
 ) -> list[tuple[str, str, tuple[Any, ...]]]:
     """What a converted session's opening sends on Postgres, in order, each `(role, sql,
     parameters)`: `begin`'s statements one by one (`Bounds.begin` with the lock: `BEGIN` and its
@@ -1050,9 +1009,7 @@ def _opening_statements(
     lock of the chain's), each read (`read`, or `locked` for one that locks its rows: `NOWAIT`
     where the chain's `head` is read under its lock, else waited for the lock's bound), then
     `read`'s stamp (`read_at`). An unchained session's `lock` is the advisory lock of a name
-    it is alone with (`Backend.unchained`'s `alone`), never the chain's. An exclusive session
-    alone with a name (`Backend.session`'s `alone`) tries that name's lock after the chain's
-    head (`alone`, `pg_try_advisory_xact_lock`: never waited for under the chain's lock)."""
+    it is alone with (`Backend.unchained`'s `alone`), never the chain's."""
     parts = begin.split("; ")
     locks = [part for part in parts if part.startswith("SELECT pg_advisory_xact_lock(")]
     statements = [("begin", part, ()) for part in parts if part not in locks]
@@ -1061,7 +1018,6 @@ def _opening_statements(
         *(("lock", part, ()) for part in locks),
         ("granted", _GRANTED, ()),
         *((("head", head, ()),) if head else ()),
-        *((("alone", alone, ()),) if alone else ()),
     ]
     statements += [
         (
@@ -2543,7 +2499,6 @@ class Backend(ABC):
         long: bool = False,
         reads: str | Sequence[Read] | None = None,
         counter: bool = False,
-        alone: str | None = None,
     ) -> Any:
         """Context manager yielding a Session. Exclusive sessions are transactions serialised
         with every other exclusive session (required for hash-chain appends). `counter` names
@@ -2573,16 +2528,7 @@ class Backend(ABC):
         `found`), so that a write it sends with its `COMMIT` (`commit_with`, one round trip) is
         looked up where that trip is cut, never counted twice; on SQLite it is one `BEGIN
         IMMEDIATE` transaction, as `atomic`'s, its reads run first. No lock of the chain's is
-        taken, nor its head read.
-
-        `alone`, for a converted exclusive session only: a name it is alone with among the
-        sessions that give it, as an unchained session's (`unchained`'s `alone`), for a site
-        that moves out of the chain's lock in a later release while the release before it may
-        still serve beside it (notes/plans/e3-completion.md, batch 3c). On Postgres the name's
-        lock is tried in its opening, after the chain's head (`pg_try_advisory_xact_lock`):
-        held elsewhere (by that later release's unchained session), the session ends at once,
-        `StoreBusy("row")`, tried again by `retried`, never waiting for it under the chain's
-        lock. On SQLite the database's write lock is alone with every name already."""
+        taken, nor its head read."""
 
     @abstractmethod
     def unchained(
@@ -2603,13 +2549,15 @@ class Backend(ABC):
         `StoreBusy("row")`. `alone`: a name the transaction is alone with among the unchained
         ones that give it (an organization's uploads under way, whose count is over rows no
         row lock holds): on Postgres an advisory lock of two keys, the store's and the name's,
-        taken before its reads and waited for the lock's bound, which an exclusive session
-        only tries (`session`'s `alone`), never waits for, so no chained write ever waits
-        behind it; on SQLite the database's write lock
-        already serialises it. `after`: the locks its statements after the opening may wait
+        taken before its reads and waited for the lock's bound (no exclusive session takes it,
+        so no chained write ever waits behind it; 0.4.1, the release before the one that moved
+        `begin_upload` and `record_checkpoint` here, only tries it under the chain's lock:
+        notes/plans/e3-completion.md, batch 3c); on SQLite the database's write lock already
+        serialises it. `after`: the locks its statements after the opening may wait
         for, one after another (an insert waiting on another's uncommitted row, a read that
         locks a row the opening could not). On Postgres every lock it may wait for (the name's,
-        each read that locks, and those) shares what its work has left (`within`) equally, so
+        each read that locks and waits, not one that passes over held rows (`Read.skip`), and
+        those) shares what its work has left (`within`) equally, so
         that all of them together end by then (`_wait_left`); each is the lock's bound at
         most."""
 
@@ -3104,7 +3052,6 @@ class SqliteBackend(Backend):
         long: bool = False,
         reads: str | Sequence[Read] | None = None,
         counter: bool = False,
-        alone: str | None = None,
     ) -> Iterator[Session]:
         # `long` changes nothing here: SQLite has no statement or idle bound. Nor does `counter`:
         # its connections are not pooled by kind, and a plain session's writes commit as each
@@ -3116,7 +3063,6 @@ class SqliteBackend(Backend):
             raise ValueError("an opening read is an exclusive session's")
         if counter and exclusive:
             raise ValueError("a counter's session is never an exclusive one")
-        _alone_checked(alone, exclusive=exclusive, reads=reads)
         if exclusive and self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
@@ -3801,10 +3747,7 @@ class PostgresBackend(Backend):
                 begin = self.bounds.begin(
                     level, long=long, lock_key=lock_key, left=left, waits=waits
                 )
-                tried = ""  # an exclusive session's name, tried after the chain's head
-                if alone is not None and lock_key is not None:
-                    tried = f"SELECT pg_try_advisory_xact_lock({alone[0]}, {alone[1]}) AS alone"
-                elif alone is not None:  # an unchained session's name (`unchained`), waited for
+                if alone is not None:  # an unchained session's name (`unchained`), waited for
                     begin = f"{begin}; SELECT pg_advisory_xact_lock({alone[0]}, {alone[1]})"
                 opening_s = client_s
                 if isinstance(reads, str):  # the read goes with the lock, in the same round trip
@@ -3820,7 +3763,7 @@ class PostgresBackend(Backend):
                     # has only the stamps, for the look-up of a cut write (`commit_with`).
                     columns, source = head_read(self.kind, self.baseline.anchor)  # type: ignore[arg-type]
                     head = f"SELECT {columns} {source}" if lock_key is not None else ""
-                    statements = _opening_statements(begin, head, reads, tried)
+                    statements = _opening_statements(begin, head, reads)
                     opening_s = _opening_s(self.bounds, long=long, left=left)
                     if opening_s is not None:  # and each read's statement, after the lock's
                         opening_s += (len(reads) + 1) * statement_s
@@ -3852,19 +3795,14 @@ class PostgresBackend(Backend):
                         if statements:
                             session.converted = lock_key is not None
                             stamps: dict[str, Any] = {}
-                            elsewhere = False  # the name it is alone with, held by another
                             for (role, _, _), rows in zip(statements, found, strict=True):
                                 if role in ("arrived", "granted", "read_at") and rows:
                                     stamps.update(rows[0])
                                 elif role == "head" and rows:
                                     session.head_rows[self.baseline.anchor] = rows[0]
-                                elif role == "alone":
-                                    elsewhere = not (rows and rows[0]["alone"])
                                 elif role in ("read", "locked"):
                                     session.found.append(rows)
                             session.opened = stamps
-                            if elsewhere:  # never waited for under the chain's lock
-                                raise StoreBusy("row")
                         elif reads is not None:
                             session.opened = opened[0] if opened else None
                         yield session
@@ -3960,7 +3898,6 @@ class PostgresBackend(Backend):
         long: bool = False,
         reads: str | Sequence[Read] | None = None,
         counter: bool = False,
-        alone: str | None = None,
     ) -> Iterator[Session]:
         if reads is not None and not isinstance(reads, str):
             reads = tuple(reads)
@@ -3969,7 +3906,6 @@ class PostgresBackend(Backend):
             raise ValueError("an opening read is an exclusive session's")
         if counter and exclusive:
             raise ValueError("a counter's session is never an exclusive one")
-        _alone_checked(alone, exclusive=exclusive, reads=reads)
         if exclusive and self.read_only:
             raise MendariError("this database was opened read-only: nothing is written to it")
         if exclusive and self.refusal is not None:
@@ -3996,7 +3932,6 @@ class PostgresBackend(Backend):
             exclusive=exclusive,
             reads=reads,
             connect_s=connect_s,
-            alone=None if alone is None else _alone_keys(self.lock_key, alone),
         ) as db:
             yield db
 
@@ -4019,14 +3954,15 @@ class PostgresBackend(Backend):
         assert self._unchained is not None  # a store that writes has it
         # Its opening one pipeline of stamps, the lock of the name it is alone with, if any, and
         # its reads (no lock of the chain's): a cut write is looked up. Each lock it may wait for
-        # is given its share of the time left.
+        # is given its share of the time left: a read that passes over held rows (`skip`) never
+        # waits, and takes no share.
         reads = tuple(reads)
         with self._transaction(
             self._unchained,
             self._level(),
             reads=reads,
             alone=None if alone is None else _alone_keys(self.lock_key, alone),
-            waits=(alone is not None) + sum(read.lock for read in reads) + after,
+            waits=(alone is not None) + sum(read.lock and not read.skip for read in reads) + after,
         ) as db:
             yield db
 

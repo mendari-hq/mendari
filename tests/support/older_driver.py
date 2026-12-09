@@ -12,7 +12,7 @@ the type and the message of whatever the step raised. A step that runs longer th
 error too; the caller also gives up on a child that stops answering, and kills it.
 
 The steps use only the public Python API that 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2,
-0.3.3 and 0.4.0 all have (`mendari.AuditStore`, `mendari.Decision`):
+0.3.3, 0.4.0 and 0.4.1 all have (`mendari.AuditStore`, `mendari.Decision`):
 
 - `open` (`target`: a SQLite path or a Postgres URL): the audit store, and the release's bundled
   demo agent bound to it (`Decision.from_hub`), as a deployment opens them;
@@ -59,6 +59,17 @@ did, or how it was refused (`refused`: the error's type, its `wait` for a busy s
   lock held meanwhile, for the other side to be seen waiting for it;
 - `job_release` (`org`, `job_id`, `claim`): the claim given back, if the job still has it (a
   busy store lets it expire instead, as `_release` does).
+
+This takes what 0.4.1 has, release N+1 of batch 3c (`record_checkpoint`'s day kept under the
+chain's lock, alone with the day's name, tried and never waited for), for the side-by-side case
+of N+1 and N+2; `begin_upload` above is the other site of batch 3c:
+
+- `record_checkpoint` (`key`: an Ed25519 private key's 32 raw bytes, hex, and `hold_s`, 0
+  unless given): the chain verified and its day's statement signed with `key` and kept (`ok`,
+  whether `signed`, its `key_id`, and `refused`: `statement_refused`, the day's row holding what
+  this key did not sign), or how a busy store refused it. With `hold_s`, held that long, once,
+  just before its insert of the day's row leaves (the fail point `db.statement.before`), the
+  chain's lock and the day's name held meanwhile.
 
 Standard output carries nothing but these lines: whatever the release prints goes to standard
 error."""
@@ -239,6 +250,36 @@ class Driver:
     def job_release(self, org: str, job_id: str, claim: str) -> dict[str, Any]:
         return _timed(lambda: self._jobs()._release(org, job_id, claim) or {})
 
+    # -- release N+1's names under the chain's lock (0.4.1) --------------------------------------
+
+    def record_checkpoint(self, key: str, hold_s: float = 0.0) -> dict[str, Any]:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        from mendari.core import failpoints
+
+        signer = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
+
+        def keep() -> dict[str, Any]:
+            checked = self._store().record_checkpoint(signer=signer)
+            signed = checked.get("signed")
+            return {
+                "ok": checked["ok"],
+                "signed": signed is not None,
+                "key_id": None if signed is None else signed.get("key_id"),
+                "refused": checked.get("statement_refused"),
+            }
+
+        held: list[float] = []
+
+        def hold(name: str, context: Any) -> None:
+            sql = str(context.get("sql", ""))
+            if hold_s and not held and sql.startswith("INSERT INTO checkpoint_statements"):
+                held.append(hold_s)  # its insert of the day's row: held once
+                time.sleep(hold_s)
+
+        with failpoints.install({"db.statement.before": hold}):
+            return _timed(keep)
+
     def close(self) -> None:
         if self.store is not None:
             self.store.close()
@@ -349,6 +390,7 @@ def main() -> int:
         "begin_upload": driver.begin_upload,
         "job_keep": driver.job_keep,
         "job_release": driver.job_release,
+        "record_checkpoint": driver.record_checkpoint,
     }
     for line in sys.stdin:
         if not line.strip():

@@ -128,7 +128,7 @@ again. Across a mark, promote the new release whole: a Rolling Release or a stag
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
 
-### Across the release that adds the row locks (0.4.0), and the one after (0.4.1)
+### Across the release that adds the row locks (0.4.0), and the two after it
 
 0.4.0 also raises the marks, so crossing into it stops every engine anyway. In it, every write
 0.4.1 moves out of the chain's lock (an upload's parts and its end, an evaluation job's slice,
@@ -148,9 +148,18 @@ and if you must skip 0.4.0, stop every engine before 0.4.1 starts.
 Two writes keep the chain's lock in 0.4.1 for this overlap: an upload's start, which counts an
 organization's archives under way in parts (three at most), and the day's signed checkpoint.
 Both releases take the chain's lock for them, so the count holds with both serving (no upload
-past it) and neither waits for the other with the chain's lock held. They leave the lock in a
-later release, which runs beside 0.4.1 only: no 0.4.0 may serve beside it, as no release older
-than 0.4.0 may serve beside 0.4.1.
+past it) and neither waits for the other with the chain's lock held. 0.4.1 also takes a name
+for each (the organization's uploads, the day), which it only tries under the chain's lock.
+
+The release after 0.4.1 moves those two writes out of the chain's lock: each waits for its name
+instead, outside it. Beside 0.4.1, which tries the same names, one of them holding a name makes
+the other's try fail at once and try again (0.4.1), or wait for it holding no lock of the
+chain's (the release after): the count still holds and neither waits with the chain's lock
+held. 0.4.0 takes neither name. So **the release after 0.4.1 runs beside 0.4.1 only: no 0.4.0
+may serve beside it**, just as no release older than 0.4.0 may serve beside 0.4.1. With both
+serving, an organization could begin one upload past its bound, and 0.4.0 could wait for a
+day's row with the chain's lock held, every chained write behind it. Roll out from 0.4.1; to
+upgrade from 0.4.0 or older, stop every engine before the new release starts.
 
 ## An engine fenced while it runs
 
