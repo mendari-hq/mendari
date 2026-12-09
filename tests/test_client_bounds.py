@@ -407,6 +407,68 @@ def test_a_cold_start_with_one_bound_off_keeps_the_other_on_the_client(
     assert took < time_bound(bound_s + MARGIN_S), took
 
 
+def test_an_opening_whose_mark_read_waits_for_its_table_is_refused_as_that_wait(
+    served: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The opening's schema lock is granted, and its read of the mark then waits for the mark's
+    table, which another transaction holds: the read ends at the lock's bound (0.5 s here) and
+    the open is refused busy for a table's lock, never for the schema's lock, which it held
+    (`_schema_opening`: a failure past the lock's statement is the schema's stage)."""
+    import psycopg
+
+    AuditStore(served).close()  # made: the reopen finds its schema current
+    bounded(monkeypatch, lock_wait_s="0.5")
+    with psycopg.connect(served) as holder:
+        holder.execute("LOCK TABLE settings IN ACCESS EXCLUSIVE MODE")
+        took, outcome = ends_within(lambda: AuditStore(served), 0.5 + MARGIN_S, holder.rollback)
+    assert isinstance(outcome, StoreBusy) and outcome.wait == "lock", outcome
+    assert "schema's lock" not in str(outcome), outcome
+    assert took < time_bound(0.5 + MARGIN_S), took
+    AuditStore(served).close()  # the table free again, the store opens
+
+
+@pytest.mark.parametrize("bounds_on", [True, False])
+def test_an_opening_that_fails_outside_the_driver_leaves_nothing_armed(
+    served: str, monkeypatch: pytest.MonkeyPatch, bounds_on: bool
+) -> None:
+    """Whatever ends the opening's round trip other than the driver's error (here an error the
+    pipeline raises) is raised as it is, and the round trip's bound on the client, where it has
+    one, is disarmed: nothing is left to shut the connection's socket down later."""
+    import psycopg
+
+    AuditStore(served).close()
+    if not bounds_on:
+        bounded(monkeypatch, statement_s="0", lock_wait_s="0")
+
+    def broken(self: Any) -> Any:
+        raise RuntimeError("the pipeline broke")
+
+    armed_before = set(db_module._WATCHDOG._armed)
+    monkeypatch.setattr(psycopg.Connection, "pipeline", broken)
+    with pytest.raises(RuntimeError, match="the pipeline broke"):
+        AuditStore(served)
+    assert set(db_module._WATCHDOG._armed) <= armed_before
+
+
+def test_an_opening_answered_as_its_bound_ran_out_is_refused_as_busy(
+    served: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The opening's round trip returns, but the client's bound on it had already fired (the
+    socket shut down as the answer came): the connection, and its transaction, are gone, so the
+    open is refused busy for the statement's bound rather than read on."""
+    AuditStore(served).close()
+    real = db_module._WATCHDOG.disarm
+
+    def fired(armed: Any) -> bool:
+        real(armed)
+        return True
+
+    monkeypatch.setattr(db_module._WATCHDOG, "disarm", fired)
+    with pytest.raises(StoreBusy) as refused:
+        AuditStore(served)
+    assert refused.value.wait == "statement", refused.value
+
+
 def test_a_migration_keeps_the_long_read_s_bound(
     db_target: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
