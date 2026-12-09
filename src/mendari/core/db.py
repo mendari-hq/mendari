@@ -2556,7 +2556,8 @@ class Backend(ABC):
         serialises it. `after`: the locks its statements after the opening may wait
         for, one after another (an insert waiting on another's uncommitted row, a read that
         locks a row the opening could not). On Postgres every lock it may wait for (the name's,
-        each read that locks, and those) shares what its work has left (`within`) equally, so
+        each read that locks and waits, not one that passes over held rows (`Read.skip`), and
+        those) shares what its work has left (`within`) equally, so
         that all of them together end by then (`_wait_left`); each is the lock's bound at
         most."""
 
@@ -3953,14 +3954,15 @@ class PostgresBackend(Backend):
         assert self._unchained is not None  # a store that writes has it
         # Its opening one pipeline of stamps, the lock of the name it is alone with, if any, and
         # its reads (no lock of the chain's): a cut write is looked up. Each lock it may wait for
-        # is given its share of the time left.
+        # is given its share of the time left: a read that passes over held rows (`skip`) never
+        # waits, and takes no share.
         reads = tuple(reads)
         with self._transaction(
             self._unchained,
             self._level(),
             reads=reads,
             alone=None if alone is None else _alone_keys(self.lock_key, alone),
-            waits=(alone is not None) + sum(read.lock for read in reads) + after,
+            waits=(alone is not None) + sum(read.lock and not read.skip for read in reads) + after,
         ) as db:
             yield db
 

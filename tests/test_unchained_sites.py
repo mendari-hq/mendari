@@ -170,13 +170,20 @@ def test_none_of_the_ten_takes_the_chains_lock(db_target: str) -> None:
     assert all(c["unchained"] == 1 for c in seen.values()), seen
 
 
+# A lock of this test's own database (`pg_locks.database`): each xdist worker has a database of
+# its own and runs one test at a time, but the server is shared, and the chain's key and a
+# name's (a day's checkpoint) are the same in every database, so a count without it would see
+# another worker's waiters.
+THIS_DATABASE = "database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+
+
 def waiters(url: str, table: str) -> int:
     """Backends waiting for a lock (`pg_locks`, not granted) that hold one on `table` of the
     url's schema: a session of this test waiting for a row of it."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
             "SELECT count(DISTINCT w.pid) FROM pg_locks w WHERE NOT w.granted AND w.pid IN "
-            "(SELECT pid FROM pg_locks WHERE relation = to_regclass(%s))",
+            f"(SELECT pid FROM pg_locks WHERE {THIS_DATABASE} AND relation = to_regclass(%s))",
             (table,),
         ).fetchone()
     assert row is not None
@@ -184,10 +191,12 @@ def waiters(url: str, table: str) -> int:
 
 
 def chain_waiters(url: str, lock_key: int) -> int:
-    """Backends waiting for the chain's lock (`pg_advisory_xact_lock(lock_key)`, one key)."""
+    """Backends waiting for the chain's lock (`pg_advisory_xact_lock(lock_key)`, one key) of the
+    url's database."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            f"AND {THIS_DATABASE} "
             "AND classid::bigint = %s AND objid::bigint = %s AND objsubid = 1",
             ((lock_key >> 32) & 0xFFFFFFFF, lock_key & 0xFFFFFFFF),
         ).fetchone()
@@ -216,6 +225,7 @@ def advisory_waiters(url: str, lock_key: int, name: str) -> int:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            f"AND {THIS_DATABASE} "
             "AND classid::bigint = %s AND objid::bigint = %s AND objsubid = 2",
             (first, second),
         ).fetchone()
@@ -546,9 +556,10 @@ def test_an_unchained_sessions_waits_together_end_by_its_instant(
     its upload and its parts; `OrgPins.write` for the organization's name and its pins; `_keep`
     for the job's row and, in its COMMIT trip, the organization's `usage_ledger` rows (`after`:
     one a provider type its calls used, an upsert behind another writer of it); `begin_upload`
-    (batch 3c, N+2) for the organization's name, its stale uploads and, after its opening,
-    their parts (`after`); `record_checkpoint` for the day's name and, after its opening, its
-    insert's and its read's row (`after`). Each is given
+    (batch 3c, N+2) for the organization's name and, after its opening, its stale uploads'
+    parts (`after`), not for the stale uploads themselves, which it passes over when held
+    (`SKIP LOCKED`, no share of the time); `record_checkpoint` for the day's name and, after its
+    opening, its insert's and its read's row (`after`). Each is given
     its share of what its work has left (`within`, a stop's drain), so that all of them run to
     their bound still end by then, never each with the whole of it: `lock_timeout` times the
     waits is at most what was left."""
@@ -565,8 +576,9 @@ def test_an_unchained_sessions_waits_together_end_by_its_instant(
     monkeypatch.setattr(db_module, "_pipelined", recorded)
 
     def shares(work: Callable[[], Any], after: int = 0) -> tuple[int, int]:
-        """The lock's bound (ms) its unchained opening set, and the locks it may wait for: of
-        the unchained openings it sent (no chain's head read), the one of most waits."""
+        """The lock's bound (ms) its unchained opening set, and the locks it may wait for (a
+        read that passes over held rows waits for none): of the unchained openings it sent (no
+        chain's head read), the one of most waits."""
         sent.clear()
         with db_module.within(time.monotonic() + left_s):
             work()
@@ -575,7 +587,10 @@ def test_an_unchained_sessions_waits_together_end_by_its_instant(
             if any(role == "head" for role, _, _ in opening):
                 continue  # an exclusive session's, under the chain's lock
             (timeout,) = [int(sql.split("= ")[1]) for _, sql, _ in opening if "lock_timeout" in sql]
-            waits = sum(role in ("locked", "lock") for role, _, _ in opening)
+            waits = sum(
+                role in ("locked", "lock") and not sql.endswith(" SKIP LOCKED")
+                for role, sql, _ in opening
+            )
             found.append((timeout, waits + after))
         return max(found, key=lambda pair: pair[1])
 
@@ -602,4 +617,7 @@ def test_an_unchained_sessions_waits_together_end_by_its_instant(
     for name, (timeout, waits) in named.items():
         assert waits >= 2, (name, waits)
         assert timeout * waits <= left_s * 1000, (name, timeout, waits)
-    assert named["begin"][1] == named["day"][1] == 3, named
+        # And no wait it never makes takes a share: what is left is shared by the waits it may
+        # make only (a third of it each for `begin_upload`, were its `SKIP LOCKED` read counted).
+        assert timeout * waits > left_s * 1000 * 2 / 3, (name, timeout, waits)
+    assert (named["begin"][1], named["day"][1]) == (2, 3), named

@@ -1202,7 +1202,13 @@ it is next edited. No code in `src/`.
   the older releases with a side-by-side case (`test_release_n_plus_1_and_n_plus_2_share_the_names_of_the_two_sites`:
   uploads held each way and raced, the day's checkpoint held each way and raced; seen failing
   on 0.4.1's source), and the 0.4.0 case begins its uploads from 0.4.0 and no longer runs this
-  tree's `begin_upload` beside it.
+  tree's `begin_upload` beside it. (5) Review round (two reviews): an unchained session's
+  `waits` count no read that passes over held rows (`Read.skip`: `begin_upload`'s stale
+  uploads), so its name's wait and its parts' wait each get half of what is left, not a third;
+  the tests' `pg_locks` counts (waiters of the chain's lock, of a name, of a table's rows) are
+  of the test's own database only, as the chain's key and a day's name are the same in every
+  xdist worker's database on the shared server (seen: a whole run failed once on another
+  worker's waiter for the chain's lock).
 
 ### Batch 2b: the decision's record in one statement (designed, reviewed, parked behind a trigger)
 

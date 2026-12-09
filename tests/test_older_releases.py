@@ -105,7 +105,7 @@ from tests.support.older import (
 )
 from tests.support.timing import time_bound
 from tests.test_held_texts import LETTER, held, writing
-from tests.test_unchained_sites import chain_waiters, waiters
+from tests.test_unchained_sites import THIS_DATABASE, chain_waiters, waiters
 
 pytestmark = pytest.mark.older
 
@@ -614,7 +614,7 @@ def row_locks_held(url: str, table: str) -> int:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
             "SELECT count(DISTINCT pid) FROM pg_locks WHERE relation = to_regclass(%s) "
-            "AND mode = 'RowShareLock' AND granted",
+            f"AND mode = 'RowShareLock' AND granted AND {THIS_DATABASE}",
             (table,),
         ).fetchone()
     assert row is not None
@@ -920,6 +920,7 @@ def chain_held(url: str, lock_key: int) -> bool:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+            f"AND {THIS_DATABASE} "
             "AND classid::bigint = %s AND objid::bigint = %s AND objsubid = 1",
             ((lock_key >> 32) & 0xFFFFFFFF, lock_key & 0xFFFFFFFF),
         ).fetchone()
@@ -958,6 +959,7 @@ def name_waiters(url: str, lock_key: int, name: str) -> int:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            f"AND {THIS_DATABASE} "
             "AND classid::bigint = %s AND objid::bigint = %s AND objsubid = 2",
             (first, second),
         ).fetchone()
