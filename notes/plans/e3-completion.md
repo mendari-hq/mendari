@@ -1495,6 +1495,64 @@ reach, and `verify` passing.
   `MENDARI_ROUND_TRIPS=update` wrote no change. (7) The simulator's committed seeds were run
   again on both databases in the whole runs: every seed still makes its run (no seed moved).
   No mark changes.
+- **Batch 6 as built (2026-12-09):** every exclusive session of the registry (`hub/registry.py`),
+  its sites (`hub/sites.py`), their reports (`hub/site_reports.py`) and publisher evaluations
+  (`hub/evaluations.py`) is one statement under the registry's lock: its opening, named reads
+  (`hub/opening.py`: `Opening`, `found_in`; on a reader the same reads run one by one, so a check
+  made before the lock reads what its session reads again), checks in Python, then one write sent
+  with its `COMMIT`. (0) First, from the unchanged code, a scenario over every site through its
+  branches (namespaces made, refused and retyped; tokens past their caps; keys added, refused and
+  revoked; versions published, counter-signed or not, one refused under the lock with its archive
+  dropped and one whose archive a purge took first; claims made, refused, approved and decided
+  twice; reviews, recalls, a deletion; sites registered, verified, refused and closed, their keys
+  added and revoked; tickets issued, replayed, corrected and withdrawn, with the nonces'
+  housekeeping; reports accepted; evaluations published, sent again and superseded), on a fixed
+  clock with every draw seeded, its tables dumped and held to what that code wrote
+  (`tests/test_registry_rows.py`, `tests/fixtures/registry_rows/`, both databases, its own
+  commit): the converted path matches it byte for byte, rows, events, chain hashes and
+  signatures. (1) The lock's baselines, rewritten from a whole run on Postgres:
+  `decide_claim` 17, `accept_submission` 16, `request_ticket` 16, `publish` 13, `countersign`
+  13, `publish_evaluation` 13, `withdraw_ticket` 10, `claim` 9, `add_site_key` 8, `add_key` 7,
+  `delete` 7, `recall` 6, `revoke_key` 6, `revoke_site_key` 6, `create_namespace` 5,
+  `mint_token` 5, `review` 5, `revoke_token` 5, `close_site` 5, `decide_site` 5,
+  `register_site` 5, `set_publisher_type` 4, each to 1 (`purge_archives` was 1 already); none is
+  listed in `LOCK_EXEMPTIONS`. `request_ticket` keeps its two sessions (the nonce spent whatever
+  follows, then the ticket), each at 1. Each site's largest statement now carries its opening's
+  reads with its writes, so its parameters rose (7 to 36 at most, `decide_claim`) and its rows
+  (2 to 13 at most); its bytes fell at every site but `publish` (10,200 to 10,995: its one
+  statement carries the opening's five reads beside the version's row, the largest of the old
+  thirteen alone) and `close_site` (475 to 478). `JobStore._finish`'s bytes moved 50,436 to
+  50,419 with no change of code (the largest report a run saves). (2) The chain hashes each row
+  as its write lays it out (`record_event(stored=(kind, row))`, checked against the table's
+  columns as the schema makes them, `COLUMNS`), never read back after the write; an update's
+  row is the opening's `SELECT *` with the change applied. Section 2.4's property test
+  (`tests/test_registry_row_projection.py`): for each of the 16 kinds on SQLite and on Postgres,
+  every projection the scenario's sessions lay out equals `SELECT *` of its row after the
+  commit (`_row_sha`), read on a connection of its own, and the columns the database gives back
+  are `COLUMNS`, in order; free text of every class of character but a surrogate and NUL
+  (Hypothesis, 25 draws a database) is stored as laid out; `verify` passes after each. No kind
+  needed an exemption; no kind names `hub_archives`. The openings lock no row: every table they
+  read is written only under the registry's lock, but `hub_archives` (an insert that does
+  nothing on a conflict, before the lock), `hub_site_nonces` (below), `hub_token_use`, the rate
+  buckets and the idempotency keys, none of which a converted site updates from what it read.
+  (3) A site record's old nonces leave the lock: forgotten after the session that spent one
+  (`request_ticket`, `withdraw_ticket`), in an unchained transaction that takes `FORGET_BATCH`
+  (1,000) of them `FOR UPDATE SKIP LOCKED` and deletes them by key in one write sent with its
+  `COMMIT` (section 2.5). Before, each such session deleted every old nonce under the lock; the
+  rows differ only while more than 1,000 are old at once, and the next session forgets the next
+  1,000. `hub_site_nonces` is listed in `BOTH_WAYS` as (d), with its case
+  (`test_a_stopped_forgetting_of_nonces_holds_no_key_a_spent_nonce_waits_for`: the forgetting
+  process stopped once its delete and its `COMMIT` left; a nonce of the same key spent under the
+  lock, and B's chained write, each within a statement's bound). (4) What stays under the lock
+  as CPU (section 2.6), measured on this Mac: a counter-signature is 54 µs (Ed25519, 2,000
+  signatures), and the check `countersign` and `decide_claim` make of each version they sign
+  (`_not_genuine`: the archive hashed and its signature verified) about 1.0 ms for the demo
+  agent's 22,979-byte archive, both once a version listed; the waiting versions' archives come
+  in the opening (`_WAITING`, joined with `hub_archives`). (5) Round trips: no baseline names
+  these sites, and `MENDARI_ROUND_TRIPS=update`, direct and through PgBouncer, wrote no change.
+  (6) The simulator's committed seeds were run again on both databases (the whole runs on
+  Postgres, `tests/test_simulator*.py` alone on SQLite): every seed still makes its run (no
+  seed moved). No mark changes: no table, event or payload key changed.
 
 ### Batch 7: the opens, and the ratchet held to 1
 
