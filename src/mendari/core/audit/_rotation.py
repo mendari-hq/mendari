@@ -134,14 +134,14 @@ class _Rotation(_Chain):
             )
         if not self.protected:
             raise MendariError("this database was never kept under PHI mode hash or encrypt")
-        # Whether the key was retired, and the target's row, locked (ADR-0038, point 5,
-        # release N: `NOWAIT` under the chain's lock), in the opening; the target set as the
-        # session's last step, sent with its COMMIT.
+        # An unchained transaction (ADR-0038, point 5, release N+1): whether the key was
+        # retired, and the target's row, locked, in the opening; the target set as its last
+        # step, sent with its COMMIT.
         reads = [
             Read("SELECT name FROM settings WHERE name = ?", (RETIRED + to,)),
             Read("SELECT value FROM settings WHERE name = ?", (ROTATION_TARGET,), lock=True),
         ]
-        with self._db.session(exclusive=True, reads=reads) as db:
+        with self._db.unchained(reads) as db:
             retired, _target = db.found
             if retired:
                 raise MendariError(

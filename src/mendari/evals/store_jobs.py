@@ -470,7 +470,7 @@ class JobStore:
         the time for one case adds how long a case may take (`short_s`)."""
         claim, now, claimed = uuid.uuid4().hex, engine_clock.utc_now(), engine_clock.monotonic()
         ends = self.clock() + SLICE_REQUEST_S  # the slice's own time, on the job's clock
-        with self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db:
+        with self.store._db.unchained([_locked(org, job_id)]) as db:
             row = _found(db)
             if row["state"] not in (QUEUED, RUNNING):
                 return self._shown(row)
@@ -702,7 +702,12 @@ class JobStore:
         Mendari's own waits held the slice (a machine too loaded to run it). Where `pause` is set
         (the slice dropped a case with paid calls), `claim` is updated to `pause` atomically as
         `claimed_until` is cleared, leaving no window for an unconfirmed caller."""
-        with self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db:
+        # Its waits, each given its share of the slice's time left (`after`): the job's row in
+        # the opening, then each of the organization's `usage_ledger` rows (one a provider type
+        # its calls used), which its COMMIT trip's upsert may wait for behind another writer of
+        # it (`add_usage`, a report's).
+        after = sum(1 for metered in usage.values() if metered.calls)  # `usage_rows`' rows
+        with self.store._db.unchained([_locked(org, job_id)], after=after) as db:
             row = _found(db)
             used = usage_insert(org, "evaluation", usage)
             # What its calls used, and its cases, sent with its COMMIT in its last round trip.
@@ -737,7 +742,7 @@ class JobStore:
         with (
             suppress(Unavailable),
             last_step(),
-            self.store._db.session(exclusive=True, reads=[read]) as db,
+            self.store._db.unchained([read]) as db,
         ):
             (rows,) = db.found
             if rows and rows[0]["claim"] == claim:
@@ -972,7 +977,7 @@ class JobStore:
         the claim held the slice for its whole time."""
         with (
             last_step(),
-            self.store._db.session(exclusive=True, reads=[_locked(org, job_id)]) as db,
+            self.store._db.unchained([_locked(org, job_id)]) as db,
         ):
             row = _found(db)
             if claim is None:
@@ -1072,12 +1077,13 @@ class JobStore:
 
 
 def _locked(org: str, job_id: str) -> Read:
-    """A job's row, read in its session's opening and locked there (ADR-0038, point 5, release
-    N): under the chain's lock `FOR UPDATE NOWAIT`, so a row another transaction holds ends the
-    session at once (`StoreBusy("row")`) and never makes it wait while it holds the chain's
-    lock. Its writes are then the session's last step, sent with its `COMMIT`, each but the
-    report's conditioned on the claim it read (a claim's predicate): the unchained session's
-    shape, which batch 3b's release takes out of the chain's lock."""
+    """A job's row, read in its session's opening and locked there (ADR-0038, point 5). Under
+    the chain's lock (`create`, the report's `_finish`) `FOR UPDATE NOWAIT`, so a row another
+    transaction holds ends the session at once (`StoreBusy("row")`) and never makes it wait
+    while it holds the chain's lock; in the unchained transactions of a slice (`advance`,
+    `_keep`, `_release`, `_fail`, release N+1) waited for, the lock's bound at most. Its writes
+    are then the session's last step, sent with its `COMMIT`, each but the report's
+    conditioned on the claim it read (a claim's predicate)."""
     return Read("SELECT * FROM store_jobs WHERE id = ? AND org = ?", (job_id, org), lock=True)
 
 

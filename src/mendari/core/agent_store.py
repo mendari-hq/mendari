@@ -72,6 +72,7 @@ from mendari.core.db import (
     Write,
     read_back,
     repeatable,
+    retried_alone,
 )
 from mendari.core.origin import Origin
 from mendari.errors import HubError, MendariError, StoreBusy, Unavailable
@@ -1068,41 +1069,56 @@ class AgentStore:
         if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
             raise StoreError("sha256 is 64 lower-case hexadecimal digits")
         stale = (clock.utc_now() - timedelta(days=1)).isoformat()
-        # The uploads left a day (at most `STALE_BATCH` a call), their parts, and the
-        # organization's uploads under way, in the opening, the rows it removes locked there
-        # (ADR-0038, point 5, release N); its writes its last step, sent with its COMMIT.
-        left = f"SELECT id FROM store_uploads WHERE created_at < ? ORDER BY id LIMIT {STALE_BATCH}"
+        # Under the chain's lock in this release (0.4.1), as in 0.4.0, so that no 0.4.0 beside
+        # it counts the organization's uploads at once; and alone with them (`alone`: their
+        # count is over rows no row lock holds), the name's lock tried, never waited for, under
+        # the chain's, for the release after it, whose unchained transaction takes it without
+        # the chain's lock (notes/plans/e3-completion.md, batch 3c). In the opening the uploads
+        # left a day (at most `STALE_BATCH` a call), locked, and the organization's uploads
+        # under way; then the parts of exactly the uploads it locked (one order: the
+        # organization, its uploads, their parts); its writes its last step, sent with COMMIT.
         reads = [
-            Read(left, (stale,), lock=True),
             Read(
-                f"SELECT upload_id, n FROM store_upload_parts WHERE upload_id IN ({left})",
+                "SELECT id FROM store_uploads WHERE created_at < ? "
+                f"ORDER BY id LIMIT {STALE_BATCH}",
                 (stale,),
                 lock=True,
+                # Passed over when held: a client still sending parts to its own stale upload
+                # holds that row, and must not keep every organization's new upload retrying.
+                skip=True,
             ),
             Read(
                 "SELECT COUNT(*) AS n FROM store_uploads WHERE org = ? AND created_at >= ?",
                 (org, stale),
             ),
         ]
-        with self.store._db.session(exclusive=True, reads=reads) as db:
-            dropped, parts, pending = db.found
-            if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
-                raise StoreError(
-                    f"this organization has {MAX_PENDING_UPLOADS} uploads under way: finish one",
-                    429,
+        alone = f"store_uploads:{org}"
+
+        def begun() -> tuple[str, str]:
+            with self.store._db.session(exclusive=True, reads=reads, alone=alone) as db:
+                dropped, pending = db.found
+                if int(pending[0]["n"]) >= MAX_PENDING_UPLOADS:
+                    raise StoreError(
+                        f"this organization has {MAX_PENDING_UPLOADS} uploads under way: "
+                        "finish one",
+                        429,
+                    )
+                parts = _parts_of(db, dropped)
+                upload_id, now = str(uuid.uuid4()), _now()
+                db.commit_with(
+                    [
+                        *_dropped(dropped, parts),
+                        Insert(
+                            "store_uploads",
+                            ("id", "org", "created_by", "size", "sha256", "created_at"),
+                            ((upload_id, org, by, size, sha256, now),),
+                        ),
+                    ],
+                    "",
                 )
-            upload_id, now = str(uuid.uuid4()), _now()
-            db.commit_with(
-                [
-                    *_dropped(dropped, parts),
-                    Insert(
-                        "store_uploads",
-                        ("id", "org", "created_by", "size", "sha256", "created_at"),
-                        ((upload_id, org, by, size, sha256, now),),
-                    ),
-                ],
-                "",
-            )
+            return upload_id, now
+
+        upload_id, now = retried_alone(self.store._db, begun)
         return {"upload": upload_id, "size": size, "sha256": sha256, "created_at": now}
 
     def _upload(self, db: Any, org: str, upload_id: str) -> Any:
@@ -1121,9 +1137,11 @@ class AgentStore:
             raise StoreError(f"a part's number is 0 to {MAX_PARTS - 1}")
         if not data:
             raise StoreError("a part holds at least one byte")
-        # The upload's row locked first (the parent, then its parts: one order), so the parts'
-        # size read after it is the size its write adds to: no other part of it is written
-        # meanwhile (ADR-0038, point 5, release N: under the chain's lock, `NOWAIT`).
+        # An unchained transaction (ADR-0038, point 5, release N+1): the upload's row locked
+        # first (the parent, then its parts: one order), so the parts' size read after it is
+        # the size its write adds to: no other part of it is written meanwhile. Release N took
+        # the same row `NOWAIT` under the chain's lock; this one waits for it, the lock's bound
+        # at most, and holds no lock of the chain's.
         reads = [
             Read(
                 "SELECT id, size, sha256 FROM store_uploads WHERE id = ? AND org = ?",
@@ -1136,7 +1154,7 @@ class AgentStore:
                 (upload_id, n),
             ),
         ]
-        with self.store._db.session(exclusive=True, reads=reads) as db:
+        with self.store._db.unchained(reads) as db:
             found, others = db.found
             if not found:
                 raise StoreError("no such upload under way in this organization", 404)
@@ -1188,7 +1206,9 @@ class AgentStore:
                 lock=True,
             ),
         ]
-        with self.store._db.session(exclusive=True, reads=reads) as db:
+        # An unchained transaction (ADR-0038, point 5, release N+1): the upload, then its
+        # parts, locked in the opening, and removed by key with its COMMIT.
+        with self.store._db.unchained(reads) as db:
             found, parts = db.found
             if found:
                 db.commit_with(_dropped(found, parts), "")
@@ -1736,48 +1756,79 @@ class OrgPins:
 
     def __init__(self, store: AuditStore, org: str, by: str) -> None:
         self.store, self.org, self.by = store, _org(org), _actor(by)
+        # What the last `read` found, by registry and name: what a `write` after it changes, and
+        # refuses to change where another writer changed it since (None: nothing read yet).
+        self._seen: dict[tuple[str, str], Any] | None = None
 
     def read(self) -> dict[str, Any]:
         with self.store._db.session(exclusive=False) as db:
             rows = db.all("SELECT registry, name, value FROM store_pins WHERE org = ?", (self.org,))
+        self._seen = _pins_found(rows)
         pins: dict[str, Any] = {}
-        for row in rows:
-            pins.setdefault(str(row["registry"]), {})[str(row["name"])] = json.loads(row["value"])
+        for (registry, name), value in self._seen.items():
+            pins.setdefault(registry, {})[name] = value
         return pins
 
     def write(self, pins: Mapping[str, Any]) -> None:
-        held = self.read()
-        changed = [
-            (str(registry), str(name), _canonical(value))
+        """Keep `pins` (`Pins.write`: every registry's, whole), writing what changed since the
+        last `read`, as a compare-and-set: the caller made its change from what it read, so a
+        pin another writer changed since (another pull for this organization at once, accepting
+        another key or pinning on first use) refuses the write whole (`StoreBusy("row")`,
+        nothing written: the pull is sent again and checks against the pins as they now are),
+        never merged into a list or overwritten. One unchained transaction (ADR-0038, point
+        5, release N+1), alone with the organization's pins (`alone`: a pin not yet written has
+        no row to lock) and their rows locked, its write sent with its COMMIT. A write with no
+        read before it changes the pins as they are."""
+        wanted = {
+            (str(registry), str(name)): value
             for registry, names in pins.items()
             for name, value in dict(names).items()
-            if held.get(registry, {}).get(name) != value
-        ]
-        if not changed:
+        }
+        if self._seen is None:
+            self.read()
+        base = self._seen
+        assert base is not None  # `read` sets it
+        if all(base.get(key) == value for key, value in wanted.items()):
             return
-        now = _now()
-        # The organization's pins locked in the opening (ADR-0038, point 5, release N), and
-        # what changed written as one upsert, sent with the session's COMMIT.
         held_rows = Read(
-            "SELECT registry, name FROM store_pins WHERE org = ?", (self.org,), lock=True
+            "SELECT registry, name, value FROM store_pins WHERE org = ?", (self.org,), lock=True
         )
-        with repeatable(), self.store._db.session(exclusive=True, reads=[held_rows]) as db:
-            db.commit_with(
-                [
-                    Insert(
-                        "store_pins",
-                        ("org", "registry", "name", "value", "pinned_by", "pinned_at"),
-                        tuple(
-                            (self.org, registry, name, value, self.by, now)
-                            for registry, name, value in changed
-                        ),
-                        "ON CONFLICT (org, registry, name) DO UPDATE SET "
-                        "value = excluded.value, pinned_by = excluded.pinned_by, "
-                        "pinned_at = excluded.pinned_at",
-                    )
-                ],
-                "",
-            )
+        now = _now()
+        with (
+            repeatable(),
+            self.store._db.unchained([held_rows], alone=f"store_pins:{self.org}") as db,
+        ):
+            (rows,) = db.found
+            stored = _pins_found(rows)
+            changed = [key for key, value in wanted.items() if stored.get(key) != value]
+            if any(stored.get(key) != base.get(key) for key in changed):
+                raise StoreBusy(
+                    "row",
+                    "this organization's pinned keys changed while they were checked",
+                )
+            if changed:
+                db.commit_with(
+                    [
+                        Insert(
+                            "store_pins",
+                            ("org", "registry", "name", "value", "pinned_by", "pinned_at"),
+                            tuple(
+                                (self.org, *key, _canonical(wanted[key]), self.by, now)
+                                for key in changed
+                            ),
+                            "ON CONFLICT (org, registry, name) DO UPDATE SET "
+                            "value = excluded.value, pinned_by = excluded.pinned_by, "
+                            "pinned_at = excluded.pinned_at",
+                        )
+                    ],
+                    "",
+                )
+        self._seen = {**stored, **{key: wanted[key] for key in changed}}
+
+
+def _pins_found(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], Any]:
+    """An organization's pins as `store_pins` holds them, by registry and name."""
+    return {(str(row["registry"]), str(row["name"])): json.loads(row["value"]) for row in rows}
 
 
 class _FilesGone(Exception):
@@ -1862,6 +1913,27 @@ def _refused_quota(used: list[dict[str, Any]], metric: str) -> None:
     _, what = _DAILY[metric]
     if used and int(used[0]["n"] or 0) >= quota:
         raise StoreError(f"this organization has added its {quota} {what} for today", 429)
+
+
+def _parts_of(db: Any, uploads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The parts of exactly `uploads` (rows the session's opening locked, by their `id`),
+    locked after their uploads (one order: an upload, then its parts; `NOWAIT` under the
+    chain's lock, which no other writer of them waits behind, since each locks the upload
+    first). Keyed on those ids, never on a read of its own of which uploads are left: a read
+    that chose them again could, in another snapshot, name other uploads than the ones locked,
+    and drop their parts and not them."""
+    if not uploads:
+        return []
+    ids = tuple(str(row["id"]) for row in uploads)
+    marks = ", ".join("?" for _ in ids)
+    locked = " FOR UPDATE NOWAIT" if db.kind == "postgres" else ""
+    return [
+        dict(row)
+        for row in db.all(
+            f"SELECT upload_id, n FROM store_upload_parts WHERE upload_id IN ({marks}){locked}",
+            ids,
+        )
+    ]
 
 
 def _dropped(uploads: list[dict[str, Any]], parts: list[dict[str, Any]]) -> list[Delete]:

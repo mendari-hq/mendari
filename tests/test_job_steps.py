@@ -235,16 +235,17 @@ def test_a_claim_a_busy_store_refused_takes_nothing_and_the_next_call_has_the_sl
     wanted = _ledger(world, made.to_its_end(made.a_job())["report_id"])
     job_id = made.a_job()
     backend = made.jobs.store._db
-    session, opened = backend.session, [0]
+    unchained, opened = backend.unchained, [0]
 
     def busy_first(*args: Any, **kwargs: Any) -> Any:
         opened[0] += 1
-        if opened[0] == 1:  # the claim: the call's first session, under the chain's lock
-            assert kwargs["exclusive"] is True and kwargs["reads"]  # its row, locked
+        if opened[0] == 1:  # the claim: the call's first unchained transaction (batch 3b)
+            (reads,) = args
+            assert [read.lock for read in reads] == [True]  # its row, locked
             raise StoreBusy("lock")
-        return session(*args, **kwargs)
+        return unchained(*args, **kwargs)
 
-    monkeypatch.setattr(backend, "session", busy_first)
+    monkeypatch.setattr(backend, "unchained", busy_first)
     with pytest.raises(StoreBusy):
         made.advance(job_id)
     row = made.row(job_id)
@@ -878,11 +879,10 @@ def test_a_job_with_every_case_kept_goes_straight_to_its_report(
     monkeypatch.setattr(JobStore, "_slice", lambda *args, **kwargs: sliced.append(1))
     writes: list[tuple[str, ...]] = []
     backend = made.jobs.store._db
-    session = backend.session
 
     @contextmanager
-    def watched(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        with session(*args, **kwargs) as db:
+    def watching(opened: Any) -> Iterator[Any]:
+        with opened as db:
             run, send = db.all, db.commit_with
 
             def seen(sql: str, params: Any = ()) -> Any:
@@ -901,7 +901,10 @@ def test_a_job_with_every_case_kept_goes_straight_to_its_report(
             db.all, db.commit_with = seen, sent
             yield db
 
-    monkeypatch.setattr(backend, "session", watched)
+    # A job's claim is an unchained transaction (batch 3b), its report an exclusive session.
+    session, unchained = backend.session, backend.unchained
+    monkeypatch.setattr(backend, "session", lambda *a, **k: watching(session(*a, **k)))
+    monkeypatch.setattr(backend, "unchained", lambda *a, **k: watching(unchained(*a, **k)))
     done = made.advance(job_id)
     assert done["state"] == "done" and done["report_id"]
     assert not sliced and made.built == built  # no slice, and nothing built to decide with

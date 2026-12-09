@@ -35,8 +35,8 @@ from mendari.core.audit._schema import (
     STORE_VERSION_COLUMNS,
     SUBJECT_TABLES,
 )
-from mendari.core.db import Insert, Read, Update
 from mendari.core.db import Session as _Session
+from mendari.core.db import Update, retried_alone
 from mendari.core.phi import token_key
 from mendari.errors import MendariError, Unavailable
 
@@ -171,20 +171,15 @@ class _Verification(_Notes):
             from mendari.core import checkpoint
 
             statement = checkpoint.sign(last["hash"], clock.today(), signer)
-            # The day's row read in the session's opening, locked (ADR-0038, point 5, release
-            # N: `NOWAIT` under the chain's lock); its write the session's last step.
-            day = statement["date"]
-            held = Read(
-                "SELECT statement FROM checkpoint_statements WHERE day = ?", (day,), lock=True
-            )
-            with self._db.session(exclusive=True, reads=[held]) as db:
-                stored = _keep_statement(db, statement, int(last["seq"]))
-            if stored is None:  # another session kept the day's row after this one's opening
-                with self._db.session(exclusive=False) as db:
-                    row = db.one(
-                        "SELECT statement FROM checkpoint_statements WHERE day = ?", (day,)
-                    )
-                stored = None if row is None else json.loads(row["statement"])
+            # Under the chain's lock in this release (0.4.1), as in 0.4.0, whose session keeping
+            # the day's row holds the chain's lock and would wait, holding it, for a row this
+            # one held uncommitted outside it; and alone with the day (`alone`, tried, never
+            # waited for, under the chain's lock), which the release after it takes in its
+            # unchained transaction before its insert (notes/plans/e3-completion.md, batch 3c):
+            # the day's row inserted where it has none, then read locked, then replaced where
+            # another key signed it, none of them waiting for a lock.
+            seq = int(last["seq"])
+            stored = retried_alone(self._db, lambda: self._keep_day(statement, seq))
             # What the day's row holds must be this key's statement for today: anything else
             # was put there by someone with the database, and is never published as signed.
             refused = checkpoint.problem(stored, signer.public_key())
@@ -193,6 +188,12 @@ class _Verification(_Notes):
             signed = dict(stored) if refused is None and isinstance(stored, dict) else None
         checked = {**status, "recorded": recorded, "signed": signed}
         return checked if refused is None else {**checked, "statement_refused": refused}
+
+    def _keep_day(self, statement: dict[str, Any], seq: int) -> Any:
+        """The day's signed statement kept (`_keep_statement`), alone with its day."""
+        alone = f"checkpoint_statements:{statement['date']}"
+        with self._db.session(exclusive=True, reads=[], alone=alone) as db:
+            return _keep_statement(db, statement, seq)
 
     def statements(self, *, until: str, limit: int = 7) -> list[dict[str, Any]]:
         """The newest signed checkpoint statements (LP-21k) of the days up to `until` (an ISO
@@ -1001,28 +1002,26 @@ def _checkpoints(db: _Session) -> list[dict[str, Any]]:
 
 
 def _keep_statement(db: _Session, statement: dict[str, Any], seq: int) -> Any:
-    """Keep `statement` as its day's, once (LP-21k), in a session whose opening read the day's
-    row (`db.found`), as its last step, sent with its COMMIT: the row inserted where the day has
-    none (`DO NOTHING`, its count returned), or its statement replaced where it was signed
-    earlier that day with another key (the key was rotated since). What the day's row holds
-    after it; None where another session inserted the day's row meanwhile (read it after)."""
-    (rows,) = db.found
+    """Keep `statement` as its day's (LP-21k), in a session alone with the day (under the
+    chain's lock in 0.4.1, notes/plans/e3-completion.md, batch 3c), in three steps (section
+    2.5): the day's row inserted where the day has none (`ON CONFLICT (day) DO NOTHING`), then
+    read locked (`FOR UPDATE NOWAIT` on Postgres: alone with the day, no other session holds
+    it; SQLite's transaction holds the database already), then its statement replaced where it
+    was signed that day with another key (the key was rotated since, or two signers kept the
+    day one after the other: the one that runs second keeps it), sent with the `COMMIT`. What
+    the day's row holds after it."""
     day, kept = statement["date"], _canonical(statement)
-    if rows:
-        stored = json.loads(rows[0]["statement"])
-        if not isinstance(stored, dict) or stored.get("key_id") == statement["key_id"]:
-            return stored
-        update = Update(
-            "checkpoint_statements", ("day",), ("seq", "statement"), ((day, seq, kept),)
-        )
-        db.commit_with([update], "")
-        return statement
-    insert = Insert(
-        "checkpoint_statements",
-        ("day", "seq", "statement"),
-        ((day, seq, kept),),
+    db.all(
+        "INSERT INTO checkpoint_statements (day, seq, statement) VALUES (?, ?, ?) "
         "ON CONFLICT (day) DO NOTHING",
-        guard=True,
+        (day, seq, kept),
     )
-    db.commit_with([insert], "")
-    return None if db.fenced else statement
+    locked = " FOR UPDATE NOWAIT" if db.kind == "postgres" else ""
+    row = db.one(f"SELECT statement FROM checkpoint_statements WHERE day = ?{locked}", (day,))
+    stored = None if row is None else json.loads(row["statement"])
+    if not isinstance(stored, dict) or stored.get("key_id") == statement["key_id"]:
+        db.commit_with([], "")
+        return stored
+    update = Update("checkpoint_statements", ("day",), ("seq", "statement"), ((day, seq, kept),))
+    db.commit_with([update], "")
+    return statement

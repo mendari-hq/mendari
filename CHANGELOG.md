@@ -6,6 +6,33 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
+## 0.4.1
+
+- **The writes that chain nothing leave the chain's lock** (E3 batch 3b, release N+1 of
+  [ADR-0038](docs/decisions/ADR-0038-one-statement-under-the-chains-lock.md)'s rollout,
+  notes/plans/e3-completion.md section 2.5): an upload's parts and end, an organization's
+  pinned keys, an evaluation job's slice (its claim, its cases kept, its claim given back, its
+  failure) and a PHI rotation's target each run in one unchained transaction on the
+  `unchained` pool (on SQLite one `BEGIN IMMEDIATE`), their rows locked in its opening and
+  waited for (the lock's bound at most, `MENDARI_DB_LOCK_WAIT_S`), never the chain's lock: an
+  upload's bytes on the wire and a job's whole ledger no longer hold every organization's
+  chained writes behind them. An upload's start and the day's signed checkpoint keep the
+  chain's lock in this release, as in 0.4.0, so that with both releases serving during a
+  rolling deploy an organization's bound of uploads under way is never passed and neither
+  release waits for the other holding the chain's lock; they move out of it in a later release,
+  which will need no 0.4.0 serving beside it. No mark rises. **An install skips no release
+  across 0.4.0 to this one while it serves:** a release older than 0.4.0 must not run beside it
+  ([Upgrades](docs/operations/upgrades.md), "Across the release that adds the row locks").
+- **Two signers of a new day's checkpoint at once both sign it** (a checkpoint key rotated while
+  the cron and `mendari checkpoint` run): the day's row is inserted where it has none, then read
+  locked, then replaced where another key signed it, so the second's statement is kept and
+  neither reports a broken chain. **A new upload drops only the parts of the stale uploads it
+  drops:** their parts are read by exactly the uploads it locked, and a stale upload a client
+  still sends parts to is passed over (left for a later call), never a refusal of every
+  organization's new upload. **Two pulls that change one organization's pinned keys at once** no
+  longer lose one of them: a pull whose pins another changed since it read them is answered
+  `503` (try again), and checks against the pins as they now are.
+
 ## 0.4.0
 
 The engineering program's waves E3 and E4 so far: the chain's lock held for one statement

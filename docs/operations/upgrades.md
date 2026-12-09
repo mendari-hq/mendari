@@ -128,16 +128,29 @@ again. Across a mark, promote the new release whole: a Rolling Release or a stag
 keeps the older deployment serving part of production on a database it cannot open once the
 new one has migrated it.
 
-### Across the release that adds the row locks, and the one after
+### Across the release that adds the row locks (0.4.0), and the one after (0.4.1)
 
-The release with this note (0.4.0) also raises the marks, so crossing into it stops every
-engine anyway. In it, every write the next release moves out of the chain's lock (an upload's
-parts, an evaluation job's slice) also takes its row's lock and checks its claim or size where
-it writes, still under the chain's lock. The next release
-drops the chain's lock for those writes and relies on the row locks this one takes. So a
-rolling deploy runs only a release beside the one just before it: **do not skip this release
-while the engine serves**, from a release before it straight to the one after. Stop every
-engine first (as across a mark) if you must skip it.
+0.4.0 also raises the marks, so crossing into it stops every engine anyway. In it, every write
+0.4.1 moves out of the chain's lock (an upload's parts and its end, an evaluation job's slice,
+an organization's pinned keys, a PHI rotation's target) also takes its row's lock and checks its
+claim or size where it writes, still under the chain's lock. 0.4.1 drops the chain's lock for
+those writes and relies on the row locks 0.4.0 takes: no mark rises, so the two run side by side
+through a rolling deploy, each 0.4.0 write that meets a row a 0.4.1 write holds refused at once
+and tried again, never kept waiting with the chain's lock held. So a rolling deploy runs only a
+release beside the one just before it: **an install skips no release across 0.4.0 to 0.4.1 while
+it serves**: a release older than 0.4.0 must not run beside 0.4.1. The marks do not exclude it
+while it runs: an engine older than 0.4.0 is fenced only at its next chained write or readiness
+check once the database is migrated (below), and until then its writes that chain nothing (an
+upload's parts, a job's slice) go on, taking none of the row locks 0.4.1 relies on. Stopping
+every engine before migrating across a mark is what excludes it: do that (as across any mark),
+and if you must skip 0.4.0, stop every engine before 0.4.1 starts.
+
+Two writes keep the chain's lock in 0.4.1 for this overlap: an upload's start, which counts an
+organization's archives under way in parts (three at most), and the day's signed checkpoint.
+Both releases take the chain's lock for them, so the count holds with both serving (no upload
+past it) and neither waits for the other with the chain's lock held. They leave the lock in a
+later release, which runs beside 0.4.1 only: no 0.4.0 may serve beside it, as no release older
+than 0.4.0 may serve beside 0.4.1.
 
 ## An engine fenced while it runs
 

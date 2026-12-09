@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2 and 0.3.3, installed from PyPI,
-against this tree on one database, SQLite and Postgres (ADR-0028, point 5): what the database
+"""The released 0.1.2, 0.2.0, 0.2.1, 0.2.2, 0.3.0, 0.3.1, 0.3.2, 0.3.3 and 0.4.0, installed from
+PyPI, against this tree on one database, SQLite and Postgres (ADR-0028, point 5): what the database
 accepts from a release at an older mark once this tree has moved it forward, and that a release
 at this tree's mark shares it with this tree. `uv run pytest -m older`: they need the network the
 first time and take minutes, so they are kept out of the default run, and CI runs them in a job
@@ -24,8 +24,8 @@ A release at an older mark (0.1.2 and 0.2.0 write `mendari-engine/1`, 0.2.1 and 
 - **A newer engine and an older store.** This tree writes nothing to a database an older
   release made until the named migration has run, and writes once it has.
 
-A release at this tree's mark (`AT_THIS_MARK`; none yet: the first to write
-`mendari-engine/4` will be, ADR-0037):
+A release at this tree's mark (`AT_THIS_MARK`: 0.4.0, the first to write `mendari-engine/4`,
+ADR-0037):
 
 - **Both ways.** This tree's named step finds nothing to do on a database the release made and
   writes nothing, and the two then write to it in turn, as an upgrade that rolls out and a
@@ -33,6 +33,13 @@ A release at this tree's mark (`AT_THIS_MARK`; none yet: the first to write
   tree. Each decides, resolves a review the other left and asks for an action on it; the
   release started again after this tree has written opens the database and decides; the chain
   verifies with both.
+- **Release N beside N+1** (notes/plans/e3-completion.md, section 2.5, "Rollout"; Postgres):
+  0.4.0 takes the rows of the sites this tree moved out of the chain's lock (batch 3b)
+  `NOWAIT` under it. This tree holds an upload's row in `add_part` and a job's in `_keep` and
+  `_release`: 0.4.0's writes of them are refused at once, another organization's chained writes
+  of both finish as with nothing held, the declared size is never passed, and no slice is kept
+  after its claim was given back. Both begin uploads for one organization under the chain's
+  lock (batch 3c): at once, they never pass its bound of uploads under way.
 
 The database is moved forward by `tests/support/older.py`'s `step`: this tree's own way
 (`bring_to_current`), or, with `MENDARI_OLDER_STEP=mark`, the marks raised by hand, as the
@@ -43,19 +50,33 @@ messages decided on are synthetic."""
 
 from __future__ import annotations
 
+import base64
 import functools
+import hashlib
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 
 from mendari import AuditStore, Decision, load_agent
+from mendari.core import failpoints
+from mendari.core.agent_store import MAX_PENDING_UPLOADS, AgentStore, StoreError
 from mendari.core.audit import ENGINE_SCHEMA
 from mendari.core.spec import Outcome
+from mendari.evals import store_jobs
+from mendari.evals.store_jobs import JobStore
 from tests.conftest import DEMO_AGENT_DIR, TRIAGE_DIR, message, releasing
 from tests.support.older import (
     DEMO_AGENT,
     RELEASES,
+    STEP_SECONDS,
     Evidence,
     Installed,
     OlderEngine,
@@ -74,7 +95,9 @@ from tests.support.older import (
     step,
     verify_with_current,
 )
+from tests.support.timing import time_bound
 from tests.test_held_texts import LETTER, held, writing
+from tests.test_unchained_sites import chain_waiters, waiters
 
 pytestmark = pytest.mark.older
 
@@ -549,3 +572,453 @@ def test_a_running_server_at_this_trees_mark_keeps_writing_beside_this_tree(
         and after.events > joined.events
         and verified.get("ok") is True
     ), f"{version}'s server beside this tree on one database:\n{evidence}"
+
+
+# -- release N beside release N+1: the eight sites out of the chain's lock (batch 3b) --------------
+
+# Release N of the plan's section 2.5 (notes/plans/e3-completion.md, "Rollout"): its sites lock
+# their rows `FOR UPDATE NOWAIT` under the chain's lock; this tree, N+1, takes them in unchained
+# transactions that wait for them.
+RELEASE_N = "0.4.0"
+SIDE_ORG, OTHER_ORG = "org-side", "org-other"
+SIZE = 10  # an upload's declared size: two parts of 6 bytes cannot both be kept
+# What one statement and its round trip may take here, on a loaded machine, and the lock's bound.
+STATEMENT_S = time_bound(1.5)
+LOCK_S = 5.0
+# How long release N's slice holds its job's row, in the case where N+1 waits for it: room to
+# see the wait, well inside the lock's bound N+1 waits for.
+N_HOLD_S = 1.5
+
+
+def until(seen: Callable[[], bool], seconds: float = LOCK_S) -> bool:
+    """Whether `seen` came true within `seconds`, asked every 10 ms."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if seen():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def row_locks_held(url: str, table: str) -> int:
+    """Backends holding row locks on `table` (`FOR UPDATE`: a `RowShareLock` on the table,
+    granted) of the url's schema: a session of a release that locked one of its rows."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            "SELECT count(DISTINCT pid) FROM pg_locks WHERE relation = to_regclass(%s) "
+            "AND mode = 'RowShareLock' AND granted",
+            (table,),
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+@contextmanager
+def paused_at_commit(work: Callable[[], Any]) -> Iterator[list[Any]]:
+    """`work` run on a thread of its own and held where its write and its `COMMIT` are about to
+    leave (the fail point `db.commit.before`, installed in that thread's context only): its row
+    locks taken and held for the block. Let go as the block ends; what it answered (or raised)
+    is in the list then."""
+    reached, go = threading.Event(), threading.Event()
+    ended: list[Any] = []
+
+    def hold(name: str, context: Any) -> None:
+        reached.set()
+        assert go.wait(STEP_SECONDS), "never let go"
+
+    def run() -> None:
+        with failpoints.install({"db.commit.before": hold}):
+            try:
+                ended.append(work())
+            except Exception as error:
+                ended.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        assert reached.wait(STEP_SECONDS), ended
+        yield ended
+    finally:
+        go.set()
+        thread.join(STEP_SECONDS)
+    assert ended, "the held work never ended"
+
+
+def timed_step(engine: OlderEngine, op: str, **arguments: Any) -> tuple[Reply, float]:
+    started = time.monotonic()
+    reply = engine.step(op, **arguments)
+    return reply, time.monotonic() - started
+
+
+def parts_kept(store: AuditStore, upload: str) -> int:
+    with store._db.session(exclusive=False) as db:
+        row = db.one(
+            "SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM store_upload_parts "
+            "WHERE upload_id = ?",
+            (upload,),
+        )
+    return 0 if row is None else int(row["n"])
+
+
+def a_claimed_job(store: AuditStore, claim: str) -> str:
+    """A job of `SIDE_ORG` under way, its slice held by `claim` (a row as `create` and `advance`
+    leave it; no agent is run: the slices here are kept and given back by hand)."""
+    job_id = str(uuid.uuid4())
+    until = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
+    with store._db.session(exclusive=True) as db:
+        db.all(
+            "INSERT INTO store_jobs (id, org, target, dataset, dataset_sha256, dataset_cases, "
+            "config, state, done, total, lines, claim, claimed_until, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 2, '{}', 'running', 0, 2, '[]', ?, ?, 'user:side', ?)",
+            (job_id, SIDE_ORG, '{"digest": "d"}', '{"name": "examples"}', "0" * 64, claim,
+             until, datetime.now(UTC).isoformat()),
+        )  # fmt: skip
+    return job_id
+
+
+def job_row(store: AuditStore, job_id: str) -> dict[str, Any]:
+    with store._db.session(exclusive=False) as db:
+        row = db.one("SELECT done, lines, claim FROM store_jobs WHERE id = ?", (job_id,))
+    assert row is not None
+    return dict(row)
+
+
+LINE: dict[str, Any] = {"case_sha256": "1" * 64, "outcome": "AUTO"}
+HEADER: dict[str, Any] = {"ledger": 1}
+
+
+def test_release_n_and_n_plus_1_share_the_rows_the_eight_sites_lock(
+    db_target: str, tmp_path: Path
+) -> None:
+    """The side-by-side case of the plan's section 2.5, on Postgres: release N (0.4.0) and this
+    tree (N+1) on one database. N+1 holds an upload's row in `add_part` and a job's in `_keep`
+    and `_release`, across its round trips: N's `add_part`, `_keep` and `_release` on that row
+    are refused at once (`StoreBusy("row")`, or a claim left to expire), never after the lock's
+    bound, and the chained writes of another organization, N's and this tree's, finish as with
+    nothing held. The other order runs at the same moment too: N's `_keep` holds a job's row to
+    its commit while N+1's `_release` of that claim waits for it outside the chain's lock (as
+    the server says), then finds the slice kept and gives nothing back. The declared size is
+    never passed, and no slice is kept after its claim was given back, by either release."""
+
+    if not db_target.startswith("postgres"):
+        pytest.skip("release N's row locks and N+1's waits are Postgres's (SQLite has one writer)")
+    release = installed(RELEASE_N)
+    evidence = Evidence()
+    with AuditStore(db_target) as ours, older_engine(release, tmp_path / "n") as n:
+        opened = n.step("open", target=db_target)
+        assert opened.ok, opened.error
+        agents = AgentStore(ours)
+        jobs = JobStore(agents, served=dict, decision_for=lambda *_: None)  # type: ignore[arg-type]
+
+        def other_writes() -> tuple[float, float]:
+            """N's chained write (a decision) and this tree's (a hold), another organization's."""
+            decided, theirs_s = timed_step(n, "decide", input=AUTOMATED)
+            assert decided.ok, decided.error
+            started = time.monotonic()
+            ours.hold_automation(
+                org=OTHER_ORG, agent_id=None, agent_digest=None, reason="other", set_by="t"
+            )
+            return theirs_s, time.monotonic() - started
+
+        # An upload's row, held by N+1's part: N's part of it refused at once.
+        whole = b"a" * 6 + b"b" * 4
+        upload = agents.begin_upload(
+            SIDE_ORG, by="user:side", size=SIZE, sha256=hashlib.sha256(whole).hexdigest()
+        )["upload"]
+        b6 = base64.b64encode(b"b" * 6).decode()
+        with paused_at_commit(lambda: agents.add_part(SIDE_ORG, upload, 0, b"a" * 6)) as part:
+            theirs, _ = timed_step(n, "add_part", org=SIDE_ORG, upload_id=upload, n=1, data=b6)
+            others = other_writes()
+        evidence.add(f"N's part beside N+1's held one: {theirs.result or theirs.error}")
+        evidence.add(f"another organization's writes, N's and N+1's: {others} s")
+        again, _ = timed_step(n, "add_part", org=SIDE_ORG, upload_id=upload, n=1, data=b6)
+        evidence.add(f"N+1's part: {part}; N's again: {again.result or again.error}")
+        size_held = parts_kept(ours, upload)
+        evidence.add(f"the upload's parts kept: {size_held} bytes of {SIZE} declared")
+        part_ok = (
+            theirs.ok
+            and theirs.result.get("wait") == "row"
+            and theirs.result["took"] < min(STATEMENT_S, LOCK_S)
+            and max(others) < STATEMENT_S
+            and isinstance(part[0], dict)
+            and part[0]["received"] == 6
+            and again.ok
+            and again.result.get("status") == 413
+            and size_held == 6 <= SIZE
+        )
+
+        # Many times at once: N's part and N+1's, each of 6 bytes of 10, N's sent again while
+        # busy (as a client does): one kept and the other refused, and never past the size.
+        # This loop guards the invariant, not the switch: with N+1's `add_part` under the
+        # chain's lock as N's is, it passes too (the held cases above and below show the switch).
+        raced: list[str] = []
+        for attempt in range(6):
+            upload = agents.begin_upload(
+                SIDE_ORG, by="user:side", size=SIZE, sha256=hashlib.sha256(whole).hexdigest()
+            )["upload"]
+            answers: list[Reply] = []
+
+            def n_sends(upload: str = upload, answers: list[Reply] = answers) -> None:
+                for _ in range(50):
+                    reply = n.step("add_part", org=SIDE_ORG, upload_id=upload, n=1, data=b6)
+                    answers.append(reply)
+                    if not (reply.ok and reply.result.get("wait") == "row"):
+                        return
+
+            thread = threading.Thread(target=n_sends, daemon=True)
+            thread.start()
+            try:
+                mine: Any = agents.add_part(SIDE_ORG, upload, 0, b"a" * 6)
+            except StoreError as refused:
+                mine = refused.status
+            thread.join(STEP_SECONDS)
+            last = answers[-1].result if answers and answers[-1].ok else None
+            outcomes = sorted(
+                [
+                    "kept" if isinstance(mine, dict) else str(mine),
+                    "kept" if last and "answer" in last else str(last and last.get("status")),
+                ]
+            )
+            raced.append(f"{attempt}: {outcomes}, {parts_kept(ours, upload)} bytes")
+            part_ok = part_ok and outcomes == ["413", "kept"] and parts_kept(ours, upload) == 6
+            agents.finish_upload(SIDE_ORG, upload)
+        evidence.add("N and N+1 at once: " + "; ".join(raced))
+
+        # A job's row held by N+1's `_keep`: N's `_release` of that claim is refused at once and
+        # leaves the claim to expire; N+1's slice is kept, and N's release after it does nothing.
+        job_id = a_claimed_job(ours, "c1")
+        one = store_jobs._Whole([LINE], HEADER, [1], ["case"])
+        with paused_at_commit(lambda: jobs._keep(SIDE_ORG, job_id, "c1", 0, one, {})) as kept:
+            released, released_s = timed_step(
+                n, "job_release", org=SIDE_ORG, job_id=job_id, claim="c1"
+            )
+            others = other_writes()
+        after_keep = job_row(ours, job_id)
+        late, _ = timed_step(n, "job_release", org=SIDE_ORG, job_id=job_id, claim="c1")
+        evidence.add(
+            f"N's release beside N+1's held keep: {released.result or released.error} "
+            f"({released_s:.3f} s); others {others}; N+1's keep {kept[0]}; "
+            f"the job {after_keep}; N's release after: {late.result or late.error}"
+        )
+        keep_ok = (
+            released.ok
+            and released.result["took"] < min(STATEMENT_S, LOCK_S)
+            and max(others) < STATEMENT_S
+            and kept[0][0] is True
+            and after_keep["done"] == 1
+            and after_keep["claim"] is None
+            and late.ok
+            and job_row(ours, job_id) == after_keep
+        )
+
+        # A job's row held by N+1's `_release`: N's `_keep` under that claim is refused at once;
+        # sent again once the claim was given back, it keeps nothing.
+        job_id = a_claimed_job(ours, "c2")
+        with paused_at_commit(lambda: jobs._release(SIDE_ORG, job_id, "c2")):
+            busy, _ = timed_step(
+                n, "job_keep", org=SIDE_ORG, job_id=job_id, claim="c2", done=0, line=LINE,
+                header=HEADER,
+            )  # fmt: skip
+            others = other_writes()
+        given_back = job_row(ours, job_id)
+        after, _ = timed_step(
+            n, "job_keep", org=SIDE_ORG, job_id=job_id, claim="c2", done=0, line=LINE,
+            header=HEADER,
+        )  # fmt: skip
+        evidence.add(
+            f"N's keep beside N+1's held release: {busy.result or busy.error}; others {others}; "
+            f"the job {given_back}; N's keep after: {after.result or after.error}; "
+            f"the job {job_row(ours, job_id)}"
+        )
+        release_ok = (
+            busy.ok
+            and busy.result.get("wait") == "row"
+            and busy.result["took"] < min(STATEMENT_S, LOCK_S)
+            and max(others) < STATEMENT_S
+            and given_back["claim"] is None
+            and given_back["done"] == 0
+            and after.ok
+            and after.result.get("answer") == {"kept": False}
+            and job_row(ours, job_id)["done"] == 0
+        )
+
+        # N's slice given back first, N+1's kept after it under the claim it had: not kept.
+        job_id = a_claimed_job(ours, "c3")
+        first, _ = timed_step(n, "job_release", org=SIDE_ORG, job_id=job_id, claim="c3")
+        late_keep = jobs._keep(SIDE_ORG, job_id, "c3", 0, one, {})
+        evidence.add(f"N gave c3 back ({first.summary()}), N+1's keep after: {late_keep[0]}")
+        release_ok = release_ok and first.ok and late_keep[0] is False
+        release_ok = release_ok and job_row(ours, job_id)["done"] == 0
+
+        # The other order, at the same moment: N's `_keep` holds the job's row (`NOWAIT`, under
+        # the chain's lock) to its commit, and N+1's `_release` of that claim, holding no lock
+        # of the chain's, waits for it (as the server says), then finds the slice kept and the
+        # claim gone, and gives nothing back.
+        job_id = a_claimed_job(ours, "c4")
+        n_kept: list[tuple[Reply, float]] = []
+        keep_c4 = functools.partial(
+            timed_step, n, "job_keep", org=SIDE_ORG, job_id=job_id, claim="c4", done=0,
+            line=LINE, header=HEADER, hold_s=N_HOLD_S,
+        )  # fmt: skip
+        n_side = threading.Thread(target=lambda: n_kept.append(keep_c4()), daemon=True)
+        n_side.start()
+        n_held = until(lambda: row_locks_held(db_target, "store_jobs") > 0 or not n_side.is_alive())
+        released_late: list[Any] = []
+
+        def n_plus_1_releases() -> None:
+            started = time.monotonic()
+            try:
+                jobs._release(SIDE_ORG, job_id, "c4")
+                released_late.append(None)
+            except Exception as error:
+                released_late.append(error)
+            released_late.append(time.monotonic() - started)
+
+        ours_side = threading.Thread(target=n_plus_1_releases, daemon=True)
+        ours_side.start()
+        waited = until(lambda: waiters(db_target, "store_jobs") > 0 or not ours_side.is_alive())
+        n_side.join(STEP_SECONDS)
+        ours_side.join(STEP_SECONDS)
+        (n_reply, _), row = n_kept[0], job_row(ours, job_id)
+        evidence.add(
+            f"N's keep holding c4 ({n_reply.result or n_reply.error}), N held the row: {n_held}, "
+            f"N+1's release waited for it: {waited}, and answered {released_late}; the job {row}"
+        )
+        other_order_ok = (
+            n_held
+            and waited
+            and n_reply.ok
+            and n_reply.result.get("answer") == {"kept": True}
+            and released_late[:1] == [None]
+            and row["done"] == 1
+            and row["claim"] is None
+        )
+        begun_ok = uploads_begun_side_by_side(n, ours, db_target, evidence)
+        verified = ours.verify()
+        evidence.add(f"the chain, verified by this tree: {verified}")
+    assert (
+        part_ok
+        and keep_ok
+        and release_ok
+        and other_order_ok
+        and begun_ok
+        and verified["ok"] is True
+    ), f"{RELEASE_N} (release N) beside this tree (N+1):\n{evidence}"
+
+
+def chain_held(url: str, lock_key: int) -> bool:
+    """Whether a backend holds the chain's lock (`pg_advisory_xact_lock(lock_key)`, granted)."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+            "AND classid::bigint = %s AND objid::bigint = %s AND objsubid = 1",
+            ((lock_key >> 32) & 0xFFFFFFFF, lock_key & 0xFFFFFFFF),
+        ).fetchone()
+    return row is not None and int(row[0]) > 0
+
+
+def seen_waiting(url: str, lock_key: int, thread: threading.Thread) -> bool:
+    """Whether a backend was seen waiting for the chain's lock while `thread` ran (asked until
+    it ends, or for the lock's bound)."""
+    seen: list[int] = []
+
+    def waiting() -> bool:
+        if chain_waiters(url, lock_key) > 0:
+            seen.append(1)
+        return bool(seen) or not thread.is_alive()
+
+    until(waiting)
+    return bool(seen)
+
+
+def uploads_begun_side_by_side(
+    n: OlderEngine, ours: AuditStore, url: str, evidence: Evidence
+) -> bool:
+    """Batch 3c: 0.4.0 and this tree beginning uploads for one organization at once never pass
+    its bound of uploads under way (`MAX_PENDING_UPLOADS`). Both count them under the chain's
+    lock (0.4.1 keeps `begin_upload` there for this overlap): with one short of the bound
+    under way, the one that begins while the other holds the lock waits for it (as the server
+    says), then counts the other's upload and is refused (429), whichever release holds it;
+    and begun at the same moment, many times, the count never passes the bound. With this
+    tree's `begin_upload` alone with the organization's name and not the chain's lock, 0.4.0,
+    which takes no such name, counts beside it and both begin: one past the bound."""
+    agents = AgentStore(ours)
+    lock_key: int = ours._db.lock_key  # type: ignore[attr-defined]
+    sha = "c" * 64
+
+    def an_org(pending: int) -> str:
+        org = f"org-begin-{uuid.uuid4().hex[:8]}"
+        for _ in range(pending):
+            agents.begin_upload(org, by="user:side", size=SIZE, sha256=sha)
+        return org
+
+    def under_way(org: str) -> int:
+        with ours._db.session(exclusive=False) as db:
+            row = db.one("SELECT COUNT(*) AS n FROM store_uploads WHERE org = ?", (org,))
+        return 0 if row is None else int(row["n"])
+
+    def n_begins(org: str, hold_s: float = 0.0) -> tuple[threading.Thread, list[Reply]]:
+        replies: list[Reply] = []
+        thread = threading.Thread(
+            target=lambda: replies.append(
+                n.step("begin_upload", org=org, size=SIZE, sha256=sha, hold_s=hold_s)
+            ),
+            daemon=True,
+        )
+        thread.start()
+        return thread, replies
+
+    def refused_429(reply: Any) -> bool:
+        if isinstance(reply, Reply):
+            return reply.ok and reply.result.get("status") == 429
+        return isinstance(reply, StoreError) and reply.status == 429
+
+    def begin_ours(org: str) -> Any:
+        try:
+            return agents.begin_upload(org, by="user:side", size=SIZE, sha256=sha)
+        except StoreError as refused:
+            return refused
+
+    # This tree's begin held at its commit (the chain's lock held): 0.4.0's waits, then is
+    # refused.
+    org = an_org(MAX_PENDING_UPLOADS - 1)
+    with paused_at_commit(lambda: begin_ours(org)) as mine:
+        thread, theirs = n_begins(org)
+        n_waited = seen_waiting(url, lock_key, thread)
+    thread.join(STEP_SECONDS)
+    first = under_way(org)
+    evidence.add(
+        f"N's begin beside N+1's held one: waited {n_waited}, {theirs[0].result or theirs[0].error}"
+        f"; N+1's {mine}; {first} under way of {MAX_PENDING_UPLOADS}"
+    )
+    ok = n_waited and isinstance(mine[0], dict) and refused_429(theirs[0])
+    ok = ok and first == MAX_PENDING_UPLOADS
+
+    # 0.4.0's begin held at its commit: this tree's waits, then is refused.
+    org = an_org(MAX_PENDING_UPLOADS - 1)
+    thread, theirs = n_begins(org, hold_s=N_HOLD_S)
+    n_held = until(lambda: chain_held(url, lock_key) or not thread.is_alive())
+    ended: list[Any] = []
+    ours_side = threading.Thread(target=lambda: ended.append(begin_ours(org)), daemon=True)
+    ours_side.start()
+    waited = seen_waiting(url, lock_key, ours_side)
+    thread.join(STEP_SECONDS)
+    ours_side.join(STEP_SECONDS)
+    second = under_way(org)
+    evidence.add(
+        f"N+1's begin beside N's held one: N held {n_held}, waited {waited}, N's "
+        f"{theirs[0].result or theirs[0].error}, N+1's {ended}; {second} under way"
+    )
+    ok = ok and n_held and waited and theirs[0].ok and "answer" in theirs[0].result
+    ok = ok and refused_429(ended[0]) and second == MAX_PENDING_UPLOADS
+
+    # Many times at the same moment, one short of the bound: never past it.
+    raced: list[int] = []
+    for _ in range(6):
+        org = an_org(MAX_PENDING_UPLOADS - 1)
+        thread, theirs = n_begins(org)
+        begin_ours(org)
+        thread.join(STEP_SECONDS)
+        raced.append(under_way(org))
+    evidence.add(f"N and N+1 beginning at once, under way each time: {raced}")
+    return ok and all(count == MAX_PENDING_UPLOADS for count in raced)
