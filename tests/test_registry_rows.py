@@ -30,6 +30,7 @@ import json
 import os
 import secrets
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -75,8 +76,8 @@ def pem(n: int) -> str:
     return archive.public_pem(key(n).public_key()).decode()
 
 
-@pytest.fixture
-def fixed(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
+@contextmanager
+def fixed_draws(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     """Every draw fixed and the clock still: ids, nonces and secrets from counters, a site's key
     and commitment secret from them too, the chain stamped from the clock; the registry signs
     with a fixed key and runs no regression check in a child process."""
@@ -94,6 +95,12 @@ def fixed(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     with clock.override(
         utc=lambda: moved.now, monotonic=lambda: moved.now.timestamp(), chain_uses_clock=True
     ):
+        yield moved
+
+
+@pytest.fixture
+def fixed(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
+    with fixed_draws(monkeypatch) as moved:
         yield moved
 
 

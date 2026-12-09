@@ -661,8 +661,8 @@ def test_requests_at_once_never_pass_an_organizations_caps(
     plain = backend.session
 
     @contextmanager
-    def slowed(*, exclusive: bool) -> Iterator[Any]:
-        with plain(exclusive=exclusive) as db:
+    def slowed(*, exclusive: bool, **rest: Any) -> Iterator[Any]:
+        with plain(exclusive=exclusive, **rest) as db:
             if exclusive:
                 time.sleep(0.05)
             yield db

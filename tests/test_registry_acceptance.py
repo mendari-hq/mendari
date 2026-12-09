@@ -594,26 +594,31 @@ def test_countersign_refuses_a_broken_chain_and_never_signs_a_planted_version(
     # Each other way a stored version is not one the registry accepted, by what the check says.
     other = HostileRegistry(tmp_path)  # a real archive of the agent, signed by nobody's key here
     sha = hashlib.sha256(other.data).hexdigest()
+
+    def not_genuine(db: Any, version: dict[str, Any]) -> str | None:
+        """The check on what the session finds stored: the version's archive and its
+        namespace's keys, as decide_claim's and countersign's openings read them."""
+        held = db.one(
+            "SELECT data FROM hub_archives WHERE archive_sha256 = ?", (version["archive_sha256"],)
+        )
+        listed = db.all(
+            "SELECT key_id, public_pem FROM hub_keys WHERE namespace = ?", (version["namespace"],)
+        )
+        data = None if held is None else bytes(held["data"])
+        return registry_module._not_genuine(version, data, listed)
+
     with RegistryStore(db_target) as store, store._db.session(exclusive=True) as db:
         row = db.one("SELECT * FROM hub_versions WHERE version = ?", (TRIAGE.version,))
-        assert row is not None and registry_module._not_genuine(db, row) is None
+        assert row is not None and not_genuine(db, row) is None
         db.all("INSERT INTO hub_archives (archive_sha256, data) VALUES (?, ?)", (sha, other.data))
         unsigned = {**row, "archive_sha256": sha}
-        assert "signed by a key that is not trusted" in str(
-            registry_module._not_genuine(db, unsigned)
-        )
-        assert registry_module._not_genuine(db, {**row, "archive_sha256": "0" * 64}) == (
-            "its archive is missing"
-        )
+        assert "signed by a key that is not trusted" in str(not_genuine(db, unsigned))
+        assert not_genuine(db, {**row, "archive_sha256": "0" * 64}) == ("its archive is missing")
         elsewhere = {**row, "metadata": json.dumps({"digest": "sha256:" + "1" * 64, "key_id": "k"})}
-        assert "another build" in str(registry_module._not_genuine(db, elsewhere))
-        assert "without a digest" in str(
-            registry_module._not_genuine(db, {**row, "metadata": "{}"})
-        )
+        assert "another build" in str(not_genuine(db, elsewhere))
+        assert "without a digest" in str(not_genuine(db, {**row, "metadata": "{}"}))
         db.all("UPDATE hub_archives SET data = ? WHERE archive_sha256 = ?", (b"x", sha))
-        assert registry_module._not_genuine(db, unsigned) == (
-            "its archive is not the bytes its name hashes"
-        )
+        assert not_genuine(db, unsigned) == ("its archive is not the bytes its name hashes")
 
 
 def test_approval_never_signs_a_version_planted_while_the_claim_was_pending(

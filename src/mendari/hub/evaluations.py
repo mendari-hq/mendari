@@ -81,6 +81,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 from mendari import __version__
 from mendari.core import clock
 from mendari.core.agent import without_folder
+from mendari.core.db import Insert, Update, Write
 from mendari.core.origin import is_local
 from mendari.core.spec import Provenance
 from mendari.errors import HubError, MendariError, Unavailable
@@ -96,6 +97,7 @@ from mendari.evals.share import (
 )
 from mendari.evals.share import where as share_where
 from mendari.hub import archive
+from mendari.hub.opening import Opening, found_in, laid
 from mendari.hub.yank import printable_line
 
 if TYPE_CHECKING:
@@ -466,8 +468,14 @@ class EvaluationStore:
         With `token`, the publisher's that sent it, checked again as it is written (a re-run
         takes a while: one revoked or expired meanwhile stores nothing)."""
         from mendari.hub import regression
-        from mendari.hub.registry import REVIEWER, _still_owned, _unknown_names, record_event
-        from mendari.hub.sites import _recall_free, configuration_problem, wholly_local
+        from mendari.hub.registry import (
+            REVIEWER,
+            _still_owned,
+            _token_read,
+            _unknown_names,
+            record_event,
+        )
+        from mendari.hub.sites import configuration_problem, recall_read, wholly_local
 
         evaluation = parse(record)
         if skewed(evaluation.created_at):
@@ -577,40 +585,45 @@ class EvaluationStore:
         body = json.dumps(dict(record), sort_keys=True, separators=(",", ":"))
         configuration_text = _canonical_text(configuration)
         subject = f"{namespace}/{name}@{version}"
-        with self._db.session(exclusive=True) as db:
-            _still_owned(db, token, namespace)
-            if not _recall_free(db, namespace, name, version):
+        opening = recall_read(_token_read(Opening(), token), namespace, name, version)
+        opening.read("sent", "SELECT id FROM hub_evaluations WHERE id = ?", (evaluation_key,))
+        opening.read(
+            "live",
+            "SELECT * FROM hub_evaluations WHERE namespace = ? AND name = ? AND version = ? "
+            "AND configuration = ? AND dataset = ? AND status = 'live'",
+            (namespace, name, version, configuration_text, evaluation.dataset.name),
+        )
+        # The token, the version's recall, this evaluation and the live one it would supersede
+        # in the opening; the evaluation, the superseded one and their events in one write sent
+        # with its COMMIT (ADR-0038).
+        with self._db.session(exclusive=True, reads=opening.reads) as db:
+            found = found_in(db, opening)
+            _still_owned(found, token, namespace)
+            if found.rows("recalled"):
                 raise HubError("version: it is recalled, deleted or not listed", 409)
-            if db.one("SELECT id FROM hub_evaluations WHERE id = ?", (evaluation_key,)):
+            if found.rows("sent"):
                 raise HubError("that evaluation was sent at the same time: send it again", 409)
-            live = db.one(
-                "SELECT * FROM hub_evaluations WHERE namespace = ? AND name = ? AND version = ? "
-                "AND configuration = ? AND dataset = ? AND status = 'live'",
-                (namespace, name, version, configuration_text, evaluation.dataset.name),
-            )
+            live = found.row("live")
             if live is not None and str(live["created_at"]) >= evaluation.created_at:
                 raise HubError(
                     "created_at: an evaluation of this configuration and dataset signed later "
                     "is live",
                     409,
                 )
-            db.all(
-                "INSERT INTO hub_evaluations (id, namespace, name, version, configuration, "
-                "dataset, status, rerun, key_id, body, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'live', ?, ?, ?, ?)",
-                (
-                    evaluation_key,
-                    namespace,
-                    name,
-                    version,
-                    configuration_text,
-                    evaluation.dataset.name,
-                    rerun,
-                    evaluation.key_id,
-                    body,
-                    evaluation.created_at,
-                ),
-            )
+            written = {
+                "id": evaluation_key,
+                "namespace": namespace,
+                "name": name,
+                "version": version,
+                "configuration": configuration_text,
+                "dataset": evaluation.dataset.name,
+                "status": "live",
+                "rerun": rerun,
+                "key_id": evaluation.key_id,
+                "body": body,
+                "created_at": evaluation.created_at,
+            }
+            writes: list[Write] = [Insert("hub_evaluations", *laid(written))]
             record_event(
                 db,
                 "evaluation.published",
@@ -628,12 +641,11 @@ class EvaluationStore:
                     "supersedes": None if live is None else live["id"],
                     "by": by,
                 },
-                row=("evaluations", "id = ?", (evaluation_key,)),
+                stored=("evaluations", written),
             )
             if live is not None:
-                db.all(
-                    "UPDATE hub_evaluations SET status = 'superseded' WHERE id = ?",
-                    (live["id"],),
+                writes.append(
+                    Update("hub_evaluations", ("id",), ("status",), ((live["id"], "superseded"),))
                 )
                 record_event(
                     db,
@@ -644,10 +656,9 @@ class EvaluationStore:
                         "superseded_by": evaluation_key,
                         "by": by,
                     },
-                    row=("evaluations", "id = ?", (live["id"],)),
+                    stored=("evaluations", {**live, "status": "superseded"}),
                 )
-            written = db.one("SELECT * FROM hub_evaluations WHERE id = ?", (evaluation_key,))
-        assert written is not None
+            db.commit_with(writes, "")
         return self._answer(written)
 
     def _evaluation_row(self, evaluation_key: str) -> dict[str, Any] | None:

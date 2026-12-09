@@ -116,6 +116,17 @@ BOTH_WAYS: dict[str, tuple[str, str, str]] = {
         "row a slice holds ends it at once (`StoreBusy`), never waited for, and `create` "
         "inserts a row of a new id, which no session outside the lock holds",
     ),
+    "hub_site_nonces": (
+        "d",
+        "6",
+        "a site record's nonce is spent under the registry's lock (`accept_submission`, "
+        "`request_ticket`, `withdraw_ticket`: an insert of a new key, read in the opening); the "
+        "nonces past twice the clock skew are forgotten outside it after such a session "
+        "committed (`_forget_nonces`, section 2.5), each by its key in one delete sent with its "
+        "COMMIT in one round trip, its rows taken `FOR UPDATE SKIP LOCKED` so two such "
+        "transactions pass over each other: a spent nonce's insert under the lock meets a "
+        "forgotten one's key only once that delete is in flight, and waits at most for it",
+    ),
     "settings": (
         "a",
         "4",
@@ -185,6 +196,13 @@ BUILT_AT_RUN_TIME: dict[tuple[str, str], str] = {
     ),
     ("mendari.core.agent_store:_present", "a statement: read.sql"): (
         "nothing: the files held (`_present_read`'s SELECT), run in its caller's session"
+    ),
+    ("mendari.hub.opening:found_in", "a call: Found"): (
+        "nothing: the rows an opening's reads found, held with the session they ran in"
+    ),
+    ("mendari.hub.opening:Found.rows", "a statement: read.sql"): (
+        "nothing: an opening's SELECTs (`Opening.read`), run in a session that is not converted "
+        "(a reader's check before the lock)"
     ),
     ("mendari.hub.registry:_registry_app.<locals>.signed_report", "a call: store._unlisted"): (
         "nothing: `RegistryStore._unlisted` reads `hub_claims`, on a store the app closes over"
