@@ -354,25 +354,23 @@ def test_a_statement_whose_server_stops_answering_ends_on_the_client(
 def test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon(
     relay: tuple[Relay, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A cold start (a store's open, writable) whose server, or pooler, stops answering once the
-    open holds the schema's lock, as it reads the store's mark: the open's reads have the
-    ordinary statement bound, so the client ends the read past it and its margin, and the open
-    is refused (the platform starts it again). The whole open had the long read's bound (10
-    minutes), so it waited 10 minutes and 5 s (re-check 2, A)."""
+    """A cold start (a store's open, writable) whose server, or pooler, stops answering as the
+    open takes the schema's lock and reads the store's mark and catalog, in one round trip (its
+    opening: an open of a current schema runs no statement under the lock, the plan's batch 7):
+    that round trip has the schema lock's wait and the ordinary statement's bound, so the client
+    ends it past both and its margin, and the open is refused (the platform starts it again).
+    The whole open had the long read's bound (10 minutes), so it waited 10 minutes and 5 s
+    (re-check 2, A)."""
     between, url = relay
     AuditStore(url).close()  # made, through the relay: the reopen finds its schema current
     monkeypatch.setattr(db_module, "CLIENT_MARGIN_S", 0.5)
-    bounded(monkeypatch, statement_s="1")
-    real = db_module.check_baseline
-
-    def frozen_as_it_reads(db: Any, baseline: Any) -> Any:
-        between.freeze()
-        return real(db, baseline)
-
-    monkeypatch.setattr(db_module, "check_baseline", frozen_as_it_reads)
-    took, outcome = ends_within(lambda: AuditStore(url), 1 + 0.5 + MARGIN_S, between.restore)
+    monkeypatch.setattr(db_module, "SCHEMA_LOCK_WAIT_S", 0.5)
+    bounded(monkeypatch, statement_s="1", lock_wait_s="0.5")
+    between.freeze_at(b"pg_catalog.pg_attribute")  # the opening's read of the catalog
+    took, outcome = ends_within(lambda: AuditStore(url), 0.5 + 1 + 0.5 + MARGIN_S, between.restore)
+    assert between.froze_at_marker == 1, "the opening never passed: nothing was frozen"
     assert isinstance(outcome, StoreBusy) and outcome.wait == "statement", outcome
-    assert took < time_bound(1 + 0.5 + MARGIN_S), took
+    assert took < time_bound(0.5 + 1 + 0.5 + MARGIN_S), took
 
 
 def test_a_migration_keeps_the_long_read_s_bound(

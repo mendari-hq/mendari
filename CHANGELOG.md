@@ -31,6 +31,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   passes over any 0.4.1 holds, so neither waits for the other with the chain's lock held
   ([Upgrades](docs/operations/upgrades.md), "Across the release that adds the row locks"). No
   mark rises.
+- **A cold start of a current schema runs no statement under the chain's lock** (E3 batch 7,
+  notes/plans/e3-completion.md): a store's open on Postgres reads its mark and its catalog in
+  the round trip that takes the lock, then commits: two round trips, not five, the lock held
+  past its opening for the `COMMIT`'s alone, not four. An open that makes or migrates its schema
+  runs its DDL as before. Every outcome of an open is unchanged: a current store, an older one told to migrate
+  or not, one a pre-release or a newer Mendari made, a fenced writer. No mark rises.
 
 ## 0.4.1
 

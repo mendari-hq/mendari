@@ -204,9 +204,13 @@ def test_a_session_is_counted_in_its_three_parts(schema_url: str, trips: RoundTr
     with trips.measure() as opened, AuditStore(schema_url):
         pass
     made = opened.sessions[0]
-    # A store's open: one statement that begins, takes the lock and sets its bounds, then its
+    # A store's open: a round trip that begins, takes the lock, sets its bounds and reads the
+    # mark and the catalog (a pipeline: its statements are each its opening's, all but one sent
+    # with another). In a new database the mark's table is not there, so its read fails: the
+    # transaction is rolled back and the opening sent again without it (three trips). Then its
     # schema under the lock, then COMMIT.
-    assert (made.kind, made.exclusive, made.opening, made.closing) == (OPEN, True, 1, 1)
+    opening_trips = made.opening - (made.shared - made.held_shared)
+    assert (made.kind, made.exclusive, opening_trips, made.closing) == (OPEN, True, 3, 1)
     assert made.statements > 0 and made.site.startswith("mendari.")
     # The counter is shared with the lock ratchet when it runs (tests/lock_ratchet.py), so a
     # site's figure is the most any test of this worker ran there: a migrating open runs more

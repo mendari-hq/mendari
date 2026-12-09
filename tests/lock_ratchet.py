@@ -29,7 +29,8 @@ the baselines. Off unless `MENDARI_LOCK_RATCHET` is set, for a run on Postgres
     MENDARI_LOCK_RATCHET=update uv run pytest -n 6   # write them from the whole suite
 
 `check` fails the run, with the list, when a site ran more statements under the lock than its
-baseline says, returned more rows, sent more parameters in a statement, or sent more bytes than its
+baseline says, or than one unless `LOCK_EXEMPTIONS` lists it (`HELD_TO_ONE`), returned more
+rows, sent more parameters in a statement, or sent more bytes than its
 baseline and `BYTES_ROOM` (what a test's data varies by from one run to the next: a number's
 digits, a time's), or has no baseline; each line names the test that drove it there. A site
 that did less, or did not run, is only said: one test file exercises few sites, so only a run of
@@ -89,8 +90,10 @@ WORST = 10
 # names, of a duration), and the figure is the most of every session a site ran.
 BYTES_ROOM = (0.01, 64)
 # Whether every site not in `LOCK_EXEMPTIONS` is held to one statement, whatever its baseline
-# says: the plan's batch 7 sets it, once every site is converted (notes/plans/e3-completion.md).
-HELD_TO_ONE = False
+# says: set by the plan's batch 7, once every site was converted (notes/plans/e3-completion.md).
+# A store's open of a current schema runs none (`[open]`); one that makes or migrates its schema
+# (`[open: schema]`) is listed.
+HELD_TO_ONE = True
 ABOUT = (
     "For each function of the product that opens an exclusive session on Postgres, the most "
     "statements one of its sessions ran between taking the chain's lock and its commit, over "
@@ -431,10 +434,14 @@ def same_table(seen: Mapping[str, Site]) -> list[str]:
 
 
 def report(
-    seen: Mapping[str, Site], baselines: Baselines, *, held_to_one: bool = HELD_TO_ONE
+    seen: Mapping[str, Site],
+    baselines: Baselines,
+    exemptions: Mapping[str, LockExemption] = LOCK_EXEMPTIONS,
+    *,
+    held_to_one: bool = HELD_TO_ONE,
 ) -> list[str]:
     """What to say of a run held to the baselines."""
-    verdict = judge(seen, baselines, held_to_one=held_to_one)
+    verdict = judge(seen, baselines, exemptions, held_to_one=held_to_one)
     lines = figures(seen)
 
     def test_of(most: Most) -> str:
@@ -443,7 +450,7 @@ def report(
     for name in verdict.over:
         statements, test = seen[name].statements
         baseline = baselines.statements[name]
-        exempt = LOCK_EXEMPTIONS.get(name)
+        exempt = exemptions.get(name)
         bound = (
             f"held to 1 (HELD_TO_ONE; baseline {baseline})"
             if held_to_one and (exempt is None or exempt.statements is None) and baseline > 1
@@ -479,7 +486,7 @@ def report(
             f"{baselines.rows.get(name)} ({test_of(got)})"
         )
     for name in verdict.exempt_over:
-        exempt = LOCK_EXEMPTIONS[name]
+        exempt = exemptions[name]
         lines.append(
             f"EXEMPT {name}: {seen[name].statements[0]} statements and {seen[name].bytes[0]} "
             f"bytes under the lock, over its exemption's {exempt.statements} and "

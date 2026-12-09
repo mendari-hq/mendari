@@ -1611,6 +1611,54 @@ reach, and `verify` passing.
 - **Acceptance:** the whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` with the
   baseline's every figure 1 but the listed; a cold start of a current schema at 0 statements.
 
+- **Batch 7 as built (2026-12-09):** (0) What `[open]` and `[open: schema]` name: the counter
+  (`tests/support/round_trips.py`) keys a store's open `[open: schema]` when a statement of it
+  made or changed the schema (DDL), `[open]` otherwise; its statements are those after its
+  opening, counted from `check_baseline`. Does a current schema's open need the chain's lock at
+  all? Its reads alone would be consistent in one snapshot (a schema and its mark commit
+  together), but without the lock an older release started during a newer one's migration
+  would open on the old mark and be fenced at its first write, where with it it waits for the
+  migration and is refused at its open ("made by a newer Mendari"), as ADR-0028 has it. So the
+  lock stays, and the open's reads move into the round trip that takes it. (1) On Postgres the
+  open's opening is one pipeline (`_schema_opening`, `core/db.py`): `BEGIN`, the schema's lock
+  and its bounds, a read of the catalog (`_SCHEMA_CATALOG`: the mark's table, the chain and
+  every table and index the schema makes, each with whether it is a table or an index and has
+  columns, as `columns` and `relations` read them) and the read of the mark; `check_baseline`
+  and `_missing` judge that read (`SchemaRead`) in Python, the same judgement, and the open
+  commits. Where the mark's table is not there (an empty database, a pre-release one) its read
+  fails: nothing in the package makes a savepoint (`test_no_savepoint_is_made_in_the_package`),
+  so that transaction, which read nothing, is rolled back and the opening sent again without it
+  (two round trips more, before any statement under the lock); should another open have made
+  the table between the two, `check_baseline` reads the mark under the lock. A migration's
+  missing tables and indexes are read before it (its statements alter tables; what it would
+  make is made `IF NOT EXISTS`, which finds it). SQLite's open is unchanged. Its round trip has
+  the schema lock's wait and the ordinary statement's bound on the client
+  (`test_a_cold_start_whose_server_stops_answering_as_it_reads_the_schema_ends_soon`, rewritten:
+  frozen as the catalog's read passes). (2) Figures, rewritten from a whole run on Postgres:
+  `_Base.__init__ [open]` 3 to 0, `RegistryStore.__init__ [open]` 3 to 0 (bytes 1,373 and 414
+  to 0; rows 87 and 31 to 85 and 29, the catalog's rows its opening returns), `[open: schema]`
+  8 to 5 and 7 to 4 (a migration from `/1`: its ALTER TABLEs, then the schema's script, the
+  fence's and the mark; an empty database's 3). `tests/test_lock_ratchet.py`'s
+  `test_a_cold_start_of_a_current_schema_runs_no_statement_under_the_lock`, for each store: a
+  current schema, an older one not told to migrate, a newer one and a pre-release one each run 0
+  statements under the lock and hold it past their opening for their end alone (2 round trips
+  in all; the pre-release one 4); an empty database 3, a migration from `/1` 5 and 4. The
+  outcomes are the same on SQLite and Postgres (`tests/test_schema_baseline.py`,
+  `tests/test_migrate.py`, `tests/test_writer_fence.py`, both databases). (3) Listed in
+  `LOCK_EXEMPTIONS`: `_Base.__init__ [open: schema]` at 5 and `RegistryStore.__init__ [open:
+  schema]` at 4 statements; `_Decisions.record`'s statements bound 1 (it was None, "its
+  baseline's"). (4) The check is strict: `HELD_TO_ONE` is set, so a site over 1 not listed fails
+  whatever its baseline says (`test_a_site_of_lock_exemptions_is_held_to_its_own_bounds`, and
+  the xdist probe, whose 4-statement site fails "held to 1" against its own baseline of 4). The
+  baseline: 96 sites, every one at 1 but the two `[open]` at 0 and the two `[open: schema]`;
+  the noise of `_Decisions.record`, `save_report`, `JobStore._finish` and `publish_evaluation`
+  (1 to 17 bytes lower) kept at the earlier figures. (5) The counter's `held_trips` no longer
+  subtracts an opening pipeline's statements (`held_shared`). (6) `docs/engineering-standard.md`
+  row 4 rewritten (D1): held, one statement under the lock at every site but the listed, the
+  lock held for one round trip; still to hold, a write in no round trip held (batch 2b, parked).
+  (7) Round trips: no baseline names an open; `tests/test_round_trips.py`, direct and pooled,
+  passes unchanged. No mark changes.
+
 ### Batch 8: overload, one organization against another, connections
 
 Statement 5's parts that this wave can hold, each a test that fails, run in a CI job of their own
