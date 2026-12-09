@@ -697,6 +697,47 @@ def test_while_every_slot_is_taken_work_is_refused_before_its_credential_is_look
     assert app.state.model_work.held() == 0 and app.state.model_work._shared == 0
 
 
+def test_a_reservation_is_given_back_when_its_key_s_look_up_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key this process has seen sign in reserves its slot before sign-in; when the look-up
+    of its idempotency key then fails (a database error, not a busy store), the request fails
+    and its reservation is given back as it ends: no slot is lost to it, and the work after it
+    is served (batch 8's re-check: each such failure took a slot until the process restarted)."""
+    from mendari.core.idempotency import IdempotencyKeys
+    from tests.test_limits import service_key, sign_in_on
+
+    stalled_service(monkeypatch).set()  # a calm service, answering at once
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "2")
+    sign_in_on(monkeypatch, "off")
+    database = str(tmp_path / "keys.db")
+    app = create_app(db_path=database, agents_paths=[TRIAGE_DIR], providers=BOTH_ON_THE_SERVICE)
+    work = app.state.model_work
+    headers = service_key(database)
+    with serving(app) as base, httpx.Client(base_url=base, timeout=90, headers=headers) as http:
+        assert http.post(DECIDE, json=message("first")).status_code == 200  # the key, seen
+        look_up = IdempotencyKeys.look_up
+
+        def failing(keys: IdempotencyKeys, *args: Any) -> Any:
+            raise RuntimeError("the database failed")
+
+        monkeypatch.setattr(IdempotencyKeys, "look_up", failing)
+        for n in range(3):  # more failures than there are slots
+            keyed = {"idempotency-key": f"k-{n}" + "1" * 30}
+            try:  # an unhandled error: answered 500, or the connection reset
+                failed = http.post(DECIDE, json=message("keyed"), headers=keyed).status_code
+            except httpx.TransportError:
+                failed = 500
+            assert failed == 500
+        assert (work.held(), work._shared, work._pending) == (0, 0, {})
+        monkeypatch.setattr(IdempotencyKeys, "look_up", look_up)
+        with httpx.Client(base_url=base, timeout=90, headers=headers) as fresh:  # none reset
+            after = [fresh.post(DECIDE, json=message(f"after {n}")).status_code for n in range(2)]
+    assert after == [200, 200]
+    assert (work.held(), work._shared, work._pending) == (0, 0, {})
+
+
 def test_credentials_no_key_s_hold_no_slot_while_they_are_looked_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

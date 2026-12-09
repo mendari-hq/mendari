@@ -263,15 +263,19 @@ def add_guard(
             return refused
         kind = model_work(request.method, request.url.path)
         charged = kind is not None or limiter.on or cap is not None
+        # A slot reserved before sign-in stays in the request's state until it is claimed or
+        # cancelled here: whatever raises first (the key's look-up, the principal's) leaves it
+        # for `give_back`, as the request ends, to cancel. Never held only in a local.
         reserved: Reserved | None = getattr(request.state, "model_reserved", None)
-        request.state.model_reserved = None
         if charged and keyed is not None and keyed(request) is not None:
             if reserved is not None:  # reserved before sign-in: given back, the replay is free
+                request.state.model_reserved = None
                 work.cancel(reserved)
             return None  # a replay, or a key another request holds: answered uncharged
         if kind is not None:
             org = principal_of(request).org or tenancy.DEFAULT_ORG
             seen.saw(credential_of(request), org)
+            request.state.model_reserved = None
             taken = work.take(org, kind=kind) if reserved is None else work.claim(reserved, org)
             if not isinstance(taken, Slot):
                 log_event(request, "decide.shed", outcome="limited", reason=taken)
