@@ -64,6 +64,23 @@ def test_an_answer_is_a_success_or_a_quick_503_with_retry_after() -> None:
     assert misanswered([*fine, slow, bare, failed, cut]) == [slow, bare, failed, cut]
 
 
+def test_one_refusal_in_a_thousand_may_be_late_and_none_very_late() -> None:
+    """One stall of a shared runner is not the server refusing slowly; the share before the wave
+    (35 of 13,940) is, and so is one refusal past `SHED_MOST_S`. A late refusal is reported
+    either way, and no other wrong answer is forgiven."""
+    quick, late = answer(503, 0.01, "1"), answer(503, 0.108, "1")
+    assert misanswered([quick] * 1999 + [late]) == []
+    assert misanswered([quick] * 1998 + [late] * 2) == []
+    assert misanswered([quick] * 1997 + [late] * 3) == [late] * 3
+    assert misanswered([quick] * 998 + [late]) == [late]  # 1 of 999: over the share
+    assert misanswered([answer(200, 0.01)] * 5000 + [late]) == [late]  # of the refusals only
+    assert len(misanswered([quick] * 13_905 + [late] * 35)) == 35
+    very_late, bare = answer(503, 0.251, "1"), answer(503, 0.01)
+    assert misanswered([quick] * 5000 + [late, very_late, bare]) == [very_late, bare]
+    said = load_job.misanswered_summary([quick] * 1999 + [late])
+    assert (said["count"], said["late"], said["latest_ms"]) == (0, 1, 108.0)
+
+
 BUDGET = {
     "per_process": 11,
     "total": 11,

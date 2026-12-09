@@ -151,17 +151,17 @@ Both releases take the chain's lock for them, so the count holds with both servi
 past it) and neither waits for the other with the chain's lock held. 0.4.1 also takes a name
 for each (the organization's uploads, the day), which it only tries under the chain's lock.
 
-The release after 0.4.1 moves those two writes out of the chain's lock: each waits for its name
+0.4.2 moves those two writes out of the chain's lock: each waits for its name
 instead, outside it. Beside 0.4.1, which tries the same names, one of them holding a name makes
 the other's try fail at once and try again (0.4.1), or wait for it holding no lock of the
-chain's (the release after): the count still holds and neither waits with the chain's lock
-held. 0.4.0 takes neither name. So **the release after 0.4.1 runs beside 0.4.1 only: no 0.4.0
+chain's (0.4.2): the count still holds and neither waits with the chain's lock
+held. 0.4.0 takes neither name. So **0.4.2 runs beside 0.4.1 only: no 0.4.0
 may serve beside it**, just as no release older than 0.4.0 may serve beside 0.4.1. With both
 serving, an organization could begin one upload past its bound, and 0.4.0 could wait for a
 day's row with the chain's lock held, every chained write behind it. Roll out from 0.4.1; to
-upgrade from 0.4.0 or older, stop every engine before the new release starts.
+upgrade from 0.4.0 or older, stop every engine before 0.4.2 starts.
 
-The release after 0.4.1 also forgets a registry site's spent nonces (those too old to be sent
+0.4.2 also forgets a registry site's spent nonces (those too old to be sent
 again) outside the chain's lock, after the site record that spent one, where 0.4.1 deletes them
 inside that record's session, under the chain's lock. It locks them only inside its one delete,
 passing over any that 0.4.1's delete holds, so neither waits for the other with the chain's lock

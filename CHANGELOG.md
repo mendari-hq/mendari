@@ -6,7 +6,7 @@ no section, or whose section is not the newest. What is merged and not yet relea
 `## Unreleased`, which the workflow does not read: it takes its version's name at the release.
 Changes to an agent are in the agent's own `CHANGELOG.md`.
 
-## Unreleased
+## 0.4.2
 
 - **Work refused for want of a slot is refused before sign-in** (E3 batch 8,
   notes/plans/e3-completion.md; `server/guard.py`, `server/capacity.py`): a decision (or any
@@ -14,7 +14,9 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   on the event loop before the key is looked up, and claims it for the key's organization.
   At twice the capacity a refusal took 90 ms at the median and up to 263 ms at p99 (3646db54:
   1,983 of 15,286 over 100 ms in one run, 35 in another), waiting for a thread and a reader's
-  connection behind the work in the slots; it now takes a few ms, none over 100 ms. Work of an
+  connection behind the work in the slots; it now takes a few ms. At that load, half
+  the decisions keyed, 0.4.1 served 91 decisions a second and this release 127 (three runs each,
+  2026-12-09); the code before E3 served 159, a cost of E3 not yet explained. Work of an
   organization that holds its share, as its key names it (kept in memory by a digest, never the
   key), is refused there too, so its work beyond its share holds none of the slots another
   organization needs while it signs in; it only ever refuses, and sign-in holds the
@@ -39,7 +41,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   of the source finds every wait without a bound (`tests/test_bounded_waits.py`), aliased
   imports, positional forms, `None` defaults and endless values included.
 - **An upload's start and the day's signed checkpoint leave the chain's lock** (E3 batch 3c,
-  the release after 0.4.1, notes/plans/e3-completion.md): each runs in one unchained
+  notes/plans/e3-completion.md): each runs in one unchained
   transaction alone with a name (an organization's uploads under way; the day), whose lock it
   waits for (the lock's bound at most, `MENDARI_DB_LOCK_WAIT_S`), never the chain's lock, so
   neither holds every organization's chained writes behind it. 0.4.1 beside it takes the chain's
