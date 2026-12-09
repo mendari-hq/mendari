@@ -45,6 +45,18 @@ LISTED: dict[tuple[str, str, str, str], tuple[int, str]] = {
     ),
     (
         "core/db.py",
+        "PostgresBackend._transaction",
+        "connection",
+        "pool.connection(timeout=waited)",
+    ): (
+        1,
+        "a wait for a connection of the store's pool: `MENDARI_DB_CONNECT_WAIT_S` (30 s; a "
+        "counter's the lock's bound at most) and the work's own time left (`_at_most`); with "
+        "the setting 0, the operator's choice of no bound of Mendari's, `_connection_wait` "
+        "gives `threading.TIMEOUT_MAX`, as commit_with's statement bound off is listed below",
+    ),
+    (
+        "core/db.py",
         "PostgresSession.commit_with",
         "wait",
         "self.connection.wait(generators.send(self.connection.pgconn))",
@@ -359,3 +371,136 @@ def test_the_package_with_a_planted_wait_fails_the_listing(planted: str) -> None
     added = found - baseline
     said = [line for line in unlisted(baseline + added) if "Bounds.limits" in line]
     assert len(said) == 1 and planted in said[0], said
+
+
+FORMS = """
+import asyncio
+import concurrent.futures
+import math
+import subprocess as sp
+import threading
+import time as t
+from concurrent import futures
+from subprocess import check_output, run
+
+
+def _wait_of(bound_s):
+    return bound_s or threading.TIMEOUT_MAX
+
+
+class Held:
+    timeout = None
+
+    def acquired(self, lock):
+        lock.acquire(True, self.timeout)
+
+
+def parameter_none(e, timeout=None):
+    e.wait(timeout)
+
+
+def get_parameter_none(q, timeout=None):
+    q.get(timeout=timeout)
+
+
+def endless(e, lock):
+    e.wait(float('inf'))
+    e.wait(math.inf)
+    lock.acquire(True, -1)
+    lock.acquire(timeout=-1)
+
+
+def off_switch(pool, own_s):
+    waited = min(_wait_of(own_s), 5)
+    with pool.connection(timeout=waited):
+        pass
+
+
+def aliased(args):
+    t.sleep(5)
+    sp.run(args)
+    run(args)
+    check_output(args)
+
+
+def positional(q, th, f):
+    q.get(True)
+    q.get(True, None)
+    th.join(None)
+    f.result(None)
+
+
+def futures_waits(fs, tasks):
+    concurrent.futures.wait(fs)
+    futures.wait(fs)
+    asyncio.wait(tasks)
+
+
+def timer_cancelled_first(args):
+    child = sp.Popen(args)
+    timer = threading.Timer(5, lambda: child.kill())
+    timer.start()
+    timer.cancel()
+    child.wait()
+
+
+def timer_in_a_branch(args, timed):
+    child = sp.Popen(args)
+    timer = threading.Timer(5, lambda: child.kill())
+    if timed:
+        timer.start()
+    child.wait()
+
+
+def bounded(e, q, th, f, lock, fs, pool, given, t2=5.0):
+    e.wait(t2)
+    e.wait(given)
+    q.get(True, 3)
+    q.get(False)
+    th.join(5)
+    f.result(2.5)
+    lock.acquire(True, 1)
+    futures.wait(fs, 5)
+    concurrent.futures.wait(fs, timeout=5)
+    waited = min(given, 5)
+    with pool.connection(timeout=waited):
+        pass
+"""
+
+
+def test_the_forms_the_review_found_are_judged_by_what_they_wait_for() -> None:
+    """The two reviews' forms (E3 batch 8): a `None` default, a class attribute set to `None`,
+    `float('inf')`, `math.inf`, a negative time, the off switch's `TIMEOUT_MAX` through a local
+    and a function of the module, aliased imports of `time`, `subprocess` and
+    `concurrent.futures`, positional `True` and `None`, `futures.wait` and `asyncio.wait`, a
+    timer cancelled before the wait or started only in a branch: each found, and found
+    unbounded; their bounded forms beside them are not."""
+    sites = read_source(FORMS, "forms.py")
+    loose = sorted((site.function, site.kind) for site in sites if not site.bounded)
+    assert loose == sorted(
+        [
+            ("Held.acquired", "acquire"),
+            ("parameter_none", "wait"),
+            ("get_parameter_none", "get"),
+            ("endless", "wait"),
+            ("endless", "wait"),
+            ("endless", "acquire"),
+            ("endless", "acquire"),
+            ("off_switch", "connection"),
+            ("aliased", "sleep"),
+            ("aliased", "subprocess"),
+            ("aliased", "subprocess"),
+            ("aliased", "subprocess"),
+            ("positional", "get"),
+            ("positional", "get"),
+            ("positional", "join"),
+            ("positional", "result"),
+            ("futures_waits", "futures"),
+            ("futures_waits", "futures"),
+            ("futures_waits", "futures"),
+            ("timer_cancelled_first", "wait"),
+            ("timer_in_a_branch", "wait"),
+        ]
+    )
+    held = [site for site in sites if site.function == "bounded"]
+    assert len(held) == 10 and all(site.bounded for site in held), held

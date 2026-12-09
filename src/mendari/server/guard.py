@@ -17,14 +17,17 @@ refuses reads no body, calls no provider and writes nothing to the chain.
 Work that calls a model takes one of the process's slots (`server/capacity.py`, ADR-0029)
 once sign-in says whose it is, and before the rate limit and the daily cap: one that finds
 none is refused at once (`Overloaded`, a `503`), having spent nothing of either. The slot is
-reserved before sign-in, on the event loop (`ModelWork.reserve`), and claimed for the
-organization sign-in names (`claim`), so that work refused for want of one waits for no
-credential's look-up, and work of an organization that holds its share, as the credential's
-last sign-in named it (`Seen`), is refused there and holds none meanwhile; but for a request
-with an idempotency key, which may be a replay answered uncharged, and takes its slot after
-sign-in. The slot is given back when the route has answered, as its answer starts: a caller
-slow to read the answer's body holds no slot meanwhile. The thread pool's size is set here too
-(`MENDARI_THREADS`), on each request, since each event loop has a pool of its own. Liveness
+reserved before sign-in, on the event loop (`ModelWork.reserve`), for a request sent with an
+API key this process has seen sign in (`Seen`: a key's organization is fixed when it is made),
+and claimed for the organization sign-in names (`claim`), so that such work refused for want of
+one waits for no credential's look-up, and work of an organization that holds its share is
+refused there and holds none meanwhile. A request with an idempotency key reserves as any other
+and, found a replay after sign-in, gives its reservation back and is answered uncharged. Every
+other credential (unknown, a session's, a token) takes its slot after sign-in, as before: one
+that signs in as nobody holds no slot while it is looked up. The slot is given back when the
+route has answered, as its answer starts: a caller slow to read the answer's body holds no slot
+meanwhile. The thread pool's size is set here too (`MENDARI_THREADS`), on each request, since
+each event loop has a pool of its own. Liveness
 (`/api/health/live`) passes through untouched: it takes no thread and reads no credential.
 
 A request the server cancels (uvicorn, at the end of a stop's drain: `cli.py` `_server`) while
@@ -57,7 +60,13 @@ from mendari.core.nesting import TOO_DEEP, TextDepth
 from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
 from mendari.server import security_log
 from mendari.server.asgi import Handled
-from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
+from mendari.server.auth import (
+    KEY_PREFIX,
+    Auth,
+    credential_in_url_or_form,
+    names_a_credential,
+    path_is_whole,
+)
 from mendari.server.capacity import ModelWork, Reserved, Seen, Slot, model_work
 from mendari.server.errors import (
     error_response,
@@ -69,7 +78,6 @@ from mendari.server.errors import (
     unavailable_response,
 )
 from mendari.server.health_routes import LIVE_PATH
-from mendari.server.idempotency import HEADER as IDEMPOTENCY_HEADER
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.origin import OriginCheck
 from mendari.server.shared import NOTICE_HEADER, log_event, principal_of
@@ -137,9 +145,18 @@ class BodyCap:
 
 
 def credential_of(request: Request) -> str | None:
-    """What a request signs in with, as the hint of its organization is keyed (`Seen`): its
-    `Authorization`, or else its cookies."""
-    return request.headers.get("authorization") or request.headers.get("cookie")
+    """The API key a request signs in with, as the hint of its organization is keyed (`Seen`):
+    its one `Authorization: Bearer ohk_...` header. None for any other credential: a session's
+    cookie names whatever organization its person last chose (`POST /api/auth/organization`
+    keeps the session), an access token its client's organization as it stands now, and a CDS
+    client's token is new on every call; only a key's organization is fixed when it is made."""
+    headers = request.headers.getlist("authorization")
+    if len(headers) != 1:
+        return None
+    scheme, _, credential = headers[0].strip().partition(" ")
+    if scheme.lower() != "bearer" or not credential.strip().startswith(KEY_PREFIX):
+        return None
+    return credential.strip()
 
 
 async def to_its_threads_end(work: Callable[[], Awaitable[None]]) -> None:
@@ -246,13 +263,15 @@ def add_guard(
             return refused
         kind = model_work(request.method, request.url.path)
         charged = kind is not None or limiter.on or cap is not None
+        reserved: Reserved | None = getattr(request.state, "model_reserved", None)
+        request.state.model_reserved = None
         if charged and keyed is not None and keyed(request) is not None:
+            if reserved is not None:  # reserved before sign-in: given back, the replay is free
+                work.cancel(reserved)
             return None  # a replay, or a key another request holds: answered uncharged
         if kind is not None:
             org = principal_of(request).org or tenancy.DEFAULT_ORG
             seen.saw(credential_of(request), org)
-            reserved: Reserved | None = getattr(request.state, "model_reserved", None)
-            request.state.model_reserved = None
             taken = work.take(org, kind=kind) if reserved is None else work.claim(reserved, org)
             if not isinstance(taken, Slot):
                 log_event(request, "decide.shed", outcome="limited", reason=taken)
@@ -339,14 +358,18 @@ def add_guard(
             writes_refused = store.writes_refused
             if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
                 return unavailable_response(request.url.path, writes_refused)
-            # Work that calls a model reserves its slot here, on the event loop: refused while
-            # every slot is taken, or its credential's last organization holds its share, before
-            # its credential's look-up waits for a thread and a reader's connection behind the
-            # work in the slots. One with an idempotency key may be a replay, answered uncharged
-            # after sign-in (`admit`).
+            # Work that calls a model, sent with an API key this process has seen sign in,
+            # reserves its slot here, on the event loop: refused while every slot is taken, or
+            # its key's organization holds its share, before the key's look-up waits for a
+            # thread and a reader's connection behind the work in the slots. Keyed or not: a
+            # replay gives its reservation back after sign-in (`admit`), and is refused here
+            # only while every slot is taken, which it may retry. Any other credential (unknown,
+            # a session's, a token) takes its slot after sign-in: one that signs in as nobody
+            # holds no slot meanwhile, and is told so (401), not that the server is full.
             kind = model_work(request.method, request.url.path)
-            if kind is not None and IDEMPOTENCY_HEADER not in request.headers:
-                reserved = work.reserve(kind, seen.of(credential_of(request)))
+            likely = seen.of(credential_of(request)) if kind is not None else None
+            if kind is not None and likely is not None:
+                reserved = work.reserve(kind, likely)
                 if not isinstance(reserved, Reserved):
                     security_log.event("decide.shed", outcome="limited", reason=reserved)
                     return unavailable_response(request.url.path, Overloaded())

@@ -24,8 +24,10 @@ from tests.support.connection_budget import (
     LOOKUP,
     OPEN,
     Shape,
+    direct,
     most_connections,
     per_process,
+    pooled,
 )
 from tests.support.load_server import install_tally
 
@@ -47,11 +49,12 @@ def test_the_budget_reads_the_deployments_pool_settings(monkeypatch: pytest.Monk
     for name in ("MENDARI_DB_POOL", "MENDARI_DB_WRITERS", "MENDARI_DB_COUNTERS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("MENDARI_DB_UNCHAINED", raising=False)
-    assert most_connections(DEPLOYMENTS["install"]) == 12
+    assert most_connections(DEPLOYMENTS["install"]) == 23  # engine 11, an operator's 11, backup 1
     assert per_process(DEPLOYMENTS["hosted"]) == 21
+    assert (pooled(DEPLOYMENTS["hosted"]), direct(DEPLOYMENTS["hosted"])) == (20, 1)
     monkeypatch.setenv("MENDARI_DB_POOL", "12")
     monkeypatch.setenv("MENDARI_DB_UNCHAINED", "3")
-    assert most_connections(DEPLOYMENTS["install"]) == (12 + 2 + 2 + 3) + 1 + 1
+    assert most_connections(DEPLOYMENTS["install"]) == 2 * ((12 + 2 + 2 + 3) + 1) + 1
     assert per_process(DEPLOYMENTS["hosted"]) == 2 * 19 + 1
 
 
@@ -65,9 +68,16 @@ def test_the_guide_states_the_formulas_figures(monkeypatch: pytest.MonkeyPatch) 
     single = per_process(Shape())
     assert f"a process opens at most {single} connections, or {hosted} with the registry" in guide
     bundled = "against the bundled Postgres's `max_connections` of 100"
+    assert f"held to a process's {single}" in guide
     assert f"**{install} at most**, {bundled}" in guide
     assert f"opens **{hosted} for each instance**" in guide
-    assert f"the instances times {hosted} must stay under" in guide
+    assert f"**{pooled(DEPLOYMENTS['hosted'])} through Neon's pooled endpoint**" in guide
+    assert f"**{direct(DEPLOYMENTS['hosted'])} on the direct endpoint**" in guide
+    assert f"the instances times {hosted} must" in guide
+    # Every operator command runs in a one-off engine container (`in_engine`), one at a time:
+    # what the install's `commands` counts.
+    site = (ROOT / "deploy" / "site" / "mendari-site").read_text(encoding="utf-8")
+    assert 'in_engine "$VERIFY"' in site and "opens_with" in site
     # The bundled Postgres keeps its default `max_connections`, which the guide names.
     compose = (ROOT / "deploy" / "site" / "docker-compose.yml").read_text(encoding="utf-8")
     assert "max_connections" not in compose

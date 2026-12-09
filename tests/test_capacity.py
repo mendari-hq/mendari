@@ -631,13 +631,14 @@ def test_a_refusal_for_want_of_a_slot_spends_nothing_of_the_rate_or_the_day(
 def test_while_every_slot_is_taken_work_is_refused_before_its_credential_is_looked_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With both slots held, more work is refused on the event loop before sign-in: its key is
-    never looked up (`AuditStore.api_key`, a reader's connection that the work in the slots keeps
-    busy: at twice the capacity such a refusal waited 90 ms at the median for one, the load job
-    of E3's batch 8, `tests/support/load_job.py`). A request with an idempotency key is looked
-    up (a replay is answered uncharged after sign-in, ADR-0037) and refused there, by the slot
-    `take` finds none of; a credential that is no key's, sent while the slots are taken, is told
-    the server is overloaded, not that its credential is wrong; once a slot is free it is."""
+    """With both slots held, more work sent with a key this process has seen sign in is refused
+    on the event loop before sign-in: the key is never looked up again (`AuditStore.api_key`, a
+    reader's connection that the work in the slots keeps busy: at twice the capacity such a
+    refusal waited 90 ms at the median for one, the load job of E3's batch 8,
+    `tests/support/load_job.py`), with an idempotency key or without (`mendari.client` sends
+    one on every decision). A credential no key's is looked up, holding no slot meanwhile, and
+    told it is wrong (401), not that the server is full. A replay, once the slots are free,
+    reserves, gives its reservation back after sign-in, and is answered uncharged."""
     from tests.test_limits import service_key, sign_in_on
 
     release = stalled_service(monkeypatch)
@@ -655,6 +656,14 @@ def test_while_every_slot_is_taken_work_is_refused_before_its_credential_is_look
         return api_key(store, secret)
 
     monkeypatch.setattr(AuditStore, "api_key", counted)
+    cancelled: list[Reserved] = []
+    cancel = ModelWork.cancel
+
+    def counted_cancel(work: ModelWork, reserved: Reserved) -> None:
+        cancelled.append(reserved)
+        cancel(work, reserved)
+
+    monkeypatch.setattr(ModelWork, "cancel", counted_cancel)
     with serving(app) as base, httpx.Client(base_url=base, timeout=90, headers=headers) as http:
         waiting = [
             in_background(lambda: http.post(DECIDE, json=message("a refill please")))
@@ -667,19 +676,122 @@ def test_while_every_slot_is_taken_work_is_refused_before_its_credential_is_look
         assert 1 <= int(refused.headers["retry-after"]) <= 3
         assert took < AT_ONCE_S, took
         assert len(looked_up) == before  # no credential read
-        stranger = {"authorization": "Bearer ohk_" + "x" * 40}
-        assert http.post(DECIDE, json=message("who?"), headers=stranger).status_code == 503
-        assert len(looked_up) == before
         keyed = {"idempotency-key": "k-" + "1" * 30}
         replayable = http.post(DECIDE, json=message("keyed"), headers=keyed)
         assert replayable.status_code == 503 and replayable.json()["error"] == "Overloaded"
-        assert len(looked_up) == before + 1  # signed in first, then refused by `take`
+        assert len(looked_up) == before  # keyed, as the client sends it: refused all the same
+        stranger = {"authorization": "Bearer ohk_" + "x" * 40}
+        assert http.post(DECIDE, json=message("who?"), headers=stranger).status_code == 401
+        assert len(looked_up) == before + 1  # looked up, and told, holding no slot meanwhile
+        assert app.state.model_work.held() == 2
         release.set()
         for thread, answers in waiting:
             thread.join(30)
             assert answers and answers[0].status_code == 200
-        assert http.post(DECIDE, json=message("who?"), headers=stranger).status_code == 401
+        once = http.post(DECIDE, json=message("keyed"), headers=keyed)
+        assert once.status_code == 200, once.text
+        given_back = len(cancelled)
+        again = http.post(DECIDE, json=message("keyed"), headers=keyed)
+        assert again.status_code == 200 and again.headers["Idempotent-Replayed"] == "true"
+        assert len(cancelled) == given_back + 1  # the replay's reservation, given back
+    assert app.state.model_work.held() == 0 and app.state.model_work._shared == 0
+
+
+def test_credentials_no_key_s_hold_no_slot_while_they_are_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A flood of credentials that are no key's, each stalled in its look-up, holds none of the
+    slots: a signed-in organization's decision is served meanwhile, and each of them is told
+    401 once looked up. (Before E3's batch 8 review, they reserved a shared slot each while
+    signing in, outside every organization's share, and turned a signed-in organization away
+    with a 503.)"""
+    from tests.test_limits import service_key, sign_in_on
+
+    monkeypatch.setenv("MENDARI_THREADS", "12")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "2")
+    sign_in_on(monkeypatch, "off")
+    database = str(tmp_path / "strangers.db")
+    app = create_app(db_path=database, agents_paths=[TRIAGE_DIR])
+    headers = service_key(database)
+    known = headers["authorization"].split(" ", 1)[1]
+    let_go = threading.Event()
+    stalled: list[str] = []
+    api_key = AuditStore.api_key
+
+    def slow_for_strangers(store: AuditStore, secret: str) -> dict[str, Any] | None:
+        if secret != known:
+            stalled.append(secret)
+            let_go.wait(60)
+        return api_key(store, secret)
+
+    monkeypatch.setattr(AuditStore, "api_key", slow_for_strangers)
+    with serving(app) as base, httpx.Client(base_url=base, timeout=90) as http:
+        assert http.post(DECIDE, json=message("a refill please"), headers=headers).is_success
+
+        def stranger(n: int) -> Callable[[], Any]:
+            unknown = {"authorization": f"Bearer ohk_{n:040d}"}
+            return lambda: http.post(DECIDE, json=message("who?"), headers=unknown)
+
+        strangers = [in_background(stranger(n)) for n in range(4)]
+        deadline = time.monotonic() + 20
+        while len(stalled) < 4:
+            assert time.monotonic() < deadline, stalled
+            time.sleep(0.02)
+        assert app.state.model_work._shared == 0  # four strangers signing in, no slot held
+        served = http.post(DECIDE, json=message("a refill please"), headers=headers)
+        assert served.status_code == 200, served.text
+        let_go.set()
+        for thread, answers in strangers:
+            thread.join(30)
+            assert answers and answers[0].status_code == 401, answers
     assert app.state.model_work.held() == 0
+
+
+@pytest.mark.parametrize(
+    ("headers", "credential"),
+    [
+        ({"authorization": "Bearer ohk_abc"}, "ohk_abc"),
+        ({"authorization": "bearer  ohk_abc "}, "ohk_abc"),
+        ({"authorization": "Bearer mat_abc"}, None),  # a token: its client's organization now
+        ({"authorization": "Bearer a.b.c"}, None),  # a CDS client's token, new each call
+        ({"authorization": "Basic ohk_abc"}, None),
+        ({"cookie": "__Host-mendari_session=abc"}, None),  # a session: its person's choice
+        ({}, None),
+    ],
+)
+def test_only_an_api_key_is_kept_as_a_hint_of_its_organization(
+    headers: dict[str, str], credential: str | None
+) -> None:
+    """The hint `reserve` refuses by is kept for API keys only, whose organization is fixed when
+    the key is made. A session's organization follows its person's choice (`POST
+    /api/auth/organization` keeps the session's id, and so its cookie), and the hint refuses
+    before sign-in, where it could never learn the new one: a person who switched would be
+    refused under the old organization's share for as long as that one held it."""
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": DECIDE,
+        "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+    }
+    assert guard.credential_of(Request(scope)) == credential
+
+
+def test_a_person_who_switched_organizations_is_not_refused_by_the_old_ones_share() -> None:
+    """The stale hint the review found, at the level of the slots: a session that signed in as
+    `org-a` and then chose `org-b` would, keyed by its cookie, keep naming `org-a`, and be
+    refused while `org-a` holds its share. Keyed by API keys only, a session has no hint: its
+    work reserves nothing before sign-in and is held, after it, to `org-b`'s share."""
+    work = ModelWork(32, per_org=16, several=True)
+    seen = Seen()
+    cookie = "__Host-mendari_session=abc"
+    slots = [work.take("org-a", kind="work") for _ in range(16)]
+    assert all(isinstance(slot, Slot) for slot in slots)
+    seen.saw(cookie, "org-a")  # what keying the hint by a cookie did
+    assert work.reserve("work", seen.of(cookie)) == "org_share"  # the defect, three of three
+    assert seen.of(None) is None  # what the guard now asks for a session (`credential_of`)
+    assert isinstance(work.take("org-b", kind="work"), Slot)  # after sign-in, as org-b
 
 
 def test_a_slot_is_given_back_when_the_route_fails(

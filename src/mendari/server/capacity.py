@@ -12,13 +12,14 @@ draft's tests and the proposed results, and the connection check.
 
 - **One more is refused at once** (`Overloaded`: a `503` with a `Retry-After`), before the
   rate limit and the daily cap, so that a refusal spends none of the caller's rate or of its
-  day's allowance (`server/guard.py`). Its slot is reserved before sign-in (`reserve`), on
-  the event loop, and claimed for its organization once sign-in says which (`claim`), so that
-  one refused for want of a slot waits for no thread and no reader's connection for its
-  credential's look-up, which the work in the slots keeps busy: at twice the capacity such a
-  refusal took 90 ms at the median behind them (the load job, E3's batch 8). A request with an
-  idempotency key takes its slot after sign-in (`take`): a replay is answered uncharged
-  (ADR-0037).
+  day's allowance (`server/guard.py`). Work sent with an API key the process has seen sign in
+  (`Seen`) reserves its slot before sign-in (`reserve`), on the event loop, and claims it for
+  its organization once sign-in says which (`claim`), so that one refused for want of a slot
+  waits for no thread and no reader's connection for its credential's look-up, which the work
+  in the slots keeps busy: at twice the capacity such a refusal took 90 ms at the median behind
+  them (the load job, E3's batch 8). A replay (an idempotency key's, ADR-0037) gives its
+  reservation back after sign-in and is answered uncharged. Any other credential takes its slot
+  after sign-in (`take`): one that signs in as nobody holds none meanwhile.
   It is not queued: a queue hides overload from the caller and holds what the caller would
   retry elsewhere. The security log says `decide.shed`, and a
   deployment that listens for metrics counts it (`mendari.decide.shed`, `core/telemetry.py`).
@@ -171,7 +172,10 @@ class ModelWork:
         deployment listens as `take`'s refusals are. The guard reserves before sign-in
         (`server/guard.py`), so that work refused for want of a slot waits for no credential's
         look-up; `claim` then holds the reservation for its organization, or `cancel` gives it
-        back. `likely`: the organization the same credential signed in as last (`Seen`), whose
+        back. The guard reserves only for an API key it has seen sign in, so that every
+        reservation it makes counts against an organization's share (an unknown credential
+        holds none while it is looked up). `likely`: the organization that key signed in as
+        (`Seen`), whose
         share, if it holds it with its reservations, refuses the work here (`org_share`), so
         that one organization's work beyond its share holds none of the slots the others need
         while it signs in; the reservation counts against it until claimed. It only ever
@@ -263,10 +267,12 @@ class ModelWork:
 
 
 class Seen:
-    """The organization each credential signed in as last, for `ModelWork.reserve`: a hint
-    that may only refuse, keyed by a digest of the credential (never the credential), and
-    forgotten whole past `SEEN_MOST` credentials. A credential revoked or moved since is
-    still signed in, and held to its organization's share, as any other."""
+    """The organization each API key signed in as, for `ModelWork.reserve`: a hint that may
+    only refuse, keyed by a digest of the key (never the key), and forgotten whole past
+    `SEEN_MOST` keys. The guard keeps only keys (`server/guard.py`, `credential_of`), whose
+    organization is fixed when the key is made, so the hint never goes stale: a session's
+    organization changes with its person's choice, and the hint, which refuses before sign-in,
+    would never learn the new one. A key revoked since is still signed in, and refused there."""
 
     def __init__(self, most: int = SEEN_MOST) -> None:
         self.most = most

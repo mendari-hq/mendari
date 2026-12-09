@@ -10,25 +10,34 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 
 - **Work refused for want of a slot is refused before sign-in** (E3 batch 8,
   notes/plans/e3-completion.md; `server/guard.py`, `server/capacity.py`): a decision (or any
-  work that calls a model) reserves its slot on the event loop before its credential is looked
-  up, and claims it for the organization sign-in names. At twice the capacity a refusal took
-  90 ms at the median and up to 263 ms at p99 (3646db54: 1,983 of 15,286 over 100 ms), waiting
-  for a thread and a reader's connection behind the work in the slots; it now takes 2.5 ms at
-  the median and 14 ms at p99, none over 100 ms. Work of an organization that holds its share,
-  as its credential's last sign-in named it (kept in memory by a digest, never the credential),
-  is refused there too, so its work beyond its share holds none of the slots another
+  work that calls a model) sent with an API key the process has seen sign in reserves its slot
+  on the event loop before the key is looked up, and claims it for the key's organization.
+  At twice the capacity a refusal took 90 ms at the median and up to 263 ms at p99 (3646db54:
+  1,983 of 15,286 over 100 ms in one run, 35 in another), waiting for a thread and a reader's
+  connection behind the work in the slots; it now takes a few ms, none over 100 ms. Work of an
+  organization that holds its share, as its key names it (kept in memory by a digest, never the
+  key), is refused there too, so its work beyond its share holds none of the slots another
   organization needs while it signs in; it only ever refuses, and sign-in holds the
-  organization it names to its share as before. A request with an `Idempotency-Key` takes its
-  slot after sign-in, as before (a replay is answered uncharged). Behaviour that changes: while
-  every slot is taken, an unknown or revoked credential is answered `503` rather than `401`
-  (it is told after the slots free). No mark rises.
-- **A load job holds statement 5 under load** (E3 batch 8; CI's job `load`,
-  `tests/support/load_job.py`): one server offered twice the bench's capacity for 60 s, and one
-  organization at twice its share beside another while a writer of its ledger row is stopped
-  outside the chain's lock; each server's connections held to the formula
-  (`tests/support/connection_budget.py`), which the guide now states for the install (12 at
-  most) and the hosted service (21 an instance). A test of the source finds every wait without
-  a bound (`tests/test_bounded_waits.py`).
+  organization it names to its share as before. A request with an `Idempotency-Key` (every
+  decision `mendari.client` sends) reserves the same way, and a replay gives its reservation
+  back after sign-in and is answered uncharged. Only a key's organization is fixed when it is
+  made, so only keys reserve early: a session, an access token or an unknown credential takes
+  its slot after sign-in as before, and one that signs in as nobody holds no slot while it is
+  looked up and is told `401`. Behaviour that changes: while every slot is taken, a replay of
+  a keyed decision sent with a known key is answered `503` with `Retry-After` (it may retry)
+  rather than its stored answer. No mark rises.
+- **A load job holds statement 5 under load** (E3 batch 8; CI's job `load`, a workflow of its
+  own, `.github/workflows/load.yml`, which a person may also start for the slower shapes or
+  through PgBouncer; `tests/support/load_job.py`): one server offered twice the bench's
+  capacity for 60 s, every other decision keyed as the client sends them, and one organization
+  at twice its share beside another, that one also beside a stream of credentials that are no
+  key's, while a writer of the first's ledger row is stopped outside the chain's lock; each
+  server's connections held to the formula and each opener to its own bound
+  (`tests/support/connection_budget.py`), which the guide now states for the install (23 at
+  most, an operator's command beside the engine counted) and the hosted service (21 an
+  instance: 20 through Neon's pooled endpoint, 1 on its direct one while a store opens). A test
+  of the source finds every wait without a bound (`tests/test_bounded_waits.py`), aliased
+  imports, positional forms, `None` defaults and endless values included.
 - **An upload's start and the day's signed checkpoint leave the chain's lock** (E3 batch 3c,
   the release after 0.4.1, notes/plans/e3-completion.md): each runs in one unchained
   transaction alone with a name (an organization's uploads under way; the day), whose lock it

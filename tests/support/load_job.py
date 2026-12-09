@@ -60,6 +60,7 @@ import contextlib
 import http.client
 import importlib
 import json
+import math
 import multiprocessing
 import os
 import queue
@@ -82,7 +83,7 @@ from urllib.parse import urlsplit
 import psycopg
 
 from mendari.core.db import Bounds
-from tests.support.connection_budget import Shape, most_connections, per_process
+from tests.support.connection_budget import OPEN, Shape, most_connections, per_process
 from tests.support.load_server import SETTINGS_CLEARED
 from tests.support.timing import time_bound
 
@@ -103,18 +104,37 @@ HOLDS = "/api/holds"
 
 # A refusal of work the server cannot take is answered at once: within this of its request.
 SHED_S = 0.100
-# A probe (liveness, the review queue, a hold) answers within this at its 99th percentile.
+# A probe (liveness, the review queue, a hold) answers within this at its 99th percentile,
+# over the probe's answers in the run (about 240 of a hold's or the queue's in 60 s, so that
+# one scheduler's stall on a loaded machine is not the p99; `PROBE_EVERY_S`).
 PROBE_S = 0.500
-# B's p99 with A beside it, at most this much over B's alone.
+# B's p99 with A beside it, at most this much over B's alone (`NOT_YET_HELD`).
 ORG_MARGIN = 0.20
+# B's p99 with A's ledger row's writer stopped, against B's with A beside it: over by at most
+# the margin or this, whichever is more. What a stopped writer can do is make the chain's lock
+# wait for its row, which before the wave held it its whole bound (5 s: B's p99 15 s there);
+# that, and B refused, are held on their own (`ROW_WAIT_S`, B's refusals). Two runs of this
+# branch at load 5 to 9 differed by 54 ms at B's p99 (about the 4th of 390 answers) with the
+# writer moving nothing: a fifth of a few tens of ms is noise there, a quarter of a second is
+# not.
+ORG_FLOOR_S = 0.250
+# The client processes kept to the schedule: each request sent within this of when it was due
+# (p99), and the rate sent at least `SENT_SHARE` of the rate offered. Below either, the job
+# offered less than it says, and fails as the harness's failure, not the server's.
+CLIENT_LAG_S = 0.050
+SENT_SHARE = 0.95
+# Every `KEYED_EVERY`th decision carries a fresh `Idempotency-Key`, as `mendari.client` sends
+# each of its decisions; the others none, as a CDS hook or a script may: both paths measured.
+KEYED_EVERY = 2
 # Statements the job measures and reports but does not yet hold, each with why: a run fails
-# on none of them, and says so when one holds after all (then it leaves this list).
+# on none of them, and says so when one holds after all (then it leaves this list). The run
+# prints its own figures beside it.
 NOT_YET_HELD = {
     "isolation": (
         "an organization's share (16 of the 28 shared slots) bounds what it holds, not what it "
         "costs the others: one process serves its capacity with about 8 decisions at once, so A "
-        "at its share queues B's every decision behind its own (B alone 37 ms at p99, beside "
-        "A 126 ms). Fair queuing, or a smaller share, is the owner's decision (E3 batch 8)"
+        "at its share queues B's every decision behind its own, and B's p99 beside A is several "
+        "times B's alone. Fair queuing, or a smaller share, is the owner's decision (E3 batch 8)"
     ),
 }
 # The longest hold of the chain's lock while a writer of A's ledger row is stopped outside it:
@@ -126,7 +146,7 @@ EXTRA_SETTINGS: dict[str, str] = {}
 # How long the stopped writer may take to start and stop (its imports, its store's open).
 STOPPING_S = 10.0
 # How often each probe asks, in seconds.
-PROBE_EVERY_S = {"live": 0.2, "queue": 0.5, "hold": 1.0}
+PROBE_EVERY_S = {"live": 0.2, "queue": 0.25, "hold": 0.25}
 # Before anything is measured: the servers' pools, what each reads once.
 WARM_S = 3.0
 # The callers a stream of load may have waiting for an answer at once: more than its server
@@ -135,6 +155,9 @@ WORKERS = 96
 # The organizations: the load's, the two of `orgs` (A's is the stopped writer's), and the
 # probes' people's, whose hold covers none of the load's decisions.
 LOAD_ORG, ORG_A, ORG_B, PROBES_ORG = "default", "org-a", "org-b", "probes"
+# The stream of credentials that are no key's (`orgs`, its phase `strangers`): each request a
+# key never made.
+STRANGERS = "strangers"
 
 
 @dataclass(frozen=True)
@@ -191,6 +214,7 @@ class Answer:
     retry_after: str | None = None
     decision: str | None = None
     error: str | None = None
+    keyed: bool = False  # sent with an `Idempotency-Key`
 
 
 def percentile(values: Sequence[float], part: float) -> float:
@@ -200,16 +224,45 @@ def percentile(values: Sequence[float], part: float) -> float:
     return ordered[min(len(ordered) - 1, int(part * len(ordered)))]
 
 
-def misanswered(answers: Sequence[Answer], shed_s: float = SHED_S) -> list[Answer]:
-    """Answers that are neither a success nor a `503` with `Retry-After` within `shed_s`."""
+def misanswered(
+    answers: Sequence[Answer], shed_s: float = SHED_S, expected: int = 200
+) -> list[Answer]:
+    """Answers that are neither `expected` (a success; a stranger's 401) nor a `503` with
+    `Retry-After` within `shed_s`."""
     bound = time_bound(shed_s)
     return [
         each
         for each in answers
         if not (
-            each.status == 200 or (each.status == 503 and each.retry_after and each.took <= bound)
+            each.status == expected
+            or (each.status == 503 and each.retry_after and each.took <= bound)
         )
     ]
+
+
+def p99_answered(answers: Sequence[Answer]) -> float:
+    """The 99th percentile of how long an answer took, a refusal (anything but a success)
+    counted as never served: infinite. A stream refused more than once in a hundred has an
+    infinite p99, never the p99 of the successes it had left."""
+    return percentile([a.took if a.status == 200 else math.inf for a in answers], 0.99)
+
+
+def judge_offered(name: str, found: dict[str, Any]) -> list[str]:
+    """Whether the harness offered what it says (`SENT_SHARE`, `CLIENT_LAG_S`): its failure,
+    named as the harness's, not the server's."""
+    said = []
+    if found["sent_per_s"] < SENT_SHARE * found["offered_per_s"]:
+        said.append(
+            f"the harness sent {name} {found['sent_per_s']}/s of the {found['offered_per_s']}/s "
+            f"it offers (under {SENT_SHARE:.0%}): its client processes fell behind, so the run "
+            "measured less than it says (the harness's failure, not the server's)"
+        )
+    if found["client_lag_p99_ms"] > time_bound(CLIENT_LAG_S) * 1000:
+        said.append(
+            f"the harness sent {name} {found['client_lag_p99_ms']} ms late at p99, over "
+            f"{CLIENT_LAG_S * 1000:.0f} ms (the harness's failure, not the server's)"
+        )
+    return said
 
 
 def judge_overload(found: dict[str, Any]) -> list[str]:
@@ -238,13 +291,15 @@ def judge_overload(found: dict[str, Any]) -> list[str]:
     if not found["verified"]:
         said.append("the chain does not verify")
     said += judge_connections(found["connections"])
+    said += judge_offered("the load", found)
     if not found.get("successes"):
         said.append("no decision succeeded")
     return said
 
 
 def judge_connections(connections: dict[str, Any]) -> list[str]:
-    """Each process's most connections, and the pooler's clients, against the budget."""
+    """Each process's most connections, each opener's in it (the store's open, `direct`, at
+    most `OPEN`; each pool at most its size), and the pooler's clients, against the budget."""
     said = []
     budget = connections["budget"]
     for index, most in enumerate(connections["most_by_process"]):
@@ -253,8 +308,24 @@ def judge_connections(connections: dict[str, Any]) -> list[str]:
                 f"server {index} held {most} connections at once, over its budget of "
                 f"{budget['per_process']}"
             )
+    for index, by_opener in enumerate(connections.get("most_by_pool", [])):
+        for opener, most in sorted(by_opener.items()):
+            kind = "direct" if opener == "direct" else opener.rsplit("-", 1)[-1]
+            bound = budget["direct"] if kind == "direct" else budget["pools"].get(kind)
+            if bound is None:
+                said.append(f"server {index} opened connections by {opener}, no pool of the budget")
+            elif most > bound:
+                said.append(
+                    f"server {index} held {most} connections by {opener} at once, over its "
+                    f"bound of {bound}"
+                )
     pooler = connections.get("pooler")
-    if pooler is not None and pooler["most_clients"] > budget["total"]:
+    if pooler is not None and (pooler.get("error") or not pooler.get("reads")):
+        said.append(
+            "PgBouncer's clients were never read "
+            f"({pooler.get('error') or 'no read'}): the pooler's count is unknown"
+        )
+    elif pooler is not None and pooler["most_clients"] > budget["total"]:
         said.append(
             f"PgBouncer saw {pooler['most_clients']} client connections of the run's database, "
             f"over the budget of {budget['total']}"
@@ -264,7 +335,7 @@ def judge_connections(connections: dict[str, Any]) -> list[str]:
 
 def isolation(found: dict[str, Any]) -> list[str]:
     """What A at twice its share did to B that B alone did not meet: its p99 over B's alone by
-    more than the margin, or an answer other than a success (`NOT_YET_HELD`)."""
+    more than the margin (`NOT_YET_HELD`). B refused is held, not reported (`judge_orgs`)."""
     said = []
     alone, beside = (found["b_p99_s"][phase] for phase in ("alone", "beside"))
     if beside > alone * (1 + ORG_MARGIN):
@@ -272,26 +343,39 @@ def isolation(found: dict[str, Any]) -> list[str]:
             f"B's p99 with A beside it {beside * 1000:.1f} ms, over B's alone "
             f"{alone * 1000:.1f} ms by more than {ORG_MARGIN:.0%}"
         )
-    for phase in ("beside", "stopped"):
-        refused = sum(n for status, n in found["b_statuses"][phase].items() if status != "200")
-        if refused:
-            said.append(f"B was refused {refused} time(s) with A {phase.replace('_', ' ')}")
     return said
+
+
+# Each phase of `orgs` as B's refusal in it is told.
+PHASES = {
+    "alone": "alone",
+    STRANGERS: "beside credentials no key's",
+    "beside": "with A beside it",
+    "stopped": "with A's ledger row's writer stopped",
+}
 
 
 def judge_orgs(found: dict[str, Any]) -> list[str]:
     """What a run of one organization against another did that statement 5 says it may not,
-    but for its isolation while that is not yet held (`isolation`, `NOT_YET_HELD`)."""
+    but for its isolation while that is not yet held (`isolation`, `NOT_YET_HELD`): B refused
+    in any phase fails it, held whatever that list says."""
     said = [] if "isolation" in NOT_YET_HELD else isolation(found)
+    for phase, told in PHASES.items():
+        refused = sum(n for code, n in found["b_statuses"].get(phase, {}).items() if code != "200")
+        if refused:
+            said.append(f"B was refused {refused} time(s) {told}")
     beside, stopped = (found["b_p99_s"][phase] for phase in ("beside", "stopped"))
-    margin = 1 + ORG_MARGIN
-    alone_refused = sum(n for code, n in found["b_statuses"]["alone"].items() if code != "200")
-    if alone_refused:
-        said.append(f"B alone was refused {alone_refused} time(s)")
-    if stopped > beside * margin:
+    if stopped > beside + max(beside * ORG_MARGIN, ORG_FLOOR_S):
         said.append(
             f"B's p99 with A's ledger row's writer stopped {stopped * 1000:.1f} ms, over B's "
-            f"with A beside it {beside * 1000:.1f} ms by more than {ORG_MARGIN:.0%}"
+            f"with A beside it {beside * 1000:.1f} ms by more than {ORG_MARGIN:.0%} or "
+            f"{ORG_FLOOR_S * 1000:.0f} ms"
+        )
+    strangers = found.get("strangers_misanswered", {"count": 0})
+    if strangers["count"]:
+        said.append(
+            f"{strangers['count']} answer(s) to credentials no key's neither a 401 nor a 503 "
+            f"with Retry-After within {SHED_S * 1000:.0f} ms: {strangers['examples']}"
         )
     if found["longest_hold_stopped_s"] > time_bound(ROW_WAIT_S):
         said.append(
@@ -311,6 +395,8 @@ def judge_orgs(found: dict[str, Any]) -> list[str]:
     if not found["verified"]:
         said.append("the chain does not verify")
     said += judge_connections(found["connections"])
+    if "a_offered" in found:
+        said += judge_offered("A", found["a_offered"])
     return said
 
 
@@ -468,14 +554,18 @@ def due_times(schedule: Schedule, ends: float) -> Iterator[float]:
 
 class _Stream:
     """Decisions offered on a schedule for one organization, open loop: each meant to leave at
-    its time whatever the answers before it, taken by the first of `workers` callers free. A
-    process of its own runs it (`_offer`), so that its callers wait on no interpreter but
-    their own."""
+    its time whatever the answers before it, taken by the first of `workers` callers free;
+    every `KEYED_EVERY`th with a fresh `Idempotency-Key`, as `mendari.client` sends them. With
+    `strangers`, each request signs in with a key never made instead of `key`. A process of its
+    own runs it (`_offer`), so that its callers wait on no interpreter but their own."""
 
-    def __init__(self, ports: Sequence[int], key: str, org: str, body: bytes):
+    def __init__(
+        self, ports: Sequence[int], key: str, org: str, body: bytes, strangers: bool = False
+    ):
         self.ports, self.key, self.org, self.body = ports, key, org, body
+        self.strangers = strangers
         self.answers: list[Answer] = []
-        self._due: queue.Queue[float | None] = queue.Queue()
+        self._due: queue.Queue[tuple[float, bool] | None] = queue.Queue()
         self._guard = threading.Lock()
 
     def run(self, schedule: Schedule, ends: float, workers: int) -> list[Answer]:
@@ -485,11 +575,11 @@ class _Stream:
         ]
         for caller in callers:
             caller.start()
-        for due in due_times(schedule, ends):
+        for index, due in enumerate(due_times(schedule, ends)):
             now = time.perf_counter()
             if due > now:
                 time.sleep(due - now)
-            self._due.put(due)
+            self._due.put((due, index % KEYED_EVERY == 0))
         for _ in callers:
             self._due.put(None)
         for caller in callers:
@@ -499,10 +589,16 @@ class _Stream:
     def _caller(self, index: int) -> None:
         port = self.ports[index % len(self.ports)]
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-        headers = {"authorization": f"Bearer {self.key}", "content-type": "application/json"}
-        while (due := self._due.get(timeout=120)) is not None:
+        # No timeout: the stream puts one `None` for each caller when its schedule ends, however
+        # long before its first decision a caller starts.
+        while (item := self._due.get()) is not None:
+            due, keyed = item
+            key = f"ohk_{secrets.token_urlsafe(30)}" if self.strangers else self.key
+            headers = {"authorization": f"Bearer {key}", "content-type": "application/json"}
+            if keyed:
+                headers["idempotency-key"] = f"load-{secrets.token_urlsafe(24)}"
             sent = time.perf_counter()
-            answer = Answer(self.org, due, sent, 0.0, 0)
+            answer = Answer(self.org, due, sent, 0.0, 0, keyed=keyed)
             try:
                 connection.request("POST", DECIDE, body=self.body, headers=headers)
                 got = connection.getresponse()
@@ -530,12 +626,23 @@ def _offer(
     schedule: Schedule,
     ends: float,
     workers: int,
+    strangers: bool,
     out: Connection,
 ) -> None:
     """One process's share of a stream: its answers sent back when it ends."""
-    answers = _Stream(ports, key, org, body).run(schedule, ends, workers)
+    answers = _Stream(ports, key, org, body, strangers).run(schedule, ends, workers)
     out.send([astuple(answer) for answer in answers])
     out.close()
+
+
+def interleaved(share: Schedule, index: int, processes: int) -> Schedule:
+    """Process `index`'s schedule of a stream's `share`: each segment that offers anything
+    starts later by `index` of the stream's gaps, so that the processes' decisions leave
+    between each other's. A segment that offers nothing keeps its start: shifted by a gap of a
+    rate of 0, it would start never, and the segment before it run on for ever."""
+    return [
+        (starts + (index / (rate * processes) if rate > 0 else 0.0), rate) for starts, rate in share
+    ]
 
 
 class Offer:
@@ -553,6 +660,7 @@ class Offer:
         *,
         processes: int = 1,
         workers: int = WORKERS,
+        strangers: bool = False,
     ):
         context = multiprocessing.get_context("spawn")
         self.answers: list[Answer] = []
@@ -560,14 +668,11 @@ class Offer:
         body = bench._routine_message()
         share = [(starts, rate / processes) for starts, rate in schedule]
         for index in range(processes):
-            # Each process's decisions leave between the others': the stream's, interleaved.
-            shifted = [
-                (starts + index / max(rate * processes, 1e-9), rate) for starts, rate in share
-            ]
+            shifted = interleaved(share, index, processes)
             ours, theirs = context.Pipe(duplex=False)
             process = context.Process(
                 target=_offer,
-                args=(list(ports), key, org, body, shifted, ends, workers, theirs),
+                args=(list(ports), key, org, body, shifted, ends, workers, strangers, theirs),
                 daemon=True,
             )
             process.start()
@@ -731,8 +836,8 @@ def unrecorded(run: Run, answers: Sequence[Answer]) -> int:
     return len([each for each in answers if each.status == 200 and each.decision not in held])
 
 
-def misanswered_summary(answers: Sequence[Answer]) -> dict[str, Any]:
-    wrong = misanswered(answers)
+def misanswered_summary(answers: Sequence[Answer], expected: int = 200) -> dict[str, Any]:
+    wrong = misanswered(answers, expected=expected)
     return {
         "count": len(wrong),
         "examples": [
@@ -794,6 +899,7 @@ class PoolerWatch:
         self.most_active = 0
         self.most_waiting = 0
         self.reads = 0
+        self.error: str | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._watch, daemon=True)
 
@@ -801,9 +907,14 @@ class PoolerWatch:
         self._thread.start()
 
     def _watch(self) -> None:
-        with psycopg.connect(self.url, autocommit=True, prepare_threshold=None) as connection:
-            while not self._stop.wait(0.25):
-                self.read(connection)
+        """Read until stopped; an error ends the watch and is kept, so that a run whose pooler
+        was never read fails as one (`judge_connections`), never passes with no clients."""
+        try:
+            with psycopg.connect(self.url, autocommit=True, prepare_threshold=None) as connection:
+                while not self._stop.wait(0.25):
+                    self.read(connection)
+        except (psycopg.Error, OSError, KeyError, ValueError) as error:
+            self.error = f"{type(error).__name__}: {error}"[:300]
 
     def read(self, connection: psycopg.Connection[Any]) -> None:
         cursor = connection.cursor()
@@ -828,14 +939,37 @@ class PoolerWatch:
             "most_active": self.most_active,
             "most_waiting": self.most_waiting,
             "reads": self.reads,
+            "error": self.error,
         }
 
 
-def budget_of(processes: int, registry: bool = False) -> dict[str, int]:
-    """The connections the run's servers may open, from the settings they are given (the
-    defaults: the job sets none of the pools'), a process's and all of theirs."""
-    shape = Shape(processes=processes, stores=2 if registry else 1, bounds=Bounds())
-    return {"per_process": per_process(shape), "total": most_connections(shape)}
+def bounds_of(env: dict[str, str]) -> Bounds:
+    """The database's bounds the servers are given: the settings read as their environment
+    (`child_env(env)`: the job's, and a trial's `--setting`) has them."""
+    from unittest import mock
+
+    from mendari.settings import database_bounds
+
+    with mock.patch.dict(os.environ, child_env(env), clear=True):
+        return database_bounds()
+
+
+def budget_of(env: dict[str, str], processes: int, registry: bool = False) -> dict[str, Any]:
+    """The connections the run's servers may open, from the settings they are given: a
+    process's and all of theirs, each pool's size and the open's own (`direct`)."""
+    bounds = bounds_of(env)
+    shape = Shape(processes=processes, stores=2 if registry else 1, bounds=bounds)
+    return {
+        "per_process": per_process(shape),
+        "total": most_connections(shape),
+        "direct": OPEN,
+        "pools": {
+            "readers": bounds.readers,
+            "writers": bounds.writers,
+            "counters": bounds.counters,
+            "unchained": bounds.unchained,
+        },
+    }
 
 
 # -- the parts -------------------------------------------------------------------------------
@@ -855,6 +989,31 @@ STARTING_S = 5.0
 # interpreter, `Offer`): about a hundred a second each.
 def client_processes(rate: float) -> int:
     return max(1, round(rate / 100))
+
+
+def offered_found(answers: Sequence[Answer], offered: float, seconds: float) -> dict[str, float]:
+    """What the harness sent against what it offers, for `judge_offered`."""
+    return {
+        "offered_per_s": round(offered, 1),
+        "sent_per_s": round(len(answers) / seconds, 1) if seconds > 0 else 0.0,
+        "client_lag_p99_ms": round(
+            percentile([a.sent - a.intended for a in answers], 0.99) * 1000, 1
+        ),
+    }
+
+
+def pooler_watch(target: str, upstream: str, run: Run) -> PoolerWatch | None:
+    if target != "pooler":
+        return None
+    return PoolerWatch(upstream, urlsplit(run.database).path.lstrip("/"))
+
+
+def by_keyed(answers: Sequence[Answer]) -> dict[str, dict[str, int]]:
+    """Each status, apart for the decisions sent with an `Idempotency-Key` and without."""
+    return {
+        "keyed": statuses([a for a in answers if a.keyed]),
+        "unkeyed": statuses([a for a in answers if not a.keyed]),
+    }
 
 
 def overload(
@@ -880,11 +1039,7 @@ def overload(
                 processes=client_processes(offered),
             )
             probes = Probes(run.ports[0], made["people"], ends)
-            watch = (
-                PoolerWatch(upstream, urlsplit(run.database).path.lstrip("/"))
-                if target == "pooler"
-                else None
-            )
+            watch = pooler_watch(target, upstream, run)
             sleep_until(began)
             run.take()
             if watch is not None:
@@ -903,17 +1058,15 @@ def overload(
             "shape": shape.name,
             "target": target,
             "capacity": rate,
-            "offered_per_s": round(offered, 1),
             "seconds": round(ends - began, 1),
-            "sent_per_s": round(len(answers) / (ends - began), 1),
+            **offered_found(answers, offered, ends - began),
             "served_per_s": round(len(served) / (ends - began), 1),
             "statuses": statuses(answers),
+            "statuses_by_key": by_keyed(answers),
             "successes": len(served),
             "latency_ok": latency(answers),
             "latency_shed": latency(answers, 503),
-            "client_lag_p99_ms": round(
-                percentile([a.sent - a.intended for a in answers], 0.99) * 1000, 1
-            ),
+            "latency_shed_keyed": latency([a for a in answers if a.keyed], 503),
             "pool_wait_ms": wait_ms(taken),
             "misanswered": misanswered_summary(answers),
             "probes": probed,
@@ -924,7 +1077,7 @@ def overload(
                 "median": round(statistics.median(shares), 3) if shares else 0.0,
                 "most": max(shares, default=0.0),
             },
-            "connections": connections_found(taken, budget_of(shape.processes), pooler),
+            "connections": connections_found(taken, budget_of(run.env, shape.processes), pooler),
         }
     found["failures"] = judge_overload(found)
     return found
@@ -933,16 +1086,19 @@ def overload(
 def orgs(
     args: argparse.Namespace, baseline: dict[str, Any], target: str, upstream: str, logs: Path
 ) -> dict[str, Any]:
+    """Four phases of a quarter of `--seconds` each: B alone; B beside a stream of credentials
+    that are no key's (at A's rate: they hold no slot while they are looked up, and are told
+    401); B beside A at twice its share; the same with A's ledger row's writer stopped."""
     from mendari.server.capacity import cds_slots
     from mendari.settings import DEFAULT_MAX_DECISIONS
 
-    shape = SHAPES["install"]
+    shape = SHAPES[args.shape]
     rate = capacity(baseline, shape, target)
     share = org_share(
         rate, DEFAULT_MAX_DECISIONS, DEFAULT_MAX_DECISIONS // 2, cds_slots(DEFAULT_MAX_DECISIONS)
     )
     a_rate, b_rate = 2 * share * args.factor, rate / 10
-    phase_s = args.seconds / 3
+    phase_s = args.seconds / 4
     with world(args.tree, args.database_url, upstream, shape.delay_ms, logs, "orgs") as run:
         made = run_in_tree(
             run, "setup", run.admin, json.dumps({"orgs": [ORG_A, ORG_B], "people": PROBES_ORG})
@@ -950,11 +1106,21 @@ def orgs(
         with servers(run, shape.processes):
             first = time.perf_counter() + STARTING_S
             alone = first + WARM_S
-            beside = alone + phase_s
+            strangers_at = alone + phase_s
+            beside = strangers_at + phase_s
             # The stopped writer starts when the phase beside ends, and its phase begins once it
             # has stopped: the streams run on past it for as long as that may take.
             ends = beside + 2 * phase_s + STOPPING_S
             b = Offer(run.ports, made["keys"][ORG_B], ORG_B, [(first, b_rate)], ends, workers=16)
+            strangers = Offer(
+                run.ports,
+                "",
+                STRANGERS,
+                [(first, 0.0), (strangers_at, a_rate), (beside, 0.0)],
+                ends,
+                processes=client_processes(a_rate),
+                strangers=True,
+            )
             a = Offer(
                 run.ports,
                 made["keys"][ORG_A],
@@ -963,8 +1129,11 @@ def orgs(
                 ends,
                 processes=client_processes(a_rate),
             )
+            watch = pooler_watch(target, upstream, run)
             sleep_until(alone)
             run.take()
+            if watch is not None:
+                watch.start()
             sleep_until(beside + phase_s)
             before_stop = run.take()
             with stopped_writer(run) as stopped_at:
@@ -972,16 +1141,20 @@ def orgs(
                 sleep_until(min(stopped + phase_s, ends))
                 stopped_until = time.perf_counter()
                 during_stop = run.take()
+            pooler = watch.stop() if watch is not None else None
             b.collect()
+            strangers.collect()
             a.collect()
         held_stopped = [r - g for server in during_stop for (g, r, _) in server["sessions"]["held"]]
         phases = {
-            "alone": (alone, beside),
+            "alone": (alone, strangers_at),
+            STRANGERS: (strangers_at, beside),
             "beside": (beside, beside + phase_s),
             "stopped": (stopped, stopped_until),
         }
         b_in = {name: b.between(*span) for name, span in phases.items()}
-        a_in = {name: a.between(*span) for name, span in phases.items() if name != "alone"}
+        a_in = {name: a.between(*span) for name, span in phases.items() if name in PHASES_OF_A}
+        told = strangers.between(*phases[STRANGERS])
         every = [each for answers in (*b_in.values(), *a_in.values()) for each in answers]
         checked = run_in_tree(run, "check", run.admin)
         held_ids = recorded_ids(run)
@@ -991,18 +1164,30 @@ def orgs(
                     "most_total": max(
                         before["connections"]["most_total"], during["connections"]["most_total"]
                     ),
-                    "most": during["connections"]["most"],
+                    "most": {
+                        name: max(
+                            before["connections"]["most"].get(name, 0),
+                            during["connections"]["most"].get(name, 0),
+                        )
+                        for name in {
+                            *before["connections"]["most"],
+                            *during["connections"]["most"],
+                        }
+                    },
                     "pools": during["connections"]["pools"],
                 }
             }
             for before, during in zip(before_stop, during_stop, strict=True)
         ]
+        a_answers = [x for name in PHASES_OF_A for x in a_in[name]]
+        a_seconds = phase_s + (stopped_until - stopped)
         found = {
             "shape": shape.name,
             "target": target,
             "capacity": rate,
             "a_offered_per_s": round(a_rate, 1),
             "b_offered_per_s": round(b_rate, 1),
+            "strangers_offered_per_s": round(a_rate, 1),
             "phase_s": round(phase_s, 1),
             "stopped_after_s": round(stopped_at, 2),
             "stopped_phase_s": round(stopped_until - stopped, 1),
@@ -1010,10 +1195,11 @@ def orgs(
             "b_statuses": {name: statuses(answers) for name, answers in b_in.items()},
             "a": {name: latency(answers) for name, answers in a_in.items()},
             "a_statuses": {name: statuses(answers) for name, answers in a_in.items()},
-            "b_p99_s": {
-                name: round(percentile([x.took for x in answers if x.status == 200], 0.99), 4)
-                for name, answers in b_in.items()
-            },
+            "a_statuses_by_key": by_keyed(a_answers),
+            "a_offered": offered_found(a_answers, a_rate, a_seconds),
+            "strangers_statuses": statuses(told),
+            "strangers_misanswered": misanswered_summary(told, expected=401),
+            "b_p99_s": {name: round(p99_answered(answers), 4) for name, answers in b_in.items()},
             "longest_hold_stopped_s": round(max(held_stopped, default=0.0), 3),
             "a_recorded_stopped": len(
                 [x for x in a_in["stopped"] if x.status == 200 and x.decision in held_ids]
@@ -1021,11 +1207,15 @@ def orgs(
             "misanswered": misanswered_summary(every),
             "unrecorded": len([x for x in every if x.status == 200 and x.decision not in held_ids]),
             "verified": checked["ok"],
-            "connections": connections_found(merged, budget_of(shape.processes), None),
+            "connections": connections_found(merged, budget_of(run.env, shape.processes), pooler),
         }
     found["failures"] = judge_orgs(found)
     found["not_yet_held"] = {"isolation": isolation(found)} if "isolation" in NOT_YET_HELD else {}
     return found
+
+
+# The phases A offers in.
+PHASES_OF_A = ("beside", "stopped")
 
 
 @contextmanager

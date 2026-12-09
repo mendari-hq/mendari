@@ -22,10 +22,17 @@ processes hold at once:
 - `install`, the one-machine install (`deploy/site`): one engine, the engine's store; its
   scheduled jobs call the engine's routes, but for the backup and its check (`pg_dump`, `psql`),
   one connection at a time (`deploy/site/jobs.sh`); `migrate` runs and ends before the engine
-  starts.
+  starts. Beside the engine, one operator command at a time runs in a one-off engine container
+  of its own (`mendari-site`'s `in_engine`): `verify`, an upgrade's or a rollback's checks
+  before the writers stop (`opens_with`, `$VERIFY`), a hold, a lift, a checkpoint. Each opens a
+  store, and is counted as a process (`commands`): a read-only check holds its open's and a
+  reader or two, but the formula bounds what any one process may.
 - `hosted`, an instance of the hosted service (Vercel and Neon): the engine's store and the
-  registry's, on one database. The instances' number is Vercel's (Fluid Compute), not a
-  setting: the total is this times the instances (the plan's §7: measured with the owner)."""
+  registry's, on one database. Its pools reach the database through Neon's pooled endpoint
+  (`DATABASE_URL`), and a store's open through the direct one (`DATABASE_URL_UNPOOLED`,
+  `server/vercel.py`, the open's `migrate_url`): `pooled` and `direct` split a process's
+  figure between them. The instances' number is Vercel's (Fluid Compute), not a setting: the
+  total is this times the instances (the plan's §7: measured with the owner)."""
 
 from __future__ import annotations
 
@@ -49,26 +56,42 @@ class Shape:
     stores: int = 1
     others: int = 0
     bounds: Bounds | None = None
+    commands: int = 0  # operator commands beside the servers, each a process opening a store
 
 
 DEPLOYMENTS = {
-    "install": Shape(processes=1, stores=1, others=1),
+    "install": Shape(processes=1, stores=1, others=1, commands=1),
     "hosted": Shape(processes=1, stores=2, others=0),
 }
+
+
+def _bounds(shape: Shape) -> Bounds:
+    if shape.bounds is not None:
+        return shape.bounds
+    from mendari.settings import database_bounds
+
+    return database_bounds()
+
+
+def pooled(shape: Shape) -> int:
+    """The connections one server process of `shape` keeps in its pools (through a pooler
+    where there is one): each store's four pools, the look-up's among its readers."""
+    return shape.stores * _bounds(shape).connections + LOOKUP
+
+
+def direct(shape: Shape) -> int:
+    """The connections one server process of `shape` opens outside its pools: a store's open,
+    one at a time (on the hosted service, to the database's direct endpoint)."""
+    return OPEN
 
 
 def per_process(shape: Shape) -> int:
     """The most connections one server process of `shape` opens: its stores' pools, and an
     open's (the look-up's are its readers')."""
-    bounds = shape.bounds
-    if bounds is None:
-        from mendari.settings import database_bounds
-
-        bounds = database_bounds()
-    return shape.stores * bounds.connections + OPEN + LOOKUP
+    return pooled(shape) + direct(shape)
 
 
 def most_connections(shape: Shape) -> int:
-    """The most connections `shape` opens to its database at once: each process's, and the
-    others'."""
-    return shape.processes * per_process(shape) + shape.others
+    """The most connections `shape` opens to its database at once: each process's, each
+    operator command's (a process of its own, held to a process's budget), and the others'."""
+    return (shape.processes + shape.commands) * per_process(shape) + shape.others
