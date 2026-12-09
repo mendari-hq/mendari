@@ -17,8 +17,13 @@ refuses reads no body, calls no provider and writes nothing to the chain.
 Work that calls a model takes one of the process's slots (`server/capacity.py`, ADR-0029)
 once sign-in says whose it is, and before the rate limit and the daily cap: one that finds
 none is refused at once (`Overloaded`, a `503`), having spent nothing of either. The slot is
-given back when the route has answered, as its answer starts: a caller slow to read the
-answer's body holds no slot meanwhile. The thread pool's size is set here too
+reserved before sign-in, on the event loop (`ModelWork.reserve`), and claimed for the
+organization sign-in names (`claim`), so that work refused for want of one waits for no
+credential's look-up, and work of an organization that holds its share, as the credential's
+last sign-in named it (`Seen`), is refused there and holds none meanwhile; but for a request
+with an idempotency key, which may be a replay answered uncharged, and takes its slot after
+sign-in. The slot is given back when the route has answered, as its answer starts: a caller
+slow to read the answer's body holds no slot meanwhile. The thread pool's size is set here too
 (`MENDARI_THREADS`), on each request, since each event loop has a pool of its own. Liveness
 (`/api/health/live`) passes through untouched: it takes no thread and reads no credential.
 
@@ -50,9 +55,10 @@ from mendari.core.audit import AuditStore
 from mendari.core.db import keeping
 from mendari.core.nesting import TOO_DEEP, TextDepth
 from mendari.errors import AuthError, NoticeNotAcknowledged, Overloaded, StoreBusy, WritesRefused
+from mendari.server import security_log
 from mendari.server.asgi import Handled
 from mendari.server.auth import Auth, credential_in_url_or_form, names_a_credential, path_is_whole
-from mendari.server.capacity import ModelWork, Slot, model_work
+from mendari.server.capacity import ModelWork, Reserved, Seen, Slot, model_work
 from mendari.server.errors import (
     error_response,
     fhir_route,
@@ -63,6 +69,7 @@ from mendari.server.errors import (
     unavailable_response,
 )
 from mendari.server.health_routes import LIVE_PATH
+from mendari.server.idempotency import HEADER as IDEMPOTENCY_HEADER
 from mendari.server.limits import DailyCap, Limiter
 from mendari.server.origin import OriginCheck
 from mendari.server.shared import NOTICE_HEADER, log_event, principal_of
@@ -129,6 +136,12 @@ class BodyCap:
         return JSONResponse(identified({"detail": self.detail}), 413)
 
 
+def credential_of(request: Request) -> str | None:
+    """What a request signs in with, as the hint of its organization is keyed (`Seen`): its
+    `Authorization`, or else its cookies."""
+    return request.headers.get("authorization") or request.headers.get("cookie")
+
+
 async def to_its_threads_end(work: Callable[[], Awaitable[None]]) -> None:
     """Run `work` (a request, its route included) in a task of its own, and, if this task is
     cancelled, cancel `work` as a task group would, and wait for it to end before ending too.
@@ -182,6 +195,8 @@ def add_guard(
     request whose key another holds, is let through without a slot, a rate unit or a cap unit
     (ADR-0037, section 2, point 6)."""
 
+    seen = Seen()  # each credential's last organization, a hint `reserve` may refuse by
+
     def notice_refusal(request: Request) -> Response | None:
         """A signed-in person who may decide or review takes data in only once they have
         acknowledged the current notice (`mendari.notices`; the dashboard asks when it opens).
@@ -215,6 +230,10 @@ def add_guard(
         if slot is not None:
             request.state.model_slot = None
             work.release(slot)
+        reserved: Reserved | None = getattr(request.state, "model_reserved", None)
+        if reserved is not None:  # refused before `admit` claimed it, or never claimed
+            request.state.model_reserved = None
+            work.cancel(reserved)
 
     def admit(request: Request) -> Response | None:
         """The sign-in check, then, for work that calls a model, one of the process's slots
@@ -230,7 +249,11 @@ def add_guard(
         if charged and keyed is not None and keyed(request) is not None:
             return None  # a replay, or a key another request holds: answered uncharged
         if kind is not None:
-            taken = work.take(principal_of(request).org or tenancy.DEFAULT_ORG, kind=kind)
+            org = principal_of(request).org or tenancy.DEFAULT_ORG
+            seen.saw(credential_of(request), org)
+            reserved: Reserved | None = getattr(request.state, "model_reserved", None)
+            request.state.model_reserved = None
+            taken = work.take(org, kind=kind) if reserved is None else work.claim(reserved, org)
             if not isinstance(taken, Slot):
                 log_event(request, "decide.shed", outcome="limited", reason=taken)
                 return unavailable_response(request.url.path, Overloaded())
@@ -316,6 +339,18 @@ def add_guard(
             writes_refused = store.writes_refused
             if writes_refused is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
                 return unavailable_response(request.url.path, writes_refused)
+            # Work that calls a model reserves its slot here, on the event loop: refused while
+            # every slot is taken, or its credential's last organization holds its share, before
+            # its credential's look-up waits for a thread and a reader's connection behind the
+            # work in the slots. One with an idempotency key may be a replay, answered uncharged
+            # after sign-in (`admit`).
+            kind = model_work(request.method, request.url.path)
+            if kind is not None and IDEMPOTENCY_HEADER not in request.headers:
+                reserved = work.reserve(kind, seen.of(credential_of(request)))
+                if not isinstance(reserved, Reserved):
+                    security_log.event("decide.shed", outcome="limited", reason=reserved)
+                    return unavailable_response(request.url.path, Overloaded())
+                request.state.model_reserved = reserved  # claimed in `admit`, or given back
             # A credential lookup and a limit are database work: in the thread pool, as sync
             # routes are, so a slow database never stalls the event loop.
             return await run_in_threadpool(admit, request)

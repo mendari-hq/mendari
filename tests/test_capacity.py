@@ -35,11 +35,20 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from mendari import settings
+from mendari.core.audit import AuditStore
 from mendari.errors import MendariError
 from mendari.providers.agent import AgentProvider
 from mendari.server import guard
 from mendari.server.app import create_app
-from mendari.server.capacity import CDS_SLOTS, ModelWork, Slot, cds_slots, model_work
+from mendari.server.capacity import (
+    CDS_SLOTS,
+    ModelWork,
+    Reserved,
+    Seen,
+    Slot,
+    cds_slots,
+    model_work,
+)
 from mendari.server.shared import mounted_routes
 from tests.conftest import CALM_ANSWERS, CALM_URL, TRIAGE_DIR, message, security_lines
 from tests.support.platform import COMMUNICATION, PATIENT
@@ -115,6 +124,75 @@ def test_with_more_than_one_organization_each_holds_its_share() -> None:
     unshared = ModelWork(8, per_org=None, several=True)
     assert all(isinstance(unshared.take("a", kind="work"), Slot) for _ in range(6))
     assert unshared.take("a", kind="work") == "slots"
+
+
+def test_a_slot_reserved_before_sign_in_is_claimed_or_given_back_as_one_taken() -> None:
+    """The guard reserves before sign-in and claims once the organization is known: the
+    count of slots, the hooks' kept ones and each organization's share come out as `take`'s."""
+    work = ModelWork(8, per_org=3)  # two kept for CDS Hooks, six shared
+    reserved = [r for r in (work.reserve("work") for _ in range(6)) if isinstance(r, Reserved)]
+    assert len(reserved) == 6 and not any(r.kept for r in reserved)
+    assert work.reserve("work") == "slots"  # refused before any organization is known
+    hook = work.reserve("cds")
+    assert isinstance(hook, Reserved) and hook.kept
+    work.cancel(hook)
+    first = [work.claim(r, "a") for r in reserved[:3]]
+    assert all(isinstance(slot, Slot) for slot in first)
+    assert isinstance(work.claim(reserved[3], "b"), Slot)
+    assert work.claim(reserved[4], "a") == "org_share"
+    work.cancel(reserved[5])
+    assert work.held() == 4
+    taken = [work.take("c", kind="work") for _ in range(3)]
+    assert [isinstance(t, Slot) for t in taken] == [True, True, False]  # 4 held + 2 free of 6
+    for slot in [*first, *taken]:
+        if isinstance(slot, Slot):
+            work.release(slot)
+    assert work.held() == 1
+
+
+def test_work_of_an_organization_at_its_share_is_refused_before_it_reserves() -> None:
+    """The credential's last organization (`Seen`) refuses work before sign-in when that
+    organization holds its share, so its work beyond the share holds none of the slots the
+    others need; it never admits: with no hint, or one wrong, `claim` holds the share."""
+    work = ModelWork(8, per_org=2)  # six shared
+    slots = [work.take(org, kind="work") for org in ("a", "a", "b")]
+    assert all(isinstance(slot, Slot) for slot in slots)
+    assert work.reserve("work", likely="a") == "org_share"
+    assert work.held() == 3  # nothing reserved
+    unhinted = work.reserve("work")
+    hinted_wrong = work.reserve("work", likely="b")
+    assert isinstance(unhinted, Reserved) and isinstance(hinted_wrong, Reserved)
+    assert work.claim(unhinted, "a") == "org_share"  # sign-in says a: its share holds
+    assert isinstance(work.claim(hinted_wrong, "b"), Slot)
+    alone = ModelWork(8, per_org=2)  # one organization so far: no share holds yet
+    assert isinstance(alone.take("a", kind="work"), Slot)
+    assert isinstance(alone.take("a", kind="work"), Slot)
+    assert isinstance(alone.reserve("work", likely="a"), Reserved)
+    known = ModelWork(8, per_org=2, several=True)  # reservations count until claimed
+    first, second = known.reserve("work", likely="a"), known.reserve("work", likely="a")
+    assert isinstance(first, Reserved) and isinstance(second, Reserved)
+    assert known.reserve("work", likely="a") == "org_share"
+    known.cancel(first)
+    third = known.reserve("work", likely="a")
+    assert isinstance(third, Reserved)
+    assert isinstance(known.claim(second, "a"), Slot)
+    assert isinstance(known.claim(third, "a"), Slot)
+    assert known.reserve("work", likely="a") == "org_share"
+    assert known._pending == {} and known.held() == 2
+
+
+def test_a_credentials_organization_is_kept_by_digest_and_forgotten_past_its_most() -> None:
+    seen = Seen(most=2)
+    assert seen.of(None) is None and seen.of("Bearer x") is None
+    seen.saw("Bearer x", "a")
+    seen.saw("Bearer y", "b")
+    seen.saw(None, "c")
+    assert (seen.of("Bearer x"), seen.of("Bearer y")) == ("a", "b")
+    assert all(b"Bearer" not in key for key in seen._orgs)
+    seen.saw("Bearer x", "c")  # a credential known: kept, its organization updated
+    assert seen.of("Bearer x") == "c"
+    seen.saw("Bearer z", "d")  # a third: every one forgotten, then this one kept
+    assert (seen.of("Bearer x"), seen.of("Bearer y"), seen.of("Bearer z")) == (None, None, "d")
 
 
 def test_no_bound_refuses_nothing() -> None:
@@ -548,6 +626,60 @@ def test_a_refusal_for_want_of_a_slot_spends_nothing_of_the_rate_or_the_day(
         after = [http.post(DECIDE, json=message("later")).status_code for _ in range(4)]
     assert after == [200, 200, 200, 429]
     assert app.state.model_work.held() == 0  # the one limited took a slot first, and gave it back
+
+
+def test_while_every_slot_is_taken_work_is_refused_before_its_credential_is_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With both slots held, more work is refused on the event loop before sign-in: its key is
+    never looked up (`AuditStore.api_key`, a reader's connection that the work in the slots keeps
+    busy: at twice the capacity such a refusal waited 90 ms at the median for one, the load job
+    of E3's batch 8, `tests/support/load_job.py`). A request with an idempotency key is looked
+    up (a replay is answered uncharged after sign-in, ADR-0037) and refused there, by the slot
+    `take` finds none of; a credential that is no key's, sent while the slots are taken, is told
+    the server is overloaded, not that its credential is wrong; once a slot is free it is."""
+    from tests.test_limits import service_key, sign_in_on
+
+    release = stalled_service(monkeypatch)
+    monkeypatch.setenv("MENDARI_THREADS", "10")
+    monkeypatch.setenv("MENDARI_MAX_DECISIONS", "2")
+    sign_in_on(monkeypatch, "off")
+    database = str(tmp_path / "keys.db")
+    app = create_app(db_path=database, agents_paths=[TRIAGE_DIR], providers=BOTH_ON_THE_SERVICE)
+    headers = service_key(database)
+    looked_up: list[str] = []
+    api_key = AuditStore.api_key
+
+    def counted(store: AuditStore, secret: str) -> dict[str, Any] | None:
+        looked_up.append(secret)
+        return api_key(store, secret)
+
+    monkeypatch.setattr(AuditStore, "api_key", counted)
+    with serving(app) as base, httpx.Client(base_url=base, timeout=90, headers=headers) as http:
+        waiting = [
+            in_background(lambda: http.post(DECIDE, json=message("a refill please")))
+            for _ in range(2)
+        ]
+        held(app, 2)
+        before = len(looked_up)
+        refused, took = timed(lambda: http.post(DECIDE, json=message("one more")))
+        assert refused.status_code == 503 and refused.json()["error"] == "Overloaded"
+        assert 1 <= int(refused.headers["retry-after"]) <= 3
+        assert took < AT_ONCE_S, took
+        assert len(looked_up) == before  # no credential read
+        stranger = {"authorization": "Bearer ohk_" + "x" * 40}
+        assert http.post(DECIDE, json=message("who?"), headers=stranger).status_code == 503
+        assert len(looked_up) == before
+        keyed = {"idempotency-key": "k-" + "1" * 30}
+        replayable = http.post(DECIDE, json=message("keyed"), headers=keyed)
+        assert replayable.status_code == 503 and replayable.json()["error"] == "Overloaded"
+        assert len(looked_up) == before + 1  # signed in first, then refused by `take`
+        release.set()
+        for thread, answers in waiting:
+            thread.join(30)
+            assert answers and answers[0].status_code == 200
+        assert http.post(DECIDE, json=message("who?"), headers=stranger).status_code == 401
+    assert app.state.model_work.held() == 0
 
 
 def test_a_slot_is_given_back_when_the_route_fails(
