@@ -20,6 +20,8 @@
     {"run": 47202985877, "date": "2026-12-03", "commit": "8391c07f", "mutants": 1754, "job_seconds": 193, "mutmut_seconds": 133, "check_seconds": 44, "stopped": 0, "not_run": 1080, "trial": "mutmut's step limited to 2 minutes, to see that the check runs once GitHub ends it: GitHub ended the step (\"timed out after 2 minutes\"), and the check ran, named each of the 1,080 mutants mutmut had not run, and failed the job"},
     {"run": 47231266226, "date": "2026-12-03", "commit": "a3cf40a8", "mutants": 2129, "job_seconds": 460, "mutmut_seconds": 415, "check_seconds": 30, "test_seconds": 883, "stopped": 0},
     {"run": 47234614378, "date": "2026-12-04", "commit": "b7595af8", "mutants": 2129, "job_seconds": 552, "mutmut_seconds": 509, "check_seconds": 32, "test_seconds": 682, "stopped": 0},
-    {"run": 47236574004, "date": "2026-12-04", "commit": "a0171d20", "mutants": 2134, "job_seconds": 624, "mutmut_seconds": 572, "check_seconds": 36, "test_seconds": 668, "stopped": 0}
+    {"run": 47236574004, "date": "2026-12-04", "commit": "a0171d20", "mutants": 2134, "job_seconds": 624, "mutmut_seconds": 572, "check_seconds": 36, "test_seconds": 668, "stopped": 0},
+    {"run": 48488905768, "date": "2026-12-10", "commit": "fd37dadf", "mutants": 5306, "job_seconds": 1262, "mutmut_seconds": 1178, "check_seconds": 72, "test_seconds": 1191, "stopped": 0, "note": "the run's first attempt, whose job this is: the first with the log's verifier (log_format.py)"},
+    {"run": 48492519917, "date": "2026-12-10", "commit": "9ab67fb9", "mutants": 5306, "job_seconds": 921, "mutmut_seconds": 850, "check_seconds": 57, "test_seconds": 1195, "stopped": 0}
   ]
 }
