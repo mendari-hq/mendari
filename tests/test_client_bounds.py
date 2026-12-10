@@ -57,7 +57,7 @@ from mendari.errors import StoreBusy
 from tests.conftest import _WORKER_DB_LOCK, POSTGRES_URL, message
 from tests.support.released import postgres
 from tests.support.timing import time_bound
-from tests.test_readiness import Relay
+from tests.test_readiness import Relay, hang_up
 
 # What a wait may take beyond its bound here: a thread to wake, a socket to close. Seconds on a
 # loaded machine: at a load of 150 on ten cores (re-check 3's sweep) a statement's wait of 1.5 s
@@ -79,9 +79,13 @@ def bounded(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
 
 
 def admin() -> Any:
+    """A connection of the fixtures' own. It waits a minute at most for a lock, so that a session
+    a test left in a transaction fails that test as its schema is dropped, never hangs the run."""
     import psycopg
 
-    return psycopg.connect(POSTGRES_URL, autocommit=True)
+    connection = psycopg.connect(POSTGRES_URL, autocommit=True)
+    connection.execute("SET lock_timeout = '60s'")
+    return connection
 
 
 @pytest.fixture(params=["server", "pooler"])
@@ -126,7 +130,7 @@ def relay(served: str) -> Iterator[tuple[Relay, str]]:
         yield between, between.url(served)
     finally:
         between.restore()
-        between.listener.close()
+        hang_up(between.listener)
 
 
 def ends_within(
