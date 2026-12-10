@@ -339,6 +339,9 @@ All organizations of a deployment share one tree, as they share one chain.
     that a verifier that starts from a later entry checks the next with what it holds.
   - **What it does not give.** A list cut at its end holds: it is an old list, and says nothing of
     its age. The export check is what brings a client the newest (point 6).
+  - **How many.** A log takes 256 introductions in its life, in a key document of 4 MiB: a new key
+    every month for 21 years. Past that nobody who holds its root could verify it, and the key leaf
+    could not be taken back, so the signer refuses the one too many (spec §7.4).
 - **The key** is its own, `MENDARI_LOG_KEY` (an Ed25519 seed in base64, as the checkpoint's),
   not the checkpoint's or the release key: a key signs one kind of statement. The site's
   installer makes it. Unset, the integrator still builds the tree and signs nothing; receipts

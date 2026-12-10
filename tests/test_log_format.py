@@ -310,16 +310,22 @@ def test_a_verifier_key_in_any_other_form_is_malformed() -> None:
 def test_a_trust_entry_holds_one_key_an_algorithm_under_its_origin() -> None:
     keys = [text_of(COMPANION), text_of(OLD)]
     assert lf.trust_entry(ORIGIN, "engine", 1, keys) == BOTH  # in whatever order
-    for changed, code in (
-        ((ORIGIN, "engine", 1, []), "malformed"),
-        ((ORIGIN, "engine", 1, [text_of(OLD), text_of(NEW)]), "malformed"),
-        ((ORIGIN, "engine", 1, [text_of(OLD), text_of(NEW), text_of(COMPANION)]), "too_large"),
-        ((ORIGIN, "engine", 0, [text_of(OLD)]), "malformed"),
-        ((ORIGIN, "hub", 1, [text_of(OLD)]), "malformed"),
-        ((ORIGIN, "engine", 1, [text_of(OLD, "other.example/log")]), "malformed"),
-        (("log example", "engine", 1, [text_of(OLD)]), "malformed"),
+    assert lf.trust_entry(ORIGIN, "engine", 2**63 - 1, [text_of(OLD)]).start == 2**63 - 1
+    for changed in (
+        (ORIGIN, "engine", 1, []),
+        (ORIGIN, "engine", 1, [text_of(OLD), text_of(NEW)]),
+        (ORIGIN, "engine", 1, [text_of(OLD), text_of(NEW), text_of(COMPANION)]),
+        (ORIGIN, "engine", 0, [text_of(OLD)]),
+        (ORIGIN, "engine", 2**63, [text_of(OLD)]),
+        (ORIGIN, "hub", 1, [text_of(OLD)]),
+        (ORIGIN, "engine", 1, [text_of(OLD, "other.example/log")]),
+        (ORIGIN, "engine", 1, [1]),
+        ("log example", "engine", 1, [text_of(OLD)]),
     ):
-        assert refusal(lf.trust_entry, *changed) == (code, None), changed
+        # The verifier's own configuration: no code of the page, which would be about the log.
+        with pytest.raises(ValueError, match=r"^a trust entry that is not in its form$") as raised:
+            lf.trust_entry(*changed)
+        assert not isinstance(raised.value, lf.LogRefused), changed
 
 
 def test_every_key_of_the_entry_signs_and_another_s_line_is_ignored() -> None:
@@ -642,15 +648,15 @@ def test_a_key_document_is_held_to_its_members_and_its_caps() -> None:
     assert code(keys_of(), elsewhere) == "origin"
     three = [text_of(OLD), text_of(NEW), text_of(OTHER)]
     assert code(keys_of(root={"from": 1, "keys": three})) == "too_large"
-    sixteen, signer, held = [], OLD, ENTRY
-    for n in range(17):
-        new = Ed25519PrivateKey.from_private_bytes(bytes([10 + n]) * 32)
-        sixteen.append(introduction(new, 10 + n, signer, new, after=held))
+    most, signer, held = [], OLD, ENTRY
+    for n in range(257):
+        new = Ed25519PrivateKey.from_private_bytes(n.to_bytes(32))
+        most.append(introduction(new, 10 + n, signer, new, after=held))
         signer, held = new, since(10 + n, new)
-    assert len(lf.checked_keys(keys_of(*sixteen[:16]), ENTRY).introductions) == 16
-    assert code(keys_of(*sixteen)) == "too_large"
+    assert len(lf.checked_keys(keys_of(*most[:256]), ENTRY).introductions) == 256
+    assert code(keys_of(*most)) == "too_large"
     padded = keys_of(good)
-    padded += b" " * (256 * 1024 - len(padded))
+    padded += b" " * (4 * 1024 * 1024 - len(padded))
     assert len(lf.checked_keys(padded, ENTRY).introductions) == 1
     assert code(padded + b" ") == "too_large"
     assert code(padded + b"{") == "too_large"  # before its form

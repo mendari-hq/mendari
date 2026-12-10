@@ -191,7 +191,8 @@ tests and the vectors, pinned exactly, reviewed; the not-yet-run list empties.
   (`/api/internal/log`: the hosted scheduled integration), root `vercel.json` (its schedule, at
   the interval the platform's plan allows), `server/health_routes.py` and `dashboard/system.js`
   (the lag), `alerts.py` (`log.lagging`, `log.order`, `log.untrusted`, `log.clock`);
-- `cli.py`: `mendari log rotate-key` (an introduction at the next batch, signed by both keys);
+- `cli.py`: `mendari log rotate-key` (an introduction at the next batch, signed by both keys; refused
+  where the key document has no room for it: 256 introductions, 4 MiB, spec §7.4);
 - `settings.py`, `install.py`, `deploy/site/mendari-site` and both settings tables:
   `MENDARI_LOG_KEY`, `MENDARI_LOG_NEXT_KEY` (for a rotation), `MENDARI_LOG_BATCH_MS`,
   `MENDARI_LOG_LAG_ALERT_S`, `MENDARI_LOG_ORIGIN`;

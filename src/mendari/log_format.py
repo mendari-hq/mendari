@@ -100,9 +100,9 @@ MAX_NOTE_BYTES = 16 * 1024
 MAX_HEAD_LINE_BYTES = 128 * 1024  # of `heads.jsonl`: a note each of whose bytes is escaped fits
 MAX_SIGNATURES = 4
 MAX_RECEIPT_BYTES = 32 * 1024
-MAX_KEYS_BYTES = 256 * 1024
+MAX_KEYS_BYTES = 4 * 1024 * 1024
 MAX_ENTRY_KEYS = 2
-MAX_INTRODUCTIONS = 16
+MAX_INTRODUCTIONS = 256  # in a log's life (7.4)
 MAX_RECALLS_BYTES = 16 * 1024 * 1024
 MAX_DEPTH = 256  # how deep JSON's arrays and objects nest (section 3)
 MAX_WHOLE = 2**63 - 1
@@ -998,9 +998,9 @@ def _key_of(origin: str, value: Any) -> VerifierKey:
     return key
 
 
-def trust_entry(origin: str, kind: str, start: int, keys: Sequence[Any]) -> TrustEntry:
-    """A trust entry of verifier keys written as strings."""
-    if kind not in EVENT_LABELS or start < 1:
+def _entry_read(origin: str, kind: str, start: int, keys: Sequence[Any]) -> TrustEntry:
+    """The root entry something served says, its verifier keys written as strings."""
+    if kind not in EVENT_LABELS or not 1 <= start <= MAX_WHOLE:
         raise LogRefused(MALFORMED)
     if len(keys) > MAX_ENTRY_KEYS:
         raise LogRefused(TOO_LARGE)
@@ -1008,6 +1008,15 @@ def trust_entry(origin: str, kind: str, start: int, keys: Sequence[Any]) -> Trus
     if not held or len({key.algorithm for key in held}) != len(held):
         raise LogRefused(MALFORMED)
     return TrustEntry(origin, kind, start, held)
+
+
+def trust_entry(origin: str, kind: str, start: int, keys: Sequence[Any]) -> TrustEntry:
+    """The trust entry a verifier is configured with, its verifier keys written as strings. One in
+    another form is a mistake of the configuration, with no code (7.4): `ValueError`."""
+    try:
+        return _entry_read(origin, kind, start, keys)
+    except LogRefused:
+        raise ValueError("a trust entry that is not in its form") from None
 
 
 def entry_hash(entry: TrustEntry) -> bytes:
@@ -1089,7 +1098,7 @@ def checked_keys(data: bytes, entry: TrustEntry) -> LogKeys:
     origin = _checked_origin(_text(_member(document, "origin")))
     kind, held = _text(_member(document, "kind")), _member(document, "root")
     start, keys = _count(_member(held, "from"), 1), _list(_member(held, "keys"))
-    root = trust_entry(origin, kind, start, keys)
+    root = _entry_read(origin, kind, start, keys)
     _object(held, _ROOT_MEMBERS, _NONE_MORE)
     notes = _list(_member(document, "introductions"))
     if len(notes) > MAX_INTRODUCTIONS:
@@ -1122,7 +1131,7 @@ def root_entry(note: str, acceptance: bytes) -> TrustEntry:
     origin = _checked_origin(lines[1])
     if _named(lines[2], "kind") != REGISTRY_LOG:
         raise LogRefused(MALFORMED)
-    entry = trust_entry(origin, REGISTRY_LOG, 1, [lines[3]])
+    entry = _entry_read(origin, REGISTRY_LOG, 1, [lines[3]])
     _whole(_named(lines[4], "time"), 0)
     _check_signed(held, (VerifierKey(origin, ED25519_KEY, acceptance),), None)
     return entry

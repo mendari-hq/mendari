@@ -487,6 +487,13 @@ A log MUST NOT give out two introductions made against one entry, with two texts
 together they are two histories (`fork`, §10.3). So a signer gives an introduction to nobody before
 it is committed as the log's next.
 
+A log has room for 256 introductions in its life, in a document of 4 MiB (§11), and its list never
+gets shorter: every key leaf's introduction is listed, from the root on. A signer MUST NOT make an
+introduction with which the document would pass either cap. Its key leaf could not be taken back, and
+whoever holds the root entry could never verify the log again (`too_large`). A log with no room left
+keeps the keys it has; a new key then needs another log, of another origin, with a trust entry of its
+own.
+
 **A registry pinned on first use** holds only its acceptance key (an Ed25519 key, `hub/`). It
 serves a **root introduction** of its log, a signed note whose text is
 
@@ -784,10 +791,11 @@ came with them is then refused.
 It takes `L` from the export at every export check (step 7). Between them it MAY take `L` from the
 engine (`GET /api/log/keys`); what it took so is checked against the export's at the next
 export check, by the same rule. So an introduction that a retired key signs against the entry it
-was a key of, a second one against that entry, is refused (`fork`) by every client that holds the
-first, and once a client holds
-an introduction, the key it replaced signs nothing that client accepts at or past its `from`
-(§7.5).
+was a key of, a second one against that entry, is refused by every client that holds the first: as
+`fork` where the first is in `I`, and as `keys`, with nothing kept as evidence, where the client's
+trust entry is the one the first made, or a later one (§10.4 step 1: the list does not make that
+entry). And once a client holds an introduction, the key it replaced signs nothing that client
+accepts at or past its `from` (§7.5).
 
 **Comparing two heads** of one origin:
 
@@ -1100,7 +1108,7 @@ it holds, and a list past its cap whatever its members are. The caps of an entry
 | A note | 16 KiB; 4 signature lines; 255 bytes of origin |
 | A line of `heads.jsonl` | 128 KiB, its `\n` not counted |
 | A receipt | 32 KiB |
-| `mendari.log-keys/1` | 256 KiB; 2 keys an entry; 16 introductions |
+| `mendari.log-keys/1` | 4 MiB; 2 keys an entry; 256 introductions |
 | `mendari.registry-recalls/1` | 16 MiB |
 
 **What has no cap**: an answer (§9.3), an archive, how many heads, leaves and tiles an export holds,

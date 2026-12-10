@@ -30,9 +30,9 @@ import {
 } from "./note.js";
 import { placed, Refused } from "./refused.js";
 
-export const MAX_LOG_KEYS = 256 * 1_024;
+export const MAX_LOG_KEYS = 4 * 1_024 * 1_024;
 const MAX_KEYS = 2;
-const MAX_INTRODUCTIONS = 16;
+const MAX_INTRODUCTIONS = 256;
 const MAX_AHEAD = 600_000n;
 
 export interface TrustEntry {

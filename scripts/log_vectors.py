@@ -296,6 +296,11 @@ def time_cases() -> Cases:
         ("a space after the offset", "the epoch", "1970-01-01T00:00:00.000+00:00 "),
         ("the empty text", "the epoch", ""),
         ("the year 0000", "the first year", "0000-12-31T23:59:59.999+00:00"),
+        ("a month of three digits", "the epoch", "1970-001-01T00:00:00.000+00:00"),
+        ("a day of three digits", "the epoch", "1970-01-001T00:00:00.000+00:00"),
+        ("an hour of three digits", "the epoch", "1970-01-01T000:00:00.000+00:00"),
+        ("a minute of three digits", "the epoch", "1970-01-01T00:000:00.000+00:00"),
+        ("a second of three digits", "the epoch", "1970-01-01T00:00:000.000+00:00"),
     ):
         cases.refuses(name, from_, {"time": time}, "time")
     return cases
@@ -931,6 +936,11 @@ def note_cases() -> Cases:
     malformed("a time past 2^63 - 1", text.replace(f"time {T0}", f"time {2**63}"), largest)
     bare = hub_text.replace("recalls ", "")
     malformed("recalls with no word before it", bare, registry, REGISTRY)
+    for name, word in (("another word", "recallz "), ("a hyphen for the space", "recalls-")):
+        worded = hub_text.replace("recalls ", word)
+        malformed(f"recalls with {name} before it", worded, registry, REGISTRY)
+    for name, word in (("another word", "tine "), ("a hyphen for the space", "time-")):
+        malformed(f"a time with {name} before it", text.replace("time ", word))
     malformed("no time", text.replace(f"time {T0}\n", ""))
     malformed("an unknown line", text + "more 1\n")
     malformed("an engine's head with recalls", text + f"recalls {b64(NO_RECALLS)}\n")
@@ -1171,6 +1181,8 @@ def made_against_the_entry(cases: Cases, made: str) -> None:
     for name, after in (
         ("no line after", ""),
         ("an after with no word before it", f"{said}\n"),
+        ("an after with another word before it", f"befor {said}\n"),
+        ("an after with a hyphen for the space", f"after-{said}\n"),
         ("an after of 31 bytes", f"after {b64(entry_hash(ENTRY)[:31])}\n"),
         ("an after of 33 bytes", f"after {b64(entry_hash(ENTRY) + bytes(1))}\n"),
         ("an after in hex", f"after {entry_hash(ENTRY).hex()}\n"),
@@ -1448,12 +1460,12 @@ def keys_cases() -> Cases:
         less = json.dumps({**opened, "root": root})
         cases.refuses(f"a root with no {member}", made, at(1000, less), "malformed")
     # `log_keys_bytes`: spaces after the document, up to that many bytes.
-    full = "a document of 262,144 bytes"
-    cases.gives(full, {**at(1000, successor), "log_keys_bytes": 256 * 1024}, {"entry": later})
-    grown = {**at(1000, successor), "log_keys_bytes": 256 * 1024 + 1}
-    cases.refuses("a document of 262,145 bytes", full, grown, "too_large")
-    grown = {**at(1000, successor[:-1]), "log_keys_bytes": 256 * 1024 + 1}
-    cases.refuses("a document of 262,145 bytes, cut (two codes)", full, grown, "too_large")
+    full = "a document of 4,194,304 bytes"
+    cases.gives(full, {**at(1000, successor), "log_keys_bytes": 4 * 1024 * 1024}, {"entry": later})
+    grown = {**at(1000, successor), "log_keys_bytes": 4 * 1024 * 1024 + 1}
+    cases.refuses("a document of 4,194,305 bytes", full, grown, "too_large")
+    grown = {**at(1000, successor[:-1]), "log_keys_bytes": 4 * 1024 * 1024 + 1}
+    cases.refuses("a document of 4,194,305 bytes, cut (two codes)", full, grown, "too_large")
     zeroed = successor.replace('"from": 1,', '"from": 1.0,')
     cases.refuses("a from written 1.0", made, at(1000, zeroed), "malformed")
     cases.refuses(
@@ -1524,6 +1536,12 @@ def keys_cases() -> Cases:
     for name, before_, after_ in (
         ("an introduction's from with no word before it", "from 1000", "1000"),
         ("an introduction's time with no word before it", f"time {T0}", f"{T0}"),
+        ("an introduction's from with another word before it", "from 1000", "form 1000"),
+        ("an introduction's from with a hyphen for the space", "from 1000", "from-1000"),
+        ("an introduction's time with another word before it", f"time {T0}", f"tine {T0}"),
+        ("an introduction's time that is not decimal", f"time {T0}", "time x"),
+        ("an introduction's time with a leading zero", f"time {T0}", f"time 0{T0}"),
+        ("an introduction with a line after its time", f"time {T0}\n", f"time {T0}\nmore 1\n"),
         ("an introduction from 0", "from 1000", "from 0"),
         ("an introduction of another format", "mendari.log-key/1", "mendari.log-key/2"),
         ("an introduction of a key of another name", NEW.text(ORIGIN), NEW.text(HUB)),
@@ -1532,6 +1550,11 @@ def keys_cases() -> Cases:
     for name, before_, after_ in (
         ("a root introduction's kind with no word before it", "kind registry", "registry"),
         ("a root introduction's time with no word before it", f"time {T0}", f"{T0}"),
+        ("a root introduction's kind with another word before it", "kind reg", "kine reg"),
+        ("a root introduction's time with another word before it", f"time {T0}", f"tine {T0}"),
+        ("a root introduction's time that is not decimal", f"time {T0}", "time x"),
+        ("a root introduction's time with a leading zero", f"time {T0}", f"time 0{T0}"),
+        ("a root introduction with a line after its time", f"time {T0}\n", f"time {T0}\nmore 1\n"),
         ("a root introduction of another format", "mendari.log-root/1", "mendari.log-root/2"),
     ):
         root_text = root_note()["root_introduction"].removesuffix("\n").replace(before_, after_)
@@ -1615,6 +1638,11 @@ def keys_cases() -> Cases:
             text.replace("from 1000", "1000").replace(NEW.text(ORIGIN), long_key),
             "malformed",
         ),
+        (
+            "an introduction's origin of 256 bytes, a line after its time",
+            text.replace(f"\n{ORIGIN}\n", f"\n{past}\n") + "more 1\n",
+            "malformed",
+        ),
     ):
         cases.refuses(f"{name} (two codes)", made, told(changed, OLD, NEW), error)
     root_lines = ("mendari.log-root/1", HUB, "kind registry", OLD.text(HUB), f"time {T0}")
@@ -1650,7 +1678,7 @@ def keys_cases() -> Cases:
         ("a kind there is not, three keys", {"kind": "x", "keys": of_three}, [], "malformed"),
         ("a root from 0, three keys", {"from": 0, "keys": of_three}, [], "malformed"),
         ("three keys, an introduction in no form", {"keys": of_three}, ["x"], "too_large"),
-        ("a root with no key, 17 introductions", {"keys": []}, ["x"] * 17, "malformed"),
+        ("a root with no key, 257 introductions", {"keys": []}, ["x"] * 257, "malformed"),
         ("an introduction in no form, the next of 16 KiB", {}, ["x", long_note], "malformed"),
     ):
         given = at(1, log_keys({**ENTRY, **root}, *notes))
@@ -1662,15 +1690,15 @@ def keys_cases() -> Cases:
         ("three keys, an unnamed member", {"keys": of_three}, {"x": 1}, "too_large"),
         ("an origin of 256 bytes, an unnamed member", {"origin": past}, {"x": 1}, "too_large"),
         (
-            "17 introductions, an unnamed member",
+            "257 introductions, an unnamed member",
             {},
-            {"introductions": ["x"] * 17, "x": 1},
+            {"introductions": ["x"] * 257, "x": 1},
             "too_large",
         ),
         (
-            "an unnamed member of root, 17 introductions",
+            "an unnamed member of root, 257 introductions",
             {},
-            {"root": {"from": 1, "keys": [OLD.text(ORIGIN)], "x": 1}, "introductions": ["x"] * 17},
+            {"root": {"from": 1, "keys": [OLD.text(ORIGIN)], "x": 1}, "introductions": ["x"] * 257},
             "malformed",
         ),
         (
@@ -1695,6 +1723,13 @@ def keys_cases() -> Cases:
         ),
         ("a key of 256 bytes with no +", {"keys": ["a" * 256]}, {}, "malformed"),
         ("a key of 256 bytes, then one +", {"keys": ["a" * 256 + "+x"]}, {}, "malformed"),
+        ("a key's name of 256 bytes, no key id", {"keys": ["a" * 256 + "++x"]}, {}, "too_large"),
+        (
+            "a key's name of 256 bytes, a newline in its last part",
+            {"keys": [long_key + "\nx"]},
+            {},
+            "too_large",
+        ),
     ):
         changed = json.dumps({**json.loads(log_keys({**ENTRY, **rooted})), **members})
         cases.refuses(f"{name} (two codes)", "one key", at(1, changed), error)
@@ -1709,14 +1744,13 @@ def keys_cases() -> Cases:
         )
     three = log_keys(entry(ORIGIN, OLD, COMPANION, OTHER))
     cases.refuses("three keys in an entry", "one key", at(1, three), "too_large")
-    many = turned_over(ENTRY, *[(2 + n, (NEW, OLD)[n % 2]) for n in range(17)])
-    most = "16 introductions"
-    cases.gives(most, at(17, log_keys(ENTRY, *many[:16])), {"entry": entry(ORIGIN, OLD, start=17)})
-    cases.refuses("17 introductions", most, at(17, log_keys(ENTRY, *many)), "too_large")
+    many = turned_over(ENTRY, *[(2 + n, (NEW, OLD)[n % 2]) for n in range(256)])
+    most = "256 introductions"
+    cases.gives(most, at(257, log_keys(ENTRY, *many)), {"entry": entry(ORIGIN, OLD, start=257)})
     cases.refuses(
-        "17 introductions in no form (two codes)",
-        made,
-        at(1000, log_keys(ENTRY, *["x"] * 17)),
+        "257 introductions in no form (two codes)",
+        most,
+        at(1000, log_keys(ENTRY, *["x"] * 257)),
         "too_large",
     )
     cases.refuses(
