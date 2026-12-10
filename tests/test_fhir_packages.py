@@ -472,6 +472,7 @@ class FakeValidator:
         self.fetches, self.report = fetches, report
         self.commands: list[list[str]] = []
         self.cached: list[list[str]] = []
+        self.settings: list[dict[str, Any]] = []  # the validator's own, beside its cache
 
     def __call__(self, command: list[str], **kwargs: Any) -> None:
         self.commands.append(command)
@@ -480,6 +481,7 @@ class FakeValidator:
             (home,) = [_host(arg.removeprefix(HOME)) for arg in command if arg.startswith(HOME)]
             cache = home / ".fhir" / "packages"
             self.cached.append(sorted(p.name for p in cache.iterdir()))
+            self.settings.append(json.loads((home / ".fhir" / "fhir-settings.json").read_text()))
             if self.fetches:
                 (cache / self.fetches / "package").mkdir(parents=True, exist_ok=True)
         if self.report:
@@ -635,6 +637,39 @@ def test_offline_is_the_default_and_tx_is_opt_in(
     with pytest.raises(ValueError, match="cannot go with --offline"):
         validate.run_validator([resource], docker=False, offline=True, tx=TX)
     assert len(fake.commands) == 3
+
+
+@pytest.mark.parametrize("options", [{"offline": True}, {"tx": TX}], ids=["offline", "tx"])
+@pytest.mark.usefixtures("locked")
+def test_a_run_on_the_locks_packages_has_no_package_server_to_ask(
+    monkeypatch: pytest.MonkeyPatch, resource: Path, options: dict[str, Any]
+) -> None:
+    """With HTTP for a terminology server, the validator asked packages.fhir.org for the newest
+    of some packages, so each weekly run failed once HL7 had released one the lock lacks."""
+    fake = _fake(monkeypatch)
+    validate.run_validator([resource], docker=False, **options)
+    assert fake.settings == [{"ignoreDefaultPackageServers": True, "servers": []}]
+
+
+def test_the_rxnorm_edition_a_terminology_server_lacks_explains_only_its_own_warnings() -> None:
+    at = "Bundle.entry[8].resource/*MedicationRequest/m*/.medication.ofType(CodeableConcept)"
+    rxnorm = "http://www.nlm.nih.gov/research/umls/rxnorm"
+    lacks = "A definition for CodeSystem '{}' version '{}' could not be found, so the code cannot"
+    lacks += " be validated. Valid versions: 11022026"
+    outside = "None of the codings provided are in the value set 'Medication Clinical Drug' "
+    outside += "(http://x|20170601), and a coding should come from it (codes = {}#29046)"
+
+    def left(text: str, where: str, severity: str = "warning") -> int:
+        issue = {"severity": severity, "resource": "", "where": where, "text": text}
+        return len(validate.unexpected([issue]))
+
+    system = f"{at}.coding[0].system"
+    assert left(lacks.format(rxnorm, "06052023"), system) == 0
+    assert left(outside.format(rxnorm), at) == 0
+    assert left(lacks.format(rxnorm, "06052024"), system) == 1  # another edition
+    assert left(outside.format("http://snomed.info/sct"), at) == 1
+    assert left(outside.format(rxnorm), at.replace("MedicationRequest", "Observation")) == 1
+    assert left(outside.format(rxnorm), at, "error") == 1
 
 
 @pytest.mark.parametrize(
