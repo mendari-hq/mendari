@@ -5,6 +5,16 @@
 <html lang="en">
   <meta charset="utf-8" />
   <title>The log's vectors, in a browser</title>
+  <!-- Where Node looks for a package by itself: its files as npm installed them, with no bundler. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "@noble/curves/": "/node_modules/@noble/curves/",
+        "@noble/hashes/": "/node_modules/@noble/hashes/",
+        "@noble/post-quantum/": "/node_modules/@noble/post-quantum/"
+      }
+    }
+  </script>
   <script type="module">
     import { runFile, runLog } from "/dist/test/cases.js";
     import { OWN } from "/dist/test/own.js";

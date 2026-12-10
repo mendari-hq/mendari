@@ -42,8 +42,8 @@ of their fixes; accepted by the owner on 2026-12-09.
   survivor killed or recorded in `tests/baselines/mutation.json`, the job's new time recorded
   in `tests/baselines/mutation_job.json`.
 - **Dependencies.** None in `uv.lock`. `verifiers/log/` has its own `package-lock.json` with
-  development dependencies only (`typescript`, `@playwright/test`), exact versions, no
-  runtime dependency until ML-DSA-65's library is chosen (phase 1b).
+  exact versions: the development tools (`typescript`, `@playwright/test`) and one runtime
+  dependency, ML-DSA-65's `@noble/post-quantum` with the three packages it brings (phase 1b).
 - **Telemetry.** No salt, nonce, key or entry reaches a log line, span, metric or error body;
   the canary test carries a salt and a nonce. Errors report codes and indices (spec §11).
 - **Fuzzing (statement 12).** Every parser of untrusted input the log adds (canonical JSON,
@@ -134,8 +134,7 @@ state, directory check), `src/cli.ts` (`verify-dir`, `verify-receipt`), `test/ve
 
 **Tests:**
 
-- `verifiers/log/test/vectors.test.ts`: every case but `logs/` in the core run, `logs/` too;
-  the ML-DSA-65 cases listed as not yet run until phase 1b.
+- `verifiers/log/test/vectors.test.ts`: every case but `logs/` in the core run, `logs/` too.
 - `verifiers/log/test/browser.spec.ts`: the compiled module in Chromium gives every case.
 - `tests/test_log_verifiers_apart.py` (Python, structural): no file under `verifiers/log/`
   reads a path outside it but `tests/vectors/log/`, and none names `log_format`; no Python
@@ -145,7 +144,9 @@ state, directory check), `src/cli.ts` (`verify-dir`, `verify-receipt`), `test/ve
 `log-verifiers` is required.
 
 **Phase 1b:** a library for ML-DSA-65 in TypeScript, chosen against FIPS 204's known-answer
-tests and the vectors, pinned exactly, reviewed; the not-yet-run list empties.
+tests and the vectors, pinned exactly, reviewed. Built on 2026-12-10 with `@noble/post-quantum`
+0.7.1, which has had no independent audit; every case runs, in Node and in Chromium. WebCrypto's
+own ML-DSA-65 takes its place once Node calls it stable.
 
 ## Phase 2: the engine's log
 

@@ -7,16 +7,11 @@ import { describe, it } from "node:test";
 
 import { directoryFiles } from "../src/node-files.js";
 import { runFile, runLog, type Verdict } from "./cases.js";
-import { listed, notYetRun, VECTORS } from "./vector-files.js";
+import { listed, VECTORS } from "./vector-files.js";
 
 const { files, logs } = listed();
-const unsupported: Record<string, string[]> = {};
 
-function check(verdict: Verdict): void {
-  if (verdict.result === "unsupported") (unsupported[verdict.file] ??= []).push(verdict.name);
-  // An unsupported case is held by the last test: the list names it, or that test fails.
-  else assert.equal(verdict.result, "pass", verdict.detail);
-}
+const check = ({ result, detail }: Verdict): void => assert.equal(result, "pass", detail);
 
 for (const file of files) {
   describe(file, async () => {
@@ -33,14 +28,4 @@ describe("logs", async () => {
     const verdict = await runLog(name, expect, directoryFiles(folder));
     it(name, () => check(verdict));
   }
-});
-
-describe("the list of cases not yet run", () => {
-  it("names exactly the cases that need an ML-DSA-65 signature verified", () => {
-    const sorted = (held: Record<string, string[]>): [string, string[]][] =>
-      Object.entries(held)
-        .map(([file, names]): [string, string[]] => [file, names.toSorted()])
-        .sort();
-    assert.deepEqual(sorted(unsupported), sorted(notYetRun()));
-  });
 });

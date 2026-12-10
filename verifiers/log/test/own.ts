@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // What no vector can hold: how this verifier asks WebCrypto and a reader of files, what it does with
-// its caller's buffers and its caller's mistakes, what it cannot check yet, and forms that take a tree
-// or a list too large to keep beside the others. It uses nothing of Node: own.test.ts runs it there,
-// and browser.spec.ts in Chromium.
+// its caller's buffers and its caller's mistakes, its library's answers, and forms that take a tree or
+// a list too large to keep beside the others. It uses nothing of Node: own.test.ts runs it there, and
+// browser.spec.ts in Chromium.
 import { type Bytes, concat, copyOf, equal, text, whole } from "../src/bytes.js";
 import { tilePath } from "../src/directory.js";
 import * as log from "../src/index.js";
+import { mldsa65Verifies } from "../src/mldsa65.js";
+import known from "./known-answers.json" with { type: "json" };
 import {
   bridge,
   consistencyOf,
@@ -155,24 +157,32 @@ async function noVerdict(): Promise<void> {
   await ends("valid", () => log.verifyHead(note, trust));
 }
 
-async function unsupported(): Promise<void> {
-  const [key, companion, short] = [await signer(), await mldsa65(3_309), await mldsa65(3_308)];
-  const trust = await trustOf(key, companion);
-  const message = headText(1, ROOT);
-  const note = text(await signed(message, key, companion));
-  await ends("Unsupported", () => log.verifyHead(note, trust));
+/** The library throws for a key of another length. No parser gives one, and a caller who made one by
+ * hand learns nothing of the log. */
+async function libraryError(): Promise<void> {
+  const companion = await mldsa65();
+  const note = text(await signed(headText(1, ROOT), companion));
+  const { entry } = await trustOf(companion);
+  const keys = entry.keys.map((key) => ({ ...key, publicKey: key.publicKey.slice(1) }));
+  const trust = { entry: { ...entry, keys }, introductions: [] };
+  await ends("RangeError", () => log.verifyHead(note, trust));
   const step = { note, clock: 1n, proof: [], newest: true };
-  await ends("Unsupported", () => log.engineStep(log.newClient(trust.entry), step));
-  // What its signature cannot change is refused all the same.
-  const wrong = { ...key, line: () => key.line("another text\n") };
-  for (const [wanted, signers] of [
-    ["missing_signature at 1", [companion]],
-    ["signature at 1", [key, short]],
-    ["signature at 1", [companion, wrong]],
-  ] as const) {
-    const other = text(await signed(message, ...signers));
-    await ends(wanted, () => log.verifyHead(other, trust));
+  await ends("RangeError", () => log.engineStep(log.newClient(trust.entry), step));
+}
+
+/** Wycheproof's answers, for each way a signature can be malformed. One made with a context is not
+ * valid here: section 7.2's is empty. */
+function knownAnswers(): void {
+  let checked = 0;
+  for (const { publicKey, tests } of known.testGroups) {
+    for (const { tcId, comment, msg, sig, result, ...more } of tests) {
+      const wanted = result === "valid" && !("ctx" in more);
+      const given = mldsa65Verifies(log.fromHex(publicKey), log.fromHex(msg), log.fromHex(sig));
+      ok(given === wanted, `${tcId}, ${comment}: ${given}`);
+      checked += 1;
+    }
   }
+  ok(checked === 21, `${checked} known answers`);
 }
 
 async function trustFile(): Promise<void> {
@@ -481,7 +491,8 @@ export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<
   "the calendar is the platform's, for every day there is and is not": calendar,
   "a point that is not canonical or is of small order is refused before WebCrypto": points,
   "a WebCrypto with no Ed25519 gives no verdict": noVerdict,
-  "an ML-DSA-65 signature makes a head neither valid nor refused": unsupported,
+  "an error of the ML-DSA-65 library is no verdict": libraryError,
+  "ML-DSA-65 gives the known answers": knownAnswers,
   "a file of a trust entry is held to its form": trustFile,
   "a caller's mistake in a pull is no code": mistakes,
   "a recalled list near its cap is hashed whole": longList,

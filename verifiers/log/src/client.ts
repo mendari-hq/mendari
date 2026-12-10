@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Section 10.3: what a client keeps of a log, and how each head it is served or finds in the export
 // changes it. A step returns the next state and changes nothing it was given. Where a step throws
-// `Unsupported` there is no next state: the client's is as it was.
+// there is no next state: the client's is as it was.
 import { type Bytes, copyOf } from "./bytes.js";
 import {
   checkNotAhead,

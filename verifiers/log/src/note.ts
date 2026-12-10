@@ -13,7 +13,8 @@ import {
   toBase64,
   toHex,
 } from "./bytes.js";
-import { Refused, Unsupported } from "./refused.js";
+import { mldsa65Verifies } from "./mldsa65.js";
+import { Refused } from "./refused.js";
 
 const MAX_NOTE = 16 * 1_024;
 const MAX_LINES = 4;
@@ -23,7 +24,6 @@ const ED25519_KEY = 32;
 const ED25519_SIGNATURE = 64;
 const MLDSA65_NAME = "mendari-mldsa65";
 const MLDSA65_KEY = 1_952;
-const MLDSA65_SIGNATURE = 3_309;
 
 export type Algorithm = "ed25519" | "mldsa65";
 
@@ -175,19 +175,9 @@ export async function checkSignatures(
   }));
   if (held.some(({ lines }) => lines.length === 0)) throw new Refused("missing_signature");
   const message = text(note.text);
-  let unchecked = false;
   for (const { key, lines } of held) {
-    for (const { signature } of lines) {
-      if (key.algorithm === "ed25519") {
-        if (!(await ed25519Verifies(key.publicKey, message, signature)))
-          throw new Refused("signature");
-      } else if (signature.length !== MLDSA65_SIGNATURE) {
-        throw new Refused("signature");
-      } else {
-        unchecked = true;
-      }
-    }
+    const verifies = key.algorithm === "ed25519" ? ed25519Verifies : mldsa65Verifies;
+    for (const { signature } of lines)
+      if (!(await verifies(key.publicKey, message, signature))) throw new Refused("signature");
   }
-  // Last, since any line that fails gives `signature` whatever the others are. Never passed over.
-  if (unchecked) throw new Unsupported();
 }

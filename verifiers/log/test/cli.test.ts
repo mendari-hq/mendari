@@ -61,6 +61,19 @@ describe("verify-dir", () => {
     assert.deepEqual([status, stdout], [20, "refused: fork at 100\n"]);
   });
 
+  it("exits 2, and says so, where the check could not be finished", () => {
+    const broken = "crypto.subtle.verify = () => { throw new Error('a secret') };";
+    const loaded = ["--import", `data:text/javascript,${encodeURIComponent(broken)}`];
+    const given = ["verify-dir", logAt("honest-271"), "--entry", entryOf("honest-271")];
+    const { status, stdout, stderr } = spawnSync(process.execPath, [...loaded, CLI, ...given], {
+      encoding: "utf8",
+    });
+    assert.deepEqual(
+      [status, stdout, stderr],
+      [2, "", "NOT VERIFIED: the check could not be finished\n"],
+    );
+  });
+
   it("gives no verdict's exit code where the program cannot start", () => {
     const { status } = spawnSync(process.execPath, [join(scratch, "cli.js"), "verify-dir"]);
     assert.equal(status, 1);
@@ -104,15 +117,14 @@ describe("verify-dir", () => {
     }
   });
 
-  it("exits 21, and says so, where an ML-DSA-65 signature decides", () => {
-    const { status, stdout, stderr } = run(
-      "verify-dir",
-      logAt("honest-two-keys"),
-      "--entry",
-      entryOf("honest-two-keys"),
-    );
-    assert.deepEqual([status, stdout], [21, ""]);
-    assert.match(stderr, /^NOT VERIFIED: unsupported: an ML-DSA-65 signature/);
+  it("decides a log whose heads an ML-DSA-65 key signs too, with nothing on stderr", () => {
+    for (const [name, wanted] of [
+      ["honest-two-keys", [0, "valid: 31 leaves, 2 heads, 3 organizations' streams\n", ""]],
+      ["stripped", [20, "refused: missing_signature at 31\n", ""]],
+    ] as const) {
+      const { status, stdout, stderr } = run("verify-dir", logAt(name), "--entry", entryOf(name));
+      assert.deepEqual([status, stdout, stderr], wanted, name);
+    }
   });
 });
 

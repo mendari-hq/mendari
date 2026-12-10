@@ -24,12 +24,12 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   that a reader of the chain never sees an event after a later one (`tests/test_log_order.py`).
 - **A second verifier of the log** (E5 phase 1, ADR-0039; `verifiers/log/`): TypeScript, written
   from `docs/spec/log.md` and the vectors alone by an engineer who had not read
-  `mendari/log_format.py`, with no runtime dependency. It gives every vector's result, the honest
-  and the tampered logs among them, in Node and, the same compiled module, in Chromium (the CI
-  job `log-verifiers`), but for 29 cases that need an ML-DSA-65 signature verified: those it
-  answers "unsupported", never valid, and a test holds their list exact until its library is
-  chosen. A code at another place than the vector's fails, as does a member of a vector that its
-  runner does not read. Its command line checks an export directory or a receipt: it reads regular
+  `mendari/log_format.py`. It gives every vector's result, the honest and the tampered logs among
+  them, in Node and, the same compiled module, in Chromium (the CI job `log-verifiers`). Its one
+  runtime dependency verifies ML-DSA-65 signatures: `@noble/post-quantum` 0.7.1, pinned, which has
+  had no independent audit and gives every answer of Wycheproof's and NIST's tests (21 of
+  Wycheproof's are kept beside the verifier's own). A code at another place than the vector's fails,
+  as does a member of a vector that its runner does not read. Its command line checks an export directory or a receipt: it reads regular
   files alone, and of each no more than its check needs (`heads.jsonl` in parts, no further than
   its first line past the cap), so that a hostile folder cannot hang it or fill the memory. It is
   in no package or image, and the browser is an environment its tests run in, not a feature of the

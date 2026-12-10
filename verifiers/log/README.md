@@ -6,9 +6,10 @@ alone, and shares no code with the verifier in Python: where the two disagree, o
 page is wrong. Keep it so: change it from the page, never from the Python.
 `tests/test_log_verifiers_apart.py` holds what a machine can of that.
 
-It has no runtime dependency. Hashes and Ed25519 are WebCrypto's (`crypto.subtle`), and JSON is
-read by a parser of its own (`src/json.ts`), which keeps each number as it was written. The points
-of an Ed25519 signature that section 7.2 refuses are refused here first, since libraries differ.
+Hashes and Ed25519 are WebCrypto's (`crypto.subtle`), and JSON is read by a parser of its own
+(`src/json.ts`), which keeps each number as it was written. The points of an Ed25519 signature that
+section 7.2 refuses are refused here first, since libraries differ. ML-DSA-65 is its one runtime
+dependency's ([below](#its-one-library)).
 
 ## Run it
 
@@ -36,9 +37,8 @@ Each option is given once.
 | Exit | Meaning |
 |---|---|
 | 0 | Valid |
-| 2 | Misused, or a file that cannot be read: no verdict |
+| 2 | Misused, a file that cannot be read, or a check that could not be finished: no verdict |
 | 20 | Refused: the code of the specification's section 11, and the leaf index or head size where it applies |
-| 21 | Not decided: the result rests on an ML-DSA-65 signature |
 
 Any other is Node's own (1 where the build is missing, say), and no verdict. Only 0 is valid.
 
@@ -51,13 +51,36 @@ answer no cap: one past 256 MiB is no verdict.
 It prints no payload, salt or key. `verify-receipt` keeps nothing between two runs, so it compares
 the receipt's head with no earlier one (section 10.3): a program does, with `receiptStep`.
 
-## What it does not do yet
+## Its one library
 
-**ML-DSA-65 signatures.** Their keys and lines are parsed and held to their forms, and a head that
-lacks one its trust entry requires is refused. The signature itself is not verified until a library
-is chosen (phase 1b of `notes/plans/e5-log.md`): such a check throws `Unsupported`, which is neither
-valid nor a refusal. The vectors it cannot run for that reason are named in `test/not-yet-run.json`,
-and a test fails if one that could run is listed or one that cannot is not.
+ML-DSA-65 signatures are verified by [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum)
+0.7.1 (MIT). Of `src/`, `mldsa65.ts` alone imports it; the tests also sign with it. npm installs three
+more with it, by the same author and under the same licence, at the exact versions it names:
+`@noble/hashes` and `@noble/curves`, of which it loads SHAKE and the number-theoretic transform, and
+`@noble/ciphers`, of which this verifier loads nothing.
+
+- **Not independently audited**, by its own README: 0.6.1 was audited by its own author. The same
+  READMEs name outside audits of `@noble/hashes` (1.0.0) and `@noble/curves` (2.3.0, and parts of
+  earlier ones), not of the versions here.
+- **What was checked** (2026-12-10): npm's signatures and build provenance of the four; the code that
+  a verification runs; Wycheproof's 210 ML-DSA-65 verification tests and NIST's 15 (ACVP, the
+  external interface, pure), each answered rightly in Node and in Chromium, nine of them (a key or a
+  context of a wrong length) by an error; and 20,000 signatures, most of them changed, on which it
+  agreed with OpenSSL and with mldsa-native.
+- **What it does with bad input.** A malformed signature gives `false`, which is `signature` here. A
+  key of another length throws; parsing has refused it before. It writes to none of the bytes given.
+- **What it costs.** About 2.4 ms a signature (Node 24, on a busy laptop), some 25 times what the
+  Python verifier's OpenSSL takes: 17 s for an export of 5,000 heads that both keys signed. 0.8.0
+  says it is about ten times faster; it was two days old when this was chosen.
+- **Why not WebCrypto's.** Node 24 and Chromium have ML-DSA-65 and gave every one of those answers.
+  But Node calls it experimental, has it from 24.7 and only where it is built with OpenSSL 3.5 or
+  later: elsewhere a log that an ML-DSA-65 key signs could not be checked at all. Once Node calls it
+  stable, it can take the library's place.
+
+To move to another version, read what changed in that code, and run the tests: the known answers are
+there for it.
+
+## What it does not do yet
 
 **The hosted store's organization bundles** (section 8.2), which no vector covers.
 
@@ -65,13 +88,18 @@ and a test fails if one that could run is listed or one that cannot is not.
 
 Every vector is run strictly: a code at another place, or a file, a form or a member that the runner
 (`test/cases.ts`) does not know, fails. `test/own.ts` holds only what no vector can: how WebCrypto and
-a reader of files are asked, a caller's buffers and mistakes, what is not checked yet, and trees and
+a reader of files are asked, a caller's buffers and mistakes, the library's answers, and trees and
 lists too large to keep. Both run in Node and in Chromium; `test/files.test.ts` and `test/cli.test.ts`,
 the files on disk and the command line, in Node alone. A check that a vector could hold belongs in
 `tests/vectors/log/`, where any implementation is held to it, and not here.
 
+`test/known-answers.json` is 21 of Wycheproof's tests, one or more for each way an ML-DSA-65
+signature can be malformed (its length, its hints, a `z` out of range, another commitment) and for
+the edges of what is valid. The file names its source, commit and licence (Apache-2.0).
+
 ## The browser
 
 Chromium is an environment the module is tested in: a second engine's WebCrypto, strings and numbers
-under the same code. `browser/index.html` is that test's page. Mendari serves no such page, and
-verifying a log in a browser is not a feature of the product.
+under the same code. `browser/index.html` is that test's page: an import map names the library's
+files, so nothing is bundled, and the test answers every request, so nothing is fetched. Mendari
+serves no such page, and verifying a log in a browser is not a feature of the product.

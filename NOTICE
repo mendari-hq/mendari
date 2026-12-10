@@ -60,6 +60,10 @@ axe-core 4.14.0
   Copyright (c) Deque Systems, Inc.
   Its third-party notices: LICENSE-3RD-PARTY.txt beside it.
 
+Wycheproof
+  verifiers/log/test/known-answers.json: 21 of its tests of ML-DSA-65 verification, each as it is there (the file names its source and commit)
+  Licence: Apache License 2.0.
+
 Newsreader
   web/fonts/newsreader.woff2: the mendari.co page's display face (its Latin subset, as Google Fonts serves it)
   Licence: SIL Open Font License 1.1.

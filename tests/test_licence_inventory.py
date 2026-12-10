@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Every dependency's licence is on the allow-list (scripts/check_licences.py, LP-14): the Python
-runtime closure as uv.lock installs it, and the Hub's production packages. An unknown or
-copyleft licence fails with the package named, unless it is a named exception with its reason."""
+runtime closure as uv.lock installs it, and the production packages of the Hub and of the log's
+second verifier. An unknown or copyleft licence fails with the package named, unless it is a named
+exception with its reason."""
 
 from __future__ import annotations
 
@@ -52,15 +53,22 @@ def test_the_closure_is_the_locked_one() -> None:
 
 
 def test_the_hub_production_packages_are_allowed() -> None:
-    packages = check.hub_packages()
+    packages = check.npm_packages(check.HUB_LOCK)
     names = {p.name for p in packages}
     assert "next" in names and "react" in names
     assert "typescript" not in names  # a development dependency
     assert check.problems(packages) == []
 
 
+def test_the_log_verifiers_packages_are_allowed() -> None:
+    packages = check.npm_packages(check.VERIFIER_LOCK)
+    assert "@noble/post-quantum" in {p.name for p in packages}
+    assert check.problems(packages) == []
+
+
 def test_every_exception_names_a_package_still_used_and_says_why() -> None:
-    used = {p.name for p in check.python_closure()} | {p.name for p in check.hub_packages()}
+    npm = [p for lock in (check.HUB_LOCK, check.VERIFIER_LOCK) for p in check.npm_packages(lock)]
+    used = {p.name for p in [*check.python_closure(), *npm]}
     for pattern, (licence, reason) in check.EXCEPTIONS.items():
         covered = [name for name in used if check.exception(name) == (licence, reason)]
         assert covered, f"{pattern} is no longer a dependency: drop its exception"
@@ -118,7 +126,7 @@ def test_a_new_copyleft_package_in_the_hub_lockfile_fails(tmp_path: Path) -> Non
     }
     path = tmp_path / "package-lock.json"
     path.write_text(json.dumps(lock))
-    assert check.problems(check.hub_packages(path)) == [
+    assert check.problems(check.npm_packages(path)) == [
         "copyleft-widget 1.0.0: AGPL-3.0 is not allowed"
     ]
 

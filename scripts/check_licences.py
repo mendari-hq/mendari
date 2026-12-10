@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """The licence of every dependency Mendari ships with or runs on, checked against an allow-list
-(LP-14). Offline: it reads installed package metadata and the Hub's lockfile, never a service.
+(LP-14). Offline: it reads installed package metadata and npm's lockfiles, never a service.
 
 - **Python:** the runtime closure of `mendari` (with the `server` extra), walked through each
   installed distribution's requirements with their markers, as uv.lock installs it. A licence is
   read from `License-Expression` (PEP 639), else the `License` field when it is an SPDX id, else
   the trove classifiers.
-- **The Hub (`hub/package-lock.json`):** every package that is not a development dependency.
+- **The Hub (`hub/package-lock.json`) and the log's second verifier
+  (`verifiers/log/package-lock.json`):** every package that is not a development dependency.
 
 A licence passes when it is permissive (`PERMISSIVE`), or when the package is one of the named
 `EXCEPTIONS`, each with the reason it is accepted. Anything else, an unknown licence included,
@@ -30,6 +31,7 @@ from mendari.core.spec import is_spdx_expression
 
 ROOT = Path(__file__).resolve().parent.parent
 HUB_LOCK = ROOT / "hub" / "package-lock.json"
+VERIFIER_LOCK = ROOT / "verifiers" / "log" / "package-lock.json"
 
 PERMISSIVE = frozenset(
     {
@@ -241,13 +243,13 @@ def python_closure(root: str = "mendari", extras: tuple[str, ...] = ()) -> list[
     return found
 
 
-def hub_packages(lock: Path = HUB_LOCK) -> list[Package]:
-    """Every package of the Hub's lockfile that is not a development dependency."""
+def npm_packages(lock: Path) -> list[Package]:
+    """Every package of an npm lockfile that is not a development dependency."""
     packages = json.loads(lock.read_text())["packages"]
     found = []
     for path, entry in sorted(packages.items()):
         if not path or entry.get("dev"):
-            continue  # "" is the Hub itself
+            continue  # "" is the lockfile's own project
         name = path.rsplit("node_modules/", 1)[-1]
         licence = entry.get("license")
         found.append(
@@ -258,7 +260,11 @@ def hub_packages(lock: Path = HUB_LOCK) -> list[Package]:
 
 def main() -> int:
     failed = False
-    for title, packages in (("Python runtime", python_closure()), ("Hub", hub_packages())):
+    for title, packages in (
+        ("Python runtime", python_closure()),
+        ("Hub", npm_packages(HUB_LOCK)),
+        ("Log verifier", npm_packages(VERIFIER_LOCK)),
+    ):
         found = problems(packages)
         print(f"{title}: {len(packages)} packages, {len(found)} not allowed")
         for line in found:
