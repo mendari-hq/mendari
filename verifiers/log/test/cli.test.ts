@@ -66,13 +66,16 @@ describe("verify-dir", () => {
     assert.equal(status, 1);
   });
 
-  it("exits 2, with no verdict, where heads.jsonl is past what it reads", () => {
-    const folder = join(scratch, "long-heads");
+  it("keeps nothing of a heads.jsonl that no key signed, however many lines it has", () => {
+    const folder = join(scratch, "many-lines");
     cpSync(logAt("honest-271"), folder, { recursive: true });
-    truncateSync(join(folder, "heads.jsonl"), 3 * 2 ** 30);
-    const { status, stdout, stderr } = run("verify-dir", folder, "--entry", entryOf("honest-271"));
-    assert.deepEqual([status, stdout], [2, ""]);
-    assert.equal(stderr, "NOT VERIFIED: the check could not be finished (a file past 1 GiB)\n");
+    writeFileSync(join(folder, "heads.jsonl"), '{"note":""}\n'.repeat(1_000_000));
+    const given = [CLI, "verify-dir", folder, "--entry", entryOf("honest-271")];
+    // Kept, a million notes take more than this heap.
+    const { status, stdout } = spawnSync(process.execPath, ["--max-old-space-size=32", ...given], {
+      encoding: "utf8",
+    });
+    assert.deepEqual([status, stdout], [20, "refused: malformed\n"]);
   });
 
   it("refuses a folder whose files are pipes, devices or of any length", () => {
@@ -87,6 +90,7 @@ describe("verify-dir", () => {
     for (const [i, change] of changes.entries()) {
       for (const [name, codes] of [
         ["log-keys.json", ["malformed", "malformed", "too_large"]],
+        ["heads.jsonl", ["malformed", "malformed", "too_large"]],
         ["checkpoint", ["malformed", "malformed", "malformed"]],
         ["tile/0/000", ["tiles", "tiles", "tiles"]],
       ] as const) {

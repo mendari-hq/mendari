@@ -2,17 +2,18 @@
 // Section 10.3: what a client keeps of a log, and how each head it is served or finds in the export
 // changes it. A step returns the next state and changes nothing it was given. Where a step throws
 // `Unsupported` there is no next state: the client's is as it was.
-import { type Bytes, copyOf, equal } from "./bytes.js";
+import { type Bytes, copyOf } from "./bytes.js";
 import {
   checkNotAhead,
   type Head,
   type Introduction,
+  isOneTree,
   type Trust,
   type TrustEntry,
   verifyHead,
   verifyLogKeys,
 } from "./keys.js";
-import { checkReceipt, type CheckedReceipt, type GivenAnswer, parseReceipt } from "./receipt.js";
+import { type CheckedReceipt, type GivenAnswer, verifyReceipt } from "./receipt.js";
 import { type Code, Refused } from "./refused.js";
 import { consistency } from "./tree.js";
 
@@ -23,13 +24,14 @@ export interface KeptHead {
   readonly head: Head;
 }
 
-/** What shows two histories to anyone who holds the trust entry. The proof is empty where the two
- * heads are of one size. */
+/** What shows two histories to anyone who holds the trust entry, the client's own side first. With
+ * two heads: the proof, empty where they are of one size, and the notes of `I`. */
 export type Evidence =
   | {
       readonly of: "heads";
       readonly notes: readonly [Uint8Array, Uint8Array];
       readonly proof: readonly Bytes[];
+      readonly introductions: readonly string[];
     }
   | {
       readonly of: "introductions";
@@ -49,6 +51,11 @@ export interface ClientState {
   readonly fork: Evidence | null;
   /** `rolled_back` was reported since `kept` last grew. */
   readonly isRollbackReported: boolean;
+}
+
+/** The state a step changes as it goes. */
+interface Held {
+  state: ClientState;
 }
 
 export interface Step {
@@ -87,7 +94,7 @@ export const trustOf = ({ entry, introductions }: ClientState): Trust => ({ entr
 /** Runs the steps of `walk`, each of which may change the state before one refuses. */
 export async function stepped(
   state: ClientState,
-  walk: (held: { state: ClientState }) => Promise<void>,
+  walk: (held: Held) => Promise<void>,
 ): Promise<Step> {
   // A fork stands until a person clears it: everything after it is refused, unread.
   if (state.fork !== null) return { state, code: "fork" };
@@ -103,10 +110,7 @@ export async function stepped(
 }
 
 /** "Introductions": takes a list, whole, and keeps what it has past the ones held. */
-export async function takeLogKeys(
-  held: { state: ClientState },
-  logKeys: Uint8Array,
-): Promise<void> {
+export async function takeLogKeys(held: Held, logKeys: Uint8Array): Promise<void> {
   const { state } = held;
   const listed = await verifyLogKeys(logKeys, state.entry);
   const served = listed.filter(({ from }) => from > state.entry.from);
@@ -122,9 +126,9 @@ export async function takeLogKeys(
   held.state = { ...state, introductions: [...kept, ...served.slice(kept.length)] };
 }
 
-/** "Comparing two heads". On a fork, both notes are kept, with the proof that shows it. */
+/** "Comparing two heads". On a fork, the evidence is kept. */
 async function compare(
-  held: { state: ClientState },
+  held: Held,
   kept: KeptHead,
   other: KeptHead,
   proof: readonly Bytes[],
@@ -133,8 +137,7 @@ async function compare(
   const isOneSize = a.size === b.size;
   let shows: "consistent" | "fork" | "neither";
   if (isOneSize) {
-    const sameRecalls = equal(a.recalls ?? new Uint8Array(), b.recalls ?? new Uint8Array());
-    shows = equal(a.root, b.root) && sameRecalls ? "consistent" : "fork";
+    shows = isOneTree(a, b) ? "consistent" : "fork";
   } else {
     const [smaller, larger] = a.size < b.size ? [a, b] : [b, a];
     try {
@@ -155,6 +158,7 @@ async function compare(
       of: "heads",
       notes: [kept.note, other.note],
       proof: isOneSize ? [] : proof,
+      introductions: held.state.introductions.map(({ note }) => note),
     };
     held.state = { ...held.state, fork };
     throw new Refused("fork", b.size);
@@ -162,35 +166,47 @@ async function compare(
   if (shows === "neither") throw new Refused("consistency", b.size);
 }
 
+/** Steps 3 to 6: a head that was verified and is not ahead of the clock. A smaller one changes
+ * nothing, and whoever asked for the newest reports it. */
+export async function takeHead(
+  held: Held,
+  next: KeptHead,
+  { clock, proof }: { readonly clock: bigint; readonly proof: readonly Bytes[] },
+): Promise<void> {
+  const { kept, uncovered } = held.state;
+  const { head } = next;
+  if (kept !== null) {
+    await compare(held, kept, next, proof);
+    if (head.size < kept.head.size) return;
+    if (head.size === kept.head.size) {
+      if (head.time > kept.head.time) held.state = { ...held.state, kept: next };
+      return;
+    }
+    if (head.time < kept.head.time) throw new Refused("time", head.size);
+  }
+  held.state = {
+    ...held.state,
+    kept: next,
+    uncovered: [...uncovered, { size: head.size, received: clock }],
+    isRollbackReported: false,
+  };
+}
+
+export const isSmallerThanKept = (head: Head, { kept }: ClientState): boolean =>
+  kept !== null && head.size < kept.head.size;
+
 /** Steps 1 to 6: a head the engine served. `newest`: it is the newest the server offers. */
 export const engineStep = (
   state: ClientState,
   served: ServedHead & { readonly newest: boolean },
 ): Promise<Step> =>
   stepped(state, async (held) => {
-    const { clock } = served;
+    const { clock, newest, logKeys } = served;
     const [note, proof] = [copyOf(served.note), copied(served.proof)];
-    if (served.logKeys !== undefined) await takeLogKeys(held, served.logKeys);
-    const head = await verifyHead(note, trustOf(held.state));
-    checkNotAhead(head, clock);
-    const { kept, uncovered } = held.state;
-    const next = { note, head };
-    const grown = {
-      kept: next,
-      uncovered: [...uncovered, { size: head.size, received: clock }],
-      isRollbackReported: false,
-    };
-    if (kept === null) {
-      held.state = { ...held.state, ...grown };
-      return;
-    }
-    await compare(held, kept, next, proof);
-    if (head.size === kept.head.size) {
-      if (head.time > kept.head.time) held.state = { ...held.state, kept: next };
-    } else if (head.size > kept.head.size) {
-      if (head.time < kept.head.time) throw new Refused("time", head.size);
-      held.state = { ...held.state, ...grown };
-    } else if (served.newest && !held.state.isRollbackReported) {
+    if (logKeys !== undefined) await takeLogKeys(held, logKeys);
+    const head = await verifyHead(note, trustOf(held.state), clock);
+    await takeHead(held, { note, head }, { clock, proof });
+    if (newest && isSmallerThanKept(head, held.state) && !held.state.isRollbackReported) {
       held.state = { ...held.state, isRollbackReported: true };
       throw new Refused("rolled_back", head.size);
     }
@@ -205,8 +221,7 @@ export const exportStep = (
     const { clock, logKeys } = exported;
     const [note, proof] = [copyOf(exported.note), copied(exported.proof)];
     await takeLogKeys(held, logKeys);
-    const head = await verifyHead(note, trustOf(held.state));
-    checkNotAhead(head, clock);
+    const head = await verifyHead(note, trustOf(held.state), clock);
     const { kept } = held.state;
     let unproved: Refused | undefined;
     if (kept !== null) {
@@ -227,24 +242,24 @@ export const exportStep = (
     if (unproved !== undefined) throw unproved;
   });
 
-/** Section 10.2 whole, step 9 among it: a receipt, and its head taken as one the engine served. */
+/** "A receipt": section 10.2 whole, with the keys the engine served and the head kept as any. */
 export async function receiptStep(
   state: ClientState,
-  given: {
+  given: Omit<ServedHead, "note"> & {
     readonly receipt: Uint8Array;
     readonly pending?: Uint8Array;
     readonly answer?: GivenAnswer;
-    readonly clock: bigint;
-    readonly proof: readonly Bytes[];
   },
 ): Promise<Step & { readonly checked?: CheckedReceipt }> {
   let checked: CheckedReceipt | undefined;
   const step = await stepped(state, async (held) => {
-    const receipt = await checkReceipt(parseReceipt(given.receipt), trustOf(state), given);
-    const { clock, proof } = given;
-    const taken = await engineStep(state, { note: receipt.note, clock, proof, newest: false });
-    held.state = taken.state;
-    if (taken.code !== undefined) throw new Refused(taken.code, taken.at);
+    const { clock, logKeys } = given;
+    const [bytes, proof] = [copyOf(given.receipt), copied(given.proof)];
+    if (logKeys !== undefined) await takeLogKeys(held, logKeys);
+    const receipt = await verifyReceipt(bytes, trustOf(held.state), given);
+    const { note, head } = receipt;
+    checkNotAhead(head, clock);
+    await takeHead(held, { note, head }, { clock, proof });
     checked = receipt;
   });
   return checked === undefined ? step : { ...step, checked };

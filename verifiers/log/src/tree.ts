@@ -4,7 +4,8 @@ import { type Bytes, copyOf, equal, H } from "./bytes.js";
 import { Refused } from "./refused.js";
 
 const HASH = 32;
-const MAX_PROOF = 63;
+const MAX_INCLUSION = 63;
+const MAX_CONSISTENCY = 64;
 const BATCH = 1_024;
 const LEAF = Uint8Array.of(0);
 const NODE = Uint8Array.of(1);
@@ -21,7 +22,7 @@ export class Tree {
   static async of(leafHashes: Bytes): Promise<Tree> {
     const leaves = copyOf(leafHashes); // the caller's may change after
     const levels = [leaves];
-    for (let below = leaves; below.length >= 2 * HASH; ) {
+    for (let below = leaves; below.length >= 2 * HASH;) {
       const count = Math.floor(below.length / (2 * HASH));
       const level = new Uint8Array(count * HASH);
       for (let start = 0; start < count; start += BATCH) {
@@ -76,7 +77,7 @@ export interface Inclusion {
 
 /** Section 6.3. Refused with `inclusion`, or `too_large`, at the index. */
 export async function verifyInclusion(given: Inclusion): Promise<void> {
-  if (given.proof.length > MAX_PROOF) throw new Refused("too_large", given.index);
+  if (given.proof.length > MAX_INCLUSION) throw new Refused("too_large", given.index);
   const refused = new Refused("inclusion", given.index);
   if (given.index < 0n || given.index >= given.size) throw refused;
   let [fn, sn, r] = [given.index, given.size - 1n, given.leafHash];
@@ -106,7 +107,7 @@ export interface Consistency {
  * refused (`too_large`), at the second size. */
 export async function consistency(given: Consistency): Promise<"consistent" | "fork" | "neither"> {
   const { first, second, firstRoot, secondRoot } = given;
-  if (given.proof.length > MAX_PROOF) throw new Refused("too_large", second);
+  if (given.proof.length > MAX_CONSISTENCY) throw new Refused("too_large", second);
   if (first === second) {
     return given.proof.length === 0 && equal(firstRoot, secondRoot) ? "consistent" : "neither";
   }

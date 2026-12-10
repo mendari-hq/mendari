@@ -1,81 +1,111 @@
 // SPDX-License-Identifier: Apache-2.0
-// The vectors' runner can fail: an expected result changed, a file it does not know, a file with no
-// case, or an input it does not read is never passed over.
+// The vectors' runner can fail: a result changed, a place moved, added or left out, a member that
+// nothing reads, a form, a file or a log it does not know is never passed over.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 
-import { directoryReader } from "../src/node-files.js";
+import { directoryFiles } from "../src/node-files.js";
 import { runFile, runLog } from "./cases.js";
-import { VECTORS } from "./vector-files.js";
+import { listed, VECTORS } from "./vector-files.js";
 
-const CASES = [
-  "answer",
-  "canonical",
-  "client",
-  "inclusion",
-  "keys",
-  "leaf",
-  "note",
-  "receipt",
-  "registry",
-  "stream",
-  "time",
-];
+// `tree` takes a tree of a million leaves, and is run by the same code as the others.
+const FILES = listed().files.filter((file) => !file.startsWith("tree"));
 
-const changed = (file: string, change: (held: Record<string, unknown>) => void): string => {
-  const document = JSON.parse(readFileSync(join(VECTORS, `${file}.json`), "utf8")) as {
-    cases: Record<string, unknown>[];
-  };
-  document.cases.forEach(change);
-  return JSON.stringify(document);
+type Held = Record<string, any>;
+const read = (file: string): { cases: Held[] } =>
+  JSON.parse(readFileSync(join(VECTORS, `${file}.json`), "utf8")) as { cases: Held[] };
+
+/** The cases of a file that pass once `change` was made to each it can be made to. */
+async function passing(file: string, change: (held: Held) => boolean): Promise<string[]> {
+  const document = read(file);
+  document.cases = document.cases.filter(change);
+  if (document.cases.length === 0) return [];
+  const verdicts = await runFile(file, JSON.stringify(document));
+  return verdicts.filter(({ result }) => result === "pass").map(({ name }) => name);
+}
+
+const steps = (held: Held): Held[] => held["output"]?.after ?? [];
+const CHANGES: Readonly<Record<string, (held: Held) => boolean>> = {
+  "another result": (held) => {
+    if ("error" in held) held["error"] = "another";
+    else held["output"].more = 1;
+    return true;
+  },
+  "another place": (held) => {
+    const placed = [held, ...steps(held)].filter((one) => "at" in one);
+    for (const one of placed) one["at"] += 1;
+    return placed.length > 0;
+  },
+  "no place": (held) => {
+    const placed = [held, ...steps(held)].filter((one) => "at" in one);
+    for (const one of placed) delete one["at"];
+    return placed.length > 0;
+  },
+  "a place where there is none": (held) => {
+    const bare = [held, ...steps(held)].filter(
+      (one) => ("error" in one || "code" in one) && !("at" in one),
+    );
+    for (const one of bare) one["at"] = 1;
+    return bare.length > 0;
+  },
+  "other evidence": (held) => {
+    const forked = steps(held).filter(({ fork }) => fork !== null);
+    for (const one of forked) one["fork"].more = 1;
+    return forked.length > 0;
+  },
+  "a member of the case": (held) => {
+    held["more"] = 1;
+    return true;
+  },
+  "a member of the input": (held) => {
+    held["input"].more = 1;
+    return true;
+  },
+  "a member of a step": (held) => {
+    const given = held["input"].steps ?? [];
+    for (const one of given) one.more = 1;
+    return given.length > 0;
+  },
+  "no input": (held) => {
+    held["input"] = {};
+    return true;
+  },
+  "a valid case there is not": (held) => {
+    held["from"] = "none";
+    return true;
+  },
 };
 
-for (const file of CASES) {
-  it(`fails every case of ${file} whose result is changed`, async () => {
-    const text = changed(file, (held) => {
-      if ("error" in held) held["error"] = "another";
-      else held["output"] = { ...(held["output"] as object), more: 1 };
-    });
-    const verdicts = await runFile(file, text);
-    assert.deepEqual(
-      verdicts.filter(({ result }) => result === "pass"),
-      [],
-    );
+for (const [name, change] of Object.entries(CHANGES)) {
+  it(`fails every case with ${name}`, async () => {
+    for (const file of FILES) assert.deepEqual(await passing(file, change), [], file);
   });
 }
 
-it("fails a case refused at another place", async () => {
-  const text = changed("stream", (held) => {
-    if (typeof held["at"] === "number") held["at"] += 1;
-  });
-  const passed = (await runFile("stream", text)).filter(({ result }) => result === "pass");
-  const unplaced = JSON.parse(text) as { cases: { at?: number }[] };
-  assert.equal(passed.length, unplaced.cases.filter(({ at }) => at === undefined).length);
-});
-
-it("fails a case with a member of the input it does not read", async () => {
-  const text = changed("time", (held) => Object.assign(held["input"] as object, { more: 1 }));
-  const passed = (await runFile("time", text)).filter(({ result }) => result === "pass");
-  // A refusal comes before the input's end: only those still pass.
-  const refused = (JSON.parse(text) as { cases: object[] }).cases.filter((held) => "error" in held);
-  assert.equal(passed.length, refused.length);
-});
-
-it("refuses a file it has no runner for, and one with no case", async () => {
-  const file = (name: string, cases: unknown[]): string =>
-    JSON.stringify({ format: "mendari.log-vectors/1", file: name, cases });
+it("refuses a file it has no runner for, one with no case and one with a member more", async () => {
+  const file = (name: string, cases: unknown[], more = {}): string =>
+    JSON.stringify({ format: "mendari.log-vectors/1", file: name, cases, ...more });
   await assert.rejects(runFile("more", file("more", [{}])), /no runner reads/);
   await assert.rejects(runFile("time", file("time", [])), /no case/);
+  const { cases } = read("time");
+  await assert.rejects(runFile("time", file("time", cases, { more: 1 })), /does not read more/);
 });
 
-it("fails an honest log said to be refused, and a tampered one said to be valid", async () => {
-  const at = (name: string): string => join(VECTORS, "logs", name);
-  const expect = (name: string): string => readFileSync(join(at(name), "expect.json"), "utf8");
-  const { entry } = JSON.parse(expect("honest-271")) as { entry: object };
-  const tampered = JSON.stringify({ entry, error: "fork" });
-  const honest = JSON.stringify({ entry, valid: true, leaves: 271, heads: 7, streams: 3 });
-  assert.equal((await runLog("x", tampered, directoryReader(at("honest-271")))).result, "fail");
-  assert.equal((await runLog("x", honest, directoryReader(at("drop")))).result, "fail");
+it("fails a log with another result, another place or a member more", async () => {
+  const result = async (name: string, change: object): Promise<string> => {
+    const folder = join(VECTORS, "logs", name);
+    const expect = JSON.parse(readFileSync(join(folder, "expect.json"), "utf8")) as object;
+    const changed = JSON.stringify({ ...expect, ...change });
+    return (await runLog(name, changed, directoryFiles(folder))).result;
+  };
+  assert.equal(await result("honest-271", {}), "pass");
+  assert.equal(await result("honest-271", { leaves: 272 }), "fail");
+  assert.equal(await result("honest-271", { more: 1 }), "fail");
+  assert.equal(await result("drop", {}), "pass");
+  assert.equal(await result("drop", { at: 101 }), "fail");
+  assert.equal(await result("drop", { at: undefined }), "fail");
+  assert.equal(await result("drop", { error: "chain" }), "fail");
+  assert.equal(await result("drop", { valid: true }), "fail");
 });

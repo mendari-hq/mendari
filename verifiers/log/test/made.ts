@@ -1,132 +1,140 @@
 // SPDX-License-Identifier: Apache-2.0
-// Small logs of the tests' own, made by RFC 9162's definitions and this folder's keys: nothing here
-// uses the tree or the signature check that is tested.
-import { type Bytes, concat, framed, H, text, u32, u64 } from "../src/bytes.js";
-import { encodeLeaf, eventHash, type LogKind, toBase64 } from "../src/index.js";
-import type { Signer } from "./ed25519.js";
+// Small logs of the tests' own, made by RFC 9162's definitions and keys drawn for each run: nothing
+// here uses the tree that is tested.
+import { type Bytes, concat, H, text } from "../src/bytes.js";
+import { encodeLeaf, type ExportFiles, toBase64, toHex } from "../src/index.js";
 
-export const ENGINE = "engine.example/mendari/log";
-export const REGISTRY = "hub.example/mendari/registry-log";
-export const NO_HASH = "0".repeat(64);
-
-/** The hash of a range of leaves taken as one node, or nothing where the range is to be split. */
-type Node = (from: bigint, to: bigint) => Promise<Bytes> | undefined;
-
-/** RFC 9162's trees (2.1.1) and proofs (2.1.3.1, 2.1.4.1), over the nodes given. */
-export class Made {
-  constructor(private readonly node: Node) {}
-
-  async root(from: bigint, to: bigint): Promise<Bytes> {
-    const held = this.node(from, to);
-    if (held !== undefined) return held;
-    const middle = from + split(to - from);
-    return H(Uint8Array.of(1), await this.root(from, middle), await this.root(middle, to));
-  }
-
-  async inclusion(index: bigint, to: bigint, from = 0n): Promise<Bytes[]> {
-    if (to - from === 1n) return [];
-    const middle = from + split(to - from);
-    return index < middle
-      ? [...(await this.inclusion(index, middle, from)), await this.root(middle, to)]
-      : [...(await this.inclusion(index, to, middle)), await this.root(from, middle)];
-  }
-
-  async consistency(first: bigint, to: bigint, from = 0n, isWhole = true): Promise<Bytes[]> {
-    if (first === to) return isWhole ? [] : [await this.root(from, to)];
-    const middle = from + split(to - from);
-    return first <= middle
-      ? [...(await this.consistency(first, middle, from, isWhole)), await this.root(middle, to)]
-      : [...(await this.consistency(first, to, middle, false)), await this.root(from, middle)];
-  }
-}
+export const ORIGIN = "engine.example/mendari/log";
+const NO_HASH = "0".repeat(64);
 
 /** The largest power of two smaller than `size`. */
-function split(size: bigint): bigint {
-  let k = 1n;
-  while (2n * k < size) k *= 2n;
+function split(size: number): number {
+  let k = 1;
+  while (2 * k < size) k *= 2;
   return k;
 }
 
 export const leafHash = (entry: Uint8Array): Promise<Bytes> => H(Uint8Array.of(0), entry);
-export const treeOf = (entries: readonly Bytes[]): Made =>
-  new Made((from, to) => (to - from === 1n ? leafHash(entries[Number(from)]!) : undefined));
 
-const opaque = (from: bigint, to: bigint): Promise<Bytes> => H(text(`${from} to ${to}`));
-/** A tree too large to build, in which only the leaf `index` is known. */
-export const around = (index: bigint): Made =>
-  new Made((from, to) =>
-    from <= index && index < to
-      ? to - from === 1n
-        ? leafHash(u64(index))
-        : undefined
-      : opaque(from, to),
+/** `MTH` (2.1.1). */
+export async function rootOf(entries: readonly Uint8Array[]): Promise<Bytes> {
+  if (entries.length === 1) return leafHash(entries[0]!);
+  const k = split(entries.length);
+  return H(Uint8Array.of(1), await rootOf(entries.slice(0, k)), await rootOf(entries.slice(k)));
+}
+
+/** The consistency proof from the first `first` entries to all of them (2.1.4.1). */
+export async function consistencyOf(
+  first: number,
+  entries: readonly Uint8Array[],
+  isWhole = true,
+): Promise<Bytes[]> {
+  if (first === entries.length) return isWhole ? [] : [await rootOf(entries)];
+  const k = split(entries.length);
+  const [left, right] = [entries.slice(0, k), entries.slice(k)];
+  return first <= k
+    ? [...(await consistencyOf(first, left, isWhole)), await rootOf(right)]
+    : [...(await consistencyOf(first - k, right, false)), await rootOf(left)];
+}
+
+/** A key of the log `ORIGIN`: its verifier key string, and the line it signs a text with. */
+export interface Signer {
+  readonly text: string;
+  readonly publicKey: Bytes;
+  line(message: string): Promise<string>;
+}
+
+/** An Ed25519 key that may be no signer's, whose lines hold what `sign` gives. */
+export async function ed25519(
+  publicKey: Bytes,
+  sign: (message: Bytes) => Bytes | Promise<Bytes>,
+): Promise<Signer> {
+  const typed = concat(Uint8Array.of(1), publicKey);
+  const id = (await H(text(`${ORIGIN}\n`), typed)).slice(0, 4);
+  return {
+    text: `${ORIGIN}+${toHex(id)}+${toBase64(typed)}`,
+    publicKey,
+    line: async (message) => `— ${ORIGIN} ${toBase64(concat(id, await sign(text(message))))}\n`,
+  };
+}
+
+export async function signer(): Promise<Signer> {
+  const algorithm = { name: "Ed25519" };
+  const pair = await crypto.subtle.generateKey(algorithm, true, ["sign", "verify"]);
+  const { publicKey, privateKey } = pair as CryptoKeyPair;
+  return ed25519(
+    new Uint8Array(await crypto.subtle.exportKey("raw", publicKey)),
+    async (message) => new Uint8Array(await crypto.subtle.sign(algorithm, privateKey, message)),
   );
-/** A tree of `second` leaves too large to build, split only where its first `first` leaves end. */
-export const between = (first: bigint, second: bigint): Made =>
-  new Made((from, to) => {
-    const size = to - from;
-    const isNode = (size & (size - 1n)) === 0n || to === second;
-    return (from < first && first < to) || !isNode ? undefined : opaque(from, to);
-  });
+}
 
-export const headText = (
-  origin: string,
-  size: bigint,
-  root: Bytes,
-  time: bigint,
-  recalls?: Bytes,
-): string =>
-  `${origin}\n${size}\n${toBase64(root)}\ntime ${time}\n` +
-  (recalls === undefined ? "" : `recalls ${toBase64(recalls)}\n`);
+/** A key of ML-DSA-65's form, whose lines hold `length` bytes that no key signed. */
+export async function mldsa65(length: number): Promise<Signer> {
+  const publicKey = new Uint8Array(1_952).fill(7);
+  const id = (await H(text(`${ORIGIN}\nmendari-mldsa65\n`), publicKey)).slice(0, 4);
+  return {
+    text: `${ORIGIN}+${toHex(id)}+mendari-mldsa65:${toBase64(publicKey)}`,
+    publicKey,
+    line: async () => `— ${ORIGIN} ${toBase64(concat(id, new Uint8Array(length)))}\n`,
+  };
+}
 
 /** The note of a text and its lines. */
-export async function signed(message: string, ...signers: Pick<Signer, "line">[]): Promise<string> {
+export async function signed(message: string, ...signers: readonly Signer[]): Promise<string> {
   const lines = [];
-  for (const signer of signers) lines.push(await signer.line(message));
+  for (const held of signers) lines.push(await held.line(message));
   return `${message}\n${lines.join("")}`;
 }
 
-/** An introduction's note. */
-export const introduction = (
-  key: Signer,
-  from: bigint,
-  signers: readonly Signer[],
-  origin = ENGINE,
-): Promise<string> =>
-  signed(`mendari.log-key/1\n${origin}\nfrom ${from}\n${key.text}\ntime 1\n`, ...signers);
+export const headText = (size: number, root: Bytes, time = 1): string =>
+  `${ORIGIN}\n${size}\n${toBase64(root)}\ntime ${time}\n`;
 
-export const bridge = (kind: LogKind, origin: string): Bytes =>
-  encodeLeaf(kind, { type: "bridge", origin, seq: 0n, time: "", headHash: NO_HASH });
-
-export interface Event {
-  readonly org: string;
-  readonly subject: string;
-  readonly kind: string;
-  readonly payload: string;
-}
-
-/** The entry of a log's first event, and the event's hash. */
-export async function firstEvent(
-  log: LogKind,
-  { payload, ...event }: Event,
-): Promise<{ entry: Bytes; hash: string }> {
-  const fields = { ...event, prevHash: NO_HASH, time: "2026-12-01T08:00:00.000+00:00" };
-  const hash = await eventHash(fields, payload);
-  const entry = encodeLeaf(log, {
-    ...fields,
-    type: "event",
-    seq: 1n,
-    orgPrev: 0n,
-    eventHash: hash,
-    nonce: new Uint8Array(16),
+export const logKeys = (key: Signer): string =>
+  JSON.stringify({
+    format: "mendari.log-keys/1",
+    origin: ORIGIN,
+    kind: "engine",
+    root: { from: 1, keys: [key.text] },
+    introductions: [],
   });
-  return { entry, hash };
+
+export const bridge = (): Bytes =>
+  encodeLeaf("engine", { type: "bridge", origin: ORIGIN, seq: 0n, time: "", headHash: NO_HASH });
+
+/** The files of an export of a log under one head, by their paths, less its tiles. */
+export async function exportedHead(
+  key: Signer,
+  size: number,
+  root: Bytes,
+): Promise<Record<string, Bytes>> {
+  const note = await signed(headText(size, root), key);
+  return {
+    "log-keys.json": text(logKeys(key)),
+    "heads.jsonl": text(`${JSON.stringify({ note })}\n`),
+    checkpoint: text(note),
+  };
 }
 
-/** A recalled list's hash, over its items' texts as they are. */
-export const recallsHash = (items: readonly { version: string; event_hash: string }[]) =>
-  H(
-    framed(text("mendari.recalls/1")),
-    u32(items.length),
-    concat(...items.map((item) => framed(text(`${item.version} ${item.event_hash}`)))),
-  );
+/** The whole export of a log of 1 to 255 entries under one head. */
+export async function exportOf(
+  key: Signer,
+  entries: readonly Bytes[],
+): Promise<Record<string, Bytes>> {
+  const size = entries.length;
+  const framed = (held: Bytes): Bytes =>
+    concat(Uint8Array.of(held.length >> 8, held.length & 255), held);
+  return {
+    ...(await exportedHead(key, size, await rootOf(entries))),
+    [`tile/0/000.p/${size}`]: concat(...(await Promise.all(entries.map(leafHash)))),
+    [`tile/entries/000.p/${size}`]: concat(...entries.map(framed)),
+  };
+}
+
+/** Files held in memory. */
+export const held = (files: Readonly<Record<string, Bytes>>): ExportFiles => ({
+  read: async (path) => files[path] ?? null,
+  async *parts(path) {
+    const bytes = files[path];
+    if (bytes !== undefined) yield bytes;
+  },
+});

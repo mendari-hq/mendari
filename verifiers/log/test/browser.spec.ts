@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // The module `npm run build` made, in Chromium, over every vector that Node runs: the logs too,
-// read through `fetch`.
+// read through `fetch`. Then what no vector can hold (own.ts).
 import { existsSync, readFileSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 
 import { expect, type Page, test } from "@playwright/test";
 
 import type { Verdict } from "./cases.js";
+import { OWN } from "./own.js";
 import { listed, notYetRun, PACKAGE, VECTORS } from "./vector-files.js";
 
 interface Vectors {
-  more(): Promise<Verdict[]>;
+  own(name: string): Promise<void>;
   file(name: string): Promise<Verdict[]>;
   log(name: string): Promise<Verdict>;
 }
@@ -76,9 +77,9 @@ test("logs", async ({ page }) => {
   check("logs", verdicts);
 });
 
-test("the cases the vectors do not have yet", async ({ page }) => {
-  await open(page);
-  const verdicts = await page.evaluate(() => globalThis.vectors!.more());
-  expect(verdicts.length).toBeGreaterThan(0);
-  expect(verdicts.filter(({ result }) => result !== "pass")).toEqual([]);
-});
+for (const name of Object.keys(OWN)) {
+  test(name, async ({ page }) => {
+    await open(page);
+    await page.evaluate((held) => globalThis.vectors!.own(held), name);
+  });
+}

@@ -1,31 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // Sections 8 and 10.4: a whole log, from an export directory and its trust entry alone.
-import { type Bytes, copyOf, equal } from "./bytes.js";
+import { type Bytes, copyOf, equal, joined } from "./bytes.js";
 import { asObject, asString, onlyMembers, parseJson } from "./json.js";
 import {
   type Head,
   type Introduction,
+  isOneTree,
   MAX_LOG_KEYS,
+  type Trust,
   type TrustEntry,
   verifyHead,
   verifyLogKeys,
 } from "./keys.js";
-import { decodeLeaf, type Leaf, type LogKind } from "./leaf.js";
+import { type BridgeLeaf, decodeLeaf, type Leaf, type LogKind } from "./leaf.js";
+import { recallsHash, recallText, versionParts } from "./recalls.js";
 import { Refused } from "./refused.js";
 import { ms } from "./time.js";
 import { leafHash, Tree } from "./tree.js";
 
 const HASH = 32;
 const TILE = 256n;
+const NO_HASH = "0".repeat(2 * HASH);
 const NEWLINE = 10;
+const MAX_LINE = 128 * 1_024;
 /** The longest entry a bundle can frame, with its length. One past an entry's cap is `leaf`, once
  * its hash holds, so a bundle is read past the caps. */
 const MAX_FRAMED = 2 + 0xffff;
 
-/** Reads one file of the export by its path, with `/` between its parts; `null`: there is none. Of a
- * file longer than `most` bytes, where that is given, its first `most + 1` are enough: no more need
- * be read to refuse it. */
-export type ReadFile = (path: string, most?: number) => Promise<Bytes | null>;
+/** The files of an export, by their paths in it with `/` between the parts. */
+export interface ExportFiles {
+  /** A file's bytes; `null`: there is none. Of one longer than `most` bytes, its first `most + 1` are
+   * enough: no more need be read to refuse it. */
+  read(path: string, most: number): Promise<Bytes | null>;
+  /** A file's bytes in parts of any length, in order; none where there is no file. What follows the
+   * last part asked for need not be read. */
+  parts(path: string): AsyncIterable<Uint8Array>;
+}
 
 export interface CheckedLog {
   readonly leaves: bigint;
@@ -47,65 +57,83 @@ export function tilePath(level: string, n: bigint, total: bigint): string {
   return `tile/${level}/${name}${width < Number(TILE) ? `.p/${width}` : ""}`;
 }
 
-async function needed(read: ReadFile, path: string, most?: number): Promise<Bytes> {
-  const bytes = await read(path, most);
+async function needed(files: ExportFiles, path: string, most: number): Promise<Bytes> {
+  const bytes = await files.read(path, most);
   if (bytes === null) throw new Refused("malformed");
   return bytes;
 }
 
-/** `heads.jsonl`: each line's note. */
-function parseHeads(bytes: Bytes): readonly string[] {
-  if (bytes.length === 0 || bytes.at(-1) !== NEWLINE) throw new Refused("malformed");
-  const notes: string[] = [];
-  for (let start = 0; start < bytes.length; ) {
-    const end = bytes.indexOf(NEWLINE, start);
-    const line = asObject(parseJson(bytes.subarray(start, end)));
-    onlyMembers(line, "note");
-    notes.push(asString(line.members.get("note")));
-    start = end + 1;
+/** The lines of a file, less the newline that ends each. One past its cap is refused before more of
+ * it is asked for. */
+async function* linesOf(parts: AsyncIterable<Uint8Array>): AsyncGenerator<Bytes> {
+  let line: Bytes[] = []; // in pieces, until its newline
+  let length = 0;
+  for await (const part of parts) {
+    for (let start = 0; start < part.length;) {
+      const newline = part.indexOf(NEWLINE, start);
+      const end = newline < 0 ? part.length : newline;
+      length += end - start;
+      if (length > MAX_LINE) throw new Refused("too_large");
+      line.push(copyOf(part.subarray(start, end)));
+      start = end + 1;
+      if (newline < 0) continue;
+      yield joined(line);
+      [line, length] = [[], 0];
+    }
   }
-  return notes;
+  if (length > 0) throw new Refused("malformed");
 }
 
-/** Step 2: every head in its order, then the checkpoint. */
-async function checkHeads(
-  read: ReadFile,
-  trust: { readonly entry: TrustEntry; readonly introductions: readonly Introduction[] },
-): Promise<{ heads: readonly Head[]; last: Head }> {
-  const notes = parseHeads(await needed(read, "heads.jsonl")).map((note) =>
-    new TextEncoder().encode(note),
-  );
+/** `heads.jsonl`: each line's note. */
+async function* notesOf(files: ExportFiles): AsyncGenerator<Bytes> {
+  for await (const held of linesOf(files.parts("heads.jsonl"))) {
+    const line = asObject(parseJson(held));
+    onlyMembers(line, "note");
+    yield new TextEncoder().encode(asString(line.members.get("note")));
+  }
+}
+
+interface Heads {
+  /** The first head of each size. Those after it say the same tree at a later time, so what holds
+   * of it against the tiles and the leaves holds of them. */
+  readonly heads: readonly Head[];
+  readonly last: Head;
+  readonly count: bigint;
+}
+
+/** Step 2: every head in its order, then the checkpoint. The file is read twice, since all of it is in
+ * its form before any head is verified, and no more of it is kept than heads that were. */
+async function checkHeads(files: ExportFiles, trust: Trust): Promise<Heads> {
+  for await (const _ of notesOf(files));
   const heads: Head[] = [];
-  for (const note of notes) {
+  let last: { readonly note: Bytes; readonly head: Head } | undefined;
+  let count = 0n;
+  for await (const note of notesOf(files)) {
     const head = await verifyHead(note, trust);
-    const before = heads.at(-1);
+    const before = last?.head;
     if (before !== undefined) {
       if (head.size < before.size) throw new Refused("rolled_back", head.size);
-      if (head.size === before.size) {
-        const sameRecalls = equal(
-          head.recalls ?? new Uint8Array(),
-          before.recalls ?? new Uint8Array(),
-        );
-        if (!equal(head.root, before.root) || !sameRecalls) throw new Refused("fork", head.size);
-      }
+      if (head.size === before.size && !isOneTree(head, before))
+        throw new Refused("fork", head.size);
       if (head.time < before.time) throw new Refused("time", head.size);
     }
-    heads.push(head);
+    if (head.size !== before?.size) heads.push(head);
+    last = { note, head };
+    count += 1n;
   }
-  const [last, lastNote] = [heads.at(-1), notes.at(-1)];
-  if (last === undefined || lastNote === undefined) throw new Refused("malformed");
-  if (!equal(await needed(read, "checkpoint", lastNote.length), lastNote))
+  if (last === undefined) throw new Refused("malformed");
+  if (!equal(await needed(files, "checkpoint", last.note.length), last.note))
     throw new Refused("malformed");
-  return { heads, last };
+  return { heads, last: last.head, count };
 }
 
 /** The hashes of one level of the tiles of `size` leaves, each file of exactly its width. */
-async function readLevel(read: ReadFile, level: bigint, size: bigint): Promise<Bytes> {
+async function readLevel(files: ExportFiles, level: bigint, size: bigint): Promise<Bytes> {
   const total = size >> (8n * level);
   const tiles: Bytes[] = [];
   for (let n = 0n; n * TILE < total; n += 1n) {
     const length = widthOf(n, total) * HASH;
-    const tile = await read(tilePath(`${level}`, n, total), length);
+    const tile = await files.read(tilePath(`${level}`, n, total), length);
     if (tile === null || tile.length !== length) throw new Refused("tiles");
     tiles.push(tile);
   }
@@ -116,12 +144,12 @@ async function readLevel(read: ReadFile, level: bigint, size: bigint): Promise<B
 }
 
 /** Steps 3 and 4: the tiles give the last head, and then every earlier one. */
-async function checkTiles(read: ReadFile, heads: readonly Head[], last: Head): Promise<Bytes> {
-  const hashes = await readLevel(read, 0n, last.size);
+async function checkTiles(files: ExportFiles, { heads, last }: Heads): Promise<Bytes> {
+  const hashes = await readLevel(files, 0n, last.size);
   const tree = await Tree.of(hashes);
   if (!equal(await tree.root(last.size), last.root)) throw new Refused("tiles");
   for (let level = 1n; last.size >> (8n * level) > 0n; level += 1n) {
-    if (!equal(await readLevel(read, level, last.size), tree.level(8 * Number(level)))) {
+    if (!equal(await readLevel(files, level, last.size), tree.level(8 * Number(level)))) {
       throw new Refused("tiles");
     }
   }
@@ -132,16 +160,19 @@ async function checkTiles(read: ReadFile, heads: readonly Head[], last: Head): P
 }
 
 /** Step 5: the entries of the bundles, each the one its level-0 hash is of. */
-async function readEntries(read: ReadFile, hashes: Bytes, size: bigint): Promise<readonly Bytes[]> {
+async function readEntries(
+  files: ExportFiles,
+  hashes: Bytes,
+  size: bigint,
+): Promise<readonly Bytes[]> {
   const entries: Bytes[] = [];
   for (let first = 0n; first < size; first += TILE) {
     const n = first / TILE;
-    const bundle = await read(tilePath("entries", n, size), widthOf(n, size) * MAX_FRAMED);
+    const bundle = await files.read(tilePath("entries", n, size), widthOf(n, size) * MAX_FRAMED);
     if (bundle === null) throw new Refused("tiles", first);
     let offset = 0;
     for (let index = first; index < size && index < first + TILE; index += 1n) {
-      const [high, low] = bundle.subarray(offset, offset + 2);
-      if (high === undefined || low === undefined) throw new Refused("tiles", index);
+      const [high = 0, low = 0] = bundle.subarray(offset, offset + 2);
       const start = offset + 2;
       offset = start + high * 256 + low;
       if (offset > bundle.length) throw new Refused("tiles", index);
@@ -159,7 +190,15 @@ async function readEntries(read: ReadFile, hashes: Bytes, size: bigint): Promise
 interface Walked {
   /** Each event leaf's index and time, in order: neither ever decreases. */
   readonly times: readonly { readonly index: bigint; readonly time: bigint }[];
+  /** The index of each recall of a registry's log, and its text in the hash of them. */
+  readonly recalls: readonly { readonly index: bigint; readonly recall: string }[];
   readonly streams: bigint;
+}
+
+/** Section 5.2: a chain's last event whole, or none of it. */
+function isBridgeForm({ seq, time, headHash }: BridgeLeaf): boolean {
+  if (seq === 0n && time === "" && headHash === NO_HASH) return true;
+  return seq !== 0n && msOf(time) !== undefined && headHash !== NO_HASH;
 }
 
 /** An entry's leaf, or nothing where it does not decode. */
@@ -179,12 +218,15 @@ function walkLeaves(
   introductions: readonly Introduction[],
 ): Walked {
   const bridge = decoded(entry.kind, entries[0]);
-  if (bridge?.type !== "bridge" || bridge.origin !== entry.origin) throw new Refused("bridge", 0n);
+  if (bridge?.type !== "bridge" || bridge.origin !== entry.origin || !isBridgeForm(bridge))
+    throw new Refused("bridge", 0n);
   const introducedAt = new Map(introductions.map(({ from, note }) => [from - 1n, note]));
   const lastOf = new Map<string, bigint>();
   const times: { index: bigint; time: bigint }[] = [];
-  let chained = bridge.headHash;
-  let seq: bigint | undefined;
+  const recalled = new Set<string>();
+  const recalls: { index: bigint; recall: string }[] = [];
+  let { headHash: chained, seq } = bridge;
+  let latest = msOf(bridge.time); // an empty chain has none
   for (const [i, held] of entries.entries()) {
     if (i === 0) continue;
     const index = BigInt(i);
@@ -196,12 +238,21 @@ function walkLeaves(
       continue;
     }
     if (leaf.prevHash !== chained) throw new Refused("chain", index);
-    if (seq !== undefined && leaf.seq <= seq) throw new Refused("order", index);
-    const time = timeOf(leaf.time, index);
-    if (time < (times.at(-1)?.time ?? time)) throw new Refused("time", index);
+    if (leaf.seq <= seq) throw new Refused("order", index);
+    const time = msOf(leaf.time);
+    if (time === undefined || (latest !== undefined && time < latest))
+      throw new Refused("time", index);
     if (leaf.orgPrev !== (lastOf.get(leaf.org) ?? 0n)) throw new Refused("org_walk", index);
+    if (entry.kind === "registry" && leaf.kind === "agent.yanked") {
+      const { subject } = leaf;
+      if (versionParts(subject) === undefined || recalled.has(subject))
+        throw new Refused("leaf", index);
+      recalled.add(subject);
+      recalls.push({ index, recall: recallText(subject, leaf.eventHash) });
+    }
     chained = leaf.eventHash;
     seq = leaf.seq;
+    latest = time;
     times.push({ index, time });
     lastOf.set(leaf.org, index);
   }
@@ -209,33 +260,55 @@ function walkLeaves(
     if (index < BigInt(entries.length)) throw new Refused("keys", index);
   }
   lastOf.delete("");
-  return { times, streams: BigInt(lastOf.size) };
+  return { times, recalls, streams: BigInt(lastOf.size) };
 }
 
-function timeOf(time: string, index: bigint): bigint {
+/** A leaf's time, or nothing where it is not in its form. */
+function msOf(time: string): bigint | undefined {
   try {
     return ms(time);
   } catch (error) {
-    if (error instanceof Refused) throw new Refused(error.code, index);
+    if (error instanceof Refused) return undefined;
     throw error;
   }
 }
 
-/** Section 10.4. */
-export async function verifyDirectory(read: ReadFile, entry: TrustEntry): Promise<CheckedLog> {
-  const introductions = await verifyLogKeys(
-    await needed(read, "log-keys.json", MAX_LOG_KEYS),
-    entry,
-  );
-  const { heads, last } = await checkHeads(read, { entry, introductions });
-  const hashes = await checkTiles(read, heads, last);
-  const entries = await readEntries(read, hashes, last.size);
-  const { times, streams } = walkLeaves(entries, entry, introductions);
-  let covered = 0;
+/** Step 7: each head against the leaves it covers. */
+async function checkCovered(heads: readonly Head[], { times, recalls }: Walked): Promise<void> {
+  const below = (size: bigint, held: readonly { index: bigint }[], from: number): number => {
+    let count = from;
+    while ((held[count]?.index ?? size) < size) count += 1;
+    return count;
+  };
+  let [events, listed] = [0, 0];
+  let hash = await recallsHash([]);
   for (const head of heads) {
-    while ((times[covered]?.index ?? head.size) < head.size) covered += 1;
-    const newest = times[covered - 1];
+    events = below(head.size, times, events);
+    const newest = times[events - 1];
     if (newest !== undefined && head.time < newest.time) throw new Refused("time", head.size);
+    if (head.recalls === undefined) continue;
+    const before = listed;
+    listed = below(head.size, recalls, listed);
+    // Each is ASCII (a version's form), so a sort by UTF-16 code units is one by bytes.
+    if (listed > before)
+      hash = await recallsHash(
+        recalls
+          .slice(0, listed)
+          .map(({ recall }) => recall)
+          .sort(),
+      );
+    if (!equal(hash, head.recalls)) throw new Refused("recalls", head.size);
   }
-  return { leaves: last.size, heads: BigInt(heads.length), streams };
+}
+
+/** Section 10.4. */
+export async function verifyDirectory(files: ExportFiles, entry: TrustEntry): Promise<CheckedLog> {
+  const listed = await needed(files, "log-keys.json", MAX_LOG_KEYS);
+  const introductions = await verifyLogKeys(listed, entry);
+  const heads = await checkHeads(files, { entry, introductions });
+  const hashes = await checkTiles(files, heads);
+  const entries = await readEntries(files, hashes, heads.last.size);
+  const walked = walkLeaves(entries, entry, introductions);
+  await checkCovered(heads.heads, walked);
+  return { leaves: heads.last.size, heads: heads.count, streams: walked.streams };
 }

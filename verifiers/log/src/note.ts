@@ -3,14 +3,15 @@
 // requires.
 import {
   type Bytes,
-  copyOf,
+  concat,
   equal,
   fromBase64,
-  fromHex,
   fromUtf8,
   H,
   ofLength,
   text,
+  toBase64,
+  toHex,
 } from "./bytes.js";
 import { Refused, Unsupported } from "./refused.js";
 
@@ -111,42 +112,35 @@ export async function parseVerifierKey(
   origin: string,
 ): Promise<VerifierKey> {
   // Base64 may hold a `+`: only the first two part the fields.
-  const [, name, id, written] = /^([^+]*)\+([^+]*)\+(.*)$/s.exec(value ?? "") ?? [];
-  if (value === undefined || id === undefined || written === undefined)
-    throw new Refused("malformed");
-  if (parseOrigin(name) !== origin) throw new Refused("malformed");
-  let algorithm: Algorithm;
-  let publicKey: Bytes;
-  if (written.startsWith(`${MLDSA65_NAME}:`)) {
-    algorithm = "mldsa65";
-    publicKey = ofLength(fromBase64(written.slice(MLDSA65_NAME.length + 1)), MLDSA65_KEY);
-  } else {
-    algorithm = "ed25519";
-    const typed = ofLength(fromBase64(written), 1 + ED25519_KEY);
-    if (typed[0] !== ED25519_TYPE) throw new Refused("malformed");
-    publicKey = typed.slice(1);
-  }
-  const named = fromHex(id);
-  if (!equal(named, await keyId(origin, algorithm, publicKey))) throw new Refused("malformed");
-  return { name: origin, id: named, algorithm, publicKey, text: value };
+  const [, name, written] = /^([^+]*)\+[^+]*\+(.*)$/s.exec(value ?? "") ?? [];
+  if (value === undefined || written === undefined) throw new Refused("malformed");
+  parseOrigin(name);
+  const prefix = `${MLDSA65_NAME}:`;
+  const algorithm: Algorithm = written.startsWith(prefix) ? "mldsa65" : "ed25519";
+  const publicKey =
+    algorithm === "mldsa65"
+      ? ofLength(fromBase64(written.slice(prefix.length)), MLDSA65_KEY)
+      : ofLength(fromBase64(written), 1 + ED25519_KEY).slice(1);
+  const id = await keyId(origin, algorithm, publicKey);
+  const key =
+    algorithm === "mldsa65"
+      ? `${prefix}${toBase64(publicKey)}`
+      : toBase64(concat(Uint8Array.of(ED25519_TYPE), publicKey));
+  // Its name, its key id and its type byte are all held by this.
+  if (value !== `${origin}+${toHex(id)}+${key}`) throw new Refused("malformed");
+  return { name: origin, id, algorithm, publicKey, text: value };
 }
 
-// The points of edwards25519 whose order divides 8, by their y with the sign bit clear: 0, 1 and -1,
-// the two of order 8, then 0 and 1 again as p and p + 1 write them.
-const SMALL_ORDER = [
-  `${"00".repeat(32)}`,
-  `01${"00".repeat(31)}`,
-  `ec${"ff".repeat(30)}7f`,
-  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
-  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
-  `ed${"ff".repeat(30)}7f`,
-  `ee${"ff".repeat(30)}7f`,
-].map(fromHex);
+const P = 2n ** 255n - 19n;
+const ORDER_8 = 2707385501144840649318225287225658788936804267575313519463743609750303402022n;
+/** The `y` of the 8 points of edwards25519 whose order divides 8. */
+const SMALL_ORDER: readonly bigint[] = [0n, 1n, P - 1n, ORDER_8, P - ORDER_8];
 
-function isSmallOrder(point: Bytes): boolean {
-  const y = copyOf(point);
-  y[31] = (y[31] ?? 0) & 0x7f;
-  return SMALL_ORDER.some((held) => equal(held, y));
+/** Section 7.2's steps 1 and 2, for bytes that are a point: not the canonical encoding of one, or one
+ * of small order. Where `x` is 0 the point is of small order, so the top bit says nothing more. */
+function isRefusedPoint(point: Bytes): boolean {
+  const y = point.reduceRight((value, byte) => (value << 8n) | BigInt(byte), 0n) % 2n ** 255n;
+  return y >= P || SMALL_ORDER.includes(y);
 }
 
 async function ed25519Verifies(
@@ -155,10 +149,9 @@ async function ed25519Verifies(
   signature: Bytes,
 ): Promise<boolean> {
   if (signature.length !== ED25519_SIGNATURE) return false;
-  // A key of small order verifies signatures that no one made, and libraries differ on one, and on an
-  // R of small order. Both are refused here, so that one input gives one result everywhere. The rest
-  // is WebCrypto's: S below the group's order, and the equation with no cofactor.
-  if (isSmallOrder(publicKey) || isSmallOrder(signature.slice(0, 32))) return false;
+  // Libraries differ on these, so they are refused here. The rest is WebCrypto's: bytes that are no
+  // point, S below the group's order, and the equation with no cofactor.
+  if (isRefusedPoint(publicKey) || isRefusedPoint(signature.slice(0, 32))) return false;
   let key: CryptoKey;
   try {
     key = await crypto.subtle.importKey("raw", publicKey, { name: "Ed25519" }, false, ["verify"]);

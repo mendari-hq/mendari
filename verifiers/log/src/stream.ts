@@ -71,12 +71,12 @@ export async function verifyStream(
     leaves.push({ ...one, leaf });
   }
   for (const { index, leaf, payload } of leaves) {
-    const hash = await placed(index, () => eventHash(leaf, payload));
-    if (hash !== leaf.eventHash) throw new Refused("event_hash", index);
+    if ((await eventHash(leaf, payload)) !== leaf.eventHash) throw new Refused("event_hash", index);
   }
   for (const { index, leaf, payload } of leaves) {
-    const key = await placed(index, () => streamKey(kind, payload, leaf.subject));
-    if (leaf.org !== org || key !== org) throw new Refused("org_walk", index);
+    // A payload is parsed only once its leaf is of this stream.
+    if (leaf.org !== org || streamKey(kind, payload, leaf.subject) !== org)
+      throw new Refused("org_walk", index);
   }
   checkWalk(leaves, served.asked);
   return { head, leaves: BigInt(leaves.length) };

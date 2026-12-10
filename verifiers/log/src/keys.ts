@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Section 7.4: trust entries, introductions, `mendari.log-keys/1` and a registry's root
 // introduction; section 10.1, a head.
-import { type Bytes, copyOf, fromBase64, ofLength, whole } from "./bytes.js";
+import { type Bytes, copyOf, equal, fromBase64, ofLength, whole } from "./bytes.js";
 import { asArray, asObject, asString, asWhole, onlyMembers, parseJson } from "./json.js";
 import type { LogKind } from "./leaf.js";
 import {
@@ -223,6 +223,12 @@ function parseHead(note: SignedNote, kind: LogKind): Head {
     time: whole(after("time", lines[3])),
   };
   return kind === "registry" ? { ...head, recalls: root(after("recalls", lines[4])) } : head;
+}
+
+/** Two heads of one size say one tree: one root, and on a registry's log one list of recalls. */
+export function isOneTree(a: Head, b: Head): boolean {
+  const none = new Uint8Array();
+  return equal(a.root, b.root) && equal(a.recalls ?? none, b.recalls ?? none);
 }
 
 /** Section 10.3, step 2. */

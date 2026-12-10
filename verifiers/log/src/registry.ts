@@ -1,24 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Section 10.6: a registry's recalled list, and a pull of one version.
-import {
-  type Bytes,
-  copyOf,
-  equal,
-  framed,
-  fromHex,
-  H,
-  joined,
-  ofLength,
-  text,
-  toHex,
-  u32,
-} from "./bytes.js";
+import { type Bytes, copyOf, equal, fromHex, H, ofLength, toHex } from "./bytes.js";
 import {
   type ClientState,
   copied,
-  engineStep,
+  isSmallerThanKept,
   type Step,
   stepped,
+  takeHead,
   takeLogKeys,
   trustOf,
 } from "./client.js";
@@ -32,6 +21,7 @@ import {
   parseJsonText,
 } from "./json.js";
 import { verifyHead } from "./keys.js";
+import { recallsHash, recallText, versionParts } from "./recalls.js";
 import { checkReceipt, parseReceipt } from "./receipt.js";
 import { Refused } from "./refused.js";
 
@@ -39,21 +29,11 @@ const MAX_RECALLS = 16 * 1_024 * 1_024;
 const LEAST_AGE = 300_000n;
 /** The greatest age a site may take of a head: it may only set a lower one. */
 const MAX_HEAD_AGE = 21_600_000n;
-const MAX_VERSION = 64;
-const VERSION =
-  /^([a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9-]{0,62})@([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)$/;
-
-/** `<namespace>/<name>@<version>` in its two parts, or nothing where it is not in that form. */
-function versionParts(value: string): { agent: string; version: string } | undefined {
-  const [, agent, version] = VERSION.exec(value) ?? [];
-  if (agent === undefined || version === undefined || version.length > MAX_VERSION)
-    return undefined;
-  return { agent, version };
-}
 
 interface Recalls {
   readonly origin: string;
   readonly size: bigint;
+  /** Each version and its event's hash, in the order served. */
   readonly recalls: ReadonlyMap<string, string>;
 }
 
@@ -64,7 +44,9 @@ function parseRecalls(bytes: Uint8Array): Recalls {
   const { members } = document;
   if (asString(members.get("format")) !== "mendari.registry-recalls/1")
     throw new Refused("malformed");
-  const recalls = new Map<string, string>(); // in the order served
+  const origin = asString(members.get("origin"));
+  const size = asWhole(members.get("size"), 1n);
+  const recalls = new Map<string, string>();
   for (const item of asArray(members.get("recalls"))) {
     const recall = asObject(item);
     onlyMembers(recall, "version", "index", "event_hash");
@@ -74,17 +56,8 @@ function parseRecalls(bytes: Uint8Array): Recalls {
     const hash = ofLength(fromHex(asString(recall.members.get("event_hash"))), 32);
     recalls.set(version, toHex(hash));
   }
-  // A head's size, so at least 1.
-  const size = asWhole(members.get("size"), 1n);
-  return { origin: asString(members.get("origin")), size, recalls };
+  return { origin, size, recalls };
 }
-
-const recallsHash = (recalls: ReadonlyMap<string, string>): Promise<Bytes> =>
-  H(
-    framed(text("mendari.recalls/1")),
-    u32(recalls.size),
-    joined(Array.from(recalls, ([version, hash]) => framed(text(`${version} ${hash}`)))),
-  );
 
 export interface Pull {
   readonly version: string;
@@ -119,19 +92,18 @@ export async function verifyPull(state: ClientState, pull: Pull): Promise<Step> 
     const head = await verifyHead(note, trustOf(held.state), clock);
     if (clock - head.time > maxAge) throw new Refused("stale", head.size);
 
-    const taken = await engineStep(held.state, { note, proof, clock, newest: true });
-    held.state = taken.state;
-    if (taken.code !== undefined) throw new Refused(taken.code, taken.at);
+    await takeHead(held, { note, head }, { clock, proof });
     // Each time, where `engineStep` reports it once.
-    if (head.size < (taken.state.kept?.head.size ?? 0n))
-      throw new Refused("rolled_back", head.size);
+    if (isSmallerThanKept(head, held.state)) throw new Refused("rolled_back", head.size);
 
     const list = parseRecalls(pull.recalls);
     if (list.size !== head.size || list.origin !== head.origin)
       throw new Refused("recalls", head.size);
-    if (head.recalls === undefined || !equal(await recallsHash(list.recalls), head.recalls)) {
+    const listed = await recallsHash(
+      Array.from(list.recalls, ([held, by]) => recallText(held, by)),
+    );
+    if (head.recalls === undefined || !equal(listed, head.recalls))
       throw new Refused("recalls", head.size);
-    }
     if (list.recalls.has(pull.version)) throw new Refused("recalled");
 
     const receipt = parseReceipt(pull.receipt);

@@ -48,6 +48,7 @@ const EVENT_LABEL: Readonly<Record<LogKind, string>> = {
 };
 const BRIDGE_LABEL = "mendari.log-bridge/1";
 const KEY_LABEL = "mendari.log-key-leaf/1";
+const US = "\u001f"; // between the fields the chain hashes, so in none of them
 const MAX_TEXT = 255;
 const MAX_ENTRY = 1_024;
 const MAX_KEY_ENTRY = 16_448;
@@ -58,7 +59,7 @@ export async function eventHash(
   payload: string,
 ): Promise<string> {
   const fields = [event.prevHash, event.subject, event.kind, payload, event.time];
-  return toHex(await H(text(fields.join("\u001f"))));
+  return toHex(await H(text(fields.join(US))));
 }
 
 /** The stream an event is in (section 4), from its payload as received and its subject. */
@@ -143,6 +144,8 @@ export function decodeLeaf(kind: LogKind, entry: Bytes): Leaf {
     throw new Refused("leaf");
   }
   fields.done();
+  if (leaf.type === "event" && (leaf.subject.includes(US) || leaf.kind.includes(US)))
+    throw new Refused("leaf");
   return leaf;
 }
 

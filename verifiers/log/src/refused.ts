@@ -55,13 +55,12 @@ export class Unsupported extends Error {
  * past its cap names its own place.) */
 const UNPLACED: ReadonlySet<Code> = new Set<Code>(["malformed", "too_large"]);
 
-/** Runs `check`, placing at `at` a refusal that names no place and whose code has one. */
+/** Runs `check`, placing at `at` a refusal whose code has a place. */
 export async function placed<T>(at: bigint, check: () => T | Promise<T>): Promise<T> {
   try {
     return await check();
   } catch (error) {
-    if (error instanceof Refused && error.at === undefined && !UNPLACED.has(error.code))
-      throw new Refused(error.code, at);
+    if (error instanceof Refused && !UNPLACED.has(error.code)) throw new Refused(error.code, at);
     throw error;
   }
 }

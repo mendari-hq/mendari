@@ -9,11 +9,10 @@ const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 const isLeap = (year: number): boolean => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
 
-/** Days from 0000-01-01 to the first day of `year`. */
+/** Days from 0001-01-01 to the first day of `year`. */
 function daysBefore(year: number): number {
-  if (year === 0) return 0;
-  const last = year - 1; // the leap years of 0 to `last`, year 0 among them
-  return 365 * year + Math.floor(last / 4) - Math.floor(last / 100) + Math.floor(last / 400) + 1;
+  const last = year - 1;
+  return 365 * last + Math.floor(last / 4) - Math.floor(last / 100) + Math.floor(last / 400);
 }
 
 export function ms(time: string): bigint {
@@ -21,7 +20,7 @@ export function ms(time: string): bigint {
   if (fields === undefined) throw new Refused("time");
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0, milli = 0] = fields;
   const months = MONTH_DAYS.map((days, i) => (i === 1 && isLeap(year) ? 29 : days));
-  if (month < 1 || month > 12 || day < 1 || day > (months[month - 1] ?? 0))
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > (months[month - 1] ?? 0))
     throw new Refused("time");
   if (hour > 23 || minute > 59 || second > 59) throw new Refused("time");
   const inYear = months.slice(0, month - 1).reduce((sum, days) => sum + days, day - 1);

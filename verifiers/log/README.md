@@ -7,7 +7,8 @@ page is wrong. Keep it so: change it from the page, never from the Python.
 `tests/test_log_verifiers_apart.py` holds what a machine can of that.
 
 It has no runtime dependency. Hashes and Ed25519 are WebCrypto's (`crypto.subtle`), and JSON is
-read by a parser of its own (`src/json.ts`), which keeps each number as it was written.
+read by a parser of its own (`src/json.ts`), which keeps each number as it was written. The points
+of an Ed25519 signature that section 7.2 refuses are refused here first, since libraries differ.
 
 ## Run it
 
@@ -42,8 +43,9 @@ Any other is Node's own (1 where the build is missing, say), and no verdict. Onl
 
 Files are read as ones their maker may have made to hurt: a pipe, a device or a folder is no file,
 and no more of a file is read than its check needs. So an export with a pipe for its `checkpoint` is
-refused as one with no `checkpoint`. The specification gives `heads.jsonl` and an answer no cap: one
-past 1 GiB is no verdict.
+refused as one with no `checkpoint`. `heads.jsonl` is read in parts: no further than the first line
+past its cap, and nothing of it is kept but heads that were verified. The specification gives an
+answer no cap: one past 256 MiB is no verdict.
 
 It prints no payload, salt or key. `verify-receipt` keeps nothing between two runs, so it compares
 the receipt's head with no earlier one (section 10.3): a program does, with `receiptStep`.
@@ -58,11 +60,14 @@ and a test fails if one that could run is listed or one that cannot is not.
 
 **The hosted store's organization bundles** (section 8.2), which no vector covers.
 
-## Cases the vectors do not have yet
+## Its tests
 
-`test/more-cases.ts` makes cases in the vectors' form for checks that no vector holds, and both test
-runs run them. They belong in `tests/vectors/log/`, where any implementation is held to them: one that
-a vector file gains is taken out here.
+Every vector is run strictly: a code at another place, or a file, a form or a member that the runner
+(`test/cases.ts`) does not know, fails. `test/own.ts` holds only what no vector can: how WebCrypto and
+a reader of files are asked, a caller's buffers and mistakes, what is not checked yet, and trees and
+lists too large to keep. Both run in Node and in Chromium; `test/files.test.ts` and `test/cli.test.ts`,
+the files on disk and the command line, in Node alone. A check that a vector could hold belongs in
+`tests/vectors/log/`, where any implementation is held to it, and not here.
 
 ## The browser
 

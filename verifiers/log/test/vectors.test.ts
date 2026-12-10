@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { directoryReader } from "../src/node-files.js";
+import { directoryFiles } from "../src/node-files.js";
 import { runFile, runLog, type Verdict } from "./cases.js";
 import { listed, notYetRun, VECTORS } from "./vector-files.js";
 
@@ -30,7 +30,7 @@ describe("logs", async () => {
   for (const name of logs) {
     const folder = join(VECTORS, "logs", name);
     const expect = readFileSync(join(folder, "expect.json"), "utf8");
-    const verdict = await runLog(name, expect, directoryReader(folder));
+    const verdict = await runLog(name, expect, directoryFiles(folder));
     it(name, () => check(verdict));
   }
 });

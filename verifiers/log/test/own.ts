@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: Apache-2.0
+// What no vector can hold: how this verifier asks WebCrypto and a reader of files, what it does with
+// its caller's buffers and its caller's mistakes, what it cannot check yet, and forms that take a tree
+// or a list too large to keep beside the others. It uses nothing of Node: own.test.ts runs it there,
+// and browser.spec.ts in Chromium.
+import { type Bytes, concat, copyOf, equal, text, whole } from "../src/bytes.js";
+import { tilePath } from "../src/directory.js";
+import * as log from "../src/index.js";
+import {
+  bridge,
+  consistencyOf,
+  ed25519,
+  exportedHead,
+  exportOf,
+  headText,
+  held,
+  leafHash,
+  logKeys,
+  mldsa65,
+  ORIGIN,
+  rootOf,
+  signed,
+  type Signer,
+  signer,
+} from "./made.js";
+
+/** Reads a vector file's text: some of these start from a valid case. */
+type ReadVectors = (file: string) => string | Promise<string>;
+
+function ok(condition: boolean, what: string): void {
+  if (!condition) throw new Error(what);
+}
+
+/** How a check ends: `valid`, a code and its place, or the name of any other error. */
+async function ending(check: () => unknown): Promise<string> {
+  try {
+    await check();
+    return "valid";
+  } catch (error) {
+    return error instanceof log.Refused ? error.message : (error as Error).name;
+  }
+}
+
+async function ends(wanted: string, check: () => unknown, what = ""): Promise<void> {
+  const given = await ending(check);
+  ok(given === wanted, `${what}: expected ${wanted}, got ${given}`);
+}
+
+const entryOf = (...keys: readonly Signer[]): Promise<log.TrustEntry> =>
+  log.trustEntry({ origin: ORIGIN, kind: "engine", from: 1n, keys: keys.map((key) => key.text) });
+const trustOf = async (...keys: readonly Signer[]): Promise<log.Trust> => ({
+  entry: await entryOf(...keys),
+  introductions: [],
+});
+
+const ROOT = new Uint8Array(32);
+const ENTRIES = [0, 1, 2, 3, 4].map((i) => Uint8Array.of(i));
+const cleared = (...buffers: readonly Uint8Array[]): void =>
+  buffers.forEach((bytes) => bytes.fill(0));
+
+async function encodings(): Promise<void> {
+  const forms: [(value: string) => unknown, string[]][] = [
+    [log.fromBase64, ["AA", "AA=", "AB==", "AA==\n", " AA==", "A===", "====", "AA=A", "-_8="]],
+    [log.fromBase64Url, ["A", "AAAAA", "AB", "AA==", "+/8"]],
+    [log.fromHex, ["0", "0A", "0x", " 0", "٠٠"]],
+    [text, ["a\0", "\ud83d"]],
+    [whole, ["9223372036854775808", "", "1\n", " 1", "+1", "01", "1_0", "0x1", "1n", "1e1"]],
+  ];
+  for (const [decode, refused] of forms)
+    for (const value of refused) await ends("malformed", () => decode(value), value);
+  for (let length = 0; length < 70; length += 1) {
+    const bytes = crypto.getRandomValues(new Uint8Array(length));
+    ok(equal(log.fromBase64(log.toBase64(bytes)), bytes), "base64");
+    ok(equal(log.fromHex(log.toHex(bytes)), bytes), "hex");
+    ok(log.toBase64(bytes) === btoa(String.fromCharCode(...bytes)), "the platform's base64");
+  }
+}
+
+async function calendar(): Promise<void> {
+  const padded = (value: number, length: number): string => `${value}`.padStart(length, "0");
+  const years = [0, 1, 3, 4, 5, 99, 100, 101, 399, 400, 401, 1600, 1900, 1970, 2000, 2023, 2024];
+  for (const year of [...years, 2100, 2400, 2401, 9999]) {
+    for (let month = 0; month <= 13; month += 1) {
+      for (let day = 0; day <= 32; day += 1) {
+        const date = new Date(0);
+        date.setUTCFullYear(year, month - 1, day);
+        const isDay = year > 0 && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+        const time = `${padded(year, 4)}-${padded(month, 2)}-${padded(day, 2)}T00:00:00.000+00:00`;
+        if (isDay) ok(log.ms(time) === BigInt(date.getTime()), time);
+        else await ends("time", () => log.ms(time), time);
+      }
+    }
+  }
+}
+
+/** Runs `run` with some of WebCrypto's functions replaced. */
+async function withSubtle(
+  replaced: Partial<Pick<SubtleCrypto, "importKey" | "verify">>,
+  run: () => Promise<void>,
+): Promise<void> {
+  Object.entries(replaced).forEach(([name, value]) =>
+    Object.defineProperty(crypto.subtle, name, { value, configurable: true }),
+  );
+  try {
+    await run();
+  } finally {
+    for (const name of Object.keys(replaced)) Reflect.deleteProperty(crypto.subtle, name);
+  }
+}
+
+/** Section 7.2's steps 1 and 2, where WebCrypto makes neither: some do, and then no vector tells. */
+async function points(): Promise<void> {
+  const little = (value: bigint): Bytes =>
+    Uint8Array.from({ length: 32 }, (_, i) => Number((value >> BigInt(8 * i)) & 255n));
+  const P = 2n ** 255n - 19n;
+  const Y = 2707385501144840649318225287225658788936804267575313519463743609750303402022n;
+  const bad = [0n, 1n, P - 1n, Y, P - Y, ...Array.from({ length: 19 }, (_, i) => P + BigInt(i))];
+  const good = [2n, P - 2n, Y + 1n, P - Y - 1n];
+  const S = new Uint8Array(32);
+  const ending = async (wanted: string, A: Bytes, signature: Bytes): Promise<void> => {
+    const key = await ed25519(A, () => signature);
+    const note = text(await signed(headText(1, ROOT), key));
+    const trust = await trustOf(key);
+    await ends(wanted, () => log.verifyHead(note, trust), log.toHex(concat(A, signature)));
+  };
+  await withSubtle({ verify: async () => true }, async () => {
+    const fine = little(2n);
+    for (const top of [0n, 2n ** 255n]) {
+      for (const y of good) {
+        await ending("valid", little(y + top), concat(fine, S));
+        await ending("valid", fine, concat(little(y + top), S));
+      }
+      for (const y of bad) {
+        await ending("signature at 1", little(y + top), concat(fine, S));
+        await ending("signature at 1", fine, concat(little(y + top), S));
+      }
+    }
+    for (const length of [1, 63, 65])
+      await ending("signature at 1", fine, new Uint8Array(length).fill(2));
+  });
+}
+
+async function noVerdict(): Promise<void> {
+  const key = await signer();
+  const [note, trust] = [text(await signed(headText(1, ROOT), key)), await trustOf(key)];
+  for (const [name, wanted] of [
+    ["DataError", "signature at 1"], // the key is no point
+    ["NotSupportedError", "NotSupportedError"], // there is no Ed25519
+  ] as const) {
+    const importKey = async (): Promise<never> => {
+      throw new DOMException("", name);
+    };
+    await withSubtle({ importKey }, () => ends(wanted, () => log.verifyHead(note, trust)));
+  }
+  await ends("valid", () => log.verifyHead(note, trust));
+}
+
+async function unsupported(): Promise<void> {
+  const [key, companion, short] = [await signer(), await mldsa65(3_309), await mldsa65(3_308)];
+  const trust = await trustOf(key, companion);
+  const message = headText(1, ROOT);
+  const note = text(await signed(message, key, companion));
+  await ends("Unsupported", () => log.verifyHead(note, trust));
+  const step = { note, clock: 1n, proof: [], newest: true };
+  await ends("Unsupported", () => log.engineStep(log.newClient(trust.entry), step));
+  // What its signature cannot change is refused all the same.
+  const wrong = { ...key, line: () => key.line("another text\n") };
+  for (const [wanted, signers] of [
+    ["missing_signature at 1", [companion]],
+    ["signature at 1", [key, short]],
+    ["signature at 1", [companion, wrong]],
+  ] as const) {
+    const other = text(await signed(message, ...signers));
+    await ends(wanted, () => log.verifyHead(other, trust));
+  }
+}
+
+async function trustFile(): Promise<void> {
+  const entry = { origin: ORIGIN, kind: "engine", from: 1, keys: [(await signer()).text] };
+  const parse = (value: object) => () => log.parseTrustEntry(text(JSON.stringify(value)));
+  await ends("valid", parse(entry));
+  await ends("malformed", parse({ ...entry, more: 1 }));
+  await ends("malformed", parse({ ...entry, from: 0 }));
+}
+
+/** A pull that a vector says is valid, and the state it starts from. */
+async function validPull(
+  read: ReadVectors,
+  name: string,
+): Promise<{ state: log.ClientState; pull: log.Pull }> {
+  type Input = Record<"version" | "note" | "recalls" | "receipt" | "archive" | "digest", string> & {
+    entry: object;
+    kept: { note: string; clock: number } | null;
+    proof: string[];
+    clock: number;
+  };
+  const { cases } = JSON.parse(await read("registry")) as {
+    cases: { name: string; input: Input }[];
+  };
+  const input = cases.find((one) => one.name === name)?.input;
+  if (input === undefined) throw new Error(`no case ${name}`);
+  let state = log.newClient(await log.parseTrustEntry(text(JSON.stringify(input.entry))));
+  if (input.kept !== null) {
+    const kept = { note: text(input.kept.note), clock: BigInt(input.kept.clock), proof: [] };
+    ({ state } = await log.engineStep(state, { ...kept, newest: true }));
+  }
+  const { version, digest } = input;
+  const pull = {
+    version,
+    digest,
+    note: text(input.note),
+    proof: input.proof.map(log.fromBase64),
+    recalls: text(input.recalls),
+    receipt: text(input.receipt),
+    archive: log.fromBase64(input.archive),
+    clock: BigInt(input.clock),
+  };
+  return { state, pull };
+}
+const FRESH = "a pull: a fresh head, the list in the order of its bytes";
+
+async function mistakes(read: ReadVectors): Promise<void> {
+  const { state, pull } = await validPull(read, FRESH);
+  const run =
+    (more: Partial<log.Pull>, from = state) =>
+    async (): Promise<void> => {
+      const { code } = await log.verifyPull(from, { ...pull, ...more });
+      if (code !== undefined) throw new log.Refused(code);
+    };
+  await ends("valid", run({}));
+  await ends("valid", run({ maxAge: 300_000n }));
+  await ends("RangeError", run({ maxAge: 299_999n }));
+  await ends("RangeError", run({ maxAge: 21_600_001n }));
+  await ends("RangeError", run({ version: "acme/triage" }));
+  await ends("RangeError", run({}, log.newClient(await entryOf(await signer()))));
+}
+
+async function longList(read: ReadVectors): Promise<void> {
+  const { state, pull } = await validPull(read, FRESH);
+  const list = JSON.parse(new TextDecoder().decode(pull.recalls)) as { recalls: object[] };
+  const event_hash = "0".repeat(64);
+  list.recalls = Array.from({ length: 130_000 }, (_, i) => ({
+    version: `a/b@1.0.${i}`,
+    index: 1,
+    event_hash,
+  }));
+  const { code } = await log.verifyPull(state, { ...pull, recalls: text(JSON.stringify(list)) });
+  ok(code === "recalls", `${code}`);
+}
+
+async function pullBuffers(read: ReadVectors): Promise<void> {
+  const { state, pull } = await validPull(read, "a head that extends the kept one");
+  const note = copyOf(pull.note);
+  ok(pull.proof.length > 0, "no proof");
+  const pulling = log.verifyPull(state, pull);
+  cleared(pull.note, ...pull.proof);
+  const pulled = await pulling;
+  ok(pulled.code === undefined, `${pulled.code}`);
+  ok(equal(pulled.state.kept?.note ?? ROOT, note), "another note is kept");
+}
+
+async function clientBuffers(): Promise<void> {
+  const key = await signer();
+  const others = ENTRIES.map((entry, i) => (i === 0 ? entry : Uint8Array.of(9)));
+  const first = text(await signed(headText(3, await rootOf(ENTRIES.slice(0, 3))), key));
+  const second = text(await signed(headText(5, await rootOf(others)), key));
+  const proof = await consistencyOf(3, others);
+  const empty = log.newClient(await entryOf(key));
+  for (const isExport of [false, true]) {
+    const note = copyOf(first);
+    const keeping = log.engineStep(empty, { note, clock: 1n, proof: [], newest: true });
+    cleared(note); // before the step is done, and so after it
+    const { state, code } = await keeping;
+    ok(code === undefined && equal(state.kept?.note ?? ROOT, first), "another note is kept");
+    const served = { note: copyOf(second), clock: 1n, proof: proof.map(copyOf) };
+    const keys = text(logKeys(key));
+    const forking = isExport
+      ? log.exportStep(state, { ...served, logKeys: keys })
+      : log.engineStep(state, { ...served, newest: true });
+    cleared(served.note, ...served.proof, keys);
+    const { fork } = (await forking).state;
+    if (fork?.of !== "heads") throw new Error("no evidence of two heads");
+    const [kept, given] = [concat(...fork.notes, ...fork.proof), concat(first, second, ...proof)];
+    ok(equal(kept, given), "other evidence is kept");
+  }
+}
+
+/** A log of its bridge and one event, and that event's entry, payload and proof. */
+async function oneEvent(key: Signer) {
+  const payload = '{"org":"default"}';
+  const fields = { prevHash: "0".repeat(64), subject: "d", kind: "k", time: "" };
+  const entry = log.encodeLeaf("engine", {
+    ...fields,
+    type: "event",
+    seq: 1n,
+    org: "default",
+    orgPrev: 0n,
+    eventHash: await log.eventHash(fields, payload),
+    nonce: new Uint8Array(16),
+  });
+  const entries = [bridge(), entry];
+  const note = await signed(headText(2, await rootOf(entries)), key);
+  return { entry, payload, note, proof: [await leafHash(bridge())] };
+}
+
+async function receiptStep(): Promise<void> {
+  const key = await signer();
+  const { entry, payload, note, proof } = await oneEvent(key);
+  const receipt = (): Bytes =>
+    text(
+      JSON.stringify({
+        format: "mendari.log-receipt/1",
+        origin: ORIGIN,
+        index: 1,
+        leaf: log.toBase64(entry),
+        proof: proof.map(log.toBase64),
+        head: note,
+        event: { payload },
+      }),
+    );
+  const client = log.newClient(await entryOf(key));
+  const given = { receipt: receipt(), clock: 1n, proof: [], logKeys: text(logKeys(key)) };
+  const taking = log.receiptStep(client, given);
+  cleared(given.receipt, given.logKeys);
+  const taken = await taking;
+  ok(taken.code === undefined && taken.checked?.index === 1n, `${taken.code}`);
+  // Where its head is refused, nothing is said to be checked.
+  const early = { receipt: receipt(), clock: -600_000n, proof: [] };
+  const refused = await log.receiptStep(client, early);
+  ok(refused.code === "time" && refused.checked === undefined, `${refused.code}`);
+}
+
+async function otherBuffers(): Promise<void> {
+  const key = await signer();
+  const { entry, payload, note, proof } = await oneEvent(key);
+  const served = { index: 1n, entry: copyOf(entry), payload, proof };
+  const of = { org: "default", note: text(note), asked: null, leaves: [served] };
+  const streaming = log.verifyStream(await trustOf(key), of);
+  cleared(served.entry);
+  ok((await streaming).leaves === 1n, "another entry is read");
+
+  const given = copyOf(entry);
+  const leaf = log.decodeLeaf("engine", given);
+  cleared(given);
+  ok(equal(log.encodeLeaf("engine", leaf), entry), "the leaf changed with its entry");
+
+  const root = `mendari.log-root/1\n${ORIGIN}\nkind registry\n${key.text}\ntime 1\n`;
+  const acceptance = await signer();
+  const publicKey = copyOf(acceptance.publicKey);
+  const rooting = log.rootFromIntroduction(text(await signed(root, acceptance)), publicKey);
+  cleared(publicKey);
+  ok((await rooting).keys[0]?.text === key.text, "another root");
+
+  const hashes = concat(...(await Promise.all(ENTRIES.map(leafHash))));
+  const tree = await log.Tree.of(hashes);
+  cleared(hashes, tree.level(0), tree.level(1));
+  ok(equal(await tree.root(5n), await rootOf(ENTRIES)), "the tree changed");
+}
+
+async function notMade(): Promise<void> {
+  const leaf = { type: "bridge", origin: "o".repeat(256), seq: 0n, time: "" } as const;
+  await ends("leaf", () => log.encodeLeaf("engine", { ...leaf, headHash: "0".repeat(64) }));
+}
+
+function tileNames(): void {
+  const total = 2n ** 62n;
+  for (const [level, n, of, path] of [
+    ["0", 5n, total, "tile/0/005"],
+    ["0", 999n, total, "tile/0/999"],
+    ["1", 1_000n, total, "tile/1/x001/000"],
+    ["entries", 1_234_067n, total, "tile/entries/x001/x234/067"],
+    ["0", 1_234n, 1_234n * 256n + 1n, "tile/0/x001/234.p/1"],
+  ] as const)
+    ok(tilePath(level, n, of) === path, path);
+}
+
+async function thirdLevel(): Promise<void> {
+  const key = await signer();
+  const tree = await log.Tree.of(new Uint8Array(65_536 * 32).map((_, i) => i % 251));
+  const files = await exportedHead(key, 65_536, await tree.root(65_536n));
+  for (const level of [0, 1]) {
+    const hashes = tree.level(8 * level);
+    for (let n = 0; n * 8_192 < hashes.length; n += 1)
+      files[tilePath(`${level}`, BigInt(n), 2n ** 62n)] = hashes.slice(n * 8_192, (n + 1) * 8_192);
+  }
+  const entry = await entryOf(key);
+  const run = (third: Bytes) => () =>
+    log.verifyDirectory(held({ ...files, "tile/2/000.p/1": third }), entry);
+  await ends("tiles", run(new Uint8Array(32)));
+  await ends("tiles at 0", run(tree.level(16))); // the tiles hold, and there is no bundle
+}
+
+/** `heads.jsonl` comes in parts, cut anywhere, and no part is asked for once a line is too long. */
+async function headsInParts(): Promise<void> {
+  const key = await signer();
+  const files = await exportOf(key, [bridge()]);
+  const entry = await entryOf(key);
+  const heads = concat(files["heads.jsonl"]!, files["heads.jsonl"]!);
+  for (const length of [1, 2, 7, heads.length / 2 - 1, heads.length / 2, heads.length / 2 + 1]) {
+    const pool = new Uint8Array(length); // one buffer for every part
+    const reader: log.ExportFiles = {
+      ...held(files),
+      async *parts() {
+        for (let at = 0; at < heads.length; at += length) {
+          const part = heads.subarray(at, at + length);
+          pool.set(part);
+          yield pool.subarray(0, part.length);
+        }
+      },
+    };
+    const checked = await log.verifyDirectory(reader, entry);
+    ok(checked.heads === 2n, `parts of ${length}: ${checked.heads} heads`);
+  }
+  let asked = 0;
+  const endless: log.ExportFiles = {
+    ...held(files),
+    async *parts() {
+      for (; asked < 1_000; asked += 1) yield new Uint8Array(65_536).fill(0x20);
+    },
+  };
+  await ends("too_large", () => log.verifyDirectory(endless, entry));
+  ok(asked === 2, `${asked} parts of 64 KiB before the one that passes 128`);
+}
+
+/** A reader may use one buffer again for every file. */
+async function oneBuffer(): Promise<void> {
+  const key = await signer();
+  const entries = [bridge(), (await oneEvent(key)).entry];
+  const files = await exportOf(key, entries);
+  const pool = new Uint8Array(65_536);
+  const reader: log.ExportFiles = {
+    ...held(files),
+    read: async (path) => {
+      const bytes = files[path];
+      if (bytes === undefined) return null;
+      pool.fill(0).set(bytes);
+      return pool.subarray(0, bytes.length);
+    },
+  };
+  // The event's time is in no form, which is read from its entry once every bundle was.
+  await ends("time at 1", async () => log.verifyDirectory(reader, await entryOf(key)));
+}
+
+export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<void>>> = {
+  "a decoder takes only what its encoder writes": encodings,
+  "the calendar is the platform's, for every day there is and is not": calendar,
+  "a point that is not canonical or is of small order is refused before WebCrypto": points,
+  "a WebCrypto with no Ed25519 gives no verdict": noVerdict,
+  "an ML-DSA-65 signature makes a head neither valid nor refused": unsupported,
+  "a file of a trust entry is held to its form": trustFile,
+  "a caller's mistake in a pull is no code": mistakes,
+  "a recalled list near its cap is hashed whole": longList,
+  "a pull's buffers may change once it began": pullBuffers,
+  "a client keeps nothing of its caller's buffers": clientBuffers,
+  "a receipt a client takes is checked only where its head is kept": receiptStep,
+  "no result changes with its caller's buffers": otherBuffers,
+  "an entry that would not decode is not made": notMade,
+  "tiles are named in groups of three digits": tileNames,
+  "the third level of the tiles is held": thirdLevel,
+  "heads.jsonl is read in parts, and no further than its first line past the cap": headsInParts,
+  "a reader may use one buffer for every file": oneBuffer,
+};

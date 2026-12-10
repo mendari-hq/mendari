@@ -14,7 +14,7 @@ export {
   type ServedHead,
   type Step,
 } from "./client.js";
-export { type CheckedLog, type ReadFile, verifyDirectory } from "./directory.js";
+export { type CheckedLog, type ExportFiles, verifyDirectory } from "./directory.js";
 export { canonicalText } from "./json.js";
 export {
   entryInForce,

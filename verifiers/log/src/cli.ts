@@ -21,7 +21,7 @@ import {
   verifyLogKeys,
   verifyReceipt,
 } from "./index.js";
-import { directoryReader, readRegular, TooLong } from "./node-files.js";
+import { directoryFiles, readRegular } from "./node-files.js";
 
 // Node itself exits with 1 (an error nothing caught, a build that is not there) and with other small
 // numbers: a verdict has one Node never gives.
@@ -31,6 +31,7 @@ const REFUSED = 20;
 const UNSUPPORTED = 21;
 
 const MAX_ENTRY = 64 * 1_024; // two keys of the longest kind take 6 KiB
+const MAX_ANSWER = 256 * 1_024 * 1_024; // the specification gives an answer no cap
 const MAX_SALT = 64; // 43 characters and a line's end
 
 const USAGE = `usage:
@@ -48,12 +49,12 @@ exit: ${VALID} valid, ${MISUSED} misused or not readable, ${REFUSED} refused, ${
 class Misused extends Error {}
 
 /** Its bytes, or its first `most + 1` where it is longer, which the check of it refuses. */
-async function file(path: string, what: string, most?: number): Promise<Bytes> {
+async function file(path: string, what: string, most: number): Promise<Bytes> {
   let bytes;
   try {
     bytes = await readRegular(path, most);
-  } catch (error) {
-    throw new Misused(`${what} ${error instanceof TooLong ? "is too long" : "cannot be read"}`);
+  } catch {
+    throw new Misused(`${what} cannot be read`);
   }
   if (bytes === null) throw new Misused(`${what} is no file`);
   return bytes;
@@ -74,7 +75,7 @@ async function entryOf(path: string | undefined): Promise<TrustEntry> {
 async function verifyDir(folder: string, entry: TrustEntry): Promise<string> {
   const found = await stat(folder).catch(() => undefined);
   if (found?.isDirectory() !== true) throw new Misused("the export directory is no folder");
-  const { leaves, heads, streams } = await verifyDirectory(directoryReader(folder), entry);
+  const { leaves, heads, streams } = await verifyDirectory(directoryFiles(folder), entry);
   return `valid: ${leaves} leaves, ${heads} heads, ${streams} organizations' streams`;
 }
 
@@ -105,7 +106,8 @@ async function answerOf(options: Options): Promise<GivenAnswer | undefined> {
   const known: Route | undefined = ROUTES.find((held) => held === route);
   if (known === undefined)
     throw new Misused("--answer needs --route, one whose answers can be checked");
-  const body = await file(answer, "the answer");
+  const body = await file(answer, "the answer", MAX_ANSWER);
+  if (body.length > MAX_ANSWER) throw new Misused("the answer is too long");
   return salt === undefined
     ? { route: known, body }
     : { route: known, body, salt: await saltIn(salt) };

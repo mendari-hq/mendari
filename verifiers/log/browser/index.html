@@ -7,7 +7,7 @@
   <title>The log's vectors, in a browser</title>
   <script type="module">
     import { runFile, runLog } from "/dist/test/cases.js";
-    import { moreCases } from "/dist/test/more-cases.js";
+    import { OWN } from "/dist/test/own.js";
 
     const get = async (path) => {
       const answer = await fetch(`/vectors/${path}`);
@@ -18,17 +18,16 @@
     const getText = async (path) => new TextDecoder().decode(await get(path));
 
     globalThis.vectors = {
-      more: async () => {
-        const verdicts = [];
-        for (const [name, text] of await moreCases((file) => getText(`${file}.json`)))
-          verdicts.push(...(await runFile(name, text)));
-        return verdicts;
-      },
+      own: async (name) => OWN[name]((file) => getText(`${file}.json`)),
       file: async (name) => runFile(name, await getText(`${name}.json`)),
-      log: async (name) =>
-        runLog(name, await getText(`logs/${name}/expect.json`), (path) =>
-          get(`logs/${name}/${path}`),
-        ),
+      log: async (name) => {
+        const read = (path) => get(`logs/${name}/${path}`);
+        const parts = async function* (path) {
+          const bytes = await read(path);
+          if (bytes !== null) yield bytes;
+        };
+        return runLog(name, await getText(`logs/${name}/expect.json`), { read, parts });
+      },
     };
   </script>
 </html>
