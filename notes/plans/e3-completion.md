@@ -1884,6 +1884,15 @@ Statement 5's parts that this wave can hold, each a test that fails, run in a CI
   - Served with half the decisions keyed is lower on this branch than on the base (124 against
     151/s; unkeyed, the implementer measured 166 against 136): a keyed decision costs more here.
     Not this batch's to change; an open item.
+  - *Measured again before 0.4.2* (2026-12-09, the overload part, three runs each in turn, load
+    2.9 to 6.5, half keyed): served **main (4ab719e4) 127.4, 126.5, 126.5/s; 0.4.1 90.3, 91.0,
+    91.8; 3646db54 158.4, 158.8, 158.8**; the lock's share (median) 0.70, 0.38 and 0.49. Not
+    noise: 0.4.2 serves 40% more than 0.4.1 and 20% less than the code before E3 with the
+    database 0 ms away. Why is the next thing to find.
+  - *The refusal's bound* (0.4.2): the job failed on main's first run (4ab719e4), one refusal of
+    some 11,000 at 108 ms on a shared runner, on the code whose PR run had none. At most one
+    refusal in 1,000 may now take more than 100 ms, none more than 250; 3646db54 (35 to 58 of
+    14,000) and 0.4.1 (18,000 of 18,050) still fail it, and each run reports its late ones.
   The whole suite on Postgres under `MENDARI_LOCK_RATCHET=check` (`-n 6`, 16:12 to 16:24, load
   4.4 rising to 17.8 from other work): every test passed but
   `test_dependabot_watches_every_manifest`, which fails only here (it walks another task's

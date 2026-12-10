@@ -4,7 +4,8 @@ name: load
 # 8, notes/plans/e3-completion.md; tests/support/load_job.py, its judgement tested in the
 # ordinary suite by tests/test_load_job.py). One server on Postgres offered twice the bench's
 # capacity (tests/baselines/bench_chain_ci.json) for 60 s, every other decision keyed as
-# `mendari.client` sends them: every answer a success or a 503 with Retry-After within 100 ms;
+# `mendari.client` sends them: every answer a success or a 503 with Retry-After within 100 ms
+# (one refusal in 1,000 may take up to 250 ms);
 # liveness, the review queue and a hold each under 500 ms at p99; nothing answered and not
 # recorded; the chain verified; the lock's share of each second reported; the harness held to
 # what it offers. Then two organizations: B at a tenth of the capacity alone, beside a stream of
