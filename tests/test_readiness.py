@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -93,6 +93,15 @@ def drop_schema_tables(target: str) -> None:
         connection.execute("DROP TABLE audit_events CASCADE")
 
 
+def hang_up(end: socket.socket) -> None:
+    """Close a socket another thread may be reading. `close` alone does not end that read on
+    Linux, and while it lasts the peer is told nothing: a Postgres session whose client had gone
+    kept its transaction, and its locks, for as long as the test process lived."""
+    with suppress(OSError):  # not connected, or closed already
+        end.shutdown(socket.SHUT_RDWR)
+    end.close()
+
+
 class Relay:
     """A TCP relay to the test Postgres that can be cut, as a network outage would: the server
     starts through it; cut, every connection, open or new, is dropped; restored, it reconnects
@@ -145,7 +154,7 @@ class Relay:
             pass
         finally:
             for end in (source, sink):
-                end.close()
+                hang_up(end)
 
     def url(self, target: str) -> str:
         parts = urlsplit(target)
@@ -157,7 +166,7 @@ class Relay:
         with self.lock:
             self.down = True
             for end in self.sockets:
-                end.close()
+                hang_up(end)
             self.sockets.clear()
 
     def freeze(self) -> None:
@@ -177,6 +186,26 @@ class Relay:
         self.down = False
         self.marker = None
         self.flowing.set()
+
+
+def test_the_relay_tells_the_server_when_its_client_goes() -> None:
+    """Both ways of the connection wait for bytes when the client goes, as they do once a freeze
+    is lifted: the server must see it go, or the schema a test made is never dropped."""
+    with socket.create_server(("127.0.0.1", 0)) as upstream:
+        between = Relay(*upstream.getsockname())
+        try:
+            client = socket.create_connection(("127.0.0.1", between.port))
+            server, _ = upstream.accept()
+            with server:
+                server.settimeout(30)
+                client.sendall(b"asked")
+                assert server.recv(16) == b"asked"
+                server.sendall(b"answered")
+                assert client.recv(16) == b"answered"
+                client.close()
+                assert server.recv(16) == b""
+        finally:
+            hang_up(between.listener)
 
 
 @contextmanager
