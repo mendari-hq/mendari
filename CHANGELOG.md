@@ -23,6 +23,13 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
 - **A version's digits are ASCII** (`core/spec.py`, `hub/registry.py`): a manifest's or a
   published version whose digits are another script's (U+0661, say) was taken, and is now refused
   as any other version not in the form.
+- **A statement's placeholders are translated by one expression** (`core/db.py`, `_pg_sql`), not
+  a character at a time in Python, on every statement sent to Postgres: at twice the capacity,
+  every decision with an `Idempotency-Key`, one server serves 6% more (111 decisions a second
+  for 104, three runs each, 2026-12-09). What is sent is the same.
+- **Corrected:** 0.4.2's notes below call its lower rate than the code before E3 a cost of E3 not
+  yet explained. It is the cost of idempotency keys, which that code did not read: with no key
+  the two serve alike (notes/plans/e3-completion.md, batch 8).
 
 ## 0.4.2
 

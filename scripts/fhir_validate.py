@@ -34,8 +34,9 @@ the files after it.
 
 `--tx URL` runs the validator with that terminology server in place of `-tx n/a` (the scheduled
 workflow `terminology.yml` uses `https://tx.fhir.org/r4`). It needs HTTP, so it cannot go with
-`--offline`, but the run's package cache is built from the lock the same way, and a package the
-validator put in it that the lock does not pin still fails the run. Only the codes in the files
+`--offline`, but the run's package cache is built from the lock the same way, the validator is
+given no package server to ask for a newer one (`NO_PACKAGE_SERVERS`), and a package it put in its
+cache that the lock does not pin still fails the run. Only the codes in the files
 reach the server: run it on synthetic resources only. The warnings `NO_TERMINOLOGY_SERVER`
 explains should then not appear (an expected warning that never appears fails nothing), and
 what the server finds is an issue like any other, until it has an entry here with its reason.
@@ -66,6 +67,9 @@ JAR = Path(os.environ.get("FHIR_VALIDATOR_JAR", ROOT / "var/validator/validator_
 IMAGE = "eclipse-temurin:21-jre"
 ARGS = ["-version", "4.0.1", "-ig", "hl7.fhir.us.core#6.1.0", "-tx", "n/a"]
 OFFLINE = "-no-http-access"
+# The validator's settings where its packages are the lock's: with HTTP for a terminology server,
+# it would otherwise ask the package servers for the newest version of some packages and load it.
+NO_PACKAGE_SERVERS = {"ignoreDefaultPackageServers": True, "servers": []}
 # Java ignores HOME: the package cache follows user.home, which the container sets to this.
 DOCKER_HOME = ROOT / "var/validator/cache"
 LOG_TAIL = 40  # lines of the validator's own output shown when it writes no report
@@ -88,6 +92,11 @@ class Expected:
 # What Mendari narrates (dom-6); inputs have no narrative.
 NARRATED = "Task|AuditEvent|Provenance|CodeSystem|NamingSystem"
 NO_TERMINOLOGY_SERVER = "CI runs the validator without a terminology server (-tx n/a)"
+RXNORM_EDITION = (
+    "the packages pin US Core's value set to RxNorm's edition of 2023-06-05, and tx.fhir.org holds "
+    "only the current one: with --tx it finds no code in the value set, a clinical drug's included"
+)
+MEDICATION_REQUESTED = r"/\*MedicationRequest/[^*]*\*/\.medication\.ofType\(CodeableConcept\)"
 EXPECTED_WARNINGS = (
     Expected(
         r"^Constraint failed: dom-6:",
@@ -133,6 +142,18 @@ EXPECTED_WARNINGS = (
         "an INR is unitless, and UCUM writes it `{INR}`, as LOINC's examples do: the annotation "
         "is the unit",
     ),
+    Expected(
+        r"^A definition for CodeSystem 'http://www\.nlm\.nih\.gov/research/umls/rxnorm' version "
+        r"'06052023' could not be found, so the code cannot be validated",
+        MEDICATION_REQUESTED + r"\.coding\[\d+\]\.system$",
+        RXNORM_EDITION,
+    ),
+    Expected(
+        r"^None of the codings provided are in the value set 'Medication Clinical Drug' "
+        r".*\(codes = http://www\.nlm\.nih\.gov/research/umls/rxnorm#\d+\)$",
+        MEDICATION_REQUESTED + "$",
+        RXNORM_EDITION,
+    ),
 )
 
 
@@ -165,6 +186,8 @@ def run_validator(
         home = Path(scratch) / "home" if locked else DOCKER_HOME if docker else Path.home()
         cache = home / ".fhir" / "packages"
         installed = _install(cache, igs or []) if locked else set()
+        if locked:
+            (home / ".fhir" / "fhir-settings.json").write_text(json.dumps(NO_PACKAGE_SERVERS))
         command = ["java", f"-Duser.home={local(home)}", "-jar", local(JAR)]
         if docker:
             network = ["--network", "none"] if offline else []

@@ -123,3 +123,21 @@ def test_workers_steal_work_and_no_ci_run_of_the_suite_chooses_otherwise() -> No
     ]
     assert any(" -n auto" in run for run in runs)
     assert [run for run in runs if "--dist" in run or "loadscope" in run] == []
+
+
+def test_a_suite_that_hangs_in_ci_says_where() -> None:
+    """The job `test` once printed nothing for 41 minutes at 99% and left no trace of why
+    (2026-12-10). A test that hangs prints its stacks (`faulthandler_timeout`); a suite that
+    hangs outside one is told to abort, which makes each of its processes print its own, with
+    time left before the job is cut."""
+    options = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]
+    stuck_s = int(options["ini_options"]["faulthandler_timeout"])
+    job = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]["test"]
+    (run,) = [
+        shlex.split(str(step["run"]))
+        for step in job["steps"]
+        if "pytest" in str(step.get("run", "")) and "== '3.12'" in str(step.get("if", ""))
+    ]
+    assert run[:3] == ["timeout", "--signal=ABRT", "--kill-after=1m"]
+    minutes = int(run[3].removesuffix("m"))
+    assert stuck_s / 60 < minutes and minutes + 5 <= job["timeout-minutes"]

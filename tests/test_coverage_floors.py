@@ -3727,7 +3727,8 @@ def test_ci_measures_the_3_12_suite_whole_in_parts_and_puts_them_together() -> N
     parts = int(run["env"]["PARTS"])
     assert parts >= 2 and run["strategy"]["matrix"]["part"] == list(range(1, parts + 1))
     plain = "uv run pytest -n auto"
-    assert plain in [step.get("run") for step in test["steps"]]
+    limit = "timeout --signal=ABRT --kill-after=1m 50m "  # tests/test_how_the_suite_runs.py
+    assert plain in [str(step.get("run")).removeprefix(limit) for step in test["steps"]]
     measured = f'uv run coverage run -m {plain.removeprefix("uv run ")} --suite-part "$PART/$PARTS"'
     assert measured in [step.get("run") for step in run["steps"]]
     database = run["env"]["MENDARI_TEST_DATABASE_URL"]

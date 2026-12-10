@@ -117,6 +117,9 @@ testpaths = ["tests"]
 # worker, as with `loadscope`, whose last module ran minutes after the others. A module's
 # fixtures may then be made once on each worker that runs its tests; each makes its own.
 addopts = "-q -m 'not browser and not slow and not older' --dist worksteal"
+# A test still running after ten minutes prints every thread's stack, and runs on: a hang in CI
+# says where it is.
+faulthandler_timeout = 600
 markers = [
     "browser: dashboard tests in a real browser (uv run pytest -m browser)",
     "slow: corpora outside the repository, when cached in var/ (uv run pytest -m slow)",
