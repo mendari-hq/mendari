@@ -5,9 +5,8 @@ name: load
 # ordinary suite by tests/test_load_job.py). One server on Postgres offered twice the bench's
 # capacity (tests/baselines/bench_chain_ci.json) for 60 s, every other decision keyed as
 # `mendari.client` sends them: every answer a success or a 503 with Retry-After within 100 ms
-# (one refusal in 1,000 may take up to 250 ms);
-# liveness, the review queue and a hold each under 500 ms at p99; nothing answered and not
-# recorded; the chain verified; the lock's share of each second reported; the harness held to
+# (one refusal in 1,000 may take up to 250 ms); liveness, the review queue, a hold set and its
+# lift each under 500 ms at p99; nothing answered and not recorded; the chain verified; the lock's share of each second reported; the harness held to
 # what it offers. Then two organizations: B at a tenth of the capacity alone, beside a stream of
 # credentials that are no key's, beside A at twice its share, and with A's ledger row's writer
 # stopped outside the lock: B never refused, its p99 not moved by the stopped writer, and the
