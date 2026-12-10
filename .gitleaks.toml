@@ -45,3 +45,23 @@ condition = "AND"
 paths = ['''^tests/test_workflow_run_routes\.py$''']
 regexTarget = "match"
 regexes = ['''^secret = "SYNTHETIC-SECRET-PHRASE-98765"$''']
+
+[[allowlists]]
+description = """tests/vectors/log/keys.json gives a registry's acceptance key to check signatures \
+with: an Ed25519 public key, of a signer scripts/log_vectors.py makes from a name written there \
+(commits b9180a11 and 53f70f32). Only that one value is allowed."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/vectors/log/keys\.json$''']
+regexTarget = "match"
+regexes = ['''^acceptance_key": "00LRyhjzRFjTJs5oQTY\+7QtYXhoeNX9/o9i0wmjdhC8="$''']
+
+[[allowlists]]
+description = """tests/test_log_format.py annotates parameters with their type \
+(`key: Ed25519PrivateKey`). The generic-api-key rule took the class's name for a key (commit \
+f10ad29e, lines 38, 53 and 332)."""
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/test_log_format\.py$''']
+regexTarget = "match"
+regexes = ['''^keys?: Ed25519PrivateKey\s*$''']
