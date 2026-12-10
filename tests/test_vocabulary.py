@@ -10,7 +10,8 @@ pre-release is named by its id, however the id is written (`FORMER`, decision O7
 
 **Where** (`files`). Every file the repository tracks (`git ls-files`): its path, and the text of
 each text file. Left out, each with its reason: whole folders (`NOT_READ`), the text of lockfiles
-(`LOCKFILE`) and of binary files (`BINARY`), whose names are still read. Nothing else is left out:
+(`LOCKFILE`), of binary files (`BINARY`) and of the log's generated vectors (`VECTORS`), whose
+names are still read. Nothing else is left out:
 the rule has no list of exceptions, and this file is read too.
 
 A test that holds a text it makes to the same rule calls `offences` (`tests/test_ci_action.py`,
@@ -182,12 +183,16 @@ LOCKFILE = re.compile(r"(?:^|/)(?:package-lock\.json|[^/]+\.lock)$")
 # A binary file, by its kind: one that is not UTF-8 must be one of these, so a text file in
 # another encoding fails here instead of going unread.
 BINARY = (".png", ".ico", ".woff2")
+# The log's test vectors that `scripts/log_vectors.py` writes: binary tiles with no extension, and
+# megabytes of hashes and signatures in base64, where any four letters turn up by chance. Their
+# words are that script's, which is read, and CI holds the files to it byte for byte (`--check`).
+VECTORS = re.compile(r"^tests/vectors/log/(?:logs/|[a-z]+\.json$)")
 
 
 @dataclass(frozen=True)
 class File:
-    """A tracked file the rule reads: its path, and its text (None for a lockfile or a binary
-    file, whose name alone is read)."""
+    """A tracked file the rule reads: its path, and its text (None for a lockfile, a binary file
+    or a generated vector, whose name alone is read)."""
 
     path: str
     text: str | None
@@ -202,13 +207,13 @@ def tracked() -> tuple[str, ...]:
 
 @cache
 def files() -> tuple[File, ...]:
-    """The tracked files the rule reads: all but `NOT_READ`; a lockfile's or a binary file's
-    name only."""
+    """The tracked files the rule reads: all but `NOT_READ`; a lockfile's, a binary file's or a
+    generated vector's name only."""
     read = []
     for path in tracked():
         if path.startswith(tuple(NOT_READ)) or not (ROOT / path).is_file():
             continue  # a file deleted and not yet staged says nothing
-        if LOCKFILE.search(path):
+        if LOCKFILE.search(path) or VECTORS.match(path):
             read.append(File(path, None))
             continue
         data = (ROOT / path).read_bytes()
@@ -245,7 +250,11 @@ def test_every_tracked_file_is_read_but_those_left_out() -> None:
     named_only = {path for path, file in read.items() if file.text is None}
     assert {"uv.lock", "hub/package-lock.json"} <= named_only
     assert any(path.endswith(".woff2") for path in named_only)
-    assert all(LOCKFILE.search(path) or path.endswith(BINARY) for path in named_only)
+    assert "tests/vectors/log/leaf.json" in named_only
+    for path in ("scripts/log_vectors.py", "tests/vectors/log/README.md"):
+        assert read[path].text, path
+    left_out = [path for path in named_only if not path.endswith(BINARY)]
+    assert all(LOCKFILE.search(path) or VECTORS.match(path) for path in left_out)
 
 
 def _lines(text: str) -> tuple[list[int], list[str]]:

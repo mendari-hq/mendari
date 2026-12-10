@@ -98,9 +98,9 @@ docker run --rm -v "$PWD/deploy/site:/mnt:ro" koalaman/shellcheck:stable /mnt/me
   (`--agent tests/fixtures/agents/triage`).
 - **One vocabulary.** The governed unit is an **agent**, in everything a person reads or types
   and in the code. Its former name appears in no tracked text file outside `notes/`, `tasks/`,
-  `licenses/`, vendored folders, lockfiles and binaries, and the five former reference agents'
-  ids in none outside `notes/` and `tasks/`. One rule holds both, `tests/test_vocabulary.py`,
-  and it lets through only the words that merely hold the letters (`package`, `packet`,
+  `licenses/`, vendored folders, lockfiles, binaries and the log's generated vectors, and the
+  five former reference agents' ids in none outside `notes/` and `tasks/`. One rule holds both,
+  `tests/test_vocabulary.py`, and it lets through only the words that merely hold the letters (`package`, `packet`,
   `unpack`, `backpack`, `struct.pack`).
 - **Nothing from before the first release.** 0.1.0 reads nothing a pre-release Mendari made and
   keeps no old name working (ADR-0026). Each store's schema is the first release's baseline with

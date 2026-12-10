@@ -73,7 +73,7 @@ def norm(polys: list[Poly]) -> int:
     return max(abs(centred(value, Q)) for poly in polys for value in poly)
 
 
-def packed(values: Poly, bits: int) -> bytes:
+def in_bits(values: Poly, bits: int) -> bytes:
     whole = sum(value << (bits * at) for at, value in enumerate(values))
     return whole.to_bytes(len(values) * bits // 8, "little")
 
@@ -141,7 +141,7 @@ class Signer:
             for pair in zip(t, low, strict=True)
         ]
         self._t0 = [ntt(poly) for poly in low]
-        self.public = rho + b"".join(packed(poly, 10) for poly in high)
+        self.public = rho + b"".join(in_bits(poly, 10) for poly in high)
 
     def sign(self, message: bytes) -> bytes:
         """The deterministic signature of `message`, with an empty context."""
@@ -156,7 +156,7 @@ class Signer:
             kappa += L
             w = applied(self._a, [ntt(poly) for poly in y])
             high = [[decomposed(value)[0] for value in poly] for poly in w]
-            seed = h(mu + b"".join(packed(poly, 4) for poly in high), 48)
+            seed = h(mu + b"".join(in_bits(poly, 4) for poly in high), 48)
             c = ntt(challenge(seed))
             cs1, cs2, ct0 = (
                 [inverse_ntt(times(c, poly)) for poly in held]
@@ -181,7 +181,7 @@ class Signer:
             ends = [sum(len(poly) for poly in hints[: r + 1]) for r in range(K)]
             return (
                 seed
-                + b"".join(packed([GAMMA1 - centred(v, Q) for v in poly], 20) for poly in z)
+                + b"".join(in_bits([GAMMA1 - centred(v, Q) for v in poly], 20) for poly in z)
                 + bytes(places).ljust(OMEGA, b"\0")
                 + bytes(ends)
             )
