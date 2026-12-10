@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The log's test vectors (`tests/vectors/log/`, `docs/spec/log.md` §13) as `mendari.log_format`
+answers them: one function a file, which takes a case's `input` and returns its `output`, or
+raises the `LogRefused` the case names. What each file's input and output hold is written in
+`tests/vectors/log/README.md`, for any implementation."""
+
+from __future__ import annotations
+
+import base64
+import functools
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from mendari import log_format as lf
+
+VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "log"
+LOGS = VECTORS / "logs"
+SUMDB = VECTORS / "tree-sumdb.json"  # Go's, made apart (notes/plans/e5-log-vectors.md)
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def unb64(text: str) -> bytes:
+    return base64.b64decode(text, validate=True)
+
+
+def vector(name: str) -> dict[str, Any]:
+    held: dict[str, Any] = json.loads((VECTORS / f"{name}.json").read_text(encoding="utf-8"))
+    assert (held["format"], held["file"]) == ("mendari.log-vectors/1", name)
+    return held
+
+
+def entry_of(given: dict[str, Any]) -> lf.TrustEntry:
+    return lf.trust_entry(given["origin"], given["kind"], given["from"], given["keys"])
+
+
+def entry_shown(entry: lf.TrustEntry) -> dict[str, Any]:
+    keys = [lf.key_text(key) for key in entry.keys]
+    return {"origin": entry.origin, "kind": entry.kind, "from": entry.start, "keys": keys}
+
+
+def head_shown(head: lf.Head) -> dict[str, Any]:
+    shown = {
+        "origin": head.origin,
+        "size": head.size,
+        "root": b64(head.root),
+        "time": head.time,
+    }
+    return shown if head.recalls is None else {**shown, "recalls": b64(head.recalls)}
+
+
+def canonical(given: dict[str, Any]) -> Any:
+    return {"canonical": lf.canonical(unb64(given["json"]))}
+
+
+def time(given: dict[str, Any]) -> Any:
+    return {"ms": lf.ms(given["time"])}
+
+
+def leaf_of(kind: str, given: dict[str, Any]) -> lf.EventLeaf | lf.Bridge | lf.KeyLeaf:
+    if given["type"] == "bridge":
+        return lf.Bridge(given["origin"], given["seq"], given["time"], given["head_hash"])
+    if given["type"] == "key":
+        return lf.KeyLeaf(given["introduction"])
+    return lf.EventLeaf(
+        log=kind,
+        seq=given["seq"],
+        time=given["time"],
+        org=given["org"],
+        subject=given["subject"],
+        kind=given["kind"],
+        org_prev=given["org_prev"],
+        prev_hash=given["prev_hash"],
+        event_hash=given["event_hash"],
+        nonce=unb64(given["nonce"]),
+    )
+
+
+def leaf(given: dict[str, Any]) -> Any:
+    if "entry" in given:
+        return lf.decoded(unb64(given["entry"]), given["kind"])
+    held = leaf_of(given["kind"], given["leaf"])
+    entry = lf.encoded(held)
+    assert lf.decoded(entry, given["kind"]) == held  # and back
+    if "payload" in given:
+        assert isinstance(held, lf.EventLeaf)
+        payload = lf.parsed(given["payload"].encode())
+        assert lf.stream_key(given["kind"], payload, held.subject) == held.org
+        assert held.event_hash == lf.event_hash(
+            held.prev_hash, held.subject, held.kind, given["payload"], held.time
+        )
+    return {"entry": b64(entry), "leaf_hash": lf.leaf_hash(entry).hex()}
+
+
+@functools.cache
+def ruled(size: int) -> list[list[bytes]]:
+    """The tree of `size` leaves the tree files use: leaf i's hash is H(0x00 || u64(i))."""
+    return lf.tree_levels([lf.leaf_hash(i.to_bytes(8, "big")) for i in range(size)])
+
+
+def tree(given: dict[str, Any]) -> Any:
+    return {"root": lf.root_at(ruled(given["size"]), given["size"]).hex()}
+
+
+def inclusion(given: dict[str, Any]) -> Any:
+    lf.verify_inclusion(
+        given["index"],
+        given["size"],
+        bytes.fromhex(given["leaf_hash"]),
+        [bytes.fromhex(p) for p in given["proof"]],
+        bytes.fromhex(given["root"]),
+    )
+    return {"valid": True}
+
+
+def consistency(given: dict[str, Any]) -> Any:
+    lf.verify_consistency(
+        given["first"],
+        given["second"],
+        [bytes.fromhex(p) for p in given["proof"]],
+        bytes.fromhex(given["first_root"]),
+        bytes.fromhex(given["second_root"]),
+    )
+    return {"valid": True}
+
+
+def note(given: dict[str, Any]) -> Any:
+    head = lf.verify_head(given["note"], entry_of(given["entry"]))
+    if "clock" in given:
+        lf.check_clock(head, given["clock"])
+    return head_shown(head)
+
+
+def keys(given: dict[str, Any]) -> Any:
+    if "root_introduction" in given:
+        acceptance = unb64(given["acceptance_key"])
+        return {"entry": entry_shown(lf.root_entry(given["root_introduction"], acceptance))}
+    entry = entry_of(given["entry"])
+    introductions: tuple[lf.Introduction, ...] = ()
+    if given["log_keys"] is not None:
+        introductions = lf.checked_keys(given["log_keys"].encode(), entry).introductions
+    if "note" in given:
+        return head_shown(lf.verify_head(given["note"], entry, introductions))
+    return {"entry": entry_shown(lf.entry_in_force(entry, introductions, given["size"]))}
+
+
+def answer(given: dict[str, Any]) -> Any:
+    body, salt = unb64(given["body"]), lf.read_salt(given["salt"])
+    made = lf.answer_commitment(salt, lf.answer_view(given["route"], body))
+    if "answer_sha256" in given and made != given["answer_sha256"]:
+        raise lf.LogRefused(lf.ANSWER)
+    return {"answer_sha256": made}
+
+
+def receipt(given: dict[str, Any]) -> Any:
+    pending, answered = given.get("pending"), given.get("answer")
+    own = None
+    if answered is not None:
+        salt = answered.get("salt")
+        own = lf.Answer(
+            answered["route"],
+            unb64(answered["body"]),
+            None if salt is None else lf.read_salt(salt),
+        )
+    proved = lf.verify_receipt(
+        given["receipt"].encode(),
+        entry_of(given["entry"]),
+        pending=None if pending is None else pending.encode(),
+        answer=own,
+    )
+    return {
+        "index": proved.index,
+        "size": proved.head.size,
+        "subject": proved.leaf.subject,
+        "kind": proved.leaf.kind,
+        "event_hash": proved.leaf.event_hash,
+    }
+
+
+def state_shown(client: lf.Client) -> dict[str, Any]:
+    kept = client.head
+    return {
+        "K": None if kept is None else {"size": kept.size, "time": kept.time},
+        "I": [introduction.start for introduction in client.introductions],
+        "U": [list(waiting) for waiting in client.uncovered],
+        "fork": bool(client.evidence),
+    }
+
+
+def after(client: lf.Client, step: dict[str, Any]) -> lf.Outcome:
+    proof = [unb64(p) for p in step["proof"]]
+    served = step.get("log_keys")
+    log_keys = None if served is None else served.encode()
+    if step["source"] == "engine":
+        return lf.client_head(
+            client,
+            step["note"],
+            step["clock"],
+            proof=proof,
+            log_keys=log_keys,
+            newest=step["newest"],
+        )
+    assert step["source"] == "export" and log_keys is not None
+    return lf.client_export(client, step["note"], log_keys, step["clock"], proof=proof)
+
+
+def client(given: dict[str, Any]) -> Any:
+    held = lf.Client(entry_of(given["entry"]))
+    shown = []
+    for step in given["steps"]:
+        outcome = after(held, step)
+        held = outcome.client
+        said = state_shown(held)
+        if outcome.code is not None:
+            said["code"] = outcome.code
+        if outcome.code == lf.STALE_EXPORT:  # the one code of §10.3 given with a place
+            said["at"] = outcome.at
+        shown.append(said)
+    return {"after": shown}
+
+
+def stream(given: dict[str, Any]) -> Any:
+    count = lf.verify_stream(
+        given["note"],
+        entry_of(given["entry"]),
+        given["org"],
+        [
+            lf.StreamLeaf(
+                served["index"],
+                unb64(served["leaf"]),
+                served["payload"],
+                tuple(unb64(p) for p in served["proof"]),
+            )
+            for served in given["leaves"]
+        ],
+        asked=given["asked"],
+    )
+    return {"leaves": count}
+
+
+def registry(given: dict[str, Any]) -> Any:
+    held = lf.Client(entry_of(given["entry"]))
+    if given["kept"] is not None:
+        first = lf.client_head(held, given["kept"]["note"], given["kept"]["clock"])
+        assert first.code is None
+        held = first.client
+    outcome = lf.verify_pull(
+        held,
+        lf.Pull(
+            version=given["version"],
+            note=given["note"],
+            proof=tuple(unb64(p) for p in given["proof"]),
+            recalls=given["recalls"].encode(),
+            receipt=given["receipt"].encode(),
+            archive=unb64(given["archive"]),
+            digest=given["digest"],
+        ),
+        given["clock"],
+        max_age=given["max_age"],
+    )
+    if outcome.code is not None:
+        raise lf.LogRefused(outcome.code, outcome.at)
+    return {"K": state_shown(outcome.client)["K"]}
+
+
+FILES: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "canonical": canonical,
+    "time": time,
+    "leaf": leaf,
+    "tree": tree,
+    "inclusion": inclusion,
+    "consistency": consistency,
+    "note": note,
+    "keys": keys,
+    "answer": answer,
+    "receipt": receipt,
+    "client": client,
+    "stream": stream,
+    "registry": registry,
+}
+
+
+def directory(folder: Path) -> dict[str, bytes]:
+    """An export directory's files by their path in it (§8.2); `expect.json` is the case's."""
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file() and path != folder / "expect.json"
+    }

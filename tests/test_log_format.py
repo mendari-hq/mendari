@@ -1,0 +1,982 @@
+# SPDX-License-Identifier: Apache-2.0
+"""What the vectors of `docs/spec/log.md` do not pin of `mendari.log_format`: each cap at its
+edge, the trust rule whatever the keys, introductions and the entry in force, the chain's
+subjects within a leaf's cap, the tiles' names, the signer's rules of time, and what a client
+keeps as evidence."""
+
+from __future__ import annotations
+
+import ast
+import base64
+import datetime
+import hashlib
+import json
+import sys
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from hypothesis import given
+from hypothesis import strategies as st
+
+from mendari import log_format as lf
+from mendari import notices
+from mendari.core import accounts
+from mendari.hub import registry
+from tests.conftest import ROOT
+
+ORIGIN = "log.example/mendari/log"
+NOW = 1_800_000_000_000
+ZERO = "0" * 64
+TIME = "2026-12-09T08:00:00.000+00:00"
+OLD, NEW, OTHER = (Ed25519PrivateKey.from_private_bytes(bytes([n]) * 32) for n in (1, 2, 3))
+COMPANION = MLDSA65PrivateKey.from_seed_bytes(bytes([4]) * 32)
+
+
+def text_of(key: Ed25519PrivateKey | MLDSA65PrivateKey, name: str = ORIGIN) -> str:
+    return lf.key_text(lf.public_of(name, key))
+
+
+ENTRY = lf.trust_entry(ORIGIN, "engine", 1, [text_of(OLD)])
+BOTH = lf.trust_entry(ORIGIN, "engine", 1, [text_of(OLD), text_of(COMPANION)])
+
+
+def refusal(call: Callable[[], Any]) -> tuple[str, int | None]:
+    with pytest.raises(lf.LogRefused) as refused:
+        call()
+    return refused.value.code, refused.value.at
+
+
+def note_of(
+    *keys: Ed25519PrivateKey | MLDSA65PrivateKey, size: int = 5, time: int = NOW, root: int = 7
+) -> str:
+    return lf.signed(
+        lf.head_text(lf.Head(ORIGIN, size, bytes([root]) * 32, time)), ORIGIN, list(keys)
+    )
+
+
+def introduction(
+    new: Ed25519PrivateKey | MLDSA65PrivateKey,
+    start: int,
+    *by: Ed25519PrivateKey | MLDSA65PrivateKey,
+    origin: str = ORIGIN,
+) -> str:
+    text = lf.introduction_text(origin, start, lf.public_of(origin, new), NOW)
+    return lf.signed(text, origin, list(by))
+
+
+def keys_of(*introductions: str, **changed: Any) -> bytes:
+    root = {"from": 1, "keys": [text_of(OLD)]}
+    document = {"format": "mendari.log-keys/1", "origin": ORIGIN, "kind": "engine", "root": root}
+    return json.dumps({**document, "introductions": list(introductions), **changed}).encode()
+
+
+# -- the module stands alone ----------------------------------------------------------------------
+
+
+def test_the_format_imports_only_the_standard_library_and_pyca_cryptography() -> None:
+    tree = ast.parse((ROOT / "src" / "mendari" / "log_format.py").read_text())
+    roots = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            roots.add(node.module.split(".")[0])
+    assert roots - {"__future__"} <= set(sys.stdlib_module_names) | {"cryptography"}
+    assert "mendari" not in roots
+
+
+def test_nothing_of_mendari_imports_the_format_yet() -> None:
+    """Phase 0 ships no runtime path (`notes/plans/e5-log.md`): the engine's log, its export and
+    its clients come after, and take this test out."""
+    package = ROOT / "src" / "mendari"
+    naming = [p.name for p in package.rglob("*.py") if "log_format" in p.read_text("utf-8")]
+    assert naming == []
+
+
+def test_a_refusal_says_its_code_and_place_and_nothing_it_was_given() -> None:
+    assert str(lf.LogRefused("leaf")) == "leaf"
+    assert str(lf.LogRefused("leaf", 0)) == "leaf at 0"
+    assert isinstance(lf.LogRefused("leaf"), ValueError)
+
+
+# -- entries --------------------------------------------------------------------------------------
+
+
+def event(**changed: Any) -> lf.EventLeaf:
+    fields: dict[str, Any] = {
+        "log": "engine",
+        "seq": 7,
+        "time": TIME,
+        "org": "default",
+        "subject": "d" * 36,
+        "kind": "decision.created",
+        "org_prev": 3,
+        "prev_hash": "a" * 64,
+        "event_hash": "b" * 64,
+        "nonce": bytes(range(16)),
+    }
+    return lf.EventLeaf(**{**fields, **changed})
+
+
+def test_a_decision_s_leaf_is_as_long_as_the_specification_says() -> None:
+    assert len(lf.encoded(event())) == 222
+    assert len(lf.encoded(event(org="o" * 63))) == 278
+
+
+@pytest.mark.parametrize("field", ["time", "org", "subject", "kind"])
+def test_a_text_of_an_entry_is_held_at_its_cap(field: str) -> None:
+    leaf = event(**{field: "x" * 255})
+    entry = lf.encoded(leaf)
+    assert lf.decoded(entry, "engine") == leaf
+    assert refusal(lambda: lf.encoded(event(**{field: "x" * 256}))) == ("leaf", None)
+    longer = entry.replace(b"\0\0\0\xff" + b"x" * 255, b"\0\0\1\0" + b"x" * 256)
+    assert refusal(lambda: lf.decoded(longer, "engine")) == ("leaf", None)
+    assert refusal(lambda: lf.encoded(event(**{field: "\0"}))) == ("leaf", None)
+    assert refusal(lambda: lf.encoded(event(**{field: "\ud800"}))) == ("leaf", None)
+
+
+def test_an_entry_is_held_at_its_cap_and_a_key_leaf_at_its_own() -> None:
+    within = event(time="t" * 255, org="o" * 255, subject="s" * 255, kind="")
+    room = 1024 - len(lf.encoded(within))
+    assert 0 < room < 255
+    at_cap = event(time="t" * 255, org="o" * 255, subject="s" * 255, kind="k" * room)
+    assert lf.decoded(lf.encoded(at_cap), "engine") == at_cap
+    past = event(time="t" * 255, org="o" * 255, subject="s" * 255, kind="k" * (room + 1))
+    assert refusal(lambda: lf.encoded(past)) == ("leaf", None)
+    overhead = len(lf.encoded(lf.KeyLeaf("")))
+    key_leaf = lf.KeyLeaf("k" * (16_448 - overhead))
+    assert len(lf.encoded(key_leaf)) == 16_448
+    assert lf.decoded(lf.encoded(key_leaf), "registry") == key_leaf
+    assert refusal(lambda: lf.encoded(lf.KeyLeaf(key_leaf.introduction + "k")))[0] == "leaf"
+
+
+@pytest.mark.parametrize("changed", [{"prev_hash": "a" * 62}, {"event_hash": ""}, {"nonce": b"n"}])
+def test_a_leaf_s_hashes_and_nonce_have_one_length(changed: dict[str, Any]) -> None:
+    assert refusal(lambda: lf.encoded(event(**changed))) == ("leaf", None)
+
+
+def subjects_made() -> set[str]:
+    """The prefix of each chain id the engine and the registry write as `<prefix>:<id>`: every
+    f-string that starts so where a chained event is written."""
+    found = set()
+    places = [*(ROOT / "src" / "mendari" / "core").rglob("*.py")]
+    places += (ROOT / "src" / "mendari" / "hub").glob("*.py")
+    for path in places:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute | ast.Name)):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
+            if name not in ("_append", "_append_many", "record_event"):
+                continue
+            for part in ast.walk(node):
+                if isinstance(part, ast.JoinedStr) and isinstance(part.values[0], ast.Constant):
+                    prefix, colon, _ = str(part.values[0].value).partition(":")
+                    if colon and prefix.replace("_", "").isalpha():
+                        found.add(prefix)
+    return found
+
+
+# The longest id each prefix is written with: a UUID (36), an organization or a namespace (63),
+# a client's, a person's, a site's or a connection's own id.
+UUID, NAMED = 36, 63
+LONGEST = {
+    "access": UUID, "agent_connection": UUID, "client": 24, "deployment": UUID, "eval": UUID,
+    "governance": UUID, "hold": UUID, "invitation": UUID, "key": UUID, "membership": UUID,
+    "namespace": NAMED, "org": NAMED, "registry_approval": UUID, "site": 16,
+    "store_dataset": UUID, "store_key": UUID, "store_pins": NAMED, "store_version": UUID,
+    "store_uploads": NAMED, "written": UUID,
+}  # fmt: skip
+
+
+def test_every_subject_the_code_makes_is_within_a_leaf_s_cap() -> None:
+    """A new prefix is added to `LONGEST` with how long its ids are. A registry's version is the
+    longest subject there is: 192 bytes."""
+    made = subjects_made()
+    assert made and made <= set(LONGEST), sorted(made - set(LONGEST))
+    assert all(len(prefix) + 1 + longest <= 255 for prefix, longest in LONGEST.items())
+    person = accounts.person_id("https://idp.example", "x" * 1000)
+    assert len(notices.chain_id(person)) <= 255
+    name, version = "n" * 63, "1.2.3-" + "r" * 58
+    assert registry._NAME.match(name) and not registry._NAME.match(name + "n")
+    assert registry._VERSION.match(version) and not registry._VERSION.match(version + "r")
+    subject = registry._version_subject(name, name, version)
+    assert len(subject.encode()) == 192
+    leaf = event(log="registry", org=name, subject=subject)
+    assert lf.decoded(lf.encoded(leaf), "registry") == leaf
+
+
+# -- time -----------------------------------------------------------------------------------------
+
+
+@given(st.datetimes(timezones=st.just(datetime.UTC)))
+def test_ms_is_the_time_s_milliseconds_since_the_epoch(moment: datetime.datetime) -> None:
+    moment = moment.replace(microsecond=moment.microsecond // 1000 * 1000)
+    epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+    text = moment.isoformat(timespec="milliseconds")
+    assert lf.ms(text) == (moment - epoch) // datetime.timedelta(milliseconds=1)
+
+
+def test_each_day_of_four_centuries_follows_the_one_before() -> None:
+    day, last = datetime.date(1899, 12, 31), None
+    while day < datetime.date(2301, 1, 2):
+        found = lf.ms(f"{day.isoformat()}T00:00:00.000+00:00")
+        assert last is None or found == last + 86_400_000, day
+        last, day = found, day + datetime.timedelta(days=1)
+    # Year 0 of the proleptic Gregorian calendar is a leap year, and 366 days before year 1.
+    first = lf.ms("0001-01-01T00:00:00.000+00:00")
+    assert lf.ms("0000-01-01T00:00:00.000+00:00") == first - 366 * 86_400_000
+    assert lf.ms("0000-03-01T00:00:00.000+00:00") == first - 306 * 86_400_000
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "", TIME + "\n", TIME[:-1], "2026-00-01T00:00:00.000+00:00",
+        "2026-01-00T00:00:00.000+00:00", "2026-04-31T00:00:00.000+00:00",
+        "1900-02-29T00:00:00.000+00:00", "2026-01-01T00:60:00.000+00:00",
+        "2026-01-01 00:00:00.000+00:00", "2026-01-01T00:00:00.000-00:00",
+        "\N{ARABIC-INDIC DIGIT TWO}026-01-01T00:00:00.000+00:00",
+    ],
+)  # fmt: skip
+def test_a_time_in_another_form_is_refused(text: str) -> None:
+    assert refusal(lambda: lf.ms(text)) == ("time", None)
+
+
+def test_a_head_s_time_is_the_latest_of_the_three() -> None:
+    assert lf.head_time(30, 20, 10) == 30
+    assert lf.head_time(10, 30, 20) == 30
+    assert lf.head_time(20, 10, 30) == 30
+    assert lf.head_time(20, None, None) == 20
+    assert lf.head_time(10, 20, None) == 20
+    assert lf.head_time(10, None, 20) == 20
+
+
+def test_a_signer_holds_past_its_bound_and_signs_no_heartbeat_of_an_equal_time() -> None:
+    assert not lf.signer_holds(NOW + 300_000, NOW)
+    assert lf.signer_holds(NOW + 300_001, NOW)
+    assert not lf.heartbeat_allowed(NOW, NOW)
+    assert lf.heartbeat_allowed(NOW + 1, NOW)
+
+
+# -- notes, keys and the trust rule ---------------------------------------------------------------
+
+
+def test_a_key_s_names_are_the_specification_s() -> None:
+    """C2SP's key id and verifier key, and Mendari's, computed here from §7.2 and §7.3."""
+    for key, named, shown in (
+        (OLD, b"\x01", b"\x01"),
+        (COMPANION, b"mendari-mldsa65\n", b""),
+    ):
+        public = lf.public_of(ORIGIN, key)
+        hint = hashlib.sha256(ORIGIN.encode() + b"\n" + named + public.public).digest()[:4]
+        assert lf.key_hint(public) == hint
+        body = base64.b64encode(shown + public.public).decode()
+        prefix = "" if shown else "mendari-mldsa65:"
+        assert lf.key_text(public) == f"{ORIGIN}+{hint.hex()}+{prefix}{body}"
+        assert lf.read_key(lf.key_text(public)) == public
+        digest = hashlib.sha256(public.public).hexdigest()[:16]
+        assert lf.mendari_key_id(public) == f"{'ed25519' if shown else 'mldsa65'}:{digest}"
+
+
+def test_a_verifier_key_in_any_other_form_is_malformed() -> None:
+    whole = text_of(OLD)
+    name, hint, body = whole.split("+", 2)
+    short = base64.b64encode(b"\x01" + bytes(31)).decode()
+    other_type = base64.b64encode(b"\x02" + bytes(32)).decode()
+    for text in (
+        "", name, f"{name}+{hint}", f"+{hint}+{body}", f"{name}+00000000+{body}",
+        f"{name}+{hint.upper()}+{body}", f"{name}+{hint}+{body}=", f"{name}+{hint}+{body} ",
+        f"{name}+{hint}+{short}", f"{name}+{hint}+{other_type}", f"{name}+{hint}+mendari-mldsa65:",
+        f"{name}+{hint}+mendari-mldsa65:{body}", f"{name}+{hint}+é", whole.replace("log.", "lög."),
+        f"mendari.{whole}",
+    ):  # fmt: skip
+        assert refusal(lambda text=text: lf.read_key(text)) == ("malformed", None), text
+    assert hint != hint.upper()
+
+
+def test_a_trust_entry_holds_one_key_an_algorithm_under_its_origin() -> None:
+    keys = [text_of(COMPANION), text_of(OLD)]
+    assert lf.trust_entry(ORIGIN, "engine", 1, keys) == BOTH  # in whatever order
+    for changed, code in (
+        ((ORIGIN, "engine", 1, []), "malformed"),
+        ((ORIGIN, "engine", 1, [text_of(OLD), text_of(NEW)]), "malformed"),
+        ((ORIGIN, "engine", 1, [text_of(OLD), text_of(NEW), text_of(COMPANION)]), "too_large"),
+        ((ORIGIN, "engine", 0, [text_of(OLD)]), "malformed"),
+        ((ORIGIN, "hub", 1, [text_of(OLD)]), "malformed"),
+        ((ORIGIN, "engine", 1, [text_of(OLD, "other.example/log")]), "malformed"),
+        (("log example", "engine", 1, [text_of(OLD)]), "malformed"),
+    ):
+        assert refusal(lambda given=changed: lf.trust_entry(*given)) == (code, None), changed
+
+
+def test_every_key_of_the_entry_signs_and_another_s_line_is_ignored() -> None:
+    assert lf.verify_head(note_of(OLD), ENTRY).size == 5
+    assert lf.verify_head(note_of(OLD, OTHER, COMPANION), ENTRY).size == 5
+    assert lf.verify_head(note_of(OLD, COMPANION), BOTH).size == 5
+    assert lf.verify_head(note_of(COMPANION, OTHER, OLD), BOTH).size == 5
+    for signers in ((OTHER,), (COMPANION,)):
+        assert refusal(lambda s=signers: lf.verify_head(note_of(*s), ENTRY)) == (
+            "missing_signature",
+            5,
+        )
+    for signers in ((OLD,), (COMPANION,), (OTHER,)):
+        assert refusal(lambda s=signers: lf.verify_head(note_of(*s), BOTH)) == (
+            "missing_signature",
+            5,
+        )
+
+
+def forged(note: str, key: Ed25519PrivateKey | MLDSA65PrivateKey, length: int) -> str:
+    """`note` with one more line, under `key`'s name and id, that `key` never made."""
+    return note + lf.signature_line(lf.public_of(ORIGIN, key), bytes(length))
+
+
+def test_a_known_key_s_failing_line_is_refused_beside_its_good_one() -> None:
+    for note, entry in (
+        (forged(note_of(OLD), OLD, 64), ENTRY),
+        (forged(note_of(OLD), OLD, 1), ENTRY),
+        (forged(note_of(OLD), COMPANION, 3309), BOTH),
+        (forged(note_of(OLD, COMPANION), COMPANION, 9), BOTH),
+    ):
+        refused = refusal(lambda note=note, entry=entry: lf.verify_head(note, entry))
+        assert refused == ("signature", 5)
+    assert lf.verify_head(forged(note_of(OLD), OTHER, 64), ENTRY).size == 5
+    assert lf.verify_head(note_of(OLD, OLD), ENTRY).size == 5  # twice, and both hold
+
+
+def test_a_missing_key_is_said_before_another_s_bad_line() -> None:
+    """§7.5: every key is looked for first, whatever order the entry lists them in."""
+    text = lf.head_text(lf.Head(ORIGIN, 5, bytes(32), NOW)) + "\n"
+    for key, length in ((OLD, 64), (COMPANION, 3309)):
+        note = forged(text, key, length)
+        refused = refusal(lambda note=note: lf.verify_head(note, BOTH))
+        assert refused == ("missing_signature", 5)
+
+
+def test_a_note_is_held_at_its_caps() -> None:
+    four = note_of(OLD, OTHER, NEW, COMPANION)
+    assert lf.verify_head(four, ENTRY).size == 5
+    assert refusal(lambda: lf.verify_head(forged(four, OTHER, 64), ENTRY)) == ("too_large", None)
+    text = note_of(OLD)
+    room = 16_384 - len(text.encode())
+    line = "\N{EM DASH} x "
+    size = room - len(line.encode()) - 1
+    size -= size % 4
+    name = "x" * (1 + room - len(line.encode()) - 1 - size)
+    whole = text + "\N{EM DASH} " + name + " " + "A" * size + "\n"
+    assert len(whole.encode()) == 16_384
+    assert lf.verify_head(whole, ENTRY).size == 5
+    longer = whole.replace(f" {name} ", f" {name}x ")
+    assert refusal(lambda: lf.verify_head(longer, ENTRY)) == ("too_large", None)
+
+
+def test_an_origin_is_held_at_its_cap() -> None:
+    longest = "o" * 255
+    key = lf.public_of(longest, OLD)
+    entry = lf.trust_entry(longest, "engine", 1, [lf.key_text(key)])
+    note = lf.signed(lf.head_text(lf.Head(longest, 1, bytes(32), NOW)), longest, [OLD])
+    assert lf.verify_head(note, entry).origin == longest
+    assert refusal(lambda: lf.read_head(f"{longest}o\n", "engine"))[0] == "malformed"
+    text = lf.head_text(lf.Head(longest + "o", 1, bytes(32), NOW))
+    assert refusal(lambda: lf.read_head(text, "engine")) == ("too_large", None)
+
+
+@pytest.mark.parametrize(
+    "origin", ["", "a b", "a+b", "a\tb", "a\x7f", "é", "mendari.log/x", "mendari."]
+)
+def test_an_origin_in_another_form_is_malformed(origin: str) -> None:
+    text = lf.head_text(lf.Head(origin, 1, bytes(32), NOW))
+    assert refusal(lambda: lf.read_head(text, "engine")) == ("malformed", None)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "", "x", "- x AAAAAAA=", "\N{EM DASH}x AAAAAAA=", "\N{EM DASH} x",
+        "\N{EM DASH} x AAAAAAA= ", "\N{EM DASH}  AAAAAAA=",
+        "\N{EM DASH} a+b AAAAAAA=", "\N{EM DASH} x AAAAAA==",
+        "\N{EM DASH} x AAAAAAA", "\N{EM DASH} x AAAA_AA=", "\N{EM DASH} x AAAAAAB=",
+        "\N{EM DASH} x\r AAAAAAA=", "\N{EM DASH} x AAAAAAA=\r", "\N{EM DASH} x y AAAAAAA=",
+    ],
+)  # fmt: skip
+def test_a_signature_line_in_another_form_is_malformed(line: str) -> None:
+    assert refusal(lambda: lf.read_note(note_of(OLD) + line + "\n")) == ("malformed", None)
+    assert lf.read_note(note_of(OLD) + "\N{EM DASH} x AAAAAAA=\n").signatures[1] == (
+        lf.Signature("x", bytes(4), bytes(1))
+    )
+
+
+def test_a_whole_number_is_held_at_its_bound() -> None:
+    most = 2**63 - 1
+
+    def text(size: object, time: object) -> str:
+        return f"{ORIGIN}\n{size}\n{'A' * 43}=\ntime {time}\n"
+
+    head = lf.read_head(text(most, most), "engine")
+    assert (head.size, head.time) == (most, most)
+    assert lf.read_head(text(1, 0), "engine").time == 0
+    for size, time in ((most + 1, 1), (1, most + 1), ("9" * 5000, 1), (0, 1), ("1 ", 1), (1, "")):
+        refused = refusal(lambda size=size, time=time: lf.read_head(text(size, time), "engine"))
+        assert refused == ("malformed", None)
+
+
+# -- introductions and the entry in force ---------------------------------------------------------
+
+
+def test_the_entry_in_force_is_each_introduction_s_from_its_size() -> None:
+    added = introduction(COMPANION, 10, OLD, COMPANION)
+    replaced = introduction(NEW, 20, OLD, COMPANION, NEW)
+    keys = lf.checked_keys(keys_of(added, replaced), ENTRY)
+    assert (keys.origin, keys.kind, keys.root) == (ORIGIN, "engine", ENTRY)
+
+    def held(size: int) -> tuple[int, list[str]]:
+        entry = lf.entry_in_force(ENTRY, keys.introductions, size)
+        return entry.start, [lf.key_text(key) for key in entry.keys]
+
+    assert held(1) == held(9) == (1, [text_of(OLD)])
+    assert held(10) == held(19) == (10, [text_of(OLD), text_of(COMPANION)])
+    assert held(20) == held(10**9) == (20, [text_of(NEW), text_of(COMPANION)])
+
+
+def test_a_verifier_that_holds_a_later_entry_refuses_what_is_before_it() -> None:
+    later = lf.trust_entry(ORIGIN, "engine", 5, [text_of(OLD)])
+    assert lf.verify_head(note_of(OLD, size=5), later).size == 5
+    assert refusal(lambda: lf.verify_head(note_of(OLD, size=4), later)) == (
+        "missing_signature",
+        4,
+    )
+
+
+def test_an_introduction_needs_the_entry_before_it_and_the_new_key() -> None:
+    def code(*listed: str) -> str:
+        return refusal(lambda: lf.checked_keys(keys_of(*listed), ENTRY))[0]
+
+    good = introduction(NEW, 10, OLD, NEW)
+    assert code(introduction(NEW, 10, OLD)) == "missing_signature"
+    assert code(introduction(NEW, 10, NEW)) == "missing_signature"
+    assert code(forged(introduction(NEW, 10, OLD), NEW, 64)) == "signature"
+    assert code(forged(introduction(NEW, 10, NEW), OLD, 64)) == "signature"
+    assert code(good, introduction(OTHER, 10, NEW, OTHER)) == "keys"
+    assert code(good, introduction(OTHER, 9, OLD, OTHER)) == "keys"
+    assert code(good, introduction(OTHER, 11, OLD, OTHER)) == "missing_signature"
+    assert code(introduction(NEW, 1, OLD, NEW)) == "keys"  # no later than the root
+    assert code(introduction(NEW, 10, OLD, NEW, origin="other.example/log")) == "origin"
+    in_turn = (introduction(NEW, 10, OLD), introduction(OTHER, 9, OLD, OTHER))
+    assert code(*in_turn) == "missing_signature"  # each in turn: the first one's fault first
+
+
+def test_an_introduction_s_text_in_another_form_is_malformed() -> None:
+    text = lf.read_note(introduction(NEW, 10, OLD, NEW)).text
+    elsewhere = text.replace(text_of(NEW), text_of(NEW, "other.example/log"))
+    for changed in (
+        text.replace("mendari.log-key/1", "mendari.log-key/2"), text.replace("from 10", "from 0"),
+        text.replace("from 10", "from 010"), text.replace("from 10", "to 10"),
+        text.replace("time ", "at "), text + "more\n", text.replace(f"time {NOW}\n", ""),
+        text.replace(text_of(NEW), "key"), text.replace(f"\n{ORIGIN}\n", "\na b\n"), elsewhere,
+    ):  # fmt: skip
+        note = lf.signed(changed, ORIGIN, [OLD, NEW])
+        assert refusal(lambda note=note: lf.read_introduction(note)) == ("malformed", None)
+
+
+def test_a_key_document_is_held_to_its_members_and_its_caps() -> None:
+    good = introduction(NEW, 10, OLD, NEW)
+
+    def code(data: bytes, entry: lf.TrustEntry = ENTRY) -> str:
+        return refusal(lambda: lf.checked_keys(data, entry))[0]
+
+    for changed in (
+        {"format": "mendari.log-keys/2"}, {"more": 1}, {"origin": 1}, {"kind": "hub"},
+        {"root": []}, {"root": {"from": 1}}, {"introductions": {}}, {"introductions": [1]},
+        {"introductions": ["x"]}, {"root": {"from": 1, "keys": [], "more": 1}},
+        {"root": {"from": 1.0, "keys": [text_of(OLD)]}}, {"root": {"from": 1, "keys": "x"}},
+        {"root": {"from": "1", "keys": [text_of(OLD)]}}, {"root": {"from": 1, "keys": [1]}},
+    ):  # fmt: skip
+        assert code(keys_of(good, **changed)) == "malformed", changed
+    assert code(b"[]") == "malformed"
+    other = {"root": {"from": 1, "keys": [text_of(NEW)]}}
+    assert code(keys_of(good, **other)) == "keys"
+    assert code(keys_of(), lf.trust_entry(ORIGIN, "registry", 1, [text_of(OLD)])) == "origin"
+    elsewhere = lf.trust_entry("a.b/c", "engine", 1, [text_of(OLD, "a.b/c")])
+    assert code(keys_of(), elsewhere) == "origin"
+    three = [text_of(OLD), text_of(NEW), text_of(OTHER)]
+    assert code(keys_of(root={"from": 1, "keys": three})) == "too_large"
+    sixteen, signer = [], OLD
+    for n in range(17):
+        new = Ed25519PrivateKey.from_private_bytes(bytes([10 + n]) * 32)
+        sixteen.append(introduction(new, 10 + n, signer, new))
+        signer = new
+    assert len(lf.checked_keys(keys_of(*sixteen[:16]), ENTRY).introductions) == 16
+    assert code(keys_of(*sixteen)) == "too_large"
+    padded = keys_of(good)
+    padded += b" " * (256 * 1024 - len(padded))
+    assert len(lf.checked_keys(padded, ENTRY).introductions) == 1
+    assert code(padded + b" ") == "too_large"
+
+
+def test_a_registry_s_root_introduction_is_held_by_its_acceptance_key() -> None:
+    acceptance = lf.public_of(ORIGIN, OTHER).public
+    text = lf.root_text(ORIGIN, lf.public_of(ORIGIN, OLD), NOW)
+    entry = lf.root_entry(lf.signed(text, ORIGIN, [OTHER]), acceptance)
+    assert entry == lf.trust_entry(ORIGIN, "registry", 1, [text_of(OLD)])
+
+    def code(changed: str, *signers: Ed25519PrivateKey) -> str:
+        return refusal(lambda: lf.root_entry(lf.signed(changed, ORIGIN, signers), acceptance))[0]
+
+    assert code(text, OLD) == "missing_signature"
+    for before, after in (
+        ("log-root/1", "log-root/2"), ("kind registry", "kind engine"), ("time ", "at "),
+        (f"time {NOW}\n", ""), (f"time {NOW}\n", f"time {NOW}\nmore\n"),
+        (text_of(OLD), text_of(OLD, "a.b/c")), (f"\n{ORIGIN}\n", "\na b\n"),
+    ):  # fmt: skip
+        assert code(text.replace(before, after), OTHER) == "malformed", after
+    note = forged(text + "\n", OTHER, 64)
+    assert refusal(lambda: lf.root_entry(note, acceptance)) == ("signature", None)
+
+
+# -- the tree -------------------------------------------------------------------------------------
+
+
+@given(st.integers(1, 300), st.data())
+def test_every_proof_made_verifies_and_only_for_its_place(size: int, data: Any) -> None:
+    hashes = [lf.leaf_hash(i.to_bytes(8, "big")) for i in range(size)]
+    levels = lf.tree_levels(hashes)
+    root = lf.root_at(levels, size)
+    index = data.draw(st.integers(0, size - 1))
+    proof = lf.inclusion_proof(levels, index, size)
+    lf.verify_inclusion(index, size, hashes[index], proof, root)
+    other = data.draw(st.integers(0, size + 2))
+    if other != index:
+        refused = refusal(lambda: lf.verify_inclusion(other, size, hashes[index], proof, root))
+        assert refused == ("inclusion", other)
+    first = data.draw(st.integers(1, size))
+    held = lf.root_at(levels, first)
+    assert held == lf.root_at(lf.tree_levels(hashes[:first]), first)
+    proof = lf.consistency_proof(levels, first, size)
+    lf.verify_consistency(first, size, proof, held, root)
+    for wrong in ([*proof, bytes(32)], [bytes(32), *proof]):
+        refused = refusal(lambda w=wrong: lf.verify_consistency(first, size, w, held, root))
+        assert refused == ("consistency", size)
+
+
+def test_a_proof_is_held_at_its_cap_before_anything_else() -> None:
+    proof = [bytes(32)] * 63
+    assert refusal(lambda: lf.verify_inclusion(5, 1, bytes(32), proof, bytes(32)))[0] == (
+        "inclusion"
+    )
+    assert refusal(lambda: lf.verify_consistency(0, 1, proof, bytes(32), bytes(32)))[0] == (
+        "consistency"
+    )
+    proof += [bytes(32)]
+    assert refusal(lambda: lf.verify_inclusion(5, 1, bytes(32), proof, bytes(32)))[0] == (
+        "too_large"
+    )
+    assert refusal(lambda: lf.verify_consistency(0, 1, proof, bytes(32), bytes(32)))[0] == (
+        "too_large"
+    )
+
+
+def test_a_proof_of_the_longest_kind_verifies() -> None:
+    """A leaf at the far right of a tree of 2^63 - 1 leaves has 62 hashes, and is checked as any:
+    the tree is built here along that one path only."""
+    size = 2**63 - 1
+    root, proof = bytes(32), [bytes([n]) * 32 for n in range(62)]
+    for p in proof:
+        root = lf.node_hash(p, root)
+    lf.verify_inclusion(size - 1, size, bytes(32), proof, root)
+    refused = refusal(lambda: lf.verify_inclusion(size - 2, size, bytes(32), proof, root))
+    assert refused == ("inclusion", size - 2)
+
+
+# -- tiles and bundles ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("number", "named"),
+    [
+        (0, "000"), (5, "005"), (67, "067"), (999, "999"), (1000, "x001/000"),
+        (1_234_067, "x001/x234/067"), (10**9, "x001/x000/x000/000"),
+    ],
+)  # fmt: skip
+def test_a_tile_is_named_in_groups_of_three_digits(number: int, named: str) -> None:
+    assert lf.tile_path(0, number, 256) == f"tile/0/{named}"
+    assert lf.tile_path(3, number, 255) == f"tile/3/{named}.p/255"
+    assert lf.entries_path(number, 256) == f"tile/entries/{named}"
+    assert lf.entries_path(number, 1) == f"tile/entries/{named}.p/1"
+    assert lf.org_path("0" * 32, number, 7) == f"org/{'0' * 32}/{named}.p/7"
+
+
+def test_the_tiles_of_a_count_are_its_full_ones_and_its_partial() -> None:
+    assert lf.tile_spans(0) == []
+    assert lf.tile_spans(1) == [(0, 1)]
+    assert lf.tile_spans(256) == [(0, 256)]
+    assert lf.tile_spans(257) == [(0, 256), (1, 1)]
+    assert lf.tile_spans(1001) == [(0, 256), (1, 256), (2, 256), (3, 233)]
+
+
+def test_a_bundle_reads_back_what_was_written_and_nothing_else() -> None:
+    entries = [b"", b"a", b"b" * 1000, b"c" * 16_448]
+    bundle = lf.entries_bundle(entries)
+    assert bundle[:5] == b"\0\0\0\1a"
+    hashes = [lf.leaf_hash(entry) for entry in entries]
+    assert lf.read_entries(bundle, 512, hashes) == entries
+    assert refusal(lambda: lf.read_entries(bundle[:-1], 512, hashes)) == ("tiles", 515)
+    assert refusal(lambda: lf.read_entries(bundle + b"\0", 512, hashes)) == ("tiles", 516)
+    changed = bundle.replace(b"\0\1a", b"\0\1b")
+    assert refusal(lambda: lf.read_entries(changed[:-1], 512, hashes)) == ("tiles", 513)
+    records = [(7, b"a"), (2**40, b"bc")]
+    bundle = lf.org_bundle(records)
+    assert bundle == bytes(7) + b"\7\0\1a" + (2**40).to_bytes(8, "big") + b"\0\2bc"
+    assert lf.read_org_bundle(bundle, 2) == records
+    for data, count in ((bundle[:-1], 2), (bundle + b"\0", 2), (bundle, 1), (bundle, 3)):
+        refused = refusal(lambda d=data, c=count: lf.read_org_bundle(d, c))
+        assert refused == ("tiles", None)
+
+
+# -- receipts and answers -------------------------------------------------------------------------
+
+PAYLOAD = '{"org":"default","record_sha256":"00"}'
+
+
+def log_of(*leaves: lf.EventLeaf) -> tuple[list[bytes], list[list[bytes]]]:
+    entries = [lf.encoded(lf.Bridge(ORIGIN, 0, "", ZERO)), *map(lf.encoded, leaves)]
+    return entries, lf.tree_levels([lf.leaf_hash(entry) for entry in entries])
+
+
+def receipt_of(**changed: Any) -> dict[str, Any]:
+    hashed = lf.event_hash(ZERO, "d-1", "decision.created", PAYLOAD, TIME)
+    entries, levels = log_of(event(subject="d-1", prev_hash=ZERO, event_hash=hashed, org_prev=0))
+    head = lf.Head(ORIGIN, 2, lf.root_at(levels, 2), NOW)
+    whole = {
+        "format": "mendari.log-receipt/1",
+        "origin": ORIGIN,
+        "index": 1,
+        "leaf": base64.b64encode(entries[1]).decode(),
+        "proof": [base64.b64encode(p).decode() for p in lf.inclusion_proof(levels, 1, 2)],
+        "head": lf.signed(lf.head_text(head), ORIGIN, [OLD]),
+        "event": {"payload": PAYLOAD},
+        **changed,
+    }
+    return {name: value for name, value in whole.items() if value is not None}
+
+
+def receipt_code(receipt: dict[str, Any], **given: Any) -> str:
+    sent = json.dumps(receipt).encode()
+    return refusal(lambda: lf.verify_receipt(sent, ENTRY, **given))[0]
+
+
+def test_a_receipt_is_held_to_its_members_and_its_cap() -> None:
+    sent = json.dumps(receipt_of()).encode()
+    proved = lf.verify_receipt(sent, ENTRY)
+    assert (proved.index, proved.head.size, proved.leaf.subject) == (1, 2, "d-1")
+    assert proved.note == receipt_of()["head"] and proved.payload is not None
+    padded = sent + b" " * (32 * 1024 - len(sent))
+    assert lf.verify_receipt(padded, ENTRY).index == 1
+    assert refusal(lambda: lf.verify_receipt(padded + b" ", ENTRY)) == ("too_large", None)
+    for changed in (
+        {"format": "mendari.log-receipt/2"}, {"origin": 1}, {"index": "1"}, {"index": 1.0},
+        {"index": -1}, {"leaf": "="}, {"leaf": 1}, {"proof": "x"}, {"proof": ["AAAA"]},
+        {"proof": [1]}, {"head": 1}, {"event": []}, {"event": {}}, {"event": {"payload": 1}},
+        {"event": {"payload": PAYLOAD, "more": 1}}, {"answer": {}}, {"answer": {"salt": "AA"}},
+        {"answer": {"salt": 1}}, {"answer": []}, {"status": "done"}, {"head": None},
+    ):  # fmt: skip
+        assert receipt_code(receipt_of(**changed)) == "malformed", changed
+
+
+def test_a_receipt_s_payload_is_json_with_an_org_of_its_own_kind() -> None:
+    """Hashes that hold over a payload that is no object, or whose `org` is a number."""
+    for payload in ("[]", '{"org":1}', "{"):
+        hashed = lf.event_hash(ZERO, "d-1", "decision.created", payload, TIME)
+        entries, levels = log_of(event(subject="d-1", prev_hash=ZERO, event_hash=hashed))
+        head = lf.Head(ORIGIN, 2, lf.root_at(levels, 2), NOW)
+        receipt = receipt_of(
+            leaf=base64.b64encode(entries[1]).decode(),
+            head=lf.signed(lf.head_text(head), ORIGIN, [OLD]),
+            event={"payload": payload},
+        )
+        assert receipt_code(receipt) == "malformed", payload
+    assert receipt_code(receipt_of(event={"payload": "\0"})) == "malformed"
+
+
+def test_a_pending_receipt_kept_is_itself_held_to_its_form() -> None:
+    leaf = lf.decoded(base64.b64decode(receipt_of()["leaf"]), "engine")
+    assert isinstance(leaf, lf.EventLeaf)
+    pending = {
+        "format": "mendari.log-receipt/1",
+        "status": "pending",
+        "origin": ORIGIN,
+        "subject": "d-1",
+        "event_hash": leaf.event_hash,
+        "url": "/api/log/receipts/d-1",
+    }
+    sent = json.dumps(receipt_of()).encode()
+    assert lf.verify_receipt(sent, ENTRY, pending=json.dumps(pending).encode()).index == 1
+    for changed in (
+        {"format": "x"}, {"status": "done"}, {"origin": 1}, {"subject": 1}, {"url": 1},
+        {"event_hash": leaf.event_hash.upper()}, {"event_hash": 1}, {"more": 1}, {"answer": 1},
+    ):  # fmt: skip
+        kept = json.dumps({**pending, **changed}).encode()
+        assert receipt_code(receipt_of(), pending=kept) == "malformed", changed
+    assert receipt_code(receipt_of(), pending=b" " * 32_769) == "too_large"
+
+
+def answered(salts: dict[str, str | None], own: bytes | None) -> str | None:
+    """The code a receipt and its answer give, where the log committed to the answer under the
+    salt of 32 zeros, and each of the receipt, the pending one and the caller has the salt
+    given (`None`: none)."""
+    body = b'{"id": "d-1", "confidence": 1.0}'
+    commitment = lf.answer_commitment(bytes(32), lf.answer_view(lf.ROUTES[0], body))
+    payload = json.dumps({"answer_sha256": commitment, "org": "default"}, separators=(",", ":"))
+    hashed = lf.event_hash(ZERO, "d-1", "decision.created", payload, TIME)
+    entries, levels = log_of(event(subject="d-1", prev_hash=ZERO, event_hash=hashed))
+    head = lf.signed(lf.head_text(lf.Head(ORIGIN, 2, lf.root_at(levels, 2), NOW)), ORIGIN, [OLD])
+    held = {name: None if salt is None else {"salt": salt} for name, salt in salts.items()}
+    receipt = receipt_of(
+        leaf=base64.b64encode(entries[1]).decode(),
+        head=head,
+        event={"payload": payload},
+        answer=held["receipt"],
+    )
+    pending = {
+        "format": "mendari.log-receipt/1",
+        "status": "pending",
+        "origin": ORIGIN,
+        "subject": "d-1",
+        "event_hash": hashed,
+        "url": "/",
+        **({} if held["pending"] is None else {"answer": held["pending"]}),
+    }
+    try:
+        lf.verify_receipt(
+            json.dumps(receipt).encode(),
+            ENTRY,
+            pending=json.dumps(pending).encode(),
+            answer=lf.Answer(lf.ROUTES[0], body, own),
+        )
+    except lf.LogRefused as refused:
+        return refused.code
+    return None
+
+
+def test_an_answer_is_checked_with_the_caller_s_salt_then_the_receipt_s_then_the_pending() -> None:
+    right, wrong = "A" * 43, "B" * 42 + "A"
+    assert answered({"receipt": wrong, "pending": wrong}, bytes(32)) is None
+    assert answered({"receipt": right, "pending": right}, b"\1" * 32) == "answer"
+    assert answered({"receipt": right, "pending": wrong}, None) is None
+    assert answered({"receipt": wrong, "pending": right}, None) == "answer"
+    assert answered({"receipt": None, "pending": right}, None) is None
+    assert answered({"receipt": None, "pending": None}, None) == "answer"
+
+
+def test_the_view_is_what_the_route_s_answer_decided() -> None:
+    decide, fhir, smart = lf.ROUTES
+    body = b'{"id":"d","notice":1,"receipt":2,"replay":3,"outputs":{"a":1.0},"x":[]}'
+    number = lf.Number("1.0")
+    assert lf.answer_view(decide, body) == {
+        "decision": {"id": "d", "x": []},
+        "outputs": {"a": number},
+    }
+    for route in (fhir, smart):
+        assert lf.answer_view(route, b'{"decision":{"id":"d","notice":1},"task":{}}') == {
+            "decision": {"id": "d", "notice": lf.Number("1")},
+            "outputs": {},
+        }
+        assert refusal(lambda r=route: lf.answer_view(r, body)) == ("malformed", None)
+        assert refusal(lambda r=route: lf.answer_view(r, b'{"decision":[]}')) == ("malformed", None)
+    with pytest.raises(ValueError, match="no route"):
+        lf.answer_view("POST /fhir/$decide", body)
+    actions = b'{"actions":[{"release":1,"id":"a"},2,{"nested":{"release":3}}],"release":4}'
+    assert lf.written(lf.answer_view(decide, actions)) == (
+        '{"decision":{"actions":[{"id":"a"},2,{"nested":{"release":3}}],"release":4},"outputs":{}}'
+    )
+    assert lf.written(lf.answer_view(decide, b'{"actions":{"release":1}}')) == (
+        '{"decision":{"actions":{"release":1}},"outputs":{}}'
+    )
+
+
+# -- the client -----------------------------------------------------------------------------------
+
+
+def tree_note(levels: list[list[bytes]], size: int, time: int = NOW) -> str:
+    head = lf.Head(ORIGIN, size, lf.root_at(levels, size), time)
+    return lf.signed(lf.head_text(head), ORIGIN, [OLD])
+
+
+HONEST = lf.tree_levels([lf.leaf_hash(bytes([n])) for n in range(40)])
+FORKED = lf.tree_levels([lf.leaf_hash(bytes([n, n > 9])) for n in range(40)])
+
+
+def test_a_fork_keeps_both_notes_and_refuses_everything_after() -> None:
+    kept = tree_note(HONEST, 20)
+    client = lf.client_head(lf.Client(ENTRY), kept, NOW).client
+    other = tree_note(FORKED, 30)
+    outcome = lf.client_head(client, other, NOW, proof=lf.consistency_proof(FORKED, 20, 30))
+    assert (outcome.code, outcome.at) == ("fork", 30)
+    assert outcome.client.evidence == ((kept,), (other,))
+    assert outcome.client.head == client.head
+    good = tree_note(HONEST, 30)
+    proof = lf.consistency_proof(HONEST, 20, 30)
+    assert lf.client_head(client, good, NOW, proof=proof).code is None
+    for again in (
+        lf.client_head(outcome.client, good, NOW, proof=proof),
+        lf.client_export(outcome.client, kept, keys_of(), NOW),
+    ):
+        assert (again.client, again.code, again.at) == (outcome.client, "fork", None)
+
+
+def test_two_lists_of_introductions_that_disagree_are_kept_as_evidence() -> None:
+    one, other = introduction(NEW, 30, OLD, NEW), introduction(OTHER, 25, OLD, OTHER)
+    note = tree_note(HONEST, 20)
+    held = lf.client_head(lf.Client(ENTRY), note, NOW, log_keys=keys_of(one)).client
+    assert [i.note for i in held.introductions] == [one]
+    outcome = lf.client_export(held, note, keys_of(other), NOW)
+    assert (outcome.code, outcome.at) == ("fork", None)
+    assert outcome.client.evidence == ((one,), (other,))
+
+
+def test_a_proof_past_its_cap_is_no_evidence_of_a_fork() -> None:
+    client = lf.client_head(lf.Client(ENTRY), tree_note(HONEST, 20), NOW).client
+    outcome = lf.client_head(client, tree_note(HONEST, 30), NOW, proof=[bytes(32)] * 64)
+    assert (outcome.client, outcome.code) == (client, "too_large")
+
+
+def test_a_refused_head_leaves_the_introductions_taken_with_it() -> None:
+    listed = keys_of(introduction(NEW, 30, OLD, NEW))
+    late = tree_note(HONEST, 20, NOW + 600_001)
+    outcome = lf.client_head(lf.Client(ENTRY), late, NOW, log_keys=listed)
+    assert (outcome.code, outcome.at) == ("time", 20)
+    assert outcome.client.head is None and len(outcome.client.introductions) == 1
+    bad = lf.client_head(lf.Client(ENTRY), late, NOW, log_keys=b"{}")
+    assert (bad.client, bad.code) == (lf.Client(ENTRY), "malformed")
+
+
+def test_rolled_back_is_said_once_for_each_size_kept() -> None:
+    def said(client: lf.Client, size: int, newest: bool = True) -> lf.Outcome:
+        assert client.head is not None
+        first, second = sorted((size, client.head.size))
+        proof = lf.consistency_proof(HONEST, first, second)
+        return lf.client_head(client, tree_note(HONEST, size), NOW, proof=proof, newest=newest)
+
+    client = lf.client_head(lf.Client(ENTRY), tree_note(HONEST, 20), NOW).client
+    assert said(client, 10, newest=False).code is None  # an older receipt's head
+    first = said(client, 10)
+    assert (first.code, first.at) == ("rolled_back", 10)
+    assert first.client.head == client.head
+    assert said(first.client, 10).code is None
+    assert said(said(first.client, 20).client, 9).code is None
+    grown = said(first.client, 30)
+    assert grown.code is None
+    assert said(grown.client, 10).code == "rolled_back"
+
+
+def test_an_export_check_before_any_head_takes_the_keys_and_no_more() -> None:
+    listed = keys_of(introduction(NEW, 30, OLD, NEW))
+    outcome = lf.client_export(lf.Client(ENTRY), tree_note(HONEST, 20), listed, NOW)
+    assert outcome.code is None and outcome.client.head is None
+    assert len(outcome.client.introductions) == 1
+
+
+def test_an_exported_head_is_held_to_the_clock_and_its_signatures() -> None:
+    client = lf.Client(ENTRY)
+    late = lf.client_export(client, tree_note(HONEST, 20, NOW + 600_001), keys_of(), NOW)
+    assert (late.code, late.at) == ("time", 20)
+    unsigned = lf.client_export(client, note_of(OTHER), keys_of(), NOW)
+    assert (unsigned.code, unsigned.at) == ("missing_signature", 5)
+    other = lf.client_export(client, note_of(OLD), b"", NOW)
+    assert other.code == "malformed"
+
+
+def test_the_export_is_checked_against_the_interval_the_client_chose() -> None:
+    client = lf.client_head(lf.Client(ENTRY), tree_note(HONEST, 20), NOW).client
+    behind, proof = tree_note(HONEST, 10), lf.consistency_proof(HONEST, 10, 20)
+    for clock, every, code in (
+        (NOW + 3_600_000, None, None),
+        (NOW + 3_600_001, None, "stale_export"),
+        (NOW + 60_000, 60_000, None),
+        (NOW + 60_001, 60_000, "stale_export"),
+    ):
+        given = {} if every is None else {"every": every}
+        outcome = lf.client_export(client, behind, keys_of(), clock, proof=proof, **given)
+        assert (outcome.code, outcome.at) == (code, None if code is None else 20)
+
+
+# -- an organization's stream ---------------------------------------------------------------------
+
+
+def streamed() -> tuple[str, list[lf.StreamLeaf]]:
+    """Three events of `default`, at indices 1, 2 and 3, under one head."""
+    leaves, prev = [], ZERO
+    for n in (1, 2, 3):
+        hashed = lf.event_hash(prev, f"d-{n}", "decision.created", PAYLOAD, TIME)
+        leaves.append(
+            event(subject=f"d-{n}", prev_hash=prev, event_hash=hashed, org_prev=n - 1, seq=n)
+        )
+        prev = hashed
+    entries, levels = log_of(*leaves)
+    proofs = [tuple(lf.inclusion_proof(levels, n, 4)) for n in range(4)]
+    served = [lf.StreamLeaf(n, entries[n], PAYLOAD, proofs[n]) for n in (1, 2, 3)]
+    return tree_note(levels, 4), served
+
+
+def test_a_stream_ends_at_its_first_leaf_or_the_first_asked_for() -> None:
+    note, served = streamed()
+    assert lf.verify_stream(note, ENTRY, "default", served) == 3
+    assert lf.verify_stream(note, ENTRY, "default", served, asked=1) == 3
+    assert lf.verify_stream(note, ENTRY, "default", served[1:], asked=2) == 2
+    assert lf.verify_stream(note, ENTRY, "default", []) == 0
+
+    def refused(leaves: list[lf.StreamLeaf], asked: int | None = None) -> tuple[str, int | None]:
+        return refusal(lambda: lf.verify_stream(note, ENTRY, "default", leaves, asked=asked))
+
+    assert refused(served[1:]) == ("org_walk", 2)
+    assert refused(served[2:], asked=2) == ("org_walk", 3)
+    assert refused(served, asked=2) == ("org_walk", 1)  # more than was asked for
+    assert refused([], asked=2) == ("org_walk", None)
+    assert refused(served[::-1]) == ("org_walk", 2)
+    assert refused([served[0], *served]) == ("org_walk", 1)
+    bridge = lf.encoded(lf.Bridge(ORIGIN, 0, "", ZERO))
+    _, levels = log_of(*(lf.decoded(s.entry, "engine") for s in served))  # type: ignore[arg-type]
+    first = lf.StreamLeaf(0, bridge, PAYLOAD, tuple(lf.inclusion_proof(levels, 0, 4)))
+    assert refused([first, *served]) == ("leaf", 0)
+
+
+# -- a registry's recalled list -------------------------------------------------------------------
+
+
+def recalled(*versions: str, **changed: Any) -> bytes:
+    listed = [{"version": v, "index": 1, "event_hash": ZERO} for v in versions]
+    document = {"format": "mendari.registry-recalls/1", "origin": ORIGIN, "size": 5}
+    return json.dumps({**document, "recalls": listed, **changed}).encode()
+
+
+def test_the_recalled_list_s_hash_is_the_specification_s() -> None:
+    listed = lf.read_recalls(recalled("a/b@1.0.0", "a/c@1.0.0"))
+    label, lines = b"mendari.recalls/1", [f"a/{n}@1.0.0 {ZERO}".encode() for n in "bc"]
+    framed = b"".join(len(line).to_bytes(4, "big") + line for line in lines)
+    whole = len(label).to_bytes(4, "big") + label + (2).to_bytes(4, "big") + framed
+    assert lf.recalls_hash(listed.recalls) == hashlib.sha256(whole).digest()
+
+
+def test_a_recalled_list_is_held_to_its_form() -> None:
+    longest = f"{'n' * 63}/{'m' * 63}@1.0.0-{'r' * 58}"
+    assert lf.read_recalls(recalled(longest, "0/0@0.0.0+a.b-C")).size == 5
+    for version in (
+        longest + "r", "n" + longest, longest.replace("@", "m@"), "a/b@1.0", "a/b@1.0.0-",
+        "a/b@1.0.0 ", "a/b@1.0.0\n", "a/b@1.0.0_x", "-a/b@1.0.0", "a/-b@1.0.0", "A/b@1.0.0",
+        "a/é@1.0.0", "a/b@\N{ARABIC-INDIC DIGIT ONE}.0.0", "a/b", "/b@1.0.0", "a/@1.0.0",
+    ):  # fmt: skip
+        assert refusal(lambda v=version: lf.read_recalls(recalled(v)))[0] == "malformed", version
+    good = {"version": "a/b@1.0.0", "index": 1, "event_hash": ZERO}
+    for changed in (
+        {"format": "x"}, {"more": 1}, {"size": "5"}, {"origin": 1}, {"recalls": {}},
+        {"recalls": [1]}, {"recalls": [{**good, "more": 1}]}, {"recalls": [{**good, "index": "1"}]},
+        {"recalls": [{**good, "event_hash": "0"}]}, {"recalls": [{**good, "version": 1}]},
+        {"recalls": [good, good]},
+    ):  # fmt: skip
+        assert refusal(lambda c=changed: lf.read_recalls(recalled(**c)))[0] == "malformed", changed
+    padded = recalled()
+    padded += b" " * (16 * 1024 * 1024 - len(padded))
+    assert lf.read_recalls(padded).recalls == ()
+    assert refusal(lambda: lf.read_recalls(padded + b" ")) == ("too_large", None)
