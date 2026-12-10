@@ -293,7 +293,9 @@ jobs:
           version: "0.13.6"
           python-version: "3.12"
       - run: uv sync --locked
-      - run: uv run playwright install --with-deps chromium
+      # Chromium alone, here and below: the runner's image holds the libraries it needs, and
+      # `--with-deps` asks for fonts of a package list that some of those images lack (2026-12-10).
+      - run: uv run playwright install chromium
       - run: uv run pytest -m browser
 
   coverage-run:
@@ -736,7 +738,7 @@ jobs:
         working-directory: hub
       - run: npm run build
         working-directory: hub
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium
         working-directory: hub
       - run: npm test
         working-directory: hub
@@ -816,7 +818,7 @@ jobs:
         working-directory: verifiers/log
       - run: npm test
         working-directory: verifiers/log
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium
         working-directory: verifiers/log
       - run: npm run test:browser
         working-directory: verifiers/log
