@@ -538,11 +538,11 @@ Patients do not verify the log, and nothing in a leaf is theirs.
   SHA-256 and Ed25519 from WebCrypto, which Node 24 and current browsers provide, and one runtime
   dependency, for ML-DSA-65.
 - **ML-DSA-65 is `@noble/post-quantum`'s** (0.7.1, MIT; chosen on 2026-12-10), pinned with the
-  three packages of the same author it brings, and imported by one module. It gives every answer of
-  Wycheproof's and NIST's ML-DSA-65 verification tests, the same code runs in Node and in a browser,
-  and it shares nothing with the Python verifier's OpenSSL. It is **not independently audited**, as
-  it says itself; a verifier handles no secret, so what is asked of it is to be right, and not to be
-  constant in time. Over: WebCrypto's own ML-DSA-65, which needs no dependency and gave the same
+  three packages of the same author it brings, and imported by one module of `src/`. It gives every
+  answer of Wycheproof's and NIST's ML-DSA-65 verification tests, the same code runs in Node and in a
+  browser, and it shares nothing with the Python verifier's OpenSSL. It is **not independently
+  audited**, as it says itself; a verifier handles no secret, so what is asked of it is to be right,
+  and not to be constant in time. Over: WebCrypto's own ML-DSA-65, which needs no dependency and gave the same
   answers in Node 24 and in Chromium, but which Node calls experimental and has only from 24.7, built
   with OpenSSL 3.5 or later: elsewhere such a log could not be checked. It takes the library's place
   once Node calls it stable.
@@ -672,7 +672,8 @@ Each was settled for this revision; each names what it was chosen over.
    the volume leak stated at its true resolution, each of an organization's own events. Over:
    a tree for each organization, which hides volume and gives up that order.
 2. **The ML-DSA-65 key is a Mendari-named key type** outside C2SP's assigned space until C2SP
-   assigns one; both verifiers accept it (point 4). Over: a type byte taken from C2SP's space ahead of an assignment.
+   assigns one; both verifiers accept it (point 4). Over: a type byte taken from C2SP's space ahead
+   of an assignment.
 3. **Hosted heads go to a write-once object store** with a compliance-mode retention lock of 6
    years and versioning; the provider is open, and nothing in phases 0 to 3 depends on it
    (point 6). Over: a store chosen now, or retention left open.

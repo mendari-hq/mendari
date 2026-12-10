@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Section 7.2's ML-DSA-65 signature (FIPS 204). The one module that imports a package: WebCrypto's
-// own ML-DSA is experimental in Node 24, and is not in every build of it.
+// Section 7.2's ML-DSA-65 signature (FIPS 204). The one module of src/ that imports a package:
+// WebCrypto's own ML-DSA is experimental in Node 24, and is not in every build of it.
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 import type { Bytes } from "./bytes.js";

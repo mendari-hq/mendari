@@ -28,8 +28,8 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   them, in Node and, the same compiled module, in Chromium (the CI job `log-verifiers`). Its one
   runtime dependency verifies ML-DSA-65 signatures: `@noble/post-quantum` 0.7.1, pinned, which has
   had no independent audit and gives every answer of Wycheproof's and NIST's tests (21 of
-  Wycheproof's are kept beside the verifier's own). A code at another place than the vector's fails, as does a member of a vector that its
-  runner does not read. Its command line checks an export directory or a receipt: it reads regular
+  Wycheproof's are kept beside the verifier's own). A code at another place than the vector's fails,
+  as does a member of a vector that its runner does not read. Its command line checks an export directory or a receipt: it reads regular
   files alone, and of each no more than its check needs (`heads.jsonl` in parts, no further than
   its first line past the cap), so that a hostile folder cannot hang it or fill the memory. It is
   in no package or image, and the browser is an environment its tests run in, not a feature of the

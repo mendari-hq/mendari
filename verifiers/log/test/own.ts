@@ -157,23 +157,6 @@ async function noVerdict(): Promise<void> {
   await ends("valid", () => log.verifyHead(note, trust));
 }
 
-/** Two lines of one ML-DSA-65 key: each is verified, whichever comes first. */
-async function everyLine(): Promise<void> {
-  const [key, companion] = [await signer(), await mldsa65()];
-  const trust = await trustOf(key, companion);
-  const failing = { ...companion, line: () => companion.line("another text\n") };
-  for (const [wanted, signers] of [
-    ["valid", [key, companion]],
-    ["valid", [key, companion, companion]],
-    ["signature at 1", [key, companion, failing]],
-    ["signature at 1", [key, failing, companion]],
-    ["missing_signature at 1", [companion, failing]],
-  ] as const) {
-    const note = text(await signed(headText(1, ROOT), ...signers));
-    await ends(wanted, () => log.verifyHead(note, trust));
-  }
-}
-
 /** The library throws for a key of another length. No parser gives one, and a caller who made one by
  * hand learns nothing of the log. */
 async function libraryError(): Promise<void> {
@@ -508,7 +491,6 @@ export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<
   "the calendar is the platform's, for every day there is and is not": calendar,
   "a point that is not canonical or is of small order is refused before WebCrypto": points,
   "a WebCrypto with no Ed25519 gives no verdict": noVerdict,
-  "every line of an ML-DSA-65 key is verified": everyLine,
   "an error of the ML-DSA-65 library is no verdict": libraryError,
   "ML-DSA-65 gives the known answers": knownAnswers,
   "a file of a trust entry is held to its form": trustFile,

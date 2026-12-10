@@ -54,12 +54,12 @@ the receipt's head with no earlier one (section 10.3): a program does, with `rec
 ## Its one library
 
 ML-DSA-65 signatures are verified by [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum)
-0.7.1 (MIT), which `src/mldsa65.ts` alone imports. npm installs three more with it, by the same
-author and under the same licence, at the exact versions it names: `@noble/hashes` and
-`@noble/curves`, of which it loads SHAKE and the number-theoretic transform, and `@noble/ciphers`, of
-which this verifier loads nothing.
+0.7.1 (MIT). Of `src/`, `mldsa65.ts` alone imports it; the tests also sign with it. npm installs three
+more with it, by the same author and under the same licence, at the exact versions it names:
+`@noble/hashes` and `@noble/curves`, of which it loads SHAKE and the number-theoretic transform, and
+`@noble/ciphers`, of which this verifier loads nothing.
 
-- **Not independently audited**, by its own README: its author audited 0.6.1 himself. The same
+- **Not independently audited**, by its own README: 0.6.1 was audited by its own author. The same
   READMEs name outside audits of `@noble/hashes` (1.0.0) and `@noble/curves` (2.3.0, and parts of
   earlier ones), not of the versions here.
 - **What was checked** (2026-12-10): npm's signatures and build provenance of the four; the code that
@@ -69,6 +69,9 @@ which this verifier loads nothing.
   agreed with OpenSSL and with mldsa-native.
 - **What it does with bad input.** A malformed signature gives `false`, which is `signature` here. A
   key of another length throws; parsing has refused it before. It writes to none of the bytes given.
+- **What it costs.** About 2.4 ms a signature (Node 24, on a busy laptop), some 25 times what the
+  Python verifier's OpenSSL takes: 17 s for an export of 5,000 heads that both keys signed. 0.8.0
+  says it is about ten times faster; it was two days old when this was chosen.
 - **Why not WebCrypto's.** Node 24 and Chromium have ML-DSA-65 and gave every one of those answers.
   But Node calls it experimental, has it from 24.7 and only where it is built with OpenSSL 3.5 or
   later: elsewhere a log that an ML-DSA-65 key signs could not be checked at all. Once Node calls it
@@ -98,5 +101,5 @@ the edges of what is valid. The file names its source, commit and licence (Apach
 
 Chromium is an environment the module is tested in: a second engine's WebCrypto, strings and numbers
 under the same code. `browser/index.html` is that test's page: an import map names the library's
-files, so nothing is bundled, and the test answers every request, so nothing is fetched. Mendari serves no such page, and
-verifying a log in a browser is not a feature of the product.
+files, so nothing is bundled, and the test answers every request, so nothing is fetched. Mendari
+serves no such page, and verifying a log in a browser is not a feature of the product.

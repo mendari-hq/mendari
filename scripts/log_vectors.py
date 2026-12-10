@@ -860,6 +860,8 @@ def note_cases() -> Cases:
     cases.gives(
         "both lines, in the other order", of(note(text, ORIGIN, COMPANION, OLD), BOTH), shown
     )
+    twice = note(text, ORIGIN, OLD, COMPANION, COMPANION)
+    cases.gives("an ML-DSA-65 key's good line twice", of(twice, BOTH), shown)
     cases.gives("four lines", of(note(text, ORIGIN, OTHER, NEW, THIEF, OLD)), shown)
     ahead = "a head 600,000 ms ahead of the clock"
     cases.gives(ahead, of(good, clock=T0 - 600_000), shown)
@@ -1039,6 +1041,25 @@ def note_cases() -> Cases:
         cases.refuses(name, two, of(sent, BOTH), "signature")
     weak = good + line(ORIGIN, COMPANION.hint(ORIGIN), flipped(COMPANION.sign(text)))
     cases.refuses("a failing ML-DSA-65 line", two, of(weak, BOTH), "signature")
+    # One good signature does not make up for another: each key's, and each line of one key.
+    by_old, by_companion = (
+        line(ORIGIN, key.hint(ORIGIN), key.sign(text)) for key in (OLD, COMPANION)
+    )
+    bad_old = line(ORIGIN, OLD.hint(ORIGIN), flipped(OLD.sign(text)))
+    bad_companion = line(ORIGIN, COMPANION.hint(ORIGIN), flipped(COMPANION.sign(text)))
+    for name, lines in (
+        ("a failing Ed25519 line before a good ML-DSA-65 one", bad_old + by_companion),
+        ("a failing Ed25519 line after a good ML-DSA-65 one", by_companion + bad_old),
+        (
+            "an ML-DSA-65 key's failing line before its good one",
+            by_old + bad_companion + by_companion,
+        ),
+        (
+            "an ML-DSA-65 key's failing line after its good one",
+            by_old + by_companion + bad_companion,
+        ),
+    ):
+        cases.refuses(name, two, of(f"{text}\n{lines}", BOTH), "signature")
     only_bad = text + "\n" + line(ORIGIN, OLD.hint(ORIGIN), bytes(64))
     cases.refuses(
         "a failing line and a key that did not sign (two codes)", two, of(only_bad, BOTH), missing
