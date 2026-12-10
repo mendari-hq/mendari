@@ -74,16 +74,16 @@ dev = [
     # The gate code's mutation score ([tool.mutmut]), run through scripts/run_mutmut.py. Which
     # mutants there are is its version's and the wrapper's (which makes what mutmut alone skips),
     # and tests/baselines/mutation.json names them: it moves only on purpose.
-    "mutmut==3.8.1",
+    "mutmut==3.10.0",
 ]
 docs = [
     "mkdocs==1.6.1",
-    "mkdocs-material==9.8.0",
+    "mkdocs-material==9.8.2",
 ]
 
 [build-system]
 # Pinned, so wheels and images always build with the same backend; bump it deliberately.
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 # The source distribution holds what a wheel is built from (the package, with its vendored
