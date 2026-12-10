@@ -30,7 +30,8 @@ node dist/src/cli.js verify-receipt <receipt> --entry <trust entry> \
 ```
 
 A trust entry is a JSON file, `{"origin", "kind", "from", "keys"}`. It comes from you, never from the
-log that is checked. Each option is given once.
+log that is checked: one in another form is your mistake, and has no code of the specification's.
+Each option is given once.
 
 | Exit | Meaning |
 |---|---|

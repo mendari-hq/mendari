@@ -93,8 +93,11 @@ export async function verifyPull(state: ClientState, pull: Pull): Promise<Step> 
     if (clock - head.time > maxAge) throw new Refused("stale", head.size);
 
     await takeHead(held, { note, head }, { clock, proof });
-    // Each time, where `engineStep` reports it once.
-    if (isSmallerThanKept(head, held.state)) throw new Refused("rolled_back", head.size);
+    // Each time, where `engineStep` reports it once: and what was reported here is reported there.
+    if (isSmallerThanKept(head, held.state)) {
+      held.state = { ...held.state, isRollbackReported: true };
+      throw new Refused("rolled_back", head.size);
+    }
 
     const list = parseRecalls(pull.recalls);
     if (list.size !== head.size || list.origin !== head.origin)

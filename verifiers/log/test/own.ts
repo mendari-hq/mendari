@@ -179,8 +179,11 @@ async function trustFile(): Promise<void> {
   const entry = { origin: ORIGIN, kind: "engine", from: 1, keys: [(await signer()).text] };
   const parse = (value: object) => () => log.parseTrustEntry(text(JSON.stringify(value)));
   await ends("valid", parse(entry));
-  await ends("malformed", parse({ ...entry, more: 1 }));
-  await ends("malformed", parse({ ...entry, from: 0 }));
+  await ends("RangeError", parse({ ...entry, more: 1 }));
+  await ends("RangeError", parse({ ...entry, from: 0 }));
+  await ends("RangeError", () => log.parseTrustEntry(text("{")));
+  await ends("RangeError", () => log.trustEntry({ ...entry, from: 1n, keys: [] }));
+  await ends("RangeError", () => log.trustEntry({ ...entry, from: 1n, origin: "o".repeat(256) }));
 }
 
 /** A pull that a vector says is valid, and the state it starts from. */
@@ -233,6 +236,13 @@ async function mistakes(read: ReadVectors): Promise<void> {
   await ends("RangeError", run({ maxAge: 21_600_001n }));
   await ends("RangeError", run({ version: "acme/triage" }));
   await ends("RangeError", run({}, log.newClient(await entryOf(await signer()))));
+  // Before the evidence of a fork, which refuses everything else.
+  const forked = { ...state, fork: { of: "introductions", lists: [[], []] } } as const;
+  await ends("fork", run({}, forked));
+  await ends("RangeError", run({ maxAge: 299_999n }, forked));
+  await ends("RangeError", run({ version: "acme/triage" }, forked));
+  const engine = log.newClient(await entryOf(await signer()));
+  await ends("RangeError", run({}, { ...engine, fork: forked.fork }));
 }
 
 async function longList(read: ReadVectors): Promise<void> {
@@ -285,6 +295,8 @@ async function clientBuffers(): Promise<void> {
   }
 }
 
+const NONCE = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+
 /** A log of its bridge and one event, and that event's entry, payload and proof. */
 async function oneEvent(key: Signer) {
   const payload = '{"org":"default"}';
@@ -296,7 +308,7 @@ async function oneEvent(key: Signer) {
     org: "default",
     orgPrev: 0n,
     eventHash: await log.eventHash(fields, payload),
-    nonce: new Uint8Array(16),
+    nonce: NONCE,
   });
   const entries = [bridge(), entry];
   const note = await signed(headText(2, await rootOf(entries)), key);
@@ -319,9 +331,12 @@ async function receiptStep(): Promise<void> {
       }),
     );
   const client = log.newClient(await entryOf(key));
-  const given = { receipt: receipt(), clock: 1n, proof: [], logKeys: text(logKeys(key)) };
-  const taking = log.receiptStep(client, given);
-  cleared(given.receipt, given.logKeys);
+  const first = text(await signed(headText(1, await leafHash(bridge())), key));
+  const kept = await log.engineStep(client, { note: first, clock: 1n, proof: [], newest: true });
+  const between = [await leafHash(entry)]; // the proof from the bridge alone to both leaves
+  const given = { receipt: receipt(), clock: 1n, proof: between, logKeys: text(logKeys(key)) };
+  const taking = log.receiptStep(kept.state, given);
+  cleared(given.receipt, given.logKeys, ...between);
   const taken = await taking;
   ok(taken.code === undefined && taken.checked?.index === 1n, `${taken.code}`);
   // Where its head is refused, nothing is said to be checked.
@@ -342,6 +357,7 @@ async function otherBuffers(): Promise<void> {
   const given = copyOf(entry);
   const leaf = log.decodeLeaf("engine", given);
   cleared(given);
+  ok(leaf.type === "event" && equal(leaf.nonce, NONCE), "another nonce");
   ok(equal(log.encodeLeaf("engine", leaf), entry), "the leaf changed with its entry");
 
   const root = `mendari.log-root/1\n${ORIGIN}\nkind registry\n${key.text}\ntime 1\n`;
@@ -422,12 +438,31 @@ async function headsInParts(): Promise<void> {
   ok(asked === 2, `${asked} parts of 64 KiB before the one that passes 128`);
 }
 
-/** A reader may use one buffer again for every file. */
+/** A bridge and the events after it, all of one stream. */
+function chainOf(size: number): Bytes[] {
+  const hash = (i: number): string => `${i}`.padStart(64, "0");
+  const event = (i: number): Bytes =>
+    log.encodeLeaf("engine", {
+      type: "event",
+      seq: BigInt(i),
+      time: "1970-01-01T00:00:00.001+00:00",
+      org: "default",
+      subject: `d${i}`,
+      kind: "k",
+      orgPrev: BigInt(i - 1),
+      prevHash: hash(i - 1),
+      eventHash: hash(i),
+      nonce: NONCE,
+    });
+  return Array.from({ length: size }, (_, i) => (i === 0 ? bridge() : event(i)));
+}
+
+/** A reader may use one buffer again for every file: here for three tiles of a level, and as
+ * many bundles, each of which would be lost to the next. */
 async function oneBuffer(): Promise<void> {
   const key = await signer();
-  const entries = [bridge(), (await oneEvent(key)).entry];
-  const files = await exportOf(key, entries);
-  const pool = new Uint8Array(65_536);
+  const files = await exportOf(key, chainOf(600));
+  const pool = new Uint8Array(131_072);
   const reader: log.ExportFiles = {
     ...held(files),
     read: async (path) => {
@@ -437,8 +472,8 @@ async function oneBuffer(): Promise<void> {
       return pool.subarray(0, bytes.length);
     },
   };
-  // The event's time is in no form, which is read from its entry once every bundle was.
-  await ends("time at 1", async () => log.verifyDirectory(reader, await entryOf(key)));
+  const { leaves, streams } = await log.verifyDirectory(reader, await entryOf(key));
+  ok(leaves === 600n && streams === 1n, `${leaves} leaves, ${streams} streams`);
 }
 
 export const OWN: Readonly<Record<string, (read: ReadVectors) => void | Promise<void>>> = {

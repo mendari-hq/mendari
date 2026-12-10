@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Section 7.4: trust entries, introductions, `mendari.log-keys/1` and a registry's root
 // introduction; section 10.1, a head.
-import { type Bytes, copyOf, equal, fromBase64, ofLength, whole } from "./bytes.js";
+import {
+  type Bytes,
+  concat,
+  copyOf,
+  equal,
+  framed,
+  fromBase64,
+  H,
+  ofLength,
+  text,
+  u32,
+  u64,
+  whole,
+} from "./bytes.js";
 import { asArray, asObject, asString, asWhole, onlyMembers, parseJson } from "./json.js";
 import type { LogKind } from "./leaf.js";
 import {
@@ -32,6 +45,8 @@ export interface TrustEntry {
 export interface Introduction {
   readonly origin: string;
   readonly from: bigint;
+  /** The hash of the entry it was made against. */
+  readonly entryHash: Bytes;
   readonly key: VerifierKey;
   /** The note as it was listed, and its parts. */
   readonly note: string;
@@ -72,8 +87,17 @@ async function entryKeys(
   return keys;
 }
 
-/** A trust entry from its parts, refused where one is not in its form. */
-export async function trustEntry(given: {
+/** Runs `read` on what a caller configured: its mistake is no failure of the log, and has no code. */
+async function configured(read: () => Promise<TrustEntry>): Promise<TrustEntry> {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof Refused) throw new RangeError("a trust entry that is not in its form");
+    throw error;
+  }
+}
+
+async function entryOf(given: {
   readonly origin: string;
   readonly kind: string;
   readonly from: bigint;
@@ -93,28 +117,51 @@ export async function trustEntry(given: {
   };
 }
 
-/** A trust entry written as JSON: `{"origin", "kind", "from", "keys"}`, as the vectors write it. */
-export async function parseTrustEntry(bytes: Uint8Array): Promise<TrustEntry> {
-  const document = asObject(parseJson(bytes));
-  onlyMembers(document, "origin", "kind", "from", "keys");
-  const { members } = document;
-  return trustEntry({
-    origin: asString(members.get("origin")),
-    kind: asString(members.get("kind")),
-    from: asWhole(members.get("from")),
-    keys: asArray(members.get("keys")).map(asString),
+/** A trust entry from its parts. Throws a `RangeError` where one is not in its form. */
+export const trustEntry = (given: Parameters<typeof entryOf>[0]): Promise<TrustEntry> =>
+  configured(() => entryOf(given));
+
+/** A trust entry written as JSON: `{"origin", "kind", "from", "keys"}`, as the vectors write it.
+ * Throws a `RangeError` where it is not in its form. */
+export const parseTrustEntry = (bytes: Uint8Array): Promise<TrustEntry> =>
+  configured(async () => {
+    const document = asObject(parseJson(bytes));
+    onlyMembers(document, "origin", "kind", "from", "keys");
+    const { members } = document;
+    return entryOf({
+      origin: asString(members.get("origin")),
+      kind: asString(members.get("kind")),
+      from: asWhole(members.get("from")),
+      keys: asArray(members.get("keys")).map(asString),
+    });
   });
+
+/** The entry hash of section 7.4, which an introduction names the entry before it by: Ed25519's key
+ * first, whatever order the entry lists them in. */
+function hashOf({ origin, kind, from, keys }: TrustEntry): Promise<Bytes> {
+  const ordered = (["ed25519", "mldsa65"] as const).flatMap((algorithm) =>
+    keys.filter((key) => key.algorithm === algorithm),
+  );
+  return H(
+    framed(text("mendari.log-entry/1")),
+    framed(text(origin)),
+    framed(text(kind)),
+    u64(from),
+    u32(ordered.length),
+    concat(...ordered.map((key) => framed(text(key.text)))),
+  );
 }
 
 async function parseIntroduction(note: string): Promise<Introduction> {
   const signed = parseNote(new TextEncoder().encode(note)); // a JSON string, so it has UTF-8 bytes
-  const lines = textLines(signed, 5);
+  const lines = textLines(signed, 6);
   if (lines[0] !== "mendari.log-key/1") throw new Refused("malformed");
   const origin = parseOrigin(lines[1]);
   const from = whole(after("from", lines[2]), 1n);
-  const key = await parseVerifierKey(lines[3], origin);
-  whole(after("time", lines[4]));
-  return { origin, from, key, note, signed };
+  const entryHash = ofLength(fromBase64(after("after", lines[3])), 32);
+  const key = await parseVerifierKey(lines[4], origin);
+  whole(after("time", lines[5]));
+  return { origin, from, entryHash, key, note, signed };
 }
 
 /** The entry an introduction makes of the one before it. */
@@ -124,10 +171,10 @@ function introduced(entry: TrustEntry, { from, key }: Introduction): TrustEntry 
   return { ...entry, from, keys };
 }
 
-/** The entry in force at `size`. A size before the entry held is `missing_signature`: no key is
- * held for that part of the log. */
+/** The entry in force at `size`. A size before the entry held is `missing_signature`, at that size:
+ * no key is held for that part of the log. */
 export function entryInForce({ entry, introductions }: Trust, size: bigint): TrustEntry {
-  if (size < entry.from) throw new Refused("missing_signature");
+  if (size < entry.from) throw new Refused("missing_signature", size);
   return introductions
     .filter(({ from }) => from > entry.from && from <= size)
     .reduce(introduced, entry);
@@ -185,6 +232,8 @@ export async function verifyLogKeys(
   for (const introduction of introductions) {
     if (introduction.from <= current.from) throw new Refused("keys");
     if (introduction.origin !== current.origin) throw new Refused("origin");
+    // It holds after one entry alone, so none can be left out of a list but at its end.
+    if (!equal(introduction.entryHash, await hashOf(current))) throw new Refused("keys");
     await checkSignatures(introduction.signed, current.keys);
     await checkSignatures(introduction.signed, [introduction.key]);
     current = introduced(current, introduction);

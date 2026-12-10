@@ -26,7 +26,7 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   from `docs/spec/log.md` and the vectors alone by an engineer who had not read
   `mendari/log_format.py`, with no runtime dependency. It gives every vector's result, the honest
   and the tampered logs among them, in Node and, the same compiled module, in Chromium (the CI
-  job `log-verifiers`), but for 8 cases that need an ML-DSA-65 signature verified: those it
+  job `log-verifiers`), but for 29 cases that need an ML-DSA-65 signature verified: those it
   answers "unsupported", never valid, and a test holds their list exact until its library is
   chosen. A code at another place than the vector's fails, as does a member of a vector that its
   runner does not read. Its command line checks an export directory or a receipt: it reads regular

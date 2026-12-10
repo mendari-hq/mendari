@@ -67,7 +67,7 @@ async function entryOf(path: string | undefined): Promise<TrustEntry> {
   try {
     return await parseTrustEntry(bytes);
   } catch (error) {
-    if (error instanceof Refused) throw new Misused("the trust entry is not in its form");
+    if (error instanceof RangeError) throw new Misused("the trust entry is not in its form");
     throw error;
   }
 }

@@ -115,7 +115,7 @@ export async function exportedHead(
   };
 }
 
-/** The whole export of a log of 1 to 255 entries under one head. */
+/** The whole export of a log of 1 to 65,535 entries under one head. */
 export async function exportOf(
   key: Signer,
   entries: readonly Bytes[],
@@ -123,11 +123,17 @@ export async function exportOf(
   const size = entries.length;
   const framed = (held: Bytes): Bytes =>
     concat(Uint8Array.of(held.length >> 8, held.length & 255), held);
-  return {
-    ...(await exportedHead(key, size, await rootOf(entries))),
-    [`tile/0/000.p/${size}`]: concat(...(await Promise.all(entries.map(leafHash)))),
-    [`tile/entries/000.p/${size}`]: concat(...entries.map(framed)),
-  };
+  const files = await exportedHead(key, size, await rootOf(entries));
+  const above: Bytes[] = []; // the root of each full tile
+  for (let first = 0; first < size; first += 256) {
+    const tile = entries.slice(first, first + 256);
+    const name = `${first / 256}`.padStart(3, "0") + (tile.length < 256 ? `.p/${tile.length}` : "");
+    files[`tile/0/${name}`] = concat(...(await Promise.all(tile.map(leafHash))));
+    files[`tile/entries/${name}`] = concat(...tile.map(framed));
+    if (tile.length === 256) above.push(await rootOf(tile));
+  }
+  if (above.length > 0) files[`tile/1/000.p/${above.length}`] = concat(...above);
+  return files;
 }
 
 /** Files held in memory. */

@@ -27,7 +27,8 @@ const MAX_LINE = 128 * 1_024;
  * its hash holds, so a bundle is read past the caps. */
 const MAX_FRAMED = 2 + 0xffff;
 
-/** The files of an export, by their paths in it with `/` between the parts. */
+/** The files of an export, by their paths in it with `/` between the parts. A buffer given may be used
+ * again once the next file or part is asked for: nothing is kept of it but copies. */
 export interface ExportFiles {
   /** A file's bytes; `null`: there is none. Of one longer than `most` bytes, its first `most + 1` are
    * enough: no more need be read to refuse it. */
@@ -135,7 +136,7 @@ async function readLevel(files: ExportFiles, level: bigint, size: bigint): Promi
     const length = widthOf(n, total) * HASH;
     const tile = await files.read(tilePath(`${level}`, n, total), length);
     if (tile === null || tile.length !== length) throw new Refused("tiles");
-    tiles.push(tile);
+    tiles.push(copyOf(tile)); // kept, where the reader's may change
   }
   // Only now is `total` known to be a number of hashes that were read.
   const hashes = new Uint8Array(Number(total) * HASH);

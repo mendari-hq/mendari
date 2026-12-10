@@ -409,7 +409,7 @@ function pullStep(held: Members): Advance {
     archive: held.base64("archive"),
     digest: held.string("digest"),
     clock: held.whole("clock"),
-    maxAge: held.whole("max_age"),
+    ...(held.has("max_age") ? { maxAge: held.whole("max_age") } : {}),
     ...(held.has("log_keys") ? { logKeys: held.document("log_keys") } : {}),
   };
   return (state) => log.verifyPull(state, pull);
@@ -497,7 +497,8 @@ const RUNNERS: Readonly<Record<string, Runner>> = {
     const clock = input.has("clock") ? input.whole("clock") : undefined;
     return async () => shownHead(await log.verifyHead(note, trust, clock));
   },
-  pulls: (input) => sequence(input, pullStep),
+  pulls: (input) =>
+    sequence(input, (held) => (held.has("source") ? clientStep(held) : pullStep(held))),
   receipt,
   registry,
   stream,
