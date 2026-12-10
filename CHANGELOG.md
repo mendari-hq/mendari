@@ -15,11 +15,11 @@ Changes to an agent are in the agent's own `CHANGELOG.md`.
   standard library and pyca/cryptography only. **No engine writes a log yet, and nothing the
   engine runs imports the module.** The vectors (`tests/vectors/log/`, made by
   `scripts/log_vectors.py`, whose `--check` CI runs) hold what any implementation must give: 13
-  files of cases, 9 honest logs and 27 tampered ones, each code of the page given by one at
-  least. The trees and proofs are those Go's `golang.org/x/mod/sumdb/tlog` gives. The module's
-  tests are measured by mutation with the gate code's. A test holds, on SQLite and on Postgres,
-  straight and through PgBouncer, that a reader of the chain never sees an event after a later
-  one (`tests/test_log_order.py`).
+  files of cases, 11 honest logs and 52 tampered ones, each code of the page given by one at
+  least, and cases with two faults that hold the order the page checks in. The trees and proofs
+  are those Go's `golang.org/x/mod/sumdb/tlog` gives. The module's tests are measured by mutation
+  with the gate code's. A test holds, on SQLite and on Postgres, straight and through PgBouncer,
+  that a reader of the chain never sees an event after a later one (`tests/test_log_order.py`).
 - **A version's digits are ASCII** (`core/spec.py`, `hub/registry.py`): a manifest's or a
   published version whose digits are another script's (U+0661, say) was taken, and is now refused
   as any other version not in the form.

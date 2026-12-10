@@ -18,6 +18,7 @@ from tests.support.log_cases import LOGS, directory, entry_of
 HONEST = {
     "honest", "honest-271", "honest-bridge-empty", "honest-rotation", "honest-heartbeat",
     "honest-skew", "honest-rotation-pending", "honest-clock-jump", "honest-two-keys",
+    "honest-held", "honest-registry",
 }  # fmt: skip
 TAMPERED = {
     "rewrite", "rewrite-unsigned", "cut", "cut-earlier", "fork", "reorder", "reorder-fresh",
@@ -25,6 +26,14 @@ TAMPERED = {
     "bridge-hash", "bridge-origin", "wrong-key", "stripped", "rotation-old-key",
     "rotation-not-cosigned", "rotation-no-leaf", "rotation-rogue-leaf",
     "rotation-pending-covered", "checkpoint-other", "head-earlier", "bridge-cut", "bridge-again",
+    "tiles-past-head", "tile-changed", "bundle-longer", "registry-recall-hidden",
+    "heads-member-twice", "keys-missing", "bundle-missing", "no-bridge", "tile-longer",
+    # Two faults, of which the order of §10.4 names one.
+    "keys-before-heads", "heads-parsed-first", "cut-wrong-key", "fork-earlier",
+    "heads-before-checkpoint", "checkpoint-before-tiles", "tiles-before-fork",
+    "fork-before-entries", "entries-before-leaves", "chain-before-order", "order-before-time",
+    "time-before-walk", "leaves-in-order", "keys-after-leaves", "keys-before-times",
+    "leaves-before-times",
 }  # fmt: skip
 
 
@@ -96,13 +105,33 @@ def test_a_tile_or_a_bundle_cut_or_grown_is_refused(base: str) -> None:
             assert refused_at(base, {**files, path: data + b"\0"})[0] == "tiles", path
 
 
-def test_tiles_of_another_root_and_a_missing_bundle_are_said_where_they_are() -> None:
+@pytest.mark.parametrize(
+    ("base", "first"), [("honest-271", "000"), ("honest-rotation", "000.p/140")]
+)
+def test_tiles_of_another_root_are_the_tiles_fault_and_no_fork(base: str, first: str) -> None:
+    """Whatever the log's size: under 256 leaves no tile above level 0 finds it too."""
+    files = directory(LOGS / base)
+    path = f"tile/0/{first}"
+    for place in (0, len(files[path]) - 32):
+        tile = files[path][:place] + bytes(32) + files[path][place + 32 :]
+        assert refused_at(base, {**files, path: tile}) == ("tiles", None)
+
+
+def test_a_bundle_missing_or_with_bytes_left_over_is_said_at_its_first_leaf() -> None:
     files = directory(LOGS / "honest-271")
-    tile = files["tile/0/000"]
-    changed = {**files, "tile/0/000": bytes(32) + tile[32:]}
-    assert refused_at("honest-271", changed) == ("tiles", None)
-    del files["tile/entries/001.p/15"]
-    assert refused_at("honest-271", files) == ("tiles", 256)
+    for path, first in (("tile/entries/000", 0), ("tile/entries/001.p/15", 256)):
+        rest = {name: data for name, data in files.items() if name != path}
+        assert refused_at("honest-271", rest) == ("tiles", first)
+        longer = {**files, path: files[path] + b"\0"}
+        assert refused_at("honest-271", longer) == ("tiles", first)
+
+
+def test_a_file_the_head_s_size_does_not_call_for_is_not_read() -> None:
+    expect = expected(LOGS / "honest-held")
+    files = directory(LOGS / "honest-held")
+    assert {"tile/0/000.p/150", "tile/0/000.p/200", "tile/entries/000.p/150"} <= set(files)
+    stray = {name: b"x" for name in ("tile/0/000", "tile/0/001", "tile/1/000.p/1", "tile/x")}
+    assert lf.verify_log({**files, **stray}, entry_of(expect["entry"])).leaves == 200
 
 
 def test_the_heads_file_is_whole_lines_of_one_note_each() -> None:

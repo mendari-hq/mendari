@@ -7,7 +7,7 @@ Python 3.11+ · uv · pydantic v2 · FastAPI · SQLite (local) or Postgres (Verc
 ```bash
 uv sync                                   # install (dev group included)
 uv run pytest -n 6                        # full suite, about 11,500 tests; warnings are errors
-uv run pytest -m core -n 2                # the edit loop, 1,387 tests in half a minute (only its files are collected): manifest loading, decisions, policy and its caps, actions, audit
+uv run pytest -m core -n 2                # the edit loop, 1,417 tests in half a minute (only its files are collected): manifest loading, decisions, policy and its caps, actions, audit
 uv run pytest tests/test_<area>.py        # and the file for what you changed (not with -m core, which filters it)
 uv run pytest --lf                        # after a failing full run: only what failed
 uv run pytest -m browser                  # dashboard in Chromium, about 420 tests (once: uv run playwright install chromium)
@@ -49,8 +49,8 @@ uv run coverage erase && uv run coverage run -m pytest -n 6 && uv run coverage c
 uv run python scripts/check_coverage.py --base origin/main
 # The gate code's mutation score (core/policy.py, core/spec.py, core/workflow_runs.py,
 # log_format.py; CI: the job mutation, its runs' times in tests/baselines/mutation_job.json; a Mac
-# 8.5 minutes with the 5,274 mutants, four at a time (--max-children 4) at load 5 to 10,
-# 2026-12-09): every survivor is killed by a test or recorded as equivalent, and every function
+# 9.2 minutes with the 5,303 mutants, four at a time (--max-children 4) at load 4 to 6,
+# 2026-12-10): every survivor is killed by a test or recorded as equivalent, and every function
 # with no mutant recorded as unmutated, in tests/baselines/mutation.json; a record holds the hash of the code its reason rests
 # on, and check_mutants.py says the new one when that code changes. A verdict counts only as the
 # session's own report confirms it; a mutant mutmut stopped at its limits (a busy machine), or whose

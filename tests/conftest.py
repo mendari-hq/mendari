@@ -173,7 +173,7 @@ INPUT_HASH_KEY = secrets.token_bytes(32)
 HASH_KEY_B64 = base64.b64encode(INPUT_HASH_KEY).decode()
 PHI_KEY = secrets.token_bytes(32)  # test keys for PHI mode `encrypt` (`encrypt_mode`)
 PHI_KEY_B64 = base64.b64encode(PHI_KEY).decode()
-# The edit loop, `uv run pytest -m core -n 2` (1,387 tests, about 30 s; the full suite takes
+# The edit loop, `uv run pytest -m core -n 2` (1,417 tests, about 30 s; the full suite takes
 # about 15 min): agent loading, decisions, policy, the audit and the statistics. Only files in
 # tests/ itself, and never a slow test in one: `-m core` replaces the default marker filter, so
 # a browser or slow test marked core would run. This list is the only place a test is made core

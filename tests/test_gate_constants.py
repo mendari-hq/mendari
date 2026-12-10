@@ -736,6 +736,7 @@ DATACLASSES: dict[str, dict[str, Any]] = {
             "start": REQUIRED,
             "key": REQUIRED,
             "time": REQUIRED,
+            "text": REQUIRED,
             "note": REQUIRED,
         },
     },
@@ -1340,6 +1341,7 @@ CLASS_BODIES: dict[str, list[str]] = {
         "start: int",
         "key: VerifierKey",
         "time: int",
+        "text: str",
         "note: str",
     ],
     "mendari.log_format.LogKeys": [

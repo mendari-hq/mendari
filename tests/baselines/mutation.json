@@ -157,17 +157,6 @@
       "after": "parts = (part.lstrip(\"XX0XX\") for part in re.findall(r\"\\d+\", version.split(\"-\")[0]))",
       "reason": "lstrip takes a set of characters: 'XX0XX' strips X and 0, and a run of digits holds no X",
       "hash": "e51d0f5fe782"
-    },
-    {
-      "function": "mendari.log_format.verify_consistency",
-      "before": "if not 0 < first < second or not proof:",
-      "after": "if not 0 <= first < second or not proof:",
-      "reason": "it lets `first` 0 past this check alone, and the function then refuses it with the same code and place: `first & (first - 1)` is 0, so `first_root` goes before the proof, which is not empty; `fn` is -1, odd, and stays -1 under every shift, so each hash of the proof makes `fr` the hash of itself and `fr`; and the end, if no hash is refused before it, needs `fr` to be `first_root` again: a SHA-256 cycle, which nobody can make",
-      "rests_on": [
-        "mendari.log_format._trailing_zeros",
-        "mendari.log_format.node_hash"
-      ],
-      "hash": "a41c0944d191"
     }
   ],
   "unmutated": [

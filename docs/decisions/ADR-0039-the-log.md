@@ -449,9 +449,12 @@ All organizations of a deployment share one tree, as they share one chain.
     for nothing after its `from`, and two lists of introductions of which neither extends the
     other are `fork`. So a thief of a retired key cannot introduce a key of its own to a
     client whose last head predates the rotation, once that client has seen the export's list.
-  - Two heads that do not agree are `fork`, and the client keeps both notes, a signed proof
-    that the signer showed two histories, and refuses every later receipt from that origin
-    until a person clears it. So the locked store acts as a weak
+  - Two heads shown to be two histories are `fork`, and the client keeps both notes (and the
+    consistency proof that shows it, where their sizes differ), a proof that the signer showed
+    two histories, and refuses every later receipt from that origin until a person clears it.
+    A consistency proof is not signed, so one that only fails refuses the head it came with
+    (`consistency`) and can be fetched again: nobody without a key can lock a client out of an
+    honest log (spec §10.3). So the locked store acts as a weak
   witness: an operator that keeps one organization on its own fork must also export that
   fork, which every other organization's client then finds.
 - **Where a client's trust entry comes from.** Configuration, or for the hosted service the

@@ -82,16 +82,22 @@ class Key:
         return signer(self.name, self.algorithm)[1](text.encode())
 
     def hint(self, origin: str) -> bytes:
-        kind = b"\x01" if self.algorithm == "ed25519" else b"mendari-mldsa65\n"
-        return h(origin.encode() + b"\n" + kind + self.public)[:4]
+        return key_hint(origin, self.algorithm, self.public)
 
     def text(self, origin: str) -> str:
-        shown = (
-            b64(b"\x01" + self.public)
-            if self.algorithm == "ed25519"
-            else "mendari-mldsa65:" + b64(self.public)
-        )
-        return f"{origin}+{self.hint(origin).hex()}+{shown}"
+        return key_text(origin, self.algorithm, self.public)
+
+
+def key_hint(origin: str, algorithm: str, public: bytes) -> bytes:
+    """A key's C2SP key id (§7.2), whatever the length of its public bytes."""
+    kind = b"\x01" if algorithm == "ed25519" else b"mendari-mldsa65\n"
+    return h(origin.encode() + b"\n" + kind + public)[:4]
+
+
+def key_text(origin: str, algorithm: str, public: bytes) -> str:
+    """A verifier key as a string (§7.3), likewise."""
+    shown = b64(b"\x01" + public) if algorithm == "ed25519" else "mendari-mldsa65:" + b64(public)
+    return f"{origin}+{key_hint(origin, algorithm, public).hex()}+{shown}"
 
 
 @functools.cache
